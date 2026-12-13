@@ -1,4 +1,4 @@
-import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
 
@@ -39,24 +39,9 @@ export function runtimeArtifactEnvironment(
   };
 }
 
-// Publish one complete generation atomically. These are defaults for future
-// creates; persisted Runtime Attempts keep their own immutable image references.
-export async function installRuntimeArtifacts(directory: string, bundle: unknown) {
-  const references = runtimeArtifactsSchema.parse(bundle);
-  const destination = resolve(directory, "runtime-artifacts.json");
-  const temporary = `${destination}.${crypto.randomUUID()}`;
-  try {
-    await writeFile(temporary, JSON.stringify(references), { mode: 0o600, flag: "wx" });
-    await rename(temporary, destination);
-  } finally {
-    await rm(temporary, { force: true });
-  }
-  return references;
-}
-
 // A normal restart reuses immutable artifacts. Publication is explicit, not a
 // side effect of opening Kabiro. Only a missing bundle permits first-install publication.
-export async function publishedRuntimeArtifacts(directory: string) {
+async function publishedRuntimeArtifacts(directory: string) {
   const bundle = await readFile(resolve(directory, "runtime-artifacts.json"), "utf8").catch(
     (cause: NodeJS.ErrnoException) => {
       if (cause.code === "ENOENT") return null;

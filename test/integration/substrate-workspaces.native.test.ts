@@ -23,6 +23,7 @@ import { startKabiroTransport } from "../../apps/kabiro/src/platform/server/tran
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { ownedMCPAuthorization, ownedMCPAuthProvider } from "../fixtures/auth-providers";
 import { nativeGitHTTP } from "../fixtures/forge";
+import { withMockHttpServer } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
 import {
   configuredRuntimeProjectFiles,
@@ -139,11 +140,14 @@ process.exit(exit);
       (c) =>
         c.method === method && c.phase === "dispatch" && (name === undefined || c.name === name),
     ).length;
-  const reserve = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-  const port = reserve.port;
+  const port = await withMockHttpServer(
+    () => new Response(),
+    ({ server }) => server.port,
+  );
   if (!port) throw new Error("Owned Kabiro listener address missing");
-  await reserve.stop(true);
   const base = `http://127.0.0.1:${port}`;
+  const writeProofJson = (path: string, value: unknown) =>
+    writeFile(path, JSON.stringify(value, null, 2), { flag: "wx", mode: 0o600 });
   const connBase = {
     bridge: recordedBridge,
     endpoint: live.endpoint,
@@ -398,15 +402,11 @@ process.exit(exit);
     };
     const editor = createPersistentSubstrateControl(configuration.connection);
     const forbiddenAtespace = `fa-${uid().replaceAll("-", "")}`;
-    await writeFile(
-      `${live.directory}/permission-probe-${projectID}.json`,
-      JSON.stringify({
-        atespace: forbiddenAtespace,
-        action: "CreateAtespace",
-        expected: "PermissionDenied",
-      }),
-      { flag: "wx", mode: 0o600 },
-    );
+    await writeProofJson(`${live.directory}/permission-probe-${projectID}.json`, {
+      atespace: forbiddenAtespace,
+      action: "CreateAtespace",
+      expected: "PermissionDenied",
+    });
     unconfirmedPermissionProbe = true;
     const permissionFailure = await editor("CreateAtespace", {
       atespace: { metadata: { name: forbiddenAtespace } },
@@ -543,24 +543,23 @@ process.exit(exit);
       "Declared native App did not become healthy",
       30_000,
     );
-    const parent = await app.runtimeHub.parentOperation(started.id, {
-      operationId: uid(),
-      action: "workspace-git",
-      data: JSON.stringify({ action: "status", branch: "main" }),
-    });
-    expect(parent.data).toBeTruthy();
-    expect(JSON.parse(parent.data ?? "{}")).toMatchObject({ head: revision, branch: "main" });
+    const gitStatus = async (id: string) => {
+      const res = await app.runtimeHub.parentOperation(id, {
+        operationId: uid(),
+        action: "workspace-git",
+        data: JSON.stringify({ action: "status", branch: "main" }),
+      });
+      expect(res.data).toBeTruthy();
+      return JSON.parse(res.data ?? "{}");
+    };
+    const fetchAppText = async (attempt: string, path: string, appCookie: string) =>
+      (
+        await fetch(`${base}/runtime/${attempt}/app${path}`, { headers: { cookie: appCookie } })
+      ).text();
+    expect(await gitStatus(started.id)).toMatchObject({ head: revision, branch: "main" });
     const appCookie = await runtimeAccessCookie(base, cookie, started.id, "app");
-    expect(
-      await (
-        await fetch(`${base}/runtime/${started.id}/app/`, { headers: { cookie: appCookie } })
-      ).text(),
-    ).toBe("owned-native-ready");
-    expect(
-      await (
-        await fetch(`${base}/runtime/${started.id}/app/editor`, { headers: { cookie: appCookie } })
-      ).text(),
-    ).toBe("editor-atomic");
+    expect(await fetchAppText(started.id, "/", appCookie)).toBe("owned-native-ready");
+    expect(await fetchAppText(started.id, "/editor", appCookie)).toBe("editor-atomic");
     let privateState:
       | { hostname: string; rootfs: string; volume: string; createEffects: string }
       | undefined;
@@ -643,12 +642,15 @@ process.exit(exit);
     const denied = async (changed: Record<string, string>) =>
       (await fetch(`${base}/internal/runtime-connect`, { headers: { ...headers, ...changed } }))
         .status;
-    for (const c of [
-      { "x-kabiro-runtime-actor-uid": uid() },
-      { "x-kabiro-runtime-generation": "2" },
-      { "x-kabiro-connector-role": "child" },
-    ])
-      expect(await denied(c)).toBe(401);
+    const expectBadHandshake = async () => {
+      for (const c of [
+        { "x-kabiro-runtime-actor-uid": uid() },
+        { "x-kabiro-runtime-generation": "2" },
+        { "x-kabiro-connector-role": "child" },
+      ])
+        expect(await denied(c)).toBe(401);
+    };
+    await expectBadHandshake();
     await sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${projectID} AND user_id=${userID}`;
     expect(await denied({})).toBe(401);
     expect((await source("read", { path: "owned-editor.txt" })).status).toBe(403);
@@ -660,13 +662,7 @@ process.exit(exit);
       await expect(editor("DeleteActor", { actor: ref, options })).rejects.toBeInstanceOf(
         SubstrateRPCError,
       );
-    const dirty = await app.runtimeHub.parentOperation(started.id, {
-      operationId: uid(),
-      action: "workspace-git",
-      data: JSON.stringify({ action: "status", branch: "main" }),
-    });
-    expect(dirty.data).toBeTruthy();
-    const dirtyStatus = JSON.parse(dirty.data ?? "{}");
+    const dirtyStatus = await gitStatus(started.id);
     expect(dirtyStatus).toMatchObject({ head: revision, branch: "main" });
     expect(dirtyStatus.files).toContainEqual({ path: "owned-dirty.txt", status: "??" });
     expect(dirtyStatus.files).toContainEqual({ path: "server.mjs", status: " M" });
@@ -824,13 +820,7 @@ process.exit(exit);
       "Cold parent/child workflow did not reconnect",
       180_000,
     );
-    const restoredGit = await app.runtimeHub.parentOperation(started.id, {
-      operationId: uid(),
-      action: "workspace-git",
-      data: JSON.stringify({ action: "status", branch: "main" }),
-    });
-    expect(restoredGit.data).toBeTruthy();
-    expect(JSON.parse(restoredGit.data ?? "{}")).toEqual(dirtyStatus);
+    expect(await gitStatus(started.id)).toEqual(dirtyStatus);
     expect(app.runtimeHub.sourceConnected(started.id)).toBe(true);
     expect(await readSourceText("owned-editor.txt")).toBe("editor-atomic-terminal");
     expect((await readSourceText("owned-private.txt")) === privateSource).toBe(true);
@@ -847,22 +837,13 @@ process.exit(exit);
       30_000,
     );
     expect(restoredApp).toMatchObject({ status: 200, body: "owned-native-ready" });
-    expect(
-      await (
-        await fetch(`${base}/runtime/${started.id}/app/editor`, {
-          headers: { cookie: restoredAppCookie },
-        })
-      ).text(),
-    ).toBe("editor-atomic-terminal");
+    expect(await fetchAppText(started.id, "/editor", restoredAppCookie)).toBe(
+      "editor-atomic-terminal",
+    );
     const [resumedLease] = await readLease();
     expect(resumedLease?.["owner"]).toBe("actor");
     expect(resumedLease).toEqual(leaseBeforePause[0]);
-    for (const c of [
-      { "x-kabiro-runtime-actor-uid": uid() },
-      { "x-kabiro-runtime-generation": "2" },
-      { "x-kabiro-connector-role": "child" },
-    ])
-      expect(await denied(c)).toBe(401);
+    await expectBadHandshake();
     const restoredTerminal = await ownedRuntimeTerminal(
       base,
       cookie,
@@ -896,26 +877,18 @@ process.exit(exit);
       expect(afterProbe.process.memoryNonce).not.toBe(beforeProbe.process.memoryNonce);
       for (const kind of ["dirtySource", "stagedSource", "untrackedSource"] as const)
         expect(afterProbe[kind]).toEqual(beforeProbe[kind]);
-      await writeFile(
-        `${live.directory}/native-rootfs-proof-${projectID}.json`,
-        JSON.stringify(
-          {
-            projectID,
-            workspaceID,
-            attemptID: started.id,
-            actorUID: originalUID,
-            runtime: live.runtime,
-            snapshot: checkpoint,
-            rootfsMount,
-            before: beforeProbe,
-            after: afterProbe,
-            scope: "Same-node ROOTFS checkpoint; the complete native lane is not yet passed",
-          },
-          null,
-          2,
-        ),
-        { flag: "wx", mode: 0o600 },
-      );
+      await writeProofJson(`${live.directory}/native-rootfs-proof-${projectID}.json`, {
+        projectID,
+        workspaceID,
+        attemptID: started.id,
+        actorUID: originalUID,
+        runtime: live.runtime,
+        snapshot: checkpoint,
+        rootfsMount,
+        before: beforeProbe,
+        after: afterProbe,
+        scope: "Same-node ROOTFS checkpoint; the complete native lane is not yet passed",
+      });
       const disposed = await starterNativeLifecycle(client).command({
         workspaceID,
         attemptID: started.id,
@@ -1105,47 +1078,39 @@ process.exit(exit);
       await sql`SELECT id FROM kabiro.usage_operation WHERE project_id=${projectID}`,
     ).toHaveLength(0);
     if (!beforeProbe || !afterProbe) throw new Error("Actual cold process evidence is incomplete");
-    await writeFile(
-      `${live.directory}/lifecycle-evidence-${projectID}.json`,
-      JSON.stringify(
-        {
-          projectID,
-          workspaceID,
-          originalUID,
-          otherWorkspaceID,
-          qualification: live.qualification,
-          workloadImage: live.workloadImage,
-          runtime: live.runtime,
-          startRequestID,
-          pauseRequestID,
-          finalPauseRequestID,
-          rpcLog,
-          rootfs: { mount: rootfsMount, before: beforeProbe, after: afterProbe },
-          sourceBefore: leaseBeforePause,
-          sourceAfter: finalSource,
-          inference: { agentTurns: 0, modelOperations: 0 },
-          scope:
-            "Owned native Workspace ROOTFS retention and authenticated MCP command proof; not MEMORY or full Starter/release acceptance",
-          checks: [
-            "Source before native execution",
-            "Source before Project preparation",
-            "same Actor/Attempt/canonical Source on ROOTFS Pause and read wake",
-            "durable snapshot and worker detach",
-            "actual process/RAM cold restart",
-            "dirty, staged and ignored Source retention",
-            "private personal Workspaces",
-            "lost caller reply observed through the original Pause command",
-            "concurrent Starts retain one Actor",
-            "public destructive Stop refused",
-            "final retained Pause",
-            ...(live.qualification === "lifecycle-and-git" ? ["native Parent Git"] : []),
-          ],
-        },
-        null,
-        2,
-      ),
-      { flag: "wx", mode: 0o600 },
-    );
+    await writeProofJson(`${live.directory}/lifecycle-evidence-${projectID}.json`, {
+      projectID,
+      workspaceID,
+      originalUID,
+      otherWorkspaceID,
+      qualification: live.qualification,
+      workloadImage: live.workloadImage,
+      runtime: live.runtime,
+      startRequestID,
+      pauseRequestID,
+      finalPauseRequestID,
+      rpcLog,
+      rootfs: { mount: rootfsMount, before: beforeProbe, after: afterProbe },
+      sourceBefore: leaseBeforePause,
+      sourceAfter: finalSource,
+      inference: { agentTurns: 0, modelOperations: 0 },
+      scope:
+        "Owned native Workspace ROOTFS retention and authenticated MCP command proof; not MEMORY or full Starter/release acceptance",
+      checks: [
+        "Source before native execution",
+        "Source before Project preparation",
+        "same Actor/Attempt/canonical Source on ROOTFS Pause and read wake",
+        "durable snapshot and worker detach",
+        "actual process/RAM cold restart",
+        "dirty, staged and ignored Source retention",
+        "private personal Workspaces",
+        "lost caller reply observed through the original Pause command",
+        "concurrent Starts retain one Actor",
+        "public destructive Stop refused",
+        "final retained Pause",
+        ...(live.qualification === "lifecycle-and-git" ? ["native Parent Git"] : []),
+      ],
+    });
   } catch (error) {
     failure = error;
     await writeFile(`${live.directory}/native-workspace-failure-${projectID}.log`, String(error), {

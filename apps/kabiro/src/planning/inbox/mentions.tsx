@@ -3,7 +3,7 @@ import { bindLayer } from "@ui-sdk/core";
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
-import { getAttentionPeople } from "../../platform/server-functions/inbox";
+import { getAttentionPeople } from "../../platform/server-functions/planning";
 import { serverCall } from "../../platform/server-functions/result";
 import { chooseMention, mentionEndingAt } from "../attachments/mention-text";
 import type { AttentionPerson } from "./contracts";
@@ -204,7 +204,7 @@ export function MentionSupport(props: {
       <Portal>
         <section
           class="mention-picker glass-menu fixed z-[2000] max-h-[232px] overflow-auto text-ink"
-          aria-label={t("knowledge.inboxProjectMembers")}
+          aria-label={t("common.projectMembers")}
           ref={popup}
           style={{
             left: `${position().left}px`,
@@ -237,7 +237,7 @@ export function MentionSupport(props: {
                   <span>{person.name}</span>
                   <small class="text-ink-muted text-[0.75rem]">
                     {person.develop
-                      ? t("knowledge.inboxRoleDeveloper")
+                      ? t("common.roleDeveloper")
                       : t("knowledge.inboxRoleContributor")}
                   </small>
                 </button>

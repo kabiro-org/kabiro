@@ -141,7 +141,7 @@ function ReleasePublishPanel(props: {
                     {(file) => (
                       <>
                         {" "}
-                        · {t("settingsOps.releaseArtifactFile")} <code>{file.filename}</code>
+                        · {t("common.file")} <code>{file.filename}</code>
                       </>
                     )}
                   </For>
@@ -186,7 +186,7 @@ function ReleasePublishPanel(props: {
                 >
                   <div class="release-version-choice grid grid-cols-[minmax(8rem,12rem)_minmax(0,1fr)] items-end gap-y-3 gap-x-4 max-[760px]:grid-cols-[minmax(0,1fr)]">
                     <label class="grid gap-2 min-w-0">
-                      {t("settingsOps.releaseVersionLabel")}
+                      {t("common.version")}
                       <Input
                         ref={versionInput}
                         class="w-full placeholder:italic"
@@ -412,7 +412,7 @@ function ReleasePublishPanel(props: {
                         ? t("settingsOps.releaseArtifactChart")
                         : artifact.kind === "image"
                           ? t("settingsOps.releaseArtifactImage")
-                          : t("settingsOps.releaseArtifactFile")}{" "}
+                          : t("common.file")}{" "}
                       · {artifact.name}
                     </strong>
                     <ReleaseReference

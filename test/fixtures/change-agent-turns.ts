@@ -7,10 +7,10 @@ import { runtimeIdentity } from "#domain/runtime";
 import { libraryChoiceKey } from "#domain/skills-and-mcp";
 import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
-import { freezeRuntimeEnvironment } from "../../apps/kabiro/src/coding/environments/runtime";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import upstream from "../../upstream.json";
 import { kabiroProcess } from "./kabiro-process";
+import { recordRuntimeEnvironmentIntent } from "./substrate";
 import { fixtureValue } from "./value";
 
 const { KABIRO_AGENT_MODEL_ID } = process.env;
@@ -41,7 +41,7 @@ export async function disableStarterSkillsIn(
       userId: "00000000-0000-0000-0000-000000000000",
       role: choice.role,
       state: "disable",
-      revisionId: choice.revisionId,
+      revisionId: null,
       version: 1,
       createdBy: userID,
       createdAt: now,
@@ -140,7 +140,7 @@ export async function fixture(
             'actorName', ${`runtime-${attemptID.replaceAll("-", "")}`}::text,
             'bindingIntent', '{"connectorURL":"wss://owned-build.kabiro.invalid/internal/runtime-connect","egressHosts":[]}'::jsonb
           ))`;
-      await freezeRuntimeEnvironment(sql, attemptID);
+      await recordRuntimeEnvironmentIntent(sql, attemptID);
       await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${attemptID}`;
       await sql`UPDATE kabiro.change SET runtime_attempt_id = ${attemptID},
         session_runtime_attempt_id = ${attemptID}, opencode_session_id = ${sessionID},

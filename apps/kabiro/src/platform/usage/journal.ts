@@ -256,12 +256,13 @@ export function createUsageJournal(database: Database) {
         .where(eq(usageOperation.id, operationID));
       return Number(row?.replayCursors?.[sessionID]?.sequence ?? 0);
     },
-    async prune(now = new Date()) {
+    async prune(now = new Date()): Promise<boolean> {
       const cutoff = expression`${now.toISOString()}::timestamptz - interval '2 months'`;
-      return database.db
+      const deleted = await database.db
         .delete(usageOperation)
         .where(and(isNotNull(usageOperation.settledAt), lt(usageOperation.createdAt, cutoff)))
         .returning({ id: usageOperation.id });
+      return deleted.length > 0;
     },
   };
 }

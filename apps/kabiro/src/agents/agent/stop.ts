@@ -51,13 +51,32 @@ type StopSettlement = "live" | "offline" | "unsubmitted-bootstrap" | "paused-boo
 // recovery after a restart stays neutral.
 const publishingOrigins = new Map<string, { changeID: string; origin: StopOrigin }>();
 
+const STOP_OUTCOME_SUMMARIES: Record<StopOrigin, string> = {
+  user: "Stopped by the user",
+  "authority-loss": "Stopped because execution authority could not be renewed",
+};
+
+const ALLOWED_SETTLEMENT_STATES: Record<StopSettlement, readonly string[] | null> = {
+  live: null,
+  offline: ["stopped", "paused"],
+  "unsubmitted-bootstrap": ["stopped"],
+  "paused-bootstrap": ["paused"],
+};
+
 function stopOutcomeSummary(origin?: StopOrigin): string {
-  if (origin === "user") return "Stopped by the user";
-  if (origin === "authority-loss") {
-    return "Stopped because execution authority could not be renewed";
-  }
-  return "Execution stopped";
+  return origin ? STOP_OUTCOME_SUMMARIES[origin] : "Execution stopped";
 }
+
+const pendingStopWhere = (
+  changeID: string,
+  ...extra: Array<ReturnType<typeof eq> | ReturnType<typeof query> | undefined>
+) =>
+  and(
+    eq(changeTable.id, changeID),
+    eq(changeTable.sessionState, "stopped"),
+    eq(changeTable.sessionStopPending, true),
+    ...extra,
+  );
 
 function getPublishingOrigin(stopID: string | null, changeID: string): StopOrigin | undefined {
   if (!stopID) return undefined;
@@ -257,10 +276,8 @@ async function readPendingStopCandidate(
     .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.sessionRuntimeAttemptId))
     .leftJoin(agentTurn, eq(agentTurn.id, query`(${changeTable.meta}->>'sessionStopTurnId')::uuid`))
     .where(
-      and(
-        eq(changeTable.id, changeID),
-        eq(changeTable.sessionState, "stopped"),
-        eq(changeTable.sessionStopPending, true),
+      pendingStopWhere(
+        changeID,
         expectedStopID
           ? query`(${changeTable.meta}->>'sessionStopId')::uuid = ${expectedStopID}::uuid`
           : undefined,
@@ -283,10 +300,8 @@ async function interruptAndSettleLiveStop(
       sessionUpdatedAt: query`now()`,
     })
     .where(
-      and(
-        eq(changeTable.id, changeID),
-        eq(changeTable.sessionState, "stopped"),
-        eq(changeTable.sessionStopPending, true),
+      pendingStopWhere(
+        changeID,
         query`NOT COALESCE((${changeTable.meta}->>'sessionStopDispatched')::boolean, false)`,
         query`(${changeTable.meta}->>'sessionStopId')::uuid = ${current.stopID}::uuid`,
         eq(changeTable.sessionRuntimeAttemptId, current.attemptID),
@@ -386,19 +401,11 @@ async function commitStopConfirmation(
       WHERE c.id = ${changeID} AND c.runtime_attempt_id = ${current.attemptID}
       FOR UPDATE OF c`;
     if (!locked) return false;
+    const allowedStates = ALLOWED_SETTLEMENT_STATES[settlement];
     if (
-      settlement === "paused-bootstrap" &&
-      (locked.attemptChangeId !== changeID || locked.runtimeState !== "paused")
-    ) {
-      return false;
-    }
-    if (settlement === "unsubmitted-bootstrap" && locked.runtimeState !== "stopped") {
-      return false;
-    }
-    if (
-      settlement === "offline" &&
-      locked.runtimeState !== "stopped" &&
-      locked.runtimeState !== "paused"
+      allowedStates &&
+      (!allowedStates.includes(locked.runtimeState) ||
+        (settlement === "paused-bootstrap" && locked.attemptChangeId !== changeID))
     ) {
       return false;
     }
@@ -411,10 +418,8 @@ async function commitStopConfirmation(
         sessionUpdatedAt: query`now()`,
       })
       .where(
-        and(
-          eq(changeTable.id, changeID),
-          eq(changeTable.sessionState, "stopped"),
-          eq(changeTable.sessionStopPending, true),
+        pendingStopWhere(
+          changeID,
           query`(${changeTable.meta}->>'sessionStopId')::uuid IS NOT DISTINCT FROM ${current.stopID ?? null}::uuid`,
           eq(changeTable.sessionRuntimeAttemptId, current.attemptID),
           query`${changeTable.opencodeSessionId} IS NOT DISTINCT FROM ${current.sessionID ?? null}`,

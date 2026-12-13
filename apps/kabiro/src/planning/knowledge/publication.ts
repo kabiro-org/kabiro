@@ -1,4 +1,4 @@
-import { and, asc, eq, sql as expression } from "drizzle-orm";
+import { and, asc, eq, sql as expression, inArray } from "drizzle-orm";
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, drizzleTransaction } from "#db/client";
@@ -25,6 +25,7 @@ import {
   parseKnowledgeState,
   pruneKnowledgeState,
   readProjectKnowledgeState,
+  settleWikiSetupReadiness,
 } from "./repository-source";
 
 export type ModelSettingsController = ReturnType<typeof createModelSettingsController>;
@@ -329,8 +330,12 @@ async function prepareGeneratedBlobs(
   cache: GeneratedBodyCache,
   preparedRevisions: readonly PreparedRevision[],
 ) {
+  const referencedIds = [
+    ...new Set(input.output.pages.map((page) => page.id).filter((id): id is string => Boolean(id))),
+  ];
   const existing = await database.client.begin(async (transaction) => {
     await projectAuthorityIn(transaction, input.userID, input.projectID);
+    if (!referencedIds.length) return [];
     return drizzleTransaction(transaction)
       .select({
         id: knowledgePage.id,
@@ -339,7 +344,9 @@ async function prepareGeneratedBlobs(
         revisions: knowledgePage.revisions,
       })
       .from(knowledgePage)
-      .where(eq(knowledgePage.projectId, input.projectID));
+      .where(
+        and(eq(knowledgePage.projectId, input.projectID), inArray(knowledgePage.id, referencedIds)),
+      );
   });
   const byId = new Map(existing.map((row) => [row.id, row]));
   await Promise.all(
@@ -485,7 +492,11 @@ export async function publishWikiPackage(
     await projectAuthorityIn(transaction, input.userID, input.projectID);
     const db = drizzleTransaction(transaction);
     const [projectRow] = await db
-      .select({ id: project.id, knowledgeState: project.knowledgeState })
+      .select({
+        id: project.id,
+        knowledgeState: project.knowledgeState,
+        setupReadiness: project.setupReadiness,
+      })
       .from(project)
       .where(eq(project.id, input.projectID))
       .for("no key update");
@@ -512,12 +523,17 @@ export async function publishWikiPackage(
       .orderBy(asc(knowledgePage.id))
       .for("update");
     if (hasLockedSnapshotMismatch(rawLocked, input.pages)) return false as const;
+    const referencedIds = new Set(
+      input.output.pages.map((page) => page.id).filter((id): id is string => Boolean(id)),
+    );
     const locked = await Promise.all(
-      rawLocked.map(async (row) => ({
-        ...row,
-        generatedBody: await cache.read(row.generatedBody),
-        revisions: await cache.readRevisions(row.revisions),
-      })),
+      rawLocked
+        .filter((row) => referencedIds.has(row.id))
+        .map(async (row) => ({
+          ...row,
+          generatedBody: await cache.read(row.generatedBody),
+          revisions: await cache.readRevisions(row.revisions),
+        })),
     );
     const pageIds = new Map(input.pages.map((page) => [page.slug, page.id]));
     for (const page of input.output.pages)
@@ -577,11 +593,26 @@ export async function publishWikiPackage(
         };
       }),
     };
+    const pruned = pruneKnowledgeState(nextState);
+    const settledReadiness = input.complete
+      ? settleWikiSetupReadiness(projectRow?.setupReadiness, pruned.generations, now)
+      : null;
     await db
       .update(project)
-      .set({ knowledgeState: pruneKnowledgeState(nextState) })
+      .set({
+        knowledgeState: pruned,
+        ...(settledReadiness ? { setupReadiness: settledReadiness } : {}),
+      })
       .where(eq(project.id, input.projectID));
-    await notifyInvalidation(db, { projectId: input.projectID, scope: "knowledge" });
+    await notifyInvalidation(
+      db,
+      settledReadiness
+        ? [
+            { projectId: input.projectID, scope: "knowledge" },
+            { projectId: input.projectID, scope: "lifecycle" },
+          ]
+        : { projectId: input.projectID, scope: "knowledge" },
+    );
     return selectRawPublicationSnapshotsIn(db, input.projectID);
   });
   if (!rawSnapshots) return false;

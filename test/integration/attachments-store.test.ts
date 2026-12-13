@@ -15,10 +15,10 @@ import {
 import { attachmentDigest } from "../../apps/kabiro/src/planning/attachments/store-context";
 import { type BlobRef, readJsonBlob } from "../../apps/kabiro/src/platform/storage/objects";
 import { attachmentReferenceCases } from "../fixtures/attachment-files";
+import { seedProjectGraph, withOwnedResource } from "../fixtures/integration-helpers";
 import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
 
-const uid = () => crypto.randomUUID();
 const enc = (s: string) => new TextEncoder().encode(s);
 async function reservedBytes(sql: postgres.Sql, projectID: string) {
   const [row] = await sql<
@@ -38,38 +38,42 @@ afterAll(async () => {
   await server?.dispose();
 });
 
-async function withStore<T>(run: (f: Awaited<ReturnType<typeof realPostgres>>) => Promise<T>) {
-  const f = await realPostgres();
-  try {
-    return await run(f);
-  } finally {
-    await f.dispose();
-  }
-}
+const withStore = <T>(run: (f: Awaited<ReturnType<typeof realPostgres>>) => Promise<T>) =>
+  withOwnedResource(realPostgres, run);
 
 async function realPostgres() {
-  const owned = await ownedTestDatabase(server.identity, uid());
+  const owned = await ownedTestDatabase(server.identity, crypto.randomUUID());
   const client = postgres(owned.url, { max: 4 });
   const database = {
     client,
     db: drizzleTransaction(client),
     coordination: () => postgres(owned.url, { max: 1, idle_timeout: 0 }),
   };
-  const userID = uid(),
-    otherID = uid(),
-    projectID = uid(),
-    otherProjectID = uid(),
-    ticketID = uid();
+  let userID: string;
+  let otherID: string;
+  let projectID: string;
+  let otherProjectID: string;
+  let ticketID: string;
   try {
-    for (const id of [userID, otherID])
-      await client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${id},'Owned attachment contributor',${`${id}@attachments.test`},true)`;
-    for (const id of [projectID, otherProjectID]) {
-      await client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-        VALUES(${id},${`attachment-${id}`},'Attachment proof','https://example.invalid/owned.git','main','.kabiro/actor-template.json',${userID})`;
-      for (const user of [userID, otherID])
-        await client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${id},${user},'developer',${userID})`;
-    }
-    await client`INSERT INTO kabiro.ticket(id,project_id,title,created_by) VALUES(${ticketID},${projectID},'Attachment proof',${userID})`;
+    const first = await seedProjectGraph(client, {
+      userName: "Owned attachment contributor",
+      projectName: "Attachment proof",
+      membership: { role: "developer", manageProject: false },
+      ticket: { title: "Attachment proof" },
+    });
+    userID = first.userId;
+    projectID = first.projectId;
+    ticketID = first.ticketId ?? "";
+    otherProjectID = (
+      await seedProjectGraph(client, {
+        existingUserId: userID,
+        projectName: "Attachment proof",
+        membership: { role: "developer", manageProject: false },
+      })
+    ).projectId;
+    otherID = crypto.randomUUID();
+    await client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${otherID},'Owned attachment contributor',${`${otherID}@attachments.test`},true)`;
+    await client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${projectID},${otherID},'developer',${userID}),(${otherProjectID},${otherID},'developer',${userID})`;
   } catch (cause) {
     await client.end({ timeout: 2 });
     await owned.dispose();
@@ -85,7 +89,7 @@ async function realPostgres() {
     return {
       bytes,
       file: {
-        id: uid(),
+        id: crypto.randomUUID(),
         projectId,
         name: "reference.txt",
         mediaType: "text/plain" as const,
@@ -124,7 +128,7 @@ test("native publication parses the feature corpus and rejects private, unpublis
     const { sql } = f;
     const { file } = await f.upload();
     for (const { content, ids } of attachmentReferenceCases(file.id)) {
-      const target = uid();
+      const target = crypto.randomUUID();
       expect(attachmentIDs(content)).toEqual(ids);
       await sql.begin((tx) =>
         bindAttachmentReferencesIn(drizzleTransaction(tx), {
@@ -161,13 +165,13 @@ test("native publication parses the feature corpus and rejects private, unpublis
             title: "Attachment proof",
             description: "",
             canonicalContent: md,
-            requirement: { id: uid(), ordinal: 1 },
+            requirement: { id: crypto.randomUUID(), ordinal: 1 },
           }),
         ),
       ).rejects.toMatchObject({ code: "23514" });
     }
     await expect(f.store.metadata(f.otherID, file.id)).rejects.toMatchObject({ status: 404 });
-    const revision = uid(),
+    const revision = crypto.randomUUID(),
       content = attachmentMarkdown(file);
     await sql.begin((tx) =>
       appendTicketAuthoringIn(drizzleTransaction(tx), {
@@ -200,7 +204,11 @@ test("store intent retains exact identity and Project binding", async () => {
     ]);
     expect(results).toEqual([results[0], results[0]]);
     expect(await f.sql`SELECT id FROM kabiro.attachment WHERE id=${item.file.id}`).toHaveLength(1);
-    for (const change of [{ name: "changed.txt" }, { draftId: uid() }, { sha256: "f".repeat(64) }])
+    for (const change of [
+      { name: "changed.txt" },
+      { draftId: crypto.randomUUID() },
+      { sha256: "f".repeat(64) },
+    ])
       await expect(f.store.begin(f.userID, { ...item.file, ...change })).rejects.toMatchObject({
         status: 409,
       });
@@ -300,7 +308,7 @@ test("publication rejects expired or reclaimed upload leases without clearing an
     const { sql } = f;
     for (const mode of ["expired", "reclaimed"] as const) {
       const item = f.input(mode),
-        replacement = uid();
+        replacement = crypto.randomUUID();
       const store = createAttachmentStore(
         f.database,
         {
@@ -365,7 +373,7 @@ test("sweep retains native references, recent uploads and active leases and acco
       }),
     );
     await sql`UPDATE kabiro.attachment SET created_at=now()-interval '2 days' WHERE id<>${recent.file.id}`;
-    await sql`UPDATE kabiro.attachment SET upload_token=${uid()},upload_expires_at=now()+interval '1 day' WHERE id=${leased.file.id}`;
+    await sql`UPDATE kabiro.attachment SET upload_token=${crypto.randomUUID()},upload_expires_at=now()+interval '1 day' WHERE id=${leased.file.id}`;
     const store = createAttachmentStore(f.database, {
       ...f.objects,
       async remove(key) {
@@ -397,22 +405,22 @@ test("attachment context pins authored sources to the exact turn and feedback so
       later = await f.upload("Later reference"),
       isolated = await f.upload("Another private context"),
       assistant = await f.upload("Assistant reference");
-    const conversationID = uid(),
-      contextID = uid();
+    const conversationID = crypto.randomUUID(),
+      contextID = crypto.randomUUID();
     await sql`INSERT INTO kabiro.ticket_conversation(id,project_id,created_by) VALUES(${conversationID},${f.projectID},${f.userID})`;
     const insertTurn = (r: AgentTurnRecord, digest: string) =>
       sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,conversation_id,created_by,input,authority,meta)
         VALUES(${r.id},${r.commandId},${f.projectID},${conversationID},${f.userID},${JSON.stringify(r.command)}::jsonb,${JSON.stringify(r.authority)}::jsonb,${JSON.stringify({ inputDigest: digest })}::jsonb)`;
     const record: AgentTurnRecord = {
-      id: uid(),
-      commandId: uid(),
+      id: crypto.randomUUID(),
+      commandId: crypto.randomUUID(),
       state: "pending",
       ownerToken: null,
       ownerExpiresAt: null,
       outcomeSummary: null,
       command: {
         kind: "project-message",
-        commandId: uid(),
+        commandId: crypto.randomUUID(),
         projectId: f.projectID,
         createdBy: f.userID,
         ticketId: null,
@@ -445,12 +453,12 @@ test("attachment context pins authored sources to the exact turn and feedback so
     const before = await sql.begin((tx) => attachmentContextIn(tx, record.id));
     for (const [ordinal, actor, file, context] of [
       [1, "user", later.file, contextID],
-      [2, "user", isolated.file, uid()],
+      [2, "user", isolated.file, crypto.randomUUID()],
       [3, "project-agent", assistant.file, contextID],
       [4, "user", isolated.file, null],
     ] as const)
       await sql`INSERT INTO kabiro.conversation_entry(id,conversation_id,ordinal,kind,actor,mode,body,payload,created_by)
-        VALUES(${uid()},${conversationID},${ordinal},'user-message',${actor},'plan',${attachmentMarkdown(file)},${JSON.stringify({ contextId: context })}::jsonb,${f.userID})`;
+        VALUES(${crypto.randomUUID()},${conversationID},${ordinal},'user-message',${actor},'plan',${attachmentMarkdown(file)},${JSON.stringify({ contextId: context })}::jsonb,${f.userID})`;
     expect(await sql.begin((tx) => attachmentContextIn(tx, record.id))).toBe(before);
     expect(before).toContain(first.file.id);
     expect(before).not.toContain(later.file.id);
@@ -458,8 +466,8 @@ test("attachment context pins authored sources to the exact turn and feedback so
       throw Error("Owned conversation request missing");
     const next: AgentTurnRecord = {
       ...record,
-      id: uid(),
-      commandId: uid(),
+      id: crypto.randomUUID(),
+      commandId: crypto.randomUUID(),
       command: { ...record.command, text: "Read the selected private context." },
     };
     await sql`UPDATE kabiro.agent_turn SET state='stopped' WHERE id=${record.id}`;
@@ -499,9 +507,9 @@ test("Build context reads the approved requirement revision rather than the late
     const { sql } = f;
     const approved = await f.upload("Approved requirement"),
       newer = await f.upload("Unapproved edit");
-    const requirementID = uid(),
-      newerRequirementID = uid(),
-      changeID = uid();
+    const requirementID = crypto.randomUUID(),
+      newerRequirementID = crypto.randomUUID(),
+      changeID = crypto.randomUUID();
     for (const [ordinal, id, file] of [
       [1, requirementID, approved.file],
       [2, newerRequirementID, newer.file],
@@ -515,29 +523,29 @@ test("Build context reads the approved requirement revision rather than the late
       VALUES(${changeID},${f.projectID},${f.ticketID},${requirementID},'kabiro/change-0123456789ab',${"a".repeat(40)},'starting',${f.userID})`;
     const latest = attachmentMarkdown(newer.file);
     await sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,meta,created_by)
-      VALUES(${uid()},${f.ticketID},'document',1,${latest},${attachmentDigest(enc(latest))},${JSON.stringify({ title: "Unapproved edit", description: "", inputDigest: "b".repeat(64) })}::jsonb,${f.userID})`;
-    const conversationID = uid();
+      VALUES(${crypto.randomUUID()},${f.ticketID},'document',1,${latest},${attachmentDigest(enc(latest))},${JSON.stringify({ title: "Unapproved edit", description: "", inputDigest: "b".repeat(64) })}::jsonb,${f.userID})`;
+    const conversationID = crypto.randomUUID();
     await sql`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by) VALUES(${conversationID},${f.projectID},${f.ticketID},${f.userID})`;
     for (const [ordinal, actor, file, payload] of [
       [1, "user", approved.file, {}],
-      [2, "user", newer.file, { contextId: uid() }],
+      [2, "user", newer.file, { contextId: crypto.randomUUID() }],
       [3, "project-agent", newer.file, {}],
     ] as const)
       await sql`INSERT INTO kabiro.conversation_entry(id,conversation_id,ordinal,kind,actor,mode,body,payload,created_by)
-        VALUES(${uid()},${conversationID},${ordinal},'user-message',${actor},'build',${attachmentMarkdown(file)},${JSON.stringify(payload)}::jsonb,${f.userID})`;
+        VALUES(${crypto.randomUUID()},${conversationID},${ordinal},'user-message',${actor},'build',${attachmentMarkdown(file)},${JSON.stringify(payload)}::jsonb,${f.userID})`;
     const insertBuildTurn = (r: AgentTurnRecord, digest: string) =>
       sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,meta)
         VALUES(${r.id},${r.commandId},${f.projectID},${f.ticketID},${changeID},${f.userID},${JSON.stringify(r.command)}::jsonb,${JSON.stringify(r.authority)}::jsonb,${JSON.stringify({ inputDigest: digest })}::jsonb)`;
     const record: AgentTurnRecord = {
-      id: uid(),
-      commandId: uid(),
+      id: crypto.randomUUID(),
+      commandId: crypto.randomUUID(),
       state: "pending",
       ownerToken: null,
       ownerExpiresAt: null,
       outcomeSummary: null,
       command: {
         kind: "change-prompt",
-        commandId: uid(),
+        commandId: crypto.randomUUID(),
         projectId: f.projectID,
         createdBy: f.userID,
         ticketId: f.ticketID,
@@ -564,11 +572,11 @@ test("Build context reads the approved requirement revision rather than the late
     if (record.command.kind !== "change-prompt") throw new Error("Expected change-prompt");
     const followup: AgentTurnRecord = {
       ...record,
-      id: uid(),
-      commandId: uid(),
+      id: crypto.randomUUID(),
+      commandId: crypto.randomUUID(),
       command: {
         ...record.command,
-        commandId: uid(),
+        commandId: crypto.randomUUID(),
         text: `Compare the new reference.\n${attachmentMarkdown(newer.file)}`,
       },
     };
@@ -578,5 +586,85 @@ test("Build context reads the approved requirement revision rather than the late
     expect(continued).toContain(approved.file.id);
     expect(continued).toContain(newer.file.id);
     expect(await sql.begin((tx) => attachmentContextIn(tx, record.id))).toBe(frozen);
+  });
+});
+
+test("attachment store persists textCharacters, memoizes storage setting, parallelizes uploads/sweeps, and returns sweep boolean", async () => {
+  await withStore(async (f) => {
+    let storageQueries = 0;
+    const origUnsafe = f.sql.unsafe.bind(f.sql);
+    const trackedClient = new Proxy(f.sql, {
+      get(target, prop, receiver) {
+        if (prop === "unsafe") {
+          return (
+            query: string,
+            ...rest: Parameters<typeof target.unsafe> extends [string, ...infer R] ? R : never
+          ) => {
+            if (query.includes("installation_setting")) storageQueries++;
+            return origUnsafe(query, ...rest);
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const trackedDatabase = {
+      ...f.database,
+      client: trackedClient,
+      db: drizzleTransaction(trackedClient),
+    };
+
+    let inFlightPuts = 0;
+    let maxInFlightPuts = 0;
+    let inFlightDeletes = 0;
+    let maxInFlightDeletes = 0;
+    const store = createAttachmentStore(
+      trackedDatabase,
+      {
+        async put(key, data, mediaType) {
+          inFlightPuts++;
+          maxInFlightPuts = Math.max(maxInFlightPuts, inFlightPuts);
+          await Bun.sleep(15);
+          await f.objects.put(key, data, mediaType);
+          inFlightPuts--;
+        },
+        read: (key) => f.objects.read(key),
+        async remove(key) {
+          inFlightDeletes++;
+          maxInFlightDeletes = Math.max(maxInFlightDeletes, inFlightDeletes);
+          await Bun.sleep(15);
+          await f.objects.remove(key);
+          inFlightDeletes--;
+        },
+      },
+      async () => ({
+        text: "Hello attachment text",
+        previews: Array.from({ length: 6 }, (_, i) => ({
+          name: `page-${i}.jpg`,
+          mediaType: "image/jpeg",
+          data: new Uint8Array([i + 1]),
+        })),
+      }),
+    );
+
+    const first = f.input("Hello attachment text");
+    await store.begin(f.userID, first.file);
+    const uploaded = await store.upload(f.userID, first.file.id, first.bytes);
+    expect(uploaded.state).toBe("ready");
+    const [persisted] = await f.sql<
+      { textCharacters: number | null }[]
+    >`SELECT text_characters AS "textCharacters" FROM kabiro.attachment WHERE id=${first.file.id}`;
+    expect(persisted?.textCharacters).toBe("Hello attachment text".length);
+    expect(maxInFlightPuts).toBeGreaterThan(1);
+    expect(maxInFlightPuts).toBeLessThanOrEqual(5);
+
+    const second = f.input("Hello attachment text");
+    await store.begin(f.userID, second.file);
+    await store.upload(f.userID, second.file.id, second.bytes);
+    expect(storageQueries).toBe(1);
+
+    expect(await store.sweep()).toBe(false);
+    await f.sql`UPDATE kabiro.attachment SET created_at=now()-interval '2 days' WHERE id=${first.file.id}`;
+    expect(await store.sweep()).toBe(true);
+    expect(maxInFlightDeletes).toBeGreaterThan(1);
   });
 });

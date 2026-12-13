@@ -6,7 +6,6 @@ import {
   normalizeProjectAgentCapabilities,
   type ProjectAgentChatRequest,
   type ProjectAgentEvalCreate,
-  type ProjectAgentEvalSummary,
   type ProjectAgentEvalView,
   type ProjectAgentRunStep,
   type ProjectAgentRunView,
@@ -32,7 +31,7 @@ import {
   readAgentSkills,
   recordAgentRun,
   requireProjectAgent,
-  storeAgentRevisions,
+  resolveCompatibleModelId,
   toEvalView,
   toRunView,
 } from "./controller-views";
@@ -61,33 +60,6 @@ export async function requireContributorOrHigherAuthority(
     throw new CommandError("forbidden", message);
   }
   return authority;
-}
-
-function resolveSubAgentModelId(
-  preferredModelId: string | null | undefined,
-  provider: string,
-  fallbackModelId: string,
-): string {
-  const strip = (id: string) => {
-    const trimmed = id.trim();
-    const prefix = `${provider}/`;
-    return trimmed.toLowerCase().startsWith(prefix) ? trimmed.slice(prefix.length) : trimmed;
-  };
-  const preferred = preferredModelId?.trim() ?? "";
-  if (!preferred) return strip(fallbackModelId);
-  const lower = preferred.toLowerCase();
-  const compatible = lower.includes("/")
-    ? lower.startsWith(`${provider}/`)
-    : lower.startsWith("gemini-")
-      ? provider === "google"
-      : lower.startsWith("claude-")
-        ? provider === "anthropic"
-        : lower.startsWith("deepseek-")
-          ? provider === "deepseek"
-          : /^(gpt-|o1|o3|o4)/.test(lower)
-            ? provider === "openai"
-            : true;
-  return compatible ? strip(preferred) : strip(fallbackModelId);
 }
 
 type ChatStreamOptions = {
@@ -133,11 +105,12 @@ async function buildSubAgentToolBindings(
           instructions: sub.instructions,
           skills,
           knowledgeDocs,
-          modelId: resolveSubAgentModelId(
-            sub.modelId,
-            connection.provider ?? "openai",
-            defaultModelId,
-          ),
+          modelId:
+            resolveCompatibleModelId(
+              sub.modelId,
+              connection.provider ?? "openai",
+              defaultModelId,
+            ) ?? defaultModelId,
           reasoningEffort: sub.reasoningEffort,
           memoryEnabled: false,
           connection,
@@ -180,12 +153,10 @@ export function createRunOperations(ctx: ProjectAgentsContext) {
       await requireContributorOrHigherAuthority(ctx.requireMember, userID, projectID);
       const input = projectAgentChatRequestInput.parse(raw);
       const agentRow = await requireProjectAgent(ctx.database.db, projectID, agentID);
-      const { modelId, connection, tools } = await prepareAgentExecution(
-        ctx,
-        userID,
-        projectID,
-        agentRow,
-      );
+      const [{ modelId, connection, tools }, repoMatch] = await Promise.all([
+        prepareAgentExecution(ctx, userID, projectID, agentRow),
+        findWorkspaceRepoMatch(ctx, projectID, userID, agentRow.slug),
+      ]);
 
       const startedAt = Date.now();
       const baseRun = {
@@ -198,7 +169,6 @@ export function createRunOperations(ctx: ProjectAgentsContext) {
         createdBy: userID,
       };
       try {
-        const repoMatch = await findWorkspaceRepoMatch(ctx, projectID, userID, agentRow.slug);
         const { execution } = await executeAgentTurn(ctx, {
           userID,
           projectID,
@@ -450,46 +420,6 @@ async function runSingleEvalCase(
   }
 }
 
-async function stampLatestRevisionEvalSummary(
-  database: ProjectAgentsContext["database"],
-  agentRow: AgentRow,
-) {
-  const allAgentEvals = await database.db
-    .select({ lastStatus: projectAgentEval.lastStatus })
-    .from(projectAgentEval)
-    .where(eq(projectAgentEval.agentId, agentRow.id));
-  const evaluated = allAgentEvals.filter((e) => e.lastStatus !== "pending");
-  if (evaluated.length === 0) return;
-
-  const passed = evaluated.filter((e) => e.lastStatus === "pass").length;
-  const currentRevisions = agentRow.revisions ?? [];
-  const latestRev = currentRevisions.at(-1);
-  const stampedRevisions = latestRev
-    ? [
-        ...currentRevisions.slice(0, -1),
-        { ...latestRev, evalPassed: passed, evalTotal: evaluated.length },
-      ]
-    : [
-        {
-          version: 1,
-          savedAt: agentRow.updatedAt.toISOString(),
-          instructions: agentRow.instructions,
-          modelId: agentRow.modelId,
-          evalPassed: passed,
-          evalTotal: evaluated.length,
-        },
-      ];
-  const storedRevisions = await storeAgentRevisions(stampedRevisions);
-  await database.db
-    .update(projectAgent)
-    .set({ revisions: storedRevisions })
-    .where(eq(projectAgent.id, agentRow.id));
-  await notifyInvalidation(database.db, [
-    { projectId: agentRow.projectId, scope: "agents" },
-    { projectId: agentRow.projectId, scope: "system" },
-  ]);
-}
-
 export function createEvalOperations(ctx: ProjectAgentsContext) {
   return {
     async createEval(
@@ -547,54 +477,46 @@ export function createEvalOperations(ctx: ProjectAgentsContext) {
 
       if (targets.length === 0) return { evals: [], runs: [] };
 
-      const { modelId, connection, tools } = await prepareAgentExecution(
-        ctx,
-        userID,
-        projectID,
-        agentRow,
-      );
+      const [{ modelId, connection, tools }, evalRepoMatch] = await Promise.all([
+        prepareAgentExecution(ctx, userID, projectID, agentRow),
+        findWorkspaceRepoMatch(ctx, projectID, userID, agentRow.slug),
+      ]);
 
       const scorerIds = normalizeProjectAgentCapabilities(agentRow.capabilities).scorers;
-      const evalRepoMatch = await findWorkspaceRepoMatch(ctx, projectID, userID, agentRow.slug);
 
+      const EVAL_CONCURRENCY = 4;
+      const results: Array<{ evalView?: ProjectAgentEvalView; runView?: ProjectAgentRunView }> =
+        new Array(targets.length);
+      let nextIndex = 0;
+      await Promise.all(
+        Array.from({ length: Math.min(EVAL_CONCURRENCY, targets.length) }, async () => {
+          for (;;) {
+            const index = nextIndex++;
+            const testCase = targets[index];
+            if (!testCase) return;
+            results[index] = await runSingleEvalCase(
+              ctx,
+              userID,
+              projectID,
+              agentRow,
+              testCase,
+              modelId,
+              connection,
+              tools,
+              evalRepoMatch,
+              scorerIds,
+            );
+          }
+        }),
+      );
       const updatedEvals: ProjectAgentEvalView[] = [];
       const createdRuns: ProjectAgentRunView[] = [];
-      for (const testCase of targets) {
-        const result = await runSingleEvalCase(
-          ctx,
-          userID,
-          projectID,
-          agentRow,
-          testCase,
-          modelId,
-          connection,
-          tools,
-          evalRepoMatch,
-          scorerIds,
-        );
-        if (result.evalView) updatedEvals.push(result.evalView);
-        if (result.runView) createdRuns.push(result.runView);
+      for (const result of results) {
+        if (result?.evalView) updatedEvals.push(result.evalView);
+        if (result?.runView) createdRuns.push(result.runView);
       }
 
-      await stampLatestRevisionEvalSummary(ctx.database, agentRow);
       return { evals: updatedEvals, runs: createdRuns };
-    },
-
-    async evalSummary(userID: string, projectID: string): Promise<ProjectAgentEvalSummary> {
-      await ctx.requireMember(userID, projectID);
-      const rows = await ctx.database.db
-        .select({ lastStatus: projectAgentEval.lastStatus })
-        .from(projectAgentEval)
-        .where(eq(projectAgentEval.projectId, projectID));
-      let passed = 0;
-      let failed = 0;
-      let pending = 0;
-      for (const row of rows) {
-        if (row.lastStatus === "pass") passed += 1;
-        else if (row.lastStatus === "fail") failed += 1;
-        else pending += 1;
-      }
-      return { total: rows.length, passed, failed, pending };
     },
   };
 }

@@ -1,6 +1,5 @@
 import { useShortcut } from "@ui-sdk/solid/shortcuts";
-import type { Accessor, SourceAccessor } from "solid-js";
-import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { localAgentPrompt } from "#domain/workspace";
 import {
   closeLocalConnect,
@@ -8,15 +7,10 @@ import {
   openLocalConnect,
 } from "../../coding/workspace/client";
 import { LocalIDEDialog } from "../../coding/workspace/local-ide-dialog";
-import type { createWorkspaceState } from "../../coding/workspace/state";
 import { AttachmentProvider } from "../../planning/attachments/ui";
 import { MentionSupport } from "../../planning/inbox/mentions";
-import type { createKnowledgeState } from "../../planning/knowledge/state";
-import type { createProjectPlanning } from "../../planning/projects/planning";
-import type { createProjectSetupInteraction } from "../../platform/setup/panel";
 import { t } from "../i18n/client";
 import { unavailableLink } from "../navigation/desktop";
-import type { KabiroNavigation } from "../navigation/router";
 import { SmartTooltipHost } from "../ui/tooltip";
 import { CommandPalette } from "./command-palette";
 import {
@@ -28,43 +22,44 @@ import {
   SkipToBoard,
 } from "./desktop-modals";
 import { DesktopStage } from "./desktop-stage";
-import type { createKabiroUrlSync } from "./kabiro-url-sync";
-import { type DocumentWindowModel, useDesktopWorkspace } from "./kabiro-view-models";
-import type { createKabiroWindowState } from "./kabiro-window-state";
+import { useDesktopWorkspace } from "./kabiro-view-models";
 import { TopDock } from "./top-dock";
 import { registerDesktopWebMCP } from "./webmcp";
 
-export interface KabiroDesktopShellProps {
-  selectedProjectID: SourceAccessor<string | undefined>;
-  assistantTicketID: Accessor<string | undefined>;
-  attachmentScopeKey: Accessor<string>;
-  windowState: ReturnType<typeof createKabiroWindowState>;
-  navigation: KabiroNavigation | undefined;
-  urlSync: ReturnType<typeof createKabiroUrlSync>;
-  planning: ReturnType<typeof createProjectPlanning>;
-  workspaces: ReturnType<typeof createWorkspaceState>;
-  knowledge: ReturnType<typeof createKnowledgeState>;
-  trashTickets: DocumentWindowModel["trashTickets"];
-  error: SourceAccessor<string>;
-  syncError: SourceAccessor<string>;
-  refreshServerState: () => Promise<void>;
-  projectSetup: ReturnType<typeof createProjectSetupInteraction> | undefined;
-  setupVisible: () => boolean;
-  openSettings: () => void;
-  selectProject: (projectID: string, fromInbox?: boolean, publish?: boolean) => void;
-}
+export function KabiroDesktopShell() {
+  const desktop = useDesktopWorkspace();
+  const {
+    bootstrap,
+    trashTickets,
+    core: {
+      signals,
+      permissions,
+      board,
+      windowState,
+      navigation,
+      planning,
+      workspaces,
+      conversationSelection,
+      projectSetup,
+      setupVisible,
+      error,
+      setError,
+    },
+    presentation,
+    controllers: { urlSync, knowledge, reads, workspaceActions },
+    commands: { spaceActions, openWikiSpace },
+    derived,
+  } = desktop;
 
-export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
-  const shell = untrack(() => props);
-  const { windowState, urlSync, planning, workspaces, knowledge } = shell;
-  const { documentWindowModel, projectBoardModel, topDockModel } = useDesktopWorkspace();
+  const attachmentScopeKey = () =>
+    `${signals.selectedProjectID() ?? "none"}:${signals.selectedTicketID() ?? "none"}:${conversationSelection.key()}:${knowledge.selectedPageID() ?? ""}:${windowState.activeWorkspaceTab()?.id ?? ""}`;
 
   const syncQueries = () => {
     const knowledgeOpen = workspaces.tabs().some((tab) => tab.view === "knowledge");
     return [
       planning.projects,
       planning.memberships,
-      ...(shell.selectedProjectID()
+      ...(signals.selectedProjectID()
         ? [
             planning.tickets,
             planning.history,
@@ -74,14 +69,14 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
           ]
         : []),
       ...(knowledgeOpen ? [knowledge.pages] : []),
-      ...(workspaces.tabs().some((tab) => tab.view === "trash") ? [shell.trashTickets] : []),
+      ...(workspaces.tabs().some((tab) => tab.view === "trash") ? [trashTickets] : []),
       ...(knowledge.selectedPageID() && knowledgeOpen ? [knowledge.page] : []),
     ];
   };
 
   const navigationFailure = () =>
     urlSync.desktopNavigation.failure() ||
-    shell.navigation?.failure() ||
+    navigation?.failure() ||
     (urlSync.missingWikiLink() ? unavailableLink : undefined);
 
   const [commandPaletteOpen, setCommandPaletteOpen] = createSignal(false);
@@ -89,16 +84,16 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
   const [gChordActive, setGChordActive] = createSignal(false);
 
   function resolveCurrentLocalContext() {
-    const doc = documentWindowModel;
-    const detail = doc.detail();
-    const activeTicket = doc.workspaceView() === "ticket" && detail ? detail.ticket : undefined;
+    const detail = signals.detail();
+    const activeTicket =
+      windowState.workspaceView() === "ticket" && detail ? detail.ticket : undefined;
     return resolveLocalConnectContext({
-      projectID: shell.selectedProjectID(),
-      userID: doc.bootstrap.session.user.id,
-      canDevelop: topDockModel.canDevelopProject(),
+      projectID: signals.selectedProjectID(),
+      userID: bootstrap.session.user.id,
+      canDevelop: permissions.canDevelopProject(),
       ticket: activeTicket,
-      change: activeTicket ? doc.selectedChange() : undefined,
-      attempts: doc.attempts(),
+      change: activeTicket ? presentation.selectedChange() : undefined,
+      attempts: signals.attempts(),
     });
   }
 
@@ -110,7 +105,7 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
         ticketTitle: ctx.ticketTitle,
         changeID: ctx.changeID,
         workspaceID: ctx.workspaceID,
-        label: ctx.ticketTitle ?? topDockModel.selectedProject()?.name,
+        label: ctx.ticketTitle ?? board.selectedProject()?.name,
       });
     });
   }
@@ -129,6 +124,7 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
       }
     });
   }
+
   let chordTimer: ReturnType<typeof setTimeout> | undefined;
   const clearChord = () => {
     setGChordActive(false);
@@ -138,39 +134,40 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
     }
   };
   onCleanup(clearChord);
+
   createEffect(
     () => undefined,
     () => {
       const canOperateStudio = () =>
-        topDockModel.canDevelopProject() || topDockModel.canManageProject();
+        permissions.canDevelopProject() || permissions.canManageProject();
       const projectRoutes: Record<
         "wiki" | "preview" | "ide" | "agents" | "system",
         () => { navigated?: string; error?: string }
       > = {
         wiki: () => {
-          topDockModel.openWiki(false);
+          void openWikiSpace(false);
           return { navigated: "wiki" };
         },
         preview: () => {
-          if (!topDockModel.hasLiveApp()) return { error: "No live preview is available" };
-          topDockModel.openPreview(false);
+          if (!spaceActions.mainPreviewTarget()) return { error: "No live preview is available" };
+          void spaceActions.openLiveApp(false);
           return { navigated: "preview" };
         },
         ide: () => {
-          if (!topDockModel.canDevelopProject()) return { error: "Developer access is required" };
-          topDockModel.openIDE(false);
+          if (!permissions.canDevelopProject()) return { error: "Developer access is required" };
+          void spaceActions.openPersonalIDE(false);
           return { navigated: "ide" };
         },
         agents: () => {
           if (!canOperateStudio())
             return { error: "Developer or Project Manager access is required" };
-          topDockModel.openAgents(false);
+          derived.openAgentsSpace(false);
           return { navigated: "agents" };
         },
         system: () => {
           if (!canOperateStudio())
             return { error: "Developer or Project Manager access is required" };
-          topDockModel.openSystem(false);
+          derived.openSystemSpace(false);
           return { navigated: "system" };
         },
       };
@@ -178,18 +175,18 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
         getContext: resolveCurrentLocalContext,
         navigate(view) {
           if (view === "settings") {
-            topDockModel.openSettings();
+            workspaceActions.openSettings();
             return { navigated: "settings" };
           }
           if (view === "home") {
-            topDockModel.openHome();
+            spaceActions.openHome();
             return { navigated: "home" };
           }
-          if (!topDockModel.selectedProject()) return { error: "Select a Project first" };
+          if (!board.selectedProject()) return { error: "Select a Project first" };
           return projectRoutes[view]();
         },
         openLocalConnect() {
-          if (!topDockModel.canDevelopProject()) return { error: "Developer access is required" };
+          if (!permissions.canDevelopProject()) return { error: "Developer access is required" };
           handleOpenLocalConnect();
           return { navigated: "connect" };
         },
@@ -217,7 +214,7 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
     "mod+j ctrl+j",
     () => {
       clearChord();
-      topDockModel.openOrchestrator(true);
+      void spaceActions.openOrchestrator(true, { toggle: true });
     },
     { allowInInput: true },
   );
@@ -225,7 +222,7 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
     "mod+, ctrl+,",
     () => {
       clearChord();
-      topDockModel.openSettings();
+      workspaceActions.openSettings();
     },
     { allowInInput: true },
   );
@@ -247,29 +244,29 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
     { allowInInput: false, when: () => navigationShortcutsEnabled() && !gChordActive() },
   );
   const gChordRoutes: ReadonlyArray<readonly [string, () => void]> = [
-    ["h", () => topDockModel.openHome()],
-    ["a", () => topDockModel.selectedProject() && topDockModel.openAgents(false)],
+    ["h", () => spaceActions.openHome()],
+    ["a", () => board.selectedProject() && derived.openAgentsSpace(false)],
     [
       "s",
       () =>
-        topDockModel.selectedProject() &&
-        (topDockModel.canDevelopProject() || topDockModel.canManageProject()) &&
-        topDockModel.openSystem(false),
+        board.selectedProject() &&
+        (permissions.canDevelopProject() || permissions.canManageProject()) &&
+        derived.openSystemSpace(false),
     ],
-    ["w", () => topDockModel.selectedProject() && topDockModel.openWiki(false)],
+    ["w", () => board.selectedProject() && void openWikiSpace(false)],
     [
       "i",
       () =>
-        topDockModel.selectedProject() &&
-        topDockModel.canDevelopProject() &&
-        topDockModel.openIDE(false),
+        board.selectedProject() &&
+        permissions.canDevelopProject() &&
+        void spaceActions.openPersonalIDE(false),
     ],
     [
       "p",
       () =>
-        topDockModel.selectedProject() &&
-        topDockModel.hasLiveApp() &&
-        topDockModel.openPreview(false),
+        board.selectedProject() &&
+        spaceActions.mainPreviewTarget() &&
+        void spaceActions.openLiveApp(false),
     ],
   ];
   for (const [key, run] of gChordRoutes) {
@@ -284,7 +281,7 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
   }
 
   return (
-    <AttachmentProvider projectId={shell.selectedProjectID()} scopeKey={shell.attachmentScopeKey()}>
+    <AttachmentProvider projectId={signals.selectedProjectID()} scopeKey={attachmentScopeKey()}>
       <main
         ref={(element) => {
           windowState.refs.desktopElement = element;
@@ -298,8 +295,8 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
           <SkipToBoard />
         </Show>
         <MentionSupport
-          projectID={shell.selectedProjectID()}
-          sharedTicket={Boolean(shell.assistantTicketID())}
+          projectID={signals.selectedProjectID()}
+          sharedTicket={Boolean(signals.assistantTicketID())}
         />
 
         <DesktopMenuBackdrop
@@ -308,19 +305,20 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
         />
 
         <DesktopNotices
-          selectedProjectID={shell.selectedProjectID}
+          selectedProjectID={signals.selectedProjectID}
           pendingNavigation={() => urlSync.desktopNavigation.pending()}
           navigationFailure={navigationFailure}
           onRetryNavigation={() => urlSync.desktopNavigation.retry()}
-          error={shell.error}
-          onDismissError={() => topDockModel.setError("")}
+          error={error}
+          onDismissError={() => setError("")}
           syncQueries={syncQueries}
-          syncError={shell.syncError}
-          onRetrySync={shell.refreshServerState}
-          needsYouItems={projectBoardModel.needsYouItems}
-          chatOpen={projectBoardModel.chatOpen}
-          assistantTicketID={shell.assistantTicketID}
-          onOpenInboxItem={(item) => projectBoardModel.openInboxItem(item)}
+          syncError={signals.syncError}
+          onRetrySync={reads.refreshServerState}
+          needsYouItems={derived.allNeedsYouItems}
+          chatOpen={windowState.agentOpen}
+          chatTargetKind={() => signals.chatTarget().kind}
+          assistantTicketID={signals.assistantTicketID}
+          onOpenInboxItem={(item) => derived.openCrossProjectInboxItem(item)}
         />
 
         <TopDock onOpenShortcuts={() => setShortcutsOpen(true)} />
@@ -336,11 +334,11 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
         />
 
         <ProjectSetupDialog
-          setup={shell.projectSetup}
-          open={shell.setupVisible}
-          onClose={() => shell.projectSetup?.show(false)}
-          onSettings={shell.openSettings}
-          onProject={(projectID) => shell.selectProject(projectID)}
+          setup={projectSetup}
+          open={setupVisible}
+          onClose={() => projectSetup?.show(false)}
+          onSettings={workspaceActions.openSettings}
+          onProject={(projectID) => workspaceActions.selectProject(projectID)}
         />
 
         <KeyboardShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />

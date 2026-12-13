@@ -1,9 +1,6 @@
 import { z } from "zod";
 import {
   type CandidateReviewResult,
-  feedbackCreateInput,
-  feedbackDispatchInput,
-  feedbackUpdateInput,
   type ReviewFeedback,
   reviewRegion,
   type VisualReview,
@@ -76,14 +73,6 @@ export function defaultReviewStageTab(
   return "recording";
 }
 
-export const pendingCommand = z.discriminatedUnion("action", [
-  z.strictObject({ action: z.literal("feedback"), input: feedbackCreateInput }),
-  z.strictObject({ action: z.literal("update"), input: feedbackUpdateInput }),
-  z.strictObject({ action: z.literal("send"), input: feedbackDispatchInput }),
-]);
-
-export type PendingReviewCommand = z.infer<typeof pendingCommand>;
-
 export type PanelReviewCapture = {
   id: string;
   frame?: Blob;
@@ -115,11 +104,6 @@ export type RetainedReviewView = {
   replies: Record<string, string>;
 };
 
-export type RestoredPendingCommand =
-  | { status: "none" }
-  | { status: "ok"; command: PendingReviewCommand }
-  | { status: "corrupt" };
-
 // Navigation state only. Preserve a draft and playhead when the Ticket view
 // unmounts to show another Kabiro tab; it never admits work or changes provenance.
 const MAX_RETAINED_REVIEW_VIEWS = 64;
@@ -140,65 +124,6 @@ export function saveRetainedReviewView(key: string, value: RetainedReviewView): 
     if (oldest !== undefined) retainedReviewViews.delete(oldest);
   }
   retainedReviewViews.set(key, value);
-}
-
-export function reviewCommandKey(userID: string, changeID: string): string {
-  return `kabiro:visual-review:${userID}:${changeID}:command`;
-}
-
-export function reviewViewKey(
-  userID: string,
-  changeID: string,
-  compact: boolean,
-  viewID: string | undefined,
-): string {
-  return `${userID}:${changeID}:${compact ? (viewID ?? "preview") : "ticket"}`;
-}
-
-export function restorePendingCommand(key: string): RestoredPendingCommand {
-  try {
-    const stored = sessionStorage.getItem(key);
-    if (!stored) return { status: "none" };
-    return { status: "ok", command: pendingCommand.parse(JSON.parse(stored)) };
-  } catch {
-    return { status: "corrupt" };
-  }
-}
-
-export function hasConflictingStoredCommand(
-  key: string,
-  current: PendingReviewCommand | undefined,
-): boolean {
-  const stored = sessionStorage.getItem(key);
-  return Boolean(stored && (!current || stored !== JSON.stringify(current)));
-}
-
-export function matchesPendingCommand(
-  current: PendingReviewCommand,
-  action: string,
-  input: unknown,
-): boolean {
-  return current.action === action && JSON.stringify(current.input) === JSON.stringify(input);
-}
-
-export function persistPendingCommand(key: string, command: PendingReviewCommand): void {
-  sessionStorage.setItem(key, JSON.stringify(command));
-}
-
-export function clearPendingCommand(key: string): void {
-  sessionStorage.removeItem(key);
-}
-
-export function countOpenThreads(feedback: readonly ReviewFeedback[]): number {
-  return feedback.filter((item) => item.kind === "thread" && item.state !== "resolved").length;
-}
-
-export function composerSourceLabel(capture: PanelReviewCapture | undefined): string | undefined {
-  if (!capture) return undefined;
-  if (capture.context.source === "recording") {
-    return `Video · ${reviewTime((capture.timestampMs ?? 0) / 1000, true)}`;
-  }
-  return capture.element ?? capture.page;
 }
 
 export function buildFeedbackAnnotation(
@@ -285,16 +210,6 @@ export function calculateComposerPosition(
       12,
       rect.y - (outer?.y ?? 0) + Math.min(y * rect.height, Math.max(12, rect.height - 280)),
     ),
-  };
-}
-
-export function calculateAddFeedbackPosition(surfaceWidth: number | undefined): {
-  x: number;
-  y: number;
-} {
-  return {
-    x: Math.max(12, (surfaceWidth ?? 340) - 326),
-    y: 12,
   };
 }
 
@@ -450,37 +365,6 @@ export type PreviewBridgeEvent =
   | { type: "open-feedback"; documentId: string; feedbackId: string }
   | { type: "selection"; payload: PreviewSelectionPayload };
 
-export function isPopoverMounted(state: PreviewPopoverState): boolean {
-  return state.kind !== "unmounted";
-}
-
-export function isPopoverOpen(state: PreviewPopoverState): boolean {
-  return state.kind === "composer" || state.kind === "feedback";
-}
-
-export function activeFeedbackID(state: PreviewPopoverState): string | undefined {
-  return state.kind === "feedback" ? state.feedbackID : undefined;
-}
-
-export function ensurePopoverMounted(state: PreviewPopoverState): PreviewPopoverState {
-  return state.kind === "unmounted" ? { kind: "closed" } : state;
-}
-
-export function hasPreviewDraft(draft: PreviewDraftState): boolean {
-  return draft.dirty || Boolean(draft.capture);
-}
-
-export function previewToggleLabel(mode: PreviewBridgeMode, draft: PreviewDraftState): string {
-  if (mode.kind !== "idle") return "Done commenting";
-  return hasPreviewDraft(draft) ? "Continue feedback" : "Comment";
-}
-
-export function previewHintMessage(mode: PreviewBridgeMode): string {
-  return mode.kind === "selecting"
-    ? "Hover an element and click. Tab and Enter also work. Esc exits."
-    : "Opening comment mode…";
-}
-
 export function readPreviewTheme(element: Element) {
   const style = getComputedStyle(element);
   return {
@@ -571,7 +455,7 @@ export function parsePreviewBridgeMessage(raw: unknown): PreviewBridgeEvent | nu
   return null;
 }
 
-export type ComposerPosition = { x: number; y: number };
+type ComposerPosition = { x: number; y: number };
 
 export type ReviewLoadState =
   | { kind: "loading" }
@@ -583,11 +467,7 @@ export type ComposerPhase =
   | { kind: "marking"; position: ComposerPosition; capture: PanelReviewCapture }
   | { kind: "open"; position: ComposerPosition; capture?: PanelReviewCapture | undefined };
 
-export type ReviewCommandState =
-  | { kind: "idle" }
-  | { kind: "uploading" }
-  | { kind: "submitting"; command: PendingReviewCommand }
-  | { kind: "unconfirmed"; command: PendingReviewCommand };
+export type ReviewBusyAction = "uploading" | "feedback" | "update" | "send" | null;
 
 export type ReviewDraftState = {
   body: string;
@@ -605,153 +485,12 @@ export type RecordingMediaState =
   | { kind: "ready"; paused: boolean; playhead: number; duration: number; ratio: number }
   | { kind: "failed"; playhead: number; duration: number; ratio: number };
 
-export function initialDraftState(): ReviewDraftState {
-  return { body: "", kind: "thread", replies: {} };
-}
-
-export function initialComposerPhase(compact: boolean): ComposerPhase {
-  return { kind: compact ? "open" : "closed", position: { x: 12, y: 12 } };
-}
-
-export function restoreComposerPhase(retained: RetainedReviewView): ComposerPhase {
-  if (retained.marking && retained.capture)
-    return { kind: "marking", position: retained.position, capture: retained.capture };
-  if (retained.composing)
-    return { kind: "open", position: retained.position, capture: retained.capture };
-  return { kind: "closed", position: retained.position, capture: retained.capture };
-}
-
-export function openComposerWithCapture(
-  prev: ComposerPhase,
-  capture: PanelReviewCapture,
-): ComposerPhase {
-  return { kind: "open", position: prev.position, capture };
-}
-
-export function startVideoMarking(prev: ComposerPhase, capture: PanelReviewCapture): ComposerPhase {
-  return { kind: "marking", position: prev.position, capture };
-}
-
-// A cancelled selection keeps no captured frame; a stale one would otherwise seed the next composer.
-export function cancelVideoMarking(prev: ComposerPhase): ComposerPhase {
-  return prev.kind === "marking" ? { kind: "closed", position: prev.position } : prev;
-}
-
-export function selectVideoFramePoint(
-  prev: ComposerPhase,
-  x: number,
-  y: number,
-  position: ComposerPosition,
-): ComposerPhase {
-  return {
-    kind: "open",
-    position,
-    capture: prev.capture
-      ? { ...prev.capture, region: { x, y, width: 0.001, height: 0.001 } }
-      : undefined,
-  };
-}
-
-export function openComposerAt(
-  prev: ComposerPhase,
-  position: ComposerPosition,
-  keepCapture: boolean,
-): ComposerPhase {
-  return { kind: "open", position, capture: keepCapture ? prev.capture : undefined };
-}
-
-export function openComposerKeepingPosition(prev: ComposerPhase): ComposerPhase {
-  return { kind: "open", position: prev.position, capture: prev.capture };
-}
-
-export function dismissComposer(prev: ComposerPhase): ComposerPhase {
-  return { kind: "closed", position: prev.position, capture: prev.capture };
-}
-
-export function cancelComposer(prev: ComposerPhase): ComposerPhase {
-  return { kind: "closed", position: prev.position };
-}
-
-export function resetComposerAfterSave(prev: ComposerPhase, compact: boolean): ComposerPhase {
-  return { kind: compact ? "open" : "closed", position: prev.position };
-}
-
-export function reviewViewOf(state: ReviewLoadState): VisualReview | undefined {
-  return state.kind === "loaded" ? state.view : undefined;
-}
-
-export function markReviewLoadFailed(prev: ReviewLoadState): ReviewLoadState {
-  return prev.kind === "loaded" ? prev : { kind: "failed" };
-}
-
-export function isCommandBusy(state: ReviewCommandState): boolean {
-  return state.kind === "uploading" || state.kind === "submitting";
-}
-
-export function isCommandLocked(state: ReviewCommandState): boolean {
-  return state.kind !== "idle";
-}
-
-export function isSendingRevision(state: ReviewCommandState): boolean {
-  return state.kind === "submitting" && state.command.action === "send";
-}
-
-export function pendingRetryCommand(state: ReviewCommandState): PendingReviewCommand | undefined {
-  return state.kind === "unconfirmed" || state.kind === "submitting" ? state.command : undefined;
-}
-
-export function initialMediaState(): RecordingMediaState {
-  return { kind: "loading", playhead: 0, duration: 0, ratio: 16 / 9 };
-}
-
-export function resetMediaForRecording(prev: RecordingMediaState): RecordingMediaState {
-  return { kind: "loading", playhead: prev.playhead, duration: 0, ratio: prev.ratio };
-}
-
-export function updateMediaMetadata(
-  prev: RecordingMediaState,
-  duration: number,
-  ratio: number | undefined,
-): RecordingMediaState {
-  return { ...prev, duration, ratio: ratio ?? prev.ratio };
-}
-
-export function markMediaLoaded(
-  prev: RecordingMediaState,
-  playhead: number,
-  duration: number,
-  ratio: number | undefined,
-): RecordingMediaState {
-  return {
-    kind: "ready",
-    paused: prev.kind === "ready" ? prev.paused : true,
-    playhead,
-    duration,
-    ratio: ratio ?? prev.ratio,
-  };
-}
-
-export function setMediaPaused(prev: RecordingMediaState, paused: boolean): RecordingMediaState {
-  return prev.kind === "ready" ? { ...prev, paused } : prev;
-}
-
-export function setMediaPlayhead(prev: RecordingMediaState, playhead: number): RecordingMediaState {
-  return { ...prev, playhead };
-}
-
-export function markMediaFailed(prev: RecordingMediaState): RecordingMediaState {
-  return { kind: "failed", playhead: prev.playhead, duration: prev.duration, ratio: prev.ratio };
-}
-
 export type ReviewSessionTracker = ReturnType<typeof createReviewSessionTracker>;
 
 export function createReviewSessionTracker() {
   const state = {
     generation: 0,
     inFlight: false,
-    readSequence: 0,
-    pendingRead: undefined as Promise<void> | undefined,
-    retry: undefined as PendingReviewCommand | undefined,
   };
 
   return {
@@ -759,17 +498,11 @@ export function createReviewSessionTracker() {
     isCurrent: (epoch: number) => epoch === state.generation,
     advanceScope() {
       const next = ++state.generation;
-      state.pendingRead = undefined;
-      state.retry = undefined;
       state.inFlight = false;
       return next;
     },
     invalidateScope() {
       state.generation++;
-    },
-    pending: () => state.retry,
-    setPending(command: PendingReviewCommand | undefined) {
-      state.retry = command;
     },
     isInFlight: () => state.inFlight,
     beginFlight() {
@@ -779,35 +512,6 @@ export function createReviewSessionTracker() {
     },
     endFlight(epoch: number) {
       if (epoch === state.generation) state.inFlight = false;
-    },
-    runRead(
-      fresh: boolean,
-      fetchView: () => Promise<VisualReview>,
-      onSuccess: (result: VisualReview) => void,
-      onFail: () => void,
-    ): Promise<void> {
-      // A slow read must still be publishable when the next poll ticks. Commands
-      // and explicit cross-view changes supersede reads begun before their save.
-      if (state.pendingRead && !fresh) return state.pendingRead;
-      const epoch = state.generation;
-      const sequence = ++state.readSequence;
-      const request = (async () => {
-        let result: VisualReview;
-        try {
-          result = await fetchView();
-        } catch (cause) {
-          if (epoch === state.generation && sequence === state.readSequence) onFail();
-          throw cause;
-        }
-        if (epoch !== state.generation || sequence !== state.readSequence) return;
-        onSuccess(result);
-      })();
-      state.pendingRead = request;
-      const settled = () => {
-        if (state.pendingRead === request) state.pendingRead = undefined;
-      };
-      void request.then(settled, settled);
-      return request;
     },
   };
 }

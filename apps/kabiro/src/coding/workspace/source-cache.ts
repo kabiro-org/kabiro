@@ -60,6 +60,42 @@ export async function boundedSourceBody(
   }
 }
 
+export function trackStreamingResponse(
+  response: Response,
+  controller: AbortController,
+  finish: () => void,
+  options?: { errorMessage?: string },
+) {
+  if (!response.body) {
+    finish();
+    return response;
+  }
+  const reader = response.body.getReader();
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      async pull(target) {
+        try {
+          const chunk = await reader.read();
+          if (chunk.done) {
+            target.close();
+            finish();
+          } else target.enqueue(chunk.value);
+        } catch {
+          if (options?.errorMessage) target.error(new Error(options.errorMessage));
+          else target.close();
+          finish();
+        }
+      },
+      async cancel() {
+        controller.abort();
+        await reader.cancel().catch(() => {});
+        finish();
+      },
+    }),
+    { status: response.status, statusText: response.statusText, headers: response.headers },
+  );
+}
+
 export type CachedSourceRead = {
   projectID: string;
   attemptID: string;

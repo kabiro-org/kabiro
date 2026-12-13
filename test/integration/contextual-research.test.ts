@@ -1,22 +1,27 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { appendTicketAuthoringIn } from "#db/ticket-authoring";
 import type { EpicProposal } from "#domain/conversation";
 import { canonicalRequirementContent } from "#domain/requirement";
+import {
+  buildKnowledgeContext,
+  createChangeAdmission,
+} from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createEpicConfirmation } from "../../apps/kabiro/src/agents/orchestrator/epic-confirmation";
 import {
+  projectResearchTools,
   readResearch,
   searchResearch,
 } from "../../apps/kabiro/src/agents/orchestrator/research-service";
 import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
-import { fixture } from "../fixtures/change-agent-turns";
+import { buildModelID, fixture } from "../fixtures/change-agent-turns";
+import { seedProjectGraph, withOwnedResource } from "../fixtures/integration-helpers";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { authenticatedBootstrap, callKabiroFunction } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 
-const uid = () => crypto.randomUUID();
 const must = <T>(v: T | undefined, label = "fixture") => fixtureValue(v, label);
 const sha256 = (v: string) => createHash("sha256").update(v).digest("hex");
 
@@ -27,20 +32,40 @@ async function withResearchDb<T>(
     o: Awaited<ReturnType<typeof fixture>>;
   }) => Promise<T>,
 ) {
-  const proc = await kabiroProcess(),
-    db = proc.connect();
-  try {
-    return await run({ proc, db, o: await fixture(undefined, undefined, db) });
-  } finally {
-    await db.client.end();
-    await proc.dispose();
-  }
+  return withOwnedResource(kabiroProcess, async (proc) => {
+    const db = proc.connect();
+    try {
+      return await run({ proc, db, o: await fixture(undefined, undefined, db) });
+    } finally {
+      await db.client.end();
+    }
+  });
+}
+
+async function seedKnowledgePage(
+  client: ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>["client"],
+  opts: {
+    id?: string;
+    projectId: string;
+    userId: string;
+    slug: string;
+    title: string;
+    body: string;
+    generatedBody?: string;
+    sha?: string;
+    state?: "active" | "archived";
+    parentId?: string | null;
+  },
+) {
+  const id = opts.id ?? crypto.randomUUID();
+  await client`INSERT INTO kabiro.knowledge_page(id,project_id,parent_id,slug,title,current_body,generated_body,source_commit_sha,state,created_by)
+    VALUES(${id},${opts.projectId},${opts.parentId ?? null},${opts.slug},${opts.title},${opts.body},${opts.generatedBody ?? opts.body},${opts.sha ?? "a".repeat(40)},${opts.state ?? "active"},${opts.userId})`;
+  return id;
 }
 
 test("Ticket detail hides unconfirmed code-derived proposals from Contributors after downgrade", async () => {
   await withResearchDb(async ({ proc, db, o }) => {
-    const convID = uid(),
-      entryID = uid();
+    const [convID, entryID] = [crypto.randomUUID(), crypto.randomUUID()];
     const payload = {
       visibility: "developer",
       ticket: { title: "Private code-derived proposal", description: "Code-derived finding" },
@@ -67,7 +92,7 @@ test("Ticket detail hides unconfirmed code-derived proposals from Contributors a
     await db.client`UPDATE kabiro.project_membership SET role='developer' WHERE project_id=${o.projectID} AND user_id=${actor}`;
     expect((await read()).proposal).toMatchObject({ id: entryID });
   });
-}, 60000);
+}, 60_000);
 
 test("weighted indexed research finds current specs, typos, references and relations without scope leakage", async () => {
   await withResearchDb(async ({ db, o }) => {
@@ -75,7 +100,7 @@ test("weighted indexed research finds current specs, typos, references and relat
       searchResearch(db, o.projectID, o.userID, q, src);
     const read = (src: "ticket" | "knowledge" | "epic", id: string, off?: number, ver?: number) =>
       readResearch(db, o.projectID, o.userID, src, id, off, ver);
-    const epic = uid();
+    const epic = crypto.randomUUID();
     expect((await search("bounded local check")).some((h) => h.id === o.ticketID)).toBe(true);
     expect((await read("ticket", o.ticketID)).body).toContain("bounded local check");
     await db.client`INSERT INTO kabiro.epic(id,project_id,title,description,created_by) VALUES(${epic},${o.projectID},'Invoice workflow','Rechnungen exportieren',${o.userID})`;
@@ -86,7 +111,7 @@ test("weighted indexed research finds current specs, typos, references and relat
       nonGoals: [],
     });
     await db.client`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,requirement_revision_id,meta,created_by)
-      VALUES(${uid()},${o.ticketID},'document',1,${canonical},${sha256(canonical)},${o.revisionID},${JSON.stringify({ title: "Invoice export", description: "", inputDigest: "a".repeat(64) })}::jsonb,${o.userID})`;
+      VALUES(${crypto.randomUUID()},${o.ticketID},'document',1,${canonical},${sha256(canonical)},${o.revisionID},${JSON.stringify({ title: "Invoice export", description: "", inputDigest: "a".repeat(64) })}::jsonb,${o.userID})`;
     expect((await search("bounded local check")).some((h) => h.id === o.ticketID)).toBe(false);
     for (const query of [
       "Invoice export",
@@ -109,10 +134,15 @@ test("weighted indexed research finds current specs, typos, references and relat
     const ticketRead = await read("ticket", o.ticketID);
     expect(ticketRead.body).toContain("Unicode");
 
-    const wikiID = uid();
     const longBody = `${"Background context. ".repeat(1100)}Unique late permission boundary.`;
-    await db.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
-      VALUES(${wikiID},${o.projectID},'permissions','Permissions',${longBody},${longBody},${"b".repeat(40)},${o.userID})`;
+    const wikiID = await seedKnowledgePage(db.client, {
+      projectId: o.projectID,
+      userId: o.userID,
+      slug: "permissions",
+      title: "Permissions",
+      body: longBody,
+      sha: "b".repeat(40),
+    });
     expect((await search("Unique late permission"))[0]?.excerpt).toContain(
       "Unique late permission",
     );
@@ -125,8 +155,7 @@ test("weighted indexed research finds current specs, typos, references and relat
     await expect(read("knowledge", wikiID, 16000, first.version)).rejects.toThrow("changed");
     expect(ticketRead.relationships.find((i) => i.id === epic)?.relationship).toBe("parent-epic");
 
-    const prereq = uid(),
-      dep = uid();
+    const [prereq, dep] = [crypto.randomUUID(), crypto.randomUUID()];
     await db.client`INSERT INTO kabiro.ticket(id,project_id,title,description,created_by) VALUES(${prereq},${o.projectID},'Prepare export','',${o.userID}),(${dep},${o.projectID},'Deliver export','',${o.userID})`;
     await db.client`INSERT INTO kabiro.ticket_dependency(project_id,ticket_id,prerequisite_id,created_by) VALUES(${o.projectID},${dep},${prereq},${o.userID})`;
     expect((await read("ticket", dep)).relationships).toContainEqual({
@@ -159,10 +188,10 @@ test("weighted indexed research finds current specs, typos, references and relat
             nonGoals: [],
           }),
           ...(kind === "requirement"
-            ? { requirement: { id: uid(), ordinal } }
+            ? { requirement: { id: crypto.randomUUID(), ordinal } }
             : {
                 document: {
-                  id: uid(),
+                  id: crypto.randomUUID(),
                   ordinal,
                   requirementRevisionId: null,
                   inputDigest: "c".repeat(64),
@@ -177,9 +206,15 @@ test("weighted indexed research finds current specs, typos, references and relat
       expect(cur.body).not.toContain("apricot");
     }
 
-    const childID = uid();
-    await db.client`INSERT INTO kabiro.knowledge_page(id,project_id,parent_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
-      VALUES(${childID},${o.projectID},${wikiID},'child-permissions','Child permissions','Retained child','Retained child',${"b".repeat(40)},${o.userID})`;
+    const childID = await seedKnowledgePage(db.client, {
+      projectId: o.projectID,
+      userId: o.userID,
+      parentId: wikiID,
+      slug: "child-permissions",
+      title: "Child permissions",
+      body: "Retained child",
+      sha: "b".repeat(40),
+    });
     expect((await read("knowledge", wikiID)).relationships).toContainEqual({
       source: "knowledge",
       id: childID,
@@ -196,22 +231,24 @@ test("weighted indexed research finds current specs, typos, references and relat
     await db.client`UPDATE kabiro.ticket SET trashed_at=now() WHERE id=${o.ticketID}`;
     expect((await search("Unicode")).some((h) => h.id === o.ticketID)).toBe(false);
     await expect(read("ticket", o.ticketID)).rejects.toThrow("unavailable");
-    const stranger = uid();
+    const stranger = crypto.randomUUID();
     await db.client`INSERT INTO auth."user"(id,name,email) VALUES(${stranger},'Stranger',${`${stranger}@test.local`})`;
     await expect(searchResearch(db, o.projectID, stranger, "Invoice")).rejects.toThrow(
       "Project not found",
     );
   });
-}, 60000);
+}, 60_000);
 
 test("exact-commit code reads share caches, reject secrets and recheck developer access", async () => {
   await withResearchDb(async ({ db, o }) => {
-    const sha = "b".repeat(40),
-      blob = "c".repeat(40),
-      contractBlob = "d".repeat(40),
-      lockBlob = "e".repeat(40),
-      dockerBlob = "f".repeat(40),
-      astroBlob = "a".repeat(40);
+    const [sha, blob, contractBlob, lockBlob, dockerBlob, astroBlob] = [
+      "b",
+      "c",
+      "d",
+      "e",
+      "f",
+      "a",
+    ].map((c) => c.repeat(40)) as [string, string, string, string, string, string];
     const astroPath = "apps/web/src/pages/forms-preview/drafts/[version].astro";
     const astro = "---\nconst version = Astro.params.version;\n---\n<h1>{version}</h1>";
     const lockfile = `lockfileVersion: '9.0'\nastro: 7.0.6\n${"package: dependency\n".repeat(24000)}`;
@@ -254,10 +291,10 @@ test("exact-commit code reads share caches, reject secrets and recheck developer
       null,
       2,
     );
-    let inventories = 0,
-      reads = 0;
-    const api = "https://forge.test/api/v1",
-      owner = "kabiro";
+    let inventories = 0;
+    let reads = 0;
+    const api = "https://forge.test/api/v1";
+    const owner = "kabiro";
     await db.client`UPDATE kabiro.project SET repository_url=${`${new URL(api).origin}/${owner}/owned-code.git`} WHERE id=${o.projectID}`;
     const envKeys = [
       "KABIRO_FORGEJO_API_URL",
@@ -301,6 +338,7 @@ test("exact-commit code reads share caches, reject secrets and recheck developer
     for (const [k, v] of prev)
       if (v === undefined) delete Bun.env[k];
       else Bun.env[k] = v;
+
     const readCode = (path: string, lineCount = 1, startLine = 1) =>
       ctrl.code(o.projectID, { commitSha: sha, path, startLine, lineCount }, o.userID);
     const readPaths = (q: string, ref?: string) => ctrl.codePaths(o.projectID, q, o.userID, ref);
@@ -370,13 +408,15 @@ test("exact-commit code reads share caches, reject secrets and recheck developer
     ])
       await expect(op()).rejects.toThrow("Developer access required");
   });
-}, 60000);
+}, 60_000);
 
 test("Epic confirmation is atomic, versioned and replayable; converts intent and starts no work", async () => {
   await withResearchDb(async ({ db, o }) => {
-    const origin = uid(),
-      entryID = uid(),
-      convID = uid();
+    const [origin, entryID, convID] = [
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+    ];
     await db.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by) VALUES(${origin},${o.projectID},'Complete invoice workflow','ready',${o.userID})`;
     await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by,mode) VALUES(${convID},${o.projectID},${origin},${o.userID},'plan')`;
     const req = {
@@ -410,11 +450,11 @@ test("Epic confirmation is atomic, versioned and replayable; converts intent and
     await db.client`INSERT INTO kabiro.conversation_entry(id,conversation_id,ordinal,kind,actor,mode,body,payload)
       VALUES(${entryID},${convID},1,'requirement','project-agent','plan','Review proposed work',${JSON.stringify({ epicProposal: proposal, base: { id: origin, version: 1, documentId: null, revisionId: null } })}::jsonb)`;
     const confirm = createEpicConfirmation(db);
-    const input = { commandId: uid(), proposal };
+    const input = { commandId: crypto.randomUUID(), proposal };
     const active = await createAgentTurnStore(db).admit(
       {
         kind: "project-message",
-        commandId: uid(),
+        commandId: crypto.randomUUID(),
         projectId: o.projectID,
         ticketId: origin,
         conversationId: convID,
@@ -439,7 +479,9 @@ test("Epic confirmation is atomic, versioned and replayable; converts intent and
         },
       }),
     ).rejects.toThrow("cannot cycle");
-    await expect(confirm(uid(), entryID, o.userID, input)).rejects.toThrow("Project not found");
+    await expect(confirm(crypto.randomUUID(), entryID, o.userID, input)).rejects.toThrow(
+      "Project not found",
+    );
     await db.client`UPDATE kabiro.ticket SET version=2 WHERE id=${origin}`;
     await expect(confirm(o.projectID, entryID, o.userID, input)).rejects.toThrow(
       "originating Ticket changed",
@@ -519,12 +561,11 @@ test("Epic confirmation is atomic, versioned and replayable; converts intent and
       }),
     ).rejects.toThrow("another decision");
   });
-}, 60000);
+}, 60_000);
 
 test("Epic confirmation keeps an implemented origin and its admitted scope without starting member work", async () => {
   await withResearchDb(async ({ db, o }) => {
-    const convID = uid(),
-      entryID = uid();
+    const [convID, entryID] = [crypto.randomUUID(), crypto.randomUUID()];
     const req = {
       summary: "Invoice work",
       acceptanceCriteria: ["Observable invoice outcome"],
@@ -556,7 +597,7 @@ test("Epic confirmation keeps an implemented origin and its admitted scope witho
     await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by,mode) VALUES(${convID},${o.projectID},${o.ticketID},${o.userID},'plan')`;
     await db.client`INSERT INTO kabiro.conversation_entry(id,conversation_id,ordinal,kind,actor,mode,body,payload) VALUES(${entryID},${convID},1,'requirement','project-agent','plan','Review proposed work',${JSON.stringify({ epicProposal: proposal, base: { id: o.ticketID, version: 1, documentId: null, revisionId: o.revisionID } })}::jsonb)`;
     const res = await createEpicConfirmation(db)(o.projectID, entryID, o.userID, {
-      commandId: uid(),
+      commandId: crypto.randomUUID(),
       proposal,
     });
     expect(
@@ -584,13 +625,15 @@ test("Epic confirmation keeps an implemented origin and its admitted scope witho
       await db.client`SELECT id FROM kabiro.change WHERE project_id=${o.projectID}`,
     ).toHaveLength(1);
   });
-}, 60000);
+}, 60_000);
 
 test("draft Epic confirmation remains personal and handles an empty reused-Ticket set", async () => {
   await withResearchDb(async ({ db, o }) => {
-    const otherID = uid(),
-      convID = uid(),
-      entryID = uid();
+    const [otherID, convID, entryID] = [
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+    ];
     await db.client`INSERT INTO auth."user"(id,name,email) VALUES(${otherID},'Other contributor',${`${otherID}@test.local`})`;
     await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${o.projectID},${otherID},'developer',${o.userID})`;
     const proposal: EpicProposal = {
@@ -612,7 +655,7 @@ test("draft Epic confirmation remains personal and handles an empty reused-Ticke
     await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,created_by,mode) VALUES(${convID},${o.projectID},${o.userID},'plan')`;
     await db.client`INSERT INTO kabiro.conversation_entry(id,conversation_id,ordinal,kind,actor,mode,body,payload) VALUES(${entryID},${convID},1,'requirement','project-agent','plan','Review',${JSON.stringify({ epicProposal: proposal })}::jsonb)`;
     const confirm = createEpicConfirmation(db);
-    const input = { commandId: uid(), proposal };
+    const input = { commandId: crypto.randomUUID(), proposal };
     await expect(confirm(o.projectID, entryID, otherID, input)).rejects.toMatchObject({
       code: "not-found",
     });
@@ -634,4 +677,235 @@ test("draft Epic confirmation remains personal and handles an empty reused-Ticke
       await db.client`SELECT id FROM kabiro.change WHERE ticket_id=ANY(${saved.ticketIds}::uuid[])`,
     ).toHaveLength(0);
   });
-}, 60000);
+}, 60_000);
+
+test("Build freezes only authorized active Project Knowledge in its exact dispatch input", async () => {
+  await withOwnedResource(fixture, async (owned) => {
+    const [revisionID, outsiderID] = [crypto.randomUUID(), crypto.randomUUID()];
+    const { projectId: otherProjectID } = await seedProjectGraph(owned.database.client, {
+      existingUserId: owned.userID,
+      projectName: "Other Project",
+      membership: false,
+    });
+    await owned.database.client`INSERT INTO auth."user"(id,name,email,email_verified)
+      VALUES(${outsiderID},'Unrelated Project reader',${`knowledge-outsider-${outsiderID}@kabiro.local`},true)`;
+    const pageID = await seedKnowledgePage(owned.database.client, {
+      projectId: owned.projectID,
+      userId: owned.userID,
+      slug: `page-active-${crypto.randomUUID()}`,
+      title: "Starter preview",
+      body: "The starter preview uses the declared web App.",
+    });
+    const archivedID = await seedKnowledgePage(owned.database.client, {
+      projectId: owned.projectID,
+      userId: owned.userID,
+      slug: `page-archived-${crypto.randomUUID()}`,
+      title: "Starter preview",
+      body: "ARCHIVED MUST NOT ENTER BUILD",
+      state: "archived",
+    });
+    const otherPageID = await seedKnowledgePage(owned.database.client, {
+      projectId: otherProjectID,
+      userId: owned.userID,
+      slug: `page-other-${crypto.randomUUID()}`,
+      title: "Starter preview",
+      body: "OTHER PROJECT MUST NOT ENTER BUILD",
+    });
+    try {
+      const revisions = JSON.stringify([
+        {
+          id: revisionID,
+          ordinal: 1,
+          kind: "human",
+          title: "Starter preview",
+          body: "The starter preview uses the declared web App.",
+          sourceCommitSha: "a".repeat(40),
+          citations: [],
+          generationId: null,
+          createdBy: owned.userID,
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+      await owned.database
+        .client`UPDATE kabiro.knowledge_page SET current_revision_id = ${revisionID}, revisions = ${revisions}::jsonb WHERE id = ${pageID}`;
+      const admission = createChangeAdmission(owned.database, buildModelID);
+      const request = {
+        kind: "change-prompt" as const,
+        commandId: crypto.randomUUID(),
+        text: "Explain the starter preview without changing files",
+      };
+      const turn = await admission.admit(owned.changeID, owned.userID, request);
+      const intent = await admission.intent(turn.turn.id);
+      expect(intent.text).toContain(pageID);
+      expect(intent.text).toContain(revisionID);
+      expect(intent.text).toContain("The starter preview uses the declared web App.");
+      expect(intent.text).not.toContain("ARCHIVED MUST NOT ENTER BUILD");
+      expect(intent.text).not.toContain("OTHER PROJECT MUST NOT ENTER BUILD");
+      expect(intent.text).toContain("without editing files");
+      await owned.database
+        .client`UPDATE kabiro.knowledge_page SET current_body = 'Replaced knowledge' WHERE id = ${pageID}`;
+      await admission.admit(owned.changeID, owned.userID, request);
+      expect((await admission.intent(turn.turn.id)).text).toBe(intent.text);
+      await expect(
+        admission.admit(owned.changeID, outsiderID, { ...request, commandId: crypto.randomUUID() }),
+      ).rejects.toMatchObject({ status: 404 });
+    } finally {
+      await owned.database.client.begin(async (sql) => {
+        await sql`SET LOCAL session_replication_role = 'replica'`;
+        await sql`DELETE FROM kabiro.knowledge_page WHERE id IN (${pageID}, ${archivedID}, ${otherPageID})`;
+        await sql`DELETE FROM kabiro.project WHERE id = ${otherProjectID}`;
+        await sql`DELETE FROM auth."user" WHERE id = ${outsiderID}`;
+      });
+    }
+  });
+});
+
+test("Build context excludes unmatched Knowledge without dropping approved scope or on-demand access", async () => {
+  await withOwnedResource(fixture, async (owned) => {
+    const context = (projectId: string, query: string) =>
+      owned.database.client.begin((sql) => buildKnowledgeContext(sql, projectId, query));
+    try {
+      for (let index = 0; index < 10; index++) {
+        await seedKnowledgePage(owned.database.client, {
+          projectId: owned.projectID,
+          userId: owned.userID,
+          slug: `unrelated-${index}`,
+          title: "Botanical inventory",
+          body: "Orchids and ferns. ".repeat(200),
+          generatedBody: "Orchids",
+        });
+      }
+      const empty = await context(owned.projectID, "invoice validation");
+      expect(empty).not.toContain("Botanical");
+      expect(empty).toContain("No matching");
+      expect(empty).toContain("search/read");
+      expect(await context(owned.projectID, "")).not.toContain("Botanical");
+
+      const pageID = await seedKnowledgePage(owned.database.client, {
+        projectId: owned.projectID,
+        userId: owned.userID,
+        slug: "invoice-validation",
+        title: "Invoice validation",
+        body: "Reject a negative invoice amount.",
+        generatedBody: "Invoice validation",
+      });
+      const selected = await context(owned.projectID, "invoice validation");
+      expect(selected).toContain(pageID);
+      expect(selected).toContain("Reject a negative invoice amount.");
+      expect(selected).not.toContain("Botanical");
+      expect(Buffer.byteLength(selected)).toBeLessThan(2_000);
+
+      await seedKnowledgePage(owned.database.client, {
+        projectId: owned.projectID,
+        userId: owned.userID,
+        slug: "deep-rules",
+        title: "Rules",
+        body: `${"Orchids and ferns. ".repeat(400)} Invoice validation rejects negative amounts.`,
+        generatedBody: "Rules",
+      });
+      expect(await context(owned.projectID, "invoice validation")).toContain("negative amounts");
+
+      await seedKnowledgePage(owned.database.client, {
+        projectId: owned.projectID,
+        userId: owned.userID,
+        slug: "unrelated-operations",
+        title: "Kabiro infrastructure",
+        body: "IRRELEVANT BOILERPLATE Kabiro commit push checkout",
+        generatedBody: "Operations",
+      });
+      const adm = createChangeAdmission(owned.database, buildModelID);
+      const admitted = await adm.admit(owned.changeID, owned.userID, {
+        kind: "change-start",
+        commandId: crypto.randomUUID(),
+      });
+      const intent = await adm.intent(admitted.turn.id);
+      expect(intent.text).toContain("Approved");
+      expect(intent.text).toContain("Do not commit");
+      expect(intent.text).not.toContain("Botanical");
+      expect(intent.text).not.toContain("IRRELEVANT BOILERPLATE");
+      expect(await context(crypto.randomUUID(), "invoice validation")).not.toContain(pageID);
+    } finally {
+      await owned.database
+        .client`DELETE FROM kabiro.knowledge_page WHERE project_id=${owned.projectID}`;
+    }
+  });
+});
+
+describe("Coding project research sources", () => {
+  test("Coding reads the same Project sources, pages exact versions and rejects changed scope or access", async () => {
+    await withOwnedResource(fixture, async (owned) => {
+      let allowed = true;
+      const tools = projectResearchTools(owned.database, {
+        projectID: owned.projectID,
+        userID: owned.userID,
+        signal: new AbortController().signal,
+        authorize: async () => {
+          if (!allowed) throw new Error("Owned execution was revoked");
+        },
+      });
+      const search = must(
+        tools.find((t) => t.name === "search_project"),
+        "search_project",
+      );
+      const read = must(
+        tools.find((t) => t.name === "read_project"),
+        "read_project",
+      );
+      const pageID = await seedKnowledgePage(owned.database.client, {
+        projectId: owned.projectID,
+        userId: owned.userID,
+        slug: "research-marker",
+        title: "Exact research marker",
+        body: `An exact research marker. ${"Authorized retained reference. ".repeat(1000)}`,
+        sha: "b".repeat(40),
+      });
+      try {
+        const results = JSON.parse((await search.run({ query: "Exact research marker" })).content);
+        expect(results).toEqual(
+          await searchResearch(
+            owned.database,
+            owned.projectID,
+            owned.userID,
+            "Exact research marker",
+          ),
+        );
+        expect(results).toContainEqual(
+          expect.objectContaining({ id: pageID, source: "knowledge" }),
+        );
+        const first = JSON.parse((await read.run({ source: "knowledge", id: pageID })).content);
+        expect(first).toEqual(
+          await readResearch(owned.database, owned.projectID, owned.userID, "knowledge", pageID),
+        );
+        expect(first.nextOffset).toBe(16000);
+        await expect(read.run({ source: "knowledge", id: pageID, offset: 16000 })).rejects.toThrow(
+          "expectedVersion",
+        );
+        await expect(
+          read.run({ source: "knowledge", id: pageID, projectID: crypto.randomUUID() }),
+        ).rejects.toThrow();
+        await expect(read.run({ source: "knowledge", id: crypto.randomUUID() })).rejects.toThrow(
+          "unavailable",
+        );
+        await owned.database
+          .client`UPDATE kabiro.knowledge_page SET version=version+1 WHERE id=${pageID}`;
+        await expect(
+          read.run({
+            source: "knowledge",
+            id: pageID,
+            offset: 16000,
+            expectedVersion: first.version,
+          }),
+        ).rejects.toThrow("changed");
+        allowed = false;
+        await expect(search.run({ query: "Exact research marker" })).rejects.toThrow("revoked");
+        allowed = true;
+        await owned.database
+          .client`DELETE FROM kabiro.project_membership WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
+        await expect(read.run({ source: "knowledge", id: pageID })).rejects.toThrow();
+      } finally {
+        await owned.database
+          .client`DELETE FROM kabiro.knowledge_page WHERE id=${pageID} AND project_id=${owned.projectID}`;
+      }
+    });
+  });
+});

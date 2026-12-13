@@ -74,8 +74,6 @@ const WIKI_GENERATION_FAILURE_KEYS = {
     "knowledge.wikiFailureHumanEditConflict",
   "The Wiki result did not match its required format. Saved pages are retained; retry the update.":
     "knowledge.wikiFailureStructuredFormat",
-  "The Wiki plan did not cover essential reader guidance. Saved pages are retained; retry the update.":
-    "knowledge.wikiFailureTopicCoverage",
   "The Wiki topic plan contains invalid or repeated topics or references. Saved pages are retained; retry the update.":
     "knowledge.wikiFailureTopicPlan",
   "A Wiki draft did not pass source and quality checks. Saved pages are retained; retry the update.":

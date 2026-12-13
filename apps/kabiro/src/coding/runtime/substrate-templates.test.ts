@@ -429,11 +429,35 @@ describe("native Actor template rendering and resources", () => {
       f.bootstrap.entryTokens[name] = "";
       expect(() => render(f)).toThrow(`Native Project entry token is missing: ${name}`);
     }
-    for (const name of ["kabiro-state", "kabiro-public", "kabiro-skills"]) {
+    for (const name of [
+      "kabiro-state",
+      "kabiro-public",
+      "kabiro-skills",
+      "kabiro-tools",
+      "kabiro-trust",
+      "kabiro-identity",
+    ]) {
       const f = fixture();
       f.project.volumes.push({ name, durableDir: {} });
       expect(() => render(f)).toThrow("belong to Kabiro control");
     }
+    const fImg = fixture();
+    const depImage = img("deps-store", "d");
+    fImg.project.volumes.push({ name: "deps-store", image: { reference: depImage } });
+    fImg.project.containers[0]?.volumeMounts?.push({
+      name: "deps-store",
+      mountPath: "/opt/deps-store",
+    });
+    const tImg = render(fImg);
+    expect(tImg.volumes).toContainEqual({ name: "source", durableDir: {} });
+    expect(tImg.volumes).toContainEqual({ name: "deps-store", image: { reference: depImage } });
+    expect(ctr(tImg, "work").volumeMounts).toContainEqual({
+      name: "deps-store",
+      mountPath: "/opt/deps-store",
+    });
+    const fSrcImg = fixture();
+    fSrcImg.project.volumes[0] = { name: "source", image: { reference: depImage } };
+    expect(() => render(fSrcImg)).toThrow("durable directory");
     for (const mp of "/opt/kabiro-tools /opt/kabiro-tools/usr /run/kabiro-public /run/kabiro-public/trust.pem /run/kabiro-skills /run/kabiro-skills/admitted".split(
       " ",
     )) {

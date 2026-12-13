@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import imagePins from "../../deploy/helm/kabiro/image-pins.json";
 import { bootstrapOpenBao } from "../../scripts/kabiro/openbao-bootstrap";
+import { withMockHttpServer } from "./integration-helpers";
 
 const identitySchema = z
   .object({
@@ -29,21 +30,21 @@ export async function localOpenBao(stateDirectory: string) {
   });
   if (existing && !existing.isFile()) throw new Error("Invalid OpenBao identity file");
   if (!existing) {
-    const listener = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-    try {
-      await writeFile(
-        identityFile,
-        JSON.stringify({
-          owner: crypto.randomUUID(),
-          port: listener.port,
-          uid: process.getuid?.() ?? 0,
-          gid: process.getgid?.() ?? 0,
-        }),
-        { mode: 0o600, flag: "wx" },
-      );
-    } finally {
-      await listener.stop(true);
-    }
+    await withMockHttpServer(
+      () => new Response(),
+      async ({ server }) => {
+        await writeFile(
+          identityFile,
+          JSON.stringify({
+            owner: crypto.randomUUID(),
+            port: server.port,
+            uid: process.getuid?.() ?? 0,
+            gid: process.getgid?.() ?? 0,
+          }),
+          { mode: 0o600, flag: "wx" },
+        );
+      },
+    );
   }
   const identity = identitySchema.parse(JSON.parse(await readFile(identityFile, "utf8")));
   // Older identities retain their original root profile. Do not silently chown

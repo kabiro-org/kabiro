@@ -381,13 +381,8 @@
     z-index: var(--layer-menu);
     top: calc(100% + var(--space-1-5));
     padding: var(--popover-padding);
-    border: 1px solid var(--glass-border);
     border-radius: var(--popover-radius);
     color: var(--color-ink);
-    background-color: var(--material-popover);
-    background-image: var(--glass-sheen);
-    box-shadow: var(--shadow-float);
-    backdrop-filter: var(--backdrop-popover);
     animation: glass-materialize var(--duration-normal) var(--ease-enter);
   }
 
@@ -412,6 +407,7 @@
   }
 
   .workspace-window {
+    @apply glass-window;
     position: relative;
     display: flex;
     width: 100%;
@@ -421,12 +417,6 @@
     margin: 0;
     flex-direction: column;
     overflow: hidden;
-    border: 1px solid var(--glass-border);
-    border-radius: var(--radius-window);
-    color: var(--color-ink);
-    background: var(--material-window);
-    box-shadow: var(--shadow-window);
-    backdrop-filter: var(--backdrop-window);
     animation: window-in var(--duration-normal) var(--ease-enter);
   }
 
@@ -464,11 +454,6 @@
   .workspace-window-ide .workspace-view-body:not(.runtime-pane-body) {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: max-content minmax(0, 1fr);
-  }
-
-  .workspace-window-agents .workspace-view-body,
-  .workspace-window-inbox .workspace-view-body {
-    grid-template-columns: 1fr;
   }
 
   .agents-workspace,

@@ -25,6 +25,7 @@ import {
   openRepositoryDocumentSchema,
   repositoryDocumentsSchema,
 } from "./contracts";
+import { kabiroForgeSource } from "./forge-source";
 import { generateWiki } from "./generation-agent";
 import { executeWikiGeneration } from "./generation-execution";
 import type { WikiGenerationInput } from "./generation-prompts";
@@ -38,8 +39,8 @@ import {
   mutateProjectKnowledgeState,
   parseKnowledgeState,
   pruneKnowledgeState,
-  readProjectKnowledgeState,
   type RepositoryReader,
+  readProjectKnowledgeState,
 } from "./repository-source";
 
 export function createKnowledgeController(
@@ -253,7 +254,7 @@ export function createKnowledgeController(
       if (id) void runGeneration(id);
       return this.generation(projectID);
     },
-    async reconcile(projectID?: string) {
+    async reconcile(projectID?: string): Promise<boolean> {
       const db = database.db;
       const member = db
         .select({ userId: projectMembership.userId })
@@ -270,6 +271,9 @@ export function createKnowledgeController(
       const projects = await db
         .select({
           id: projectTable.id,
+          repositoryUrl: projectTable.repositoryUrl,
+          defaultBranch: projectTable.defaultBranch,
+          knowledgeState: projectTable.knowledgeState,
           userId: expression<string | null>`coalesce((${member}),(${admin}))`,
         })
         .from(projectTable)
@@ -282,14 +286,30 @@ export function createKnowledgeController(
           ),
         )
         .orderBy(asc(projectTable.id));
+      let worked = false;
       for (const project of projects) {
         if (!project.userId) continue;
+        const state = parseKnowledgeState(project.knowledgeState);
+        if (
+          state.generations.some((entry) => entry.state === "pending" || entry.state === "running")
+        ) {
+          continue;
+        }
         try {
-          await this.generate(project.id, project.userId, true);
+          const forgeRepo = kabiroForgeSource(project.repositoryUrl, apiURL, owner, publicURL);
+          const branch = await repositoryReader.getDefaultBranch(forgeRepo);
+          if (branch.name !== project.defaultBranch) continue;
+          if (state.generations.some((entry) => entry.sourceCommitSha === branch.headSha)) {
+            continue;
+          }
+          const beforeId = latestKnowledgeGeneration(state.generations)?.id;
+          const after = await this.generate(project.id, project.userId, true);
+          if (after && after.id !== beforeId) worked = true;
         } catch {
           /* A repository/access failure is retried on the next bounded reconciliation. */
         }
       }
+      return worked;
     },
     async generation(projectID: string) {
       const state = await readProjectKnowledgeState(database.db, projectID);

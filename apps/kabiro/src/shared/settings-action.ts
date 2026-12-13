@@ -1,0 +1,91 @@
+import { createSignal, onCleanup } from "solid-js";
+import { plainErrorMessage } from "./command-error";
+
+export function readableSettingsError(cause: unknown, fallback: string): string {
+  return cause instanceof Error ? plainErrorMessage(cause.message) : fallback;
+}
+
+/**
+ * Shared busy / error / notice / disposal primitive for Kabiro settings panels.
+ */
+export function createSettingsAction(defaults?: { fallbackError?: string }) {
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal("");
+  const [notice, setNotice] = createSignal("");
+  let disposed = false;
+
+  onCleanup(() => {
+    disposed = true;
+  });
+
+  const isAlive = (isCurrent?: () => boolean) => !disposed && (isCurrent ? isCurrent() : true);
+
+  function reset() {
+    setError("");
+    setNotice("");
+  }
+
+  async function run<R = void>(
+    operation: () => Promise<R>,
+    options: {
+      notice?: string | ((result: R) => string | undefined);
+      fallbackError?: string;
+      isCurrent?: () => boolean;
+      onError?: (cause: unknown, message: string) => void;
+      onFinally?: () => void;
+    } = {},
+  ): Promise<{ ok: true; value: R } | { ok: false }> {
+    if (busy() || disposed) return { ok: false };
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const value = await operation();
+      if (isAlive(options.isCurrent)) {
+        const message =
+          typeof options.notice === "function" ? options.notice(value) : options.notice;
+        if (message) setNotice(message);
+      }
+      return { ok: true, value };
+    } catch (cause) {
+      if (isAlive(options.isCurrent)) {
+        const message = readableSettingsError(
+          cause,
+          options.fallbackError ?? defaults?.fallbackError ?? "The action could not be completed.",
+        );
+        setError(message);
+        options.onError?.(cause, message);
+      }
+      return { ok: false };
+    } finally {
+      if (!disposed) setBusy(false);
+      options.onFinally?.();
+    }
+  }
+
+  return {
+    busy,
+    error,
+    notice,
+    disposed: () => disposed,
+    reset,
+    clearError: () => {
+      if (!disposed) setError("");
+    },
+    setError: (message: string) => {
+      if (!disposed) {
+        setNotice("");
+        setError(message);
+      }
+    },
+    setNotice: (message: string) => {
+      if (!disposed) {
+        setError("");
+        setNotice(message);
+      }
+    },
+    run,
+  };
+}
+
+export type SettingsAction = ReturnType<typeof createSettingsAction>;

@@ -1,33 +1,17 @@
 import { expect, test } from "bun:test";
 import type { SubstrateBrowserRelay } from "#runtime-kubernetes/substrate-browser-client";
-import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { createBuildBrowserController } from "../../apps/kabiro/src/agents/agent/browser-controller";
 import { classifyBrowserFailure } from "../../apps/kabiro/src/agents/agent/browser-controller-session";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createSubstrateBrowsers } from "../../apps/kabiro/src/coding/runtime/api";
-import { substrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { computeAllocationIn } from "../../apps/kabiro/src/platform/usage/policy";
-import { substrateFixture } from "../fixtures/substrate";
+import { withOwnedResource } from "../fixtures/integration-helpers";
+import {
+  createMockBrowserSubstrateRpc,
+  prepareSubstrateBrowserRuntime,
+  substrateFixture,
+} from "../fixtures/substrate";
 
-type MockMetadata = {
-  name?: string | undefined;
-  atespace?: string | undefined;
-  uid: string;
-  version: string;
-  createTime: string;
-};
-type MockResource = {
-  metadata: MockMetadata;
-  status?: Record<string, unknown> | undefined;
-  [key: string]: unknown;
-};
-type MockRpcInput = {
-  actor?: { name?: string; metadata?: Partial<MockMetadata>; [key: string]: unknown };
-  actorTemplate?: { name?: string; metadata?: Partial<MockMetadata>; [key: string]: unknown };
-  options?: { uid?: string; version?: string };
-  [key: string]: unknown;
-};
 type BrowserFixture = Awaited<ReturnType<typeof ownedBrowser>>;
 
 const uid = () => crypto.randomUUID();
@@ -35,157 +19,20 @@ const uid = () => crypto.randomUUID();
 async function ownedBrowser() {
   const f = await substrateFixture("a".repeat(40), "ticket");
   const sql = f.database.client;
-  const calls: { method: string; input: MockRpcInput }[] = [];
-  let parent: MockResource | undefined;
-  let template: MockResource | undefined;
-  let actor: MockResource | undefined;
   let relay: SubstrateBrowserRelay | undefined;
-  const tweaks: { before?: (method: string, input: MockRpcInput) => Promise<void> } = {};
-  const clock = async () => {
-    const [row] = await sql<{ at: string }[]>`SELECT clock_timestamp()::text AS at`;
-    if (!row) throw new Error("Clock row missing");
-    return new Date(row.at).toISOString();
-  };
-  const rpc = async (method: string, rawInput: unknown): Promise<unknown> => {
-    const input = (rawInput ?? {}) as MockRpcInput;
-    await tweaks.before?.(method, input);
-    calls.push({ method, input: structuredClone(input) });
-    const targetName =
-      input.actor?.name ??
-      input.actor?.metadata?.name ??
-      input.actorTemplate?.name ??
-      input.actorTemplate?.metadata?.name ??
-      "";
-    const browser = /^(?:browser|preview-browser)-/.test(targetName);
-    let value: unknown;
-    if (method === "GetAtespace") value = f.space;
-    else if (method === "GetActorTemplate") {
-      value = browser ? template : f.template;
-      if (!value) throw new SubstrateRPCError("NotFound", "absent");
-    } else if (method === "GetActorEgressPolicy") {
-      value = {
-        metadata: {
-          name: "default",
-          atespace: f.atespace,
-          uid: uid(),
-          version: "1",
-          createTime: await clock(),
-        },
-        rules: [{ tlsPassthrough: { hostnames: ["kabiro.test"], ports: { numbers: [443] } } }],
-      };
-    } else if (method === "GetActor") {
-      value = browser ? actor : parent;
-      if (!value) throw new SubstrateRPCError("NotFound", "absent");
-    } else if (method === "CreateActorTemplate") {
-      template = {
-        ...input.actorTemplate,
-        metadata: {
-          ...input.actorTemplate?.metadata,
-          uid: uid(),
-          version: "1",
-          createTime: await clock(),
-        },
-      };
-      value = template;
-    } else if (method === "CreateActor") {
-      if (!browser) parent = (await f.createdActor()) as MockResource;
-      else {
-        actor = {
-          ...input.actor,
-          metadata: {
-            ...input.actor?.metadata,
-            uid: uid(),
-            version: "1",
-            createTime: await clock(),
-          },
-          status: { state: "ACTOR_STATE_SUSPENDED" },
-        };
-      }
-      value = browser ? actor : parent;
-    } else if (method === "ResumeActor") {
-      const target = browser ? actor : parent;
-      if (!target) throw new SubstrateRPCError("NotFound", "absent");
-      target.metadata.version = "2";
-      target.status = {
-        state: "ACTOR_STATE_RUNNING",
-        workerAssignment: { sandboxRuntime: f.config.runtime },
-      };
-      value = { actor: target };
-    } else if (method === "DeleteActor") {
-      if (!actor) throw new SubstrateRPCError("NotFound", "absent");
-      actor = undefined;
-      value = {};
-    } else if (method === "DeleteActorTemplate") {
-      if (!template) throw new SubstrateRPCError("NotFound", "absent");
-      template = undefined;
-      value = {};
-    } else throw new Error(`Unexpected native operation ${method}`);
-    return structuredClone(value);
-  };
+  const { rpc, templates, actors, calls, tweaks } = createMockBrowserSubstrateRpc(f);
   try {
-    await f.controller(rpc);
-    const [provision] = await sql<{ configuration: Record<string, unknown> }[]>`
-      SELECT provision_intent->'configuration' AS configuration FROM kabiro.runtime_attempt WHERE workspace_id=${f.workspaceID} AND provision_intent IS NOT NULL`;
-    if (!provision) throw new Error("Workspace provision missing");
-    const { projectID: _project, ...configuration } = provision.configuration;
-    const installation = substrateInstallationConfiguration(configuration);
-    const store = createAgentTurnStore(f.database);
-    const [approval] = await sql<{ revision: string }[]>`
-      SELECT ticket.approved_requirement_revision_id AS revision FROM kabiro.change change
-      JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id AND ticket.approved_requirement_revision_id=change.approved_requirement_revision_id WHERE change.id=${f.changeID}`;
-    if (!approval) throw new Error("Requirement approval missing");
-    const { turn } = await store.admit(
-      {
-        kind: "change-start",
-        commandId: uid(),
-        projectId: f.projectID,
-        ticketId: f.ticketID,
-        changeId: f.changeID,
-        createdBy: f.userID,
-        conversationId: null,
-      },
-      {
-        mode: "build",
+    const { installation, admitTurn, bindReadyTurn, wireHubAppInspection } =
+      await prepareSubstrateBrowserRuntime(f, rpc, {
         modelId: "owned-browser-model",
-        skillRevisionIds: [],
-        requiredSkillRevisionIds: [],
-        conversationVersion: null,
-        requirementRevisionId: approval.revision,
-      },
-    );
-    const agentSessionID = `ses_owned_${turn.id.replaceAll("-", "")}`;
-    await sql`UPDATE kabiro.agent_turn
-      SET coding_session_id=${agentSessionID},coding_prompt_id=${`msg_${turn.id.replaceAll("-", "")}`},coding_runtime_attempt_id=NULL,
-        meta=meta || jsonb_build_object('codingPromptText','Inspect native App','codingBootstrap',true,'codingSessionTitle','Owned browser','codingIntentCreatedAt',COALESCE(meta->>'codingIntentCreatedAt',now()::text))
-      WHERE id=${turn.id} AND change_id=${f.changeID}`;
-    const claimed = await store.claimPending(turn.id);
-    if (!claimed?.ownerToken) throw new Error("Owned browser turn lease missing");
-    const ownerToken = claimed.ownerToken;
+        sessionPrefix: "ses_owned",
+        promptText: "Inspect native App",
+        sessionTitle: "Owned browser",
+      });
+    const { turn, ownerToken, agentSessionID } = await admitTurn(false);
     await f.execution(rpc).start(f.userID);
-    await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${f.attemptID}`;
-    await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${turn.id}`;
-    await sql`UPDATE kabiro.change SET
-      session_runtime_attempt_id=${f.attemptID},opencode_session_id=${agentSessionID},session_state='starting',session_created_by=${f.userID},session_updated_at=now(),session_active_turn_id=${turn.id},
-      meta=meta || jsonb_build_object('sessionCreatedAt', now()::text, 'sessionNativeSessionConfirmedAt', now()::text)
-      WHERE id=${f.changeID}`;
-    expect(await store.beginDispatch(turn.id, ownerToken)).not.toBeNull();
-    f.hub.hasAppChannel = (_attempt, name) => name === "app";
-    f.hub.parentOperation = async (_attempt, op, beforeSend) => {
-      await beforeSend?.(() => {});
-      const req = JSON.parse(String(op["data"]));
-      return {
-        data: JSON.stringify({
-          sessionId: req.sessionId,
-          turnId: turn.id,
-          runtimeAttemptId: f.attemptID,
-          generation: 1,
-          app: req.call.arguments.app,
-          headCommit: "a".repeat(40),
-          workingTreeModified: false,
-          observedAt: new Date().toISOString(),
-        }),
-      };
-    };
+    expect(await bindReadyTurn(turn, ownerToken, agentSessionID)).not.toBeNull();
+    wireHubAppInspection(turn.id);
     const emitted: string[] = [];
     const makeNative = () =>
       createSubstrateBrowsers(f.database, f.hub, "owned-browser-secret", installation, {
@@ -228,6 +75,7 @@ async function ownedBrowser() {
     const auth = await controller.authorize(grant.sessionID, `Bearer ${grant.bearer}`);
     if (!auth) throw new Error("Owned Browser authorization unavailable");
     calls.length = 0;
+    const isBrowserName = (name: string) => /^(?:browser|preview-browser)-/.test(name);
     return {
       ...f,
       sql,
@@ -244,8 +92,8 @@ async function ownedBrowser() {
         if (!relay) throw new Error("Owned Browser relay missing");
         return relay;
       },
-      actor: () => actor,
-      template: () => template,
+      actor: () => [...actors.values()].find((a) => isBrowserName(a.metadata.name)),
+      template: () => [...templates.values()].find((t) => isBrowserName(t.metadata.name)),
       count: (method: string) => calls.filter((c) => c.method === method).length,
       open: () =>
         controller.call(
@@ -266,14 +114,7 @@ async function ownedBrowser() {
 }
 
 const run = (name: string, fn: (f: BrowserFixture) => Promise<void>) =>
-  test(name, async () => {
-    const f = await ownedBrowser();
-    try {
-      await fn(f);
-    } finally {
-      await f.dispose();
-    }
-  });
+  test(name, () => withOwnedResource(ownedBrowser, fn));
 
 run(
   "native Browser provisions once, inspects App, tracks compute, and cleans up on closeTurn",

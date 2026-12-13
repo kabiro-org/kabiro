@@ -2,7 +2,6 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
-  check,
   foreignKey,
   index,
   integer,
@@ -60,17 +59,5 @@ export const usageOperation = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "usage_operation_user_id_fkey",
     }),
-    check(
-      "usage_operation_engine_check",
-      sql`${table.engine} = ANY (ARRAY['opencode'::text, 'mastra'::text])`,
-    ),
-    check(
-      "usage_operation_outcome_check",
-      sql`${table.outcome} = ANY (ARRAY['completed'::text, 'failed'::text, 'interrupted'::text, 'unknown'::text])`,
-    ),
-    check(
-      "usage_operation_purpose_check",
-      sql`${table.purpose} = ANY (ARRAY['coding'::text, 'research'::text, 'requirements'::text, 'wiki'::text, 'setup'::text, 'probe'::text, 'learning'::text])`,
-    ),
   ],
 );

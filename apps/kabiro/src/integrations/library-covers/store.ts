@@ -7,6 +7,37 @@ import { CommandError } from "../../shared/command-error";
 
 type LibraryKind = "skill" | "mcp";
 
+const coverInvalidationReturning = {
+  scope: libraryItem.scope,
+  projectId: libraryItem.projectId,
+  ownerId: libraryItem.ownerId,
+  projectGrants: libraryItem.projectGrants,
+} as const;
+
+async function notifyMCPCoverInvalidation(
+  sql: DatabaseTransaction,
+  kind: LibraryKind,
+  updated:
+    | {
+        scope: "system" | "project" | "personal";
+        projectId: string | null;
+        ownerId: string | null;
+        projectGrants: Record<string, unknown> | null;
+      }
+    | undefined,
+) {
+  if (kind !== "mcp" || !updated) return;
+  await notifyInvalidation(
+    sql,
+    mcpSourceInvalidationEvents({
+      scope: updated.scope,
+      projectId: updated.projectId,
+      ownerId: updated.ownerId,
+      grantedProjectIds: Object.keys(updated.projectGrants ?? {}),
+    }),
+  );
+}
+
 export async function libraryCoversIn(
   sql: DatabaseTransaction,
   kind: LibraryKind,
@@ -43,23 +74,8 @@ export async function initializeLibraryCoverIn(
     .where(
       and(eq(libraryItem.kind, kind), eq(libraryItem.id, libraryId), isNull(libraryItem.coverKey)),
     )
-    .returning({
-      scope: libraryItem.scope,
-      projectId: libraryItem.projectId,
-      ownerId: libraryItem.ownerId,
-      projectGrants: libraryItem.projectGrants,
-    });
-  if (kind === "mcp" && updated) {
-    await notifyInvalidation(
-      sql,
-      mcpSourceInvalidationEvents({
-        scope: updated.scope,
-        projectId: updated.projectId,
-        ownerId: updated.ownerId,
-        grantedProjectIds: Object.keys(updated.projectGrants ?? {}),
-      }),
-    );
-  }
+    .returning(coverInvalidationReturning);
+  await notifyMCPCoverInvalidation(sql, kind, updated);
 }
 
 // Callers authorize the owning library and hold its existing write lock.
@@ -98,22 +114,7 @@ export async function saveLibraryCoverIn(
       coverUpdatedBy: userId,
     })
     .where(and(eq(libraryItem.kind, kind), eq(libraryItem.id, input.libraryId)))
-    .returning({
-      scope: libraryItem.scope,
-      projectId: libraryItem.projectId,
-      ownerId: libraryItem.ownerId,
-      projectGrants: libraryItem.projectGrants,
-    });
-  if (kind === "mcp" && updated) {
-    await notifyInvalidation(
-      sql,
-      mcpSourceInvalidationEvents({
-        scope: updated.scope,
-        projectId: updated.projectId,
-        ownerId: updated.ownerId,
-        grantedProjectIds: Object.keys(updated.projectGrants ?? {}),
-      }),
-    );
-  }
+    .returning(coverInvalidationReturning);
+  await notifyMCPCoverInvalidation(sql, kind, updated);
   return { saved: true };
 }

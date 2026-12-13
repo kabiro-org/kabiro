@@ -1,2 +1,2 @@
-export type { DocumentEditor } from "./document-model";
+export { type DocumentEditor, localizedDocumentBlocks } from "./document-model";
 export { highlightedCode, markdownHTML } from "./markdown";

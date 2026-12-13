@@ -1,5 +1,5 @@
-import { IGNORED_REPO_PATH, nonEmpty, trimmed, trimmedOpt } from "./schema-primitives";
 import { z } from "zod";
+import { IGNORED_REPO_PATH, nonEmpty, trimmed, trimmedOpt } from "./schema-primitives";
 
 const projectAgentVoiceConfigSchema = z.object({
   mode: z.enum(["off", "composite", "realtime"]).default("off"),
@@ -185,15 +185,6 @@ export type ProjectAgentKnowledgeDoc = {
   addedAt: string;
 };
 
-export type ProjectAgentRevision = {
-  version: number;
-  savedAt: string;
-  instructions: string;
-  modelId: string | null;
-  evalPassed?: number | undefined;
-  evalTotal?: number | undefined;
-};
-
 const agentReasoningEffortInput = z.enum(["low", "medium", "high"]);
 
 export type AgentReasoningEffort = z.infer<typeof agentReasoningEffortInput>;
@@ -230,7 +221,6 @@ export const projectAgentUpdateInput = z.strictObject({
   subAgentIds: uuidList20().optional(),
   skills: skillsList().optional(),
   capabilities: projectAgentCapabilitiesSchema.optional(),
-  recordRevision: z.boolean().optional(),
 });
 
 export type ProjectAgentUpdate = z.input<typeof projectAgentUpdateInput>;
@@ -249,7 +239,6 @@ export type ProjectAgentView = {
   skills: ProjectAgentSkill[];
   knowledgeDocs: ProjectAgentKnowledgeDoc[];
   capabilities: ProjectAgentCapabilities;
-  revisions: ProjectAgentRevision[];
   publishedBranch: string | null;
   publishedPrUrl: string | null;
   publishedAt: string | null;
@@ -413,13 +402,6 @@ export type RepoAgentSummary = {
   capabilities: ProjectAgentCapabilities;
   evals: Array<{ name: string; prompt: string; expected: string }>;
   sourceCode: string;
-};
-
-export type ProjectAgentEvalSummary = {
-  total: number;
-  passed: number;
-  failed: number;
-  pending: number;
 };
 
 export type ProjectAgentsStudioSnapshot = {

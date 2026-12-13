@@ -9,7 +9,6 @@ const nativeIntegrationExceptions = new Set([
   "attachment-s3",
   "build-browser",
   "native-enterprise-identity",
-  "native-forge-issuer",
   "native-project-releases",
   "native-skill-loading",
   "openbao",
@@ -29,8 +28,6 @@ const selfContainedIntegrationExceptions = new Set([
   "substrate-adapter.native.test.ts",
   "substrate-workspaces.test.ts",
   "workspace-commands.test.ts",
-  "workspace-container-files.test.ts",
-  "workspace-pause-command.test.ts",
 ]);
 
 // `server-function-*.test.ts` proofs are self-contained with respect to PostgreSQL except these.
@@ -45,21 +42,15 @@ const noSharedDatabaseExceptions = new Set([
   "substrate-coding-stop.test.ts",
   "substrate-isolated.test.ts",
   "substrate-verification.test.ts",
-  "uncreated-workspace-attempt.test.ts",
   "usage-cleanup.test.ts",
-  "verification-cancellation.test.ts",
 ]);
 
 // Database/controller proofs that share the lane's PostgreSQL server without an application build.
 const noApplicationBuildExceptions = new Set([
-  "agent-read.test.ts",
   "agent-turn-store.test.ts",
-  "coding-budget.test.ts",
   "developer-ide.test.ts",
   "inbox.test.ts",
-  "mcp-cancellation.test.ts",
   "mcp-library.test.ts",
-  "mcp-oauth.test.ts",
   "project-registration-authority.test.ts",
   "project-release-store.test.ts",
   "retained-stop-maintenance.test.ts",
@@ -108,13 +99,11 @@ export function controllerNeedsDatabase(path: string) {
 export function integrationNeedsApplicationBuild(path: string) {
   const name = basename(path);
   if (isSelfContainedIntegration(name)) return false;
-  if (name.endsWith("-drizzle.test.ts")) return false;
   return !noApplicationBuildExceptions.has(name);
 }
 
 export function integrationLane(path: string) {
   const name = basename(path).replace(/\.test\.ts$/, "");
-  if (name.endsWith(".live")) return "live";
   if (
     name.endsWith(".native") ||
     name.startsWith("opencode-") ||
@@ -124,15 +113,7 @@ export function integrationLane(path: string) {
   return "controllers";
 }
 
-export const browserFiles = {
-  native: [] as string[],
-};
-export function browserLane(path: string) {
-  const name = basename(path);
-  for (const [lane, files] of Object.entries(browserFiles)) if (files.includes(name)) return lane;
-  if (name.includes(".live.")) throw new Error(`Unclassified browser live proof: ${name}`);
-  return "ui";
-}
+export const browserFiles = {} as const;
 
 export function laneSelections(requested: string[]) {
   const flags = requested.filter((argument) => argument.startsWith("--shard="));
@@ -418,8 +399,7 @@ async function runSerialLane(
 
 if (import.meta.main) {
   const [lane = "unit", ...requested] = process.argv.slice(2);
-  if (!["unit", "controllers", "native", "live"].includes(lane))
-    throw new Error("Unknown test lane");
+  if (!["unit", "controllers", "native"].includes(lane)) throw new Error("Unknown test lane");
   const roots =
     lane === "unit"
       ? ["apps/kabiro/src", "packages", "scripts", "test/support"]
@@ -428,8 +408,7 @@ if (import.meta.main) {
   for (const root of roots)
     for await (const path of new Bun.Glob("**/*.test.ts").scan(root)) {
       const full = `${root}/${path}`;
-      if (lane === "unit" ? !path.endsWith(".live.test.ts") : integrationLane(full) === lane)
-        paths.push(full);
+      if (lane === "unit" || integrationLane(full) === lane) paths.push(full);
     }
   const { filters, flags } = laneSelections(requested);
   if (filters.length) {
@@ -447,8 +426,7 @@ if (import.meta.main) {
     for (const path of selected.sort()) console.log(path);
   } else {
     const prerequisites = await import("./test-prerequisites");
-    const env =
-      lane === "live" ? { ...process.env } : prerequisites.verificationEnvironment(process.env);
+    const env = prerequisites.verificationEnvironment(process.env);
     const cancellation = new AbortController();
     let interrupted: number | undefined;
     const interrupt = (signal: "SIGINT" | "SIGTERM") => {
@@ -467,8 +445,7 @@ if (import.meta.main) {
         >
       | undefined;
     try {
-      if (lane !== "live")
-        await prerequisites.prepareTestPrerequisites(selected, env, cancellation.signal);
+      await prerequisites.prepareTestPrerequisites(selected, env, cancellation.signal);
       cancellation.signal.throwIfAborted();
       // Client and compiled Start handler belong to this invocation. Never rebuild
       // the artifacts a retained Kabiro or another proof is currently serving.
@@ -489,7 +466,7 @@ if (import.meta.main) {
       // All fixtures retain separate databases. Only daemon startup and the empty
       // migrated baseline are shared by this invocation, never product state.
       cancellation.signal.throwIfAborted();
-      if (lane !== "unit" && lane !== "live" && selected.some(controllerNeedsDatabase)) {
+      if (lane !== "unit" && selected.some(controllerNeedsDatabase)) {
         const postgres = await import("../../test/fixtures/postgres-server");
         cancellation.signal.throwIfAborted();
         owned = await postgres.ownedPostgresServer();

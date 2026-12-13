@@ -73,10 +73,10 @@ const PACKING_MODES: readonly OptionItem<100 | 150 | 200>[] = [
 
 const USAGE_PURPOSE_KEYS: Readonly<Record<string, TranslationKey>> = {
   coding: "settingsCore.usagePurposeCoding",
-  research: "settingsCore.usagePurposeResearch",
-  requirements: "settingsCore.usagePurposeRequirements",
-  wiki: "settingsCore.usagePurposeWiki",
-  setup: "settingsCore.usagePurposeSetup",
+  research: "common.research",
+  requirements: "common.requirements",
+  wiki: "common.wiki",
+  setup: "settingsCore.navSetup",
   probe: "settingsCore.usagePurposeProbe",
   learning: "settingsCore.usagePurposeLearning",
 };
@@ -108,7 +108,6 @@ const presetCardClass = (active: boolean) =>
 
 export type UsageSaveControls = {
   readonly visible: boolean;
-  readonly hasRetry: boolean;
   readonly busy: boolean;
   readonly onDiscard: () => void;
   readonly onSave: () => void;
@@ -118,27 +117,21 @@ function UsageSaveActions(props: { controls: UsageSaveControls; alignEnd?: boole
   return (
     <Show when={props.controls.visible}>
       <div class={`flex items-center gap-2${props.alignEnd ? " ms-auto" : ""}`}>
-        <Show when={!props.controls.hasRetry}>
-          <button
-            type="button"
-            class="quiet-button"
-            disabled={props.controls.busy}
-            onClick={() => props.controls.onDiscard()}
-          >
-            {t("settingsCore.usageDiscardChanges")}
-          </button>
-        </Show>
+        <button
+          type="button"
+          class="quiet-button"
+          disabled={props.controls.busy}
+          onClick={() => props.controls.onDiscard()}
+        >
+          {t("common.discard")}
+        </button>
         <button
           type="button"
           class="primary-button"
           disabled={props.controls.busy}
           onClick={() => props.controls.onSave()}
         >
-          {props.controls.busy
-            ? t("common.saving")
-            : props.controls.hasRetry
-              ? t("settingsCore.usageRetryExactSave")
-              : t("settingsCore.usageSaveChanges")}
+          {props.controls.busy ? t("common.saving") : t("settingsCore.usageSaveChanges")}
         </button>
       </div>
     </Show>
@@ -311,7 +304,7 @@ export function UsageSpendingCard(props: {
     >
       <div class="usage-totals grid grid-cols-[repeat(2,minmax(0,1fr))] gap-3 max-[760px]:grid-cols-[minmax(0,1fr)]">
         <UsageMetricTile
-          label={t("settingsCore.modelsRoleCoding")}
+          label={t("common.coding")}
           amount={usd(props.coding?.knownNanoUSD ?? "0")}
           subtitle={
             props.coding?.warning
@@ -499,7 +492,7 @@ function UsageEgressAllowlist(props: {
               <span class="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_50%,transparent)] font-mono text-xs text-ink-muted">
                 <span>{host}</span>
                 <span class="font-sans text-[10px] opacity-75">
-                  · {t("settingsCore.usageEgressHostsInheritedTag")}
+                  · {t("settingsCore.modelsSourceKabiro")}
                 </span>
               </span>
             )}
@@ -685,7 +678,7 @@ export function UsageLedgerCard(props: { value: UsageSettingsView }) {
           <table class="w-full border-collapse text-sm">
             <thead class="[&_th]:text-left [&_th]:px-4 [&_th]:py-2 [&_th]:border-b [&_th]:border-line-subtle [&_th]:align-top [&_th]:text-xs [&_th]:font-semibold [&_th]:text-ink-muted [&_th]:bg-[color-mix(in_srgb,var(--material-panel)_50%,transparent)]">
               <tr>
-                <th>{t("settingsCore.modelsModelLabel")}</th>
+                <th>{t("common.model")}</th>
                 <th>{t("settingsCore.usageColWork")}</th>
                 <th>{t("settingsCore.usageColInputOutput")}</th>
                 <th>{t("settingsCore.usageColEstimate")}</th>

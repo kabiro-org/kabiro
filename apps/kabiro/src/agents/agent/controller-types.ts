@@ -1,4 +1,4 @@
-import { and, eq, sql as expression, isNotNull, ne, not } from "drizzle-orm";
+import { and, eq, sql as expression, isNotNull, ne, not, type SQL } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import { agentTurn, change as changeTable, runtimeAttempt, ticket } from "#db/schema";
@@ -237,6 +237,25 @@ export async function awaitReadyChange(
   );
 }
 
+export async function markSessionFailed(
+  database: Database,
+  changeID: string,
+  lastError: string,
+  where: SQL | undefined,
+  notifyAlways = false,
+) {
+  const updated = await database.db
+    .update(changeTable)
+    .set({
+      sessionState: "failed",
+      meta: expression`${changeTable.meta} || jsonb_build_object('sessionLastError', ${lastError}::text)`,
+      sessionUpdatedAt: expression`now()`,
+    })
+    .where(where)
+    .returning({ id: changeTable.id });
+  if (notifyAlways || updated.length > 0) await notifyChangeById(database.db, changeID);
+}
+
 export async function recordNativeSkillLoads(
   database: Database,
   turns: AgentTurnStore,
@@ -254,15 +273,31 @@ export async function recordNativeSkillLoads(
     })
     .from(agentTurn)
     .where(eq(agentTurn.id, turnID));
-  const loaded = observedNativeSkillIds(messages, promptID, turn?.ids ?? []);
-  if (loaded.length)
+  const loaded = [...new Set(observedNativeSkillIds(messages, promptID, turn?.ids ?? []))];
+  if (loaded.length) {
+    const encoded = JSON.stringify(loaded);
     await turns.validateExecution(turnID, ownerToken, async (sql) => {
-      for (const id of loaded)
-        await drizzleTransaction(sql)
-          .update(agentTurn)
-          .set({
-            meta: expression`CASE WHEN COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb) ? ${id} THEN ${agentTurn.meta} ELSE jsonb_set(${agentTurn.meta}, '{loadedSkillRevisionIds}', COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb) || to_jsonb(${id}::text), true) END`,
-          })
-          .where(eq(agentTurn.id, turnID));
+      await drizzleTransaction(sql)
+        .update(agentTurn)
+        .set({
+          meta: expression`jsonb_set(
+            ${agentTurn.meta},
+            '{loadedSkillRevisionIds}',
+            COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb) || COALESCE(
+              (SELECT jsonb_agg(item ORDER BY ord)
+               FROM jsonb_array_elements(${encoded}::jsonb) WITH ORDINALITY AS elem(item, ord)
+               WHERE NOT (COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb) ? (item #>> '{}'))),
+              '[]'::jsonb
+            ),
+            true
+          )`,
+        })
+        .where(
+          and(
+            eq(agentTurn.id, turnID),
+            expression`NOT (COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb) ?& ARRAY(SELECT jsonb_array_elements_text(${encoded}::jsonb)))`,
+          ),
+        );
     });
+  }
 }

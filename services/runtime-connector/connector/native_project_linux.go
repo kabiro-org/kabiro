@@ -15,9 +15,56 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/trust"
 )
 
 const nativeActorUIDPath = "/run/ate/identity/uid"
+
+func defaultPackageCacheEnv(cacheRoot string) map[string]string {
+	pnpmStore := filepath.Join(cacheRoot, "pnpm-store")
+	return map[string]string{
+		"PNPM_STORE_DIR":        pnpmStore,
+		"pnpm_config_store_dir": pnpmStore,
+		"npm_config_store_dir":  pnpmStore,
+		"NPM_CONFIG_CACHE":      filepath.Join(cacheRoot, "npm"),
+		"BUN_INSTALL_CACHE_DIR": filepath.Join(cacheRoot, "bun"),
+		"UV_CACHE_DIR":          filepath.Join(cacheRoot, "uv"),
+		"PIP_CACHE_DIR":         filepath.Join(cacheRoot, "pip"),
+		"GOCACHE":               filepath.Join(cacheRoot, "go-build"),
+	}
+}
+
+// applyDefaultPackageCacheEnvironment redirects stack-agnostic package-manager
+// caches to ephemeral /tmp storage when neither the container nor the project
+// explicitly configured them, keeping durable source volumes lean.
+func applyDefaultPackageCacheEnvironment(values map[string]string, cacheRoot string) error {
+	if cacheRoot == "" {
+		cacheRoot = defaultPackageCacheDir
+	}
+	if err := os.MkdirAll(cacheRoot, 0755); err != nil {
+		return nil
+	}
+	for name, defaultValue := range defaultPackageCacheEnv(cacheRoot) {
+		if values != nil {
+			if _, exists := values[name]; exists {
+				continue
+			}
+		}
+		if _, exists := os.LookupEnv(name); exists {
+			continue
+		}
+		if err := os.Setenv(name, defaultValue); err != nil {
+			return err
+		}
+		if values != nil {
+			values[name] = defaultValue
+		}
+	}
+	return nil
+}
 
 func readNativeActorUID(path string) (string, error) {
 	uid, err := os.ReadFile(path)
@@ -33,24 +80,24 @@ func readNativeActorUID(path string) (string, error) {
 
 func nativeProjectTrust() ([]byte, error) {
 	var directory unix.Stat_t
-	if unix.Lstat(nativeProjectTrustDirectory, &directory) != nil ||
+	if unix.Lstat(trust.ProjectTrustDirectory, &directory) != nil ||
 		directory.Mode&unix.S_IFMT != unix.S_IFDIR || directory.Uid != 0 ||
 		directory.Gid != 0 || directory.Mode&0022 != 0 {
 		return nil, errors.New("native Project public trust owner is unavailable")
 	}
-	fd, err := unix.Open(nativeProjectTrustFile, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	fd, err := unix.Open(trust.ProjectTrustFile, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, errors.New("native Project public trust is unavailable")
 	}
-	file := os.NewFile(uintptr(fd), nativeProjectTrustFile)
+	file := os.NewFile(uintptr(fd), trust.ProjectTrustFile)
 	defer file.Close()
 	var info unix.Stat_t
 	if unix.Fstat(fd, &info) != nil || info.Mode&unix.S_IFMT != unix.S_IFREG ||
 		info.Uid != 0 || info.Gid != 0 || info.Mode&0022 != 0 || info.Nlink != 1 {
 		return nil, errors.New("native Project public trust is not protected")
 	}
-	content, err := io.ReadAll(io.LimitReader(file, nativeBootstrapTrustLimit+1))
-	if err != nil || !nativeBootstrapCertificates(content) {
+	content, err := io.ReadAll(io.LimitReader(file, trust.BootstrapTrustLimit+1))
+	if err != nil || !trust.ValidCertificates(content) {
 		return nil, errors.New("native Project public trust is invalid")
 	}
 	return content, nil
@@ -60,8 +107,8 @@ func nativeProjectTrust() ([]byte, error) {
 // using Linux inotify (IN_MOVED_TO | IN_CREATE | IN_ATTRIB) with an immediate
 // check right after adding the watch to avoid any race, eliminating sleep loops.
 func waitForNativeProjectTrust(ctx context.Context, trustDir string, readTrust func() ([]byte, error)) ([]byte, error) {
-	if trust, err := readTrust(); err == nil {
-		return trust, nil
+	if bundle, err := readTrust(); err == nil {
+		return bundle, nil
 	}
 	if err := ctx.Err(); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -79,8 +126,8 @@ func waitForNativeProjectTrust(ctx context.Context, trustDir string, readTrust f
 	}
 	// Immediate check after watch registration closes the TOCTOU window where
 	// trust.pem was renamed into place before InotifyAddWatch completed.
-	if trust, err := readTrust(); err == nil {
-		return trust, nil
+	if bundle, err := readTrust(); err == nil {
+		return bundle, nil
 	}
 	var wakePipe [2]int
 	if err := unix.Pipe2(wakePipe[:], unix.O_CLOEXEC|unix.O_NONBLOCK); err != nil {
@@ -115,8 +162,8 @@ func waitForNativeProjectTrust(ctx context.Context, trustDir string, readTrust f
 			return nil, errors.New("native Project trust preparation is unconfirmed")
 		}
 		if fds[1].Revents&(unix.POLLIN|unix.POLLHUP|unix.POLLERR) != 0 || ctx.Err() != nil {
-			if trust, err := readTrust(); err == nil {
-				return trust, nil
+			if bundle, err := readTrust(); err == nil {
+				return bundle, nil
 			}
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return nil, errors.New("native Project trust preparation is unconfirmed")
@@ -129,16 +176,16 @@ func waitForNativeProjectTrust(ctx context.Context, trustDir string, readTrust f
 				break
 			}
 		}
-		if trust, err := readTrust(); err == nil {
-			return trust, nil
+		if bundle, err := readTrust(); err == nil {
+			return bundle, nil
 		}
 	}
 }
 
-func applyNativeProjectEnvironment(previous map[string]struct{}, environment runtimeEnvironment) (map[string]string, map[string]struct{}, error) {
+func applyNativeProjectEnvironment(previous map[string]struct{}, environment procutil.RuntimeEnvironment) (map[string]string, map[string]struct{}, error) {
 	values := map[string]string{
-		"SSL_CERT_FILE": nativeProjectTrustFile, "GIT_SSL_CAINFO": nativeProjectTrustFile,
-		"NODE_EXTRA_CA_CERTS": nativeProjectTrustFile,
+		"SSL_CERT_FILE": trust.ProjectTrustFile, "GIT_SSL_CAINFO": trust.ProjectTrustFile,
+		"NODE_EXTRA_CA_CERTS": trust.ProjectTrustFile,
 	}
 	nextKeys := make(map[string]struct{}, len(environment.Bundle.Variables))
 	for _, variable := range environment.Bundle.Variables {
@@ -182,7 +229,7 @@ func RunSubstrateProject(ctx context.Context) error {
 	if os.Getpid() != 1 || os.Geteuid() == 0 || os.Getegid() == 0 {
 		return errors.New("native Project requires non-root container PID1")
 	}
-	if err := ProtectProcess(); err != nil {
+	if err := procutil.ProtectProcess(); err != nil {
 		return err
 	}
 	entry, err := decodeNativeProject(text)
@@ -197,13 +244,13 @@ func RunSubstrateProject(ctx context.Context) error {
 		return errors.New("native Project Actor identity is unavailable")
 	}
 	trustCtx, cancelTrust := context.WithTimeout(ctx, 120*time.Second)
-	trust, err := waitForNativeProjectTrust(trustCtx, nativeProjectTrustDirectory, nativeProjectTrust)
+	bundle, err := waitForNativeProjectTrust(trustCtx, trust.ProjectTrustDirectory, nativeProjectTrust)
 	cancelTrust()
 	if err != nil {
 		return err
 	}
 	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(trust) {
+	if !roots.AppendCertsFromPEM(bundle) {
 		return errors.New("native Project serving trust is invalid")
 	}
 	client := &http.Client{Timeout: 15 * time.Second,
@@ -212,27 +259,12 @@ func RunSubstrateProject(ctx context.Context) error {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 	admission, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	var (
-		environment runtimeEnvironment
-		assignment  Assignment
-		childToken  string
-	)
-	if entry.Version == 2 {
-		resp, readErr := readNativeProjectEnvironmentByActor(admission, entry, actorUID, client)
-		cancel()
-		if readErr != nil {
-			return readErr
-		}
-		environment, assignment, childToken = resp.Environment, resp.Assignment, resp.ChildToken
-	} else {
-		var readErr error
-		environment, readErr = readNativeProjectEnvironment(admission, entry, actorUID, client)
-		cancel()
-		if readErr != nil {
-			return readErr
-		}
-		assignment, childToken = entry.Assignment, entry.ChildToken
+	resp, err := readNativeProjectEnvironmentByActor(admission, entry, actorUID, client)
+	cancel()
+	if err != nil {
+		return err
 	}
+	environment, assignment, childToken := resp.Environment, resp.Assignment, resp.ChildToken
 
 	values, appliedKeys, err := applyNativeProjectEnvironment(nil, environment)
 	if err != nil {
@@ -251,38 +283,44 @@ func RunSubstrateProject(ctx context.Context) error {
 	if filepath.Base(checkoutRootForAssignment(assignment)) != "project" {
 		return errors.New("native Work checkout does not match the Source mount")
 	}
+	if err := applyDefaultPackageCacheEnvironment(values, defaultPackageCacheDir); err != nil {
+		return err
+	}
 	assignment.RuntimeEnvironment = values
 	assignment.SetNativeActorUID(actorUID)
 	if _, err := runPreparationIfNeeded(ctx, assignment, entry.Preparation, ""); err != nil {
 		return err
 	}
-	opts := childOptions{preparation: entry.Preparation}
-	if entry.Version == 2 {
-		opts.readActorUID = func() (string, error) {
+	opts := childOptions{
+		preparation: entry.Preparation,
+		readActorUID: func() (string, error) {
 			return readNativeActorUID(nativeActorUIDPath)
-		}
-		opts.onFork = func(forkCtx context.Context, newUID string) (Assignment, string, error) {
+		},
+		onFork: func(forkCtx context.Context, newUID string) (protocol.Assignment, string, error) {
 			fetchCtx, cancelFetch := context.WithTimeout(forkCtx, 3*time.Minute)
 			resp, fetchErr := readNativeProjectEnvironmentByActor(fetchCtx, entry, newUID, client)
 			cancelFetch()
 			if fetchErr != nil {
-				return Assignment{}, "", fetchErr
+				return protocol.Assignment{}, "", fetchErr
 			}
 			if filepath.Base(checkoutRootForAssignment(resp.Assignment)) != "project" {
-				return Assignment{}, "", errors.New("native Work checkout does not match the Source mount")
+				return protocol.Assignment{}, "", errors.New("native Work checkout does not match the Source mount")
 			}
 			nextValues, nextKeys, envErr := applyNativeProjectEnvironment(appliedKeys, resp.Environment)
 			if envErr != nil {
-				return Assignment{}, "", envErr
+				return protocol.Assignment{}, "", envErr
+			}
+			if envErr := applyDefaultPackageCacheEnvironment(nextValues, defaultPackageCacheDir); envErr != nil {
+				return protocol.Assignment{}, "", envErr
 			}
 			appliedKeys = nextKeys
 			resp.Assignment.RuntimeEnvironment = nextValues
 			resp.Assignment.SetNativeActorUID(newUID)
 			if _, prepErr := runPreparationIfNeeded(forkCtx, resp.Assignment, entry.Preparation, ""); prepErr != nil {
-				return Assignment{}, "", prepErr
+				return protocol.Assignment{}, "", prepErr
 			}
 			return resp.Assignment, resp.ChildToken, nil
-		}
+		},
 	}
 	return runChild(ctx, assignment, childToken, opts)
 }

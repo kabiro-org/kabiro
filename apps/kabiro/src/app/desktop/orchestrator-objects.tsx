@@ -1,9 +1,16 @@
-import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { ticketBoardStatus } from "#domain/interface";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
-import type { Ticket } from "../../coding/change/contracts";
+import type { Change, Ticket } from "../../coding/change/contracts";
+import type {
+  PersonalCodingSessionSummary,
+  PersonalCodingSpace,
+} from "../../coding/workspace/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
-import { t } from "../i18n/client";
+import { formatPlural, t } from "../i18n/client";
+import { Button } from "../ui/button";
+import { Icon } from "../ui/icon";
+import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import {
   TriggerMenu,
   TriggerMenuContent,
@@ -12,7 +19,9 @@ import {
   TriggerMenuList,
   textFieldAdapter,
 } from "../ui/trigger-menu";
+import { isRunningProjectChange } from "./kabiro-view-models";
 import { writeDockDragPayload } from "./top-dock";
+import { spaceLabelFor } from "./window-header";
 
 const STAGE_DOT_CLASS =
   "orchestrator-stage-dot size-[7px] flex-none rounded-full bg-moss data-[stage=review]:bg-warning data-[stage=review]:shadow-[0_0_0_3px_var(--color-warning-soft)] data-[stage=building]:bg-river-deep data-[stage=building]:shadow-[var(--shadow-accent-ring)] data-[stage=spec]:bg-river data-[stage=ideas]:bg-moss data-[stage=done]:bg-success data-[stage=done]:shadow-[var(--shadow-success-ring)] data-[stage=cancelled]:bg-ink-faint";
@@ -34,41 +43,41 @@ function resolveOrchestratorTicketStage(
   if (ticket.state === "done") {
     return {
       stage: "done",
-      label: t("desktop.statusDelivered"),
-      status: t("desktop.statusDelivered"),
+      label: t("common.published"),
+      status: t("common.published"),
     };
   }
   if (ticket.state === "cancelled") {
     return {
       stage: "cancelled",
-      label: t("desktop.stageCancelled"),
-      status: t("desktop.stageCancelled"),
+      label: t("common.cancelled"),
+      status: t("common.cancelled"),
     };
   }
   if (reviewTicketID && ticket.id === reviewTicketID) {
     return {
       stage: "review",
-      label: t("desktop.stageReview"),
+      label: t("common.review"),
       status: t("desktop.statusReadyForReview"),
     };
   }
   if (ticket.state === "in-progress") {
     return {
       stage: "building",
-      label: t("desktop.stageBuilding"),
-      status: t("desktop.stageBuilding"),
+      label: t("common.building"),
+      status: t("common.building"),
     };
   }
   if (ticket.state === "ready") {
     return {
       stage: "spec",
-      label: t("desktop.stageSpec"),
+      label: t("common.specs"),
       status: t("desktop.stageReadyForBuild"),
     };
   }
   return {
     stage: "ideas",
-    label: t("desktop.stageIdeas"),
+    label: t("common.ideas"),
     status: ticketBoardStatus({ ticketState: ticket.state }),
   };
 }
@@ -162,10 +171,10 @@ function OrchestratorTicketCard(props: {
   return (
     <button
       type="button"
-      class={`orchestrator-ticket-card orchestrator-ticket-chip relative inline-flex items-center gap-1.5 max-w-full min-w-0 py-1.5 px-2.5 border rounded-pill text-ink text-left cursor-pointer transition-[border-color,background-color] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-chrome-hover focus-visible:border-line-accent focus-visible:bg-chrome-hover focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-2 motion-reduce:hover:translate-none ${
+      class={`orchestrator-ticket-card orchestrator-ticket-chip relative inline-flex items-center gap-1.5 max-w-full min-w-0 py-1 px-2 border rounded-pill text-ink text-left cursor-pointer transition-[border-color,background-color] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-chrome-hover focus-visible:border-line-accent focus-visible:bg-chrome-hover focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-2 motion-reduce:hover:translate-none ${
         props.selected
           ? "is-selected border-line-accent bg-chrome-hover"
-          : "border-line-subtle bg-[color-mix(in_srgb,var(--material-card)_84%,transparent)]"
+          : "border-line-subtle bg-[color-mix(in_srgb,var(--material-card)_72%,transparent)]"
       }${props.compact ? " is-compact" : ""}`}
       data-stage={stageInfo().stage}
       draggable="true"
@@ -179,7 +188,7 @@ function OrchestratorTicketCard(props: {
       <span class="orchestrator-ticket-ref flex-none text-river-deep font-mono text-[11px] font-semibold leading-[1.2] tracking-[0.01em]">
         {refCode()}
       </span>
-      <span class="orchestrator-ticket-title flex-auto min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-ink font-sans text-xs font-medium leading-[1.3]">
+      <span class="orchestrator-ticket-title flex-auto min-w-0 max-w-[180px] overflow-hidden text-ellipsis whitespace-nowrap text-ink font-sans text-xs font-medium leading-[1.3]">
         {props.ticket.title}
       </span>
       <span class="orchestrator-ticket-stage flex-none text-ink-faint font-sans text-[10.5px] font-medium leading-[1.2]">
@@ -205,7 +214,7 @@ export function OrchestratorTicketCardRow(props: {
   return (
     <Show when={props.tickets.length > 0}>
       <section
-        class="orchestrator-ticket-row flex flex-col items-start gap-1 w-full max-w-[84%] self-start my-0.5"
+        class="orchestrator-ticket-row flex flex-wrap items-center gap-1 w-full max-w-[92%] self-start mt-1"
         aria-label={t("desktop.referencedTicketsAria")}
       >
         <For each={props.tickets} keyed={(ticket) => ticket.id}>
@@ -314,9 +323,9 @@ export function ChatObjectPicker(props: {
               align="start"
               aria-label={t("desktop.mentionTicketAria")}
             >
-              <div class="chat-object-picker-head flex items-center justify-between pt-1 px-2 pb-1.5 border-b border-line-subtle text-ink-faint font-mono text-[10.5px] font-medium leading-[1.2] tracking-[0.06em] uppercase">
+              <div class="chat-object-picker-head flex items-center justify-between pt-1 px-2 pb-1.5 border-b border-line-subtle text-ink-faint font-sans text-[11px] font-medium leading-[1.2]">
                 <span>{t("common.tickets")}</span>
-                <span class="chat-object-picker-hint tracking-normal normal-case">↑↓ · ↵</span>
+                <span class="chat-object-picker-hint font-mono text-[10px]">↑↓ · ↵</span>
               </div>
               <TriggerMenuEmpty class="chat-object-picker-empty m-0 py-2.5 px-2 text-ink-muted text-xs">
                 {props.tickets.length
@@ -359,5 +368,203 @@ export function ChatObjectPicker(props: {
         )}
       </Show>
     </span>
+  );
+}
+
+export interface RunningTaskEntry {
+  readonly id: string;
+  readonly kind: "ticket" | "coding";
+  readonly ticketId?: string | undefined;
+  readonly codingSpace?: PersonalCodingSpace | undefined;
+  readonly codingSessionId?: string | undefined;
+  readonly ref: string;
+  readonly title: string;
+  readonly summary: string;
+}
+
+export function buildStatusSummary(change: Change): string {
+  if (change.state === "verifying") return t("desktop.verifyingBranch");
+  if (change.state === "delivering") return t("desktop.deliveringChanges");
+  if (change.buildTurnState === "queued") return t("desktop.queuedForCodingAgent");
+  return t("desktop.codingAgentWorking");
+}
+
+/**
+ * Quiet Running Tasks footer docked cleanly inside the bottom of the Composer
+ * (covers both running Ticket Builds and running Personal/Studio Coding sessions).
+ */
+export function RunningTasksFooter(props: {
+  projectID: string | undefined;
+  changes: readonly Change[];
+  tickets: readonly Ticket[];
+  codingSessions?: readonly PersonalCodingSessionSummary[] | undefined;
+  excludeTicketID?: string | undefined;
+  excludeCodingSessionId?: string | undefined;
+  variant?: "chat" | "home";
+  onOpenThread: (ticketID: string) => void;
+  onOpenCodingSession?: ((space: PersonalCodingSpace, sessionId: string) => void) | undefined;
+}) {
+  const [expanded, setExpanded] = createSignal(false);
+
+  const runningTasks = createMemo<RunningTaskEntry[]>(() => {
+    const projectID = props.projectID;
+    if (!projectID) return [];
+    const excludedTicket = props.excludeTicketID;
+    const ticketEntries: RunningTaskEntry[] = props.changes
+      .filter(
+        (change) => isRunningProjectChange(change, projectID) && change.ticketId !== excludedTicket,
+      )
+      .map((change) => {
+        const ticket = props.tickets.find((candidate) => candidate.id === change.ticketId);
+        return {
+          id: `change:${change.id}`,
+          kind: "ticket",
+          ticketId: change.ticketId,
+          ref: ticketReference(change.ticketId),
+          title: ticket?.title ?? t("desktop.ticketImplementation"),
+          summary: buildStatusSummary(change),
+        };
+      });
+    const codingEntries: RunningTaskEntry[] = (props.codingSessions ?? [])
+      .filter(
+        (session) => session.state === "working" && session.id !== props.excludeCodingSessionId,
+      )
+      .map((session) => ({
+        id: `coding:${session.id}`,
+        kind: "coding",
+        codingSpace: session.space,
+        codingSessionId: session.id,
+        ref: spaceLabelFor(session.space),
+        title: session.title,
+        summary: t("desktop.sessionStateWorking"),
+      }));
+    return [...ticketEntries, ...codingEntries];
+  });
+
+  createEffect(
+    () => runningTasks().length,
+    (count) => {
+      if (count === 0) setExpanded(false);
+    },
+  );
+
+  function openEntry(task: RunningTaskEntry) {
+    if (task.kind === "coding" && task.codingSpace && task.codingSessionId) {
+      props.onOpenCodingSession?.(task.codingSpace, task.codingSessionId);
+      return;
+    }
+    if (task.ticketId) props.onOpenThread(task.ticketId);
+  }
+
+  const label = () => {
+    const tasks = runningTasks();
+    if (tasks.length === 0) return "";
+    if (tasks.length === 1) {
+      const first = tasks[0];
+      return first
+        ? `${first.ref} · ${first.summary}`
+        : formatPlural(1, {
+            one: "desktop.tasksRunningOne",
+            other: "desktop.tasksRunningOther",
+          });
+    }
+    return props.excludeTicketID || props.excludeCodingSessionId
+      ? formatPlural(tasks.length, {
+          one: "desktop.otherTasksRunningOne",
+          other: "desktop.otherTasksRunningOther",
+        })
+      : formatPlural(tasks.length, {
+          one: "desktop.tasksRunningOne",
+          other: "desktop.tasksRunningOther",
+        });
+  };
+
+  const isHome = () => props.variant === "home";
+
+  return (
+    <Show when={runningTasks().length > 0}>
+      <div
+        class={`running-tasks-footer group/tasks relative flex items-center ${
+          isHome()
+            ? "is-home justify-center mt-1.5 p-0 border-t-0"
+            : "pt-1 px-2 pb-1.5 border-t border-[color-mix(in_srgb,var(--line-subtle)_65%,transparent)]"
+        }`}
+        data-open={expanded() ? "true" : "false"}
+      >
+        <Popover
+          open={expanded()}
+          onOpenChange={(next) => {
+            if (next) {
+              const tasks = runningTasks();
+              if (tasks.length === 1 && tasks[0]) {
+                openEntry(tasks[0]);
+                return;
+              }
+            }
+            setExpanded(next);
+          }}
+        >
+          <PopoverTrigger
+            class={`running-tasks-trigger inline-flex items-center gap-1.5 max-w-full min-h-6 pointer-coarse:min-h-11 py-0.5 px-2 border rounded-pill text-ink-muted font-sans text-xs font-medium leading-[1.2] cursor-pointer transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-standard hover:border-line-subtle hover:bg-glass-subtle hover:text-ink ${
+              isHome()
+                ? "border-glass-border bg-[color-mix(in_srgb,var(--material-chrome)_86%,transparent)] [backdrop-filter:var(--backdrop-chrome)] shadow-control"
+                : "border-transparent bg-transparent"
+            }`}
+          >
+            <span
+              class="chat-thread-dot is-running flex-none size-[7px] rounded-full bg-river-deep shadow-[0_0_0_3px_var(--color-river-soft)]"
+              aria-hidden="true"
+            />
+            <span class="running-tasks-label text-shimmer overflow-hidden text-ellipsis whitespace-nowrap">
+              {label()}
+            </span>
+            <Show when={runningTasks().length > 1}>
+              <span
+                class="running-tasks-chevron inline-grid place-items-center transition-transform duration-[var(--duration-fast)] ease-standard group-data-[open=true]/tasks:rotate-180 [&_svg]:size-3"
+                aria-hidden="true"
+              >
+                <Icon name="chevron" />
+              </span>
+            </Show>
+          </PopoverTrigger>
+
+          <PopoverContent
+            side="top"
+            align={isHome() ? "center" : "start"}
+            sideOffset={6}
+            class="running-tasks-popover glass-menu grid w-[min(380px,90vw)] gap-1"
+            aria-label={t("desktop.runningBackgroundTasksAria")}
+          >
+            <For each={runningTasks()} keyed={(task) => task.id}>
+              {(task) => (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  class="running-tasks-row flex w-full items-center gap-1.5 rounded-menu-item px-2 py-1.5 text-left text-ink"
+                  onClick={() => {
+                    setExpanded(false);
+                    openEntry(task());
+                  }}
+                >
+                  <span
+                    class="chat-thread-dot is-running flex-none size-[7px] rounded-full bg-river-deep shadow-[0_0_0_3px_var(--color-river-soft)]"
+                    aria-hidden="true"
+                  />
+                  <span class="running-tasks-ref flex-none text-river-deep font-mono text-[11px] font-semibold leading-none">
+                    {task().ref}
+                  </span>
+                  <span class="running-tasks-title flex-auto min-w-0 truncate text-xs font-medium text-ink">
+                    {task().title}
+                  </span>
+                  <span class="running-tasks-status text-shimmer flex-none text-[11px]">
+                    {task().summary}
+                  </span>
+                </Button>
+              )}
+            </For>
+          </PopoverContent>
+        </Popover>
+      </div>
+    </Show>
   );
 }

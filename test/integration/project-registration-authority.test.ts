@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createDatabase } from "#db/client";
 import { createProjectService } from "../../apps/kabiro/src/planning/projects/service";
+import { withOwnedResource } from "../fixtures/integration-helpers";
 import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
+import { withEnv } from "../fixtures/substrate";
 
 const uid = () => crypto.randomUUID();
 type Db = ReturnType<typeof createDatabase>;
@@ -26,7 +28,15 @@ async function createAdminUser(database: Db, name = "Owned registration manager"
   return userID;
 }
 
-async function withRegDb<T>(
+const projectInput = (slug: string, name: string, defaultBranch = "main") => ({
+  slug,
+  name,
+  repositoryUrl: `https://forge.invalid/owned/${slug}.git`,
+  defaultBranch,
+  actorTemplatePath: ".kabiro/actor-template.json",
+});
+
+function withRegDb<T>(
   run: (ctx: {
     database: Db;
     userID: string;
@@ -35,116 +45,106 @@ async function withRegDb<T>(
     ) => ReturnType<typeof createProjectService>;
   }) => Promise<T>,
 ) {
-  const owned = await ownedTestDatabase(server.identity, uid());
-  const previous = process.env["DATABASE_URL"];
-  process.env["DATABASE_URL"] = owned.url;
-  let database: Db;
-  try {
-    database = createDatabase(6);
-  } finally {
-    if (previous === undefined) delete process.env["DATABASE_URL"];
-    else process.env["DATABASE_URL"] = previous;
-  }
-  try {
-    const userID = await createAdminUser(database);
-    return await run({
-      database,
-      userID,
-      makeService: (overrides = {}) =>
-        createProjectService({
+  return withOwnedResource(
+    () => ownedTestDatabase(server.identity, uid()),
+    async (owned) => {
+      const database = await withEnv({ DATABASE_URL: owned.url }, async () => createDatabase(6));
+      try {
+        const userID = await createAdminUser(database);
+        return await run({
           database,
-          localRepositoryOrigin: "https://forge.invalid",
-          forgeOwner: "owned",
-          readDefaultBranch: async () => "main",
-          onRegistered: async () => {},
-          ...overrides,
-        }),
-    });
-  } finally {
-    await database.client.end({ timeout: 2 });
-    await owned.dispose();
-  }
+          userID,
+          makeService: (overrides = {}) =>
+            createProjectService({
+              database,
+              localRepositoryOrigin: "https://forge.invalid",
+              forgeOwner: "owned",
+              readDefaultBranch: async () => "main",
+              onRegistered: async () => {},
+              ...overrides,
+            }),
+        });
+      } finally {
+        await database.client.end({ timeout: 2 });
+      }
+    },
+  );
 }
 
-test("native registration admits the actual non-main default and persists its ActorTemplate without execution", async () => {
-  await withRegDb(async ({ database, userID, makeService }) => {
-    let prepared = 0;
-    const reads: { owner: string; name: string }[] = [];
-    const service = makeService({
-      readDefaultBranch: async (repo) => {
-        reads.push(repo);
-        return "trunk";
-      },
-      onRegistered: async () => {
-        prepared++;
-      },
-    });
-    const input = {
-      slug: `native-${userID}`,
-      name: "Native Project",
-      repositoryUrl: `https://forge.invalid/owned/native-${userID}.git`,
-      defaultBranch: "trunk",
-      actorTemplatePath: ".kabiro/actor-template.json",
-    };
-    const project = await service.register(userID, input);
-    expect(project.defaultBranch).toBe("trunk");
-    expect(reads).toEqual([{ owner: "owned", name: input.slug }]);
-    expect(project.actorTemplatePath).toBe(input.actorTemplatePath);
-    expect(project).not.toHaveProperty("devcontainerPath");
-    const [saved] = await database.client<
-      { path: string }[]
-    >`SELECT actor_template_path AS path FROM kabiro.project WHERE id=${project.id}`;
-    expect(saved?.path).toBe(input.actorTemplatePath);
-    expect(prepared).toBe(1);
-    expect(await database.client`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
-    await expect(
-      service.register(userID, {
-        ...input,
-        slug: `retired-${userID}`,
-        devcontainerPath: ".devcontainer/devcontainer.json",
-      } as Parameters<typeof service.register>[1]),
-    ).rejects.toThrow();
-    expect(await database.client`SELECT id FROM kabiro.project`).toHaveLength(1);
-    expect(prepared).toBe(1);
-  });
-}, 60_000);
+test(
+  "native registration admits the actual non-main default and persists its ActorTemplate without execution",
+  () =>
+    withRegDb(async ({ database, userID, makeService }) => {
+      let prepared = 0;
+      const reads: { owner: string; name: string }[] = [];
+      const service = makeService({
+        readDefaultBranch: async (repo) => {
+          reads.push(repo);
+          return "trunk";
+        },
+        onRegistered: async () => void prepared++,
+      });
+      const input = projectInput(`native-${userID}`, "Native Project", "trunk");
+      const project = await service.register(userID, input);
+      expect(project.defaultBranch).toBe("trunk");
+      expect(reads).toEqual([{ owner: "owned", name: input.slug }]);
+      expect(project.actorTemplatePath).toBe(input.actorTemplatePath);
+      expect(project).not.toHaveProperty("devcontainerPath");
+      const [saved] = await database.client<
+        { path: string }[]
+      >`SELECT actor_template_path AS path FROM kabiro.project WHERE id=${project.id}`;
+      expect(saved?.path).toBe(input.actorTemplatePath);
+      expect(prepared).toBe(1);
+      expect(await database.client`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
+      await expect(
+        service.register(userID, {
+          ...input,
+          slug: `retired-${userID}`,
+          devcontainerPath: ".devcontainer/devcontainer.json",
+        } as Parameters<typeof service.register>[1]),
+      ).rejects.toThrow();
+      expect(await database.client`SELECT id FROM kabiro.project`).toHaveLength(1);
+      expect(prepared).toBe(1);
+    }),
+  60_000,
+);
 
-test("registration rejects a repository-name/slug mismatch without persisting rows or preparing the Project", async () => {
-  await withRegDb(async ({ database, userID, makeService }) => {
-    let prepared = 0,
-      reads = 0;
-    const service = makeService({
-      forgeOwner: "kabiro-mutation",
-      readDefaultBranch: async () => {
-        reads++;
-        return "main";
-      },
-      onRegistered: async () => {
-        prepared++;
-      },
-    });
-    await expect(
-      service.register(userID, {
-        slug: "native-observation-4777f596",
-        name: "Mismatched Project",
-        repositoryUrl: "https://forge.invalid/kabiro-mutation/kabiro-source-perf-d6b1f748.git",
-        defaultBranch: "main",
-        actorTemplatePath: ".kabiro/actor-template.json",
-      }),
-    ).rejects.toMatchObject({
-      code: "invalid",
-      message: "Project repository name must match its slug.",
-    });
-    await expectNoWrites(database);
-    expect(prepared).toBe(0);
-    expect(reads).toBe(0);
-  });
-}, 60_000);
+test(
+  "registration rejects a repository-name/slug mismatch without persisting rows or preparing the Project",
+  () =>
+    withRegDb(async ({ database, userID, makeService }) => {
+      let prepared = 0,
+        reads = 0;
+      const service = makeService({
+        forgeOwner: "kabiro-mutation",
+        readDefaultBranch: async () => {
+          reads++;
+          return "main";
+        },
+        onRegistered: async () => void prepared++,
+      });
+      await expect(
+        service.register(userID, {
+          slug: "native-observation-4777f596",
+          name: "Mismatched Project",
+          repositoryUrl: "https://forge.invalid/kabiro-mutation/kabiro-source-perf-d6b1f748.git",
+          defaultBranch: "main",
+          actorTemplatePath: ".kabiro/actor-template.json",
+        }),
+      ).rejects.toMatchObject({
+        code: "invalid",
+        message: "Project repository name must match its slug.",
+      });
+      await expectNoWrites(database);
+      expect([prepared, reads]).toEqual([0, 0]);
+    }),
+  60_000,
+);
 
 test.each(["mismatched", "unavailable"] as const)(
   "registration rejects a %s repository default branch without writes or preparation",
-  async (branch) => {
-    await withRegDb(async ({ database, userID, makeService }) => {
+  (branch) =>
+    withRegDb(async ({ database, userID, makeService }) => {
       const slug = `branch-${userID}`;
       let prepared = 0;
       const reads: { owner: string; name: string }[] = [];
@@ -154,18 +154,10 @@ test.each(["mismatched", "unavailable"] as const)(
           if (branch === "unavailable") throw Error("Owned Forge lookup failed");
           return "trunk";
         },
-        onRegistered: async () => {
-          prepared++;
-        },
+        onRegistered: async () => void prepared++,
       });
       await expect(
-        service.register(userID, {
-          slug,
-          name: "Owned default branch",
-          repositoryUrl: `https://forge.invalid/owned/${slug}.git`,
-          defaultBranch: "main",
-          actorTemplatePath: ".kabiro/actor-template.json",
-        }),
+        service.register(userID, projectInput(slug, "Owned default branch")),
       ).rejects.toMatchObject({
         code: branch === "mismatched" ? "invalid" : "unavailable",
         message:
@@ -176,17 +168,15 @@ test.each(["mismatched", "unavailable"] as const)(
       expect(reads).toEqual([{ owner: "owned", name: slug }]);
       await expectNoWrites(database);
       expect(prepared).toBe(0);
-    });
-  },
+    }),
   60_000,
 );
 
 test.each(["manager", "account"] as const)(
   "registration releases account row locks during Forge lookup and rechecks %s revocation before writes",
-  async (revocation) => {
-    await withRegDb(async ({ database, userID, makeService }) => {
-      const entered = Promise.withResolvers<void>(),
-        finished = Promise.withResolvers<void>();
+  (revocation) =>
+    withRegDb(async ({ database, userID, makeService }) => {
+      const [entered, finished] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
       let registration: Promise<unknown> | undefined;
       let registered = 0,
         reads = 0;
@@ -198,18 +188,10 @@ test.each(["manager", "account"] as const)(
             await finished.promise;
             return "main";
           },
-          onRegistered: async () => {
-            registered++;
-          },
+          onRegistered: async () => void registered++,
         });
         registration = service
-          .register(userID, {
-            slug: `lookup-${userID}`,
-            name: "Revoked during Forge lookup",
-            repositoryUrl: `https://forge.invalid/owned/lookup-${userID}.git`,
-            defaultBranch: "main",
-            actorTemplatePath: ".kabiro/actor-template.json",
-          })
+          .register(userID, projectInput(`lookup-${userID}`, "Revoked during Forge lookup"))
           .then(
             (v) => v,
             (c: unknown) => c,
@@ -236,31 +218,28 @@ test.each(["manager", "account"] as const)(
               ? "System Manager access required"
               : "Account access is disabled",
         });
-        expect(reads).toBe(1);
-        expect(registered).toBe(0);
+        expect([reads, registered]).toEqual([1, 0]);
         await expectNoWrites(database);
       } finally {
         finished.resolve();
         await Promise.allSettled([registration]);
       }
-    });
-  },
+    }),
   60_000,
 );
 
 test.each(["manager", "account", "directory"] as const)(
   "registration rechecks %s revocation after an observed PostgreSQL account row-lock wait without blocking unrelated users",
-  async (revocation) => {
-    await withRegDb(async ({ database, userID, makeService }) => {
+  (revocation) =>
+    withRegDb(async ({ database, userID, makeService }) => {
       const otherUserID = await createAdminUser(database, "Unrelated registration manager");
-      const actorSlug = `owned-${userID}`;
-      const otherSlug = `unrelated-${otherUserID}`;
+      const actorSlug = `owned-${userID}`,
+        otherSlug = `unrelated-${otherUserID}`;
       let actorRegistered = 0,
         actorReads = 0,
         otherRegistered = 0,
         otherReads = 0;
-      const entered = Promise.withResolvers<void>(),
-        finished = Promise.withResolvers<void>();
+      const [entered, finished] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
       let registration: Promise<unknown> | undefined;
       let blocker: Promise<unknown> | undefined;
       let blockerPid = 0;
@@ -293,13 +272,7 @@ test.each(["manager", "account", "directory"] as const)(
         });
         await entered.promise;
         registration = service
-          .register(userID, {
-            slug: actorSlug,
-            name: "Revoked registration",
-            repositoryUrl: `https://forge.invalid/owned/${actorSlug}.git`,
-            defaultBranch: "main",
-            actorTemplatePath: ".kabiro/actor-template.json",
-          })
+          .register(userID, projectInput(actorSlug, "Revoked registration"))
           .then(
             (v) => v,
             (c: unknown) => c,
@@ -309,11 +282,9 @@ test.each(["manager", "account", "directory"] as const)(
           const [lock] = await database.client<{ waiting: boolean }[]>`
             SELECT EXISTS(
               SELECT 1 FROM pg_stat_activity
-              WHERE datname=current_database()
-                AND wait_event_type='Lock'
+              WHERE datname=current_database() AND wait_event_type='Lock'
                 AND ${blockerPid}=ANY(pg_blocking_pids(pid))
-                AND query ILIKE '%account_access%'
-                AND query ILIKE '%for share%'
+                AND query ILIKE '%account_access%' AND query ILIKE '%for share%'
             ) AS waiting`;
           if (lock?.waiting) {
             waiting = true;
@@ -322,16 +293,12 @@ test.each(["manager", "account", "directory"] as const)(
           await Bun.sleep(10);
         }
         expect(waiting).toBe(true);
-        const unrelatedProject = await service.register(otherUserID, {
-          slug: otherSlug,
-          name: "Unrelated registration",
-          repositoryUrl: `https://forge.invalid/owned/${otherSlug}.git`,
-          defaultBranch: "main",
-          actorTemplatePath: ".kabiro/actor-template.json",
-        });
+        const unrelatedProject = await service.register(
+          otherUserID,
+          projectInput(otherSlug, "Unrelated registration"),
+        );
         expect(unrelatedProject.slug).toBe(otherSlug);
-        expect(otherReads).toBe(1);
-        expect(otherRegistered).toBe(1);
+        expect([otherReads, otherRegistered]).toEqual([1, 1]);
         finished.resolve();
         await blocker;
         expect(await registration).toMatchObject({
@@ -341,8 +308,7 @@ test.each(["manager", "account", "directory"] as const)(
               ? "System Manager access required"
               : "Account access is disabled",
         });
-        expect(actorRegistered).toBe(0);
-        expect(actorReads).toBe(0);
+        expect([actorRegistered, actorReads]).toEqual([0, 0]);
         expect(
           await database.client`SELECT id FROM kabiro.project WHERE created_by=${userID}`,
         ).toHaveLength(0);
@@ -354,7 +320,6 @@ test.each(["manager", "account", "directory"] as const)(
         finished.resolve();
         await Promise.allSettled([blocker, registration]);
       }
-    });
-  },
+    }),
   60_000,
 );

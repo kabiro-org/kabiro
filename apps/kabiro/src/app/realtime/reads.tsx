@@ -267,22 +267,45 @@ function attachInvalidationStream(options: {
     const stream = new EventSource("/api/events/invalidation", { withCredentials: true });
     eventSource = stream;
 
+    let skipConnectResync = false;
+
     stream.addEventListener("ready", () => {
       if (closed || options.isNeedsAuth() || eventSource !== stream) return;
       reconnectDelayMs = SSE_RECONNECT_BASE_MS;
       options.onConnectionChange({ name: "connected" });
       const reconnected = everConnected;
       everConnected = true;
-      if (reconnected) options.resyncAll("sse:reconnect");
+      skipConnectResync = reconnected;
+      if (reconnected) {
+        options.resyncAll("sse:reconnect");
+      }
     });
 
-    stream.addEventListener("resync", () => {
+    stream.addEventListener("resync", (event) => {
       if (closed || options.isNeedsAuth() || eventSource !== stream) return;
+      let reason: unknown;
+      const rawData = (event as { data?: unknown } | undefined)?.data;
+      if (typeof rawData === "string") {
+        try {
+          const parsed: unknown = JSON.parse(rawData);
+          if (parsed && typeof parsed === "object" && "reason" in parsed) {
+            reason = (parsed as { reason?: unknown }).reason;
+          }
+        } catch {
+          // Malformed resync payload still triggers a safe full resync.
+        }
+      }
+      if (skipConnectResync && reason === "connect") {
+        skipConnectResync = false;
+        return;
+      }
+      skipConnectResync = false;
       options.resyncAll("sse:resync");
     });
 
     stream.addEventListener("invalidate", (event) => {
       if (closed || options.isNeedsAuth() || eventSource !== stream) return;
+      skipConnectResync = false;
       handleInvalidate(event);
     });
 
@@ -385,7 +408,7 @@ export function KabiroReadProvider(props: ParentProps & { userId?: string }) {
 
   const resyncAll = (reason?: unknown) => {
     if (needsAuth) return;
-    invalidateSharedReads(reason);
+    invalidateSharedReads(Symbol(typeof reason === "string" ? reason : "resync"));
     for (const observer of observers) observer.resync();
   };
 
@@ -483,7 +506,6 @@ export function KabiroReadProvider(props: ParentProps & { userId?: string }) {
     });
     const retry = () => {
       if (needsAuth) return;
-      invalidateSharedReads();
       void refresh.refresh();
     };
     const registration: ObserverRegistration = {
@@ -520,6 +542,8 @@ export function KabiroReadProvider(props: ParentProps & { userId?: string }) {
       errors: () => Object.values(errors()),
       retry: () => {
         if (needsAuth) return;
+        const cause = Symbol("retry");
+        invalidateSharedReads(cause);
         for (const retry of retries) retry();
       },
       connection,

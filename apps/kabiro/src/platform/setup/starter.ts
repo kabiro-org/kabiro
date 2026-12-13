@@ -72,6 +72,46 @@ function actorTemplate(images: StarterImages) {
   )}\n`;
 }
 
+type StarterFile = { path: string; content: string };
+
+let baseTemplatePromise: Promise<readonly StarterFile[]> | undefined;
+const starterFilesCache = new Map<string, readonly StarterFile[]>();
+
+async function loadBaseTemplateFiles(): Promise<readonly StarterFile[]> {
+  if (!baseTemplatePromise) {
+    baseTemplatePromise = (async () => {
+      const root = resolve(import.meta.dir, "../../../../../templates/starter-app");
+      const files: StarterFile[] = [];
+      async function walk(directory: string, prefix = "") {
+        const entries = await readdir(directory, { withFileTypes: true });
+        await Promise.all(
+          entries.map(async (entry) => {
+            if (
+              ["node_modules", "dist", ".output", ".tanstack", ".git"].includes(entry.name) ||
+              entry.name.startsWith(".env")
+            )
+              return;
+            if (entry.isSymbolicLink()) throw new Error("Starter contains a symlink");
+            const path = prefix + entry.name;
+            if (entry.isDirectory()) await walk(resolve(directory, entry.name), `${path}/`);
+            else if (entry.isFile())
+              files.push({ path, content: await readFile(resolve(directory, entry.name), "utf8") });
+          }),
+        );
+      }
+      await walk(root);
+      files.sort((left, right) => left.path.localeCompare(right.path));
+      if (files.some((file) => file.path === ".kabiro/actor-template.json"))
+        throw new Error("Starter ActorTemplate must use the selected published image catalog");
+      return files;
+    })().catch((cause) => {
+      baseTemplatePromise = undefined;
+      throw cause;
+    });
+  }
+  return baseTemplatePromise;
+}
+
 // Only the authored template. Installed packages, generated output and local
 // secrets can never become Project source through Starter creation.
 export async function starterFiles(input?: { platform?: string; images?: unknown }) {
@@ -79,34 +119,17 @@ export async function starterFiles(input?: { platform?: string; images?: unknown
     input?.platform !== undefined
       ? nativeStarterImages(input.platform, input.images)
       : await configuredStarterImages();
-  const root = resolve(import.meta.dir, "../../../../../templates/starter-app");
-  const files: { path: string; content: string }[] = [];
-  async function walk(directory: string, prefix = "") {
-    const entries = await readdir(directory, { withFileTypes: true });
-    await Promise.all(
-      entries.map(async (entry) => {
-        if (
-          ["node_modules", "dist", ".output", ".tanstack", ".git"].includes(entry.name) ||
-          entry.name.startsWith(".env")
-        )
-          return;
-        if (entry.isSymbolicLink()) throw new Error("Starter contains a symlink");
-        const path = prefix + entry.name;
-        if (entry.isDirectory()) await walk(resolve(directory, entry.name), `${path}/`);
-        else if (entry.isFile())
-          files.push({ path, content: await readFile(resolve(directory, entry.name), "utf8") });
-      }),
-    );
-  }
-  await walk(root);
-  files.sort((left, right) => left.path.localeCompare(right.path));
-  if (files.some((file) => file.path === ".kabiro/actor-template.json"))
-    throw new Error("Starter ActorTemplate must use the selected published image catalog");
-  files.push({ path: ".kabiro/actor-template.json", content: actorTemplate(images) });
+  const cacheKey = JSON.stringify(images);
+  const cached = starterFilesCache.get(cacheKey);
+  if (cached) return cached.map((file) => ({ ...file }));
+  const base = await loadBaseTemplateFiles();
+  const files = [...base, { path: ".kabiro/actor-template.json", content: actorTemplate(images) }];
   if (
     files.length > 100 ||
     files.reduce((size, file) => size + Buffer.byteLength(file.content), 0) > 2_000_000
   )
     throw new Error("Starter exceeds the supported source bounds");
-  return files.sort((left, right) => left.path.localeCompare(right.path));
+  files.sort((left, right) => left.path.localeCompare(right.path));
+  starterFilesCache.set(cacheKey, files);
+  return files.map((file) => ({ ...file }));
 }

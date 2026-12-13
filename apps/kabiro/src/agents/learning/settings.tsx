@@ -14,7 +14,7 @@ import {
   reviewLearningNow,
   rollbackLearning,
   saveLearning,
-} from "../../platform/server-functions/learning";
+} from "../../platform/server-functions/agents";
 import { serverCall } from "../../platform/server-functions/result";
 import { APIRequestError } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -70,7 +70,7 @@ export function LearningSettings(props: {
     }
     if (!current.canManage) {
       return {
-        label: t("knowledge.learningAuthorityViewOnly"),
+        label: t("common.viewOnly"),
         tone: "readonly" as const,
         detail: t("knowledge.learningAuthorityViewOnlyDetail"),
       };
@@ -106,12 +106,9 @@ export function LearningSettings(props: {
   const [actionError, setActionError] = createSignal("");
   const [dismissedQueryError, setDismissedQueryError] = createSignal("");
   const [notice, setNotice] = createSignal("");
-  let epoch = 0;
-  let retry: { key: string; commandId: string } | undefined;
+  let scopeAbort = new AbortController();
 
-  onCleanup(() => {
-    epoch++;
-  });
+  onCleanup(() => scopeAbort.abort());
 
   const query = createLiveQuery<LearningView, LearningTarget>({
     scope: queryTarget,
@@ -144,12 +141,12 @@ export function LearningSettings(props: {
   createChangeEffect(
     target,
     () => {
-      epoch++;
+      scopeAbort.abort();
+      scopeAbort = new AbortController();
       setActionError("");
       setDismissedQueryError("");
       setNotice("");
       setBusy(false);
-      retry = undefined;
     },
     { defer: true },
   );
@@ -166,44 +163,34 @@ export function LearningSettings(props: {
   }
 
   async function command(
-    key: string,
-    run: (id: string) => Promise<unknown>,
-    focus?: (result: unknown) => string | undefined,
-    saved = t("knowledge.learningSaved"),
+    run: (commandId: string) => Promise<unknown>,
+    options?: { focus?: (result: unknown) => string | undefined; saved?: string },
   ) {
     if (busy()) return;
-    if (retry?.key !== key) retry = { key, commandId: crypto.randomUUID() };
-    const generation = epoch;
+    const { signal } = scopeAbort;
     setBusy(true);
     setActionError("");
     setDismissedQueryError("");
     setNotice("");
     try {
-      const value = await run(retry.commandId);
-      if (generation === epoch) {
-        retry = undefined;
-        setNotice(saved);
-        const focusId = focus?.(value);
-        await query.reload();
-        if (generation === epoch && focusId) {
-          requestAnimationFrame(() => {
-            if (generation === epoch) {
-              const element = document.getElementById(focusId);
-              element?.scrollIntoView({ block: "nearest", behavior: "instant" });
-              element?.focus({ preventScroll: true });
-            }
-          });
-        }
-      }
+      const value = await run(crypto.randomUUID());
+      if (signal.aborted) return;
+      setNotice(options?.saved ?? t("common.saved"));
+      const focusId = options?.focus?.(value);
+      await query.reload();
+      if (signal.aborted || !focusId) return;
+      const element = document.getElementById(focusId);
+      element?.scrollIntoView({ block: "nearest", behavior: "instant" });
+      element?.focus({ preventScroll: true });
     } catch (cause) {
-      if (generation === epoch)
+      if (!signal.aborted)
         setActionError(
           cause instanceof Error
             ? plainErrorMessage(cause.message)
             : t("knowledge.learningCommandUnconfirmed"),
         );
     } finally {
-      if (generation === epoch) setBusy(false);
+      if (!signal.aborted) setBusy(false);
     }
   }
   return (
@@ -273,12 +260,12 @@ export function LearningSettings(props: {
               const projectId = activeProjectID();
               if (!projectId) return;
               const value = current();
-              void command(`policy:${target()}:${value.version}:${!value.enabled}`, (id) =>
+              void command((commandId) =>
                 serverCall(
                   saveLearning({
                     data: [
                       {
-                        commandId: id,
+                        commandId,
                         projectId,
                         scope: personal() ? "personal" : "project",
                         expectedVersion: value.version,
@@ -294,20 +281,17 @@ export function LearningSettings(props: {
               if (!projectId) return;
               const scope = personal() ? "personal" : "project";
               void command(
-                `review-now:${target()}:${developerOnly}:${cases}`,
                 (commandId) =>
                   serverCall(
                     reviewLearningNow({
                       data: [{ commandId, projectId, scope, developerOnly, cases }],
                     }),
                   ),
-                undefined,
-                t("knowledge.learningReviewRequestedNotice"),
+                { saved: t("knowledge.learningReviewRequestedNotice") },
               );
             }}
             onDecide={(id, decision, releasePrivate, editDigest) =>
               void command(
-                `${id}:${decision}:${releasePrivate}:${editDigest ?? ""}`,
                 (commandId) =>
                   serverCall(
                     decideLearning({
@@ -322,18 +306,19 @@ export function LearningSettings(props: {
                       ],
                     }),
                   ),
-                (result) =>
-                  result &&
-                  typeof result === "object" &&
-                  "applicationId" in result &&
-                  typeof result.applicationId === "string"
-                    ? `work-application-${result.applicationId}`
-                    : undefined,
+                {
+                  focus: (result) =>
+                    result &&
+                    typeof result === "object" &&
+                    "applicationId" in result &&
+                    typeof result.applicationId === "string"
+                      ? `work-application-${result.applicationId}`
+                      : undefined,
+                },
               )
             }
             onRollback={(id, revisionId) =>
               void command(
-                `undo:${id}:${revisionId}`,
                 (commandId) =>
                   serverCall(
                     rollbackLearning({
@@ -346,7 +331,7 @@ export function LearningSettings(props: {
                       ],
                     }),
                   ),
-                () => `work-application-${id}`,
+                { focus: () => `work-application-${id}` },
               )
             }
           />

@@ -70,6 +70,32 @@ export function EpicProposalWorkspace(props: {
       members: proposal().members.map((item) => (item.key === key ? { ...item, ...patch } : item)),
     });
   }
+  function requirementListBindings(
+    current: EpicProposal["members"][number],
+    field: "acceptanceCriteria" | "nonGoals",
+    prefix: "ac" | "ng",
+  ) {
+    const values = current.requirement[field];
+    const patchList = (next: string[]) =>
+      member(current.key, { requirement: { ...current.requirement, [field]: next } });
+    return {
+      editable: true as const,
+      items: values.map((text, i) => ({ id: `${current.key}:${prefix}:${i}`, text })),
+      onChange: (i: number, nextValue: string) =>
+        patchList(values.map((value, idx) => (idx === i ? nextValue : value))),
+      onAdd: (afterIndex?: number) => {
+        const { next, insertedIndex } = insertStringAt(values, afterIndex);
+        patchList(next);
+        return `${current.key}:${prefix}:${insertedIndex}`;
+      },
+      onRemove: (i: number) => {
+        const next = values.filter((_, idx) => idx !== i);
+        patchList(next);
+        return next.length > 0 ? `${current.key}:${prefix}:${Math.max(0, i - 1)}` : undefined;
+      },
+      onMove: (i: number, direction: -1 | 1) => patchList(moveStringItem(values, i, direction)),
+    };
+  }
   async function confirm() {
     const parsed = epicProposalInput.safeParse(proposal());
     if (!parsed.success) {
@@ -126,7 +152,7 @@ export function EpicProposalWorkspace(props: {
             </p>
           </Show>
         </header>
-        <p class={PROPOSAL_LABEL_CLASS}>{t("tickets.outcomeLabel")}</p>
+        <p class={PROPOSAL_LABEL_CLASS}>{t("common.outcome")}</p>
         <DocumentEditor
           label={t("tickets.epicOutcomeAria")}
           value={proposal().epic.description}
@@ -160,7 +186,7 @@ export function EpicProposalWorkspace(props: {
                   when={!item().existingTicketId}
                   fallback={<p class="muted">{item().description}</p>}
                 >
-                  <p class={PROPOSAL_LABEL_CLASS}>{t("tickets.descriptionLabel")}</p>
+                  <p class={PROPOSAL_LABEL_CLASS}>{t("common.description")}</p>
                   <DocumentEditor
                     label={t("tickets.epicProposalMemberDescAria", { number: index() + 1 })}
                     value={item().description}
@@ -169,7 +195,7 @@ export function EpicProposalWorkspace(props: {
                     }}
                     onChange={(description) => member(item().key, { description })}
                   />
-                  <p class={PROPOSAL_LABEL_CLASS}>{t("tickets.outcomeLabel")}</p>
+                  <p class={PROPOSAL_LABEL_CLASS}>{t("common.outcome")}</p>
                   <DocumentEditor
                     label={t("tickets.epicProposalMemberOutcomeAria", { number: index() + 1 })}
                     value={item().requirement.summary}
@@ -178,11 +204,7 @@ export function EpicProposalWorkspace(props: {
                     }
                   />
                   <AcceptanceCriteriaList
-                    editable={true}
-                    items={item().requirement.acceptanceCriteria.map((value, criterionIndex) => ({
-                      id: `${item().key}:ac:${criterionIndex}`,
-                      text: value,
-                    }))}
+                    {...requirementListBindings(item(), "acceptanceCriteria", "ac")}
                     placeholder={t("tickets.epicProposalCriterionPlaceholder")}
                     ariaLabel={(criterionIndex) =>
                       t("tickets.epicProposalMemberCriterionAria", {
@@ -190,103 +212,15 @@ export function EpicProposalWorkspace(props: {
                         criterion: criterionIndex + 1,
                       })
                     }
-                    onChange={(criterionIndex, nextValue) =>
-                      member(item().key, {
-                        requirement: {
-                          ...item().requirement,
-                          acceptanceCriteria: item().requirement.acceptanceCriteria.map(
-                            (value, i) => (i === criterionIndex ? nextValue : value),
-                          ),
-                        },
-                      })
-                    }
-                    onAdd={(afterIndex) => {
-                      const { next, insertedIndex } = insertStringAt(
-                        item().requirement.acceptanceCriteria,
-                        afterIndex,
-                      );
-                      member(item().key, {
-                        requirement: { ...item().requirement, acceptanceCriteria: next },
-                      });
-                      return `${item().key}:ac:${insertedIndex}`;
-                    }}
-                    onRemove={(criterionIndex) => {
-                      const next = item().requirement.acceptanceCriteria.filter(
-                        (_, i) => i !== criterionIndex,
-                      );
-                      member(item().key, {
-                        requirement: { ...item().requirement, acceptanceCriteria: next },
-                      });
-                      return next.length > 0
-                        ? `${item().key}:ac:${Math.max(0, criterionIndex - 1)}`
-                        : undefined;
-                    }}
-                    onMove={(criterionIndex, direction) =>
-                      member(item().key, {
-                        requirement: {
-                          ...item().requirement,
-                          acceptanceCriteria: moveStringItem(
-                            item().requirement.acceptanceCriteria,
-                            criterionIndex,
-                            direction,
-                          ),
-                        },
-                      })
-                    }
                   />
                   <OutOfScopeList
-                    editable={true}
-                    items={item().requirement.nonGoals.map((value, nonGoalIndex) => ({
-                      id: `${item().key}:ng:${nonGoalIndex}`,
-                      text: value,
-                    }))}
+                    {...requirementListBindings(item(), "nonGoals", "ng")}
                     emptyText={t("tickets.noneSpecified")}
                     placeholder={t("tickets.epicProposalNonGoalPlaceholder")}
                     ariaLabel={(nonGoalIndex) =>
                       t("tickets.epicProposalMemberNonGoalAria", {
                         member: index() + 1,
                         nonGoal: nonGoalIndex + 1,
-                      })
-                    }
-                    onChange={(nonGoalIndex, nextValue) =>
-                      member(item().key, {
-                        requirement: {
-                          ...item().requirement,
-                          nonGoals: item().requirement.nonGoals.map((value, i) =>
-                            i === nonGoalIndex ? nextValue : value,
-                          ),
-                        },
-                      })
-                    }
-                    onAdd={(afterIndex) => {
-                      const { next, insertedIndex } = insertStringAt(
-                        item().requirement.nonGoals,
-                        afterIndex,
-                      );
-                      member(item().key, {
-                        requirement: { ...item().requirement, nonGoals: next },
-                      });
-                      return `${item().key}:ng:${insertedIndex}`;
-                    }}
-                    onRemove={(nonGoalIndex) => {
-                      const next = item().requirement.nonGoals.filter((_, i) => i !== nonGoalIndex);
-                      member(item().key, {
-                        requirement: { ...item().requirement, nonGoals: next },
-                      });
-                      return next.length > 0
-                        ? `${item().key}:ng:${Math.max(0, nonGoalIndex - 1)}`
-                        : undefined;
-                    }}
-                    onMove={(nonGoalIndex, direction) =>
-                      member(item().key, {
-                        requirement: {
-                          ...item().requirement,
-                          nonGoals: moveStringItem(
-                            item().requirement.nonGoals,
-                            nonGoalIndex,
-                            direction,
-                          ),
-                        },
                       })
                     }
                   />

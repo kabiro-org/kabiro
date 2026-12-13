@@ -1,9 +1,8 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
-import { and, eq, sql as expression, gt } from "drizzle-orm";
 import { emergencyAdministratorID } from "#auth/policy";
+import { hasActivePolicySession } from "#auth/session-access";
 import type { createDatabase } from "#db/client";
-import { authSession } from "#db/schema";
 import { DEFAULT_SSH_PORT, parseWorkspaceSSHUsername } from "#domain/workspace";
 import type { RuntimeIdentityPolicyReader } from "../../platform/access/runtime";
 import { workspaceAuthorityIn } from "../../platform/access/workspace";
@@ -222,19 +221,12 @@ export function createWorkspaceSSHGateway(services: {
       );
     }
     if (!currentPolicy.companySignIn) return null;
-    const ssoSessions = await services.database.db
-      .select({ id: authSession.id })
-      .from(authSession)
-      .where(
-        and(
-          eq(authSession.userId, userID),
-          gt(authSession.expiresAt, expression`now()`),
-          eq(authSession.loginMethod, "sso"),
-          gt(authSession.authenticatedAt, expression`now()-interval '24 hours'`),
-        ),
-      )
-      .limit(1);
-    if (!ssoSessions.length) {
+    if (
+      !(await hasActivePolicySession(services.database.db, {
+        userId: userID,
+        policy: currentPolicy,
+      }))
+    ) {
       return json(
         {
           error: "Active company sign-in session required for SSH. Sign in to Kabiro and retry.",

@@ -190,12 +190,7 @@ export function createChangeController(
         }
         if (change.state === "cancelling") {
           clearBranchRetry(change.id, true);
-          if (change.runtimeAttemptID) {
-            void runtime
-              .stop(change.runtimeAttemptID)
-              .catch(reportFailure("Cancelled change runtime stop"));
-          }
-          cancellation.observeCancellation(change.id);
+          cancellation.recoverCancellation(change.id, change.runtimeAttemptID);
         }
       }
     },

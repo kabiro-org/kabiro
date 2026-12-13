@@ -202,7 +202,7 @@ function TicketDocument(props: TicketWorkspaceProps) {
             aria-label={
               draft.proposal()
                 ? t("tickets.elaboratedRequirementsAria")
-                : t("tickets.ticketDocumentAria")
+                : t("common.ticketDocument")
             }
             ref={(element) => {
               documentElement = element;

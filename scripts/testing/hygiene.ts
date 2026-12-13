@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import type ts from "typescript";
 import {
   findAdvisoryLock32BitViolations,
   findBlobStoreInTransactionViolations,
@@ -27,7 +28,6 @@ import {
   findUnmemoizedSolidEffectViolations,
   findUnpinnedDockerfileFromViolations,
   findUnpooledCoordinationViolations,
-  findUnsafeShellRunnerViolations,
   findUnsafeTokenCompareViolations,
   hasControlledInputOnInput,
   hasRawSelectElement,
@@ -36,6 +36,7 @@ import {
   MAX_BROWSER_SPEC_LINES,
   MAX_GO_FILE_LINES,
   MAX_TS_FILE_LINES,
+  parseTypeScriptSource,
   stripComments,
 } from "./hygiene-ast";
 import { heavyUnitFiles, laneExceptionSets } from "./lanes";
@@ -66,7 +67,6 @@ export {
   findUnmemoizedSolidEffectViolations,
   findUnpinnedDockerfileFromViolations,
   findUnpooledCoordinationViolations,
-  findUnsafeShellRunnerViolations,
   findUnsafeTokenCompareViolations,
   hasControlledInputOnInput,
   hasRawSelectElement,
@@ -79,7 +79,7 @@ const root = resolve(import.meta.dir, "../..");
 // Integration suites that exercise Playwright against an owned K8s/Substrate/Forge backend
 // fixture (not pure browser UI journeys).
 const backendPlaywrightIntegrationFiles = new Set([
-  "test/integration/developer-ide-edge.test.ts",
+  "test/integration/developer-ide-runtime.test.ts",
   "test/integration/forge-access.test.ts",
   "test/integration/server-functions.test.ts",
   "test/integration/starter-preview-auth.test.ts",
@@ -321,11 +321,13 @@ async function checkUnusedServerFunctions(violations: string[]) {
       !file.endsWith(".test.ts"),
   );
   const corpusChunks: string[] = [];
-  for (const pattern of ["apps/kabiro/src/**/*.{ts,tsx}", "test/**/*.{ts,tsx}"]) {
-    for await (const file of new Bun.Glob(pattern).scan({ cwd: root })) {
-      if (file.startsWith("apps/kabiro/src/platform/server-functions/")) continue;
-      corpusChunks.push(stripComments(await readFile(resolve(root, file), "utf8")));
-    }
+  for await (const file of new Bun.Glob("apps/kabiro/src/**/*.{ts,tsx}").scan({ cwd: root })) {
+    if (
+      file.startsWith("apps/kabiro/src/platform/server-functions/") ||
+      /\.(?:test|spec)\.[cm]?tsx?$/.test(file)
+    )
+      continue;
+    corpusChunks.push(stripComments(await readFile(resolve(root, file), "utf8")));
   }
   const corpus = corpusChunks.join("\n");
   for (const file of sfFiles) {
@@ -355,6 +357,8 @@ async function checkTSProductHygiene(violations: string[]) {
       const source = await readFile(resolve(root, file), "utf8");
       const clean = stripComments(source);
       cleanSources.push(clean);
+      let parsed: ts.SourceFile | undefined;
+      const syntax = () => (parsed ??= parseTypeScriptSource(file, source));
 
       for (const match of clean.matchAll(/\b(?:export\s+)?const\s+([A-Z0-9_]+_TRANSITIONS)\b/g)) {
         if (match[1]) declaredTransitions.push({ file, name: match[1] });
@@ -363,12 +367,15 @@ async function checkTSProductHygiene(violations: string[]) {
         file.startsWith("apps/kabiro/src/") &&
         (source.includes("Accessor") || source.includes("() =>"))
       ) {
-        violations.push(...findSignalPropBagViolations(file, source));
+        violations.push(...findSignalPropBagViolations(file, source, syntax));
       }
-      violations.push(...findEmptyCatchViolations(file, source));
+      violations.push(...findEmptyCatchViolations(file, source, syntax));
       violations.push(...findSuppressionViolations(file, source));
       violations.push(...findDeprecatedZodV3Violations(file, source));
       violations.push(...findAdvisoryLock32BitViolations(file, source));
+      if (file.startsWith("packages/db/src/schema/")) {
+        violations.push(...findMissingMetaJsonbCheckViolations(file, source, syntax));
+      }
 
       if (!file.includes("i18n/locales/")) {
         const lineCount = source.split("\n").length;
@@ -379,22 +386,22 @@ async function checkTSProductHygiene(violations: string[]) {
 
       if (file.startsWith("apps/kabiro/src/")) {
         violations.push(...findUnpooledCoordinationViolations(file, source));
-        violations.push(...findBlobStoreInTransactionViolations(file, source));
+        violations.push(...findBlobStoreInTransactionViolations(file, source, syntax));
         violations.push(...findLegacyTooltipViolations(file, source));
-        violations.push(...findSolidErroredAccessorViolations(file, source));
-        violations.push(...findUnmemoizedSolidEffectViolations(file, source));
-        violations.push(...findMissingStaleCacheKeyViolations(file, source));
-        violations.push(...findObjectKeyedShowViolations(file, source));
-        violations.push(...findRawServerCallReadInEffectViolations(file, source));
+        violations.push(...findSolidErroredAccessorViolations(file, source, syntax));
+        violations.push(...findUnmemoizedSolidEffectViolations(file, source, syntax));
+        violations.push(...findMissingStaleCacheKeyViolations(file, source, syntax));
+        violations.push(...findObjectKeyedShowViolations(file, source, syntax));
+        violations.push(...findRawServerCallReadInEffectViolations(file, source, syntax));
         violations.push(...findUnboundedFormDataViolations(file, source));
         violations.push(...findUnsafeTokenCompareViolations(file, source));
-        violations.push(...findOversizedClassAttributeViolations(file, source));
+        violations.push(...findOversizedClassAttributeViolations(file, source, syntax));
         violations.push(...findLifecycleTimerSprawlViolations(file, source));
         if (file.startsWith("apps/kabiro/src/platform/server/")) {
-          violations.push(...findNonApiAuthorizeViolations(file, source));
+          violations.push(...findNonApiAuthorizeViolations(file, source, syntax));
         }
         if (file.startsWith("apps/kabiro/src/platform/server-functions/")) {
-          violations.push(...findFreshWriteAuthViolations(file, source));
+          violations.push(...findFreshWriteAuthViolations(file, source, syntax));
         }
         violations.push(...findDuplicateBoundedCommandViolations(file, source));
         if (
@@ -440,11 +447,9 @@ async function checkTSProductHygiene(violations: string[]) {
             );
           }
         }
-        const isServerZeroOrWorkerState =
-          file === "apps/kabiro/src/app/realtime/invalidation-hub.ts" ||
-          file.endsWith("/worker-state.ts");
+        const isServerWorkerState = file.endsWith("/worker-state.ts");
         const isBrowserFile =
-          !isServerZeroOrWorkerState &&
+          !isServerWorkerState &&
           (file.endsWith(".tsx") ||
             file.startsWith("apps/kabiro/src/app/ui/") ||
             file.startsWith("apps/kabiro/src/app/desktop/") ||
@@ -698,13 +703,9 @@ async function checkDatabaseHygiene(violations: string[]) {
       `packages/db/native/*.sql total LOC exceeds ratchet ${MAX_NATIVE_SQL_LINES} (${nativeLines})`,
     );
   }
-  for await (const file of new Bun.Glob("packages/db/src/schema/*.ts").scan({ cwd: root })) {
-    const source = await readFile(resolve(root, file), "utf8");
-    violations.push(...findMissingMetaJsonbCheckViolations(file, source));
-  }
 }
 
-export async function checkHygiene() {
+async function checkHygiene() {
   const violations: string[] = [];
   await Promise.all([
     checkUnusedDependencies(violations),

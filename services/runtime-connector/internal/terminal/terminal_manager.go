@@ -86,19 +86,6 @@ func (manager *Manager) Observation() protocol.Message {
 	return protocol.Message{Type: "terminal-state", TerminalCount: &count, TerminalBusy: &busy, TerminalRevision: &revision}
 }
 
-func (manager *Manager) Watch() {
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-manager.ctx.Done():
-			return
-		case <-ticker.C:
-			manager.Publish()
-		}
-	}
-}
-
 func (manager *Manager) Publish() {
 	_ = manager.send(manager.Observation())
 }

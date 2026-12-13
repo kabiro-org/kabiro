@@ -5,10 +5,8 @@ import {
   runtimeConnectorTokens,
   runtimeIdentity,
   runtimeModelToken,
-  runtimeProjectEntryToken,
   runtimeProjectEntryTokenV2,
   runtimeProjectParentBootstrapToken,
-  runtimePublicationToken,
   substrateKabiroURL,
   substrateRepositoryCloneURL,
 } from "./runtime";
@@ -175,32 +173,6 @@ test("runtimeIdentity and scoped capability tokens are deterministic, distinct, 
     ...Object.values(conn),
   ]).not.toContain(br);
 
-  const entry = runtimeProjectEntryToken(sec, att, 2, "work");
-  expect(entry).toMatch(/^[A-Za-z0-9_-]{43}$/);
-  expect(entry).toBe(runtimeProjectEntryToken(sec, att, 2, "work"));
-  expect([
-    runtimeProjectEntryToken("other", att, 2, "work"),
-    runtimeProjectEntryToken(sec, "other", 2, "work"),
-    runtimeProjectEntryToken(sec, att, 3, "work"),
-    runtimeProjectEntryToken(sec, att, 2, "db"),
-    ...Object.values(conn),
-    mod,
-    br,
-    runtimePublicationToken(sec, att),
-  ]).not.toContain(entry);
-  const drv = runtimeConnectorTokens(entry, att, 2);
-  expect([drv.parent === conn.parent, drv.child === conn.child]).toEqual([false, false]);
-  expect(entry).not.toContain(sec);
-
-  const badG = [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN, Number.POSITIVE_INFINITY];
-  for (const g of badG)
-    expect(() => runtimeProjectEntryToken("s", "a", g, "work")).toThrow("Generation");
-  const badC = ["", "Work", "0w", "-w", "w_o", "w:p", "w/c", "w\n", "a".repeat(64)];
-  for (const c of badC) expect(() => runtimeProjectEntryToken("s", "a", 1, c)).toThrow("container");
-  for (const c of ["a", "work-1", "work-", "a".repeat(63)])
-    expect(runtimeProjectEntryToken("s", "a", 1, c)).toHaveLength(43);
-  expect(() => runtimeProjectEntryToken("", "a", 1, "work")).toThrow("secret");
-
   // v2 project-scoped dynamic bootstrap & container entry tokens
   const pBoot = runtimeProjectParentBootstrapToken(sec, pid);
   const pWork = runtimeProjectEntryTokenV2(sec, pid, "work");
@@ -208,7 +180,7 @@ test("runtimeIdentity and scoped capability tokens are deterministic, distinct, 
   expect(pBoot).toMatch(/^[A-Za-z0-9_-]{43}$/);
   expect(pBoot).toBe(runtimeProjectParentBootstrapToken(sec, pid));
   expect(pWork).toBe(runtimeProjectEntryTokenV2(sec, pid, "work"));
-  expect(new Set([pBoot, pWork, pDb, entry, conn.parent, conn.child]).size).toBe(6);
+  expect(new Set([pBoot, pWork, pDb, conn.parent, conn.child]).size).toBe(5);
   expect(pBoot).not.toBe(runtimeProjectParentBootstrapToken(sec, "other-project"));
   expect(pWork).not.toBe(runtimeProjectEntryTokenV2(sec, "other-project", "work"));
   expect(() => runtimeProjectParentBootstrapToken("", pid)).toThrow("secret");

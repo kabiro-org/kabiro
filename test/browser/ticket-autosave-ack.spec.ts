@@ -10,6 +10,7 @@ import {
 } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+import { seedBrowserProject } from "./support/browser-seed";
 import {
   HYDRATION_TICKET_STORAGE_KEY,
   noRuntimeWorkspaceMocks,
@@ -158,11 +159,19 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
     await signIn(page);
     await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
     const { session } = await browserBootstrap(page);
-    await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-      VALUES(${projectID},${slug},'Autosave acknowledgement','https://example.invalid/autosave.git','main','.kabiro/actor-template.json',${session.user.id})`;
+    await seedBrowserProject(database.client, session.user.id, {
+      id: projectID,
+      slug,
+      name: "Autosave acknowledgement",
+      repositoryUrl: "https://example.invalid/autosave.git",
+      ticket: {
+        id: ticketID,
+        title: "Retain my requirements",
+        description: "A settled checklist.",
+        state: "ready",
+      },
+    });
     projectCreated = true;
-    await database.client`INSERT INTO kabiro.ticket(id,project_id,title,description,state,created_by)
-      VALUES(${ticketID},${projectID},'Retain my requirements','A settled checklist.','ready',${session.user.id})`;
     await mockKabiroFunctions(page, {
       workspaces: noRuntimeWorkspaceMocks("This document fixture starts no runtime"),
     });
@@ -265,8 +274,12 @@ for (const switchProject of [false, true])
       await signIn(page);
       const { session } = await browserBootstrap(page);
       for (const id of new Set([projectA, projectB])) {
-        await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-          VALUES(${id},${`owned-save-${id}`},'Owned autosave','https://example.invalid/autosave.git','main','.kabiro/actor-template.json',${session.user.id})`;
+        await seedBrowserProject(database.client, session.user.id, {
+          id,
+          slug: `owned-save-${id}`,
+          name: "Owned autosave",
+          repositoryUrl: "https://example.invalid/autosave.git",
+        });
         projects.push(id);
       }
       await database.client`INSERT INTO kabiro.ticket(id,project_id,title,description,state,created_by)

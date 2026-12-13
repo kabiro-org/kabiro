@@ -3,7 +3,6 @@ import { access, chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYAML } from "yaml";
-import { pinnedNativeSandboxSpec } from "#runtime-kubernetes/substrate-profile";
 import pins from "../../deploy/substrate/pins.json";
 import { nativeInstallationFixture } from "../../test/fixtures/native-project";
 import {
@@ -31,13 +30,12 @@ function clusterFixture() {
     "kubernetes.io/arch": "amd64",
     "kubernetes.io/hostname": "owned-node",
   };
-  const sandbox = { metadata: meta(configuration.profile), spec: pinnedNativeSandboxSpec() };
   const pool = {
     metadata: meta("native-base", "ate-workers", configuration.workerSelector),
     spec: {
       replicas: 1,
-      workerImage: pins.substrate.workerImage,
-      sandboxClasses: [{ name: "gvisor", configRef: { name: configuration.profile } }],
+      workerImage: pins.substrate.microvmWorkerImage,
+      sandboxClasses: [{ name: "microvm" as const }],
       template: {
         nodeSelector: { ...nodeLabels },
         tolerations: [] as Array<{
@@ -49,7 +47,16 @@ function clusterFixture() {
         resources: { requests: { cpu: "4", memory: "8Gi" }, limits: { cpu: "4", memory: "8Gi" } },
       },
     },
-    status: { readyReplicas: 1, replicas: 1 },
+    status: {
+      readyReplicas: 1,
+      replicas: 1,
+      sandboxClasses: [
+        {
+          name: "microvm",
+          conditions: [{ type: "Resolved", status: "True" }],
+        },
+      ],
+    },
   };
   const node = {
     metadata: meta("owned-node", undefined, { ...nodeLabels }),
@@ -91,7 +98,6 @@ function clusterFixture() {
     resources: [{ kind: "ClusterTrustBundle" }, { kind: "PodCertificateRequest" }],
   };
   const resources = {
-    sandboxconfig: sandbox,
     workerpools: { items: [pool] },
     nodes: { items: [node] },
     pods: { items: [worker] },
@@ -130,7 +136,6 @@ function clusterFixture() {
   };
   return {
     configuration,
-    sandbox,
     pool,
     node,
     worker,
@@ -167,9 +172,9 @@ test("native amd64 and ARM preflight pass only for matching ready pools, nodes, 
   const f = clusterFixture();
   const checks = await runReadOnly(f);
   expect(preflightExitCode(checks)).toBe(0);
-  expect(checks.filter((c) => c.status === "PASS")).toHaveLength(5);
+  expect(checks.filter((c) => c.status === "PASS")).toHaveLength(4);
   expect(checks.find((c) => c.id === "native.assignment")?.status).toBe("WARN");
-  expect(formatPreflight(checks)).toContain("5 passed, 1 warnings, 0 failed");
+  expect(formatPreflight(checks)).toContain("4 passed, 1 warnings, 0 failed");
   expect(f.calls.some((a) => a.includes("secrets") || a.includes("pods/log"))).toBe(false);
 
   // ARM64 requires matching node & pool architecture
@@ -192,7 +197,7 @@ test("native amd64 and ARM preflight pass only for matching ready pools, nodes, 
     async () => ({ exitCode: 1, stdout: "", stderr: "forbidden" }),
   );
   expect(preflightExitCode(failed)).toBe(1);
-  expect(failed.filter((c) => c.status === "FAIL")).toHaveLength(5);
+  expect(failed.filter((c) => c.status === "FAIL")).toHaveLength(4);
 });
 
 test.each<[string, (f: Fixture) => void, string, number]>([
@@ -202,9 +207,18 @@ test.each<[string, (f: Fixture) => void, string, number]>([
       f.podcertDiscovery.resources = [];
     },
     "cluster.podcert",
-    4,
+    3,
   ],
-  ["profile", (f) => (f.sandbox.spec.defaultVersion = "unqualified"), "", -1],
+  [
+    "unresolved sandbox class on WorkerPool",
+    (f) => {
+      f.pool.status.sandboxClasses = [
+        { name: "microvm", conditions: [{ type: "Resolved", status: "False" }] },
+      ];
+    },
+    "native.capacity",
+    -1,
+  ],
   ["pool not ready", (f) => (f.pool.status.readyReplicas = 0), "", -1],
   ["architecture", (f) => (f.node.status.nodeInfo.architecture = "arm64"), "", -1],
   [
@@ -235,13 +249,13 @@ test.each<[string, (f: Fixture) => void, string, number]>([
     "missing API admission",
     (f) => delete f.namespace.metadata.labels["ate.dev/api-access"],
     "release.namespace",
-    4,
+    3,
   ],
   [
     "disabled API admission",
     (f) => (f.namespace.metadata.labels["ate.dev/api-access"] = "false"),
     "release.namespace",
-    4,
+    3,
   ],
 ])(
   "native preflight fails closed on %s without a privileged fallback",
@@ -374,7 +388,7 @@ console.log(JSON.stringify(resources[args[4]]));
       ]);
       expect(stderr).toBe("");
       const checks = JSON.parse(stdout) as Array<{ id: string; status: string }>;
-      expect(checks.filter((c) => c.status === "PASS")).toHaveLength(observationFails ? 4 : 5);
+      expect(checks.filter((c) => c.status === "PASS")).toHaveLength(observationFails ? 3 : 4);
       expect(
         checks.filter((c) => c.status === "FAIL").map(({ id, status }) => ({ id, status })),
       ).toEqual(observationFails ? [{ id: "release.namespace", status: "FAIL" }] : []);
@@ -387,7 +401,7 @@ console.log(JSON.stringify(resources[args[4]]));
         commands.length,
         commands.every((c) => c.args[3] === "get"),
         new Set(commands.map((c) => c.file)).size,
-      ]).toEqual([7, true, 1]);
+      ]).toEqual([6, true, 1]);
       if (serviceAccount) for (const c of commands) await expect(access(c.file)).rejects.toThrow();
       expect(await readFile(operatorFile, "utf8")).toBe(operatorConfig);
     }),
@@ -465,7 +479,7 @@ test.each([
   },
 );
 
-test("reference deploy/substrate/worker-pool.yaml matches Substrate v1.0.1 WorkerPool schema and preflight", async () => {
+test("reference deploy/substrate/worker-pool.yaml matches Vanilla Substrate v1.0.1 microvm WorkerPool and preflight", async () => {
   const manifest = parseYAML(await readFile("deploy/substrate/worker-pool.yaml", "utf8")) as {
     apiVersion: string;
     kind: string;
@@ -473,7 +487,7 @@ test("reference deploy/substrate/worker-pool.yaml matches Substrate v1.0.1 Worke
     spec: {
       replicas: number;
       workerImage: string;
-      sandboxClasses: Array<{ name: string; configRef: { name: string } }>;
+      sandboxClasses: Array<{ name: "microvm" | "gvisor"; configRef?: { name: string } }>;
       template: {
         nodeSelector: Record<string, string>;
         tolerations: Array<{
@@ -491,10 +505,8 @@ test("reference deploy/substrate/worker-pool.yaml matches Substrate v1.0.1 Worke
   };
   expect(manifest.apiVersion).toBe("ate.dev/v1");
   expect(manifest.kind).toBe("WorkerPool");
-  expect(manifest.spec.workerImage).toBe(pins.substrate.workerImage);
-  expect(manifest.spec.sandboxClasses).toEqual([
-    { name: "gvisor", configRef: { name: pins.gvisor.version } },
-  ]);
+  expect(manifest.spec.workerImage).toBe(pins.substrate.microvmWorkerImage);
+  expect(manifest.spec.sandboxClasses).toEqual([{ name: "microvm" }]);
   expect(manifest.spec.template.nodeSelector).toMatchObject({
     "kubernetes.io/os": "linux",
     "kabiro.dev/role": "runtime",
@@ -508,9 +520,11 @@ test("reference deploy/substrate/worker-pool.yaml matches Substrate v1.0.1 Worke
   expect(manifest.spec.template.resources.requests).toEqual(
     manifest.spec.template.resources.limits,
   );
-  // Feed the reference WorkerPool directly through runPreflight against a runtime-tainted node.
   const f = clusterFixture();
-  f.pool.spec = { ...manifest.spec };
+  f.pool.spec = { ...manifest.spec } as typeof f.pool.spec;
+  const workerContainer = f.worker.spec.containers[0];
+  if (!workerContainer) throw new Error("Missing worker container");
+  workerContainer.image = manifest.spec.workerImage;
   f.node.metadata.labels["kabiro.dev/role"] = "runtime";
   f.node.spec.taints = [{ key: "kabiro.dev/role", value: "runtime", effect: "NoSchedule" }];
   expect(preflightExitCode(await runReadOnly(f))).toBe(0);

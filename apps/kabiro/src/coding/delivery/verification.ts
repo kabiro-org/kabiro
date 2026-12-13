@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, notInArray, or, sql as query } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, notInArray, or, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import {
@@ -23,6 +23,7 @@ import { lockChangeIn } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import type { RuntimeAttemptView } from "../runtime/types";
+import { bounded } from "./controller-projection";
 
 // Retry only a queued workflow whose environment failed before accepting work.
 // Forgejo still owns the original run; this does not retry executed checks.
@@ -110,12 +111,16 @@ type ForgeActionRun = Awaited<
   ReturnType<ReturnType<typeof createForgejoClient>["listActionRuns"]>
 >[number];
 
-function bounded(value: string, limit = 2_000) {
-  return value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
-}
-
 function verificationRunnerName(verificationID: string) {
   return `kabiro-${verificationID.replaceAll("-", "").slice(0, 16)}`;
+}
+
+function runnerMetaPatch(registration: { id: number; uuid: string; token: string }) {
+  return query`${verificationTable.meta} || jsonb_build_object(
+    'runnerId', ${registration.id}::bigint,
+    'runnerUuid', ${registration.uuid}::text,
+    'runnerToken', ${registration.token}::text
+  )`;
 }
 
 export function createDeliveryVerification(
@@ -247,12 +252,10 @@ export function createDeliveryVerification(
     const existing = await readVerification(change.id, commitSHA);
     if (existing[0]) return existing[0];
 
-    const candidateWorkflow = await forge.getFile(repository, verificationWorkflowPath, commitSHA);
-    const protectedWorkflow = await forge.getFile(
-      repository,
-      verificationWorkflowPath,
-      change.defaultBranch,
-    );
+    const [candidateWorkflow, protectedWorkflow] = await Promise.all([
+      forge.getFile(repository, verificationWorkflowPath, commitSHA),
+      forge.getFile(repository, verificationWorkflowPath, change.defaultBranch),
+    ]);
     if (candidateWorkflow !== protectedWorkflow) {
       throw new Error("Change modifies the protected Kabiro Verification workflow");
     }
@@ -404,20 +407,6 @@ export function createDeliveryVerification(
     if (repaired.length > 0) await notifyChangeById(db, change.id);
   }
 
-  async function resolveActionRunDiagnosis(
-    repository: ForgeRepository,
-    verification: VerificationRow,
-    actionRunID: number,
-    commitSHA: string,
-    succeeded: boolean,
-  ): Promise<VerificationDiagnosis | null> {
-    if (succeeded) return null;
-    if (verification.diagnosis) return verificationDiagnosisInput.parse(verification.diagnosis);
-    return verificationDiagnosisInput.parse(
-      await forge.diagnoseVerification(repository, actionRunID, commitSHA),
-    );
-  }
-
   async function recordCompletedVerification(
     verificationID: string,
     succeeded: boolean,
@@ -455,35 +444,6 @@ export function createDeliveryVerification(
     return recorded;
   }
 
-  async function broadcastReadyForReview(changeID: string, verificationID: string): Promise<void> {
-    await database.client
-      .begin((tx) =>
-        broadcastWorkerGateForChangeIn(
-          tx,
-          {
-            changeId: changeID,
-            gate: "ready-for-review",
-            gateKey: `ready-for-review:${changeID}:${verificationID}`,
-            summary: "Checks passed — ready for review.",
-          },
-          broadcastPhraser,
-        ),
-      )
-      .catch((cause) => reportFailure("delivery.broadcast-review", cause));
-  }
-
-  function formatCompletionSummary(
-    commitSHA: string,
-    diagnosis: VerificationDiagnosis | null,
-    receipt: Awaited<ReturnType<typeof observeSuccessReceipt>>,
-  ): string {
-    if (diagnosis) return diagnosis.summary;
-    const completenessNote = receipt?.complete
-      ? ""
-      : " Detailed check observations are incomplete.";
-    return `Forgejo Actions passed ${commitSHA.slice(0, 12)}.${completenessNote}`;
-  }
-
   async function finalizeCompletedVerification(
     change: VerificationCandidate,
     commitSHA: string,
@@ -494,15 +454,40 @@ export function createDeliveryVerification(
     recorded: { diagnosis: unknown } | undefined,
   ): Promise<void> {
     if (succeeded && recorded) {
-      await broadcastReadyForReview(change.id, verification.id);
+      await database.client
+        .begin((tx) =>
+          broadcastWorkerGateForChangeIn(
+            tx,
+            {
+              changeId: change.id,
+              gate: "ready-for-review",
+              gateKey: `ready-for-review:${change.id}:${verification.id}`,
+              summary: "Checks passed — ready for review.",
+            },
+            broadcastPhraser,
+          ),
+        )
+        .catch((cause) => reportFailure("delivery.broadcast-review", cause));
     }
-    const diagnosis = succeeded ? null : await resolvePersistedDiagnosis(verification, recorded);
+    const persistedDiagnosis = succeeded
+      ? null
+      : await resolvePersistedDiagnosis(verification, recorded);
     await stopVerification(repository, verification);
     // The next Build/Review has its own private Docker state. Wait for the
     // previous runtime's confirmed cleanup, not just its completed checks.
     if (!(await verificationCleanupConfirmed(verification.id))) return;
-    if (!succeeded && diagnosis?.kind === "check-failed" && !verification.repairPromptedAt) {
-      await triggerAutomaticRepair(change, commitSHA, verification, actionRunURL, diagnosis);
+    if (
+      !succeeded &&
+      persistedDiagnosis?.kind === "check-failed" &&
+      !verification.repairPromptedAt
+    ) {
+      await triggerAutomaticRepair(
+        change,
+        commitSHA,
+        verification,
+        actionRunURL,
+        persistedDiagnosis,
+      );
     }
   }
 
@@ -514,13 +499,12 @@ export function createDeliveryVerification(
     actionRun: ForgeActionRun,
   ): Promise<void> {
     const succeeded = actionRun.status === "success";
-    const diagnosis = await resolveActionRunDiagnosis(
-      repository,
-      verification,
-      actionRun.id,
-      commitSHA,
-      succeeded,
-    );
+    const diagnosis = succeeded
+      ? null
+      : verificationDiagnosisInput.parse(
+          verification.diagnosis ??
+            (await forge.diagnoseVerification(repository, actionRun.id, commitSHA)),
+        );
     if (diagnosis?.kind === "pending" || !(await isVerificationStillActive(verification.id))) {
       return;
     }
@@ -534,7 +518,9 @@ export function createDeliveryVerification(
     if (succeeded && !receipt) return;
     if (!(await isVerificationStillActive(verification.id))) return;
 
-    const summary = formatCompletionSummary(commitSHA, diagnosis, receipt);
+    const summary = diagnosis
+      ? diagnosis.summary
+      : `Forgejo Actions passed ${commitSHA.slice(0, 12)}.${receipt?.complete ? "" : " Detailed check observations are incomplete."}`;
     const recorded = await recordCompletedVerification(
       verification.id,
       succeeded,
@@ -610,14 +596,7 @@ export function createDeliveryVerification(
     );
     const saved = await db
       .update(verificationTable)
-      .set({
-        meta: query`${verificationTable.meta} || jsonb_build_object(
-          'runnerId', ${registration.id}::bigint,
-          'runnerUuid', ${registration.uuid}::text,
-          'runnerToken', ${registration.token}::text
-        )`,
-        updatedAt: query`now()`,
-      })
+      .set({ meta: runnerMetaPatch(registration), updatedAt: query`now()` })
       .where(
         and(
           eq(verificationTable.id, verification.id),
@@ -628,77 +607,33 @@ export function createDeliveryVerification(
             AND change.session_state IS DISTINCT FROM 'stopped' AND NOT change.session_stop_pending)`,
         ),
       );
-    if (saved.count === 1) await notifyChangeById(db, change.id);
     if (saved.count !== 1) {
-      // Retain a late external outcome so cancellation can retry revocation.
-      await db
-        .update(verificationTable)
-        .set({
-          meta: query`${verificationTable.meta} || jsonb_build_object(
-            'runnerId', ${registration.id}::bigint,
-            'runnerUuid', ${registration.uuid}::text,
-            'runnerToken', ${registration.token}::text
-          )`,
-          updatedAt: query`now()`,
-        })
-        .where(
-          and(
-            eq(verificationTable.id, verification.id),
-            eq(verificationTable.state, "cancelled"),
-            or(
-              query`(${verificationTable.meta}->>'runnerId') IS NULL`,
-              query`(${verificationTable.meta}->>'runnerId')::bigint = ${verification.runnerID}::bigint`,
+      try {
+        await forge.deleteRunner(repository, registration.id);
+      } catch (cause) {
+        // Retain a late external outcome so cancellation can retry revocation.
+        await db
+          .update(verificationTable)
+          .set({ meta: runnerMetaPatch(registration), updatedAt: query`now()` })
+          .where(
+            and(
+              eq(verificationTable.id, verification.id),
+              eq(verificationTable.state, "cancelled"),
+              or(
+                query`(${verificationTable.meta}->>'runnerId') IS NULL`,
+                query`(${verificationTable.meta}->>'runnerId')::bigint = ${verification.runnerID}::bigint`,
+              ),
             ),
-          ),
-        );
-      await forge.deleteRunner(repository, registration.id);
-      await db
-        .update(verificationTable)
-        .set({
-          meta: query`${verificationTable.meta} || jsonb_build_object('runnerId', NULL::bigint)`,
-        })
-        .where(
-          and(
-            eq(verificationTable.id, verification.id),
-            eq(verificationTable.state, "cancelled"),
-            query`(${verificationTable.meta}->>'runnerId')::bigint = ${registration.id}`,
-          ),
-        );
+          );
+        throw cause;
+      }
       return false;
     }
+    await notifyChangeById(db, change.id);
     verification.runnerID = String(registration.id);
     verification.runnerUUID = registration.uuid;
     verification.runnerToken = registration.token;
     return true;
-  }
-
-  function isStaleReadyRuntime(verification: VerificationRow, actionRunStatus: string): boolean {
-    return (
-      actionRunStatus === "waiting" &&
-      verification.runtimeState === "ready" &&
-      Boolean(verification.runtimeUpdatedAt) &&
-      Date.now() - new Date(verification.runtimeUpdatedAt ?? 0).getTime() > 45_000
-    );
-  }
-
-  function isHeldFailure(verification: VerificationRow): boolean {
-    if (verification.state !== "failed") return false;
-    const previousDiagnosis = verificationDiagnosisInput.safeParse(verification.diagnosis);
-    return !previousDiagnosis.success || previousDiagnosis.data.kind !== "check-failed";
-  }
-
-  async function findMatchingActionRun(
-    repository: ForgeRepository,
-    commitSHA: string,
-    actionRunID: string | null,
-  ): Promise<ForgeActionRun | undefined> {
-    const actionRuns = await forge.listActionRuns(repository, commitSHA);
-    return actionRuns.find(
-      (run) =>
-        run.workflowID === workflowID &&
-        run.event === "pull_request" &&
-        (!actionRunID || String(run.id) === actionRunID),
-    );
   }
 
   async function ensureActiveVerificationRuntime(
@@ -710,7 +645,18 @@ export function createDeliveryVerification(
     // Keep observing the exact Forgejo run: a later native success may be
     // authoritative even after infrastructure failure. Observation alone must
     // never register another runner or replace its failed environment.
-    if (isHeldFailure(verification) || isStaleReadyRuntime(verification, actionRunStatus)) {
+    const heldFailure =
+      verification.state === "failed" &&
+      (() => {
+        const parsed = verificationDiagnosisInput.safeParse(verification.diagnosis);
+        return !parsed.success || parsed.data.kind !== "check-failed";
+      })();
+    const staleReadyRuntime =
+      actionRunStatus === "waiting" &&
+      verification.runtimeState === "ready" &&
+      Boolean(verification.runtimeUpdatedAt) &&
+      Date.now() - new Date(verification.runtimeUpdatedAt ?? 0).getTime() > 45_000;
+    if (heldFailure || staleReadyRuntime) {
       await stopVerification(repository, verification);
       return;
     }
@@ -727,16 +673,18 @@ export function createDeliveryVerification(
     // This also settles its completed Coding predecessor after process restart;
     // startVerification cannot implicitly replace a stopped/failed Attempt.
     await runtime.startVerification(verification.id, change.userID);
+    const nextState = actionRunStatus === "running" ? "running" : "runner-starting";
     const started = await db
       .update(verificationTable)
       .set({
-        state: actionRunStatus === "running" ? "running" : "runner-starting",
+        state: nextState,
         updatedAt: query`now()`,
       })
       .where(
         and(
           eq(verificationTable.id, verification.id),
           inArray(verificationTable.state, ["pending", "runner-starting", "running"]),
+          ne(verificationTable.state, nextState),
         ),
       )
       .returning({ id: verificationTable.id });
@@ -762,7 +710,12 @@ export function createDeliveryVerification(
       return;
     }
 
-    const actionRun = await findMatchingActionRun(repository, commitSHA, verification.actionRunID);
+    const actionRun = (await forge.listActionRuns(repository, commitSHA)).find(
+      (run) =>
+        run.workflowID === workflowID &&
+        run.event === "pull_request" &&
+        (!verification.actionRunID || String(run.id) === verification.actionRunID),
+    );
     if (!actionRun || !(await isVerificationStillActive(verification.id))) return;
     await bindActionRun(verification, actionRun);
 

@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 import { createLiveQuery } from "../../app/realtime/reads";
-import { getInbox, markInboxItem } from "../../platform/server-functions/inbox";
+import { getInbox, markInboxItem } from "../../platform/server-functions/planning";
 import { serverCall } from "../../platform/server-functions/result";
 import { APIRequestError } from "../../shared/api-client";
 import { genericFailure } from "../../shared/command-error";

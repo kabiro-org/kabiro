@@ -1,25 +1,23 @@
 import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
-import { createDatabase } from "#db/client";
 import { test } from "../fixtures/browser-test";
-import { browserBootstrap } from "../fixtures/server-functions";
-import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+import { createBrowserSession } from "./support/browser-seed";
 
 const evidence = ".kabiro/test-results/i18n-voice";
 
 test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
 test.setTimeout(120_000);
 
-let database: ReturnType<typeof createDatabase>;
-let userID = "";
-const projects: string[] = [];
+let session: Awaited<ReturnType<typeof createBrowserSession>>;
 
-async function addProject(name: string, slug: string) {
-  const id = crypto.randomUUID();
-  projects.push(id);
-  await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by,desktop_background_key)
-    VALUES(${id},${`${slug}-${id.slice(0, 8)}`},${name},'https://example.invalid/i18n.git','main','.kabiro/actor-template.json',${userID},'the-harvesters')`;
-  return id;
+async function addProject(name: string, slugPrefix: string) {
+  const { projectId } = await session.addProject({
+    name,
+    slugPrefix,
+    repositoryUrl: "https://example.invalid/i18n.git",
+    desktopBackgroundKey: "the-harvesters",
+  });
+  return projectId;
 }
 
 test.beforeAll(async () => {
@@ -27,22 +25,18 @@ test.beforeAll(async () => {
 });
 
 test.beforeEach(async ({ page }) => {
-  await signIn(page);
-  userID = (await browserBootstrap(page)).session.user.id;
-  database = createDatabase(1);
+  session = await createBrowserSession(page);
 });
 
 test.afterEach(async () => {
-  for (const id of projects.splice(0)) await deleteKabiroProject(id, database);
-  await database?.client.end();
+  await session?.dispose();
 });
 
 test("switches UI live between English and German, persists across reload, and preserves clean desktop & narrow layouts", async ({
   page,
 }) => {
   const id = await addProject("I18n Test Project", "i18n-live");
-  await database.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by)
-    VALUES(${crypto.randomUUID()},${id},'Internationalized Ticket','ready',${userID})`;
+  await session.addTicket(id, { title: "Internationalized Ticket", state: "ready" });
 
   await page.goto(`/projects/${id}`);
   await expect(page.locator("html")).toHaveAttribute("lang", "en");

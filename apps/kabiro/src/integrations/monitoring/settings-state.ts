@@ -3,19 +3,18 @@ import type { z } from "zod";
 import { monitoringSave, monitoringSourceAvailable, type monitoringView } from "#domain/monitoring";
 import { type MCPLibraryView, resolveMCPChoice } from "#domain/skills-and-mcp";
 import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
-import { getMCPLibrary } from "../../platform/server-functions/mcp";
 import {
   disableProjectMonitoring,
+  getMCPLibrary,
   getProjectMonitoring,
   rotateProjectMonitoring,
   saveProjectMonitoring,
-} from "../../platform/server-functions/monitoring";
+} from "../../platform/server-functions/integrations";
 import { serverCall } from "../../platform/server-functions/result";
 import { APIRequestError } from "../../shared/api-client";
-import { plainErrorMessage } from "../../shared/command-error";
+import { createSettingsAction } from "../../shared/settings-action";
 import {
   createMonitoringDraft,
-  type MonitoringCommandState,
   type MonitoringDraft,
   type MonitoringHook,
   type MonitoringOperation,
@@ -115,7 +114,9 @@ export function createMonitoringSettingsState(props: {
   const isActive = createMemo(() => props.active);
   const reads = createInputReads(() => props.project?.id, isActive);
   const [screen, setScreen] = createSignal<MonitoringScreen>({ kind: "list" });
-  const [command, setCommand] = createSignal<MonitoringCommandState>({ kind: "idle" });
+  const commandAction = createSettingsAction({
+    fallbackError: "The Input command could not be confirmed.",
+  });
 
   const refs: {
     setupHeading?: HTMLHeadingElement;
@@ -129,20 +130,10 @@ export function createMonitoringSettingsState(props: {
   const readError = reads.error;
   const load = () => reads.reload();
 
-  const running = () => command().kind === "running";
-  const retryable = () => {
-    const current = command();
-    return current.kind === "failed" ? current.retryable : undefined;
-  };
-  const blocked = () => running() || Boolean(retryable());
-  const error = () => {
-    const current = command();
-    return current.kind === "failed" ? current.message : "";
-  };
-  const notice = () => {
-    const current = command();
-    return current.kind === "idle" ? (current.notice ?? "") : "";
-  };
+  const running = commandAction.busy;
+  const blocked = running;
+  const error = commandAction.error;
+  const notice = commandAction.notice;
 
   const editState = () => {
     const current = screen();
@@ -174,13 +165,7 @@ export function createMonitoringSettingsState(props: {
     () => `${props.project?.id ?? ""}:${isActive() ? "1" : "0"}`,
     () => {
       setScreen((current) => nextMonitoringScreen(current, props.project?.id, isActive()));
-      setCommand((current) =>
-        current.kind === "running"
-          ? current
-          : current.kind === "failed" && current.retryable
-            ? { kind: "failed", message: "", retryable: current.retryable }
-            : { kind: "idle" },
-      );
+      if (!running()) commandAction.reset();
     },
   );
 
@@ -220,7 +205,7 @@ export function createMonitoringSettingsState(props: {
   function edit(hook?: MonitoringHook, connectionId?: string) {
     const project = props.project;
     if (!project || !view()?.canManage || blocked()) return;
-    setCommand({ kind: "idle" });
+    commandAction.reset();
     setScreen({
       kind: "edit",
       sourcePickerOpen: false,
@@ -279,55 +264,41 @@ export function createMonitoringSettingsState(props: {
 
   function dismissSecret() {
     setScreen({ kind: "list" });
-    void load();
     requestAnimationFrame(() => refs.addButton?.focus({ preventScroll: true }));
   }
 
   async function execute(operation: MonitoringOperation) {
     if (running() || operation.projectId !== props.project?.id) return;
-    setCommand({ kind: "running", operation });
-    const outcome = await runOperationWithBackoff(
-      operation,
-      () => operation.projectId === props.project?.id,
+    const isCurrent = () => operation.projectId === props.project?.id;
+    await commandAction.run(
+      async () => {
+        const outcome = await runOperationWithBackoff(operation, isCurrent);
+        if (outcome.status === "abandoned") return undefined;
+        if (outcome.status === "failed") {
+          if (isCurrent()) await load();
+          throw outcome.cause;
+        }
+        setScreen(
+          outcome.url
+            ? {
+                kind: "secret",
+                projectId: operation.projectId,
+                url: outcome.url,
+                rotated: operation.action === "rotate",
+                revealed: false,
+              }
+            : { kind: "list" },
+        );
+        await load();
+        if (outcome.url)
+          requestAnimationFrame(() => refs.setupHeading?.focus({ preventScroll: true }));
+        return operation.notice;
+      },
+      {
+        isCurrent,
+        notice: (message) => message,
+      },
     );
-    if (outcome.status === "abandoned") {
-      setCommand({ kind: "idle" });
-      return;
-    }
-    if (outcome.status === "ok") {
-      setScreen(
-        outcome.url
-          ? {
-              kind: "secret",
-              projectId: operation.projectId,
-              url: outcome.url,
-              rotated: operation.action === "rotate",
-              revealed: false,
-            }
-          : { kind: "list" },
-      );
-      await load();
-      setCommand(
-        operation.projectId === props.project?.id
-          ? { kind: "idle", notice: operation.notice }
-          : { kind: "idle" },
-      );
-      if (outcome.url)
-        requestAnimationFrame(() => refs.setupHeading?.focus({ preventScroll: true }));
-      return;
-    }
-    const message =
-      outcome.cause instanceof Error
-        ? plainErrorMessage(outcome.cause.message)
-        : "The Input command could not be confirmed.";
-    if (operation.projectId === props.project?.id) {
-      await load();
-      if (operation.projectId === props.project?.id) {
-        setCommand({ kind: "failed", message });
-        return;
-      }
-    }
-    setCommand({ kind: "idle" });
   }
 
   function save(event: SubmitEvent) {
@@ -368,7 +339,6 @@ export function createMonitoringSettingsState(props: {
     screen,
     editState,
     running,
-    retryable,
     blocked,
     error,
     notice,

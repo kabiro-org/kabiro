@@ -1,14 +1,14 @@
+import { expect, test } from "bun:test";
 import {
   mergeDocumentText,
   mergeGeneratedDocument,
   movePageOrder,
-  pageParentWouldCycle,
   validateWikiGeneration,
-  wikiGenerationOutput,
   type WikiPageSnapshot,
+  wikiGenerationOutput,
   withoutRepeatedTitle,
 } from "./knowledge";
-import { expect, test } from "bun:test";
+import { hasParentCycle } from "./schema-primitives";
 
 test("document merge, wiki generation validation, and page-tree movement", () => {
   const base = "# Guide\n\n## Setup\nOne.\n\n## Setup\nTwo.\n";
@@ -113,7 +113,7 @@ test("document merge, wiki generation validation, and page-tree movement", () =>
   ];
   expect(movePageOrder(tree, "c", null, "a")).toEqual(["c", "a"]);
   expect(movePageOrder(tree, "b", null, "c")).toEqual(["a", "b", "c"]);
-  expect(pageParentWouldCycle(tree, "a", "b")).toBe(true);
+  expect(hasParentCycle(tree, "a", "b")).toBe(true);
   expect(() => movePageOrder(tree, "a", "b", null)).toThrow("cycle");
   expect(() => movePageOrder(tree, "a", "foreign", null)).toThrow("Parent");
   expect(() => movePageOrder(tree, "c", null, "b")).toThrow("sibling");

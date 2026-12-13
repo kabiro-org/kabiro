@@ -101,11 +101,6 @@ export const BUSY_UPLOAD_MESSAGE = "A file is still uploading. Add the next file
 export type AttachmentPrivacy = "save" | "autosave" | "send" | "personal" | "create" | "feedback";
 export type AttachmentLimits = { fileBytes: number; messageBytes: number };
 
-export type LimitsState =
-  | { kind: "loading" }
-  | { kind: "ready"; limits: AttachmentLimits }
-  | { kind: "unavailable" };
-
 export type FileTransferState =
   | { kind: "queued" }
   | { kind: "preparing" }
@@ -227,47 +222,4 @@ export function detectAttachmentFileType(file: File): AttachmentInput["mediaType
       markdown: "text/markdown",
     } as Record<string, AttachmentInput["mediaType"]>
   )[extension ?? ""];
-}
-
-export function formatSizeRestrictions(state: LimitsState, isMessage: boolean): string {
-  if (state.kind === "ready")
-    return ` · ${formatFileSize(state.limits.fileBytes)} per file${isMessage ? ` · ${formatFileSize(state.limits.messageBytes)} total` : ""}`;
-  return state.kind === "unavailable" ? " · Size limits unavailable" : " · Loading size limits…";
-}
-
-export function formatPrivacyNotice(
-  privacy: AttachmentPrivacy | undefined,
-  draftId: string | undefined,
-): string {
-  const boundary = privacy ?? (draftId ? "create" : "save");
-  return {
-    save: "Saving this document shares its files with the Project.",
-    autosave: "Changes save automatically and share files with the Project.",
-    send: "New files stay private until this message is sent.",
-    personal: "Only you can access these files, including after sending.",
-    create: "New files stay private until this Ticket is created.",
-    feedback: "New files stay private until this feedback is saved.",
-  }[boundary];
-}
-
-export function formatSelectionSummary(input: {
-  count: number;
-  queuedCount: number;
-  uploaded: AttachmentSummary[];
-  limitsState: LimitsState;
-  sizeRestrictions: string;
-}): string {
-  if (!input.count)
-    return input.queuedCount
-      ? `${input.queuedCount} ready to attach`
-      : input.sizeRestrictions.replace(/^ · /, "");
-  const bytes = input.uploaded.reduce((sum, file) => sum + file.bytes, 0);
-  const maximum = input.limitsState.kind === "ready" ? input.limitsState.limits : undefined;
-  const details =
-    input.uploaded.length < input.count
-      ? "Loading details…"
-      : maximum
-        ? formatFileUsage(bytes, maximum.messageBytes)
-        : formatFileSize(bytes);
-  return `${input.count} ${input.count === 1 ? "file" : "files"} · ${details}${input.queuedCount ? ` · ${input.queuedCount} ready to attach` : ""}`;
 }

@@ -67,12 +67,10 @@ export function runtimeWorkspaceURL(
   if (available && tab.view === "preview" && tab.appChannel && projection)
     return workspaceTabRuntimeURL(tab, true);
   if (!attempt) return undefined;
+  if (tab.view !== "preview") return undefined;
   const development = attempt.runtimeKind === "personal" || attempt.runtimeKind === "ticket";
-  if (tab.view === "ide" && !development) return undefined;
-  if (tab.view === "preview") {
-    if (tab.appChannel ? !development || !attempt.workspaceId : attempt.runtimeKind !== "staging")
-      return undefined;
-  }
+  if (tab.appChannel ? !development || !attempt.workspaceId : attempt.runtimeKind !== "staging")
+    return undefined;
   const url = workspaceTabRuntimeURL(tab, true);
   const paused = ["pausing", "paused", "resuming"].includes(attempt.state);
   return attempt.state === "ready" ||
@@ -232,4 +230,36 @@ export function appResponseNotice(status: number | undefined, app: PreviewStatus
     portSuffix: app?.port ? ` (:${app.port})` : "",
     status,
   });
+}
+
+export function createAutoRetry(delays: readonly number[]) {
+  let count = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cancel = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+  return {
+    get count() {
+      return count;
+    },
+    cancel,
+    reset() {
+      cancel();
+      count = 0;
+    },
+    schedule(run: () => void) {
+      cancel();
+      const delay = delays[count];
+      if (delay === undefined) return false;
+      timer = setTimeout(() => {
+        timer = undefined;
+        count++;
+        run();
+      }, delay);
+      return true;
+    },
+  };
 }

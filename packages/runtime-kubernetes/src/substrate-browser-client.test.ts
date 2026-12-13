@@ -855,8 +855,20 @@ test("retries transient initial WebSocket router propagation errors up to 5 atte
     await abortSrv.stop(true);
   }
 
-  // Accepts deterministic preview-browser actor names and rejects mismatched browser actor names.
+  // Accepts project (proj-) atespaces for both Build Browser and Preview Desktop actors,
+  // and rejects invalid atespace names and mismatched browser actor names.
+  const projBuildC = scope();
+  projBuildC.atespace = `proj-${"d".repeat(32)}`;
+  const projBuildT = peer(projBuildC);
+  let projBuildConn: Awaited<ReturnType<typeof connectSubstrateBrowser>> | undefined;
+  try {
+    projBuildConn = await connectSubstrateBrowser(projBuildC, noRelay, AbortSignal.timeout(2500));
+  } finally {
+    projBuildConn?.close();
+    await projBuildT.server.stop(true);
+  }
   const previewC = scope();
+  previewC.atespace = `proj-${"e".repeat(32)}`;
   previewC.actorName = `preview-browser-${uuid().replaceAll("-", "")}`;
   const previewT = peer(previewC);
   let previewConn: Awaited<ReturnType<typeof connectSubstrateBrowser>> | undefined;
@@ -866,6 +878,10 @@ test("retries transient initial WebSocket router propagation errors up to 5 atte
     previewConn?.close();
     await previewT.server.stop(true);
   }
+  const badAtespaceC = scope();
+  badAtespaceC.atespace = "INVALID_ATESPACE";
+  badAtespaceC.routerURL = "wss://127.0.0.1:1";
+  await expect(connectSubstrateBrowser(badAtespaceC, noRelay)).rejects.toThrow();
   const wrongC = scope();
   wrongC.actorName = `browser-${uuid().replaceAll("-", "")}`;
   wrongC.routerURL = "wss://127.0.0.1:1";

@@ -1,6 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createPatch } from "diff";
-import { createSignal, For, Show, untrack } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import type {
   LibraryChoice,
   LibraryCoverKey,
@@ -23,19 +22,18 @@ export type ChooseSkill = (
   scope: SkillScope,
   role: SkillRole,
   state: SkillChoiceState,
-  revisionId?: string,
 ) => void;
 
 function localizedSkillRole(role: SkillRole) {
-  return role === "planning" ? t("settingsOps.rolePlanning") : t("settingsOps.roleBuild");
+  return role === "planning" ? t("common.planning") : t("common.build");
 }
 
 function localizedSkillScope(scope: SkillScope) {
   return scope === "personal"
     ? t("settingsOps.scopeOnlyMe")
     : scope === "project"
-      ? t("settingsOps.scopeProject")
-      : t("settingsOps.scopeKabiro");
+      ? t("common.project")
+      : t("common.brandName");
 }
 
 function localizedAvailabilityLabel(state: ReturnType<typeof skillAvailability>) {
@@ -67,7 +65,6 @@ function SkillChoiceControls(props: {
   projectId?: string | undefined;
   onChoose: ChooseSkill;
 }) {
-  const [updateOpen, setUpdateOpen] = createSignal(false);
   const state = () => skillAvailability(props.entry, props.choices, props.scope, props.role);
   return (
     <Show when={state().compatible}>
@@ -77,7 +74,7 @@ function SkillChoiceControls(props: {
           <ChoiceSelect
             class="w-full"
             aria-label={t("settingsOps.skillsChoiceAria", {
-              name: props.entry.revisions[0]?.content.name ?? "",
+              name: props.entry.current.content.name,
               role: localizedSkillRole(props.role),
             })}
             value={state().locked ? "inherit" : (state().own?.state ?? "inherit")}
@@ -109,79 +106,6 @@ function SkillChoiceControls(props: {
         >
           {localizedAvailabilityLabel(state())}
         </span>
-        <Show when={state().revision}>
-          {(revision) => (
-            <small>
-              {t("settingsOps.skillsVersionForNewWork", { version: revision().revision })}
-            </small>
-          )}
-        </Show>
-        <Show when={state().updateAvailable}>
-          <button
-            type="button"
-            class="quiet-button skill-update col-span-full mt-2 rounded-l-none rounded-r-xs border-0 border-s-2 border-s-river bg-metadata px-3 py-2 [&>:not(summary)]:mt-2"
-            onClick={() => setUpdateOpen(true)}
-          >
-            {t("settingsOps.skillsUpdateAvailable", { version: state().latest?.revision ?? "" })}
-          </button>
-          <SettingsDialog
-            open={updateOpen()}
-            title={t("settingsOps.skillsUpdateAvailable", {
-              version: state().latest?.revision ?? "",
-            })}
-            subtitle={t("settingsOps.skillsUpdateSubtitle", {
-              role: localizedSkillRole(props.role),
-            })}
-            wide
-            onClose={() => setUpdateOpen(false)}
-          >
-            <p>{t("settingsOps.skillsUpdateBody", { role: localizedSkillRole(props.role) })}</p>
-            <pre>
-              {createPatch(
-                props.entry.revisions[0]?.content.key ?? "skill",
-                JSON.stringify(state().revision?.content, null, 2),
-                JSON.stringify(state().latest?.content, null, 2),
-                `v${state().revision?.revision}`,
-                `v${state().latest?.revision}`,
-              )}
-            </pre>
-            <Show when={!state().locked} fallback={<p>{t("settingsOps.skillsUpdateLocked")}</p>}>
-              <div class="control-actions">
-                <button type="button" class="quiet-button" onClick={() => setUpdateOpen(false)}>
-                  {t("common.cancel")}
-                </button>
-                <button
-                  type="button"
-                  class="primary-button"
-                  disabled={
-                    props.busy ||
-                    !state().latest?.content.roles.includes(props.role) ||
-                    (props.scope !== "system" && !props.projectId)
-                  }
-                  onClick={() => {
-                    setUpdateOpen(false);
-                    props.onChoose(
-                      props.entry,
-                      props.scope,
-                      props.role,
-                      state().effective?.state === "required"
-                        ? "required"
-                        : state().enabled
-                          ? "enable"
-                          : "disable",
-                      state().latest?.id,
-                    );
-                  }}
-                >
-                  {t("settingsOps.skillsUseVersionForRole", {
-                    version: state().latest?.revision ?? "",
-                    role: localizedSkillRole(props.role),
-                  })}
-                </button>
-              </div>
-            </Show>
-          </SettingsDialog>
-        </Show>
       </div>
     </Show>
   );
@@ -195,7 +119,6 @@ export function SkillGalleryDetail(props: {
   projectName?: string | undefined;
   busy: boolean;
   hasDraft: boolean;
-  preferredRole: "all" | SkillRole;
   onChoose: ChooseSkill;
   onClose: () => void;
   onEdit: (entry: SkillLibraryEntry) => void;
@@ -203,16 +126,10 @@ export function SkillGalleryDetail(props: {
   onHeading: (element: HTMLHeadingElement) => void;
   onCover: (key: LibraryCoverKey, expectedVersion: number) => Promise<boolean>;
 }) {
-  const [reading, setReading] = createSignal<SkillRole>(
-    untrack(() => (props.preferredRole === "build" ? "build" : "planning")),
-  );
   const roles = () =>
-    (["planning", "build"] as const).filter(
-      (role) => skillAvailability(props.entry, props.view.choices, props.scope, role).compatible,
+    (["planning", "build"] as const).filter((role) =>
+      props.entry.current.content.roles.includes(role),
     );
-  const readingRole = () => (roles().includes(reading()) ? reading() : (roles()[0] ?? "build"));
-  const state = () =>
-    skillAvailability(props.entry, props.view.choices, props.scope, readingRole());
   const canEdit = () => props.entry.editable;
   return (
     <section
@@ -242,7 +159,7 @@ export function SkillGalleryDetail(props: {
               tabindex="-1"
               ref={props.onHeading}
             >
-              {state().revision?.content.name}
+              {props.entry.current.content.name}
             </h3>
             <WorkspaceActionBar label={t("settingsOps.skillsActionsAria")}>
               <button type="button" class="workspace-action" onClick={props.onClose}>
@@ -262,7 +179,7 @@ export function SkillGalleryDetail(props: {
               </Show>
             </WorkspaceActionBar>
           </div>
-          <p>{state().revision?.content.description}</p>
+          <p>{props.entry.current.content.description}</p>
           <Show when={canEdit() && props.hasDraft}>
             <p class="skill-detail-origin mt-4! text-xs! text-ink-muted" role="status">
               {t("settingsOps.skillsEditDraftBlockedThis")}
@@ -305,37 +222,14 @@ export function SkillGalleryDetail(props: {
           onSave={props.onCover}
         />
       </Show>
-      <Show
-        when={
-          new Set(
-            roles().map(
-              (role) =>
-                skillAvailability(props.entry, props.view.choices, props.scope, role).revision?.id,
-            ),
-          ).size > 1
-        }
-      >
-        <div class="skill-reading-role mx-auto mt-4 grid w-full max-w-[65ch] gap-1 text-ink-muted">
-          <span class="text-sm font-medium">{t("settingsOps.skillsReadVersionFor")}</span>
-          <ChoiceSelect
-            aria-label={t("settingsOps.skillsReadVersionFor")}
-            value={readingRole()}
-            options={roles().map((role) => ({ value: role, label: localizedSkillRole(role) }))}
-            onChange={(value) => setReading(value as SkillRole)}
-          />
-        </div>
-      </Show>
-      <Show when={state().revision}>
-        {(revision) => (
-          <SkillRevisionDetails
-            revision={revision()}
-            expanded
-            reading
-            busy={props.busy || props.hasDraft}
-            onCheckUpdate={canEdit() ? () => props.onCheckSource(props.entry) : undefined}
-          />
-        )}
-      </Show>
+      <section class="skill-reading mx-auto w-full max-w-[65ch] [&>h4]:text-lg">
+        <h4>{t("common.instructions")}</h4>
+        <MarkdownReader
+          value={props.entry.current.content.instructions}
+          label={t("settingsOps.skillsInstructionsAria")}
+          class="skill-instructions mt-4 max-w-[65ch] leading-[1.8] [&>*+*]:mt-4 [&_:is(h1,h2,h3,h4)]:mt-5 [&_:is(h1,h2,h3,h4)]:text-md [&_:is(h1,h2,h3,h4)]:font-semibold [&_:is(ul,ol)]:pl-5"
+        />
+      </section>
       <section
         class="skill-availability mx-auto mt-5 w-full max-w-[65ch] border-y border-line-subtle py-4"
         aria-label={t("settingsOps.skillsAvailabilityAria")}
@@ -347,7 +241,7 @@ export function SkillGalleryDetail(props: {
               : t("settingsOps.availabilityForYou")
             : props.scope === "project"
               ? t("settingsOps.availabilityProjectDefaults", {
-                  project: props.projectName ?? t("settingsOps.scopeThisProjectLower"),
+                  project: props.projectName ?? t("common.thisProjectLower"),
                 })
               : t("settingsOps.availabilityKabiroDefaults")}
         </h4>
@@ -368,63 +262,34 @@ export function SkillGalleryDetail(props: {
           )}
         </For>
         <p class="skill-help mt-4 text-ink-muted">
-          {state().revision?.content.manualOnly
+          {props.entry.current.content.manualOnly
             ? t("settingsOps.skillsHelpManualOnly", {
-                key: state().revision?.content.key ?? "",
+                key: props.entry.current.content.key,
               })
             : t("settingsOps.skillsHelpAutomatic")}
         </p>
       </section>
-      <Show when={state().revision}>
-        {(revision) => (
-          <SkillRevisionSource
-            revision={revision()}
-            busy={props.busy || props.hasDraft}
-            onCheckUpdate={canEdit() ? () => props.onCheckSource(props.entry) : undefined}
-          />
-        )}
-      </Show>
+      <SkillRevisionSource
+        revision={props.entry.current}
+        busy={props.busy || props.hasDraft}
+        onCheckUpdate={canEdit() ? () => props.onCheckSource(props.entry) : undefined}
+      />
       <Show when={canEdit() && props.hasDraft}>
         <p class="skill-help mt-4 text-ink-muted">
           {t("settingsOps.skillsEditDraftBlockedAnother")}
         </p>
       </Show>
-      <Show when={props.entry.revisions.length > 1}>
-        <SkillDialogRow
-          class="settings-section skill-version-history mx-auto mt-5 w-full max-w-[65ch] [&_section]:mt-3"
-          rowTitle={t("settingsOps.skillsVersionHistoryTitle")}
-          rowSubtitle={t("settingsOps.skillsVersionHistoryDesc", {
-            count: props.entry.revisions.length,
-          })}
-          buttonLabel={t("settingsOps.viewHistory")}
-          dialogTitle={t("settingsOps.skillsVersionHistoryDialogTitle", {
-            count: props.entry.revisions.length,
-          })}
-          dialogSubtitle={t("settingsOps.skillsVersionHistoryDialogSubtitle")}
-        >
-          <For each={props.entry.revisions}>
-            {(revision) => (
-              <section>
-                <h4>{t("settingsOps.skillsVersionHeading", { version: revision.revision })}</h4>
-                <SkillRevisionDetails revision={revision} />
-              </section>
-            )}
-          </For>
-        </SkillDialogRow>
-      </Show>
     </section>
   );
 }
 
-type RevisionDetailsProps = {
+type RevisionSourceProps = {
   revision: SkillRevision;
   onCheckUpdate?: (() => void) | undefined;
   busy?: boolean | undefined;
-  expanded?: boolean | undefined;
-  reading?: boolean | undefined;
 };
 
-export function SkillDialogRow(props: {
+function SkillDialogRow(props: {
   class: string;
   rowTitle: string;
   rowSubtitle: JSX.Element;
@@ -467,44 +332,14 @@ export function SkillDialogRow(props: {
   );
 }
 
-export function SkillRevisionDetails(props: RevisionDetailsProps) {
-  return (
-    <Show
-      when={props.reading}
-      fallback={
-        <section class="skill-details mt-5 [&>:is(details,a,button)]:mt-3">
-          <h4 class="m-0! text-sm font-semibold!">
-            {t("settingsOps.skillsInstructionsAndSource")}
-          </h4>
-          <MarkdownReader
-            value={props.revision.content.instructions}
-            label={t("settingsOps.skillsInstructionsAria")}
-            class="skill-instructions mt-4 max-w-[65ch] leading-[var(--leading-body)] [&>*+*]:mt-3 [&_:is(h1,h2,h3,h4)]:mt-5 [&_:is(h1,h2,h3,h4)]:text-md [&_:is(h1,h2,h3,h4)]:font-semibold [&_:is(ul,ol)]:pl-5"
-          />
-          <SkillSource {...props} />
-        </section>
-      }
-    >
-      <section class="skill-reading mx-auto w-full max-w-[65ch] [&>h4]:text-lg">
-        <h4>{t("settingsOps.skillsInstructionsTitle")}</h4>
-        <MarkdownReader
-          value={props.revision.content.instructions}
-          label={t("settingsOps.skillsInstructionsAria")}
-          class="skill-instructions mt-4 max-w-[65ch] leading-[1.8] [&>*+*]:mt-4 [&_:is(h1,h2,h3,h4)]:mt-5 [&_:is(h1,h2,h3,h4)]:text-md [&_:is(h1,h2,h3,h4)]:font-semibold [&_:is(ul,ol)]:pl-5"
-        />
-      </section>
-    </Show>
-  );
-}
-
-function SkillRevisionSource(props: RevisionDetailsProps) {
+function SkillRevisionSource(props: RevisionSourceProps) {
   return (
     <SkillDialogRow
       class="settings-section skill-details skill-revision-source mx-auto mt-5 w-full max-w-[65ch] [&>:is(details,a,button)]:mt-3"
       rowTitle={t("settingsOps.skillsSourceFilesVersionTitle")}
       rowSubtitle={
         <>
-          {t("settingsOps.skillsVersionHeading", { version: props.revision.revision })} ·{" "}
+          {t("common.versionNumber", { version: props.revision.revision })} ·{" "}
           <code>/{props.revision.content.key}</code>
         </>
       }
@@ -515,72 +350,66 @@ function SkillRevisionSource(props: RevisionDetailsProps) {
         key: props.revision.content.key,
       })}
     >
-      <SkillSource {...props} />
+      <div class="skill-source-flat">
+        <For each={props.revision.content.references}>
+          {(file) => (
+            <section>
+              <h4>{file.path}</h4>
+              <pre>{file.body}</pre>
+            </section>
+          )}
+        </For>
+        <For each={props.revision.content.files}>
+          {(file) => (
+            <section>
+              <h4>{file.path}</h4>
+              <pre>
+                {file.encoding === "utf8"
+                  ? file.body
+                  : t("settingsOps.skillsBinaryAssetChars", { count: file.body.length })}
+              </pre>
+            </section>
+          )}
+        </For>
+        <Show when={props.revision.content.origin}>
+          {(origin) => (
+            <section>
+              <h4>{t("settingsOps.skillsOriginHeading")}</h4>
+              <a href={origin().repository} target="_blank" rel="noopener noreferrer">
+                {origin().repository}
+              </a>
+              <p>
+                {t("settingsOps.skillsOriginMeta", {
+                  commit: origin().commit,
+                  path: origin().path,
+                  licence: origin().licence,
+                })}
+              </p>
+              <Show when={props.onCheckUpdate}>
+                <button
+                  type="button"
+                  class="quiet-button"
+                  disabled={props.busy}
+                  onClick={() => props.onCheckUpdate?.()}
+                >
+                  {t("settingsOps.skillsCheckSourceUpdatesBtn")}
+                </button>
+              </Show>
+              <h4>{t("settingsOps.skillsLicenceHeading")}</h4>
+              <pre>{origin().licenceText}</pre>
+            </section>
+          )}
+        </Show>
+        <Show when={props.revision.content.review}>
+          <p>{props.revision.content.review?.adaptations}</p>
+        </Show>
+        <Show when={props.revision.content.sourceSkill}>
+          <section>
+            <h4>{t("settingsOps.skillsOriginalSkillMd")}</h4>
+            <pre>{props.revision.content.sourceSkill}</pre>
+          </section>
+        </Show>
+      </div>
     </SkillDialogRow>
-  );
-}
-
-function SkillSource(props: RevisionDetailsProps) {
-  return (
-    <div class="skill-source-flat">
-      <For each={props.revision.content.references}>
-        {(file) => (
-          <section>
-            <h4>{file.path}</h4>
-            <pre>{file.body}</pre>
-          </section>
-        )}
-      </For>
-      <For each={props.revision.content.files}>
-        {(file) => (
-          <section>
-            <h4>{file.path}</h4>
-            <pre>
-              {file.encoding === "utf8"
-                ? file.body
-                : t("settingsOps.skillsBinaryAssetChars", { count: file.body.length })}
-            </pre>
-          </section>
-        )}
-      </For>
-      <Show when={props.revision.content.origin}>
-        {(origin) => (
-          <section>
-            <h4>{t("settingsOps.skillsOriginHeading")}</h4>
-            <a href={origin().repository} target="_blank" rel="noopener noreferrer">
-              {origin().repository}
-            </a>
-            <p>
-              {t("settingsOps.skillsOriginMeta", {
-                commit: origin().commit,
-                path: origin().path,
-                licence: origin().licence,
-              })}
-            </p>
-            <Show when={props.onCheckUpdate}>
-              <button
-                type="button"
-                class="quiet-button"
-                disabled={props.busy}
-                onClick={() => props.onCheckUpdate?.()}
-              >
-                {t("settingsOps.skillsCheckSourceUpdatesBtn")}
-              </button>
-            </Show>
-            <h4>{t("settingsOps.skillsLicenceHeading")}</h4>
-            <pre>{origin().licenceText}</pre>
-          </section>
-        )}
-      </Show>
-      <Show when={props.revision.content.review}>
-        <p>{props.revision.content.review?.adaptations}</p>
-      </Show>
-      <Show when={props.revision.content.sourceSkill}>
-        <section>
-          <h4>{t("settingsOps.skillsOriginalSkillMd")}</h4>
-          <pre>{props.revision.content.sourceSkill}</pre>
-        </section>
-      </Show>
-    </div>
   );
 }

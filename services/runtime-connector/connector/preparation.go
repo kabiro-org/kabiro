@@ -8,8 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
+
+const defaultPackageCacheDir = "/tmp/kabiro-cache"
 
 type nativeProjectPreparation struct {
 	Command []string `json:"command"`
@@ -26,7 +30,7 @@ func preparationHashFile() string {
 	return filepath.Join(home, ".kabiro-prep-hash")
 }
 
-func checkoutRootForAssignment(assignment Assignment) string {
+func checkoutRootForAssignment(assignment protocol.Assignment) string {
 	if assignment.CheckoutFolder != "" {
 		return assignment.CheckoutFolder
 	}
@@ -66,7 +70,7 @@ func writePreparationHash(path, hash string) {
 // runPreparationIfNeeded skips preparation when $HOME/.kabiro-prep-hash already
 // matches ComputePreparationHash(preparation.Command, lockfileHash). Otherwise
 // it runs preparation and persists the hash on success.
-func runPreparationIfNeeded(ctx context.Context, assignment Assignment, preparation *nativeProjectPreparation, knownLockfileHash string) (bool, error) {
+func runPreparationIfNeeded(ctx context.Context, assignment protocol.Assignment, preparation *nativeProjectPreparation, knownLockfileHash string) (bool, error) {
 	if preparation == nil || len(preparation.Command) == 0 {
 		return true, nil
 	}
@@ -89,11 +93,15 @@ func runPreparationIfNeeded(ctx context.Context, assignment Assignment, preparat
 	command := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	command.Dir, command.Env = assignment.WorkspaceFolder, os.Environ()
 	command.Stdout, command.Stderr = os.Stdout, os.Stderr
-	PrepareAssignedProcess(command)
-	command.Cancel = func() error { StopAssignedProcess(command); return nil }
+	procutil.PrepareAssignedProcess(command)
+	command.Cancel = func() error { procutil.StopAssignedProcess(command); return nil }
 	if err := command.Run(); err != nil {
 		return false, errors.New("native Work preparation failed")
 	}
+	// Prune Kabiro's ephemeral /tmp cache after preparation so duplicate tarballs
+	// (e.g. a 1 GB pnpm store copied across filesystems) are never serialized into
+	// gVisor's rootfs/multitar.img on every Suspend/Restore.
+	_ = os.RemoveAll(defaultPackageCacheDir)
 	writePreparationHash(hashPath, prepHash)
 	return false, nil
 }

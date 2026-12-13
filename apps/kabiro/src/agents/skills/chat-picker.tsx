@@ -9,8 +9,8 @@ import {
   TriggerMenuList,
   textFieldAdapter,
 } from "../../app/ui/trigger-menu";
+import { getSkillInvocations } from "../../platform/server-functions/agents";
 import { type ServerValue, serverCall } from "../../platform/server-functions/result";
-import { getSkillInvocations } from "../../platform/server-functions/skills";
 import { plainErrorMessage } from "../../shared/command-error";
 
 export function ChatSkillPicker(props: {

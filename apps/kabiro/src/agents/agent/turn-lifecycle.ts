@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { startLeaseRenewal } from "../turn-authority/api";
 import type {
   AgentActivity,
   AgentAdmission,
@@ -41,8 +42,9 @@ export function buildGoalInstructions(criteria: number) {
 type TurnMessage = {
   readonly id: string;
   readonly type: string;
-  readonly created: number;
+  readonly created?: number;
   readonly completed?: number;
+  readonly time?: { readonly created: number; readonly completed?: number };
   readonly finish?: string;
   readonly error?: unknown;
   readonly content?: readonly { readonly type: string; readonly text?: string }[];
@@ -63,7 +65,7 @@ export function classifyAgentTurn(
   const interval = messages.slice(0, userIndex);
   if (interval.some((message) => message.type === "user")) return { state: "pending" as const };
   const assistant = interval.find((message) => message.type === "assistant");
-  if (!assistant?.completed) return { state: "pending" as const };
+  if (!(assistant?.completed ?? assistant?.time?.completed)) return { state: "pending" as const };
   if (assistant.error || assistant.finish === "error") {
     return { state: "failed" as const, error: assistant.error };
   }
@@ -195,23 +197,7 @@ export function captureTerminalOutcome(
   modelRequestEpoch: string,
 ) {
   if (work.sessionsRunning || work.unknownShell) return null;
-  const outcome = classifyAgentTurn(
-    messages.map((message) => ({
-      id: message.id,
-      type: message.type,
-      created: message.time.created,
-      ...(message.type === "assistant"
-        ? {
-            completed: message.time.completed,
-            finish: message.finish,
-            error: message.error,
-            content: message.content,
-          }
-        : {}),
-    })),
-    input.promptID,
-    false,
-  );
+  const outcome = classifyAgentTurn(messages, input.promptID, false);
   if (outcome.state === "pending") return null;
   const assistant = inputInterval(input, messages).find((message) => message.type === "assistant");
   if (!assistant?.time.completed) throw new Error("Terminal assistant identity is unavailable");
@@ -252,14 +238,7 @@ export function validateTerminalMessages(
     assistantFingerprint(assistant) !== checkpoint.assistantDigest
   )
     throw new Error("The recorded native terminal assistant changed or is unavailable");
-  return checkpoint.outcome.state === "failed"
-    ? { state: "failed" as const, error: checkpoint.outcome.error }
-    : {
-        state: "succeeded" as const,
-        ...(checkpoint.outcome.summary !== undefined
-          ? { summary: checkpoint.outcome.summary }
-          : {}),
-      };
+  return { ...checkpoint.outcome };
 }
 
 export function startExecutionRenewal(
@@ -269,22 +248,11 @@ export function startExecutionRenewal(
   ownerToken: string,
   intervalMS = 10_000,
 ): () => Promise<void> {
-  let pendingRenewal: Promise<void> | undefined;
-  const timer = setInterval(() => {
-    if (activity.isClosed() || pendingRenewal) return;
-    pendingRenewal = renewExecution(turnID, ownerToken)
-      .then(
-        () => {},
-        () => {},
-      )
-      .finally(() => {
-        pendingRenewal = undefined;
-      });
-  }, intervalMS);
-  return async () => {
-    clearInterval(timer);
-    await pendingRenewal;
-  };
+  return startLeaseRenewal({
+    renew: () => renewExecution(turnID, ownerToken),
+    intervalMS,
+    shouldSkip: () => activity.isClosed(),
+  });
 }
 
 export function assertOpenCodeSessionMatches(

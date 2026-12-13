@@ -2,10 +2,7 @@ import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { project } from "#db/schema";
 import { forgeRepositoryFromURL } from "#forge/repository";
-import type { createAgentController } from "../../agents/agent/controller";
 import type { createBroadcastPhraser } from "../../agents/conversations/api";
-import type { createChangeController } from "../../coding/change/controller";
-import type { createDeliveryController } from "../../coding/delivery/controller";
 import {
   createExternalKabiroMCP,
   type ExternalMCPReleasesPort,
@@ -41,9 +38,6 @@ export async function wireMonitoring({
   runtime,
   hooks,
   knowledgeController,
-  changeController,
-  agentController,
-  deliveryController,
   broadcastPhraser,
 }: {
   config: ServerConfig;
@@ -53,9 +47,6 @@ export async function wireMonitoring({
   runtime: RuntimeSubsystem;
   hooks: WiringHooks;
   knowledgeController: ReturnType<typeof createKnowledgeController>;
-  changeController: ReturnType<typeof createChangeController>;
-  agentController: ReturnType<typeof createAgentController>;
-  deliveryController: ReturnType<typeof createDeliveryController>;
   broadcastPhraser: ReturnType<typeof createBroadcastPhraser>;
 }) {
   const monitoringController = createMonitoringController(
@@ -67,9 +58,6 @@ export async function wireMonitoring({
   const monitoringWorker = createMonitoringWorker(database, {
     mcp: platform.mcpConnections,
     code: knowledgeController,
-    changes: changeController,
-    agent: agentController,
-    delivery: deliveryController,
     signingKey: runtimeSecret,
     modelSettings: platform.modelSettingsController,
     modelConnections: platform.modelConnections,

@@ -173,10 +173,7 @@ export function createBoardProjection(dependencies: BoardProjectionDependencies)
       : (dependencies.tickets.data()?.length ?? 0) > dependencies.ticketLimit();
 
   const boardPageLoading = () =>
-    (dependencies.boardHistoryOpen()
-      ? dependencies.history
-      : dependencies.tickets
-    ).completeness() !== "complete";
+    (dependencies.boardHistoryOpen() ? dependencies.history : dependencies.tickets).loading();
 
   const boardPageLabel = () => {
     const historyOpen = dependencies.boardHistoryOpen();

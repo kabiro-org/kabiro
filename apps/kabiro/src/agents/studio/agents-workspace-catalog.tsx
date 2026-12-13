@@ -172,9 +172,9 @@ export function AgentsCatalogHome(props: {
       >
         <div class="hidden grid-cols-[minmax(0,2.2fr)_180px_140px_90px_96px] items-center gap-4 border-b border-line-subtle px-5 py-2 text-[10.5px] font-semibold tracking-wider text-ink-faint uppercase md:grid">
           <span>{t("desktop.agentsColAgent")}</span>
-          <span>{t("desktop.agentsFieldModel")}</span>
-          <span>{t("desktop.agentsConfigTools")}</span>
-          <span>{t("desktop.agentsTabEvals")}</span>
+          <span>{t("common.model")}</span>
+          <span>{t("desktop.agentsNavToolsAndMcps")}</span>
+          <span>{t("common.tests")}</span>
           <span class="text-right">{t("desktop.agentsColStatus")}</span>
         </div>
 
@@ -208,7 +208,7 @@ export function AgentsCatalogHome(props: {
                 </div>
 
                 <div class="truncate font-mono text-[11.5px] text-ink-soft">
-                  {entry.model || t("desktop.agentsFieldModelFallback")}
+                  {entry.model || t("common.projectDefault")}
                 </div>
 
                 <div class="text-xs text-ink-muted">
@@ -227,9 +227,7 @@ export function AgentsCatalogHome(props: {
                         : "bg-card-subtle text-ink-muted"
                     }`}
                   >
-                    {entry.published
-                      ? t("desktop.agentsStatusPublished")
-                      : t("desktop.agentsStatusDraft")}
+                    {entry.published ? t("common.published") : t("common.draft")}
                   </span>
                 </div>
               </button>
@@ -345,7 +343,7 @@ export function AgentsStudioTopNav(props: {
   }> => [
     {
       id: "agents",
-      label: () => t("desktop.agentsNavAgents"),
+      label: () => t("desktop.agents"),
       count: () => props.agentCount,
     },
     {

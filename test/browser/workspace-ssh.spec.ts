@@ -1,42 +1,30 @@
 import { expect, type Page } from "@playwright/test";
-import { createDatabase } from "#db/client";
 import { computeOpenSSHFingerprint, parseOpenSSHPublicKey } from "#domain/workspace";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
-import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { chooseSettingsPage, openProjectMenu, test } from "../fixtures/browser-test";
 import {
-  browserBootstrap,
   browserFunction,
   compiledKabiroEndpoint,
   kabiroFunctionMatcher,
-  mockKabiroFunctions,
 } from "../fixtures/server-functions";
-import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+import { createBrowserSession, mockUnavailableWorkspaceRuntime } from "./support/browser-seed";
 
 test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
 test.setTimeout(120_000);
 
 type ClipboardProbeWindow = Window & { __copiedTexts?: string[] };
 
-let database: ReturnType<typeof createDatabase> | undefined;
-let userID = "";
-const createdProjects: string[] = [];
+let session: Awaited<ReturnType<typeof createBrowserSession>> | undefined;
 const createdFingerprints: string[] = [];
 
-async function addProject(name: string, slug: string) {
-  if (!database) throw new Error("Database not initialized");
-  const id = crypto.randomUUID();
-  createdProjects.push(id);
-  await database.client`
-    INSERT INTO kabiro.project(
-      id, slug, name, repository_url, default_branch, actor_template_path, created_by, desktop_background_key
-    ) VALUES (
-      ${id}, ${`${slug}-${id.slice(0, 8)}`}, ${name},
-      'https://example.invalid/workspace-ssh.git', 'main', '.kabiro/actor-template.json',
-      ${userID}, 'seaport-at-sunrise'
-    )
-  `;
-  return id;
+async function addProject(name: string, slugPrefix: string) {
+  if (!session) throw new Error("Session not initialized");
+  const { projectId } = await session.addProject({
+    name,
+    slugPrefix,
+    repositoryUrl: "https://example.invalid/workspace-ssh.git",
+  });
+  return projectId;
 }
 
 async function generateEd25519PublicKey(comment: string) {
@@ -111,29 +99,23 @@ test.beforeEach(async ({ page }) => {
       },
     });
   });
-  await signIn(page);
-  userID = (await browserBootstrap(page)).session.user.id;
-  database = createDatabase(1);
+  session = await createBrowserSession(page);
 });
 
 test.afterEach(async ({ page }) => {
-  await page.close();
   try {
-    if (database && userID) {
+    if (session) {
       for (const fingerprint of createdFingerprints.splice(0)) {
-        await database.client`
+        await session.database.client`
           DELETE FROM kabiro.user_ssh_key
-          WHERE user_id = ${userID}
+          WHERE user_id = ${session.userID}
             AND fingerprint = ${fingerprint}
         `;
       }
     }
-    for (const projectID of createdProjects.splice(0)) {
-      await deleteKabiroProject(projectID, database);
-    }
   } finally {
-    await database?.client.end();
-    database = undefined;
+    await session?.dispose(page);
+    session = undefined;
   }
 });
 
@@ -143,16 +125,7 @@ test("Security settings manage real Ed25519 SSH keys against PostgreSQL with val
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
 
-  await mockKabiroFunctions(page, {
-    workspaces: {
-      ensurePersonalSource: async () => {
-        throw new CommandError("unavailable", "Compute is outside this UI fixture.");
-      },
-      ensureEditor: async () => {
-        throw new CommandError("unavailable", "Compute is outside this UI fixture.");
-      },
-    },
-  });
+  await mockUnavailableWorkspaceRuntime(page, "Compute is outside this UI fixture.");
 
   await addProject("SSH Keys Proof", "ssh-keys");
   const { publicKey, fingerprint } = await generateEd25519PublicKey("macbook@kabiro.test");
@@ -243,16 +216,7 @@ test("Local Agent Connect dialog renders MCP URL, generated prompt, and SSH comm
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
 
-  await mockKabiroFunctions(page, {
-    workspaces: {
-      ensurePersonalSource: async () => {
-        throw new CommandError("unavailable", "Compute is outside this UI fixture.");
-      },
-      ensureEditor: async () => {
-        throw new CommandError("unavailable", "Compute is outside this UI fixture.");
-      },
-    },
-  });
+  await mockUnavailableWorkspaceRuntime(page, "Compute is outside this UI fixture.");
 
   await interceptFunctions(page, ["getSSHGatewayInfo"], {
     sshGateway: {

@@ -1,9 +1,9 @@
+import { expect, test } from "bun:test";
 import { fixtureValue } from "../../../test/fixtures/value";
 import * as E from "./project";
 import * as R from "./project";
 import * as S from "./project";
 import { createRegisterProjectInput, projectCapabilities, registerProjectInput } from "./project";
-import { expect, test } from "bun:test";
 
 const uid = () => crypto.randomUUID();
 
@@ -101,14 +101,6 @@ test("project registration, capabilities, release, environment, and setup", () =
   ]).toEqual([false, false, false, false]);
 
   const meta = { name: "NPM_TOKEN", runtime: true, verification: false };
-  const st = {
-    environment: "development" as const,
-    version: 0,
-    canManage: true,
-    storeConfigured: true,
-    pending: false,
-    pendingCommandID: null,
-  };
   const man = { variables: [meta] };
   const bun = { variables: [{ ...meta, value: "protected-token" }] };
   const wr = { commandID: uid(), version: 0, ...bun };
@@ -116,7 +108,6 @@ test("project registration, capabilities, release, environment, and setup", () =
     [E.environmentManifest, man],
     [E.environmentBundle, bun],
     [E.environmentWrite, wr],
-    [E.environmentSettingsView, { ...st, ...man }],
   ] as const;
   for (const [s, inp] of pairs) {
     expect(s.parse(inp)).toEqual(inp);
@@ -134,10 +125,7 @@ test("project registration, capabilities, release, environment, and setup", () =
     { variables: [{ name: "API_KEY", runtime: true, verification: false }] },
   ]);
   const leaked = [{ ...masked.variables[0], value: "private-value" }];
-  expect([
-    ok(E.environmentManifest, { variables: leaked }),
-    ok(E.environmentSettingsView, { ...st, variables: leaked }),
-  ]).toEqual([false, false]);
+  expect(ok(E.environmentManifest, { variables: leaked })).toBe(false);
 
   const ret = E.environmentWrite.parse({
     commandID: uid(),
@@ -232,9 +220,8 @@ test("project registration, capabilities, release, environment, and setup", () =
   ))
     expect(() => S.projectImportURL(u, ["https://github.com"])).toThrow();
   expect(
-    ok(S.projectSetupSave, {
-      id: uid(),
-      version: 1,
+    ok(S.projectSetupCreate, {
+      commandID: uid(),
       name: "A",
       slug: "a",
       kind: "starter",
@@ -242,6 +229,25 @@ test("project registration, capabilities, release, environment, and setup", () =
       importToken: "s",
     }),
   ).toBe(false);
+  expect(
+    ok(S.projectSetupCreate, {
+      commandID: uid(),
+      name: "Valid App",
+      slug: "valid-app",
+      kind: "starter",
+      sourceURL: "",
+    }),
+  ).toBe(true);
+  expect(ok(S.projectSetupRetry, { id: uid(), importToken: "secret-tok" })).toBe(true);
+  expect([
+    ok(S.projectSetupFields, { name: "", slug: "", kind: "starter", sourceURL: "" }),
+    ok(S.projectSetupFields, {
+      name: "App",
+      slug: "app-one",
+      kind: "import",
+      sourceURL: "http://insecure.example/repo.git",
+    }),
+  ]).toEqual([true, false]);
 
   const sf = (path: string, content = "bounded") => ok(S.setupFile, { path, content });
   for (const p of [

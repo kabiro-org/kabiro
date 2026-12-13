@@ -1,13 +1,12 @@
+import { z } from "zod";
 import {
   gitCommitSha,
   nonEmpty,
   nonNegInt,
-  posInt,
   sha1Hex,
   trimmed,
   trimmedOpt,
 } from "./schema-primitives";
-import { z } from "zod";
 
 export type ProjectRole = "product-contributor" | "developer";
 
@@ -147,18 +146,12 @@ export function replaceEnvironment(
   });
 }
 
-export const environmentSettingsView = environmentManifest
-  .extend({
-    environment: projectEnvironment,
-    version: nonNegInt,
-    canManage: z.boolean(),
-    storeConfigured: z.boolean(),
-    pending: z.boolean(),
-    pendingCommandID: z.uuid().nullable(),
-  })
-  .strict();
-
-export type EnvironmentSettingsView = z.output<typeof environmentSettingsView>;
+export type EnvironmentSettingsView = EnvironmentManifest & {
+  environment: ProjectEnvironment;
+  version: number;
+  canManage: boolean;
+  storeConfigured: boolean;
+};
 
 // Import literal values only. Never evaluate shell expansion or silently accept malformed lines.
 export function parseEnvironmentPaste(source: string): Array<{ name: string; value: string }> {
@@ -244,29 +237,28 @@ export const releaseArtifact = z.strictObject({
 
 export type ReleaseArtifact = z.output<typeof releaseArtifact>;
 
-const releaseView = z.strictObject({
-  id: z.uuid(),
-  version: releaseVersion,
-  commitSHA: sha1Hex,
-  state: z.enum([
-    "pending",
-    "dispatching",
-    "running",
-    "checking",
-    "publishing",
-    "published",
-    "failed",
-    "uncertain",
-  ]),
-  notes: z.string(),
-  createdAt: z.string(),
-  publishedAt: z.string().nullable(),
-  endedAt: z.string().nullable(),
-  runURL: z.string().nullable(),
-  releaseURL: z.string().nullable(),
-  failure: z.string().nullable(),
-  artifacts: z.array(releaseArtifact),
-});
+type ReleaseView = {
+  id: string;
+  version: string;
+  commitSHA: string;
+  state:
+    | "pending"
+    | "dispatching"
+    | "running"
+    | "checking"
+    | "publishing"
+    | "published"
+    | "failed"
+    | "uncertain";
+  notes: string;
+  createdAt: string;
+  publishedAt: string | null;
+  endedAt: string | null;
+  runURL: string | null;
+  releaseURL: string | null;
+  failure: string | null;
+  artifacts: ReleaseArtifact[];
+};
 
 export const externalAccessInput = z.strictObject({
   commandID: z.uuid(),
@@ -274,32 +266,28 @@ export const externalAccessInput = z.strictObject({
   scope: z.enum(["git", "packages"]),
 });
 
-export const releaseSettingsView = z.strictObject({
-  canPublish: z.boolean(),
-  canManageAccess: z.boolean(),
-  configured: z.boolean(),
-  candidateSHA: sha1Hex.nullable(),
-  lastVersion: releaseVersion.nullable(),
-  suggestions: z.object({ patch: releaseVersion, minor: releaseVersion, major: releaseVersion }),
-  repositoryURL: z.string(),
-  registryURL: z.string(),
-  packageOwner: z.string(),
-  contract: releaseContract.nullable(),
-  configurationError: z.string().nullable(),
-  releases: z.array(releaseView),
-  access: z.array(
-    z.strictObject({
-      id: z.uuid(),
-      name: z.string(),
-      scope: z.enum(["git", "packages"]),
-      state: z.enum(["pending", "active", "revoking", "revoked", "uncertain"]),
-      createdAt: z.string(),
-      username: z.string(),
-    }),
-  ),
-});
-
-export type ReleaseSettingsView = z.output<typeof releaseSettingsView>;
+export type ReleaseSettingsView = {
+  canPublish: boolean;
+  canManageAccess: boolean;
+  configured: boolean;
+  candidateSHA: string | null;
+  lastVersion: string | null;
+  suggestions: { patch: string; minor: string; major: string };
+  repositoryURL: string;
+  registryURL: string;
+  packageOwner: string;
+  contract: z.output<typeof releaseContract> | null;
+  configurationError: string | null;
+  releases: ReleaseView[];
+  access: Array<{
+    id: string;
+    name: string;
+    scope: "git" | "packages";
+    state: "pending" | "active" | "revoking" | "revoked" | "uncertain";
+    createdAt: string;
+    username: string;
+  }>;
+};
 
 export function versionSuggestions(previous: string | null) {
   const source =
@@ -345,7 +333,6 @@ export type RepositoryMirrorProject = { id: string; name: string };
 export type RepositoryMirrorView = {
   projectID: string;
   mirrors: RepositoryMirror[];
-  pending: { commandID: string; action: "create" | "remove" | "sync" } | null;
 };
 
 const unsafeCharacters = (value: string) =>
@@ -376,24 +363,30 @@ export const projectSetupFields = z.strictObject({
   }, "Use an HTTPS Git URL without credentials or query parameters."),
 });
 
-export const projectSetupSave = projectSetupFields
-  .extend({ id: z.uuid(), version: posInt })
+const setupImportToken = nonEmpty(8192).refine((value) => !unsafeCharacters(value));
+
+export const projectSetupCreate = projectSetupFields
+  .extend({
+    name: trimmed(200),
+    slug: z
+      .string()
+      .trim()
+      .regex(/^[a-z][a-z0-9-]{1,62}$/, "Use 2-63 lowercase letters, numbers, or hyphens."),
+    commandID: z.uuid(),
+    sourceURL: projectSetupFields.shape.sourceURL.default(""),
+    importToken: setupImportToken.optional(),
+  })
   .strict();
 
-export const projectSetupCreate = z.strictObject({
+export const projectSetupRetry = z.strictObject({
   id: z.uuid(),
-  version: posInt,
-  commandID: z.uuid(),
-  importToken: nonEmpty(8192)
-    .refine((value) => !unsafeCharacters(value))
-    .optional(),
+  importToken: setupImportToken.optional(),
 });
 
 export const projectSetupView = projectSetupFields
   .extend({
     id: z.uuid(),
-    version: posInt,
-    state: z.enum(["draft", "creating", "checking", "created", "failed"]),
+    state: z.enum(["creating", "checking", "created", "failed"]),
     projectID: z.uuid().nullable(),
     commandID: z.uuid().nullable(),
     failure: z.string().nullable(),

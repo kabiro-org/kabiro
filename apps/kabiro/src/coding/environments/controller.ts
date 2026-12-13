@@ -3,16 +3,16 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import { type ProjectEnvironmentsMap, project } from "#db/schema";
 import {
   type EnvironmentBundle,
-  environmentManifest,
   type EnvironmentManifest,
-  environmentMetadata,
   type EnvironmentSettingsView,
-  environmentWrite,
   type EnvironmentWriteInput,
+  environmentManifest,
+  environmentMetadata,
+  environmentWrite,
   type ProjectEnvironment,
   replaceEnvironment,
 } from "#domain/project";
-import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
+import { projectAccessIn, projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { type EnvironmentSecrets, emptyEnvironment, environmentBundleFingerprint } from "./openbao";
 
@@ -32,7 +32,7 @@ export function createEnvironmentController(
     new CommandError("conflict", "Environment settings changed. Reload before saving.");
 
   async function current(
-    sql: DatabaseTransaction,
+    sql: DatabaseTransaction | Database["client"],
     projectID: string,
     environment: ProjectEnvironment,
   ): Promise<SettingsRow> {
@@ -54,20 +54,17 @@ export function createEnvironmentController(
     userID: string,
     environment: ProjectEnvironment,
   ): Promise<EnvironmentSettingsView> {
-    return database.client.begin(async (sql) => {
-      const canManage = await projectAuthorityIn(sql, userID, projectID);
-      if (!canManage) await projectDevelopmentAuthorityIn(sql, userID, projectID);
-      const row = await current(sql, projectID, environment);
-      return {
-        ...row.manifest,
-        environment,
-        version: row.version,
-        canManage,
-        storeConfigured: secrets.configured,
-        pending: false,
-        pendingCommandID: null,
-      };
-    });
+    const access = await projectAccessIn(database.client, userID, projectID, false);
+    if (!access.manage && !access.develop)
+      throw new CommandError("forbidden", "Developer access required");
+    const row = await current(database.client, projectID, environment);
+    return {
+      ...row.manifest,
+      environment,
+      version: row.version,
+      canManage: access.manage,
+      storeConfigured: secrets.configured,
+    };
   }
 
   async function loadReplacementBundle(
@@ -150,20 +147,17 @@ export function createEnvironmentController(
       return saved ? { version: nextVersion } : undefined;
     });
     if (!updated) throw conflict();
-    return get(projectID, userID, environment);
+    return {
+      ...manifest,
+      environment,
+      version: nextVersion,
+      canManage: true,
+      storeConfigured: secrets.configured,
+    };
   }
 
   return {
     get,
     save,
-    async discard(
-      projectID: string,
-      userID: string,
-      environment: ProjectEnvironment,
-      _commandID: string,
-    ) {
-      await database.client.begin((sql) => projectAuthorityIn(sql, userID, projectID, true));
-      return get(projectID, userID, environment);
-    },
   };
 }

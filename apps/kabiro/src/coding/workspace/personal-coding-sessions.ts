@@ -38,6 +38,7 @@ export const personalCodingPromptInput = z.strictObject({
   space: personalCodingSpaceInput.optional(),
   sessionId: z.uuid().optional(),
   studioFocus: studioFocusInput.optional(),
+  delivery: z.enum(["steer", "queue"]).optional(),
 });
 
 export const personalCodingViewInput = z.strictObject({
@@ -304,7 +305,7 @@ function parseCachedMessages(raw: unknown): PersonalCodingMessage[] {
     .slice(-50);
 }
 
-export async function readCachedMessages(raw: unknown): Promise<PersonalCodingMessage[]> {
+async function readCachedMessages(raw: unknown): Promise<PersonalCodingMessage[]> {
   return parseCachedMessages(await readJsonBlob(raw));
 }
 
@@ -378,13 +379,25 @@ export async function resolvePersonalWorkspace(
   };
 }
 
+const personalSessionSummaryColumns = {
+  id: workspaceCodingSession.id,
+  workspaceId: workspaceCodingSession.workspaceId,
+  space: workspaceCodingSession.space,
+  title: workspaceCodingSession.title,
+  opencodeSessionId: workspaceCodingSession.opencodeSessionId,
+  state: workspaceCodingSession.state,
+  lastError: workspaceCodingSession.lastError,
+  lastCheckpointTree: workspaceCodingSession.lastCheckpointTree,
+  updatedAt: workspaceCodingSession.updatedAt,
+};
+
 export function loadPersonalSessions(
   database: Database,
   workspaceID: string,
   space: PersonalCodingSpace,
 ) {
   return database.db
-    .select()
+    .select(personalSessionSummaryColumns)
     .from(workspaceCodingSession)
     .where(
       and(
@@ -394,6 +407,36 @@ export function loadPersonalSessions(
     )
     .orderBy(desc(workspaceCodingSession.updatedAt))
     .limit(20);
+}
+
+export function loadAllPersonalSessions(database: Database, workspaceID: string) {
+  return database.db
+    .select({
+      id: workspaceCodingSession.id,
+      space: workspaceCodingSession.space,
+      title: workspaceCodingSession.title,
+      state: workspaceCodingSession.state,
+      updatedAt: workspaceCodingSession.updatedAt,
+    })
+    .from(workspaceCodingSession)
+    .where(eq(workspaceCodingSession.workspaceId, workspaceID))
+    .orderBy(desc(workspaceCodingSession.updatedAt))
+    .limit(40);
+}
+
+export async function loadSessionCachedMessages(
+  database: Database,
+  row: { id: string; cachedMessages?: unknown },
+): Promise<PersonalCodingMessage[]> {
+  if ("cachedMessages" in row && row.cachedMessages !== undefined) {
+    return readCachedMessages(row.cachedMessages);
+  }
+  const [found] = await database.db
+    .select({ cachedMessages: workspaceCodingSession.cachedMessages })
+    .from(workspaceCodingSession)
+    .where(eq(workspaceCodingSession.id, row.id))
+    .limit(1);
+  return found ? readCachedMessages(found.cachedMessages) : [];
 }
 
 export async function resolveCodingModel(

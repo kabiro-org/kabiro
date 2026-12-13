@@ -2,40 +2,7 @@
   "substrate": {
     "release": "v1.0.1",
     "commit": "20778a6dbb01f13024642851bb592bf67c9fec05",
-    "workerImage": "ghcr.io/agent-substrate/substrate/ateworker-gvisor@sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a",
-    "architectures": {
-      "amd64": {
-        "workerSha256": "1936926a1a778c06270db35a0570c3d64d3c15e4e0a897a1faaaac46df409194",
-        "cliSha256": "4e0ae7354d34a58bc094b7d9eb640f759d34300cbc23ee5cdbe3f9e7e06ab35b"
-      },
-      "arm64": {
-        "workerSha256": "c58050ad023b082792f74cc39ec4f78d765ffcab7ef4a0054d5bb5ab926e76e4",
-        "cliSha256": "e202c6b9b655a24f4df65daf8c78695725ef32edc28854ae06bb9667943f116c"
-      }
-    }
-  },
-  "gvisor": {
-    "version": "nightly-20261109-975fb172241c",
-    "commit": "975fb172241c7946a9f67b4f52e0349d9240589a",
-    "architectures": {
-      "amd64": {
-        "url": "https://storage.googleapis.com/gvisor/releases/nightly/2026-11-09/x86_64/gvisor.tar.zstd",
-        "sha256": "1d9120e4aa42ff7d9653f3f265219b68bd1674a23cee389c6a935ce7357ba9b5",
-        "sha512": "02fb9b8b49fc2bdcb7ff9f2a8a4159219f416c0f670ffc54c401651e53081454d3fbce54d7783bd2c3d1bf246fd677d9ec04934e3c3f64605050b26dd433b114",
-        "runscSha256": "4b2be59adc0da986d3dbb2e081bbf73e986e943fe9c4fa1b1433c72fb18100f0"
-      },
-      "arm64": {
-        "url": "https://storage.googleapis.com/gvisor/releases/nightly/2026-11-09/aarch64/gvisor.tar.zstd",
-        "sha256": "92bfb81fecb71248a2ccebe78652cc0219c33c8fd62b708666c66c1bbac3c22d",
-        "sha512": "a3ac3300c1fcfe143dd48d3879961116b060fca3ae8f7a3b9d4ee6d9fa58317315e85a266804410d6a11b6f36a854de1e518fb297e27f2a0aa80cab5b5bd4bfb",
-        "runscSha256": "2e6c023727e626fbb2dcb6eeb8448e438276e0506e7d45ed5479e38af4bc00e5"
-      }
-    }
-  },
-  "envoy": {
-    "version": "1.39.5",
-    "commit": "abcc910ca2c0690d7dbd96557f6dbc8f5090aaa0",
-    "sha256": "2057b6e3c2e18738eee1e42edd35dfbdfc615e873a2d060677ff178c5d1238f5",
-    "moduleSha256": "40b3fc18a5da763e4e190453c73058827f2bfa8f55490a958236efb1910b45b6"
+    "microvmWorkerImage": "ghcr.io/agent-substrate/substrate/ateworker-microvm@sha256:c424bf0ca945bf0b4328d40b2709030f56195e90d7a7599a92b74423769111ab",
+    "workerImage": "ghcr.io/agent-substrate/substrate/ateworker-gvisor@sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a"
   }
 }

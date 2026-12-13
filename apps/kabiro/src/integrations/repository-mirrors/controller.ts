@@ -5,10 +5,10 @@ import { project as projectTable } from "#db/schema";
 import {
   projectImportURL,
   type RepositoryMirror,
-  repositoryMirrorCreate,
   type RepositoryMirrorProject,
-  repositoryMirrorRemove,
   type RepositoryMirrorView,
+  repositoryMirrorCreate,
+  repositoryMirrorRemove,
 } from "#domain/project";
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
@@ -77,7 +77,6 @@ export function createRepositoryMirrorController(options: {
     return {
       projectID,
       mirrors,
-      pending: null,
     };
   }
 
@@ -145,9 +144,6 @@ export function createRepositoryMirrorController(options: {
     },
     sync(actor: string, projectID: string, _commandID: string) {
       return execute(actor, projectID, "sync", {}, (repo) => forge.pushMirrors.sync(repo));
-    },
-    async acknowledge(actor: string, projectID: string, _commandID: string) {
-      return get(actor, projectID);
     },
   };
 }

@@ -39,6 +39,7 @@ import {
   nativeSkillManifest,
   skillAdvertisement,
 } from "../skills/api";
+import { activeBuildTurnPredicate } from "../turn-authority/api";
 import {
   buildGoalInstructions,
   readTerminalOutcome,
@@ -387,7 +388,7 @@ async function resolveAdmissionPolicyIn(
   if (input.kind === "change-start" && input.codingReasoning)
     await projectDevelopmentAuthorityIn(sql, userID, current.projectID);
   else await projectAuthorityIn(sql, userID, current.projectID);
-  const budget = await codingBudgetIn(sql, current.projectID, input.kind === "change-repair");
+  const budget = await codingBudgetIn(sql, current.projectID);
   if (!budget.allowed)
     throw new CommandError(
       "conflict",
@@ -556,24 +557,18 @@ async function saveTerminalCheckpoint(
       .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, change.sessionRuntimeAttemptId))
       .where(
         and(
-          eq(agentTurn.id, input.turnID),
-          eq(agentTurn.changeId, input.changeID),
-          eq(agentTurn.codingRuntimeAttemptId, checkpoint.attemptID),
-          eq(agentTurn.codingSessionId, input.sessionID),
-          eq(agentTurn.codingPromptId, input.promptID),
+          activeBuildTurnPredicate({
+            turnID: input.turnID,
+            changeID: input.changeID,
+            attemptID: checkpoint.attemptID,
+            sessionID: input.sessionID,
+            promptID: input.promptID,
+            sessionStates: ["working"],
+          }),
           query`NULLIF(${agentTurn.meta}->'codingTerminalOutcome', 'null'::jsonb) IS NULL`,
           query`COALESCE((${agentTurn.meta}->>'codingModelRequestEpoch')::bigint, 0) = ${checkpoint.modelRequestEpoch}::bigint`,
-          eq(change.id, agentTurn.changeId),
-          eq(change.sessionActiveTurnId, agentTurn.id),
-          eq(change.opencodeSessionId, agentTurn.codingSessionId),
           query`(${change.meta}->>'sessionActiveInboxId') = ${agentTurn.codingPromptId}`,
-          eq(change.sessionState, "working"),
           query`(${change.meta}->>'sessionNativeSessionConfirmedAt') IS NOT NULL`,
-          eq(change.sessionStopPending, false),
-          eq(change.sessionRuntimeAttemptId, agentTurn.codingRuntimeAttemptId),
-          eq(change.runtimeAttemptId, agentTurn.codingRuntimeAttemptId),
-          eq(runtimeAttempt.id, agentTurn.codingRuntimeAttemptId),
-          eq(runtimeAttempt.state, "ready"),
         ),
       )
       .returning({ turnID: agentTurn.id });

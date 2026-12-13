@@ -1,10 +1,9 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { expect } from "@playwright/test";
 import { createDatabase } from "#db/client";
-import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { test } from "../fixtures/browser-test";
-import { mockKabiroFunctions } from "../fixtures/server-functions";
 import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+import { mockUnavailableWorkspaceRuntime, seedBrowserProject } from "./support/browser-seed";
 
 let database: ReturnType<typeof createDatabase>;
 let projectID = "";
@@ -14,11 +13,12 @@ test.beforeEach(async () => {
   const [administrator] = await database.client<{ id: string }[]>`
     SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL LIMIT 1`;
   if (!administrator) throw new Error("Owned browser administrator is missing");
-  await database.client`INSERT INTO kabiro.project
-    (id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-    VALUES(${projectID},${`document-loading-${projectID}`},'Document loading',
-      'https://example.invalid/document-loading.git','main','.kabiro/actor-template.json',
-      ${administrator.id})`;
+  await seedBrowserProject(database.client, administrator.id, {
+    id: projectID,
+    slug: `document-loading-${projectID}`,
+    name: "Document loading",
+    repositoryUrl: "https://example.invalid/document-loading.git",
+  });
 });
 test.afterEach(async ({ context }) => {
   try {
@@ -38,16 +38,7 @@ test("the Board defers the editor, which retains editing and drafts after its la
 }) => {
   test.setTimeout(60_000);
   // This proof owns a document draft, not IDE or source-access compute.
-  await mockKabiroFunctions(page, {
-    workspaces: {
-      ensurePersonalSource: async () => {
-        throw new CommandError("unavailable", "Compute is outside this UI fixture.");
-      },
-      ensureEditor: async () => {
-        throw new CommandError("unavailable", "Compute is outside this UI fixture.");
-      },
-    },
-  });
+  await mockUnavailableWorkspaceRuntime(page, "Compute is outside this UI fixture.");
   const errors: string[] = [];
   const assets: Array<{ path: string; encoding: string; bytes: number; cache: string }> = [];
   page.on("pageerror", (error) => errors.push(error.message));

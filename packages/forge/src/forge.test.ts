@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createForgejoClient, ForgeAmbiguousWriteError, ForgeConflictError } from "./forge";
+import { gitBlobSha1 } from "./forge-setup";
 import { ForgeMirrorWriteError } from "./mirrors";
 
 type ForgeFetch = NonNullable<Parameters<typeof createForgejoClient>[0]["fetch"]>;
@@ -457,4 +458,228 @@ test("branch protection, initial workflow merge, and push mirrors", async () => 
     ForgeMirrorWriteError,
   );
   expect(reqs).toBe(3);
+});
+
+test.each([
+  {
+    name: "exact match verifies via local git blob SHA-1 with zero getFile readbacks",
+    before: [
+      { path: "README.md", sha: gitBlobSha1("# app\n") },
+      { path: "src/index.ts", sha: gitBlobSha1("export const ok = true;\n") },
+    ],
+    afterExtra: [
+      { path: ".kabiro/system.json", sha: gitBlobSha1('{"name":"app"}') },
+      { path: ".kabiro/actor-template.json", sha: gitBlobSha1('{"image":"bun"}') },
+    ],
+    expectedError: null,
+  },
+  {
+    name: "detects setup content SHA-1 mismatch without getFile readbacks",
+    before: [{ path: "README.md", sha: gitBlobSha1("# app\n") }],
+    afterExtra: [
+      { path: ".kabiro/system.json", sha: gitBlobSha1('{"tampered":true}') },
+      { path: ".kabiro/actor-template.json", sha: gitBlobSha1('{"image":"bun"}') },
+    ],
+    expectedError: "Setup commit differs from the confirmed proposal",
+  },
+  {
+    name: "detects outside source modification via O(N) Map lookup",
+    before: [{ path: "README.md", sha: gitBlobSha1("# app\n") }],
+    afterOverride: [{ path: "README.md", sha: gitBlobSha1("# changed\n") }],
+    afterExtra: [
+      { path: ".kabiro/system.json", sha: gitBlobSha1('{"name":"app"}') },
+      { path: ".kabiro/actor-template.json", sha: gitBlobSha1('{"image":"bun"}') },
+    ],
+    expectedError: "Setup changed source outside its confirmed file set",
+  },
+  {
+    name: "rejects overwriting an existing file",
+    before: [
+      { path: "README.md", sha: gitBlobSha1("# app\n") },
+      { path: ".kabiro/system.json", sha: gitBlobSha1("{}") },
+    ],
+    afterExtra: [{ path: ".kabiro/actor-template.json", sha: gitBlobSha1('{"image":"bun"}') }],
+    expectedError: "Setup would overwrite existing source",
+  },
+])(
+  "applySetupFiles verification: $name",
+  async ({ before, afterOverride, afterExtra, expectedError }) => {
+    expect(gitBlobSha1("")).toBe("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
+    expect(gitBlobSha1(new TextEncoder().encode("hello\n"))).toBe(
+      "ce013625030ba8dba906f756967f9e9ca394464a",
+    );
+    const contentGets: string[] = [];
+    let head = sha;
+    const beforeEntries = before.map((e) => ({ ...e, type: "blob", size: 8 }));
+    const afterEntries = [...(afterOverride ?? before), ...afterExtra].map((e) => ({
+      ...e,
+      type: "blob",
+      size: 8,
+    }));
+    const cli = mk(async (u, i) => {
+      const method = i?.method ?? "GET";
+      const p = new URL(String(u)).pathname;
+      if (p.endsWith("/branches/kabiro%2Fsetup")) return J(br("kabiro/setup", head));
+      if (p.endsWith("/contents") && method === "POST") {
+        head = shaB;
+        return J({ commit: { sha: shaB } });
+      }
+      if (p.includes("/contents/") && method === "GET") {
+        contentGets.push(p);
+        return S(500);
+      }
+      if (p.endsWith(`/git/commits/${shaB}`)) return J({ parents: [{ sha }] });
+      if (p.endsWith(`/git/trees/${sha}`))
+        return J({ tree: beforeEntries, total_count: beforeEntries.length, truncated: false });
+      if (p.endsWith(`/git/trees/${shaB}`))
+        return J({ tree: afterEntries, total_count: afterEntries.length, truncated: false });
+      return S(404);
+    });
+    const call = cli.applySetupFiles({
+      repository: repo,
+      branch: "kabiro/setup",
+      baseCommit: sha,
+      files: [
+        { path: ".kabiro/system.json", content: '{"name":"app"}' },
+        { path: ".kabiro/actor-template.json", content: '{"image":"bun"}' },
+      ],
+      proposalID: "prop-1",
+    });
+    if (expectedError) {
+      await expect(call).rejects.toBeInstanceOf(ForgeConflictError);
+      await expect(call).rejects.toThrow(expectedError);
+    } else {
+      expect(await call).toBe(shaB);
+    }
+    expect(contentGets).toEqual([]);
+  },
+);
+
+test.each([
+  {
+    name: "immutable 40-char lowercase SHA hits shared LRU cache",
+    ref: sha,
+    failFirst: false,
+    primeOptional404: false,
+    expectedFetches: 1,
+    expectedSecond: "v1",
+  },
+  {
+    name: "mutable branch ref bypasses cache",
+    ref: "main",
+    failFirst: false,
+    primeOptional404: false,
+    expectedFetches: 2,
+    expectedSecond: "v2",
+  },
+  {
+    name: "uppercase 40-char ref bypasses cache",
+    ref: "A".repeat(40),
+    failFirst: false,
+    primeOptional404: false,
+    expectedFetches: 2,
+    expectedSecond: "v2",
+  },
+  {
+    name: "transient error on immutable SHA is never cached",
+    ref: shaB,
+    failFirst: true,
+    primeOptional404: false,
+    expectedFetches: 2,
+    expectedSecond: "v2",
+  },
+  {
+    name: "cached optional 404 null does not return null from getFile",
+    ref: "c".repeat(40),
+    failFirst: false,
+    primeOptional404: true,
+    expectedFetches: 2,
+    expectedSecond: null,
+  },
+])(
+  "getFile caching: $name",
+  async ({ ref, failFirst, primeOptional404, expectedFetches, expectedSecond }) => {
+    let fetches = 0;
+    const cli = mk(async () => {
+      fetches += 1;
+      if (primeOptional404) return S(404);
+      if (failFirst && fetches === 1) return S(500);
+      return J({
+        content: Buffer.from(`v${fetches}`).toString("base64"),
+        encoding: "base64",
+        sha: gitBlobSha1(`v${fetches}`),
+      });
+    });
+    if (primeOptional404) {
+      expect(await cli.getOptionalFile(repo, "README.md", ref)).toBeNull();
+      await expect(cli.getFile(repo, "README.md", ref)).rejects.toThrow("404");
+      expect(fetches).toBe(expectedFetches);
+      return;
+    }
+    if (failFirst) {
+      await expect(cli.getFile(repo, "README.md", ref)).rejects.toThrow("500");
+    } else {
+      expect(await cli.getFile(repo, "README.md", ref)).toBe("v1");
+    }
+    expect(await cli.getFile(repo, "README.md", ref)).toBe(expectedSecond);
+    if (expectedFetches === 1) {
+      expect(await cli.getOptionalFile(repo, "README.md", ref)).toBe(expectedSecond);
+    }
+    expect(fetches).toBe(expectedFetches);
+  },
+);
+
+test.each([
+  { name: "1 retry sleeps 100ms", failures: 1, expectedDelays: [100] },
+  { name: "2 retries sleep 100ms then 150ms", failures: 2, expectedDelays: [100, 150] },
+  {
+    name: "6 retries ramp [100, 150, 250, 400, 500] then cap at 500ms",
+    failures: 6,
+    expectedDelays: [100, 150, 250, 400, 500, 500],
+  },
+])("mergeFastForward progressive 405 backoff: $name", async ({ failures, expectedDelays }) => {
+  const delays: number[] = [];
+  const origSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+    if (typeof ms === "number") delays.push(ms);
+    return origSetTimeout(fn, 0, ...args);
+  }) as typeof setTimeout;
+  try {
+    let [head, merges, branchGets] = [sha, 0, 0];
+    const cli = mk(async (u) => {
+      if (String(u).endsWith("/branches/main")) {
+        branchGets += 1;
+        return J(br("main", head));
+      }
+      if (++merges <= failures) return J("computing mergeability", 405);
+      head = shaB;
+      return S(204);
+    });
+    expect((await cli.mergeFastForward(repo, 7, shaB, "main"))?.headSha).toBe(shaB);
+    expect(delays).toEqual([...expectedDelays]);
+    expect(merges).toBe(failures + 1);
+    expect(branchGets).toBe(2);
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+  }
+});
+
+test("mergeInitialSetupWorkflow skips redundant pre-merge getBranch GET", async () => {
+  let [head, pat, branchGets] = [sha, `${wf};secrets/**`, 0];
+  const cli = mk(async (u, i) => {
+    const p = new URL(String(u)).pathname;
+    if (p.endsWith("/branches/main")) {
+      branchGets += 1;
+      return J(br("main", head));
+    }
+    if (p.includes("/contents/")) return S(404);
+    if (p.endsWith("/branch_protections/main")) {
+      if (i?.method === "PATCH") pat = JSON.parse(String(i.body)).protected_file_patterns;
+      return J({ rule_name: "main", enable_push: false, protected_file_patterns: pat });
+    }
+    head = shaB;
+    return S(204);
+  });
+  expect((await cli.mergeInitialSetupWorkflow(repo, 1, shaB, "main", sha))?.headSha).toBe(shaB);
+  expect(branchGets).toBe(2);
 });

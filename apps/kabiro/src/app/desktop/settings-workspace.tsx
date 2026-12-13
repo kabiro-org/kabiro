@@ -197,7 +197,7 @@ export function SettingsWorkspace(props: {
   }> = [
     {
       id: "repositories",
-      label: () => t("settingsCore.navRepositoryMirrors"),
+      label: () => t("common.repositoryMirrors"),
       available: () => props.systemManager,
       render: () => (
         <PANELS.repositories.View
@@ -225,7 +225,7 @@ export function SettingsWorkspace(props: {
     {
       id: "skills",
       hostClass: "settings-configuration-host",
-      label: () => t("settingsCore.navSkills"),
+      label: () => t("common.skills"),
       available: () => true,
       render: () => (
         <PANELS.skills.View
@@ -239,7 +239,7 @@ export function SettingsWorkspace(props: {
     },
     {
       id: "releases",
-      label: () => t("settingsCore.navReleases"),
+      label: () => t("common.releases"),
       available: () => Boolean(props.project),
       render: () => (
         <PANELS.releases.View projectID={props.project?.id ?? ""} active={tabActive("releases")} />
@@ -248,7 +248,7 @@ export function SettingsWorkspace(props: {
     {
       id: "mcp",
       hostClass: "settings-configuration-host",
-      label: () => t("settingsCore.navMcpConnections"),
+      label: () => t("common.mcpConnections"),
       available: () => true,
       render: () => (
         <PANELS.mcp.View
@@ -275,7 +275,7 @@ export function SettingsWorkspace(props: {
     {
       id: "monitoring",
       hostClass: "settings-configuration-host",
-      label: () => t("settingsCore.navInputsDelivery"),
+      label: () => t("common.inputsAndPublishing"),
       available: () => true,
       render: () => (
         <PANELS.monitoring.View
@@ -387,7 +387,7 @@ export function SettingsWorkspace(props: {
           {
             id: "project",
             scope: "project" as const,
-            label: t("settingsCore.navGroupProject", { name: props.project.name }),
+            label: t("common.projectNamed", { name: props.project.name }),
             categories: [
               ...(props.developer || canManage() ? (["setup", "environment"] as Category[]) : []),
               ...(canManage() ? (["people"] as Category[]) : []),

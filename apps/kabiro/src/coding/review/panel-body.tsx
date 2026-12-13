@@ -7,22 +7,24 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/
 import { Icon } from "../../app/ui/icon";
 import { FeedbackItem, ReviewComposer } from "./feedback-item";
 import { executeReviewCommand, type PanelCommandContext } from "./panel-commands";
-import * as machine from "./panel-state";
 import {
+  type ComposerPhase,
   calculateComposerPosition,
   defaultReviewStageTab,
   isFeedbackSeekable,
   type PanelReviewCapture,
+  type ReviewDraftState,
+  type ReviewLoadState,
   resolveReviewStagePresentation,
 } from "./panel-state";
 import { RecordingScenarioSummary, type RecordingStageHandle } from "./player-controls";
 import { RecordingStage } from "./recording-stage";
 
 export type ReviewPanelBodyState = {
-  loadState: machine.ReviewLoadState;
-  commandState: machine.ReviewCommandState;
-  composerPhase: machine.ComposerPhase;
-  draft: machine.ReviewDraftState;
+  loadState: ReviewLoadState;
+  busy: boolean;
+  composerPhase: ComposerPhase;
+  draft: ReviewDraftState;
   selectedScenario: string;
   resolvedOpen: boolean;
   showComposer: boolean;
@@ -116,7 +118,7 @@ function ReviewStageContent(props: {
   surfaceRect(): DOMRect | undefined;
   stageRect(): DOMRect | undefined;
   composer(): JSX.Element;
-  setComposerPhase(updater: (prev: machine.ComposerPhase) => machine.ComposerPhase): void;
+  setComposerPhase(updater: (prev: ComposerPhase) => ComposerPhase): void;
   onSelectedScenario(id: string): void;
   onFocusFeedback(item: ReviewFeedback): void;
   onError(message: string): void;
@@ -154,27 +156,45 @@ function ReviewStageContent(props: {
           mediaURL={props.mediaURL}
           active={props.active && props.stageMode === "recording"}
           readOnly={props.readOnly}
-          locked={machine.isCommandLocked(props.state.commandState)}
+          locked={props.state.busy}
           hasDraftBody={Boolean(props.state.draft.body.trim())}
           markingVideo={props.state.composerPhase.kind === "marking"}
           selectedScenario={props.state.selectedScenario}
           showRecordingComposer={props.floatingPinnedComposerOpen}
           composer={props.composer()}
-          onCancelMarking={() => props.setComposerPhase(machine.cancelVideoMarking)}
+          onCancelMarking={() =>
+            props.setComposerPhase((prev) =>
+              prev.kind === "marking" ? { kind: "closed", position: prev.position } : prev,
+            )
+          }
           onSelectedScenario={props.onSelectedScenario}
-          onOpenComposer={() => props.setComposerPhase(machine.openComposerKeepingPosition)}
+          onOpenComposer={() =>
+            props.setComposerPhase((prev) => ({
+              kind: "open",
+              position: prev.position,
+              capture: prev.capture,
+            }))
+          }
           onCapturedFrame={(captured: PanelReviewCapture) =>
-            props.setComposerPhase((prev) => machine.startVideoMarking(prev, captured))
+            props.setComposerPhase((prev) => ({
+              kind: "marking",
+              position: prev.position,
+              capture: captured,
+            }))
           }
           onSelectFramePoint={(x, y, rect) =>
-            props.setComposerPhase((prev) =>
-              machine.selectVideoFramePoint(
-                prev,
+            props.setComposerPhase((prev) => ({
+              kind: "open",
+              position: calculateComposerPosition(
+                props.stageRect() ?? props.surfaceRect(),
+                rect,
                 x,
                 y,
-                calculateComposerPosition(props.stageRect() ?? props.surfaceRect(), rect, x, y),
               ),
-            )
+              capture: prev.capture
+                ? { ...prev.capture, region: { x, y, width: 0.001, height: 0.001 } }
+                : undefined,
+            }))
           }
           onFocusFeedback={props.onFocusFeedback}
           onError={props.onError}
@@ -194,7 +214,7 @@ function ReviewFeedbackList(props: {
   userID: string;
   canDevelop: boolean;
   readOnly: boolean;
-  commandState: machine.ReviewCommandState;
+  busy: boolean;
   replies: Record<string, string>;
   resolvedOpen: boolean;
   mediaURL(id: string): string;
@@ -209,7 +229,7 @@ function ReviewFeedbackList(props: {
       mediaURL={props.mediaURL}
       readOnly={props.readOnly}
       canResolve={props.canDevelop || props.userID === item().authorId}
-      busy={machine.isCommandLocked(props.commandState)}
+      busy={props.busy}
       previous={Boolean(
         props.view.currentCommitSha && item().commitSha !== props.view.currentCommitSha,
       )}
@@ -287,17 +307,18 @@ export function ReviewPanelBody(props: {
   composer(): JSX.Element;
   onSubmitGeneral(event: SubmitEvent): void;
   onReload(): void;
-  setComposerPhase(updater: (prev: machine.ComposerPhase) => machine.ComposerPhase): void;
+  setComposerPhase(updater: (prev: ComposerPhase) => ComposerPhase): void;
   onSelectedScenario(id: string): void;
   onFocusFeedback(item: ReviewFeedback): void;
   onError(message: string): void;
   onStageReady(handle: RecordingStageHandle): void;
   onResolvedOpen(open: boolean): void;
-  setDraft(updater: (prev: machine.ReviewDraftState) => machine.ReviewDraftState): void;
+  setDraft(updater: (prev: ReviewDraftState) => ReviewDraftState): void;
   onSeek(item: ReviewFeedback, view: VisualReview): void;
   commandContext: PanelCommandContext;
 }) {
-  const view = () => machine.reviewViewOf(props.state.loadState);
+  const view = () =>
+    props.state.loadState.kind === "loaded" ? props.state.loadState.view : undefined;
   const [stageMode, setStageMode] = createSignal<"recording" | "preview">("recording");
   const [userChoseStageTab, setUserChoseStageTab] = createSignal(false);
   const [stageFullscreen, setStageFullscreen] = createSignal(false);
@@ -517,8 +538,8 @@ export function ReviewPanelBody(props: {
                   attachmentScopeKey={`feedback:${props.changeID}:general`}
                   body={props.state.draft.body}
                   kind="thread"
-                  busy={machine.isCommandBusy(props.state.commandState)}
-                  locked={Boolean(machine.pendingRetryCommand(props.state.commandState))}
+                  busy={props.state.busy}
+                  locked={false}
                   active={props.state.showComposer && !floatingPinnedComposerOpen()}
                   inlineBar={true}
                   placeholder={t("workspace.reviewInlineGeneralPlaceholder")}
@@ -537,7 +558,7 @@ export function ReviewPanelBody(props: {
                 userID={props.userID}
                 canDevelop={props.canDevelop}
                 readOnly={props.readOnly}
-                commandState={props.state.commandState}
+                busy={props.state.busy}
                 replies={props.state.draft.replies}
                 resolvedOpen={props.state.resolvedOpen}
                 mediaURL={props.mediaURL}

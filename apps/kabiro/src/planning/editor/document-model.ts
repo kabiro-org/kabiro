@@ -1,26 +1,197 @@
 import { type TranslationKey, t } from "../../app/i18n/client";
 
-export const documentBlocks = [
-  { id: "paragraph", label: "Text" },
-  { id: "heading-1", label: "Heading 1" },
-  { id: "heading-2", label: "Heading 2" },
-  { id: "heading-3", label: "Heading 3" },
-  { id: "bullet-list", label: "Bullet list" },
-  { id: "numbered-list", label: "Numbered list" },
-  { id: "checklist", label: "Checklist" },
-  { id: "quote", label: "Quote" },
-  { id: "callout", label: "Callout" },
-  { id: "toggle", label: "Toggle" },
-  { id: "code-block", label: "Code block" },
-  { id: "table", label: "Table" },
-  { id: "divider", label: "Divider" },
-  { id: "image", label: "Image" },
-  { id: "file", label: "File" },
-  { id: "acceptance", label: "Acceptance criteria" },
-  { id: "non-goal", label: "Out of scope" },
-] as const;
-export type DocumentBlock = (typeof documentBlocks)[number]["id"];
+type DocumentBlockSection = "basic" | "structure" | "ticket";
+
+type DocumentBlockDescriptor = {
+  readonly id: string;
+  readonly label: string;
+  readonly labelKey: TranslationKey;
+  readonly section: DocumentBlockSection;
+  readonly command?: string;
+  readonly keywords: readonly string[];
+};
+
+const DOCUMENT_BLOCK_DESCRIPTORS = [
+  {
+    id: "paragraph",
+    label: "Text",
+    labelKey: "tickets.blockParagraph",
+    section: "basic",
+    keywords: ["text", "paragraph", "absatz"],
+  },
+  {
+    id: "heading-1",
+    label: "Heading 1",
+    labelKey: "tickets.blockHeading1",
+    section: "basic",
+    command: "#",
+    keywords: ["h1", "heading", "heading 1", "title", "überschrift", "überschrift 1", "titel"],
+  },
+  {
+    id: "heading-2",
+    label: "Heading 2",
+    labelKey: "tickets.blockHeading2",
+    section: "basic",
+    command: "##",
+    keywords: ["h2", "heading", "heading 2", "section", "überschrift", "überschrift 2"],
+  },
+  {
+    id: "heading-3",
+    label: "Heading 3",
+    labelKey: "tickets.blockHeading3",
+    section: "basic",
+    command: "###",
+    keywords: ["h3", "heading", "heading 3", "subheading", "überschrift", "überschrift 3"],
+  },
+  {
+    id: "bullet-list",
+    label: "Bullet list",
+    labelKey: "tickets.blockBulletList",
+    section: "basic",
+    command: "-",
+    keywords: ["bullet", "list", "aufzählung", "liste", "stichpunkte"],
+  },
+  {
+    id: "numbered-list",
+    label: "Numbered list",
+    labelKey: "tickets.blockNumberedList",
+    section: "basic",
+    command: "1.",
+    keywords: ["numbered", "ordered", "list", "nummeriert", "liste"],
+  },
+  {
+    id: "checklist",
+    label: "Checklist",
+    labelKey: "tickets.blockChecklist",
+    section: "basic",
+    command: "[]",
+    keywords: ["checklist", "todo", "tasks", "checkliste", "aufgaben"],
+  },
+  {
+    id: "quote",
+    label: "Quote",
+    labelKey: "tickets.blockQuote",
+    section: "basic",
+    command: ">",
+    keywords: ["quote", "blockquote", "zitat"],
+  },
+  {
+    id: "callout",
+    label: "Callout",
+    labelKey: "tickets.blockCallout",
+    section: "structure",
+    command: "[!]",
+    keywords: [
+      "callout",
+      "note",
+      "tip",
+      "warning",
+      "alert",
+      "info",
+      "hinweis",
+      "hinweisbox",
+      "tipp",
+      "warnung",
+    ],
+  },
+  {
+    id: "toggle",
+    label: "Toggle",
+    labelKey: "tickets.blockToggle",
+    section: "structure",
+    command: "▸",
+    keywords: [
+      "toggle",
+      "collapse",
+      "collapsible",
+      "details",
+      "accordion",
+      "klappbereich",
+      "aufklappen",
+      "ausklappbar",
+    ],
+  },
+  {
+    id: "code-block",
+    label: "Code block",
+    labelKey: "tickets.blockCodeBlock",
+    section: "structure",
+    command: "```",
+    keywords: ["code", "code block", "codeblock", "snippet"],
+  },
+  {
+    id: "table",
+    label: "Table",
+    labelKey: "tickets.blockTable",
+    section: "structure",
+    keywords: ["table", "tabelle"],
+  },
+  {
+    id: "divider",
+    label: "Divider",
+    labelKey: "tickets.blockDivider",
+    section: "structure",
+    command: "---",
+    keywords: ["divider", "separator", "hr", "line", "trennlinie", "linie"],
+  },
+  {
+    id: "image",
+    label: "Image",
+    labelKey: "common.attachmentTypeImage",
+    section: "structure",
+    keywords: ["image", "picture", "photo", "bild", "foto"],
+  },
+  {
+    id: "file",
+    label: "File",
+    labelKey: "common.file",
+    section: "structure",
+    keywords: ["file", "attachment", "datei", "anhang"],
+  },
+  {
+    id: "acceptance",
+    label: "Acceptance criteria",
+    labelKey: "common.chatAcceptanceCriteria",
+    section: "ticket",
+    command: "/acceptance",
+    keywords: [
+      "acceptance",
+      "acceptance criteria",
+      "acceptance criterion",
+      "criteria",
+      "criterion",
+      "akzeptanz",
+      "akzeptanzkriterien",
+      "kriterien",
+      "kriterium",
+    ],
+  },
+  {
+    id: "non-goal",
+    label: "Out of scope",
+    labelKey: "tickets.outOfScope",
+    section: "ticket",
+    command: "/out-of-scope",
+    keywords: [
+      "out-of-scope",
+      "out of scope",
+      "non-goal",
+      "non goal",
+      "exclusion",
+      "scope",
+      "nicht im umfang",
+      "ausschluss",
+      "nicht-ziel",
+      "abgrenzung",
+    ],
+  },
+] as const satisfies readonly DocumentBlockDescriptor[];
+
+export type DocumentBlock = (typeof DOCUMENT_BLOCK_DESCRIPTORS)[number]["id"];
 export type DocumentFormat = DocumentBlock | "heading" | "bold" | "italic" | "strike" | "code";
+
+export const documentBlocks: readonly { readonly id: DocumentBlock; readonly label: string }[] =
+  DOCUMENT_BLOCK_DESCRIPTORS.map(({ id, label }) => ({ id, label }));
 
 export type DocumentActiveMarks = {
   block:
@@ -84,131 +255,34 @@ export type DocumentBlockState =
   | { kind: "table"; element: HTMLElement }
   | { kind: "code"; element: HTMLElement; text: string; language: string };
 
-const DOCUMENT_BLOCK_KEYS: Record<DocumentBlock, TranslationKey> = {
-  paragraph: "tickets.blockParagraph",
-  "heading-1": "tickets.blockHeading1",
-  "heading-2": "tickets.blockHeading2",
-  "heading-3": "tickets.blockHeading3",
-  "bullet-list": "tickets.blockBulletList",
-  "numbered-list": "tickets.blockNumberedList",
-  checklist: "tickets.blockChecklist",
-  quote: "tickets.blockQuote",
-  callout: "tickets.blockCallout",
-  toggle: "tickets.blockToggle",
-  "code-block": "tickets.blockCodeBlock",
-  table: "tickets.blockTable",
-  divider: "tickets.blockDivider",
-  image: "tickets.blockImage",
-  file: "tickets.blockFile",
-  acceptance: "tickets.acceptanceCriteria",
-  "non-goal": "tickets.outOfScope",
-};
-
-const DOCUMENT_BLOCK_SHORTCUTS: Partial<Record<DocumentBlock, string>> = {
-  "heading-1": "#",
-  "heading-2": "##",
-  "heading-3": "###",
-  "bullet-list": "-",
-  "numbered-list": "1.",
-  checklist: "[]",
-  quote: ">",
-  callout: "[!]",
-  toggle: "▸",
-  "code-block": "```",
-  divider: "---",
-  acceptance: "/acceptance",
-  "non-goal": "/out-of-scope",
-};
-
-const DOCUMENT_BLOCK_SECTIONS: Record<DocumentBlock, "basic" | "structure" | "ticket"> = {
-  paragraph: "basic",
-  "heading-1": "basic",
-  "heading-2": "basic",
-  "heading-3": "basic",
-  "bullet-list": "basic",
-  "numbered-list": "basic",
-  checklist: "basic",
-  quote: "basic",
-  callout: "structure",
-  toggle: "structure",
-  "code-block": "structure",
-  table: "structure",
-  divider: "structure",
-  image: "structure",
-  file: "structure",
-  acceptance: "ticket",
-  "non-goal": "ticket",
-};
-
-const DOCUMENT_BLOCK_KEYWORDS: Record<DocumentBlock, readonly string[]> = {
-  paragraph: ["text", "paragraph", "absatz"],
-  "heading-1": ["h1", "heading", "heading 1", "title", "überschrift", "überschrift 1", "titel"],
-  "heading-2": ["h2", "heading", "heading 2", "section", "überschrift", "überschrift 2"],
-  "heading-3": ["h3", "heading", "heading 3", "subheading", "überschrift", "überschrift 3"],
-  "bullet-list": ["bullet", "list", "aufzählung", "liste", "stichpunkte"],
-  "numbered-list": ["numbered", "ordered", "list", "nummeriert", "liste"],
-  checklist: ["checklist", "todo", "tasks", "checkliste", "aufgaben"],
-  quote: ["quote", "blockquote", "zitat"],
-  callout: [
-    "callout",
-    "note",
-    "tip",
-    "warning",
-    "alert",
-    "info",
-    "hinweis",
-    "hinweisbox",
-    "tipp",
-    "warnung",
-  ],
-  toggle: [
-    "toggle",
-    "collapse",
-    "collapsible",
-    "details",
-    "accordion",
-    "klappbereich",
-    "aufklappen",
-    "ausklappbar",
-  ],
-  "code-block": ["code", "code block", "codeblock", "snippet"],
-  table: ["table", "tabelle"],
-  divider: ["divider", "separator", "hr", "line", "trennlinie", "linie"],
-  image: ["image", "picture", "photo", "bild", "foto"],
-  file: ["file", "attachment", "datei", "anhang"],
-  acceptance: [
-    "acceptance",
-    "acceptance criteria",
-    "acceptance criterion",
-    "criteria",
-    "criterion",
-    "akzeptanz",
-    "akzeptanzkriterien",
-    "kriterien",
-    "kriterium",
-  ],
-  "non-goal": [
-    "out-of-scope",
-    "out of scope",
-    "non-goal",
-    "non goal",
-    "exclusion",
-    "scope",
-    "nicht im umfang",
-    "ausschluss",
-    "nicht-ziel",
-    "abgrenzung",
-  ],
-};
-
-export function localizedDocumentBlocks() {
-  return documentBlocks.map((block) => ({
+export function localizedDocumentBlocks(section?: DocumentBlockSection) {
+  const entries = section
+    ? DOCUMENT_BLOCK_DESCRIPTORS.filter((block) => block.section === section)
+    : DOCUMENT_BLOCK_DESCRIPTORS;
+  return entries.map((block) => ({
     id: block.id,
-    label: t(DOCUMENT_BLOCK_KEYS[block.id]),
-    command: DOCUMENT_BLOCK_SHORTCUTS[block.id],
-    keywords: DOCUMENT_BLOCK_KEYWORDS[block.id],
-    section: DOCUMENT_BLOCK_SECTIONS[block.id],
+    label: t(block.labelKey),
+    command: "command" in block ? block.command : undefined,
+    keywords: block.keywords,
+    section: block.section,
   }));
+}
+
+export function findScrollContainer(
+  element: HTMLElement,
+  axis: "y" | "both" = "both",
+): HTMLElement | null {
+  let current = element.parentElement;
+  while (current && current !== document.documentElement) {
+    const style = getComputedStyle(current);
+    const overflow =
+      axis === "y"
+        ? style.overflowY || style.overflow
+        : `${style.overflowY} ${style.overflowX} ${style.overflow}`;
+    if (/(?:auto|scroll|overlay)/.test(overflow)) return current;
+    current = current.parentElement;
+  }
+  return null;
 }
 
 export const voiceSlashCommand = {

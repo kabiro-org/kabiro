@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import { substrateKabiroURL } from "#domain/runtime";
 import { closePersistentSubstrateBridges } from "#runtime-kubernetes/substrate-control";
-import { pruneMastraStorage, shutdownMastraRuntime } from "../../agents/mastra/api";
+import { shutdownMastraRuntime } from "../../agents/mastra/api";
 import { drainNativeOperations } from "../../coding/runtime/native-lock";
 import { sweepOrphanedBlobs } from "../storage/blob-gc";
+import { createUsageJournal } from "../usage/journal";
 import type { KabiroApplication } from "./application";
 import { logFailure } from "./failure-log";
 
@@ -76,7 +77,7 @@ export function startKabiroLifecycle(
     if (!activated) {
       activated = true;
       observeRecoveredRuntimes();
-      idleCompute.start();
+      if (!idleCompute.sweep) idleCompute.start();
     }
     return true;
   });
@@ -129,10 +130,18 @@ export function startKabiroLifecycle(
   jobs.lane(
     30_000,
     [
+      {
+        failure: "Idle compute reconciliation failed",
+        run: async () => (await idleCompute.sweep?.()) ?? false,
+      },
+      {
+        failure: "Access revocation remains pending",
+        run: () => application.accessRevocation.drain(),
+      },
       { failure: "Editor access refresh failed", run: () => developerIDEEdge.sweep() },
       {
         failure: "Project preparation recovery is unavailable",
-        run: async () => application.setupReadiness.recover?.(),
+        run: async () => (await application.setupReadiness.recover?.()) ?? false,
       },
       {
         failure: "Runtime access refresh failed",
@@ -141,12 +150,12 @@ export function startKabiroLifecycle(
       },
       {
         failure: "Desktop VNC access refresh failed",
-        run: async () => application.sweepDesktopVnc?.(),
+        run: async () => (await application.sweepDesktopVnc?.()) ?? false,
         everyMs: 60_000,
       },
       {
         failure: "Voice stream access refresh failed",
-        run: async () => application.sweepVoiceStreams?.(),
+        run: async () => (await application.sweepVoiceStreams?.()) ?? false,
         everyMs: 60_000,
       },
       {
@@ -183,15 +192,21 @@ export function startKabiroLifecycle(
         everyMs: 60 * 60_000,
       },
       {
-        failure: "Mastra storage retention failed",
-        run: () => pruneMastraStorage(),
-        everyMs: 6 * 60 * 60_000,
+        failure: "Production trace retention cleanup failed",
+        run: async () => (await monitoringWorker.pruneRetention?.()) ?? false,
+        everyMs: 60 * 60_000,
       },
       {
         failure: "Orphaned S3 blob cleanup failed",
-        run: async () => {
-          await sweepOrphanedBlobs(application.database);
-        },
+        run: () => sweepOrphanedBlobs(application.database),
+        everyMs: 6 * 60 * 60_000,
+      },
+      {
+        failure: "Usage journal retention cleanup failed",
+        run: () =>
+          application.database
+            ? createUsageJournal(application.database).prune()
+            : Promise.resolve(false),
         everyMs: 6 * 60 * 60_000,
       },
     ],
@@ -216,6 +231,7 @@ export function startKabiroLifecycle(
         learningWorker.close(),
         projectAgentController.shutdown(),
         knowledgeController.close(),
+        application.projectSetup.close?.(),
         application.setupReadiness.close(),
       ]);
       await Promise.all([
@@ -252,7 +268,7 @@ export type LaneTask = {
 };
 
 function isActiveSweepOutcome(outcome: unknown): boolean {
-  if (outcome === undefined) return true;
+  if (outcome === undefined) return false;
   if (outcome === true) return true;
   if (typeof outcome === "number") return Number.isFinite(outcome) && outcome > 0;
   if (Array.isArray(outcome)) return outcome.length > 0;

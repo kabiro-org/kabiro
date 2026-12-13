@@ -14,6 +14,10 @@ import (
 	"golang.org/x/sys/unix"
 
 	"kabiro.dev/services/runtime-connector/internal/control"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/skills"
+	"kabiro.dev/services/runtime-connector/internal/trust"
 	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
@@ -27,16 +31,16 @@ type nativeControllerOptions struct {
 
 func selectNativeBootstrapTrust(workspaceFolder, connectorStateDir, kabiroCA string, prepare bool) (string, error) {
 	if workspaceFolder != "/var/lib/kabiro/source/project" ||
-		connectorStateDir != nativeBootstrapStateDirectory {
+		connectorStateDir != trust.BootstrapStateDirectory {
 		return "", errors.New("native bootstrap trust requires its fixed private paths")
 	}
 	// Always read the native projection, never ambient SSL_CERT_FILE or a
 	// retained combined bundle. A cold boot must not accumulate old Kabiro CAs.
-	trust, err := os.ReadFile(nativeBootstrapTrustProjection)
+	bundle, err := os.ReadFile(trust.BootstrapTrustProjection)
 	if err != nil {
 		return "", errors.New("native trust projection is unavailable")
 	}
-	return nativeBootstrapTrust(nativeBootstrapStateDirectory, trust, kabiroCA, prepare)
+	return trust.PrepareBootstrapTrust(trust.BootstrapStateDirectory, bundle, kabiroCA, prepare)
 }
 
 func RunSubstrateParent(ctx context.Context) error {
@@ -44,10 +48,10 @@ func RunSubstrateParent(ctx context.Context) error {
 	if err := os.Unsetenv("KABIRO_SUBSTRATE_BOOTSTRAP"); err != nil {
 		return err
 	}
-	if err := ProtectProcess(); err != nil {
+	if err := procutil.ProtectProcess(); err != nil {
 		return err
 	}
-	v1, v2, err := decodeSubstrateBootstrap(text)
+	cfg, err := decodeSubstrateBootstrap(text)
 	if err != nil {
 		return err
 	}
@@ -62,10 +66,10 @@ func RunSubstrateParent(ctx context.Context) error {
 		return err
 	}
 	for path, mode := range map[string]os.FileMode{
-		nativeBootstrapStateDirectory: 0700,
+		trust.BootstrapStateDirectory: 0700,
 		"/var/lib/kabiro/source":      0755,
-		nativeProjectTrustDirectory:   0755,
-		nativeSkillsControlDirectory:  0755,
+		trust.ProjectTrustDirectory:   0755,
+		skills.ControlDirectory:       0755,
 	} {
 		var state unix.Stat_t
 		if unix.Lstat(path, &state) != nil || state.Mode&unix.S_IFMT != unix.S_IFDIR ||
@@ -78,13 +82,7 @@ func RunSubstrateParent(ctx context.Context) error {
 			return err
 		}
 	}
-	var workspaceFolder, connectorStateDir, kabiroCA string
-	if v2 != nil {
-		workspaceFolder, connectorStateDir, kabiroCA = v2.WorkspaceFolder, v2.ConnectorStateDir, v2.KabiroCA
-	} else {
-		workspaceFolder, connectorStateDir, kabiroCA = v1.Assignment.WorkspaceFolder, v1.Assignment.ConnectorStateDir, v1.KabiroCA
-	}
-	ca, err := selectNativeBootstrapTrust(workspaceFolder, connectorStateDir, kabiroCA, true)
+	ca, err := selectNativeBootstrapTrust(cfg.WorkspaceFolder, cfg.ConnectorStateDir, cfg.KabiroCA, true)
 	if err != nil {
 		return err
 	}
@@ -97,63 +95,44 @@ func RunSubstrateParent(ctx context.Context) error {
 		return err
 	}
 
-	var (
-		assignment      Assignment
-		sourceInit      workspacefiles.Initialization
-		projectTemplate *nativeProjectTemplate
-		parentToken     string
-		bootstrapClient *http.Client
-	)
-	if v2 != nil {
-		tlsConfig, tlsErr := control.TLSConfig()
-		if tlsErr != nil {
-			return tlsErr
-		}
-		bootstrapClient = &http.Client{
-			Timeout: 15 * time.Second,
-			Transport: &http.Transport{
-				Proxy:           http.ProxyFromEnvironment,
-				TLSClientConfig: tlsConfig,
-			},
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}
-		fetchCtx, cancelFetch := context.WithTimeout(ctx, 3*time.Minute)
-		resp, fetchErr := fetchRuntimeBootstrap(fetchCtx, *v2, actorUID, bootstrapClient)
-		cancelFetch()
-		if fetchErr != nil {
-			return fetchErr
-		}
-		assignment, sourceInit, projectTemplate, parentToken = resp.Assignment, resp.Source, resp.ProjectTemplate, resp.ParentToken
-		initCtx, cancelInit := context.WithTimeout(ctx, 120*time.Second)
-		verify := func(checkoutDir string) error {
-			return verifyNativeProjectTemplate(checkoutDir, assignment.ActorTemplatePath, projectTemplate)
-		}
-		_, checkoutStatErr := os.Lstat("/var/lib/kabiro/source/project")
-		savedUID := readSavedActorUID(connectorStateDir)
-		if checkoutStatErr == nil && savedUID != "" && savedUID != actorUID {
-			// Rootfs-snapshot SourceTag fork: existing checkout came from another Actor UID.
-			err = workspacefiles.ReconcileForkedCheckout(initCtx, "/var/lib/kabiro/source/project", sourceInit, verify)
-		} else {
-			// Cold boot (checkout absent) or same-actor resume (keeps dirty worktree untouched).
-			err = workspacefiles.InitializeActor(initCtx, "/var/lib/kabiro/source", sourceInit, verify)
-		}
-		cancelInit()
-		if err != nil {
-			return err
-		}
-		if err := writeSavedActorUID(connectorStateDir, actorUID); err != nil {
-			return err
-		}
+	tlsConfig, err := control.TLSConfig()
+	if err != nil {
+		return err
+	}
+	bootstrapClient := &http.Client{
+		Timeout: 15 * time.Second,
+		Transport: &http.Transport{
+			Proxy:           http.ProxyFromEnvironment,
+			TLSClientConfig: tlsConfig,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	fetchCtx, cancelFetch := context.WithTimeout(ctx, 3*time.Minute)
+	resp, err := fetchRuntimeBootstrap(fetchCtx, cfg, actorUID, bootstrapClient)
+	cancelFetch()
+	if err != nil {
+		return err
+	}
+	assignment, sourceInit, projectTemplate, parentToken := resp.Assignment, resp.Source, resp.ProjectTemplate, resp.ParentToken
+	initCtx, cancelInit := context.WithTimeout(ctx, 120*time.Second)
+	verify := func(checkoutDir string) error {
+		return trust.VerifyProjectTemplate(checkoutDir, assignment.ActorTemplatePath, projectTemplate)
+	}
+	_, checkoutStatErr := os.Lstat("/var/lib/kabiro/source/project")
+	savedUID := readSavedActorUID(cfg.ConnectorStateDir)
+	if checkoutStatErr == nil && savedUID != "" && savedUID != actorUID {
+		// Rootfs-snapshot SourceTag fork: existing checkout came from another Actor UID.
+		err = workspacefiles.ReconcileForkedCheckout(initCtx, "/var/lib/kabiro/source/project", sourceInit, verify)
 	} else {
-		assignment, sourceInit, projectTemplate, parentToken = v1.Assignment, v1.Source, v1.ProjectTemplate, v1.ParentToken
-		initCtx, cancelInit := context.WithTimeout(ctx, 120*time.Second)
-		err = workspacefiles.InitializeActor(initCtx, "/var/lib/kabiro/source", sourceInit, func(checkoutDir string) error {
-			return verifyNativeProjectTemplate(checkoutDir, assignment.ActorTemplatePath, projectTemplate)
-		})
-		cancelInit()
-		if err != nil {
-			return err
-		}
+		// Cold boot (checkout absent) or same-actor resume (keeps dirty worktree untouched).
+		err = workspacefiles.InitializeActor(initCtx, "/var/lib/kabiro/source", sourceInit, verify)
+	}
+	cancelInit()
+	if err != nil {
+		return err
+	}
+	if err := writeSavedActorUID(cfg.ConnectorStateDir, actorUID); err != nil {
+		return err
 	}
 
 	parentContext := ctx
@@ -178,27 +157,24 @@ func RunSubstrateParent(ctx context.Context) error {
 	assignment.SetNativeSource(owner)
 	assignment.SetNativeActorUID(actorUID)
 
-	var opts nativeControllerOptions
-	if v2 != nil {
-		opts = nativeControllerOptions{
-			readActorUID: func() (string, error) {
-				return readNativeActorUID(nativeActorUIDPath)
-			},
-			onFork: func(forkCtx context.Context, newUID string) (runtimeBootstrapResponse, error) {
-				fetchCtx, cancelFetch := context.WithTimeout(forkCtx, 3*time.Minute)
-				defer cancelFetch()
-				resp, fetchErr := fetchRuntimeBootstrap(fetchCtx, *v2, newUID, bootstrapClient)
-				if fetchErr != nil {
-					return runtimeBootstrapResponse{}, fetchErr
-				}
-				_ = os.Setenv("KABIRO_SUBSTRATE_ACTOR_UID", newUID)
-				return resp, nil
-			},
-			reconcile: workspacefiles.ReconcileForkedCheckout,
-			recordUID: func(uid string) error {
-				return writeSavedActorUID(connectorStateDir, uid)
-			},
-		}
+	opts := nativeControllerOptions{
+		readActorUID: func() (string, error) {
+			return readNativeActorUID(nativeActorUIDPath)
+		},
+		onFork: func(forkCtx context.Context, newUID string) (runtimeBootstrapResponse, error) {
+			fetchCtx, cancelFetch := context.WithTimeout(forkCtx, 3*time.Minute)
+			defer cancelFetch()
+			resp, fetchErr := fetchRuntimeBootstrap(fetchCtx, cfg, newUID, bootstrapClient)
+			if fetchErr != nil {
+				return runtimeBootstrapResponse{}, fetchErr
+			}
+			_ = os.Setenv("KABIRO_SUBSTRATE_ACTOR_UID", newUID)
+			return resp, nil
+		},
+		reconcile: workspacefiles.ReconcileForkedCheckout,
+		recordUID: func(uid string) error {
+			return writeSavedActorUID(cfg.ConnectorStateDir, uid)
+		},
 	}
 	err = runNativeControllerWithOptions(ctx, assignment, parentToken, owner, opts)
 	if parentContext.Err() == nil && ctx.Err() != nil {
@@ -209,16 +185,16 @@ func RunSubstrateParent(ctx context.Context) error {
 
 func publishNativeProjectTrust(private string) error {
 	var directory unix.Stat_t
-	if unix.Lstat(nativeProjectTrustDirectory, &directory) != nil ||
+	if unix.Lstat(trust.ProjectTrustDirectory, &directory) != nil ||
 		directory.Mode&unix.S_IFMT != unix.S_IFDIR || directory.Uid != 0 ||
 		directory.Gid != 0 || directory.Mode&0022 != 0 {
 		return errors.New("native public trust volume owner is invalid")
 	}
 	content, err := os.ReadFile(private)
-	if err != nil || !nativeBootstrapCertificates(content) {
+	if err != nil || !trust.ValidCertificates(content) {
 		return errors.New("native public trust bytes are invalid")
 	}
-	file, err := os.CreateTemp(nativeProjectTrustDirectory, ".trust-")
+	file, err := os.CreateTemp(trust.ProjectTrustDirectory, ".trust-")
 	if err != nil {
 		return err
 	}
@@ -236,16 +212,12 @@ func publishNativeProjectTrust(private string) error {
 	if err := file.Close(); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), nativeProjectTrustFile)
+	return os.Rename(file.Name(), trust.ProjectTrustFile)
 }
 
 // Only Kabiro control and Source operations live here. Substrate owns Project
 // containers; this process never starts, supervises or stops a container daemon.
-func runNativeController(ctx context.Context, assignment Assignment, token string, source *nativeSourceOwner) error {
-	return runNativeControllerWithOptions(ctx, assignment, token, source, nativeControllerOptions{})
-}
-
-func runNativeControllerWithOptions(ctx context.Context, assignment Assignment, token string, source *nativeSourceOwner, opts nativeControllerOptions) error {
+func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Assignment, token string, source *nativeSourceOwner, opts nativeControllerOptions) error {
 	var ready atomic.Bool
 	addr := opts.readyzAddr
 	if addr == "" {
@@ -270,32 +242,29 @@ func runNativeControllerWithOptions(ctx context.Context, assignment Assignment, 
 
 	var assignmentMu sync.RWMutex
 	currentAssignment := assignment
-	getAssignment := func() Assignment {
+	getAssignment := func() protocol.Assignment {
 		assignmentMu.RLock()
 		cur := currentAssignment
 		assignmentMu.RUnlock()
 		return cur
 	}
-	setAssignment := func(next Assignment) {
+	setAssignment := func(next protocol.Assignment) {
 		assignmentMu.Lock()
 		currentAssignment = next
 		assignmentMu.Unlock()
 	}
 
-	handle := func(ctx context.Context, message Message) Message {
+	handle := func(ctx context.Context, message protocol.Message) protocol.Message {
 		cur := getAssignment()
 		switch message.Action {
 		case "browser-inspection":
 			return handleNativeBrowserInspection(ctx, cur, source, message)
-		case "skills-install":
-			return Message{Type: "operation-response", OperationID: message.OperationID, Action: message.Action,
-				Error: errorText(installAdmittedSkills(ctx, cur, message.Data))}
 		case "source-update":
 			return handleSourceUpdate(ctx, cur, message)
-		case "workspace-git", "git-prepare-commit", "git-observe-commit", "git-prepare-integration", "git-push":
+		case "skills-install", "workspace-git", "git-prepare-commit", "git-observe-commit", "git-prepare-integration", "git-push":
 			return handleParentOperation(ctx, cur, message)
 		default:
-			return Message{Type: "operation-response", OperationID: message.OperationID, Action: message.Action,
+			return protocol.Message{Type: "operation-response", OperationID: message.OperationID, Action: message.Action,
 				Error: "operation requires its native Work or isolated browser owner"}
 		}
 	}
@@ -308,7 +277,7 @@ func runNativeControllerWithOptions(ctx context.Context, assignment Assignment, 
 		reconcile = workspacefiles.ReconcileForkedCheckout
 	}
 
-	var backoff reconnectBackoff
+	var backoff control.Backoff
 	for ctx.Err() == nil {
 		if opts.readActorUID != nil && opts.onFork != nil {
 			if uid, uidErr := opts.readActorUID(); uidErr == nil && uid != "" && uid != activeUID {
@@ -316,7 +285,7 @@ func runNativeControllerWithOptions(ctx context.Context, assignment Assignment, 
 				if forkErr == nil {
 					reconcileCtx, cancelReconcile := context.WithTimeout(ctx, 120*time.Second)
 					verify := func(checkoutDir string) error {
-						return verifyNativeProjectTemplate(checkoutDir, resp.Assignment.ActorTemplatePath, resp.ProjectTemplate)
+						return trust.VerifyProjectTemplate(checkoutDir, resp.Assignment.ActorTemplatePath, resp.ProjectTemplate)
 					}
 					forkErr = reconcile(reconcileCtx, resp.Assignment.WorkspaceFolder, resp.Source, verify)
 					cancelReconcile()
@@ -328,12 +297,13 @@ func runNativeControllerWithOptions(ctx context.Context, assignment Assignment, 
 					forkErr = opts.recordUID(uid)
 				}
 				if forkErr != nil {
-					select {
-					case <-ctx.Done():
-						return nil
-					case <-time.After(backoff.Next()):
-						continue
+					if wake, _ := sleepWithWakeDetection(ctx, backoff.Next(), nil); wake {
+						backoff.Reset()
 					}
+					if ctx.Err() != nil {
+						return nil
+					}
+					continue
 				}
 				resp.Assignment.SetNativeSource(source)
 				resp.Assignment.SetNativeActorUID(uid)
@@ -345,44 +315,45 @@ func runNativeControllerWithOptions(ctx context.Context, assignment Assignment, 
 			}
 		}
 
-		controlConn, err := dialControl(ctx, assignment, "parent", token)
+		controlConn, err := control.Dial(ctx, assignment, "parent", token)
 		if err != nil {
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(backoff.Next()):
-				continue
+			if wake, _ := sleepWithWakeDetection(ctx, backoff.Next(), nil); wake {
+				backoff.Reset()
 			}
+			if ctx.Err() != nil {
+				return nil
+			}
+			continue
 		}
 		closeOnCancel := context.AfterFunc(ctx, func() { _ = controlConn.Close() })
-		hello := Message{Type: "hello", Role: "parent", AttemptID: assignment.RuntimeAttemptID, Generation: assignment.Generation}
+		hello := protocol.Message{Type: "hello", Role: "parent", AttemptID: assignment.RuntimeAttemptID, Generation: assignment.Generation}
 		if source.ready.Load() {
-			hello.Channels = parentChannels(assignment)
+			hello.Channels = control.ParentChannels(assignment)
 			epoch := source.epoch.Load()
 			hello.SourceEpoch = &epoch
 		}
 		err = controlConn.Write(hello)
 		if err == nil {
-			err = controlConn.Write(Message{Type: "status", Phase: "child-started"})
+			err = controlConn.Write(protocol.Message{Type: "status", Phase: "child-started"})
 		}
 		ready.Store(err == nil)
 		backoff.Reset()
 		for err == nil {
-			var message Message
+			var message protocol.Message
 			err = controlConn.Read(&message)
 			if err != nil {
 				break
 			}
 			switch message.Type {
 			case "stop":
-				_ = controlConn.Write(Message{Type: "status", Phase: "stopping"})
+				_ = controlConn.Write(protocol.Message{Type: "status", Phase: "stopping"})
 				ready.Store(false)
 				closeOnCancel()
 				controlConn.Close()
 				return nil
 			case "operation-request":
 				if !operations.submit(controlConn, message) {
-					_ = controlConn.Write(Message{Type: "operation-response", OperationID: message.OperationID,
+					_ = controlConn.Write(protocol.Message{Type: "operation-response", OperationID: message.OperationID,
 						Action: message.Action, Error: "native controller operation queue is full"})
 				}
 			}

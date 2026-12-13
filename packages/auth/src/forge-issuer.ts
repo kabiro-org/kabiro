@@ -6,7 +6,8 @@ import { jwt } from "better-auth/plugins";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { kabiroMCPRegistration, kabiroMCPResource, kabiroMCPScopes } from "./mcp-registration";
-import { emergencyAdministratorID, type IdentityPolicy, isSessionPolicyDisallowed } from "./policy";
+import { type IdentityPolicy, isSessionPolicyDisallowed } from "./policy";
+import { hasActivePolicySession } from "./session-access";
 
 export const forgeClientID = "kabiro-forgejo";
 const issuerSession = z.object({
@@ -118,19 +119,10 @@ export function kabiroForgeIssuer(
       if (scopes.some((scope) => kabiroMCPScopes.some((allowed) => allowed === scope))) {
         if (!user) throw new APIError("FORBIDDEN", { message: "User authentication is required" });
         await developer(user.id);
-        if (policy.emergencyOnly)
-          throw new APIError("UNAUTHORIZED", {
-            message: "Company sign-in must be revalidated",
-          });
-        const [activeSession] = await database.client`
-          SELECT id FROM auth.session
-          WHERE user_id=${user.id}
-            AND expires_at>now()
-            AND login_method<>'identity-test'
-            AND (${!policy.provider} OR login_method<>'password' OR user_id=${emergencyAdministratorID})
-            AND (login_method<>'sso' OR authenticated_at>now()-interval '24 hours')
-          LIMIT 1`;
-        if (!activeSession)
+        if (
+          policy.emergencyOnly ||
+          !(await hasActivePolicySession(database.db, { userId: user.id, policy }))
+        )
           throw new APIError("UNAUTHORIZED", {
             message: "Company sign-in must be revalidated",
           });

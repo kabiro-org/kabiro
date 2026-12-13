@@ -238,8 +238,8 @@ function CredentialCard(props: {
 }
 
 const grantStateKeys: Record<ReleaseGrant["state"], TranslationKey> = {
-  pending: "settingsOps.releaseGrantStatePending",
-  active: "settingsOps.releaseGrantStateActive",
+  pending: "common.statePending",
+  active: "common.stateActive",
   revoking: "settingsOps.releaseGrantStateRevoking",
   revoked: "settingsOps.releaseGrantStateRevoked",
   uncertain: "settingsOps.releaseGrantStateUncertain",
@@ -423,7 +423,7 @@ export function ReleaseAccessPanel(props: {
                       })}
                       description={t("settingsOps.releaseRevokeConfirmDesc")}
                       confirmLabel={t("settingsOps.releaseConfirmRevocationBtn")}
-                      cancelLabel={t("settingsOps.releaseKeepAccessBtn")}
+                      cancelLabel={t("common.keepAccess")}
                       busy={props.state.busy}
                       onConfirm={() => props.state.confirmRevocation(grant().id)}
                       onCancel={() => props.state.setDialog({ kind: "none" })}

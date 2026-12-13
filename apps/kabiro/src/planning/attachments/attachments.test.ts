@@ -28,9 +28,6 @@ import {
   draftRetryFiles,
   draftStatus,
   formatFileSize,
-  formatPrivacyNotice,
-  formatSelectionSummary,
-  formatSizeRestrictions,
   isDraftBusy,
   mentionEndingAt,
   readableMentions,
@@ -379,28 +376,6 @@ describe("composer, mentions, upload state, routes, and MCP endpoint", () => {
     expect(formatFileSize(2 * 1024 * 1024)).toBe("2 MiB");
     expect(detectAttachmentFileType(new File(["x"], "spec.md"))).toBe("text/markdown");
     expect(detectAttachmentFileType(new File(["x"], "archive.zip"))).toBeUndefined();
-    expect(formatSizeRestrictions({ kind: "loading" }, true)).toBe(" · Loading size limits…");
-    expect(formatSizeRestrictions({ kind: "unavailable" }, true)).toBe(
-      " · Size limits unavailable",
-    );
-    expect(
-      formatSizeRestrictions(
-        { kind: "ready", limits: { fileBytes: 5 * 1024 * 1024, messageBytes: 10 * 1024 * 1024 } },
-        true,
-      ),
-    ).toBe(" · 5 MiB per file · 10 MiB total");
-    expect(formatPrivacyNotice(undefined, "draft-1")).toBe(
-      "New files stay private until this Ticket is created.",
-    );
-    expect(
-      formatSelectionSummary({
-        count: 0,
-        queuedCount: 2,
-        uploaded: [],
-        limitsState: { kind: "loading" },
-        sizeRestrictions: " · Loading size limits…",
-      }),
-    ).toBe("2 ready to attach");
 
     const id = crypto.randomUUID();
     const project = crypto.randomUUID();

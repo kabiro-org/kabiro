@@ -1,12 +1,7 @@
-import { diffWords } from "diff";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
-import {
-  type ProjectAgentKnowledgeDoc,
-  type ProjectAgentRevision,
-  slugifyAgentName,
-} from "#domain/project-agents";
-import { formatTime, t } from "../../app/i18n/client";
+import { type ProjectAgentKnowledgeDoc, slugifyAgentName } from "#domain/project-agents";
+import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
@@ -22,9 +17,9 @@ import { ModelCombobox } from "./model-combobox";
 
 const REASONING_OPTIONS = [
   { value: "", key: "desktop.agentsReasoningAuto" },
-  { value: "low", key: "desktop.agentsReasoningLow" },
-  { value: "medium", key: "desktop.agentsReasoningMedium" },
-  { value: "high", key: "desktop.agentsReasoningHigh" },
+  { value: "low", key: "common.low" },
+  { value: "medium", key: "common.medium" },
+  { value: "high", key: "common.high" },
 ] as const;
 
 export function AgentCoreSection(props: {
@@ -32,49 +27,47 @@ export function AgentCoreSection(props: {
   draft: AgentDraftState;
   isBrandNew?: boolean | undefined;
   readOnly?: boolean | undefined;
-  revisions: readonly ProjectAgentRevision[];
 }) {
   const dp = () => props.detail;
   const draft = () => props.draft;
   const isReadOnly = () => Boolean(props.readOnly);
-  const updateField = (set: (v: string) => void) => (value: string) => {
-    set(value);
+  const updateField = (field: "name" | "description" | "instructions") => (value: string) => {
+    draft().setField(field, value);
     draft().scheduleAutosave();
   };
   const defaultModelLabel = () =>
     dp().defaultModelId
       ? t("desktop.agentsFieldModelDefault", { model: dp().defaultModelId ?? "" })
-      : t("desktop.agentsFieldModelFallback");
+      : t("common.projectDefault");
   const reasoningLabel = () =>
     t(
       (
-        REASONING_OPTIONS.find((opt) => opt.value === draft().reasoningEffort()) ??
+        REASONING_OPTIONS.find((opt) => opt.value === draft().state.reasoningEffort) ??
         REASONING_OPTIONS[0]
       ).key,
     );
   const readOnlyMeta = () => [
     {
-      label: t("desktop.agentsFieldModel"),
-      value: draft().modelId() || defaultModelLabel(),
+      label: t("common.model"),
+      value: draft().state.modelId || defaultModelLabel(),
       mono: true,
     },
     { label: t("desktop.agentsFieldReasoningEffort"), value: reasoningLabel(), mono: false },
     {
       label: t("desktop.agentsFieldMemory"),
-      value: t(draft().memoryEnabled() ? "common.enabled" : "common.disabled"),
+      value: t(draft().state.memoryEnabled ? "common.enabled" : "common.disabled"),
       mono: false,
     },
     ...(dp().mastraRoots.length > 1
       ? [
           {
             label: t("desktop.agentsPublishTargetRoot"),
-            value: draft().selectedMastraRoot(),
+            value: draft().state.selectedMastraRoot,
             mono: true,
           },
         ]
       : []),
   ];
-  const latestVersion = () => props.revisions.at(-1)?.version ?? 1;
 
   return (
     <div id="agent-section-core" class="grid gap-5">
@@ -84,11 +77,11 @@ export function AgentCoreSection(props: {
           <>
             <div class="grid min-w-0 gap-1">
               <h2 class="m-0 font-sans text-2xl font-semibold tracking-tight text-ink">
-                {draft().name() || t("desktop.agentsUntitled")}
+                {draft().state.name || t("desktop.agentsUntitled")}
               </h2>
-              <Show when={draft().description().trim()}>
+              <Show when={draft().state.description.trim()}>
                 <p class="m-0 whitespace-pre-wrap text-sm leading-snug text-ink-muted">
-                  {draft().description()}
+                  {draft().state.description}
                 </p>
               </Show>
             </div>
@@ -112,22 +105,22 @@ export function AgentCoreSection(props: {
             type="text"
             autofocus={props.isBrandNew}
             class="w-full rounded-sm border-0! bg-transparent! px-0! py-0.5! font-sans text-2xl font-semibold tracking-tight text-ink shadow-none! focus:bg-card! focus:px-2! focus:outline-none focus:ring-1 focus:ring-line-accent"
-            aria-label={t("desktop.agentsFieldName")}
+            aria-label={t("common.name")}
             placeholder={t("desktop.agentsUntitled")}
-            value={draft().name()}
-            onValueChange={updateField(draft().setName)}
+            value={draft().state.name}
+            onValueChange={updateField("name")}
           />
           <Textarea
             rows={2}
             class="w-full resize-none rounded-sm border-0! bg-transparent! px-0! py-0.5! text-sm leading-snug text-ink-muted shadow-none! focus:bg-card! focus:px-2! focus:text-ink focus:outline-none focus:ring-1 focus:ring-line-accent"
             aria-label={t("desktop.agentsFieldDescription")}
             placeholder={t("desktop.agentsCreateDescriptionPlaceholder")}
-            value={draft().description()}
-            onValueChange={updateField(draft().setDescription)}
+            value={draft().state.description}
+            onValueChange={updateField("description")}
           />
         </div>
 
-        <Show when={props.isBrandNew && !draft().instructions().trim()}>
+        <Show when={props.isBrandNew && !draft().state.instructions.trim()}>
           <div class="flex flex-wrap items-center gap-1.5">
             <For each={AGENT_STARTER_PRESETS}>
               {(preset) => (
@@ -136,10 +129,12 @@ export function AgentCoreSection(props: {
                   class="inline-flex cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-xs font-medium text-ink-soft transition-colors hover:border-line-accent hover:text-ink"
                   onClick={() => {
                     const instructions = t(preset.instrKey);
-                    draft().setName(t(preset.nameKey));
-                    draft().setDescription(t(preset.descKey));
-                    draft().setInstructions(instructions);
-                    void draft().persistNow(false, { instructions });
+                    draft().patch({
+                      name: t(preset.nameKey),
+                      description: t(preset.descKey),
+                      instructions,
+                    });
+                    void draft().persistNow({ instructions });
                   }}
                 >
                   <AgentOrb seed={preset.seed} size={14} />
@@ -153,20 +148,20 @@ export function AgentCoreSection(props: {
         <div class="flex flex-wrap items-center gap-x-5 gap-y-2.5 border-y border-line-subtle py-2.5">
           <div class="flex min-w-[200px] flex-1 items-center gap-2">
             <span class="flex-none text-[11px] font-medium text-ink-faint">
-              {t("desktop.agentsFieldModel")}
+              {t("common.model")}
             </span>
             <div class="min-w-0 flex-1">
               <ModelCombobox
-                ariaLabel={t("desktop.agentsFieldModel")}
-                value={draft().modelId()}
+                ariaLabel={t("common.model")}
+                value={draft().state.modelId}
                 defaultModelId={dp().defaultModelId}
                 availableModels={dp().availableModels}
                 configuredEnvKeys={dp().configuredEnvKeys}
                 defaultLabel={defaultModelLabel()}
                 onOpenSettings={dp().onOpenSettings}
                 onChange={(next) => {
-                  draft().setModelId(next);
-                  void draft().persistNow(false, { modelId: next.trim() || null });
+                  draft().setField("modelId", next);
+                  void draft().persistNow({ modelId: next.trim() || null });
                 }}
               />
             </div>
@@ -179,23 +174,23 @@ export function AgentCoreSection(props: {
             <ChoiceSelect
               aria-label={t("desktop.agentsFieldReasoningEffort")}
               class="min-h-7 py-0.5 text-xs"
-              value={draft().reasoningEffort()}
+              value={draft().state.reasoningEffort}
               options={REASONING_OPTIONS.map((opt) => ({ value: opt.value, label: t(opt.key) }))}
               onChange={(next) => {
                 const effort = next === "low" || next === "medium" || next === "high" ? next : "";
-                draft().setReasoningEffort(effort);
-                void draft().persistNow(false, { reasoningEffort: effort || null });
+                draft().setField("reasoningEffort", effort);
+                void draft().persistNow({ reasoningEffort: effort || null });
               }}
             />
           </label>
 
           <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-ink-soft">
             <Checkbox
-              checked={draft().memoryEnabled()}
+              checked={draft().state.memoryEnabled}
               onCheckedChange={(checked) => {
                 const next = Boolean(checked);
-                draft().setMemoryEnabled(next);
-                void draft().persistNow(false, { memoryEnabled: next });
+                draft().setField("memoryEnabled", next);
+                void draft().persistNow({ memoryEnabled: next });
               }}
             />
             <span>{t("desktop.agentsFieldMemory")}</span>
@@ -209,9 +204,9 @@ export function AgentCoreSection(props: {
               <ChoiceSelect
                 aria-label={t("desktop.agentsPublishTargetRoot")}
                 class="min-h-7 max-w-[170px] py-0.5 font-mono text-[11px]"
-                value={draft().selectedMastraRoot()}
+                value={draft().state.selectedMastraRoot}
                 options={dp().mastraRoots.map((root) => ({ value: root, label: root }))}
-                onChange={(next) => draft().setSelectedMastraRoot(next)}
+                onChange={(next) => draft().setField("selectedMastraRoot", next)}
               />
             </label>
           </Show>
@@ -226,24 +221,13 @@ export function AgentCoreSection(props: {
           >
             {t("desktop.agentsFieldInstructions")}
           </label>
-          <Show when={props.revisions.length > 0}>
-            <Button
-              variant="ghost"
-              size="xs"
-              class="text-[11px] text-ink-muted"
-              onClick={() => draft().setHistoryOpen((v) => !v)}
-            >
-              <span>{t("desktop.agentsRevisionsHeading")}</span>
-              <span class="font-mono text-[10.5px] text-ink-faint">v{latestVersion()}</span>
-            </Button>
-          </Show>
         </div>
 
         <Show
           when={!isReadOnly()}
           fallback={
             <div class="min-h-[120px] whitespace-pre-wrap break-words rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-3.5 font-sans text-sm leading-relaxed text-ink">
-              {draft().instructions() || t("desktop.agentsCreateInstructionsPlaceholder")}
+              {draft().state.instructions || t("desktop.agentsCreateInstructionsPlaceholder")}
             </div>
           }
         >
@@ -252,130 +236,9 @@ export function AgentCoreSection(props: {
             rows={11}
             class="min-h-[240px] w-full resize-y rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-3.5 font-sans text-sm leading-relaxed text-ink focus:border-line-accent focus:outline-none"
             placeholder={t("desktop.agentsCreateInstructionsPlaceholder")}
-            value={draft().instructions()}
-            onValueChange={updateField(draft().setInstructions)}
+            value={draft().state.instructions}
+            onValueChange={updateField("instructions")}
           />
-        </Show>
-
-        <Show when={draft().historyOpen() && props.revisions.length > 0}>
-          <div class="grid gap-1 border-y border-line-subtle py-2.5">
-            <div class="flex items-center justify-between pb-1">
-              <span class="text-xs font-semibold text-ink">
-                {t("desktop.agentsRevisionsHeading")}
-              </span>
-              <Button
-                variant="icon"
-                size="xs"
-                aria-label={t("desktop.agentsClosePromptHistoryAria")}
-                onClick={() => draft().setHistoryOpen(false)}
-              >
-                <Icon name="close" />
-              </Button>
-            </div>
-            <div class="divide-y divide-line-subtle">
-              <For each={props.revisions.slice().reverse().slice(0, 6)}>
-                {(rev) => {
-                  const diffMeta = createMemo(() => {
-                    if (rev.instructions !== draft().instructions()) {
-                      return {
-                        label: t("desktop.agentsRevisionsDiffVsDraft", { version: rev.version }),
-                        parts: diffWords(rev.instructions, draft().instructions()),
-                      };
-                    }
-                    const idx = props.revisions.findIndex((r) => r.version === rev.version);
-                    const prior = idx > 0 ? props.revisions[idx - 1] : undefined;
-                    return prior && prior.instructions !== rev.instructions
-                      ? {
-                          label: t("desktop.agentsRevisionsDiffVsPrev", {
-                            from: prior.version,
-                            to: rev.version,
-                          }),
-                          parts: diffWords(prior.instructions, rev.instructions),
-                        }
-                      : null;
-                  });
-                  const isShowingDiff = () => draft().diffVersion() === rev.version;
-
-                  return (
-                    <div class="grid gap-1.5 py-2 text-xs">
-                      <div class="flex items-center justify-between gap-2">
-                        <span class="font-mono text-[11px] font-semibold text-ink">
-                          v{rev.version} · {formatTime(rev.savedAt)}
-                          <Show when={rev.evalTotal && rev.evalTotal > 0}>
-                            <span class="ml-1.5 font-normal text-ink-muted">
-                              ({rev.evalPassed ?? 0}/{rev.evalTotal})
-                            </span>
-                          </Show>
-                        </span>
-                        <div class="flex items-center gap-2">
-                          <Show when={Boolean(diffMeta())}>
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              class="text-[11px]"
-                              onClick={() =>
-                                draft().setDiffVersion(isShowingDiff() ? null : rev.version)
-                              }
-                            >
-                              {isShowingDiff()
-                                ? t("desktop.agentsRevisionsDiffHide")
-                                : t("desktop.agentsRevisionsDiffShow")}
-                            </Button>
-                          </Show>
-                          <Show when={!isReadOnly()}>
-                            <Button
-                              variant="link"
-                              size="xs"
-                              class="text-[11px]"
-                              onClick={() => {
-                                draft().setInstructions(rev.instructions);
-                                if (rev.modelId !== undefined)
-                                  draft().setModelId(rev.modelId ?? "");
-                                void draft().persistNow(false, {
-                                  instructions: rev.instructions,
-                                  ...(rev.modelId !== undefined
-                                    ? { modelId: rev.modelId ?? null }
-                                    : {}),
-                                });
-                              }}
-                            >
-                              {t("desktop.agentsRevisionsRestore")}
-                            </Button>
-                          </Show>
-                        </div>
-                      </div>
-                      <Show when={isShowingDiff() && diffMeta()}>
-                        {(meta) => (
-                          <div class="grid gap-1 pt-0.5">
-                            <span class="font-mono text-[10.5px] text-ink-faint">
-                              {meta().label}
-                            </span>
-                            <div class="max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)] px-2.5 py-2 font-sans text-xs leading-relaxed text-ink-soft">
-                              <For each={meta().parts}>
-                                {(part) => (
-                                  <Show
-                                    when={part.added || part.removed}
-                                    fallback={<span>{part.value}</span>}
-                                  >
-                                    <span
-                                      data-diff-kind={part.added ? "add" : "del"}
-                                      class="rounded-[2px] px-0.5 data-[diff-kind=add]:bg-[color-mix(in_srgb,var(--color-success)_18%,transparent)] data-[diff-kind=add]:text-ink data-[diff-kind=del]:bg-[color-mix(in_srgb,var(--color-danger)_16%,transparent)] data-[diff-kind=del]:text-ink-muted data-[diff-kind=del]:line-through"
-                                    >
-                                      {part.value}
-                                    </span>
-                                  </Show>
-                                )}
-                              </For>
-                            </div>
-                          </div>
-                        )}
-                      </Show>
-                    </div>
-                  );
-                }}
-              </For>
-            </div>
-          </div>
         </Show>
       </section>
     </div>
@@ -439,7 +302,7 @@ function CapabilityItemPill(props: {
             <button
               type="button"
               class="cursor-pointer border-0 bg-transparent p-0 text-xs leading-none text-ink-faint hover:text-ink"
-              aria-label={t("desktop.agentsRemoveItemAria", { name: props.pill.label })}
+              aria-label={t("common.removeNamed", { name: props.pill.label })}
               onClick={() => props.pill.docId && props.onRemoveDoc(props.pill.docId)}
             >
               ×
@@ -489,10 +352,10 @@ export function AgentRepoInventorySection(props: {
 
   const mastraRoot = () =>
     dp().repoAgent?.mastraRoot ||
-    draft().selectedMastraRoot() ||
+    draft().state.selectedMastraRoot ||
     dp().mastraRoots[0] ||
     "src/mastra";
-  const agentName = () => draft().name() || t("desktop.agentsUntitled");
+  const agentName = () => draft().state.name || t("desktop.agentsUntitled");
   const agentSlug = () => dp().agent?.slug ?? slugifyAgentName(agentName());
   const agentPath = () => dp().repoAgent?.path || `${mastraRoot()}/agents/${agentSlug()}`;
   const filterRoot = <T extends { mastraRoot: string }>(items: readonly T[]): readonly T[] => {
@@ -531,7 +394,7 @@ export function AgentRepoInventorySection(props: {
     return [
       {
         id: "tools",
-        title: t("desktop.agentsCapCardToolsTitle"),
+        title: t("desktop.agentsNavToolsAndMcps"),
         description: t("desktop.agentsCapCardToolsDesc"),
         items: [
           ...repoTools().map((item) => mapRepoPill("tool", item)),
@@ -558,7 +421,7 @@ export function AgentRepoInventorySection(props: {
           ...pkgs
             .filter((pkg) => /^@mastra\/(?:memory(?:$|[-])|pg$|libsql$)/.test(pkg))
             .map((pkg) => ({ key: `mem-pkg:${pkg}`, label: pkg })),
-          ...(draft().memoryEnabled()
+          ...(draft().state.memoryEnabled
             ? [{ key: "mem:thread", label: t("desktop.agentsCapCardMemoryThreadPill") }]
             : []),
         ],
@@ -632,7 +495,7 @@ export function AgentRepoInventorySection(props: {
         items: repoWorkflows().map((wf) => ({
           key: `wf:${wf.id}`,
           label: wf.name,
-          detail: `${t("desktop.agentsCapStepsCount", { count: wf.nodes.filter((n) => n.kind !== "start" && n.kind !== "end").length })} · ${wf.path}`,
+          detail: `${t("desktop.codingToolStepsOther", { count: wf.nodes.filter((n) => n.kind !== "start" && n.kind !== "end").length })} · ${wf.path}`,
           path: wf.path,
         })),
         buildGuidance: `Create or update a typed Mastra workflow in \`${root}/workflows/\`, wire it into \`${root}/index.ts\`, emit OTLP traces to \`KABIRO_OTEL_ENDPOINT\`, and add unit tests.`,
@@ -838,7 +701,7 @@ export function AgentRepoInventorySection(props: {
                         <span>
                           {active()
                             ? t("desktop.agentsCapStatusActive", { count: card.items.length })
-                            : t("desktop.agentsCapStatusNotConfigured")}
+                            : t("common.notConfigured")}
                         </span>
                       </span>
                     </div>
@@ -855,8 +718,8 @@ export function AgentRepoInventorySection(props: {
                     <span>
                       {isDeveloper()
                         ? active()
-                          ? t("desktop.agentsCapActionConfigure")
-                          : t("desktop.agentsCapActionAdd")
+                          ? t("desktop.agentsTabConfigure")
+                          : t("common.add")
                         : t("desktop.agentsCapActionRequest")}
                     </span>
                   </button>

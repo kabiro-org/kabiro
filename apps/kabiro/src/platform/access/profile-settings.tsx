@@ -4,7 +4,7 @@ import { createChangeEffect } from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
 import { SettingsCard } from "../../app/ui/settings-controls";
 import { plainErrorMessage } from "../../shared/command-error";
-import { updateOwnProfile } from "../server-functions/access";
+import { updateOwnProfile } from "../server-functions/platform";
 import { serverCall } from "../server-functions/result";
 
 export interface UserProfileSnapshot {

@@ -1,5 +1,4 @@
 import { expect } from "@playwright/test";
-import { createDatabase } from "#db/client";
 import type {
   EnvironmentSettingsView,
   EnvironmentWrite,
@@ -9,48 +8,31 @@ import { defaultExecutionPolicy, type ExecutionPolicy } from "#domain/usage";
 import type { KabiroFunctionContext } from "../../apps/kabiro/src/platform/server-functions/context";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { chooseSettingsPage, openProjectMenu, test } from "../fixtures/browser-test";
-import { browserBootstrap, mockKabiroFunctions } from "../fixtures/server-functions";
-import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+import { mockKabiroFunctions } from "../fixtures/server-functions";
+import { createBrowserSession } from "./support/browser-seed";
 
 test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
 test.setTimeout(120_000);
 
-let database: ReturnType<typeof createDatabase> | undefined;
-let userID = "";
-const createdProjects: string[] = [];
+let session: Awaited<ReturnType<typeof createBrowserSession>> | undefined;
 
-async function addProject(name: string, slug: string) {
-  if (!database) throw new Error("Database not initialized");
-  const id = crypto.randomUUID();
-  createdProjects.push(id);
-  await database.client`
-    INSERT INTO kabiro.project(
-      id, slug, name, repository_url, default_branch, actor_template_path, created_by, desktop_background_key
-    ) VALUES (
-      ${id}, ${`${slug}-${id.slice(0, 8)}`}, ${name},
-      'https://example.invalid/inline-devex.git', 'main', '.kabiro/actor-template.json',
-      ${userID}, 'seaport-at-sunrise'
-    )
-  `;
-  return id;
+async function addProject(name: string, slugPrefix: string) {
+  if (!session) throw new Error("Session not initialized");
+  const { projectId } = await session.addProject({
+    name,
+    slugPrefix,
+    repositoryUrl: "https://example.invalid/inline-devex.git",
+  });
+  return projectId;
 }
 
 test.beforeEach(async ({ page }) => {
-  await signIn(page);
-  userID = (await browserBootstrap(page)).session.user.id;
-  database = createDatabase(1);
+  session = await createBrowserSession(page);
 });
 
 test.afterEach(async ({ page }) => {
-  await page.close();
-  try {
-    for (const projectID of createdProjects.splice(0)) {
-      await deleteKabiroProject(projectID, database);
-    }
-  } finally {
-    await database?.client.end();
-    database = undefined;
-  }
+  await session?.dispose(page);
+  session = undefined;
 });
 
 test("Environments, Usage compute tiers, and Releases settings use inline controls without blocking modal popups", async ({
@@ -137,9 +119,6 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
       ensurePersonalSource: async () => {
         throw new CommandError("unavailable", "Compute is outside this UI fixture.");
       },
-      ensureEditor: async () => {
-        throw new CommandError("unavailable", "Compute is outside this UI fixture.");
-      },
     },
     environments: {
       get: async (targetProjectID, _actor, scope) => {
@@ -149,8 +128,6 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
           version: envVersion,
           canManage: true,
           storeConfigured: true,
-          pending: false,
-          pendingCommandID: null,
           variables: savedEnvVars,
         };
       },
@@ -164,8 +141,6 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
           version: envVersion,
           canManage: true,
           storeConfigured: true,
-          pending: false,
-          pendingCommandID: null,
           variables: savedEnvVars,
         };
       },

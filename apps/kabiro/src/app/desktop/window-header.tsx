@@ -290,7 +290,7 @@ export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
 }
 
 export function spaceLabelFor(space: PersonalCodingSpace): string {
-  if (space === "system") return t("desktop.system");
+  if (space === "system") return t("common.system");
   if (space === "agents") return t("desktop.agents");
   return t("desktop.ide");
 }

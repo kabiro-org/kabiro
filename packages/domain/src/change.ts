@@ -10,7 +10,6 @@ export function changeIdentity(ticketID: string, approvedRequirementRevisionID: 
   return {
     changeID: id,
     branchName: `kabiro/change-${digest.slice(0, 12)}`,
-    branchOperationID: `${digest.slice(32, 40)}-${digest.slice(40, 44)}-5${digest.slice(45, 48)}-8${digest.slice(49, 52)}-${digest.slice(52, 64)}`,
   };
 }
 

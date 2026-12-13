@@ -96,8 +96,6 @@ export function KnowledgeTree(props: {
   onSearch(): void;
   selectedPageID?: string | undefined;
   selectedDocumentPath?: string | undefined;
-  search: boolean;
-  snippet(id: string): string | undefined;
   onSelectPage(id: string): void;
   onOpenDocument(path: string): void;
   onLoadDocuments?: (() => Promise<void>) | undefined;
@@ -170,7 +168,7 @@ export function KnowledgeTree(props: {
       }
     },
   );
-  const isExpanded = (key: string) => props.search || expanded().has(key);
+  const isExpanded = (key: string) => expanded().has(key);
   function toggle(key: string) {
     hasStoredExpansion = true;
     initializedProjectID = props.projectID;
@@ -217,15 +215,11 @@ export function KnowledgeTree(props: {
     }
   }
   function PageBranch(branch: { parentID: string | null; depth: number }) {
-    const children = () =>
-      props.search && branch.parentID === null
-        ? [...props.pages].sort((a, b) => a.title.localeCompare(b.title))
-        : pageSiblings(props.pages, branch.parentID);
+    const children = () => pageSiblings(props.pages, branch.parentID);
     return (
       <For each={children()}>
         {(page) => {
-          const hasChildren = () =>
-            !props.search && props.pages.some((child) => child.parentId === page.id);
+          const hasChildren = () => props.pages.some((child) => child.parentId === page.id);
           return (
             <div class="wiki-branch">
               <section
@@ -233,7 +227,7 @@ export function KnowledgeTree(props: {
                 class={`wiki-tree-row relative flex min-w-0 items-center rounded-xs ps-[calc(var(--tree-depth,0)*var(--space-3))]${props.selectedPageID === page.id ? " selected bg-accent text-ink" : ""}${rejected() === page.id ? ` ${MOVEMENT_REJECTED_CLASS}` : ""}${dropTarget() === page.id ? ` ${DROP_POSITION_CLASSES[dropPosition()]}` : ""}`}
                 data-drop-position={dropTarget() === page.id ? dropPosition() : undefined}
                 style={{ "--tree-depth": branch.depth }}
-                draggable={props.search ? "false" : "true"}
+                draggable="true"
                 onDragStart={(event) => {
                   event.dataTransfer?.setData(
                     transferType,
@@ -301,12 +295,7 @@ export function KnowledgeTree(props: {
                   onClick={() => props.onSelectPage(page.id)}
                 >
                   <Icon name={page.icon} />
-                  <span>
-                    {page.title}
-                    <Show when={props.search}>
-                      <small>{props.snippet(page.id)}</small>
-                    </Show>
-                  </span>
+                  <span>{page.title}</span>
                 </button>
               </section>
               <Show when={hasChildren() && isExpanded(page.id)}>
@@ -366,16 +355,7 @@ export function KnowledgeTree(props: {
                 onClick={() => props.onOpenDocument(document.path)}
               >
                 <Icon name="code" />
-                <span>
-                  {document.title}
-                  <Show when={props.search}>
-                    <small>
-                      {document.path}
-                      <br />
-                      {props.snippet(`document:${document.path}`)}
-                    </small>
-                  </Show>
-                </span>
+                <span>{document.title}</span>
               </button>
             </section>
           )}

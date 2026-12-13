@@ -15,12 +15,14 @@ import {
 } from "./conversation-activity";
 import {
   ASSISTANT_BUBBLE_BASE,
+  BUBBLE_TIME_CLASS,
   ConversationMessageBubble,
   formatChatClock,
   InlineCodeText,
   MARKDOWN_BODY_CLASS,
   MessageCopy,
   USER_BUBBLE_BASE,
+  USER_BUBBLE_SURFACE,
   USER_MARKDOWN_BODY_CLASS,
 } from "./conversation-message-parts";
 import {
@@ -62,11 +64,11 @@ function activityStatusLabel(
 }
 
 function messageBubbleClass(role: AgentMessage["role"]): string {
-  if (role === "user") return `${USER_BUBBLE_BASE} mt-2`;
+  if (role === "user") return `${USER_BUBBLE_BASE} mt-2.5`;
   if (role === "tool") {
-    return "agent-message tool group/msg relative min-w-0 shrink-0 max-w-full py-1 px-0 border-0 text-ink-muted bg-transparent animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none";
+    return "agent-message tool group/msg relative min-w-0 shrink-0 max-w-full py-0.5 px-0 border-0 text-ink-muted bg-transparent animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none";
   }
-  return `${ASSISTANT_BUBBLE_BASE} mt-2`;
+  return `${ASSISTANT_BUBBLE_BASE} mt-2.5`;
 }
 
 function ActivityCollapsibleCard(props: {
@@ -83,27 +85,27 @@ function ActivityCollapsibleCard(props: {
       onOpenChange={(open) => props.onActivityToggle?.(open)}
     >
       <CollapsibleTrigger
-        class={`agent-activity-heading grid w-full grid-cols-[var(--space-4)_minmax(0,1fr)_auto] items-center gap-1.5 min-h-[var(--control-height)] max-[760px]:min-h-11 pointer-coarse:min-h-11 p-1 rounded-xs cursor-pointer leading-[1.25] [&>svg]:size-4 [&>svg]:fill-none [&>svg]:stroke-current [&>svg]:[stroke-width:1.6] [&>svg]:text-ink-muted [&>svg]:-rotate-90 group-data-[open]/activity:[&>svg]:rotate-0 focus-visible:outline-2 focus-visible:outline-river-deep focus-visible:outline-offset-1 ${
+        class={`agent-activity-heading grid w-full grid-cols-[12px_minmax(0,1fr)_auto] items-center gap-1.5 min-h-6 max-[760px]:min-h-10 pointer-coarse:min-h-10 py-0.5 px-1.5 rounded-xs cursor-pointer leading-[1.25] hover:bg-card-hover/60 [&>svg]:size-3 [&>svg]:fill-none [&>svg]:stroke-current [&>svg]:[stroke-width:1.6] [&>svg]:text-ink-faint [&>svg]:-rotate-90 group-data-[open]/activity:[&>svg]:rotate-0 focus-visible:outline-2 focus-visible:outline-river-deep focus-visible:outline-offset-1 ${
           status() === "error" ? "bg-danger-surface" : ""
         }`}
       >
         <Icon name="chevron" />
         <span class="activity-name sr-only">{props.activity.name}</span>
         <span
-          class="activity-command min-w-0 overflow-hidden text-ink-muted font-mono text-sm leading-[var(--leading-label)] text-ellipsis whitespace-nowrap"
+          class="activity-command min-w-0 overflow-hidden text-ink-muted font-mono text-[11.5px] leading-[1.3] text-ellipsis whitespace-nowrap"
           title={props.message.text}
         >
           {props.message.text}
         </span>
-        <span class="activity-status inline-flex items-center gap-1 text-ink-muted font-sans text-xs leading-[var(--leading-label)] whitespace-nowrap">
+        <span class="activity-status inline-flex items-center gap-1 text-ink-faint font-sans text-[11px] leading-[1.2] whitespace-nowrap">
           <span
-            class={`activity-indicator size-[0.42rem] flex-none rounded-full ${activityIndicatorClass(status())}`}
+            class={`activity-indicator size-[6px] flex-none rounded-full ${activityIndicatorClass(status())}`}
             aria-hidden="true"
           />
           {activityStatusLabel(status(), props.activity.status)}
         </span>
       </CollapsibleTrigger>
-      <CollapsiblePanel class="agent-activity-content py-1.5 px-2 rounded-xs bg-code">
+      <CollapsiblePanel class="agent-activity-content mt-0.5 mb-1 ml-3 py-1.5 px-2.5 rounded-xs border-l-2 border-l-line-default bg-code/80">
         <Show when={status() === "interrupted"}>
           <p class={ACTIVITY_NOTE_CLASS} role="note">
             {t("common.chatActivityInterruptedNote")}
@@ -155,6 +157,12 @@ export function ChangeAgentMessage(props: {
   onActivityToggle?: (open: boolean) => void;
   onNavigate?: ((message: AgentMessage, kind: "file" | "diff") => void) | undefined;
 }) {
+  const clock = () => {
+    const raw = props.message.at;
+    if (!raw) return "";
+    const ms = raw < 10_000_000_000 ? raw * 1_000 : raw;
+    return formatChatClock(new Date(ms).toISOString());
+  };
   return (
     <Show
       when={props.message.activity}
@@ -163,18 +171,36 @@ export function ChangeAgentMessage(props: {
           class={messageBubbleClass(props.message.role)}
           id={`coding-message-${props.message.id}`}
           tabindex="-1"
+          title={clock() || undefined}
         >
           <small class="sr-only">
             {props.message.role === "user"
               ? t("common.chatActorYou")
               : t("common.chatActorAssistant")}
           </small>
-          <div
-            class={props.message.role === "user" ? USER_MARKDOWN_BODY_CLASS : MARKDOWN_BODY_CLASS}
-            innerHTML={markdownHTML(props.message.text)}
-          />
-          <Show when={props.message.truncated}>
-            <p class={ACTIVITY_NOTE_CLASS}>{t("common.chatShortenedMessagePreview")}</p>
+          <Show
+            when={props.message.role === "user"}
+            fallback={
+              <>
+                <div class={MARKDOWN_BODY_CLASS} innerHTML={markdownHTML(props.message.text)} />
+                <Show when={props.message.truncated}>
+                  <p class={ACTIVITY_NOTE_CLASS}>{t("common.chatShortenedMessagePreview")}</p>
+                </Show>
+                <Show when={props.message.role !== "tool" && clock()}>
+                  {(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}
+                </Show>
+              </>
+            }
+          >
+            <div class={USER_BUBBLE_SURFACE}>
+              <div class={USER_MARKDOWN_BODY_CLASS} innerHTML={markdownHTML(props.message.text)} />
+              <Show when={props.message.truncated}>
+                <p class={ACTIVITY_NOTE_CLASS}>{t("common.chatShortenedMessagePreview")}</p>
+              </Show>
+              <Show when={clock()}>
+                {(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}
+              </Show>
+            </div>
           </Show>
           <Show when={props.message.role !== "tool"}>
             <MessageCopy
@@ -238,7 +264,7 @@ export function ChangeAgentActivityGroup(props: {
       <Show when={props.messages.length > 1}>
         <button
           type="button"
-          class="activity-group-toggle grid grid-cols-[14px_minmax(0,1fr)_auto] items-center gap-1.5 w-full min-h-7 max-[760px]:min-h-11 pointer-coarse:min-h-11 py-1 px-1.5 border-0 rounded-xs text-ink-muted bg-transparent text-left font-[inherit] text-xs cursor-pointer transition-[background-color] duration-[var(--duration-fast)] ease-standard hover:bg-card-hover focus-visible:outline-2 focus-visible:outline-river-deep focus-visible:outline-offset-1 [&>svg]:flex-none [&>svg]:size-[14px] [&>svg]:fill-none [&>svg]:stroke-current [&>svg]:[stroke-width:1.5] [&>svg]:-rotate-90 aria-expanded:[&>svg]:rotate-0"
+          class="activity-group-toggle grid grid-cols-[12px_minmax(0,1fr)_auto] items-center gap-1.5 w-full min-h-6 max-[760px]:min-h-10 pointer-coarse:min-h-10 py-0.5 px-1.5 border-0 rounded-xs text-ink-faint bg-transparent text-left font-[inherit] text-[11.5px] cursor-pointer transition-[background-color,color] duration-[var(--duration-fast)] ease-standard hover:bg-card-hover/60 hover:text-ink-muted focus-visible:outline-2 focus-visible:outline-river-deep focus-visible:outline-offset-1 [&>svg]:flex-none [&>svg]:size-3 [&>svg]:fill-none [&>svg]:stroke-current [&>svg]:[stroke-width:1.6] [&>svg]:-rotate-90 aria-expanded:[&>svg]:rotate-0"
           aria-expanded={expanded() ? "true" : "false"}
           aria-controls={contentID()}
           onClick={() => setExpanded((value) => !value)}
@@ -250,7 +276,7 @@ export function ChangeAgentActivityGroup(props: {
           >
             {activityGroupSummary(props.messages)}
           </span>
-          <span class="activity-group-state shrink-0 ms-auto text-xs">
+          <span class="activity-group-state shrink-0 ms-auto text-[11px]">
             {activityGroupState(props.messages, props.stopped)}
           </span>
         </button>
@@ -533,12 +559,12 @@ function ConversationProposalCard(props: {
   createdTicketId?: string | undefined;
   onReviewRequirements(): void;
 }) {
-  const entry = props.entry;
-  const preview = createMemo(() => parseProposalCardPreview(entry));
-  const isEpic = Boolean(entry.payload["epicProposal"]);
+  const entry = () => props.entry;
+  const preview = createMemo(() => parseProposalCardPreview(entry()));
+  const isEpic = () => Boolean(entry().payload["epicProposal"]);
   const actionLabel = () => {
-    if (isEpic) return t("common.chatReviewEpic");
-    if (props.createdTicketId || entry.payload["ticketId"]) return t("common.chatOpenSpec");
+    if (isEpic()) return t("common.chatReviewEpic");
+    if (props.createdTicketId || entry().payload["ticketId"]) return t("common.chatOpenSpec");
     return t("common.chatReviewCreateTicket");
   };
   const visibleCriteria = () => preview()?.checklistItems.slice(0, 2) ?? [];
@@ -549,7 +575,7 @@ function ConversationProposalCard(props: {
   const [showDiff, setShowDiff] = createSignal(true);
   const proposalDiff = createMemo(() => {
     const current = preview();
-    if (!current || isEpic) return undefined;
+    if (!current || isEpic()) return undefined;
     return diffSpecProposals(props.previousRequirement, {
       title: current.title,
       summary: current.summary,
@@ -557,41 +583,49 @@ function ConversationProposalCard(props: {
     });
   });
 
-  return (
-    <article
-      class={`agent-message assistant conversation-requirement spec-proposal-card group/msg relative min-w-0 shrink-0 grid gap-2 box-border w-[88%] max-w-[88%] self-start first:mt-0 py-2.5 px-3 border border-glass-border rounded-[var(--radius-lg)_var(--radius-lg)_var(--radius-lg)_var(--radius-xs)] bg-card [background-image:var(--glass-sheen)] text-ink shadow-control animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none${
-        isEpic ? " is-epic" : ""
-      }${props.grouped ? " is-grouped mt-0.5" : " mt-2"}`}
-      id={`conversation-entry-${entry.id}`}
-      tabindex="-1"
-      title={formatChatClock(entry.createdAt) || undefined}
-    >
-      <MessageCopy text={entry.body} scope={entry.id} />
+  const clock = () => formatChatClock(entry().createdAt);
 
+  return (
+    <>
       <Show when={preview()?.showBodyNote}>
-        <div
-          class={`spec-proposal-commentary mb-2 ${MARKDOWN_BODY_CLASS}`}
-          innerHTML={markdownHTML(entry.body)}
-        />
+        <article
+          class={`${ASSISTANT_BUBBLE_BASE}${props.grouped ? " is-grouped mt-0.5" : " mt-2.5"}`}
+          tabindex="-1"
+          title={clock() || undefined}
+        >
+          <div
+            class={`spec-proposal-commentary ${MARKDOWN_BODY_CLASS}`}
+            innerHTML={markdownHTML(entry().body)}
+          />
+        </article>
       </Show>
 
-      <div class="spec-proposal-sheet grid gap-2 py-2.5 px-3 border border-line-subtle border-l-2 border-l-river-deep rounded-sm text-ink bg-[color-mix(in_srgb,var(--material-window)_68%,transparent)] transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default hover:border-l-river-deep">
-        <header class="spec-proposal-top flex flex-wrap items-center gap-y-1 gap-x-2">
+      <article
+        class={`agent-message assistant conversation-requirement spec-proposal-card group/msg relative min-w-0 shrink-0 grid gap-2 box-border w-[90%] max-w-[90%] self-start first:mt-0 py-2.5 px-3 border border-[color-mix(in_srgb,var(--line-subtle)_90%,var(--glass-border))] border-l-2 border-l-river-deep rounded-[14px_14px_14px_4px] bg-[color-mix(in_srgb,var(--material-card)_86%,transparent)] text-ink transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default hover:border-l-river-deep animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none${
+          isEpic() ? " is-epic" : ""
+        }${props.grouped || preview()?.showBodyNote ? " is-grouped mt-1" : " mt-2.5"}`}
+        id={`conversation-entry-${entry().id}`}
+        tabindex="-1"
+        title={clock() || undefined}
+      >
+        <MessageCopy text={entry().body} scope={entry().id} />
+
+        <header class="spec-proposal-top flex flex-wrap items-center gap-y-0.5 gap-x-2">
           <span
-            class="spec-proposal-badge inline-flex items-center gap-1 text-river-deep font-mono text-[10.5px] font-semibold leading-[1.2] tracking-[0.04em] uppercase whitespace-nowrap [&>svg]:size-3 [&>svg]:flex-none"
-            data-kind={isEpic ? "epic" : "spec"}
+            class="spec-proposal-badge inline-flex items-center gap-1 text-river-deep font-sans text-[11px] font-medium leading-[1.2] whitespace-nowrap [&>svg]:size-3 [&>svg]:flex-none"
+            data-kind={isEpic() ? "epic" : "spec"}
           >
-            <Icon name={isEpic ? "epic" : "ticket"} />
+            <Icon name={isEpic() ? "epic" : "ticket"} />
             <span>
               {preview()?.badge ??
-                (isEpic ? t("common.chatEpicProposal") : t("common.chatSpecProposal"))}
+                (isEpic() ? t("common.chatEpicProposal") : t("common.chatSpecProposal"))}
             </span>
           </span>
           <Show when={proposalDiff()?.hasDiff ? proposalDiff() : undefined}>
             {(diff) => (
               <button
                 type="button"
-                class="spec-proposal-diff-toggle inline-flex items-center gap-1 ms-auto py-0.5 px-2 min-h-0 border border-line-subtle rounded-pill bg-chrome text-ink-soft font-mono text-[11px] font-medium leading-[1.3] cursor-pointer aria-pressed:border-line-accent aria-pressed:bg-accent aria-pressed:text-river-deep"
+                class="spec-proposal-diff-toggle inline-flex items-center gap-1 ms-auto py-0.5 px-2 min-h-0 border border-line-subtle rounded-pill bg-chrome/60 text-ink-soft font-mono text-[10.5px] font-medium leading-[1.3] cursor-pointer aria-pressed:border-line-accent aria-pressed:bg-accent aria-pressed:text-river-deep"
                 aria-pressed={showDiff() ? "true" : "false"}
                 onClick={() => setShowDiff((open) => !open)}
               >
@@ -607,7 +641,8 @@ function ConversationProposalCard(props: {
           </Show>
           <Show when={preview()?.memberCount}>
             {(count) => (
-              <span class="spec-proposal-count py-0.5 px-1.5 border border-line-subtle rounded-pill text-ink-muted bg-card font-mono text-[10.5px] font-medium leading-[1.3] whitespace-nowrap">
+              <span class="spec-proposal-count text-ink-faint font-sans text-[11px] font-medium leading-[1.3] whitespace-nowrap">
+                ·{" "}
                 {formatPlural(count(), {
                   one: "common.ticketCountOne",
                   other: "common.ticketCountOther",
@@ -617,7 +652,7 @@ function ConversationProposalCard(props: {
           </Show>
           <Show when={preview()?.title}>
             {(title) => (
-              <h3 class="spec-proposal-title flex-[1_1_100%] mt-0.5 mb-0 mx-0 text-ink font-sans text-md font-semibold leading-[1.35] [overflow-wrap:anywhere]">
+              <h3 class="spec-proposal-title flex-[1_1_100%] mt-0.5 mb-0 mx-0 text-ink font-sans text-sm font-semibold leading-[1.35] [overflow-wrap:anywhere]">
                 {title()}
               </h3>
             )}
@@ -626,7 +661,7 @@ function ConversationProposalCard(props: {
 
         <Show
           when={preview()}
-          fallback={<div class={MARKDOWN_BODY_CLASS} innerHTML={markdownHTML(entry.body)} />}
+          fallback={<div class={MARKDOWN_BODY_CLASS} innerHTML={markdownHTML(entry().body)} />}
         >
           {(card) => (
             <Show
@@ -644,23 +679,28 @@ function ConversationProposalCard(props: {
           )}
         </Show>
 
-        <footer class="spec-proposal-footer flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line-subtle">
+        <footer class="spec-proposal-footer flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-line-subtle/80">
           <div class="spec-proposal-meta flex flex-wrap items-center gap-2">
             <Show when={props.requirementApproved}>
-              <span class="approved justify-self-start inline-flex items-center py-0.5 px-2 rounded-pill text-success bg-success-soft font-sans text-xs font-semibold leading-[1.3]">
+              <span class="approved justify-self-start inline-flex items-center py-0.5 px-2 rounded-pill text-success bg-success-soft font-sans text-[11px] font-semibold leading-[1.3]">
                 {t("common.chatApproved")}
               </span>
             </Show>
-            <Show when={entry.requirementRevisionId && !props.requirementCurrent}>
-              <small class="spec-proposal-superseded text-ink-faint font-sans text-xs font-medium leading-[1.3] tracking-normal normal-case">
+            <Show when={entry().requirementRevisionId && !props.requirementCurrent}>
+              <small class="spec-proposal-superseded text-ink-faint font-sans text-[11px] font-medium leading-[1.3] tracking-normal normal-case">
                 {t("common.chatSupersededRevision")}
               </small>
             </Show>
+            <Show when={clock()}>
+              {(time) => (
+                <time class="font-sans text-[10px] tabular-nums text-ink-faint/80">{time()}</time>
+              )}
+            </Show>
           </div>
-          <Show when={isEpic || !props.requirementVisible}>
+          <Show when={isEpic() || !props.requirementVisible}>
             <button
               type="button"
-              class="spec-proposal-cta inline-flex items-center gap-1 py-1 px-2.5 border border-line-accent rounded-xs bg-accent text-river-deep font-sans text-xs font-semibold leading-[1.3] cursor-pointer transition-[background-color,color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-river-deep hover:not-disabled:text-ink-inverse max-[760px]:min-h-11 pointer-coarse:min-h-11"
+              class="spec-proposal-cta inline-flex items-center gap-1 py-1 px-2.5 border border-line-accent rounded-pill bg-accent text-river-deep font-sans text-xs font-semibold leading-[1.3] cursor-pointer transition-[background-color,color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-river-deep hover:not-disabled:text-ink-inverse max-[760px]:min-h-10 pointer-coarse:min-h-10"
               disabled={props.pending}
               onClick={props.onReviewRequirements}
             >
@@ -669,7 +709,7 @@ function ConversationProposalCard(props: {
             </button>
           </Show>
         </footer>
-      </div>
-    </article>
+      </article>
+    </>
   );
 }

@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
-import { and, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, or, sql as query } from "drizzle-orm";
+import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
-import { notifyInvalidation } from "#db/invalidation";
 import { projectRelease, runtimeAttempt } from "#db/schema";
 import { type ReleaseArtifact, releaseArtifact, releasePackageOwner } from "#domain/project";
 import { runtimePublicationToken } from "#domain/runtime";
@@ -9,6 +9,7 @@ import type { ForgeRepository } from "#forge/contracts";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import {
+  notifyReleaseInvalidation,
   type ReleaseAccessGrants,
   type ReleaseControllerOptions,
   type ReleaseRow,
@@ -80,33 +81,6 @@ function assertObservedRunMatches(
     throw new Error("Publication run identity differs from its admitted commit and inputs");
 }
 
-async function updateAttempt(
-  sql: ReleaseSQL,
-  releaseID: string,
-  attemptID: string,
-  mutate: (attempt: Record<string, unknown>) => Record<string, unknown> | null,
-) {
-  await sql.begin(async (tx) => {
-    const db = drizzleTransaction(tx);
-    const [locked] = await db
-      .select({ projectId: projectRelease.projectId, attempt: projectRelease.attempt })
-      .from(projectRelease)
-      .where(eq(projectRelease.id, releaseID))
-      .for("no key update");
-    if (!locked?.attempt || locked.attempt["id"] !== attemptID) return;
-    const next = mutate(locked.attempt);
-    if (!next) return;
-    await db
-      .update(projectRelease)
-      .set({ attempt: { ...next, updatedAt: new Date().toISOString() } })
-      .where(eq(projectRelease.id, releaseID));
-    await notifyInvalidation(tx, [
-      { projectId: locked.projectId, scope: "system" },
-      { projectId: locked.projectId, scope: "releases" },
-    ]);
-  });
-}
-
 async function resolveDispatchedRun(
   publication: ReleaseControllerOptions["publication"],
   repository: ForgeRepository,
@@ -131,45 +105,20 @@ async function resolveDispatchedRun(
 }
 
 async function dispatchPublicationRun(
-  sql: ReleaseSQL,
   publication: ReleaseControllerOptions["publication"],
+  grants: ReleaseAccessGrants,
   repository: ForgeRepository,
   row: ReleaseRow,
-  state: ReleaseAccessGrants["state"],
 ) {
   await publication.protectReleaseTags(repository);
-  await state(row, "dispatching");
+  await grants.state(row, "dispatching");
   // Claim dispatch intent and verify authority in a short transaction before calling Forgejo.
-  await sql.begin(async (tx) => {
-    await projectDevelopmentAuthorityIn(tx, row.createdBy, row.projectID);
-    const db = drizzleTransaction(tx);
-    const [locked] = await db
-      .select({ attempt: projectRelease.attempt })
-      .from(projectRelease)
-      .where(eq(projectRelease.id, row.id))
-      .for("no key update");
-    if (
-      locked?.attempt &&
-      locked.attempt["id"] === row.attemptID &&
-      locked.attempt["dispatchIntendedAt"] == null
-    ) {
-      const now = new Date().toISOString();
-      await db
-        .update(projectRelease)
-        .set({
-          attempt: {
-            ...locked.attempt,
-            dispatchIntendedAt: now,
-            updatedAt: now,
-          },
-        })
-        .where(eq(projectRelease.id, row.id));
-      await notifyInvalidation(tx, [
-        { projectId: row.projectID, scope: "system" },
-        { projectId: row.projectID, scope: "releases" },
-      ]);
-    }
-  });
+  await grants.patchAttempt(
+    row.id,
+    row.attemptID,
+    (attempt, now) => (attempt["dispatchIntendedAt"] == null ? { dispatchIntendedAt: now } : null),
+    (tx) => projectDevelopmentAuthorityIn(tx, row.createdBy, row.projectID),
+  );
   const admitted = await publication.dispatch(
     repository,
     row.commitSHA,
@@ -179,26 +128,22 @@ async function dispatchPublicationRun(
   );
   if (admitted.jobs.length !== 1) throw new Error("Publication run must contain exactly one job");
   row.runID = admitted.id;
-  await updateAttempt(sql, row.id, row.attemptID, (attempt) => ({ ...attempt, runId: row.runID }));
+  await grants.patchAttempt(row.id, row.attemptID, { runId: row.runID });
 }
 
 async function ensurePublicationRun(
-  sql: ReleaseSQL,
   publication: ReleaseControllerOptions["publication"],
+  grants: ReleaseAccessGrants,
   repository: ForgeRepository,
   row: ReleaseRow,
-  state: ReleaseAccessGrants["state"],
 ) {
   if (!row.runID && row.dispatchIntended) {
-    const resolved = await resolveDispatchedRun(publication, repository, row, state);
+    const resolved = await resolveDispatchedRun(publication, repository, row, grants.state);
     if (!resolved) return false;
-    await updateAttempt(sql, row.id, row.attemptID, (attempt) => ({
-      ...attempt,
-      runId: row.runID,
-    }));
+    await grants.patchAttempt(row.id, row.attemptID, { runId: row.runID });
   }
   if (!row.runID) {
-    await dispatchPublicationRun(sql, publication, repository, row, state);
+    await dispatchPublicationRun(publication, grants, repository, row);
   }
   return true;
 }
@@ -213,32 +158,28 @@ async function hasPublicationSandboxEnded(db: DrizzleTx, row: ReleaseRow) {
 }
 
 async function ensurePublicationJob(
-  sql: ReleaseSQL,
   publication: ReleaseControllerOptions["publication"],
+  grants: ReleaseAccessGrants,
   repository: ForgeRepository,
   row: ReleaseRow,
-  state: ReleaseAccessGrants["state"],
 ) {
   if (row.jobHandle) return true;
   const jobs = await publication.jobs(repository, `kabiro-release-${row.attemptID}`);
   if (!jobs.length) {
-    await state(row, "running");
+    await grants.state(row, "running");
     return false;
   }
   const [job] = jobs;
   if (jobs.length !== 1 || !job)
     throw new Error("Publication job identity is missing or ambiguous");
   row.jobHandle = job.handle;
-  await updateAttempt(sql, row.id, row.attemptID, (attempt) => ({
-    ...attempt,
-    jobHandle: row.jobHandle,
-  }));
+  await grants.patchAttempt(row.id, row.attemptID, { jobHandle: row.jobHandle });
   return true;
 }
 
 async function ensureEphemeralRunner(
-  sql: ReleaseSQL,
   forge: ReleaseControllerOptions["forge"],
+  grants: ReleaseAccessGrants,
   repository: ForgeRepository,
   row: ReleaseRow,
 ) {
@@ -247,16 +188,14 @@ async function ensureEphemeralRunner(
   row.runnerID = runner.id;
   row.runnerUUID = runner.uuid;
   row.runnerToken = runner.token;
-  await updateAttempt(sql, row.id, row.attemptID, (attempt) => ({
-    ...attempt,
+  await grants.patchAttempt(row.id, row.attemptID, {
     runnerId: runner.id,
     runnerUuid: runner.uuid,
     runnerToken: runner.token,
-  }));
+  });
 }
 
 async function advanceActivePublication(
-  sql: ReleaseSQL,
   db: DrizzleTx,
   options: ReleaseControllerOptions,
   grants: ReleaseAccessGrants,
@@ -272,15 +211,9 @@ async function advanceActivePublication(
     await grants.cleanup(row);
     return;
   }
-  const hasJob = await ensurePublicationJob(
-    sql,
-    options.publication,
-    repository,
-    row,
-    grants.state,
-  );
+  const hasJob = await ensurePublicationJob(options.publication, grants, repository, row);
   if (!hasJob) return;
-  await ensureEphemeralRunner(sql, options.forge, repository, row);
+  await ensureEphemeralRunner(options.forge, grants, repository, row);
   await grants.state(row, "running");
   await options.runtime.startPublication(row.attemptID, row.createdBy);
 }
@@ -308,34 +241,40 @@ async function verifyContractArtifacts(
   if (!contract) return;
   const credential = await readPublicationCredential(db, options.secrets, row);
   const owner = releasePackageOwner(row.projectID);
-  const artifacts: ReleaseArtifact[] = [];
   const registryTargets = [
     ...contract.images.map((name) => ["image", name] as const),
     ...(contract.chart ? [["chart", contract.chart] as const] : []),
   ];
-  for (const [kind, name] of registryTargets) {
-    const observedArtifact = await options.publication.manifest(
-      owner,
-      name,
-      row.version,
-      credential.username,
-      credential.token,
-    );
-    if ((kind === "chart") !== observedArtifact.helm)
-      throw new Error("Artifact type differs from the release contract");
-    artifacts.push(releaseArtifact.parse({ kind, name, digest: observedArtifact.digest }));
-  }
-  for (const file of contract.files) {
-    const digest = await options.publication.genericFile(
-      owner,
-      file.name,
-      row.version,
-      file.filename,
-      credential.username,
-      credential.token,
-    );
-    artifacts.push(releaseArtifact.parse({ kind: "file", ...file, digest }));
-  }
+  const [registryArtifacts, fileArtifacts] = await Promise.all([
+    Promise.all(
+      registryTargets.map(async ([kind, name]) => {
+        const observedArtifact = await options.publication.manifest(
+          owner,
+          name,
+          row.version,
+          credential.username,
+          credential.token,
+        );
+        if ((kind === "chart") !== observedArtifact.helm)
+          throw new Error("Artifact type differs from the release contract");
+        return releaseArtifact.parse({ kind, name, digest: observedArtifact.digest });
+      }),
+    ),
+    Promise.all(
+      contract.files.map(async (file) => {
+        const digest = await options.publication.genericFile(
+          owner,
+          file.name,
+          row.version,
+          file.filename,
+          credential.username,
+          credential.token,
+        );
+        return releaseArtifact.parse({ kind: "file", ...file, digest });
+      }),
+    ),
+  ]);
+  const artifacts: ReleaseArtifact[] = [...registryArtifacts, ...fileArtifacts];
   if (
     row.artifacts.length &&
     JSON.stringify(releaseArtifact.array().parse(row.artifacts)) !== JSON.stringify(artifacts)
@@ -343,40 +282,33 @@ async function verifyContractArtifacts(
     throw new Error("Published artifact references changed after their identities were recorded");
   if (!row.artifacts.length) {
     await db.update(projectRelease).set({ artifacts }).where(eq(projectRelease.id, row.id));
-    await notifyInvalidation(db, [
-      { projectId: row.projectID, scope: "system" },
-      { projectId: row.projectID, scope: "releases" },
-    ]);
+    await notifyReleaseInvalidation(db, row.projectID);
   }
   row.artifacts = artifacts;
 }
 
 async function reconcileContractPublication(
-  sql: ReleaseSQL,
   db: DrizzleTx,
   options: ReleaseControllerOptions,
   grants: ReleaseAccessGrants,
   repository: ForgeRepository,
   row: ReleaseRow,
 ) {
-  const hasRun = await ensurePublicationRun(
-    sql,
-    options.publication,
-    repository,
-    row,
-    grants.state,
-  );
+  const hasRun = await ensurePublicationRun(options.publication, grants, repository, row);
   if (!hasRun || row.runID === null) return false;
   const observed = await options.publication.run(repository, row.runID);
   assertObservedRunMatches(observed, row, repository.owner);
-  await db
+  const updatedRun = await db
     .update(projectRelease)
     .set({ runId: observed.id, runUrl: observed.html_url })
-    .where(eq(projectRelease.id, row.id));
-  await notifyInvalidation(db, [
-    { projectId: row.projectID, scope: "system" },
-    { projectId: row.projectID, scope: "releases" },
-  ]);
+    .where(
+      and(
+        eq(projectRelease.id, row.id),
+        query`(${projectRelease.runId} IS DISTINCT FROM ${observed.id} OR ${projectRelease.runUrl} IS DISTINCT FROM ${observed.html_url})`,
+      ),
+    )
+    .returning({ id: projectRelease.id });
+  if (updatedRun.length > 0) await notifyReleaseInvalidation(db, row.projectID);
   if (["failure", "cancelled", "skipped"].includes(observed.status)) {
     await grants.state(
       row,
@@ -387,7 +319,7 @@ async function reconcileContractPublication(
     return false;
   }
   if (observed.status !== "success") {
-    await advanceActivePublication(sql, db, options, grants, repository, row);
+    await advanceActivePublication(db, options, grants, repository, row);
     return false;
   }
   await grants.state(row, "checking");
@@ -396,15 +328,23 @@ async function reconcileContractPublication(
 }
 
 async function publishFinalRelease(
-  sql: ReleaseSQL,
   publication: ReleaseControllerOptions["publication"],
   grants: ReleaseAccessGrants,
   repository: ForgeRepository,
   row: ReleaseRow,
 ) {
-  await grants.state(row, "publishing");
-  // The immutable intent exists before the native tag/Release write.
-  await grants.authorize(sql, row.createdBy, row.projectID);
+  // The immutable intent and authority check happen in one transaction before the native tag/Release write.
+  await grants.updateRelease(
+    row.id,
+    row.attemptID,
+    ({ state: currentState }) => ({
+      attemptPatch: { state: "publishing" },
+      ...(currentState !== "published" ? { release: { state: "publishing", failure: null } } : {}),
+    }),
+    (tx) => projectDevelopmentAuthorityIn(tx, row.createdBy, row.projectID),
+  );
+  row.state = "publishing";
+  row.attemptState = "publishing";
   const receipt = row.artifacts.map((artifact) =>
     artifact.kind === "file"
       ? `- ${artifact.name}/${artifact.filename}: \`${artifact.digest}\``
@@ -416,32 +356,19 @@ async function publishFinalRelease(
     row.commitSHA,
     `${row.notes}\n\nSource: \`${row.commitSHA}\`${receipt.length ? `\n\nArtifacts:\n${receipt.join("\n")}` : ""}\n\n<!-- kabiro-release:${row.id} -->`,
   );
-  await sql.begin(async (tx) => {
-    const txDb = drizzleTransaction(tx);
-    const [locked] = await txDb
-      .select({ state: projectRelease.state, attempt: projectRelease.attempt })
-      .from(projectRelease)
-      .where(eq(projectRelease.id, row.id))
-      .for("no key update");
-    if (!locked) return;
-    const nextAttempt =
-      locked.attempt && locked.attempt["id"] === row.attemptID
-        ? { ...locked.attempt, state: "published", updatedAt: new Date().toISOString() }
-        : locked.attempt;
-    await txDb
-      .update(projectRelease)
-      .set({
-        attempt: nextAttempt,
-        ...(locked.state === "publishing"
-          ? { state: "published", releaseUrl: url, publishedAt: query`now()`, failure: null }
-          : {}),
-      })
-      .where(eq(projectRelease.id, row.id));
-    await notifyInvalidation(tx, [
-      { projectId: row.projectID, scope: "system" },
-      { projectId: row.projectID, scope: "releases" },
-    ]);
-  });
+  await grants.updateRelease(row.id, row.attemptID, ({ state: currentState }) => ({
+    attemptPatch: { state: "published" },
+    ...(currentState === "publishing"
+      ? {
+          release: {
+            state: "published",
+            releaseUrl: url,
+            publishedAt: query`now()`,
+            failure: null,
+          },
+        }
+      : {}),
+  }));
   row.state = "published";
   await grants.cleanup(row);
 }
@@ -480,17 +407,10 @@ async function reconcileActiveRelease(
   await grants.authorize(sql, row.createdBy, row.projectID);
   const context = await grants.project(row.projectID);
   if (row.contract) {
-    const ready = await reconcileContractPublication(
-      sql,
-      db,
-      options,
-      grants,
-      context.repository,
-      row,
-    );
+    const ready = await reconcileContractPublication(db, options, grants, context.repository, row);
     if (!ready) return;
   }
-  await publishFinalRelease(sql, options.publication, grants, context.repository, row);
+  await publishFinalRelease(options.publication, grants, context.repository, row);
 }
 
 export function createReleaseReconciler(
@@ -552,20 +472,25 @@ export function createReleaseCredentialsEndpoint(
     contract: NonNullable<ReleaseRow["contract"]>,
   ) {
     const owner = releasePackageOwner(projectID);
-    for (const name of [...contract.images, ...(contract.chart ? [contract.chart] : [])]) {
-      if (await publication.versionExists(owner, name, version))
-        throw new CommandError(
-          "conflict",
-          "This version already contains artifacts. Publish a new version instead of overwriting them.",
-        );
-    }
-    for (const file of contract.files) {
-      if (await publication.versionExists(owner, file.name, version, "generic"))
-        throw new CommandError(
-          "conflict",
-          "This version already contains files. Publish a new version instead of overwriting them.",
-        );
-    }
+    const registryNames = [...contract.images, ...(contract.chart ? [contract.chart] : [])];
+    const [registryResults, fileResults] = await Promise.all([
+      Promise.all(registryNames.map((name) => publication.versionExists(owner, name, version))),
+      Promise.all(
+        contract.files.map((file) =>
+          publication.versionExists(owner, file.name, version, "generic"),
+        ),
+      ),
+    ]);
+    if (registryResults.some(Boolean))
+      throw new CommandError(
+        "conflict",
+        "This version already contains artifacts. Publish a new version instead of overwriting them.",
+      );
+    if (fileResults.some(Boolean))
+      throw new CommandError(
+        "conflict",
+        "This version already contains files. Publish a new version instead of overwriting them.",
+      );
   }
 
   async function credentials(request: Request, attemptID: string) {
@@ -579,13 +504,17 @@ export function createReleaseCredentialsEndpoint(
       !timingSafeEqual(suppliedBytes, expectedBytes)
     )
       return new Response(null, { status: 403 });
+    if (!z.uuid().safeParse(attemptID).success) return new Response(null, { status: 403 });
     const [link] = await database.db
       .select({ releaseID: projectRelease.id })
       .from(projectRelease)
       .where(
         and(
           isNotNull(projectRelease.attempt),
-          query`${projectRelease.attempt}->>'id' = ${attemptID}`,
+          or(
+            eq(projectRelease.id, attemptID),
+            query`${projectRelease.attempt}->>'id' = ${attemptID}`,
+          ),
         ),
       );
     if (!link) return new Response(null, { status: 403 });
@@ -623,7 +552,6 @@ export function createReleaseCredentialsEndpoint(
       if (!grant) {
         grant = { id: crypto.randomUUID() };
         await grantIntent(
-          sql,
           row.projectID,
           row.createdBy,
           grant.id,
@@ -633,11 +561,11 @@ export function createReleaseCredentialsEndpoint(
         );
       }
       let credential = await secrets.read(`release-publish/${row.projectID}/${grant.id}`);
+      let tokenId: number | undefined;
       if (!credential?.token) {
         // A retry must not silently replace content already published under this version.
         await assertVersionNotPublished(row.projectID, row.version, row.contract);
         const account = await provisionGrant(row.projectID, grant.id);
-        await sql.begin((tx) => projectDevelopmentAuthorityIn(tx, row.createdBy, row.projectID));
         const token = await publication.issueToken(
           context.repository,
           account.username,
@@ -651,19 +579,14 @@ export function createReleaseCredentialsEndpoint(
           token: token.sha1,
         };
         await secrets.create(`release-publish/${row.projectID}/${grant.id}`, credential);
-        await grants.updateGrant(row.projectID, grant.id, (g) => ({
-          ...g,
-          tokenId: token.id,
-          updatedAt: new Date().toISOString(),
-        }));
+        tokenId = token.id;
       }
       // Recover a lost DB acknowledgement after the immutable secret was sealed.
-      await grants.updateGrant(row.projectID, grant.id, (g) => ({
-        ...g,
+      await grants.updateGrant(row.projectID, grant.id, {
         state: "active",
         activeKey: `releases.access.publish:${row.id}`,
-        updatedAt: new Date().toISOString(),
-      }));
+        ...(tokenId !== undefined ? { tokenId } : {}),
+      });
       return Response.json(
         {
           username: credential.username,

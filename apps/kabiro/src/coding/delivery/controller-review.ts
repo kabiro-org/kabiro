@@ -212,9 +212,9 @@ export async function resumeDeliveryChecks(
     const locked = await lockChangeIn(sql, changeID);
     await projectDevelopmentAuthorityIn(sql, userID, locked.projectID);
     const tx = drizzleTransaction(sql);
-    const [recorded] = await sql<{ entry: { userId?: string } | null }[]>`
-      SELECT meta->'checksResumes'->${commandID} AS entry FROM kabiro.change WHERE id=${changeID}`;
-    if (recorded?.entry) {
+    const [recorded] = await sql<{ entry: { commandId?: string; userId?: string } | null }[]>`
+      SELECT meta->'checksResumes' AS entry FROM kabiro.change WHERE id=${changeID}`;
+    if (recorded?.entry?.commandId === commandID) {
       if (recorded.entry.userId !== userID)
         throw new CommandError("conflict", "Checks resume changed target");
       return;
@@ -241,21 +241,18 @@ export async function resumeDeliveryChecks(
     // Restore only the submitted candidate's delivery eligibility. No turn,
     // prompt, source edit or Stop confirmation is created or replayed here.
     const resumeEntry = JSON.stringify({
-      [commandID]: {
-        userId: userID,
-        ...(verificationID ? { verificationId: verificationID } : {}),
-        ...(stopID ? { stopId: stopID } : {}),
-      },
+      commandId: commandID,
+      userId: userID,
+      ...(verificationID ? { verificationId: verificationID } : {}),
+      ...(stopID ? { stopId: stopID } : {}),
     });
     await tx
       .update(changeTable)
       .set({
         sessionState: "committed",
-        meta: query`jsonb_set(
-          ${changeTable.meta} || jsonb_build_object('sessionLastError', NULL::text),
-          '{checksResumes}',
-          COALESCE(${changeTable.meta}->'checksResumes', '{}'::jsonb) || ${resumeEntry}::jsonb,
-          true
+        meta: query`${changeTable.meta} || jsonb_build_object(
+          'sessionLastError', NULL::text,
+          'checksResumes', ${resumeEntry}::jsonb
         )`,
         sessionUpdatedAt: query`now()`,
       })
@@ -275,21 +272,21 @@ export async function retryCandidateReview(
   if (!agent.review)
     throw new CommandError("unavailable", "Independent candidate review is not configured");
   await database.client.begin(async (sql) => {
-    await lockChangeIn(sql, changeID);
+    const locked = await lockChangeIn(sql, changeID);
+    await projectAuthorityIn(sql, userID, locked.projectID);
     const tx = drizzleTransaction(sql);
     const [change] = await tx
       .select({
-        projectID: changeTable.projectId,
         base: query<string>`COALESCE(${changeTable.integrationBaseSha}, ${changeTable.baseSha})`,
         state: changeTable.state,
         runtimeState: runtimeAttempt.state,
         sha: changeTable.headSha,
+        stopping: changeTable.sessionStopPending,
       })
       .from(changeTable)
       .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
       .where(eq(changeTable.id, changeID));
     if (!change) throw new CommandError("not-found", "Change not found");
-    await projectAuthorityIn(sql, userID, change.projectID);
     const [old] = await tx
       .select({
         changeID: candidateReview.changeId,
@@ -323,10 +320,6 @@ export async function retryCandidateReview(
       )
       .orderBy(desc(candidateReview.ordinal))
       .limit(1);
-    const [session] = await tx
-      .select({ stopping: changeTable.sessionStopPending })
-      .from(changeTable)
-      .where(eq(changeTable.id, changeID));
     const active = await hasActiveAgentTurn(tx, changeID);
     if (
       !(
@@ -337,7 +330,7 @@ export async function retryCandidateReview(
       !previous ||
       previous.id !== previousReviewID ||
       active ||
-      session?.stopping ||
+      change.stopping ||
       !(previous.state === "incomplete" || ["failed", "stopped"].includes(previous.turnState ?? ""))
     )
       throw new CommandError(
@@ -400,9 +393,15 @@ async function verifyChangeReadyForDeliveryIn(
 ) {
   const { changeID, baseSHA, verification } = params;
   const [current] = await transaction<
-    Array<{ state: string; requirementsCurrent: boolean }>
-  >`SELECT change.state,ticket.approved_requirement_revision_id=(SELECT id FROM kabiro.ticket_revision
-      WHERE ticket_id=ticket.id AND kind='requirement' ORDER BY ordinal DESC LIMIT 1) AS "requirementsCurrent"
+    Array<{
+      state: string;
+      sessionState: string | null;
+      headSha: string | null;
+      requirementsCurrent: boolean;
+    }>
+  >`SELECT change.state, change.session_state AS "sessionState", change.head_sha AS "headSha",
+      ticket.approved_requirement_revision_id=(SELECT id FROM kabiro.ticket_revision
+        WHERE ticket_id=ticket.id AND kind='requirement' ORDER BY ordinal DESC LIMIT 1) AS "requirementsCurrent"
     FROM kabiro.change change
     JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
       AND ticket.approved_requirement_revision_id = change.approved_requirement_revision_id
@@ -415,10 +414,6 @@ async function verifyChangeReadyForDeliveryIn(
   if (await hasOpenReviewThread(tx, changeID))
     throw new CommandError("conflict", "Resolve the open review Threads before Delivery.");
   const work = await hasActiveAgentTurn(tx, changeID);
-  const [session] = await tx
-    .select({ state: changeTable.sessionState, headSha: changeTable.headSha })
-    .from(changeTable)
-    .where(eq(changeTable.id, changeID));
   const [review] = await transaction`
     SELECT review.id FROM kabiro.candidate_review review
     JOIN kabiro.verification verification ON verification.id=review.verification_id
@@ -432,14 +427,33 @@ async function verifyChangeReadyForDeliveryIn(
   if (
     current?.state !== "active" ||
     work ||
-    (session?.state !== null && session?.state !== undefined && session.state !== "committed") ||
-    session?.headSha !== verification.commitSHA ||
+    (current.sessionState !== null && current.sessionState !== "committed") ||
+    current.headSha !== verification.commitSHA ||
     !review
   )
     throw new CommandError(
       "conflict",
       "Wait for the current implementation to finish before delivery.",
     );
+}
+
+async function clearDeliveryWaitingSha(db: DrizzleDB, changeID: string, commitSHA?: string) {
+  const cleared = await db
+    .update(changeTable)
+    .set({
+      meta: query`${changeTable.meta} || jsonb_build_object('deliveryWaitingSha', NULL::text)`,
+    })
+    .where(
+      and(
+        eq(changeTable.id, changeID),
+        eq(changeTable.state, "active"),
+        ...(commitSHA
+          ? [query`(${changeTable.meta}->>'deliveryWaitingSha') = ${commitSHA}::text`]
+          : []),
+      ),
+    )
+    .returning({ id: changeTable.id });
+  if (cleared.length > 0) await notifyChangeById(db, changeID);
 }
 
 export async function approveDelivery(
@@ -458,24 +472,12 @@ export async function approveDelivery(
   const { database, db, forge, coordination, integration, reconcile } = deps;
   const access = deps.access ?? createAccessController(database);
   const change = await readDeliveryChange(db, changeID);
-  if (change) await access.requireDevelopment(userID, change.projectID);
-  if (!change?.commitSHA)
+  if (!change) throw new CommandError("not-found", "Change not found");
+  await access.requireDevelopment(userID, change.projectID);
+  if (!change.commitSHA)
     throw new CommandError("conflict", "Change has no delivered commit candidate");
   if (integration) {
-    const cleared = await db
-      .update(changeTable)
-      .set({
-        meta: query`${changeTable.meta} || jsonb_build_object('deliveryWaitingSha', NULL::text)`,
-      })
-      .where(
-        and(
-          eq(changeTable.id, changeID),
-          eq(changeTable.state, "active"),
-          query`(${changeTable.meta}->>'deliveryWaitingSha') = ${change.commitSHA}::text`,
-        ),
-      )
-      .returning({ id: changeTable.id });
-    if (cleared.length > 0) await notifyChangeById(db, changeID);
+    await clearDeliveryWaitingSha(db, changeID, change.commitSHA);
   }
   if (integration && !(await coordination.claim(change.projectID, changeID)))
     throw new CommandError(
@@ -483,15 +485,12 @@ export async function approveDelivery(
       "Another Change or its Staging recovery owns Delivery. This candidate stays queued.",
     );
   const repository = forgeRepositoryFromURL(change.repositoryURL);
-  const pullRequest = await forge.getPullRequest(
-    repository,
-    change.defaultBranch,
-    change.branchName,
-  );
-  const base = await forge.getDefaultBranch(repository);
-  const verifications = await database.client<
-    Array<{ id: string; actionRunID: string; commitSHA: string; reviewID: string }>
-  >`
+  const [pullRequest, base, verifications] = await Promise.all([
+    forge.getPullRequest(repository, change.defaultBranch, change.branchName),
+    forge.getDefaultBranch(repository),
+    database.client<
+      Array<{ id: string; actionRunID: string; commitSHA: string; reviewID: string }>
+    >`
     SELECT verification.id,verification.action_run_id AS "actionRunID",verification.commit_sha AS "commitSHA",
       review.id AS "reviewID"
     FROM kabiro.verification verification
@@ -504,7 +503,8 @@ export async function approveDelivery(
       AND review.change_id=verification.change_id AND review.commit_sha=verification.commit_sha
       AND review.base_sha=${change.baseSHA}
       AND review.ordinal=(SELECT MAX(ordinal) FROM kabiro.candidate_review WHERE verification_id=verification.id)
-  `;
+  `,
+  ]);
   const verification = verifications[0];
   if (
     !verification ||
@@ -513,14 +513,7 @@ export async function approveDelivery(
     base.headSha !== change.baseSHA
   ) {
     if (integration) {
-      const cleared = await db
-        .update(changeTable)
-        .set({
-          meta: query`${changeTable.meta} || jsonb_build_object('deliveryWaitingSha', NULL::text)`,
-        })
-        .where(and(eq(changeTable.id, changeID), eq(changeTable.state, "active")))
-        .returning({ id: changeTable.id });
-      if (cleared.length > 0) await notifyChangeById(db, changeID);
+      await clearDeliveryWaitingSha(db, changeID);
       void reconcile(changeID);
     }
     throw new CommandError("conflict", "Current commit is not eligible for delivery");

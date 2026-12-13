@@ -1,4 +1,11 @@
-import { createEffect, createMemo, createSignal, onCleanup, type Setter } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createStore,
+  onCleanup,
+  type Setter,
+} from "solid-js";
 import {
   type AgentReasoningEffort,
   DEFAULT_AGENT_CAPABILITIES,
@@ -20,7 +27,7 @@ import {
   syncProjectAgentFromRepo,
   updateProjectAgent,
   uploadProjectAgentKnowledge,
-} from "../../platform/server-functions/project-agents";
+} from "../../platform/server-functions/agents";
 import { serverCall } from "../../platform/server-functions/result";
 import {
   buildChatThreads,
@@ -482,7 +489,21 @@ export type PersistOverrides = {
   capabilities?: ProjectAgentCapabilities;
 };
 
-function readInitialDraftValues(props: AgentStudioDetailProps) {
+export type AgentDraftStore = {
+  name: string;
+  description: string;
+  instructions: string;
+  modelId: string;
+  reasoningEffort: "" | AgentReasoningEffort;
+  memoryEnabled: boolean;
+  saveState: "idle" | "saving" | "saved";
+  error: string;
+  lastPrUrl: string | null;
+  lastBranch: string | null;
+  selectedMastraRoot: string;
+};
+
+function readEditableDraftValues(props: AgentStudioDetailProps) {
   const reasoning = props.agent?.reasoningEffort ?? props.repoAgent?.reasoningEffort ?? null;
   const rm = props.repoAgent?.model;
   return {
@@ -502,37 +523,25 @@ function readInitialDraftValues(props: AgentStudioDetailProps) {
         : "",
     reasoningEffort: (reasoning ?? "") as "" | AgentReasoningEffort,
     memoryEnabled: props.agent?.memoryEnabled ?? true,
-    subAgentIds: props.agent?.subAgentIds ?? [],
-    skills: props.agent?.skills ?? props.repoAgent?.skills ?? [],
-    capabilities: normalizeProjectAgentCapabilities(
-      props.agent?.capabilities ?? props.repoAgent?.capabilities ?? DEFAULT_AGENT_CAPABILITIES,
-    ),
     lastPrUrl: props.agent?.publishedPrUrl ?? null,
     lastBranch: props.agent?.publishedBranch ?? null,
-    mastraRoot: props.repoAgent?.mastraRoot ?? props.mastraRoots[0] ?? "src/mastra",
+    selectedMastraRoot: props.repoAgent?.mastraRoot ?? props.mastraRoots[0] ?? "src/mastra",
   };
 }
 
 export function useAgentDraftState(props: AgentStudioDetailProps) {
-  const init = readInitialDraftValues(props);
-  const [name, setName] = createSignal(init.name);
-  const [description, setDescription] = createSignal(init.description);
-  const [instructions, setInstructions] = createSignal(init.instructions);
-  const [modelId, setModelId] = createSignal(init.modelId);
-  const [reasoningEffort, setReasoningEffort] = createSignal<"" | AgentReasoningEffort>(
-    init.reasoningEffort,
+  const [state, setState] = createStore<AgentDraftStore>({
+    ...readEditableDraftValues(props),
+    saveState: "idle",
+    error: "",
+  });
+  const subAgentIds = createMemo(() => props.agent?.subAgentIds ?? []);
+  const skills = createMemo(() => props.agent?.skills ?? props.repoAgent?.skills ?? []);
+  const capabilities = createMemo(() =>
+    normalizeProjectAgentCapabilities(
+      props.agent?.capabilities ?? props.repoAgent?.capabilities ?? DEFAULT_AGENT_CAPABILITIES,
+    ),
   );
-  const [memoryEnabled, setMemoryEnabled] = createSignal(init.memoryEnabled);
-  const [subAgentIds, setSubAgentIds] = createSignal<string[]>(init.subAgentIds);
-  const [skills, setSkills] = createSignal<ProjectAgentSkill[]>(init.skills);
-  const [capabilities, setCapabilities] = createSignal<ProjectAgentCapabilities>(init.capabilities);
-  const [saveState, setSaveState] = createSignal<"idle" | "saving" | "saved">("idle");
-  const [error, setError] = createSignal("");
-  const [lastPrUrl, setLastPrUrl] = createSignal<string | null>(init.lastPrUrl);
-  const [lastBranch, setLastBranch] = createSignal<string | null>(init.lastBranch);
-  const [selectedMastraRoot, setSelectedMastraRoot] = createSignal(init.mastraRoot);
-  const [historyOpen, setHistoryOpen] = createSignal(false);
-  const [diffVersion, setDiffVersion] = createSignal<number | null>(null);
 
   let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
   let lastSyncedKey = "";
@@ -542,20 +551,20 @@ export function useAgentDraftState(props: AgentStudioDetailProps) {
     if (autosaveTimer) clearTimeout(autosaveTimer);
   });
 
+  function patch(updates: Partial<AgentDraftStore>) {
+    setState((draft) => {
+      Object.assign(draft, updates);
+    });
+  }
+
+  function setField<K extends keyof AgentDraftStore>(key: K, value: AgentDraftStore[K]) {
+    setState((draft) => {
+      draft[key] = value;
+    });
+  }
+
   function syncFromProps() {
-    const next = readInitialDraftValues(props);
-    setName(next.name);
-    setDescription(next.description);
-    setInstructions(next.instructions);
-    setModelId(next.modelId);
-    setReasoningEffort(next.reasoningEffort);
-    setMemoryEnabled(next.memoryEnabled);
-    setSubAgentIds(next.subAgentIds);
-    setSkills(next.skills);
-    setCapabilities(next.capabilities);
-    setLastPrUrl(next.lastPrUrl);
-    setLastBranch(next.lastBranch);
-    setSelectedMastraRoot(next.mastraRoot);
+    patch(readEditableDraftValues(props));
   }
 
   createEffect(
@@ -568,50 +577,40 @@ export function useAgentDraftState(props: AgentStudioDetailProps) {
           clearTimeout(autosaveTimer);
           autosaveTimer = undefined;
         }
-        setSaveState("idle");
-        setError("");
-        setHistoryOpen(false);
-        setDiffVersion(null);
+        patch({ saveState: "idle", error: "" });
       }
-      if (switchedAgent || (saveState() !== "saving" && !autosaveTimer)) syncFromProps();
+      if (switchedAgent || (state.saveState !== "saving" && !autosaveTimer)) syncFromProps();
     },
   );
 
-  function buildPersistPayload(
-    fallbackName: string,
-    recordRevision: boolean,
-    overrides?: PersistOverrides,
-  ) {
+  function buildPersistPayload(fallbackName: string, overrides?: PersistOverrides) {
     return {
-      name: name().trim() || fallbackName,
-      description: description().trim(),
-      instructions: overrides?.instructions ?? instructions(),
-      modelId: overrides?.modelId !== undefined ? overrides.modelId : modelId().trim() || null,
+      name: state.name.trim() || fallbackName,
+      description: state.description.trim(),
+      instructions: overrides?.instructions ?? state.instructions,
+      modelId: overrides?.modelId !== undefined ? overrides.modelId : state.modelId.trim() || null,
       reasoningEffort:
         overrides?.reasoningEffort !== undefined
           ? overrides.reasoningEffort
-          : reasoningEffort() || null,
-      memoryEnabled: overrides?.memoryEnabled ?? memoryEnabled(),
+          : state.reasoningEffort || null,
+      memoryEnabled: overrides?.memoryEnabled ?? state.memoryEnabled,
       subAgentIds: overrides?.subAgentIds ?? subAgentIds(),
       skills: overrides?.skills ?? skills(),
       capabilities: overrides?.capabilities ?? capabilities(),
-      recordRevision,
     };
   }
 
-  async function persistNow(recordRevision = false, overrides?: PersistOverrides) {
+  async function persistNow(overrides?: PersistOverrides) {
     if (autosaveTimer) {
       clearTimeout(autosaveTimer);
       autosaveTimer = undefined;
     }
     const payload = buildPersistPayload(
       props.agent?.name ?? props.repoAgent?.name ?? "Untitled agent",
-      recordRevision,
       overrides,
     );
     pendingSaves += 1;
-    setSaveState("saving");
-    setError("");
+    patch({ saveState: "saving", error: "" });
     try {
       const target = props.agent ?? (await props.onEnsureMaterialized());
       const updated = await serverCall(
@@ -622,55 +621,29 @@ export function useAgentDraftState(props: AgentStudioDetailProps) {
       if (pendingSaves === 1) {
         if (props.onAgentUpdated) props.onAgentUpdated(updated);
         else await props.onChanged();
-        if (!autosaveTimer) setSaveState("saved");
+        if (!autosaveTimer) setField("saveState", "saved");
       }
     } catch (cause) {
-      if (pendingSaves === 1 && !autosaveTimer) setSaveState("idle");
-      setError(errorText(cause));
+      if (pendingSaves === 1 && !autosaveTimer) setField("saveState", "idle");
+      setField("error", errorText(cause));
     } finally {
       pendingSaves = Math.max(0, pendingSaves - 1);
     }
   }
 
   function scheduleAutosave() {
-    setSaveState("saving");
+    setField("saveState", "saving");
     if (autosaveTimer) clearTimeout(autosaveTimer);
-    autosaveTimer = setTimeout(() => void persistNow(false), 800);
+    autosaveTimer = setTimeout(() => void persistNow(), 800);
   }
 
   return {
-    name,
-    setName,
-    description,
-    setDescription,
-    instructions,
-    setInstructions,
-    modelId,
-    setModelId,
-    reasoningEffort,
-    setReasoningEffort,
-    memoryEnabled,
-    setMemoryEnabled,
-    subAgentIds,
-    setSubAgentIds,
+    state,
+    patch,
+    setField,
+    setError: (value: string) => setField("error", value),
     skills,
-    setSkills,
     capabilities,
-    setCapabilities,
-    saveState,
-    setSaveState,
-    error,
-    setError,
-    lastPrUrl,
-    setLastPrUrl,
-    lastBranch,
-    setLastBranch,
-    selectedMastraRoot,
-    setSelectedMastraRoot,
-    historyOpen,
-    setHistoryOpen,
-    diffVersion,
-    setDiffVersion,
     syncFromProps,
     persistNow,
     scheduleAutosave,
@@ -679,10 +652,10 @@ export function useAgentDraftState(props: AgentStudioDetailProps) {
         clearTimeout(autosaveTimer);
         autosaveTimer = undefined;
       }
-      setSaveState("idle");
+      setField("saveState", "idle");
     },
     flushPendingAutosave: async () => {
-      if (autosaveTimer) await persistNow(false);
+      if (autosaveTimer) await persistNow();
     },
   };
 }
@@ -741,11 +714,10 @@ export function useAgentRepoActions(props: AgentStudioDetailProps, draft: AgentD
         await draft.flushPendingAutosave();
         const result = await serverCall(
           publishProjectAgentToRepo({
-            data: [props.projectID, target.id, draft.selectedMastraRoot()],
+            data: [props.projectID, target.id, draft.state.selectedMastraRoot],
           }),
         );
-        draft.setLastPrUrl(result.prUrl);
-        draft.setLastBranch(result.branch);
+        draft.patch({ lastPrUrl: result.prUrl, lastBranch: result.branch });
         await props.onChanged();
       }),
     syncFromRepo: () =>

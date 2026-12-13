@@ -1,6 +1,5 @@
 import { sql } from "drizzle-orm";
 import {
-  check,
   foreignKey,
   index,
   jsonb,
@@ -19,7 +18,6 @@ export type AccountAccessRevocationRecord = {
   version: number;
   processedVersion: number;
   updatedAt: string;
-  completedAt: string | null;
 };
 
 export type AccountExternalIdentityRecord = {
@@ -32,7 +30,7 @@ export type AccountExternalIdentityRecord = {
 
 export type ProjectSetupDraftRecord = {
   id: string;
-  state: "draft" | "creating" | "checking" | "failed" | "created";
+  state: "creating" | "checking" | "failed" | "created";
   version: number;
   name: string;
   slug: string;
@@ -64,13 +62,14 @@ export const accountAccess = kabiroSchema.table(
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
-    check(
-      "account_access_desktop_background_key_check",
-      sql`(${table.desktopBackgroundKey} IS NULL) OR (${table.desktopBackgroundKey} = ANY (ARRAY['seaport-at-sunrise'::text, 'the-harvesters'::text, 'vesuvius-from-portici'::text, 'gulf-of-marseille'::text, 'grand-canal-venice'::text, 'keelmen-by-moonlight'::text]))`,
-    ),
     index("account_access_revocation_idx")
       .on(table.userId)
       .where(sql`(${table.revocation}->>'state') = 'pending'::text`),
+    index("account_access_open_setup_draft_idx")
+      .on(table.userId)
+      .where(
+        sql`${table.setupDraft} IS NOT NULL AND (${table.setupDraft}->>'completedAt') IS NULL`,
+      ),
     index("account_access_external_identities_gin_idx")
       .using("gin", table.externalIdentities.op("jsonb_path_ops"))
       .where(sql`${table.externalIdentities} <> '[]'::jsonb`),

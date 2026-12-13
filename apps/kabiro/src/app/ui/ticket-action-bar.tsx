@@ -8,14 +8,14 @@ const TICKET_ACTION_KEYS: Readonly<Record<string, TranslationKey>> = {
   Deliver: "tickets.actionDeliver",
   "Open IDE": "tickets.actionOpenIDE",
   "Open Live Preview": "tickets.actionOpenLivePreview",
-  "Add feedback": "tickets.actionAddFeedback",
+  "Add feedback": "common.addFeedback",
   Implement: "tickets.actionImplement",
   "Ask AI to clarify": "tickets.actionAskAiToClarify",
   "Clarify further with AI": "tickets.actionClarifyFurtherWithAi",
   "Continue clarification": "tickets.actionContinueClarification",
   "Clarification in progress": "tickets.actionClarificationInProgress",
   "Continue technical planning": "tickets.actionContinueTechnicalPlanning",
-  Restore: "tickets.actionRestore",
+  Restore: "common.restore",
   "Confirm product spec": "tickets.actionConfirmProductSpec",
   "Confirm answers": "tickets.actionConfirmAnswers",
   "Open Epic": "tickets.actionOpenEpic",
@@ -30,12 +30,8 @@ export function localizeTicketActionLabel(label: string): string {
     const count = Number(revision[2]);
     const requesting = revision[1] === "Requesting revision…";
     const revisionKey: TranslationKey = requesting
-      ? count === 1
-        ? "tickets.actionRequestingRevisionOne"
-        : "tickets.actionRequestingRevisionOther"
-      : count === 1
-        ? "tickets.actionRequestRevisionOne"
-        : "tickets.actionRequestRevisionOther";
+      ? "common.requestingChangesCount"
+      : "common.requestChangesCount";
     return t(revisionKey, { count });
   }
   return label;

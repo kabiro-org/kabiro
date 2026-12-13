@@ -6,15 +6,14 @@ import type { TechnicalDesignContent } from "#domain/requirement";
 import type { Change, Ticket, TicketDraft } from "../../coding/change/contracts";
 import type { DeliveryView } from "../../coding/delivery/contracts";
 import type { createProjectPlanning } from "../../planning/projects/planning";
-import { confirmEpicProposal } from "../../platform/server-functions/conversations";
+import { confirmEpicProposal } from "../../platform/server-functions/agents";
 import {
   approveDelivery as requestDeliveryApproval,
   resumeVerification,
   retryCandidateReview,
   retryStagingPromotion,
-} from "../../platform/server-functions/delivery";
-import { serverCall } from "../../platform/server-functions/result";
-import { stopRuntimeAttempt } from "../../platform/server-functions/runtime";
+  stopRuntimeAttempt,
+} from "../../platform/server-functions/coding";
 import {
   createTicketFollowUp,
   getTicketDetail,
@@ -23,7 +22,8 @@ import {
   saveTicketDocument as saveTicket,
   saveTicketTechnicalDesign,
   trashTicket,
-} from "../../platform/server-functions/tickets";
+} from "../../platform/server-functions/planning";
+import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
@@ -90,11 +90,12 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
   async function runDeliveryMutation(
     changeID: string,
     execute: () => Promise<DeliveryView>,
+    refreshLifecycle = false,
   ): Promise<void> {
     await dependencies.mutate(async () => {
       const value = await execute();
       if (dependencies.selectedChange()?.id === changeID) dependencies.setDelivery(value);
-      await dependencies.refreshLifecycleState();
+      if (refreshLifecycle) await dependencies.refreshLifecycleState();
     });
   }
   async function saveTicketDocument(input: TicketDraft, ticketID: string) {
@@ -215,7 +216,7 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
       dependencies.setAgentOpen(false);
       dependencies.closeWorkspaceTab(`epic-proposal:${entryID}`);
       const first = value.ticketIds[0];
-      if (first) dependencies.selectTicket(first);
+      if (first) dependencies.selectTicket(first, false, false);
       await dependencies.refreshServerState();
     });
     return result.ok;
@@ -239,7 +240,6 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
         serverCall(createTicketFollowUp({ data: [current.ticket.id, { commandId, ...input }] })),
       );
       if (!stillSelected()) return;
-      await dependencies.refreshTicketDetail(current.ticket.id);
       const next = await serverCall(getTicketDetail({ data: [result.ticketId] }));
       if (!stillSelected()) return;
       dependencies.setSelectedTicketID(result.ticketId);
@@ -316,9 +316,9 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
       return;
     if (dependencies.openTicketThread) {
       await dependencies.openTicketThread(ticketID);
-    } else {
-      dependencies.setChatTarget?.({ kind: "ticket", ticketID });
+      return;
     }
+    dependencies.setChatTarget?.({ kind: "ticket", ticketID });
     dependencies.setAgentOpen(true);
     await dependencies.refreshConversation(projectID, ticketID).catch(() => undefined);
   }
@@ -363,7 +363,10 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
         return;
       }
       dependencies.acknowledgeCommand(scope, commandId);
-      await dependencies.refreshServerState();
+      await Promise.all([
+        dependencies.refreshLifecycleState(),
+        dependencies.refreshTicketDetail(ticket.id).catch(() => undefined),
+      ]);
       await focusTicketCodingThread(projectID, ticket.id);
       if (
         prepared &&
@@ -380,8 +383,10 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
   }
 
   function approveDelivery(changeID: string) {
-    return runDeliveryMutation(changeID, () =>
-      serverCall(requestDeliveryApproval({ data: [changeID] })),
+    return runDeliveryMutation(
+      changeID,
+      () => serverCall(requestDeliveryApproval({ data: [changeID] })),
+      true,
     );
   }
 
@@ -406,19 +411,24 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
     const promotionId = target?.promotionId;
     if (!promotionId) return;
     const scope = dependencies.agentCommandScope("retry-promotion", changeID);
-    await runDeliveryMutation(changeID, () =>
-      runIdempotentCommand(scope, { changeID, promotionId }, async (commandId) => {
-        // Use the failed replacement's normal cleanup owner, never the Coding
-        // Workspace. The retry still requires the server's confirmed cleanup.
-        if (
-          target?.mergeState === "succeeded" &&
-          target?.promotionState === "failed" &&
-          target.replacementRuntimeAttemptId &&
-          ["failed", "stopped", "stopping"].includes(target.replacementRuntimeState ?? "")
-        )
-          await serverCall(stopRuntimeAttempt({ data: [target.replacementRuntimeAttemptId] }));
-        return serverCall(retryStagingPromotion({ data: [changeID, { commandId, promotionId }] }));
-      }),
+    await runDeliveryMutation(
+      changeID,
+      () =>
+        runIdempotentCommand(scope, { changeID, promotionId }, async (commandId) => {
+          // Use the failed replacement's normal cleanup owner, never the Coding
+          // Workspace. The retry still requires the server's confirmed cleanup.
+          if (
+            target?.mergeState === "succeeded" &&
+            target?.promotionState === "failed" &&
+            target.replacementRuntimeAttemptId &&
+            ["failed", "stopped", "stopping"].includes(target.replacementRuntimeState ?? "")
+          )
+            await serverCall(stopRuntimeAttempt({ data: [target.replacementRuntimeAttemptId] }));
+          return serverCall(
+            retryStagingPromotion({ data: [changeID, { commandId, promotionId }] }),
+          );
+        }),
+      true,
     );
   }
 

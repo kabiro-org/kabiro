@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
 import { chmod, lstat, rm } from "node:fs/promises";
 import { connect, createServer, type Socket } from "node:net";
+import { and, eq, sql as expression } from "drizzle-orm";
 import { z } from "zod";
-import { createDatabase } from "#db/client";
+import { createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { project, runtimeAttempt } from "#db/schema";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
+import type { ProjectEnvironment } from "#domain/project";
 import { canonicalRequirementContent } from "#domain/requirement";
 import {
   runtimeIdentity,
@@ -11,6 +14,7 @@ import {
   runtimeProjectParentBootstrapToken,
 } from "#domain/runtime";
 import {
+  type NativeActor,
   nativeActor,
   nativeSnapshot,
   nativeTag,
@@ -19,7 +23,7 @@ import {
 } from "#runtime-kubernetes/substrate-control";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
 import { createCodingRuntimeShutdown } from "../../apps/kabiro/src/agents/agent/runtime-lifecycle";
-import { freezeRuntimeEnvironment } from "../../apps/kabiro/src/coding/environments/runtime";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import {
@@ -29,7 +33,10 @@ import {
   substrateTemplateSHA256,
 } from "../../apps/kabiro/src/coding/runtime/substrate";
 import { renderSubstrateTemplate } from "../../apps/kabiro/src/coding/runtime/substrate-template";
-import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+import {
+  type SubstrateInstallationConfiguration,
+  substrateInstallationConfiguration,
+} from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { envForgejoClient } from "./forge";
 import { nativeProjectBootstrap } from "./native-project";
 import { ownedPostgresServer, ownedTestDatabase } from "./postgres-server";
@@ -432,6 +439,73 @@ const uncreatedAdmission = z.strictObject({
 // Controlled controller/transport data only, never native runtime acceptance.
 // No native Create or Actor UID is recorded. Keep the real baseline binding
 // and environment constraints instead of weakening them or using legacy rows.
+export async function recordRuntimeEnvironmentIntent(
+  sql: ReturnType<typeof createDatabase>["client"] | DatabaseTransaction,
+  attemptID: string,
+): Promise<{ environment: ProjectEnvironment; version: number; secretKey: string | null }> {
+  const db = drizzleTransaction(sql);
+  const read = async () => {
+    const [row] = await db
+      .select({
+        payload: expression<Record<
+          string,
+          unknown
+        > | null>`NULLIF(${runtimeAttempt.meta}->'environmentIntent', 'null'::jsonb)`,
+      })
+      .from(runtimeAttempt)
+      .where(eq(runtimeAttempt.id, attemptID));
+    if (!row?.payload) return undefined;
+    const environment = row.payload["environment"];
+    const version = row.payload["version"];
+    const secretKey = row.payload["secretKey"];
+    if (
+      (environment !== "development" && environment !== "main-preview") ||
+      typeof version !== "number" ||
+      (secretKey !== null && typeof secretKey !== "string")
+    )
+      throw new Error("Runtime Environment intent is malformed");
+    return { environment: environment as ProjectEnvironment, version, secretKey };
+  };
+  const retained = await read();
+  if (retained) return retained;
+  const [attempt] = await db
+    .select({
+      projectID: runtimeAttempt.projectId,
+      publication: expression<boolean | null>`${runtimeAttempt.isolatedKind}='publication'`,
+      environment: expression<ProjectEnvironment>`CASE WHEN ${runtimeAttempt.isolatedKind}='staging' THEN 'main-preview' ELSE 'development' END`,
+    })
+    .from(runtimeAttempt)
+    .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.state, "create-intended")));
+  if (!attempt) throw new Error("Runtime Environment selection requires active create intent");
+  const [projectRow] = attempt.publication
+    ? []
+    : await db
+        .select({ environments: project.environments })
+        .from(project)
+        .where(eq(project.id, attempt.projectID));
+  const current = projectRow?.environments?.[attempt.environment];
+  const nextIntent = {
+    environment: attempt.environment,
+    version: current ? Number(current.version) : 0,
+    secretKey: current?.secretKey ?? null,
+  };
+  await db
+    .update(runtimeAttempt)
+    .set({
+      meta: expression`${runtimeAttempt.meta} || jsonb_build_object('environmentIntent', ${JSON.stringify(nextIntent)}::jsonb)`,
+      updatedAt: expression`now()`,
+    })
+    .where(
+      and(
+        eq(runtimeAttempt.id, attemptID),
+        expression`NULLIF(${runtimeAttempt.meta}->'environmentIntent', 'null'::jsonb) IS NULL`,
+      ),
+    );
+  const intent = await read();
+  if (!intent) throw new Error("Runtime Environment intent was not recorded");
+  return intent;
+}
+
 export async function recordUncreatedWorkspaceAttempt(
   database: ReturnType<typeof createDatabase>,
   value: z.input<typeof uncreatedAdmission>,
@@ -458,11 +532,28 @@ export async function recordUncreatedWorkspaceAttempt(
           'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,
           'bindingIntent',${JSON.stringify({ connectorURL: input.connectorURL, egressHosts: [] })}::jsonb
         ))`;
-    if (input.recordEnvironment) await freezeRuntimeEnvironment(sql, attemptID);
+    if (input.recordEnvironment) await recordRuntimeEnvironmentIntent(sql, attemptID);
     if (input.state !== "create-intended")
       await sql`UPDATE kabiro.runtime_attempt SET state=${input.state} WHERE id=${attemptID}`;
   });
   return attemptID;
+}
+
+export async function withEnv<T>(
+  vars: Record<string, string | undefined>,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prev = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  for (const [k, v] of Object.entries(vars))
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  try {
+    return await fn();
+  } finally {
+    for (const [k, v] of Object.entries(prev))
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+  }
 }
 
 export function createMockSubstrateStore(
@@ -473,6 +564,10 @@ export function createMockSubstrateStore(
     tagSnapshotState?: string | ((tagName: string) => string);
     deletedActors?: Array<{ atespace: string; name: string; uid: string; version: string }>;
     deletedTemplates?: Array<{ atespace: string; name: string }>;
+    onResume?: (
+      actor: NativeActor,
+      save: (actor: NativeActor) => void,
+    ) => Promise<NativeActor | undefined> | NativeActor | undefined;
   } = {},
 ) {
   const spaces = new Map<string, Map<string, Record<string, unknown>>>();
@@ -651,6 +746,10 @@ export function createMockSubstrateStore(
     }
     if (method === "ResumeActor") {
       const actor = nativeActor.parse(objects.get(key));
+      if (opts.onResume) {
+        const handled = await opts.onResume(actor, (next) => objects.set(key, next));
+        if (handled) return { actor: structuredClone(handled) };
+      }
       actor.metadata.version = String(Number(actor.metadata.version) + 1);
       if (opts.crashActorName && actor.metadata.name === opts.crashActorName) {
         actor.status = {
@@ -733,4 +832,218 @@ export function createMockSubstrateStore(
     throw new Error(`Unexpected ${method}`);
   };
   return { bucket, creates, methods, call };
+}
+
+export interface MockBrowserSubstrateResource {
+  metadata: { name: string; atespace: string; uid: string; version: string; createTime: string };
+  resources?: { limits?: { cpuMillicores?: string; memoryBytes?: string } };
+  status?: { state: string; workerAssignment?: unknown };
+  [key: string]: unknown;
+}
+
+export function createMockBrowserSubstrateRpc(
+  f: Awaited<ReturnType<typeof substrateFixture>>,
+  opts: {
+    strictDelete?: boolean;
+    validateCreateActor?: boolean;
+  } = {},
+) {
+  const sql = f.database.client;
+  const templates = new Map<string, MockBrowserSubstrateResource>();
+  const actors = new Map<string, MockBrowserSubstrateResource>();
+  const calls: Array<{ method: string; input: Record<string, unknown> }> = [];
+  const tweaks: {
+    before?: ((method: string, input: Record<string, unknown>) => Promise<void>) | undefined;
+    actorStateAfterResume?: ((name: string) => string | undefined) | undefined;
+  } = {};
+  const clock = async () => {
+    const [row] = await sql<{ at: string }[]>`SELECT clock_timestamp()::text AS at`;
+    return new Date(row?.at ?? Date.now()).toISOString();
+  };
+  const rpc: SubstrateCall = async (method, rawInput) => {
+    const input = (rawInput ?? {}) as Record<string, unknown>;
+    await tweaks.before?.(method, input);
+    calls.push({ method, input: structuredClone(input) });
+    const actorRef = input["actor"] as { name?: string; metadata?: { name?: string } } | undefined;
+    const tplRef = input["actorTemplate"] as
+      | { name?: string; metadata?: { name?: string } }
+      | undefined;
+    const name =
+      actorRef?.name ?? actorRef?.metadata?.name ?? tplRef?.name ?? tplRef?.metadata?.name ?? "";
+    if (method === "GetAtespace") return structuredClone(f.space);
+    if (method === "GetActorEgressPolicy") {
+      return {
+        metadata: {
+          name: "default",
+          atespace: f.atespace,
+          uid: crypto.randomUUID(),
+          version: "1",
+          createTime: await clock(),
+        },
+        rules: [{ tlsPassthrough: { hostnames: ["kabiro.test"], ports: { numbers: [443] } } }],
+      };
+    }
+    if (method === "GetActorTemplate") {
+      const value =
+        templates.get(name) ?? (name === f.template.metadata.name ? f.template : undefined);
+      if (!value) throw new SubstrateRPCError("NotFound", `template ${name} absent`);
+      return structuredClone(value);
+    }
+    if (method === "CreateActorTemplate") {
+      const incoming = input["actorTemplate"] as Record<string, unknown>;
+      const meta = incoming["metadata"] as { name: string; atespace: string };
+      const created: MockBrowserSubstrateResource = {
+        ...incoming,
+        metadata: { ...meta, uid: crypto.randomUUID(), version: "1", createTime: await clock() },
+      };
+      templates.set(meta.name, created);
+      return structuredClone(created);
+    }
+    if (method === "DeleteActorTemplate" || method === "DeleteActor") {
+      const store = method === "DeleteActor" ? actors : templates;
+      const current = store.get(name);
+      if (!current) throw new SubstrateRPCError("NotFound", `${name} absent`);
+      if (opts.strictDelete) {
+        const delOpts = input["options"] as { uid?: string; version?: string } | undefined;
+        if (delOpts?.uid !== current.metadata.uid || delOpts?.version !== current.metadata.version)
+          throw new Error(`Strict ${method} preconditions failed for ${name}`);
+      }
+      store.delete(name);
+      return {};
+    }
+    if (method === "GetActor") {
+      const value = actors.get(name);
+      if (!value) throw new SubstrateRPCError("NotFound", `actor ${name} absent`);
+      return structuredClone(value);
+    }
+    if (method === "CreateActor") {
+      const incoming = input["actor"] as Record<string, unknown>;
+      if (opts.validateCreateActor && ("spec" in incoming || !incoming["actorTemplate"]))
+        throw new Error('proto: unknown field "spec" or missing "actorTemplate" on CreateActor');
+      const meta = incoming["metadata"] as { name: string; atespace: string };
+      const created: MockBrowserSubstrateResource = !/^(?:browser|preview-browser)-/.test(meta.name)
+        ? ((await f.createdActor()) as unknown as MockBrowserSubstrateResource)
+        : {
+            ...incoming,
+            metadata: {
+              ...meta,
+              uid: crypto.randomUUID(),
+              version: "1",
+              createTime: await clock(),
+            },
+            status: { state: "ACTOR_STATE_SUSPENDED" },
+          };
+      actors.set(meta.name, created);
+      return structuredClone(created);
+    }
+    if (method === "ResumeActor") {
+      const current = actors.get(name);
+      if (!current) throw new SubstrateRPCError("NotFound", `actor ${name} absent`);
+      current.metadata.version = String(Number(current.metadata.version) + 1);
+      current.status = {
+        state: tweaks.actorStateAfterResume?.(name) ?? "ACTOR_STATE_RUNNING",
+        workerAssignment: { sandboxRuntime: f.config.runtime },
+      };
+      return { actor: structuredClone(current) };
+    }
+    throw new Error(`Unexpected Substrate RPC: ${method}`);
+  };
+  return { rpc, templates, actors, calls, tweaks };
+}
+
+export async function prepareSubstrateBrowserRuntime(
+  f: Awaited<ReturnType<typeof substrateFixture>>,
+  rpc: SubstrateCall,
+  opts: {
+    modelId: string;
+    sessionPrefix: string;
+    promptText: string;
+    sessionTitle: string;
+  },
+) {
+  const sql = f.database.client;
+  await f.controller(rpc);
+  const [provision] = await sql<{ configuration: Record<string, unknown> }[]>`
+    SELECT provision_intent->'configuration' AS configuration FROM kabiro.runtime_attempt WHERE workspace_id=${f.workspaceID} AND provision_intent IS NOT NULL`;
+  if (!provision) throw new Error("Workspace provision missing");
+  const { projectID: _project, ...configuration } = provision.configuration;
+  const installation = substrateInstallationConfiguration(configuration);
+  const store = createAgentTurnStore(f.database);
+  const [approval] = await sql<{ revision: string }[]>`
+    SELECT ticket.approved_requirement_revision_id AS revision FROM kabiro.change change
+    JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id AND ticket.approved_requirement_revision_id=change.approved_requirement_revision_id WHERE change.id=${f.changeID}`;
+  if (!approval) throw new Error("Requirement approval missing");
+
+  const admitTurn = async (runtimeReady: boolean) => {
+    const { turn } = await store.admit(
+      {
+        kind: "change-start",
+        commandId: crypto.randomUUID(),
+        projectId: f.projectID,
+        ticketId: f.ticketID,
+        changeId: f.changeID,
+        createdBy: f.userID,
+        conversationId: null,
+      },
+      {
+        mode: "build",
+        modelId: opts.modelId,
+        skillRevisionIds: [],
+        requiredSkillRevisionIds: [],
+        conversationVersion: null,
+        requirementRevisionId: approval.revision,
+      },
+    );
+    const agentSessionID = `${opts.sessionPrefix}_${turn.id.replaceAll("-", "")}`;
+    await sql`UPDATE kabiro.agent_turn
+      SET coding_session_id=${agentSessionID},coding_prompt_id=${`msg_${turn.id.replaceAll("-", "")}`},coding_runtime_attempt_id=${runtimeReady ? f.attemptID : null},
+        meta=meta || jsonb_build_object('codingPromptText',${opts.promptText}::text,'codingBootstrap',true,'codingSessionTitle',${opts.sessionTitle}::text,'codingIntentCreatedAt',COALESCE(meta->>'codingIntentCreatedAt',now()::text))
+      WHERE id=${turn.id} AND change_id=${f.changeID}`;
+    const claimed = await store.claimPending(turn.id);
+    if (!claimed?.ownerToken) throw new Error("Turn lease missing");
+    if (runtimeReady) {
+      await sql`UPDATE kabiro.change SET
+        session_runtime_attempt_id=${f.attemptID},opencode_session_id=${agentSessionID},session_state='starting',session_created_by=COALESCE(session_created_by,${f.userID}),session_updated_at=now(),session_active_turn_id=${turn.id},
+        meta=meta || jsonb_build_object('sessionCreatedAt', COALESCE(meta->>'sessionCreatedAt', now()::text), 'sessionNativeSessionConfirmedAt', COALESCE(meta->>'sessionNativeSessionConfirmedAt', now()::text))
+        WHERE id=${f.changeID}`;
+      await store.beginDispatch(turn.id, claimed.ownerToken);
+    }
+    return { turn, ownerToken: claimed.ownerToken, agentSessionID };
+  };
+
+  const bindReadyTurn = async (
+    turn: { id: string },
+    ownerToken: string,
+    agentSessionID: string,
+  ) => {
+    await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${f.attemptID}`;
+    await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${turn.id}`;
+    await sql`UPDATE kabiro.change SET
+      session_runtime_attempt_id=${f.attemptID},opencode_session_id=${agentSessionID},session_state='starting',session_created_by=${f.userID},session_updated_at=now(),session_active_turn_id=${turn.id},
+      meta=meta || jsonb_build_object('sessionCreatedAt', now()::text, 'sessionNativeSessionConfirmedAt', now()::text)
+      WHERE id=${f.changeID}`;
+    return store.beginDispatch(turn.id, ownerToken);
+  };
+
+  const wireHubAppInspection = (fixedTurnId?: string) => {
+    f.hub.hasAppChannel = (_attempt, name) => name === "app";
+    f.hub.parentOperation = async (_attempt, op, beforeSend) => {
+      await beforeSend?.(() => {});
+      const req = JSON.parse(String(op["data"]));
+      return {
+        data: JSON.stringify({
+          sessionId: req.sessionId,
+          turnId: fixedTurnId ?? req.turnId,
+          runtimeAttemptId: f.attemptID,
+          generation: 1,
+          app: req.call.arguments.app,
+          headCommit: "a".repeat(40),
+          workingTreeModified: false,
+          observedAt: new Date().toISOString(),
+        }),
+      };
+    };
+  };
+
+  return { installation, admitTurn, bindReadyTurn, wireHubAppInspection };
 }

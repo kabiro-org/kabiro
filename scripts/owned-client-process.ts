@@ -203,32 +203,3 @@ export async function run(command: string[], options: RunOptions = {}): Promise<
   const result = await runBytes(command, options);
   return { ...result, stdout: new TextDecoder().decode(result.stdout) };
 }
-
-// Streams one command's output into another's input without holding it in memory.
-export async function pipe(source: string[], sink: string[], signal?: AbortSignal) {
-  signal?.throwIfAborted();
-  const reader = Bun.spawn(source, { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-  const children: OwnedChild[] = [reader];
-  const cleanup = cancellation(children, signal);
-  try {
-    const writer = Bun.spawn(sink, { stdin: reader.stdout, stdout: "pipe", stderr: "pipe" });
-    children.push(writer);
-    const [readerError, writerOut, writerError, readerCode, writerCode] = await Promise.all([
-      new Response(reader.stderr).text(),
-      new Response(writer.stdout).text(),
-      new Response(writer.stderr).text(),
-      reader.exited,
-      writer.exited,
-    ]);
-    signal?.throwIfAborted();
-    if (readerCode !== 0 || writerCode !== 0)
-      throw new Error(
-        `${source.slice(0, 5).join(" ")} | ${sink.slice(0, 5).join(" ")} failed (${readerCode}/${writerCode}): ${(readerError + writerError).trim().split("\n").slice(-3).join(" | ")}`,
-      );
-    return writerOut;
-  } finally {
-    cleanup.stop();
-    await Promise.allSettled(children.map((child) => child.exited));
-    cleanup.detach();
-  }
-}

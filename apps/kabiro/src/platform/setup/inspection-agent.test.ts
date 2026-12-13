@@ -1,11 +1,32 @@
 import { expect, test } from "bun:test";
+import { z } from "zod";
+import { SystemContractError } from "#domain/system-contract";
+import { createForgejoClient, ForgeAmbiguousWriteError, ForgeConflictError } from "#forge/forge";
+import { SubstrateProjectTemplateError } from "#runtime-kubernetes/substrate-project-template";
 import { getKabiroMastraRuntime } from "../../agents/mastra/api";
 import {
   knownModelRejection,
+  ModelExecutionBoundError,
   nativeAgentPolicy,
   nativeStepGuard,
 } from "../../agents/models/execution-policy";
 import { modelProviderOptions, nativeModel } from "../../agents/models/native";
+import { readableCodePath } from "../../planning/knowledge/code-read";
+import { CommandError } from "../../shared/command-error";
+import {
+  SetupConfigurationError,
+  setupConfigurationFeedback,
+  setupInspectionTimeoutMS,
+  validateSetupProposal,
+} from "./configuration";
+import {
+  createSetupInspection,
+  formatInspectionFailure,
+  prioritizeSetupPaths,
+  readableSetupSource,
+  type SetupInspectionRecord,
+  setupPathPriority,
+} from "./inspection";
 import {
   inspectConfiguration as runInspectConfiguration,
   type SetupInspectionInput,
@@ -267,6 +288,9 @@ test("inspection prompts, sequential reads, step reservation for final output, a
       expect(loaded).toEqual(paths);
       expect(requests).toBe(5);
       expect(systemPrompt).not.toContain("/workspace/project");
+      expect(systemPrompt).not.toContain(
+        "Read at least one actual repository file before finalizing a correction",
+      );
       for (const expected of [
         "<source-mount>/project, not the mount itself",
         "non-root UID/GID 1000",
@@ -277,6 +301,12 @@ test("inspection prompts, sequential reads, step reservation for final output, a
         'run: test "$(git rev-parse HEAD)"',
         "run: REPLACE_WITH_EXISTING_CHECK_COMMAND",
         "Never add capabilities, privileged mode, host namespaces, infrastructure sockets or bind mounts outside the checkout",
+        "agent, ide, terminal, verification",
+        "autoStart?: boolean",
+        "volumes[].image",
+        "ImageVolumeSource",
+        "/tmp/kabiro-cache",
+        "prefetchedFiles",
       ])
         expect(systemPrompt).toContain(expected);
     },
@@ -504,3 +534,839 @@ test.each([
     },
   );
 });
+
+test.each([
+  { path: ".env.example", allowed: true },
+  { path: ".env.sample", allowed: true },
+  { path: ".env.template", allowed: true },
+  { path: "apps/web/.env.example", allowed: true },
+  { path: "services/api/.env.TEMPLATE", allowed: true },
+  { path: "packages/auth/.env.Sample", allowed: true },
+  { path: ".env", allowed: false },
+  { path: ".env.local", allowed: false },
+  { path: ".env.production", allowed: false },
+  { path: ".env.development", allowed: false },
+  { path: "apps/web/.env", allowed: false },
+  { path: "apps/web/.env.local", allowed: false },
+  { path: ".env.example.local", allowed: false },
+  { path: ".env.d/.env.example", allowed: false },
+  { path: "node_modules/pkg/.env.example", allowed: false },
+  { path: "secrets/.env.example", allowed: false },
+  { path: "../.env.example", allowed: false },
+  { path: ".kabiro/.env.example", allowed: false },
+  { path: "Dockerfile.pem", allowed: false },
+  { path: "infra/Dockerfile.key", allowed: false },
+])(
+  "readableSetupSource allows safe env templates and blocks secrets: $path",
+  ({ path, allowed }) => {
+    expect(readableSetupSource(path, readableCodePath)).toBe(allowed);
+  },
+);
+
+test("prioritizeSetupPaths keeps high-signal manifests ahead of deep source files", () => {
+  const deepFiles = Array.from({ length: 2100 }, (_, i) => `src/features/mod-${i}/index.ts`);
+  const highSignal = [
+    "apps/web/package.json",
+    ".github/workflows/ci.yml",
+    ".env.example",
+    "Dockerfile",
+    "README.md",
+    "Cargo.toml",
+    "go.mod",
+    "pyproject.toml",
+    "pnpm-workspace.yaml",
+    "package.json",
+    ".kabiro/system.json",
+  ];
+  const prioritized = prioritizeSetupPaths([...deepFiles, ...highSignal]);
+  const indexSlice = prioritized.slice(0, 2000);
+  expect(prioritized[0]).toBe(".kabiro/system.json");
+  expect([
+    setupPathPriority(".kabiro/system.json"),
+    setupPathPriority("package.json"),
+    setupPathPriority("README.md"),
+    setupPathPriority(".github/workflows/ci.yml"),
+    setupPathPriority("apps/web/package.json"),
+    setupPathPriority("src/features/mod-0/index.ts"),
+  ]).toEqual([0, 1, 2, 3, 4, 6]);
+  for (const path of highSignal) {
+    expect(indexSlice).toContain(path);
+    expect(prioritized.indexOf(path)).toBeLessThan(
+      prioritized.indexOf("src/features/mod-0/index.ts"),
+    );
+  }
+});
+
+test("prefetchedFiles settles discovery in one step and avoids duplicate reads", async () => {
+  let requests = 0;
+  let diskReads = 0;
+  let sawPrefetched = false;
+  const proposal = {
+    purpose: "Fast single-step app from prefetched manifests",
+    services: [{ name: "Web", description: "Node web app", port: 3000 }],
+    uncertainty: [],
+    questions: [{ id: "image", question: "Which prepared work image digest should Kabiro use?" }],
+    files: [],
+  };
+  await withMockProvider(
+    async (request) => {
+      const body = (await request.json()) as ChatBody;
+      requests++;
+      const userText = roleText(body.messages, "user");
+      sawPrefetched ||=
+        userText.includes('"prefetchedFiles"') && userText.includes("node index.js");
+      return chatResponse(
+        `prefetch-${requests}`,
+        { role: "assistant", content: JSON.stringify(proposal) },
+        body.stream,
+      );
+    },
+    async (baseURL) => {
+      const result = await inspectConfiguration({
+        modelID: "owned-model",
+        connection: { baseURL, apiKey: "owned-prefetch-test" },
+        signal: AbortSignal.timeout(5000),
+        paths: ["package.json", "README.md"],
+        existingConfiguration: [],
+        prefetchedFiles: [
+          { path: "package.json", content: '{"scripts":{"start":"node index.js"}}' },
+        ],
+        read: async () => {
+          diskReads++;
+          return "{}";
+        },
+      });
+      expect(result).toEqual(proposal);
+      expect(requests).toBe(1);
+      expect(diskReads).toBe(0);
+      expect(sawPrefetched).toBe(true);
+    },
+  );
+});
+
+test.each([
+  { name: "repairs invalid proposal in one automatic turn", fixOnRepair: true },
+  { name: "fails cleanly when repair also fails validation", fixOnRepair: false },
+])("in-loop validation repair: $name", async ({ fixOnRepair }) => {
+  const digest = "a".repeat(64);
+  const validFiles = [
+    {
+      path: ".kabiro/actor-template.json",
+      content: JSON.stringify({
+        containers: [
+          {
+            name: "work",
+            image: `registry.example.test/work@sha256:${digest}`,
+            volumeMounts: [{ name: "source", mountPath: "/workspace" }],
+          },
+        ],
+        volumes: [{ name: "source", durableDir: {} }],
+      }),
+    },
+    {
+      path: ".kabiro/system.json",
+      content: JSON.stringify({
+        version: 1,
+        primaryApp: "web",
+        apps: [
+          { id: "web", label: "Web", command: ["bun", "run", "dev"], port: 3000, healthPath: "/" },
+        ],
+      }),
+    },
+    {
+      path: ".forgejo/workflows/kabiro-verification.yml",
+      content:
+        "on: pull_request\njobs:\n  verify:\n    runs-on: kabiro-verification\n    steps:\n      - run: bun test\n",
+    },
+  ];
+  const brokenProposal = {
+    purpose: "App with reserved app ID",
+    services: [{ name: "web", description: "Web", port: 3000 }],
+    uncertainty: [],
+    questions: [],
+    files: validFiles.map((file) =>
+      file.path === ".kabiro/system.json"
+        ? {
+            ...file,
+            content: JSON.stringify({
+              version: 1,
+              primaryApp: "agent",
+              apps: [
+                {
+                  id: "agent",
+                  label: "Agent",
+                  command: ["bun", "run", "dev"],
+                  port: 3000,
+                  healthPath: "/",
+                },
+              ],
+            }),
+          }
+        : file,
+    ),
+  };
+  const validProposal = { ...brokenProposal, files: validFiles };
+  let requests = 0;
+  let repairSawFeedback = false;
+
+  await withMockProvider(
+    async (request) => {
+      const body = (await request.json()) as ChatBody;
+      requests++;
+      const userText = roleText(body.messages, "user");
+      if (requests === 2) {
+        repairSawFeedback =
+          userText.includes("reserved by Kabiro") && userText.includes('"previousProposal"');
+      }
+      const out = requests === 1 ? brokenProposal : fixOnRepair ? validProposal : brokenProposal;
+      return chatResponse(
+        `repair-${requests}`,
+        { role: "assistant", content: JSON.stringify(out) },
+        body.stream,
+      );
+    },
+    async (baseURL) => {
+      const run = inspectConfiguration({
+        modelID: "owned-model",
+        connection: { baseURL, apiKey: "owned-repair-test" },
+        signal: AbortSignal.timeout(5000),
+        paths: ["package.json"],
+        existingConfiguration: [],
+        prefetchedFiles: [{ path: "package.json", content: '{"name":"demo"}' }],
+        validateProposal: (output) => validateSetupProposal(output, []),
+        read: async () => '{"name":"demo"}',
+      });
+      if (fixOnRepair) {
+        expect(await run).toEqual(validProposal);
+        expect(requests).toBe(2);
+        expect(repairSawFeedback).toBe(true);
+      } else {
+        await expect(run).rejects.toThrow("reserved by Kabiro");
+        expect(requests).toBe(2);
+        expect(repairSawFeedback).toBe(true);
+      }
+    },
+  );
+});
+
+test("transient read errors are evicted from cache and do not consume a file slot", async () => {
+  let requests = 0;
+  let readAttempts = 0;
+  let observedContent = false;
+  const proposal = {
+    purpose: "Recovered after transient read error",
+    services: [],
+    uncertainty: [],
+    questions: [{ id: "port", question: "Which port?" }],
+    files: [],
+  };
+  await withMockProvider(
+    async (request) => {
+      const body = (await request.json()) as ChatBody;
+      requests++;
+      const serialized = JSON.stringify(body.messages);
+      observedContent ||= serialized.includes("recovered-file-body");
+      const msg: AssistantMsg =
+        requests <= 2
+          ? { role: "assistant", tool_calls: [readCall(`retry-read-${requests}`, "package.json")] }
+          : { role: "assistant", content: JSON.stringify(proposal) };
+      return chatResponse(`evict-${requests}`, msg, body.stream);
+    },
+    async (baseURL) => {
+      const result = await inspectConfiguration({
+        modelID: "owned-model",
+        connection: { baseURL, apiKey: "owned-evict-test" },
+        signal: AbortSignal.timeout(5000),
+        paths: ["package.json"],
+        existingConfiguration: [],
+        read: async () => {
+          readAttempts++;
+          if (readAttempts === 1) throw new Error("Transient forge glitch");
+          return "recovered-file-body";
+        },
+      });
+      expect(result).toEqual(proposal);
+      expect(readAttempts).toBe(2);
+      expect(observedContent).toBe(true);
+    },
+  );
+});
+
+test.each([
+  { status: 429, shouldRetry: true },
+  { status: 502, shouldRetry: true },
+  { status: 503, shouldRetry: true },
+  { status: 400, shouldRetry: false },
+])(
+  "transient LLM HTTP $status retry behavior (shouldRetry=$shouldRetry)",
+  async ({ status, shouldRetry }) => {
+    let requests = 0;
+    const proposal = {
+      purpose: "Recovered after transient HTTP error",
+      services: [],
+      uncertainty: [],
+      questions: [{ id: "port", question: "Which port?" }],
+      files: [],
+    };
+    await withMockProvider(
+      async (request) => {
+        const body = (await request.json()) as ChatBody;
+        requests++;
+        if (requests === 1) {
+          return Response.json({ error: { message: `HTTP ${status}` } }, { status });
+        }
+        return chatResponse(
+          `transient-${requests}`,
+          { role: "assistant", content: JSON.stringify(proposal) },
+          body.stream,
+        );
+      },
+      async (baseURL) => {
+        const run = inspectConfiguration({
+          modelID: "owned-model",
+          connection: { baseURL, apiKey: "owned-transient-test" },
+          signal: AbortSignal.timeout(5000),
+          paths: ["package.json"],
+          existingConfiguration: [],
+          prefetchedFiles: [{ path: "package.json", content: '{"name":"demo"}' }],
+          read: async () => '{"name":"demo"}',
+        });
+        if (shouldRetry) {
+          expect(await run).toEqual(proposal);
+          expect(requests).toBe(2);
+        } else {
+          await expect(run).rejects.toThrow();
+          expect(requests).toBe(1);
+        }
+      },
+    );
+  },
+);
+
+test.each([
+  {
+    name: "ZodError",
+    cause: new z.ZodError([
+      {
+        code: "custom",
+        path: ["files", 0, "path"],
+        message: "Invalid path",
+      },
+    ]),
+    expectContains: "Proposed setup output was invalid at files.0.path: Invalid path",
+    feedsRetry: true,
+  },
+  {
+    name: "SetupConfigurationError (workflow)",
+    cause: new SetupConfigurationError("workflow", "Configuration is invalid YAML"),
+    expectContains: "Proposed verification workflow was invalid (Configuration is invalid YAML)",
+    feedsRetry: true,
+  },
+  {
+    name: "SetupConfigurationError (required)",
+    cause: new SetupConfigurationError("required", "missing required files"),
+    expectContains: "The proposal omitted required configuration.",
+    feedsRetry: true,
+  },
+  {
+    name: "SystemContractError",
+    cause: new SystemContractError(
+      ".kabiro/system.json is invalid at apps.0.id: App id is reserved by Kabiro",
+    ),
+    expectContains: "Proposed System Contract was invalid",
+    feedsRetry: true,
+  },
+  {
+    name: "SubstrateProjectTemplateError",
+    cause: new SubstrateProjectTemplateError("Project ActorTemplate must be valid JSON"),
+    expectContains: "Proposed ActorTemplate was invalid",
+    feedsRetry: true,
+  },
+  {
+    name: "ModelExecutionBoundError (input)",
+    cause: new ModelExecutionBoundError("input"),
+    expectContains: "exceeded the model input size limit",
+    feedsRetry: false,
+  },
+  {
+    name: "ModelExecutionBoundError (requests)",
+    cause: new ModelExecutionBoundError("requests"),
+    expectContains: "reached the model request limit",
+    feedsRetry: false,
+  },
+  {
+    name: "Wrapped TimeoutError",
+    cause: new Error("outer", { cause: new DOMException("timed out", "TimeoutError") }),
+    expectContains: "Inspection timed out.",
+    feedsRetry: false,
+  },
+  {
+    name: "CommandError",
+    cause: new CommandError("conflict", "Source changed"),
+    expectContains: "Source changed",
+    feedsRetry: false,
+  },
+])(
+  "formatInspectionFailure and setupConfigurationFeedback: $name",
+  ({ cause, expectContains, feedsRetry }) => {
+    expect(setupInspectionTimeoutMS).toBe(120_000);
+    const formatted = formatInspectionFailure(cause, undefined);
+    expect(formatted).toContain(expectContains);
+    expect(setupConfigurationFeedback(formatted)).toBe(feedsRetry ? formatted : undefined);
+  },
+);
+
+function createFakeInspectionDatabase(initial: {
+  projectId: string;
+  repositoryUrl: string;
+  defaultBranch: string;
+  inspections: SetupInspectionRecord[];
+  setupReadiness?: Record<string, { state: string }>;
+}) {
+  let setupState: Record<string, unknown> = { inspections: initial.inspections };
+  const setupReadiness = initial.setupReadiness ?? {};
+
+  const db = {
+    select(fields: Record<string, unknown>) {
+      return {
+        from() {
+          const buildRow = () => {
+            const row: Record<string, unknown> = {};
+            if ("id" in fields) row["id"] = initial.projectId;
+            if ("url" in fields) row["url"] = initial.repositoryUrl;
+            if ("branch" in fields) row["branch"] = initial.defaultBranch;
+            if ("setupState" in fields) row["setupState"] = setupState;
+            if ("setupReadiness" in fields) row["setupReadiness"] = setupReadiness;
+            return row;
+          };
+          const query = {
+            where() {
+              const rows = [buildRow()];
+              const result = Promise.resolve(rows) as Promise<Record<string, unknown>[]> & {
+                for: () => Promise<Record<string, unknown>[]>;
+              };
+              result.for = () => Promise.resolve(rows);
+              return result;
+            },
+          };
+          return query;
+        },
+      };
+    },
+    update() {
+      return {
+        set(values: { setupState?: Record<string, unknown> }) {
+          if (values.setupState) setupState = values.setupState;
+          return {
+            where: () => Promise.resolve([]),
+          };
+        },
+      };
+    },
+    execute: () => Promise.resolve([]),
+  };
+
+  const txClient = {
+    unsafe: async (query: string, params: unknown[] = []) => {
+      if (query.trimStart().startsWith("update ")) {
+        const nextRaw = params[0];
+        setupState =
+          typeof nextRaw === "string"
+            ? (JSON.parse(nextRaw) as Record<string, unknown>)
+            : (nextRaw as Record<string, unknown>);
+        return [];
+      }
+      return [];
+    },
+  };
+  const unsafeWithValues = (query: string, params: unknown[] = []) => {
+    const base = Object.assign(txClient.unsafe(query, params), {
+      values: async () => {
+        if (query.toLowerCase().includes("setup_state")) return [[setupState]];
+        return [];
+      },
+    });
+    return base;
+  };
+  const fakeSql = {
+    begin: async <T>(fn: (tx: unknown) => Promise<T>) => fn({ unsafe: unsafeWithValues }),
+  };
+
+  return {
+    database: { client: fakeSql, db } as unknown as Parameters<
+      typeof createSetupInspection
+    >[0]["database"],
+    getInspections: () => (setupState["inspections"] as SetupInspectionRecord[]) ?? [],
+  };
+}
+
+test.each([
+  {
+    name: "ForgeConflictError with unmerged branch transitions confirming -> failed",
+    throwError: () => new ForgeConflictError("Main branch changed before initial setup merge"),
+    headAfterError: "1".repeat(40),
+    expectedState: "failed" as const,
+  },
+  {
+    name: "Non-ambiguous 422 HTTP error with unmerged branch transitions confirming -> failed",
+    throwError: () => Object.assign(new Error("Unprocessable"), { status: 422 }),
+    headAfterError: "1".repeat(40),
+    expectedState: "failed" as const,
+  },
+  {
+    name: "ForgeAmbiguousWriteError stays confirming for idempotent retry",
+    throwError: () => new ForgeAmbiguousWriteError("Lost merge reply"),
+    headAfterError: "1".repeat(40),
+    expectedState: "confirming" as const,
+  },
+])("confirm() deadlock handling: $name", async ({ throwError, headAfterError, expectedState }) => {
+  const projectId = crypto.randomUUID();
+  const userId = crypto.randomUUID();
+  const inspectionId = crypto.randomUUID();
+  const sourceCommit = "1".repeat(40);
+  const setupCommit = "2".repeat(40);
+  const now = new Date().toISOString();
+  const fakeDb = createFakeInspectionDatabase({
+    projectId,
+    repositoryUrl: "https://forge.test/owned/demo",
+    defaultBranch: "main",
+    inspections: [
+      {
+        id: inspectionId,
+        projectId,
+        sourceCommit,
+        state: "proposal",
+        output: {
+          purpose: "Demo app",
+          services: [],
+          uncertainty: [],
+          questions: [],
+          files: [
+            {
+              path: ".forgejo/workflows/kabiro-verification.yml",
+              content:
+                "on: pull_request\njobs:\n  verify:\n    runs-on: kabiro-verification\n    steps:\n      - run: bun test\n",
+            },
+          ],
+        },
+        failure: null,
+        modelId: "owned-model",
+        connectionId: null,
+        connectionVersion: null,
+        parentId: null,
+        answers: {},
+        createdBy: userId,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null,
+      },
+    ],
+  });
+
+  let defaultBranchCalls = 0;
+  let branchHead = sourceCommit;
+  const forge = createForgejoClient({
+    apiURL: "https://forge.test/api/v1/",
+    token: "unused",
+    fetch: async () => {
+      throw new Error("Unexpected raw fetch");
+    },
+  });
+  forge.getDefaultBranch = async () => {
+    defaultBranchCalls++;
+    return { name: "main", headSha: branchHead };
+  };
+  forge.getBranch = async (_repo, branch) =>
+    branch === "main"
+      ? { name: "main", headSha: branchHead }
+      : { name: branch, headSha: setupCommit };
+  forge.ensureDefaultBranchProtection = async () => {};
+  forge.protectSetupWorkflow = async () => {};
+  forge.applySetupFiles = async () => setupCommit;
+  forge.ensurePullRequest = async (i) => ({
+    number: 1,
+    url: "https://forge.test/owned/demo/pulls/1",
+    state: "open",
+    merged: false,
+    baseBranch: i.baseBranch,
+    baseSha: sourceCommit,
+    headBranch: i.headBranch,
+    headSha: setupCommit,
+  });
+  forge.mergeInitialSetupWorkflow = async () => {
+    branchHead = headAfterError;
+    throw throwError();
+  };
+
+  const inspection = createSetupInspection({
+    database: fakeDb.database,
+    forge,
+    forgeURL: "https://forge.test",
+    forgeOwner: "owned",
+    isReadableCodePath: readableCodePath,
+    resolveForgeSource: () => ({ owner: "owned", name: "demo" }),
+    model: async () => ({ modelID: "owned-model", connectionID: null, connectionVersion: null }),
+    connection: async () => ({ apiKey: "unused" }),
+    ready: async () => {},
+    generate: async () => {
+      throw new Error("unused");
+    },
+    access: {
+      requireProject: async () => ({ role: "developer", manageProject: true }),
+    } as unknown as NonNullable<Parameters<typeof createSetupInspection>[0]["access"]>,
+  });
+
+  await expect(inspection.confirm(projectId, userId, inspectionId)).rejects.toThrow();
+  expect(defaultBranchCalls).toBe(0);
+  const updated = fakeDb.getInspections()[0];
+  expect(updated?.state).toBe(expectedState);
+  if (expectedState === "failed") {
+    expect(updated?.failure).toBeTruthy();
+  }
+});
+
+test("confirm() avoids duplicate protectSetupWorkflow and stop() unlocks confirming when unmerged", async () => {
+  const projectId = crypto.randomUUID();
+  const userId = crypto.randomUUID();
+  const confirmId = crypto.randomUUID();
+  const stopId = crypto.randomUUID();
+  const sourceCommit = "1".repeat(40);
+  const setupCommit = "2".repeat(40);
+  const now = new Date().toISOString();
+
+  // 1. Happy path with workflow: protectSetupWorkflow must not be called a second time.
+  const happyDb = createFakeInspectionDatabase({
+    projectId,
+    repositoryUrl: "https://forge.test/owned/demo",
+    defaultBranch: "main",
+    inspections: [
+      {
+        id: confirmId,
+        projectId,
+        sourceCommit,
+        state: "proposal",
+        output: {
+          purpose: "Demo app",
+          services: [],
+          uncertainty: [],
+          questions: [],
+          files: [
+            {
+              path: ".forgejo/workflows/kabiro-verification.yml",
+              content:
+                "on: pull_request\njobs:\n  verify:\n    runs-on: kabiro-verification\n    steps:\n      - run: bun test\n",
+            },
+          ],
+        },
+        failure: null,
+        modelId: "owned-model",
+        connectionId: null,
+        connectionVersion: null,
+        parentId: null,
+        answers: {},
+        createdBy: userId,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null,
+      },
+    ],
+  });
+  let protectCalls = 0;
+  let defaultBranchCalls = 0;
+  let readyCalls = 0;
+  const forge = createForgejoClient({
+    apiURL: "https://forge.test/api/v1/",
+    token: "unused",
+    fetch: async () => {
+      throw new Error("Unexpected raw fetch");
+    },
+  });
+  forge.getDefaultBranch = async () => {
+    defaultBranchCalls++;
+    return { name: "main", headSha: sourceCommit };
+  };
+  forge.getBranch = async () => ({ name: "main", headSha: sourceCommit });
+  forge.ensureDefaultBranchProtection = async () => {};
+  forge.protectSetupWorkflow = async () => {
+    protectCalls++;
+  };
+  forge.applySetupFiles = async () => setupCommit;
+  forge.ensurePullRequest = async (i) => ({
+    number: 1,
+    url: "https://forge.test/owned/demo/pulls/1",
+    state: "open",
+    merged: false,
+    baseBranch: i.baseBranch,
+    baseSha: sourceCommit,
+    headBranch: i.headBranch,
+    headSha: setupCommit,
+  });
+  forge.mergeInitialSetupWorkflow = async (_r, _p, commit, branch) => ({
+    name: branch,
+    headSha: commit,
+  });
+
+  const happyInspection = createSetupInspection({
+    database: happyDb.database,
+    forge,
+    forgeURL: "https://forge.test",
+    forgeOwner: "owned",
+    isReadableCodePath: readableCodePath,
+    resolveForgeSource: () => ({ owner: "owned", name: "demo" }),
+    model: async () => ({ modelID: "owned-model", connectionID: null, connectionVersion: null }),
+    connection: async () => ({ apiKey: "unused" }),
+    ready: async () => {
+      readyCalls++;
+    },
+    generate: async () => {
+      throw new Error("unused");
+    },
+    access: {
+      requireProject: async () => ({ role: "developer", manageProject: true }),
+    } as unknown as NonNullable<Parameters<typeof createSetupInspection>[0]["access"]>,
+  });
+  const confirmed = await happyInspection.confirm(projectId, userId, confirmId);
+  expect(confirmed?.state).toBe("confirmed");
+  expect(defaultBranchCalls).toBe(0);
+  expect(protectCalls).toBe(0);
+  expect(readyCalls).toBe(1);
+
+  // 2. stop() on a confirming record: blocked when commit landed, allowed when unmerged.
+  const stuckDb = createFakeInspectionDatabase({
+    projectId,
+    repositoryUrl: "https://forge.test/owned/demo",
+    defaultBranch: "main",
+    inspections: [
+      {
+        id: stopId,
+        projectId,
+        sourceCommit,
+        state: "confirming",
+        confirmCommit: setupCommit,
+        output: null,
+        failure: null,
+        modelId: "owned-model",
+        connectionId: null,
+        connectionVersion: null,
+        parentId: null,
+        answers: {},
+        createdBy: userId,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null,
+      },
+    ],
+  });
+  let currentMainSha = setupCommit;
+  forge.getBranch = async (_repo, branch) =>
+    branch === "main"
+      ? { name: "main", headSha: currentMainSha }
+      : { name: branch, headSha: setupCommit };
+
+  const stuckInspection = createSetupInspection({
+    database: stuckDb.database,
+    forge,
+    forgeURL: "https://forge.test",
+    forgeOwner: "owned",
+    isReadableCodePath: readableCodePath,
+    resolveForgeSource: () => ({ owner: "owned", name: "demo" }),
+    model: async () => ({ modelID: "owned-model", connectionID: null, connectionVersion: null }),
+    connection: async () => ({ apiKey: "unused" }),
+    ready: async () => {},
+    generate: async () => {
+      throw new Error("unused");
+    },
+    access: {
+      requireProject: async () => ({ role: "developer", manageProject: true }),
+    } as unknown as NonNullable<Parameters<typeof createSetupInspection>[0]["access"]>,
+  });
+  await expect(stuckInspection.stop(projectId, userId, stopId)).rejects.toThrow(
+    "Configuration was confirmed",
+  );
+  currentMainSha = sourceCommit;
+  const stopped = await stuckInspection.stop(projectId, userId, stopId);
+  expect(stopped?.state).toBe("superseded");
+});
+
+test.each([
+  { configState: "ready", expectReadyCalls: 0 },
+  { configState: "pending", expectReadyCalls: 1 },
+])(
+  "recover() skips ready() when configuration readiness is already $configState",
+  async ({ configState, expectReadyCalls }) => {
+    const projectId = crypto.randomUUID();
+    const userId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const fakeDb = createFakeInspectionDatabase({
+      projectId,
+      repositoryUrl: "https://forge.test/owned/demo",
+      defaultBranch: "main",
+      setupReadiness: { configuration: { state: configState } },
+      inspections: [
+        {
+          id: crypto.randomUUID(),
+          projectId,
+          sourceCommit: "1".repeat(40),
+          state: "confirmed",
+          output: null,
+          failure: null,
+          modelId: "owned-model",
+          connectionId: null,
+          connectionVersion: null,
+          parentId: null,
+          answers: {},
+          createdBy: userId,
+          createdAt: now,
+          updatedAt: now,
+          completedAt: now,
+        },
+        {
+          id: crypto.randomUUID(),
+          projectId,
+          sourceCommit: "2".repeat(40),
+          state: "complete",
+          output: null,
+          failure: null,
+          modelId: null,
+          connectionId: null,
+          connectionVersion: null,
+          parentId: null,
+          answers: {},
+          createdBy: userId,
+          createdAt: now,
+          updatedAt: now,
+          completedAt: now,
+        },
+      ],
+    });
+    let readyCalls = 0;
+    const forge = createForgejoClient({
+      apiURL: "https://forge.test/api/v1/",
+      token: "unused",
+      fetch: async () => {
+        throw new Error("Unexpected raw fetch");
+      },
+    });
+    const inspection = createSetupInspection({
+      database: fakeDb.database,
+      forge,
+      forgeURL: "https://forge.test",
+      forgeOwner: "owned",
+      isReadableCodePath: readableCodePath,
+      resolveForgeSource: () => ({ owner: "owned", name: "demo" }),
+      model: async () => ({ modelID: "owned-model", connectionID: null, connectionVersion: null }),
+      connection: async () => ({ apiKey: "unused" }),
+      ready: async () => {
+        readyCalls++;
+      },
+      generate: async () => {
+        throw new Error("unused");
+      },
+      access: {
+        requireProject: async () => ({ role: "developer", manageProject: true }),
+      } as unknown as NonNullable<Parameters<typeof createSetupInspection>[0]["access"]>,
+    });
+    await inspection.recover();
+    expect(readyCalls).toBe(expectReadyCalls);
+  },
+);

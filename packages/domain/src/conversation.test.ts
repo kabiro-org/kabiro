@@ -4,7 +4,6 @@ import { fixtureValue } from "../../../test/fixtures/value";
 import {
   type AgentTurnCommand,
   agentTurnAuthorityInput,
-  agentTurnBoundary,
   agentTurnCommandInput,
   assertAgentTurnAuthority,
   changeAgentPromptInput,
@@ -107,14 +106,6 @@ test("conversation, interviews, agent turns, clarification, epics, and attachmen
     ticketId: null,
     text: "Investigate",
   };
-  const other = { ...cmd, createdBy: uid() };
-  const tid = uid();
-  expect([
-    agentTurnBoundary(other) !== agentTurnBoundary(cmd),
-    agentTurnBoundary({ ...other, ticketId: tid }) === agentTurnBoundary({ ...cmd, ticketId: tid }),
-    agentTurnBoundary({ ...cmd, ticketId: tid, projectId: uid() }) !==
-      agentTurnBoundary({ ...cmd, ticketId: tid }),
-  ]).toEqual([true, true, true]);
 
   const revId = uid();
   const auth = {

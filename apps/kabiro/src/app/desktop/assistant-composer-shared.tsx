@@ -12,15 +12,19 @@ import {
 } from "../ui/client";
 import { Icon } from "../ui/icon";
 import { buildAgentHint } from "./kabiro-agent-state";
-import type {
-  AssistantPanelModel,
-  ComposerRequest,
-  InterviewReplyTarget,
-} from "./kabiro-view-models";
+import type { ComposerRequest, DesktopContext, InterviewReplyTarget } from "./kabiro-view-models";
 import { insertTicketIntoComposer } from "./orchestrator-objects";
 import { DOCK_DRAG_MIME, readDockDragPayload } from "./top-dock";
 
 export { COMPOSER_FORM_CLASS, COMPOSER_PRIMARY_BUTTON_CLASS, COMPOSER_TEXTAREA_CLASS };
+
+export const COMPOSER_INPUT_SHELL_BASE_CLASS = [
+  "agent-input-shell pointer-events-auto flex flex-col shrink-0",
+  "border border-glass-border-strong rounded-md bg-chrome [background-image:var(--glass-sheen)] shadow-float [backdrop-filter:var(--backdrop-popover)]",
+  "transition-[border-color,background-color,box-shadow] duration-[var(--duration-fast)] ease-standard",
+  "has-[textarea:focus-visible]:outline-2 has-[textarea:focus-visible]:outline-focus has-[textarea:focus-visible]:outline-offset-0",
+  "has-[textarea:focus-visible]:border-line-accent has-[textarea:focus-visible]:bg-chrome-hover has-[textarea:focus-visible]:[box-shadow:var(--shadow-float),var(--shadow-selection-ring)]",
+].join(" ");
 
 export function resizeIfMounted(element: HTMLTextAreaElement | undefined): void {
   if (element) resizeComposer(element);
@@ -30,21 +34,61 @@ function applyComposerRequestToTextarea(
   request: ComposerRequest,
   textarea: HTMLTextAreaElement,
   disabled: boolean,
+  onApplyText?: (text: string, request: ComposerRequest, textarea: HTMLTextAreaElement) => void,
 ): void {
-  if (
-    request.text &&
-    (request.replace || !textarea.value.trim()) &&
-    (!disabled || !request.replace)
-  ) {
-    textarea.value = request.text;
-    textarea.dispatchEvent(new Event("input", { bubbles: true }));
-    if (request.replace) {
-      textarea.setSelectionRange(request.text.length, request.text.length);
+  if (request.text) {
+    if (onApplyText) {
+      onApplyText(request.text, request, textarea);
+    } else if ((request.replace || !textarea.value.trim()) && (!disabled || !request.replace)) {
+      textarea.value = request.text;
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      if (request.replace) textarea.setSelectionRange(request.text.length, request.text.length);
     }
   }
-  if (request.focus && !disabled) {
+  if (request.focus && !disabled && !textarea.disabled) {
     textarea.focus({ preventScroll: true });
   }
+}
+
+export function bindComposerRequestSync(options: {
+  request: () => ComposerRequest | undefined;
+  consume: (nonce: number) => void;
+  textarea: () => HTMLTextAreaElement | undefined;
+  disabled?: () => boolean;
+  blocked?: () => boolean;
+  onApplyText?: (text: string, request: ComposerRequest, textarea: HTMLTextAreaElement) => void;
+}) {
+  createChangeEffect(
+    () => [options.request(), options.textarea(), options.disabled?.() ?? false] as const,
+    ([request, textarea, disabled]) => {
+      if (!request || !textarea) return;
+      if (options.blocked?.()) return;
+      applyComposerRequestToTextarea(request, textarea, disabled, options.onApplyText);
+      options.consume(request.nonce);
+    },
+  );
+}
+
+export function dictateIntoTextarea(
+  textarea: HTMLTextAreaElement | undefined,
+  transcript: string,
+  options?: { fallback?: string; onValue?: (next: string) => void },
+): string | undefined {
+  const clean = transcript.trim();
+  if (!clean) return undefined;
+  if (textarea) {
+    const next = insertDictatedText(textarea, clean);
+    resizeComposer(textarea);
+    options?.onValue?.(next);
+    return next;
+  }
+  if (options?.onValue) {
+    const existing = options.fallback ?? "";
+    const next = `${existing}${existing.length > 0 && !/[\s\n]$/.test(existing) ? " " : ""}${clean}`;
+    options.onValue(next);
+    return next;
+  }
+  return undefined;
 }
 
 export function handleComposerFormReset(event: Event & { currentTarget: HTMLFormElement }): void {
@@ -59,7 +103,7 @@ const hasDockDragType = (event: DragEvent): boolean =>
     event.dataTransfer?.types && Array.from(event.dataTransfer.types).includes(DOCK_DRAG_MIME),
   );
 
-export function createComposerTicketDrop(getModel: () => AssistantPanelModel) {
+export function createComposerTicketDrop(getDesktop: () => DesktopContext) {
   const [dropTarget, setDropTarget] = createSignal(false);
 
   const onDragEnter = (event: DragEvent) => {
@@ -88,8 +132,8 @@ export function createComposerTicketDrop(getModel: () => AssistantPanelModel) {
     if (!hasDockDragType(event)) return;
     const payload = readDockDragPayload(event);
     if (payload?.kind !== "ticket") return;
-    const ticket = getModel()
-      .ticketList()
+    const ticket = getDesktop()
+      .core.board.ticketList()
       .find((candidate) => candidate.id === payload.ticketID);
     if (!ticket) return;
     event.preventDefault();
@@ -103,31 +147,9 @@ export function createComposerTicketDrop(getModel: () => AssistantPanelModel) {
   return { dropTarget, onDragEnter, onDragOver, onDragLeave, onDrop };
 }
 
-export function findReviewTicketID(model: AssistantPanelModel): string | undefined {
-  const next = model.nextInboxItem?.();
+export function findReviewTicketID(desktop: DesktopContext): string | undefined {
+  const next = desktop.controllers.inboxState.nextInboxItem();
   return next && next.target === "review" && next.ticketId ? next.ticketId : undefined;
-}
-
-export function bindComposerRequestSync(
-  getModel: () => AssistantPanelModel,
-  textareaElement: () => HTMLTextAreaElement | undefined,
-  isDisabled: () => boolean,
-) {
-  createChangeEffect(
-    () => [getModel().composerRequest(), textareaElement(), isDisabled()] as const,
-    ([request, textarea, disabled]) => {
-      if (!request || !textarea) return;
-      if (getModel().assistantContextLoading()) return;
-      applyComposerRequestToTextarea(request, textarea, disabled);
-      getModel().consumeComposerRequest(request.nonce);
-    },
-  );
-}
-
-export function dictateIntoTextarea(textarea: HTMLTextAreaElement | undefined, transcript: string) {
-  if (!textarea) return;
-  insertDictatedText(textarea, transcript);
-  resizeComposer(textarea);
 }
 
 export function ComposerDropHint(props: { visible: boolean }) {
@@ -144,11 +166,11 @@ export function ComposerDropHint(props: { visible: boolean }) {
 }
 
 const CHANGE_STATE_KEYS: Readonly<Record<string, TranslationKey>> = {
-  starting: "desktop.changeStateStarting",
-  active: "desktop.changeStateActive",
+  starting: "common.stateStarting",
+  active: "common.stateActive",
   cancelling: "desktop.changeStateCancelling",
-  cancelled: "desktop.changeStateCancelled",
-  failed: "desktop.changeStateFailed",
+  cancelled: "common.stateCancelled",
+  failed: "common.stateFailed",
   delivering: "desktop.changeStateDelivering",
   delivered: "desktop.changeStateDelivered",
   working: "desktop.changeStateWorking",
@@ -160,41 +182,40 @@ function localizeChangeState(state: string | undefined): string {
   return t(key ?? "desktop.stateUnavailable");
 }
 
-function isBuildErrorVisible(model: AssistantPanelModel): boolean {
-  const agent = model.agent();
+function isBuildErrorVisible(desktop: DesktopContext): boolean {
+  const agent = desktop.agentState.agent();
   if (!agent.lastError) return false;
   return !(agent.stopPending && agent.lastError.startsWith("Stop remains unconfirmed."));
 }
 
-export function buildTextareaPlaceholder(model: AssistantPanelModel): string {
-  const state = model.agent().state;
-  if (state === "failed") return t("desktop.placeholderBuildFailed");
-  if (state === "stopped") return t("desktop.placeholderBuildDefault");
-  if (model.agentTurnBusy()) return t("desktop.placeholderBuildBusy");
+export function buildTextareaPlaceholder(desktop: DesktopContext): string {
+  const agent = desktop.agentState.agent();
+  if (agent.state === "failed") return t("desktop.placeholderBuildFailed");
+  if (agent.state === "stopped") return t("desktop.placeholderBuildDefault");
+  if (desktop.presentation.agentTurnBusy()) return t("desktop.queueNextMessagePlaceholder");
   return t("desktop.placeholderBuildDefault");
 }
 
-function buildSubmitAriaLabel(model: AssistantPanelModel): string {
-  if (model.canPromptBuild()) return t("desktop.sendMessage");
-  return model.agent().state === "failed"
+function buildSubmitAriaLabel(desktop: DesktopContext): string {
+  if (desktop.presentation.canPromptBuild()) return t("desktop.sendMessage");
+  return desktop.agentState.agent().state === "failed"
     ? t("desktop.retryImplementation")
     : t("desktop.startImplementation");
 }
 
-function isBuildSubmitDisabled(model: AssistantPanelModel): boolean {
-  const agent = model.agent();
-  if (model.pending() || model.assistantContextLoading()) {
+function isBuildSubmitDisabled(desktop: DesktopContext): boolean {
+  const agent = desktop.agentState.agent();
+  if (desktop.core.pending() || desktop.core.assistantContextLoading()) return true;
+  if (!desktop.presentation.agentViewLoaded() || desktop.presentation.agentNeedsResolution())
     return true;
-  }
-  if (!model.agentViewLoaded() || model.agentNeedsResolution()) return true;
   if (agent.stopPending) return true;
-  if (!model.canPromptBuild() && !model.modelRelayConfigured()) return true;
-  return model.blockersFor(model.assistantTicketID() ?? "").length > 0;
+  if (!desktop.presentation.canPromptBuild() && !desktop.modelRelayConfigured()) return true;
+  return desktop.core.board.blockersFor(desktop.core.signals.assistantTicketID() ?? "").length > 0;
 }
 
-function buildSubmitTitle(model: AssistantPanelModel): string | undefined {
-  if (!model.modelRelayConfigured()) return t("desktop.connectModelBeforeImplement");
-  return buildAgentHint(model.agent());
+function buildSubmitTitle(desktop: DesktopContext): string | undefined {
+  if (!desktop.modelRelayConfigured()) return t("desktop.connectModelBeforeImplement");
+  return buildAgentHint(desktop.agentState.agent());
 }
 
 export function createStopGuard(showingStop: () => boolean) {
@@ -213,20 +234,24 @@ export function createStopGuard(showingStop: () => boolean) {
   return stopGuardActive;
 }
 
-export function BuildStatusNotices(props: { model: AssistantPanelModel }) {
+export function BuildStatusNotices(props: { desktop: DesktopContext }) {
   return (
     <>
-      <Show when={isBuildErrorVisible(props.model)}>
+      <Show when={isBuildErrorVisible(props.desktop)}>
         <p class="inline-error" role="alert">
-          {props.model.agent().lastError}
+          {props.desktop.agentState.agent().lastError}
         </p>
       </Show>
-      <Show when={props.model.agentViewLoaded() && !props.model.agentCanRun()}>
+      <Show
+        when={
+          props.desktop.presentation.agentViewLoaded() && !props.desktop.presentation.agentCanRun()
+        }
+      >
         <p class="agent-unavailable m-1 py-2 px-3 border-0 rounded-xs text-ink-muted bg-metadata text-sm">
-          {props.model.threadChange()?.state === "starting"
+          {props.desktop.presentation.threadChange()?.state === "starting"
             ? t("desktop.branchPendingNotice")
             : t("desktop.ticketReadOnlyNotice", {
-                state: localizeChangeState(props.model.threadChange()?.state),
+                state: localizeChangeState(props.desktop.presentation.threadChange()?.state),
               })}
         </p>
       </Show>
@@ -257,65 +282,87 @@ export function AttachedIDEFileChip(props: { path: string; onDismiss: (path: str
 }
 
 export function BuildComposerActions(props: {
-  model: AssistantPanelModel;
+  desktop: DesktopContext;
   showingStop: boolean;
   stopGuardActive: boolean;
   onTranscript: (transcript: string) => void;
 }) {
+  const isReviewTurn = () => props.desktop.agentState.agent().turn?.purpose === "review";
+  const canQueueWhileBusy = () =>
+    props.showingStop &&
+    props.desktop.presentation.canPromptBuild() &&
+    !props.desktop.presentation.agentNeedsResolution() &&
+    !isReviewTurn();
+
   return (
     <div class="composer-actions [grid-area:send] m-0 justify-self-end self-center flex flex-none items-center gap-1.5">
-      <Show when={props.model.canPromptBuild()}>
+      <Show when={props.desktop.presentation.canPromptBuild() && !isReviewTurn()}>
         <VoiceInputButton
           compact
-          disabled={props.model.pending() || props.model.assistantContextLoading()}
+          disabled={props.desktop.core.pending() || props.desktop.core.assistantContextLoading()}
           onTranscript={props.onTranscript}
         />
       </Show>
-      <Show
-        when={props.showingStop}
-        fallback={
-          <button
-            type="submit"
-            class={COMPOSER_PRIMARY_BUTTON_CLASS}
-            aria-label={buildSubmitAriaLabel(props.model)}
-            disabled={isBuildSubmitDisabled(props.model)}
-            title={buildSubmitTitle(props.model)}
-          >
-            <Icon name={props.model.canPromptBuild() ? "send" : "play"} />
-            <Show
-              when={!props.model.canPromptBuild()}
-              fallback={
-                <span class="sr-only">
-                  {props.model.agent().state === "stopped" ? t("common.resume") : t("common.send")}
-                </span>
-              }
-            >
-              {props.model.agent().state === "failed" ? t("common.retry") : t("common.start")}
-            </Show>
-          </button>
-        }
-      >
+      <Show when={props.showingStop}>
         <button
           type="button"
-          class="agent-control inline-flex items-center justify-center gap-1.5 h-8 px-2 border border-line-subtle rounded-xs text-ink-muted bg-card-hover text-xs [&>svg]:size-3 max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11"
+          class="agent-control inline-flex items-center justify-center gap-1 h-7 px-2 border border-line-subtle rounded-pill text-ink-muted bg-card-hover/80 text-xs cursor-pointer transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-standard hover:border-line-danger hover:text-danger [&>svg]:size-3 max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11"
           aria-label={
-            props.model.agentNeedsResolution()
+            props.desktop.presentation.agentNeedsResolution()
               ? t("desktop.stopUnresolvedTurn")
               : t("desktop.stopCoding")
           }
-          disabled={props.model.pending() || props.model.agent().stopPending}
+          data-tip={
+            props.desktop.presentation.agentNeedsResolution()
+              ? t("desktop.stopUnresolvedTurn")
+              : t("desktop.stopCoding")
+          }
+          disabled={props.desktop.core.pending() || props.desktop.agentState.agent().stopPending}
           data-stop-guard={props.stopGuardActive ? "true" : undefined}
           onClick={() => {
             if (props.stopGuardActive) return;
-            void props.model.stopAgent();
+            void props.desktop.commands.codingCommands.stopAgent();
           }}
         >
           <Icon name="stop" />
           <span class="sr-only">
-            {props.model.agentNeedsResolution()
+            {props.desktop.presentation.agentNeedsResolution()
               ? t("desktop.stopUnresolvedTurn")
               : t("common.stop")}
           </span>
+        </button>
+      </Show>
+      <Show when={!props.showingStop || canQueueWhileBusy()}>
+        <button
+          type="submit"
+          class={COMPOSER_PRIMARY_BUTTON_CLASS}
+          aria-label={
+            canQueueWhileBusy()
+              ? t("desktop.queueMessageAria")
+              : buildSubmitAriaLabel(props.desktop)
+          }
+          data-tip={canQueueWhileBusy() ? t("desktop.queueNextMessageTip") : undefined}
+          data-tip-kbd={canQueueWhileBusy() ? "Enter" : undefined}
+          disabled={isBuildSubmitDisabled(props.desktop)}
+          title={canQueueWhileBusy() ? undefined : buildSubmitTitle(props.desktop)}
+        >
+          <Icon name={props.desktop.presentation.canPromptBuild() ? "send" : "play"} />
+          <Show
+            when={!props.desktop.presentation.canPromptBuild()}
+            fallback={
+              <span class="sr-only">
+                {canQueueWhileBusy()
+                  ? t("desktop.queueShort")
+                  : props.desktop.agentState.agent().state === "stopped"
+                    ? t("common.resume")
+                    : t("common.send")}
+              </span>
+            }
+          >
+            {props.desktop.agentState.agent().state === "failed"
+              ? t("common.retry")
+              : t("common.start")}
+          </Show>
         </button>
       </Show>
     </div>
@@ -331,6 +378,67 @@ export function prependActiveIDEFile(
   if (!textarea.value.startsWith(prefix)) {
     textarea.value = `${prefix}${textarea.value}`;
   }
+}
+
+export function createKeyedPromptQueue<T extends { readonly id: string }>(options: {
+  key: () => string;
+  canDrain: () => boolean;
+  initial?: Record<string, readonly T[]>;
+  onPersist?: (map: Record<string, readonly T[]>) => void;
+  onDrain: (key: string, items: readonly T[], restore: (failed: readonly T[]) => void) => void;
+}) {
+  const [byKey, setByKey] = createSignal<Record<string, readonly T[]>>(options.initial ?? {});
+  if (options.onPersist) {
+    const persist = options.onPersist;
+    createEffect(byKey, persist);
+  }
+
+  const items = () => byKey()[options.key()] ?? [];
+
+  function enqueue(item: T, prepend = false, key = options.key()) {
+    setByKey((prev) => {
+      const list = prev[key] ?? [];
+      if (list.some((existing) => existing.id === item.id)) return prev;
+      return { ...prev, [key]: prepend ? [item, ...list] : [...list, item] };
+    });
+  }
+
+  function remove(id: string, key = options.key()) {
+    setByKey((prev) => ({
+      ...prev,
+      [key]: (prev[key] ?? []).filter((item) => item.id !== id),
+    }));
+  }
+
+  function take(count: number, key = options.key()): readonly T[] {
+    const current = untrack(byKey)[key] ?? [];
+    const batch = current.slice(0, count);
+    if (batch.length === 0) return batch;
+    setByKey((prev) => ({ ...prev, [key]: (prev[key] ?? []).slice(batch.length) }));
+    return batch;
+  }
+
+  function restore(key: string, batch: readonly T[]) {
+    if (batch.length === 0) return;
+    setByKey((prev) => {
+      const current = prev[key] ?? [];
+      const existingIDs = new Set(current.map((item) => item.id));
+      const missing = batch.filter((item) => !existingIDs.has(item.id));
+      return missing.length ? { ...prev, [key]: [...missing, ...current] } : prev;
+    });
+  }
+
+  createChangeEffect(
+    () => [options.key(), options.canDrain(), items().length] as const,
+    ([key, ready, count]) => {
+      if (!ready || count === 0) return;
+      const current = untrack(byKey)[key] ?? [];
+      if (current.length === 0) return;
+      options.onDrain(key, current, (failed) => restore(key, failed));
+    },
+  );
+
+  return { items, enqueue, remove, take, restore };
 }
 
 const OUTBOX_STORAGE_KEY = "kabiro:chat-outbox:v1";
@@ -396,7 +504,7 @@ function createBrowserOnlineSignal() {
 }
 
 export function conversationTextareaPlaceholder(
-  model: AssistantPanelModel,
+  desktop: DesktopContext,
   replyTarget: InterviewReplyTarget | undefined,
 ): string {
   if (replyTarget) {
@@ -405,88 +513,51 @@ export function conversationTextareaPlaceholder(
     }
     return t("desktop.customAnswerPlaceholder");
   }
-  if (model.assistantPending()) return t("desktop.queueNextMessagePlaceholder");
-  return model.conversationPlaceholder();
+  if (desktop.core.assistantPending()) return t("desktop.queueNextMessagePlaceholder");
+  return desktop.presentation.conversationPlaceholder();
 }
 
-export function createConversationOutbox(getModel: () => AssistantPanelModel) {
-  const [queuedByThread, setQueuedByThread] = createSignal<QueuedMap>(readPersistedOutbox());
+export function createConversationOutbox(getDesktop: () => DesktopContext) {
   const browserOnline = createBrowserOnlineSignal();
   const [dispatchingQueue, setDispatchingQueue] = createSignal(false);
 
-  createEffect(queuedByThread, persistOutbox);
-
-  const threadKey = () => getModel().assistantKey();
-  const queuedMessages = () => queuedByThread()[threadKey()] ?? [];
-
-  function removeQueued(id: string) {
-    const key = threadKey();
-    setQueuedByThread((previous) => ({
-      ...previous,
-      [key]: (previous[key] ?? []).filter((item) => item.id !== id),
-    }));
-  }
-
-  function enqueue(text: string, focus: StudioFocus | undefined) {
-    const key = threadKey();
-    setQueuedByThread((previous) => ({
-      ...previous,
-      [key]: [
-        ...(previous[key] ?? []),
-        { id: crypto.randomUUID(), text, ...(focus ? { studioFocus: focus } : {}) },
-      ],
-    }));
-  }
-
-  function restoreBatch(key: string, batch: ReadonlyArray<QueuedItem>) {
-    setQueuedByThread((previous) => ({
-      ...previous,
-      [key]: [...batch, ...(previous[key] ?? [])],
-    }));
-  }
-
-  function flushBatch(key: string, send: NonNullable<AssistantPanelModel["sendProjectMessage"]>) {
-    const batch = queuedByThread()[key] ?? [];
-    if (batch.length === 0) return;
-    const combinedText = batch.map((item) => item.text).join("\n\n");
-    const queuedFocus = batch[batch.length - 1]?.studioFocus;
-    setDispatchingQueue(true);
-    setQueuedByThread((previous) => ({
-      ...previous,
-      [key]: (previous[key] ?? []).slice(batch.length),
-    }));
-    void send(combinedText, queuedFocus)
-      .then((sent) => {
-        if (sent === false) restoreBatch(key, batch);
-      })
-      .catch(() => {
-        // Restore at front of outbox if dispatch failed before admission.
-        restoreBatch(key, batch);
-      })
-      .finally(() => {
-        setDispatchingQueue(false);
-      });
-  }
-
-  // Offline-first outbox & Linear immediacy: flush the next queued message as soon as online and idle.
-  createChangeEffect(
-    () =>
-      [
-        browserOnline(),
-        getModel().assistantPending(),
-        getModel().assistantContextLoading(),
-        dispatchingQueue(),
-        threadKey(),
-        queuedMessages().length,
-      ] as const,
-    ([online, pending, loading, dispatching, key, count]) => {
-      const send = getModel().sendProjectMessage;
-      if (!online || pending || loading || count === 0 || dispatching || !send) return;
-      flushBatch(key, send);
+  const queue = createKeyedPromptQueue<QueuedItem>({
+    key: () => getDesktop().core.conversationSelection.key(),
+    canDrain: () =>
+      browserOnline() &&
+      !getDesktop().core.assistantPending() &&
+      !getDesktop().core.assistantContextLoading() &&
+      !dispatchingQueue(),
+    initial: readPersistedOutbox(),
+    onPersist: persistOutbox,
+    onDrain: (key, batch, restore) => {
+      const taken = queue.take(batch.length, key);
+      if (taken.length === 0) return;
+      const combinedText = taken.map((item) => item.text).join("\n\n");
+      const queuedFocus = taken[taken.length - 1]?.studioFocus;
+      setDispatchingQueue(true);
+      void getDesktop()
+        .commands.conversationCommands.sendProjectMessage(
+          combinedText,
+          undefined,
+          undefined,
+          queuedFocus,
+        )
+        .then((sent) => {
+          if (sent === false) restore(taken);
+        })
+        .catch(() => restore(taken))
+        .finally(() => setDispatchingQueue(false));
     },
-  );
+  });
 
-  return { browserOnline, queuedMessages, removeQueued, enqueue };
+  return {
+    browserOnline,
+    queuedMessages: queue.items,
+    removeQueued: (id: string) => queue.remove(id),
+    enqueue: (text: string, focus: StudioFocus | undefined) =>
+      queue.enqueue({ id: crypto.randomUUID(), text, ...(focus ? { studioFocus: focus } : {}) }),
+  };
 }
 
 export function QueuedMessagesStrip(props: {
@@ -497,14 +568,14 @@ export function QueuedMessagesStrip(props: {
   return (
     <Show when={props.messages.length > 0}>
       <div
-        class="chat-queued-strip grid gap-1 mb-1.5 py-1.5 px-2.5 border border-line-accent rounded-sm bg-[color-mix(in_srgb,var(--material-accent)_65%,var(--material-card))]"
+        class="chat-queued-strip grid gap-1 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-accent)_32%,transparent)] py-1.5 px-3"
         role="status"
         aria-label={t("desktop.queuedMessagesAria")}
       >
-        <span class="chat-queued-badge text-river-deep font-mono text-[10.5px] font-semibold leading-[1.2] tracking-[0.04em] uppercase">
+        <span class="chat-queued-badge text-river-deep font-sans text-[11px] font-medium leading-[1.2]">
           {props.online ? t("desktop.queuedSendsNext") : t("desktop.offlineSendsOnline")}
         </span>
-        <ul class="chat-queued-list grid gap-1 m-0 p-0 list-none">
+        <ul class="chat-queued-list grid gap-0.5 m-0 p-0 list-none">
           <For each={props.messages} keyed={(item) => item.id}>
             {(item) => (
               <li class="chat-queued-item flex items-center justify-between gap-2 text-xs text-ink">
@@ -538,12 +609,12 @@ function readMessageFromForm(form: HTMLFormElement) {
 
 export function enqueueSubmittedMessage(
   form: HTMLFormElement,
-  model: AssistantPanelModel,
+  desktop: DesktopContext,
   enqueue: (text: string, focus: StudioFocus | undefined) => void,
 ): void {
   const { input, text } = readMessageFromForm(form);
   if (!text) return;
-  enqueue(text, model.activeStudioFocus?.());
+  enqueue(text, desktop.core.studio.activeStudioFocus());
   form.reset();
   if (input) {
     input.value = "";
@@ -553,7 +624,7 @@ export function enqueueSubmittedMessage(
 
 export async function submitInterviewReply(
   form: HTMLFormElement,
-  model: AssistantPanelModel,
+  desktop: DesktopContext,
   target: InterviewReplyTarget,
   onClearReplyTarget?: () => void,
 ): Promise<void> {
@@ -563,8 +634,9 @@ export async function submitInterviewReply(
   form.reset();
   const selectedOptionIds =
     target.question.type === "single-select" && customText ? [] : target.selectedOptionIds;
-  await model.submitInterviewAnswer(target.entryID, target.question, {
-    selectedOptionIds,
-    customText,
-  });
+  await desktop.commands.conversationCommands.submitInterviewAnswer(
+    target.entryID,
+    target.question,
+    { selectedOptionIds, customText },
+  );
 }

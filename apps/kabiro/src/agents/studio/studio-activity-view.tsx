@@ -14,7 +14,7 @@ import { markdownHTML } from "../../planning/editor/client";
 import {
   createProjectAgentEval,
   runProjectAgentEvals,
-} from "../../platform/server-functions/project-agents";
+} from "../../platform/server-functions/agents";
 import { serverCall } from "../../platform/server-functions/result";
 import { MARKDOWN_BODY_CLASS } from "../conversations/conversation-components";
 import { formatDuration } from "./agent-detail-helpers";
@@ -75,7 +75,7 @@ export function ActivityCatalogView(props: {
           options={[
             {
               id: "evals",
-              label: `${t("desktop.agentsEvalsCatalogTitle")} (${props.evals.length})`,
+              label: `${t("common.tests")} (${props.evals.length})`,
             },
             {
               id: "traces",
@@ -690,7 +690,7 @@ function TracesList(props: {
             label={t("desktop.agentsTracesCatalogTitle")}
             value={sourceFilter()}
             options={[
-              { id: "all", label: `${t("desktop.agentsTracesFilterAll")} (${props.runs.length})` },
+              { id: "all", label: `${t("common.all")} (${props.runs.length})` },
               {
                 id: "production",
                 label: `${t("desktop.agentsTracesSourceProd")} (${prodCount()})`,

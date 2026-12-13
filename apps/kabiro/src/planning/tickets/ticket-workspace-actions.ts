@@ -1,12 +1,14 @@
 import { createMemo } from "solid-js";
-import { ticketBoardStatus } from "#domain/interface";
+import { ticketBoardStatusCode } from "#domain/interface";
 import { t } from "../../app/i18n/client";
 import type { TicketHeaderAction } from "../../app/ui/ticket-action-bar";
 import type { RequirementProposal, TechnicalDesignRevision } from "../../coding/change/contracts";
 import type { ReviewActions } from "../../coding/review/panel";
 import {
   effectiveOpenReviewThreads,
-  isActiveTurnState,
+  isImplementationBusy,
+  isImplementationPreparing,
+  isTerminalChangeState,
   technicalDesignStale,
 } from "./ticket-section-state";
 import {
@@ -62,8 +64,6 @@ export function canShowReviewFeedback(options: {
   return false;
 }
 
-const IDE_HIDDEN_CHANGE_STATES = new Set(["cancelled", "cancelling", "delivering", "delivered"]);
-
 const PRIMARY_ACTION_PRIORITY = [
   "restore",
   "confirm",
@@ -84,7 +84,7 @@ function buildInterviewAction(ctx: HeaderActionContext): TicketHeaderAction | un
   return {
     id: "interview",
     label: ctx.continueTechnical
-      ? "Continue technical planning"
+      ? t("tickets.actionContinueTechnicalPlanning")
       : ctx.props.clarificationAction.label,
     title,
     disabled: ctx.hasChanges || ctx.technicalDirty || ctx.props.planningBusy || ctx.props.pending,
@@ -97,7 +97,7 @@ function buildEpicAction(ctx: HeaderActionContext): TicketHeaderAction | undefin
   if (!epicId) return undefined;
   return {
     id: "epic",
-    label: "Open Epic",
+    label: t("tickets.actionOpenEpic"),
     run: () => ctx.props.onOpenEpic(epicId),
   };
 }
@@ -106,7 +106,7 @@ function buildPreviewAction(ctx: HeaderActionContext): TicketHeaderAction | unde
   if (ctx.ticket.trashedAt || !ctx.props.change || !ctx.props.onOpenPreview) return undefined;
   return {
     id: "preview",
-    label: "Open Live Preview",
+    label: t("tickets.actionOpenLivePreview"),
     persistent: true,
     run: ctx.props.onOpenPreview,
   };
@@ -116,10 +116,10 @@ function buildIdeAction(ctx: HeaderActionContext): TicketHeaderAction | undefine
   const change = ctx.props.change;
   if (ctx.ticket.trashedAt || !change || !ctx.props.canDevelop || !ctx.props.onOpenIDE)
     return undefined;
-  if (IDE_HIDDEN_CHANGE_STATES.has(change.state)) return undefined;
+  if (isTerminalChangeState(change.state)) return undefined;
   return {
     id: "ide",
-    label: "Open IDE",
+    label: t("tickets.actionOpenIDE"),
     persistent: true,
     run: ctx.props.onOpenIDE,
   };
@@ -127,14 +127,14 @@ function buildIdeAction(ctx: HeaderActionContext): TicketHeaderAction | undefine
 
 function buildFeedbackAction(ctx: HeaderActionContext): TicketHeaderAction | undefined {
   if (ctx.ticket.trashedAt || !ctx.canShowFeedback || !ctx.review?.addFeedback) return undefined;
-  return { id: "feedback", label: "Add feedback", run: ctx.review.addFeedback };
+  return { id: "feedback", label: t("common.addFeedback"), run: ctx.review.addFeedback };
 }
 
 function buildRestoreAction(ctx: HeaderActionContext): TicketHeaderAction | undefined {
   if (!ctx.ticket.trashedAt) return undefined;
   return {
     id: "restore",
-    label: "Restore",
+    label: t("common.restore"),
     disabled: ctx.props.pending || Boolean(ctx.ticket.trashStopPending),
     run: ctx.props.onRestore,
   };
@@ -144,7 +144,9 @@ function buildConfirmAction(ctx: HeaderActionContext): TicketHeaderAction | unde
   if (!ctx.proposal) return undefined;
   return {
     id: "confirm",
-    label: ctx.proposal.fullPlanning ? "Confirm product spec" : "Confirm answers",
+    label: ctx.proposal.fullPlanning
+      ? t("tickets.actionConfirmProductSpec")
+      : t("tickets.actionConfirmAnswers"),
     title: ctx.proposal.fullPlanning
       ? t("tickets.actionTipConfirmProductSpec")
       : t("tickets.actionTipConfirmAnswers"),
@@ -157,7 +159,7 @@ function buildDeliverAction(ctx: HeaderActionContext): TicketHeaderAction | unde
   if (!ctx.canDeliver) return undefined;
   return {
     id: "deliver",
-    label: "Deliver",
+    label: t("tickets.actionDeliver"),
     disabled: ctx.props.pending,
     run: () => ctx.props.change && ctx.props.onApproveDelivery(ctx.props.change.id),
   };
@@ -167,7 +169,7 @@ function buildIncompleteImplementAction(ctx: HeaderActionContext): TicketHeaderA
   if (!ctx.requirementsIncomplete) return undefined;
   return {
     id: "implement",
-    label: "Implement",
+    label: t("tickets.actionImplement"),
     disabled: true,
     title: t("tickets.incompleteRequirementsReason"),
     describedBy: "ticket-action-reason",
@@ -179,7 +181,7 @@ function buildImplementAction(ctx: HeaderActionContext): TicketHeaderAction | un
   if (!ctx.canImplement || ctx.props.codingOptionsOpen) return undefined;
   return {
     id: "implement",
-    label: "Implement",
+    label: t("tickets.actionImplement"),
     disabled: ctx.implementationDisabled,
     title: ctx.implementationDisabledReason,
     describedBy: ctx.visibleDisabledReason ? "ticket-action-reason" : undefined,
@@ -190,12 +192,10 @@ function buildImplementAction(ctx: HeaderActionContext): TicketHeaderAction | un
 function buildRevisionAction(ctx: HeaderActionContext): TicketHeaderAction | undefined {
   const revision = ctx.review?.revision;
   if (ctx.ticket.trashedAt || !revision) return undefined;
-  const verb = revision.sending ? "Requesting revision…" : "Request revision";
-  const noun = revision.count === 1 ? "Thread" : "Threads";
   const defaultTitle =
     revision.count === 1
-      ? t("tickets.actionTipRequestRevisionOne", { count: revision.count })
-      : t("tickets.actionTipRequestRevisionOther", { count: revision.count });
+      ? t("common.requestChangesTipOne", { count: revision.count })
+      : t("common.requestChangesTipOther", { count: revision.count });
   const title = revision.disabledReason
     ? revision.disabledReason
     : revision.disabled && !revision.sending
@@ -205,7 +205,9 @@ function buildRevisionAction(ctx: HeaderActionContext): TicketHeaderAction | und
         : defaultTitle;
   return {
     id: "revision",
-    label: `${verb} · ${revision.count} ${noun}`,
+    label: t(revision.sending ? "common.requestingChangesCount" : "common.requestChangesCount", {
+      count: revision.count,
+    }),
     disabled: ctx.props.pending || revision.disabled,
     title,
     run: revision.request,
@@ -216,7 +218,7 @@ function buildFollowUpAction(ctx: HeaderActionContext): TicketHeaderAction | und
   if (ctx.ticket.trashedAt || ctx.props.change?.state !== "delivered") return undefined;
   return {
     id: "follow-up",
-    label: "Create follow-up",
+    label: t("tickets.actionCreateFollowUp"),
     disabled: ctx.props.pending || ctx.hasChanges,
     run: ctx.props.onFollowUp,
   };
@@ -308,7 +310,7 @@ export function createTicketWorkspaceActions(options: {
 }) {
   const canEditSpecification = () => canEditTicketSpecification(options.props.current.ticket);
   const effectiveStatus = () =>
-    ticketBoardStatus({
+    ticketBoardStatusCode({
       ticketState: options.props.current.ticket.state,
       changeState: options.props.change?.state,
       verificationState: options.props.change?.verificationState,
@@ -319,16 +321,8 @@ export function createTicketWorkspaceActions(options: {
       implementationState: options.props.change?.implementationState,
     });
   const implementationBusy = () =>
-    options.props.buildInProgress ||
-    isActiveTurnState(options.props.change?.buildTurnState) ||
-    ["starting", "working"].includes(options.props.change?.implementationState ?? "");
-  const implementationPreparing = () =>
-    options.props.change?.buildTurnPurpose !== "review" &&
-    options.props.change?.buildTurnState !== "running" &&
-    options.props.change?.implementationState !== "working" &&
-    (options.props.change?.state === "starting" ||
-      options.props.change?.buildTurnState === "pending" ||
-      options.props.change?.implementationState === "starting");
+    isImplementationBusy(options.props.change, options.props.buildInProgress);
+  const implementationPreparing = () => isImplementationPreparing(options.props.change);
   const hasBlockingReviewFindings = () =>
     (options.props.delivery?.reviewFindings ?? []).some(
       (finding) => finding.severity === "blocking",

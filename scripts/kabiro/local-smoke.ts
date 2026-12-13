@@ -1,29 +1,9 @@
-import { resolve } from "node:path";
 import { chromium, type Page } from "@playwright/test";
+import { namespace, release, run } from "./local-kube";
 
-const kubeconfig = process.env["KUBECONFIG"] ?? resolve(".kabiro/local-cluster.kubeconfig");
-const namespace = process.env["KABIRO_LOCAL_NAMESPACE"] ?? "kabiro-local";
-const release = process.env["KABIRO_LOCAL_DEPLOYMENT"] ?? "kabiro";
 const runChaos = !process.argv.includes("--no-chaos");
-const kenv = { ...process.env, KUBECONFIG: kubeconfig };
-
-async function runCmd(command: string[], allowFailure = false) {
-  const proc = Bun.spawn(command, {
-    env: kenv,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  if (code !== 0 && !allowFailure) {
-    throw new Error(`Command failed (${code}): ${command.join(" ")}\n${stderr.trim()}`);
-  }
-  return { ok: code === 0, stdout: stdout.trim(), stderr: stderr.trim() };
-}
+const runCmd = (command: string[], allowFailure = false) =>
+  run(command, { allowFailure, captureStderr: true });
 
 async function resolveBaseURL(): Promise<string> {
   if (process.env["KABIRO_LOCAL_URL"]) {

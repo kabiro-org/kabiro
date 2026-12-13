@@ -8,8 +8,6 @@ export const voiceEn = {
   titleCluster: "Dictate with cluster voice transcription",
   titleBrowser: "Dictate with browser voice input",
   cancelTitle: "Cancel (Esc)",
-  doneTitle: "Done",
-  connecting: "Connecting…",
   transcribing: "Transcribing…",
   slashLabel: "Dictate with voice",
   contextHintDefault: "Software engineering, tickets, code, UI, API, QA",

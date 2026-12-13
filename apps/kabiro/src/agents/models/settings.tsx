@@ -1,5 +1,4 @@
 import {
-  createEffect,
   createMemo,
   createSignal,
   createStore,
@@ -35,7 +34,7 @@ import {
   saveModelSettings,
   savePersonalModels,
   saveProjectModels,
-} from "../../platform/server-functions/models";
+} from "../../platform/server-functions/agents";
 import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
 import { ModelConnectionSettings } from "./connection-settings";
@@ -105,10 +104,7 @@ function SystemRoleRules(props: {
   busy: boolean;
   onChange: (value: ModelSettingsView["rules"][ModelRole]) => void;
 }) {
-  const label = () =>
-    props.role === "planning"
-      ? t("settingsCore.modelsRolePlanningShort")
-      : t("settingsCore.modelsRoleBuild");
+  const label = () => (props.role === "planning" ? t("common.planning") : t("common.build"));
   return (
     <fieldset class="m-0 grid gap-2.5 rounded-sm border border-line-subtle bg-card px-4 py-3">
       <legend class="px-1 text-xs font-semibold text-ink-muted">
@@ -141,105 +137,121 @@ function SystemRoleRules(props: {
   );
 }
 
-type SaveActionStatus =
-  | { readonly kind: "idle" }
-  | { readonly kind: "saving" }
-  | { readonly kind: "saved" }
-  | { readonly kind: "error"; readonly message: string };
+const SETTINGS_BODY_CLASS =
+  "model-settings-body mx-auto w-full max-w-[calc(var(--settings-canvas-max,52rem)+2*var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1))))] px-[var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1)))] pt-4 pb-8 max-[760px]:px-4 max-[760px]:pt-3 max-[760px]:pb-5";
 
-type SystemModelFormState = {
-  baseline: ModelSettingsView | undefined;
-  planning: string;
-  build: string;
-  rules: ModelSettingsView["rules"] | undefined;
-};
+type SaveStatus = "idle" | "saving" | "saved" | { readonly error: string };
 
-function SystemModelSettings(props: {
-  active?: boolean;
-  onModelsChanged?: (() => Promise<void>) | undefined;
+function createModelSettingsForm<
+  View,
+  Draft extends object,
+  Scope = string,
+  ReopenKey = undefined,
+>(options: {
+  scope: () => Scope;
+  active: () => boolean;
+  reopenKey?: () => ReopenKey;
+  staleCacheKey: (scope: Scope) => string;
+  fetch: (scope: Scope, signal?: AbortSignal) => Promise<View>;
+  toDraft: (view: View | undefined) => Draft;
+  isDirty: (draft: Draft, baseline: View, reopenKey: ReopenKey) => boolean;
+  save: (input: { view: View; draft: Draft; scope: Scope }) => Promise<View>;
+  onScopeChange?: () => void;
 }) {
-  const query = createLiveQuery<ModelSettingsView, "system">({
-    scope: () => "system",
+  const query = createLiveQuery<View, Scope>({
+    scope: options.scope,
     readSource: () => null,
-    fetch: (_scope, signal) =>
-      serverCall(getModelSettings({ data: [], ...(signal ? { signal } : {}) })),
+    fetch: options.fetch,
     fallbackError: t("settingsCore.modelsLoadFailed"),
-    staleCacheKey: () => "models:system",
+    staleCacheKey: options.staleCacheKey,
   });
-  const settings = query.data;
-  const initial = untrack(settings);
-  const [form, setForm] = createStore<SystemModelFormState>({
-    baseline: initial,
-    planning: initial?.planningModelId ?? "",
-    build: initial?.buildModelId ?? "",
-    rules: initial ? structuredClone(initial.rules) : undefined,
+  const initialView = untrack(query.data);
+  let baselineScope: Scope | undefined = initialView ? untrack(options.scope) : undefined;
+  const [store, setStore] = createStore<{ baseline: View | undefined; draft: Draft }>({
+    baseline: initialView,
+    draft: options.toDraft(initialView),
   });
-  const [saveStatus, setSaveStatus] = createSignal<SaveActionStatus>({ kind: "idle" });
-  const [connectionBusy, setConnectionBusy] = createSignal(false);
+  const [saveStatus, setSaveStatus] = createSignal<SaveStatus>("idle");
   let disposed = false;
   onCleanup(() => {
     disposed = true;
   });
 
-  const saving = () => saveStatus().kind === "saving";
-  const saved = () => saveStatus().kind === "saved";
-  const saveError = () => {
+  const saving = () => saveStatus() === "saving";
+  const saved = () => saveStatus() === "saved";
+  const error = () => {
     const status = saveStatus();
-    return status.kind === "error" ? status.message : "";
+    return (typeof status === "object" ? status.error : "") || query.error();
   };
-  const error = () => saveError() || query.error();
-  const dirty = () => {
-    const currentBaseline = form.baseline;
-    if (!currentBaseline) return false;
-    return (
-      form.planning !== currentBaseline.planningModelId ||
-      form.build !== currentBaseline.buildModelId ||
-      JSON.stringify(form.rules) !== JSON.stringify(currentBaseline.rules)
-    );
-  };
+  const currentReopenKey = () => options.reopenKey?.() as ReopenKey;
+  const dirty = (key: ReopenKey = currentReopenKey()) =>
+    store.baseline !== undefined && options.isDirty(store.draft, store.baseline, key);
 
-  function publish(value: ModelSettingsView) {
-    setForm((draft) => {
-      draft.baseline = value;
-      draft.planning = value.planningModelId;
-      draft.build = value.buildModelId;
-      draft.rules = structuredClone(value.rules);
+  function publish(value: View, scope: Scope = options.scope()) {
+    baselineScope = scope;
+    setStore((next) => {
+      next.baseline = value;
+      next.draft = options.toDraft(value);
     });
   }
 
-  createEffect(settings, (value) => {
-    if (!value) return;
-    if (!untrack(() => form.baseline) || !untrack(dirty)) publish(value);
-  });
+  function updateDraft(updater: (draft: Draft) => void) {
+    setStore((next) => updater(next.draft));
+    if (saveStatus() === "saved") setSaveStatus("idle");
+  }
 
-  async function save(event: SubmitEvent) {
+  createChangeEffect(
+    options.scope,
+    () => {
+      options.onScopeChange?.();
+      setSaveStatus("idle");
+    },
+    { defer: true },
+  );
+
+  createChangeEffect(
+    () => [options.scope(), query.data()] as const,
+    ([scope, value]) => {
+      if (!value) return;
+      if (baselineScope === scope && untrack(() => dirty())) return;
+      publish(value, scope);
+    },
+  );
+
+  let wasActive = untrack(options.active);
+  let lastReopenKey = untrack(currentReopenKey);
+  createChangeEffect(
+    () => ({ active: options.active(), reopenKey: currentReopenKey() }),
+    ({ active, reopenKey }) => {
+      const reopened = active && !wasActive;
+      const switched = active && !Object.is(reopenKey, lastReopenKey);
+      wasActive = active;
+      lastReopenKey = reopenKey;
+      // Reopening may refresh a clean form, not subscribe the read to its own result.
+      if ((reopened || switched) && untrack(() => query.data() && !saving() && !dirty(reopenKey))) {
+        void query.reload();
+      }
+    },
+  );
+
+  async function submit(event: SubmitEvent) {
     event.preventDefault();
-    const current = settings();
+    const current = query.data();
     if (!current || saving()) return;
-    setSaveStatus({ kind: "saving" });
+    const targetScope = options.scope();
+    const draftSnapshot = snapshot(store.draft) as Draft;
+    setSaveStatus("saving");
     try {
-      const value = await serverCall(
-        saveModelSettings({
-          data: [
-            {
-              version: current.version,
-              planningModelId: form.planning,
-              buildModelId: form.build,
-              rules: form.rules ? snapshot(form.rules) : undefined,
-            },
-          ],
-        }),
-      );
-      if (!disposed) {
+      const value = await options.save({ view: current, draft: draftSnapshot, scope: targetScope });
+      if (!disposed && targetScope === options.scope()) {
         query.mutate(value);
-        publish(value);
-        setSaveStatus({ kind: "saved" });
+        publish(value, targetScope);
+        setSaveStatus("saved");
       }
     } catch (cause) {
-      if (!disposed) {
+      if (!disposed && targetScope === options.scope()) {
         setSaveStatus({
-          kind: "error",
-          message:
+          error:
             cause instanceof Error
               ? plainErrorMessage(cause.message)
               : t("settingsCore.modelsSaveFailed"),
@@ -248,45 +260,117 @@ function SystemModelSettings(props: {
     }
   }
 
-  let wasActive = untrack(() => props.active !== false);
-  createEffect(
-    () => props.active !== false,
-    (active) => {
-      const reopened = active && !wasActive;
-      wasActive = active;
-      // Form edits and read results must not retrigger this reopen observation.
-      if (reopened && untrack(() => settings() && !saving() && !dirty())) void query.reload();
+  function reloadFromError() {
+    const targetScope = options.scope();
+    if (typeof saveStatus() === "object") setSaveStatus("idle");
+    void query.reload().then(() => {
+      const fresh = query.data();
+      if (!disposed && fresh && !query.error() && options.scope() === targetScope) {
+        publish(fresh, targetScope);
+      }
+    });
+  }
+
+  return {
+    query,
+    data: query.data,
+    get draft(): Draft {
+      return store.draft;
     },
+    saving,
+    saved,
+    error,
+    dirty,
+    isDisposed: () => disposed,
+    publish,
+    updateDraft,
+    submit,
+    reloadFromError,
+  };
+}
+
+function ModelSettingsErrorBanner(props: {
+  error: string;
+  disabled: boolean;
+  onReload: () => void;
+}) {
+  return (
+    <Show when={props.error}>
+      <div class="model-settings-error mt-4 text-sm text-danger">
+        <p role="alert">{props.error}</p>
+        <button
+          type="button"
+          class="quiet-button"
+          disabled={props.disabled}
+          onClick={props.onReload}
+        >
+          {t("settingsCore.reloadSettings")}
+        </button>
+      </div>
+    </Show>
   );
+}
+
+function SystemModelSettings(props: {
+  active?: boolean;
+  onModelsChanged?: (() => Promise<void>) | undefined;
+}) {
+  const [connectionBusy, setConnectionBusy] = createSignal(false);
+  const form = createModelSettingsForm<
+    ModelSettingsView,
+    { rules: ModelSettingsView["rules"] | undefined },
+    "system"
+  >({
+    scope: () => "system",
+    active: () => props.active !== false,
+    staleCacheKey: () => "models:system",
+    fetch: (_scope, signal) =>
+      serverCall(getModelSettings({ data: [], ...(signal ? { signal } : {}) })),
+    toDraft: (value) => ({ rules: value ? structuredClone(value.rules) : undefined }),
+    isDirty: (draft, baseline) => JSON.stringify(draft.rules) !== JSON.stringify(baseline.rules),
+    save: ({ view, draft }) =>
+      serverCall(
+        saveModelSettings({
+          data: [
+            {
+              version: view.version,
+              planningModelId: view.planningModelId,
+              buildModelId: view.buildModelId,
+              rules: draft.rules,
+            },
+          ],
+        }),
+      ),
+  });
 
   const configuredSettings = createMemo(() => {
-    const current = settings();
+    const current = form.data();
     return current?.connection.configured ? current : undefined;
   });
 
   return (
-    <div class="model-settings-body mx-auto w-full max-w-[calc(var(--settings-canvas-max,52rem)+2*var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1))))] px-[var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1)))] pt-4 pb-8 max-[760px]:px-4 max-[760px]:pt-3 max-[760px]:pb-5">
+    <div class={SETTINGS_BODY_CLASS}>
       <ModelConnectionSettings
         active={props.active !== false}
-        settings={settings()}
-        settingsError={error()}
-        disabled={saving() || dirty()}
+        settings={form.data()}
+        settingsError={form.error()}
+        disabled={form.saving() || form.dirty()}
         onBusy={setConnectionBusy}
         onChange={async () => {
-          await query.reload();
-          if (!disposed) await props.onModelsChanged?.();
+          await form.query.reload();
+          if (!form.isDisposed()) await props.onModelsChanged?.();
         }}
       />
       <Show when={configuredSettings()}>
         {(current) => (
-          <form class="mt-4" onSubmit={(event) => void save(event)}>
+          <form class="mt-4" onSubmit={(event) => void form.submit(event)}>
             <SettingsCard
               title={t("settingsCore.modelsOverridePolicyTitle")}
               description={t("settingsCore.modelsOverridePolicyDescription")}
               class="model-policy-section"
               footerHint={
                 <span role="status" class="text-xs text-ink-muted">
-                  {saved()
+                  {form.saved()
                     ? t("settingsCore.modelsDefaultsSaved")
                     : current().source === "environment"
                       ? t("settingsCore.modelsUsingEnvDefaults")
@@ -295,12 +379,12 @@ function SystemModelSettings(props: {
               }
               footer={
                 <div class="control-actions">
-                  <Show when={dirty()}>
+                  <Show when={form.dirty()}>
                     <button
                       type="button"
                       class="quiet-button"
-                      disabled={saving()}
-                      onClick={() => publish(current())}
+                      disabled={form.saving()}
+                      onClick={() => form.publish(current())}
                     >
                       {t("common.cancel")}
                     </button>
@@ -309,14 +393,14 @@ function SystemModelSettings(props: {
                     type="submit"
                     class="primary-button"
                     disabled={
-                      saving() ||
+                      form.saving() ||
                       connectionBusy() ||
-                      (!dirty() && current().source !== "environment") ||
-                      !current().models.includes(form.planning) ||
-                      !current().models.includes(form.build)
+                      (!form.dirty() && current().source !== "environment") ||
+                      !current().models.includes(current().planningModelId) ||
+                      !current().models.includes(current().buildModelId)
                     }
                   >
-                    {saving() ? t("common.saving") : t("settingsCore.modelsSavePermissions")}
+                    {form.saving() ? t("common.saving") : t("settingsCore.modelsSavePermissions")}
                   </button>
                 </div>
               }
@@ -327,17 +411,16 @@ function SystemModelSettings(props: {
                     <SystemRoleRules
                       role={role}
                       models={current().models}
-                      rule={form.rules?.[role] ?? current().rules[role]}
-                      busy={saving() || connectionBusy()}
+                      rule={form.draft.rules?.[role] ?? current().rules[role]}
+                      busy={form.saving() || connectionBusy()}
                       onChange={(value) => {
-                        setForm((draft) => {
+                        form.updateDraft((draft) => {
                           const base = draft.rules ?? current().rules;
                           draft.rules = {
                             ...base,
                             [role]: { ...base[role], ...value },
                           };
                         });
-                        if (saveStatus().kind === "saved") setSaveStatus({ kind: "idle" });
                       }}
                     />
                   )}
@@ -347,25 +430,11 @@ function SystemModelSettings(props: {
           </form>
         )}
       </Show>
-      <Show when={error()}>
-        <div class="model-settings-error mt-4 text-sm text-danger">
-          <p role="alert">{error()}</p>
-          <button
-            type="button"
-            class="quiet-button"
-            disabled={saving()}
-            onClick={() => {
-              if (saveStatus().kind === "error") setSaveStatus({ kind: "idle" });
-              void query.reload().then(() => {
-                const fresh = query.data();
-                if (!disposed && fresh && !query.error()) publish(fresh);
-              });
-            }}
-          >
-            {t("settingsCore.reloadSettings")}
-          </button>
-        </div>
-      </Show>
+      <ModelSettingsErrorBanner
+        error={form.error()}
+        disabled={form.saving()}
+        onReload={form.reloadFromError}
+      />
     </div>
   );
 }
@@ -390,8 +459,8 @@ export function ModelSettings(props: {
     if (props.project && props.projectManager)
       items.push({
         id: "project",
-        label: t("settingsCore.navGroupProject", { name: props.project.name }),
-        hint: t("settingsCore.modelsScopeProjectHint"),
+        label: t("common.projectNamed", { name: props.project.name }),
+        hint: t("common.projectScopeHint"),
       });
     if (props.project && props.developer !== false)
       items.push({
@@ -436,7 +505,7 @@ export function ModelSettings(props: {
             label: t("settingsCore.modelsAuthorityProjectLabel"),
             tone: "project" as const,
             detail: t("settingsCore.modelsAuthorityProjectDetail", {
-              name: props.project?.name ?? t("settingsCore.thisProjectFallback"),
+              name: props.project?.name ?? t("common.thisProjectLower"),
             }),
           }
         : {
@@ -489,162 +558,79 @@ export function ModelSettings(props: {
   );
 }
 
-type ProjectModelFormState = {
-  baseline: InheritedModelSettingsView | undefined;
-  baselineProjectID: string | undefined;
+type ProjectModelDraft = {
   project: ProjectSettings | undefined;
   personal: PersonalModelSettings | undefined;
-  permissionsRole: ModelRole | undefined;
 };
 
 function ProjectModelSettings(props: { projectID: string; management: boolean; active?: boolean }) {
-  const query = createLiveQuery<InheritedModelSettingsView, string>({
+  const [permissionsRole, setPermissionsRole] = createSignal<ModelRole | undefined>(undefined);
+  const form = createModelSettingsForm<
+    InheritedModelSettingsView,
+    ProjectModelDraft,
+    string,
+    boolean
+  >({
     scope: () => props.projectID,
-    readSource: () => null,
+    active: () => props.active !== false,
+    reopenKey: () => props.management,
+    staleCacheKey: (projectID) => `models:project:${projectID}`,
     fetch: (projectID, signal) =>
       serverCall(getProjectModels({ data: [projectID], ...(signal ? { signal } : {}) })),
-    fallbackError: t("settingsCore.modelsLoadFailed"),
-    staleCacheKey: (projectID) => `models:project:${projectID}`,
-  });
-  const view = query.data;
-  const initialView = untrack(view);
-  const [form, setForm] = createStore<ProjectModelFormState>({
-    baseline: initialView,
-    baselineProjectID: initialView ? untrack(() => props.projectID) : undefined,
-    project: initialView ? structuredClone(initialView.project) : undefined,
-    personal: initialView ? structuredClone(initialView.personal) : undefined,
-    permissionsRole: undefined,
-  });
-  const management = () => props.management && view()?.canManageProject === true;
-  const [saveStatus, setSaveStatus] = createSignal<SaveActionStatus>({ kind: "idle" });
-  let disposed = false;
-  onCleanup(() => {
-    disposed = true;
-  });
-
-  const saving = () => saveStatus().kind === "saving";
-  const saved = () => saveStatus().kind === "saved";
-  const saveError = () => {
-    const status = saveStatus();
-    return status.kind === "error" ? status.message : "";
-  };
-  const error = () => saveError() || query.error();
-  const dirty = (manage = management()) => {
-    const currentBaseline = form.baseline;
-    if (!currentBaseline) return false;
-    return (
-      JSON.stringify(manage ? form.project : form.personal) !==
-      JSON.stringify(manage ? currentBaseline.project : currentBaseline.personal)
-    );
-  };
-  function publish(value: InheritedModelSettingsView, projectID = props.projectID) {
-    setForm((draft) => {
-      draft.baseline = value;
-      draft.baselineProjectID = projectID;
-      draft.project = structuredClone(value.project);
-      draft.personal = structuredClone(value.personal);
-    });
-  }
-  async function save(event: SubmitEvent) {
-    event.preventDefault();
-    if (saving() || !view()) return;
-    const projectInput = form.project ? snapshot(form.project) : undefined;
-    const personalInput = form.personal ? snapshot(form.personal) : undefined;
-    if (!projectInput || !personalInput) return;
-    const targetProjectID = props.projectID;
-    setSaveStatus({ kind: "saving" });
-    try {
-      const value = await serverCall(
-        management()
-          ? saveProjectModels({ data: [targetProjectID, projectInput] })
-          : savePersonalModels({ data: [targetProjectID, personalInput] }),
+    toDraft: (value) => ({
+      project: value ? structuredClone(value.project) : undefined,
+      personal: value ? structuredClone(value.personal) : undefined,
+    }),
+    isDirty: (draft, baseline, manageFlag) => {
+      const effectiveManage = manageFlag && baseline.canManageProject === true;
+      return (
+        JSON.stringify(effectiveManage ? draft.project : draft.personal) !==
+        JSON.stringify(effectiveManage ? baseline.project : baseline.personal)
       );
-      if (!disposed && targetProjectID === props.projectID) {
-        query.mutate(value);
-        publish(value, targetProjectID);
-        setSaveStatus({ kind: "saved" });
+    },
+    save: ({ draft, scope }) => {
+      if (management()) {
+        if (!draft.project) return Promise.reject(new Error(t("settingsCore.modelsSaveFailed")));
+        return serverCall(saveProjectModels({ data: [scope, draft.project] }));
       }
-    } catch (cause) {
-      if (!disposed && targetProjectID === props.projectID) {
-        setSaveStatus({
-          kind: "error",
-          message:
-            cause instanceof Error
-              ? plainErrorMessage(cause.message)
-              : t("settingsCore.modelsSaveFailed"),
-        });
-      }
-    }
-  }
+      if (!draft.personal) return Promise.reject(new Error(t("settingsCore.modelsSaveFailed")));
+      return serverCall(savePersonalModels({ data: [scope, draft.personal] }));
+    },
+    onScopeChange: () => setPermissionsRole(undefined),
+  });
+  const management = () => props.management && form.data()?.canManageProject === true;
+
   function updateProjectRole(
     role: ModelRole,
     updater: (current: ProjectSettings[ModelRole]) => ProjectSettings[ModelRole],
   ) {
-    setForm((draft) => {
+    form.updateDraft((draft) => {
       if (!draft.project) return;
       draft.project = {
         ...snapshot(draft.project),
         [role]: updater(snapshot(draft.project[role])),
       };
     });
-    if (saveStatus().kind === "saved") setSaveStatus({ kind: "idle" });
   }
   function select(role: ModelRole, id: string | null) {
     if (management()) updateProjectRole(role, (current) => ({ ...current, modelId: id }));
     else {
-      setForm((draft) => {
+      form.updateDraft((draft) => {
         if (!draft.personal) return;
         if (role === "planning") draft.personal.planningModelId = id;
         else draft.personal.buildModelId = id;
       });
-      if (saveStatus().kind === "saved") setSaveStatus({ kind: "idle" });
     }
   }
   function selection(role: ModelRole) {
     return management()
-      ? form.project?.[role].modelId
+      ? form.draft.project?.[role].modelId
       : role === "planning"
-        ? form.personal?.planningModelId
-        : form.personal?.buildModelId;
+        ? form.draft.personal?.planningModelId
+        : form.draft.personal?.buildModelId;
   }
-  createChangeEffect(
-    () => props.projectID,
-    () => {
-      setForm((draft) => {
-        draft.permissionsRole = undefined;
-      });
-      setSaveStatus({ kind: "idle" });
-    },
-  );
-  createChangeEffect(
-    () => [props.projectID, view()] as const,
-    ([projectID, value]) => {
-      if (!value) return;
-      const sameProject = untrack(() => form.baselineProjectID) === projectID;
-      if (sameProject && untrack(() => dirty())) return;
-      publish(value, projectID);
-    },
-  );
-  let wasActive = untrack(() => props.active !== false);
-  let lastManagement = untrack(() => props.management);
-  createChangeEffect(
-    () => ({ active: props.active !== false, management: props.management }),
-    ({ active, management: nextManagement }) => {
-      const reopened = active && !wasActive;
-      const switchedRole = active && nextManagement !== lastManagement;
-      wasActive = active;
-      lastManagement = nextManagement;
-      // Reopening may refresh a clean form, not subscribe the read to its own result.
-      const clean = untrack(
-        () => view() && !saving() && !dirty(nextManagement && view()?.canManageProject === true),
-      );
-      if ((reopened || switchedRole) && clean) void query.reload();
-    },
-  );
   const roleLabel = (role: ModelRole) =>
-    role === "planning"
-      ? t("settingsCore.modelsRoleInvestigatePlan")
-      : t("settingsCore.modelsRoleBuild");
+    role === "planning" ? t("common.planning") : t("common.build");
   const allowedFor = (current: InheritedModelSettingsView, role: ModelRole) =>
     management()
       ? current.system.rules[role].models.filter((id) => current.system.models.includes(id))
@@ -655,12 +641,12 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
       : !current.effective[role].allowOverride;
 
   return (
-    <div class="model-settings-body mx-auto w-full max-w-[calc(var(--settings-canvas-max,52rem)+2*var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1))))] px-[var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1)))] pt-4 pb-8 max-[760px]:px-4 max-[760px]:pt-3 max-[760px]:pb-5">
+    <div class={SETTINGS_BODY_CLASS}>
       <Show
-        when={view()}
+        when={form.data()}
         fallback={
           <Show
-            when={query.loading() || !error()}
+            when={form.query.loading() || !form.error()}
             fallback={
               <p class="model-settings-error" role="status">
                 {t("settingsCore.modelsLoadUnavailable")}
@@ -673,7 +659,7 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
       >
         {(current) => (
           <>
-            <form class="grid gap-3" onSubmit={(event) => void save(event)}>
+            <form class="grid gap-3" onSubmit={(event) => void form.submit(event)}>
               <SettingsCard
                 title={
                   management()
@@ -687,14 +673,18 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
                 }
                 footerHint={
                   <span role="status">
-                    {saved()
+                    {form.saved()
                       ? t("settingsCore.modelsSettingsSaved")
                       : t("settingsCore.modelsAppliesNewWork")}
                   </span>
                 }
                 footer={
-                  <button type="submit" class="primary-button" disabled={saving() || !dirty()}>
-                    {saving() ? t("common.saving") : t("settingsCore.modelsSaveButton")}
+                  <button
+                    type="submit"
+                    class="primary-button"
+                    disabled={form.saving() || !form.dirty()}
+                  >
+                    {form.saving() ? t("common.saving") : t("settingsCore.modelsSaveButton")}
                   </button>
                 }
               >
@@ -710,7 +700,7 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
                         effective().source === "personal"
                           ? t("settingsCore.modelsSourcePersonal")
                           : effective().source === "project"
-                            ? t("settingsCore.modelsSourceProject")
+                            ? t("common.projectDefault")
                             : t("settingsCore.modelsSourceKabiro");
                       return (
                         <section
@@ -746,7 +736,7 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
                             <ChoiceSelect
                               id={`${role}-project-model`}
                               value={selection(role) ?? ""}
-                              disabled={saving() || locked()}
+                              disabled={form.saving() || locked()}
                               options={[
                                 { value: "", label: t("settingsCore.modelsUseInheritedDefault") },
                                 ...(selection(role) && !allowed().includes(selection(role) ?? "")
@@ -766,7 +756,7 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
                             <button
                               type="button"
                               class="quiet-button"
-                              disabled={saving() || selection(role) == null}
+                              disabled={form.saving() || selection(role) == null}
                               onClick={() => select(role, null)}
                               aria-label={t("settingsCore.modelsResetRoleAria", { role: label() })}
                             >
@@ -776,25 +766,22 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
                               <button
                                 type="button"
                                 class="quiet-button"
-                                disabled={saving()}
-                                aria-expanded={form.permissionsRole === role ? "true" : "false"}
+                                disabled={form.saving()}
+                                aria-expanded={permissionsRole() === role ? "true" : "false"}
                                 onClick={() =>
-                                  setForm((draft) => {
-                                    draft.permissionsRole =
-                                      draft.permissionsRole === role ? undefined : role;
-                                  })
+                                  setPermissionsRole((cur) => (cur === role ? undefined : role))
                                 }
                               >
                                 {t("settingsCore.modelsPermissionsButton")}
                               </button>
                             </Show>
                           </div>
-                          <Show when={management() && form.permissionsRole === role}>
+                          <Show when={management() && permissionsRole() === role}>
                             <div class="basis-full mt-3 pt-3 border-t border-line-subtle grid gap-3 text-sm text-ink-muted">
                               <label class="model-checkbox flex items-center gap-2 font-sans text-sm tracking-normal normal-case [overflow-wrap:anywhere]">
                                 <Checkbox
-                                  checked={form.project?.[role].allowOverride !== false}
-                                  disabled={saving() || locked()}
+                                  checked={form.draft.project?.[role].allowOverride !== false}
+                                  disabled={form.saving() || locked()}
                                   onCheckedChange={(checked) =>
                                     updateProjectRole(role, (current) => ({
                                       ...current,
@@ -806,8 +793,8 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
                               </label>
                               <PermittedModelPicker
                                 models={allowed()}
-                                selected={form.project?.[role].models ?? allowed()}
-                                busy={saving()}
+                                selected={form.draft.project?.[role].models ?? allowed()}
+                                busy={form.saving()}
                                 onToggle={(id, checked) =>
                                   updateProjectRole(role, (current) => {
                                     const ids = current.models ?? allowed();
@@ -823,7 +810,7 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
                               <button
                                 type="button"
                                 class="quiet-button justify-self-start"
-                                disabled={saving()}
+                                disabled={form.saving()}
                                 onClick={() =>
                                   updateProjectRole(role, () => ({
                                     modelId: null,
@@ -846,28 +833,11 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
           </>
         )}
       </Show>
-      <Show when={error()}>
-        <div class="model-settings-error mt-4 text-sm text-danger">
-          <p role="alert">{error()}</p>
-          <button
-            type="button"
-            class="quiet-button"
-            disabled={saving()}
-            onClick={() => {
-              const projectID = props.projectID;
-              if (saveStatus().kind === "error") setSaveStatus({ kind: "idle" });
-              void query.reload().then(() => {
-                const fresh = query.data();
-                if (!disposed && fresh && !query.error() && props.projectID === projectID) {
-                  publish(fresh, projectID);
-                }
-              });
-            }}
-          >
-            {t("settingsCore.reloadSettings")}
-          </button>
-        </div>
-      </Show>
+      <ModelSettingsErrorBanner
+        error={form.error()}
+        disabled={form.saving()}
+        onReload={form.reloadFromError}
+      />
     </div>
   );
 }

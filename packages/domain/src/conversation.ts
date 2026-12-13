@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { codingReasoningInput } from "./models";
 import { requirementContentInput, technicalDesignContentInput } from "./requirement";
 import {
@@ -9,9 +10,9 @@ import {
   sha256Hex,
   trimmed,
   trimmedOpt,
+  UUID_PATTERN,
 } from "./schema-primitives";
 import { turnUsageInput, unavailableTurnUsage } from "./usage";
-import { z } from "zod";
 
 export const nonTicketConversationSpaceInput = z.enum(["project", "system", "agents"]);
 
@@ -336,8 +337,7 @@ export const attachmentLimits = {
   messageBytes: 20 * 1024 * 1024,
 } as const;
 
-const reference =
-  /\/api\/attachments\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})(?=[/)\s"'\\]|$)/gi;
+const reference = new RegExp(`\\/api\\/attachments\\/(${UUID_PATTERN})(?=[/)\\s"'\\\\]|$)`, "gi");
 
 export function attachmentIDs(content: string): string[] {
   const authored = content.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, "").replace(/`[^`]*`/g, "");

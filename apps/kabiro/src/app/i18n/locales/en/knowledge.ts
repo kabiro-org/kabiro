@@ -21,9 +21,6 @@ export const knowledgeEn = {
   wikiIconKnowledge: "Book",
   wikiIconHome: "Home",
   wikiIconTicket: "Document",
-  wikiIconIde: "Code",
-  wikiIconPreview: "Preview",
-  wikiIconSettings: "Settings",
   wikiMovePage: "Move page",
   wikiParentPage: "Parent page",
   wikiRoot: "Wiki root",
@@ -62,12 +59,10 @@ export const knowledgeEn = {
   wikiViewInGit: "View in Git",
   wikiOpenProjectIde: "Open Project IDE",
   wikiPageOptions: "Page options",
-  wikiHistory: "History",
   wikiUpdateTooltip:
     "Updates this Project's Wiki from its current source. Keeps saved pages and human edits.",
   wikiUpdateProject: "Update Project Wiki",
   wikiLoadingSources: "Loading sources…",
-  wikiSources: "Sources",
   wikiNoLinkedSources: "No linked sources.",
   wikiArchivePage: "Archive page",
   wikiConflictNotice:
@@ -111,8 +106,6 @@ export const knowledgeEn = {
     "A Wiki update overlaps human edits. That page was not overwritten. Review its text before retrying.",
   wikiFailureStructuredFormat:
     "The Wiki result did not match its required format. Saved pages are retained; retry the update.",
-  wikiFailureTopicCoverage:
-    "The Wiki plan did not cover essential reader guidance. Saved pages are retained; retry the update.",
   wikiFailureTopicPlan:
     "The Wiki topic plan contains invalid or repeated topics or references. Saved pages are retained; retry the update.",
   wikiFailureTopicQuality:
@@ -147,7 +140,6 @@ export const knowledgeEn = {
   wikiSelectedRevision: "Selected knowledge revision",
   wikiRevisionActions: "Wiki revision actions",
   wikiViewSourceChange: "View source change",
-  wikiRestoreVersion: "Restore this version",
   wikiHumanEdit: "Human edit",
   wikiAiUpdate: "AI update",
   wikiHistoricalPage: "Historical page",
@@ -157,10 +149,8 @@ export const knowledgeEn = {
 
   // Inbox mentions
   inboxMembersLoadFailed: "Project members could not be loaded. Type @ again to retry.",
-  inboxProjectMembers: "Project members",
   inboxLoadingMembers: "Loading Project members…",
   inboxMentionMember: "Mention a Project member",
-  inboxRoleDeveloper: "Developer",
   inboxRoleContributor: "Product Contributor",
   inboxNoMatchingMembers: "No matching Project members.",
 
@@ -248,50 +238,28 @@ export const knowledgeEn = {
 
   // Learning target labels & scopes
   learningTargetSkill: "Skill",
-  learningTargetKnowledge: "Wiki",
   learningTargetInput: "Project Input",
-  learningTargetTests: "Tests",
   learningTargetCi: "Project CI",
   learningTargetInstructions: "Repository instructions",
   learningTargetKabiroDefect: "Kabiro defect",
-  learningFieldInstructions: "Instructions",
-  learningFieldDescription: "Description",
   learningFieldBody: "Page content",
   learningScopeKabiroWide: "Kabiro-wide",
-  learningScopeKabiro: "Kabiro",
-  learningScopePersonal: "Personal",
-  learningScopeProject: "Project",
   learningScopeExact: "Exact",
 
   // Learning verdicts & labels
   learningSupported: "Supported",
   learningProblem: "Problem",
   learningInsufficientEvidence: "Insufficient evidence",
-  learningUnknown: "Unknown",
   learningPlusUnknown: "+ unknown",
-  learningReviewStateRunning: "Running",
-  learningReviewStateCompleted: "Completed",
-  learningReviewStateFailed: "Failed",
   learningReviewStateUncertain: "Unconfirmed",
-  learningOutcomeCompleted: "Completed",
-  learningOutcomeFailed: "Failed",
-  learningOutcomeInterrupted: "Interrupted",
-  learningActivityResearch: "Research",
-  learningActivityRequirements: "Requirements",
-  learningActivityCoding: "Coding",
-  learningActivityWiki: "Wiki",
   learningActivitySetup: "Project setup",
-  learningActivityInput: "Project Input",
   learningActivityProjectMessage: "Project chat",
   learningActivityProjectAnswer: "Project reply",
   learningActivityChangeStart: "Build start",
   learningActivityChangePrompt: "Build prompt",
   learningActivityChangeRepair: "Build repair",
   learningActivityChangeReview: "Change review",
-  learningEvidenceKindTask: "Task",
-  learningEvidenceKindOutcome: "Outcome",
   learningEvidenceKindArtifact: "Artifact",
-  learningEvidenceKindFeedback: "Feedback",
   learningEvidenceKindConfiguration: "Configuration",
 
   // Learning dashboard
@@ -395,7 +363,6 @@ export const knowledgeEn = {
   learningFlowProposalCountOne: "{{ count }} proposal",
   learningFlowProposalCountOther: "{{ count }} proposals",
   learningFlowAdoptedChanges: "Adopted changes",
-  learningFlowActiveCount: "{{ count }} active",
   learningFlowNoneActive: "None active",
   learningFlowPaused: "Paused",
   learningFlowQueuedOf: "{{ count }} of {{ total }} queued",
@@ -464,14 +431,12 @@ export const knowledgeEn = {
   learningAuthorityPrivateDetail:
     "Private learning from your work; nothing is shared without your decision.",
   learningAuthorityLoadingDetail: "Loading learning scope permissions…",
-  learningAuthorityViewOnly: "View only",
   learningAuthorityViewOnlyDetail:
     "Project Manager access required to change shared learning settings.",
   learningAuthorityManagingProject: "Managing Project",
   learningAuthorityManagingDetail: "Changes apply to shared Project learning.",
   learningLoadFailed:
     "Self-learning status could not be loaded. Check your connection and refresh.",
-  learningSaved: "Saved",
   learningCommandUnconfirmed: "The command is unconfirmed. Retry the same action or refresh.",
   learningScopeTabsLabel: "Self-Learning scope",
   learningLoading: "Loading self-learning…",

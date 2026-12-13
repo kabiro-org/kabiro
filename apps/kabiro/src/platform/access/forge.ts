@@ -1,6 +1,6 @@
-import { and, asc, eq, exists, isNotNull, isNull, or, sql as typedSQL } from "drizzle-orm";
+import { and, eq, exists, isNotNull, isNull, or, sql as typedSQL } from "drizzle-orm";
 import { z } from "zod";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   accountAccess,
   authUser,
@@ -10,31 +10,16 @@ import {
   project as projectTable,
 } from "#db/schema";
 import { type createForgejoAccess, forgeUsername } from "#forge/access";
+import { createKeyedQueue } from "../../shared/singleflight";
 import { reportFailure } from "../server/failure-log";
 import { json, readBoundedJSON } from "../server/http";
 import { createAccessController } from "./controller";
 import type { createIdentityConfiguration } from "./identity-configuration";
+import { enqueueAllAccessRevocations } from "./revocation";
 
 type Database = ReturnType<typeof createDatabase>;
 
-const forgeKeyLocks = new Map<string, Promise<void>>();
-
-async function withForgeKeyLock<T>(key: string, run: () => Promise<T>): Promise<T> {
-  const previous = forgeKeyLocks.get(key) ?? Promise.resolve();
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const tail = previous.then(() => gate);
-  forgeKeyLocks.set(key, tail);
-  await previous;
-  try {
-    return await run();
-  } finally {
-    release();
-    if (forgeKeyLocks.get(key) === tail) forgeKeyLocks.delete(key);
-  }
-}
+const forgeKeyQueue = createKeyedQueue();
 
 export function createForgeAccessReconciliation(options: {
   database: Database;
@@ -46,7 +31,7 @@ export function createForgeAccessReconciliation(options: {
   const { database, forge, owner } = options;
   const origins = new Set([new URL(options.origin).origin, new URL(options.publicOrigin).origin]);
   async function protectMain(projectID: string, repository: string, branch: string) {
-    await withForgeKeyLock(`forge-branch:${projectID}:${branch}`, async () => {
+    await forgeKeyQueue.run(`forge-branch:${projectID}:${branch}`, async () => {
       const db = database.db;
       const [setup] = await db
         .select({ id: projectTable.id })
@@ -75,38 +60,36 @@ export function createForgeAccessReconciliation(options: {
   }
 
   async function verifyForgePermissions(
-    transaction: DatabaseTransaction,
     userID: string,
-    allowed: boolean,
     expectedGrants: ReadonlyArray<{ id: string; grant: boolean }>,
   ) {
-    const db = drizzleTransaction(transaction);
-    const [access] = await db
-      .select({
-        disabledAt: accountAccess.disabledAt,
-        directoryDisabledAt: accountAccess.directoryDisabledAt,
-        administratorSince: accountAccess.administratorSince,
-      })
-      .from(accountAccess)
-      .where(eq(accountAccess.userId, userID))
-      .for("share");
-    const memberships = await db
-      .select({ projectId: projectMembership.projectId, role: projectMembership.role })
-      .from(projectMembership)
-      .where(eq(projectMembership.userId, userID))
-      .orderBy(asc(projectMembership.projectId), asc(projectMembership.userId))
-      .for("share");
+    const db = database.db;
+    const [[access], memberships] = await Promise.all([
+      db
+        .select({
+          disabledAt: accountAccess.disabledAt,
+          directoryDisabledAt: accountAccess.directoryDisabledAt,
+          administratorSince: accountAccess.administratorSince,
+        })
+        .from(accountAccess)
+        .where(eq(accountAccess.userId, userID)),
+      db
+        .select({ projectId: projectMembership.projectId, role: projectMembership.role })
+        .from(projectMembership)
+        .where(eq(projectMembership.userId, userID)),
+    ]);
     const active = Boolean(access && !access.disabledAt && !access.directoryDisabledAt);
     const isAdmin = Boolean(access?.administratorSince);
     const developerProjects = new Set(
       memberships.filter((row) => row.role === "developer").map((row) => row.projectId),
     );
     const currentAllowed = active && (isAdmin || developerProjects.size > 0);
-    const grantsMatch = expectedGrants.every(
-      (project) =>
-        (currentAllowed && (isAdmin || developerProjects.has(project.id))) === project.grant,
+    return (
+      currentAllowed &&
+      expectedGrants.every(
+        (project) => (isAdmin || developerProjects.has(project.id)) === project.grant,
+      )
     );
-    return currentAllowed === allowed && grantsMatch;
   }
 
   function assertValidGrantRepository(repositoryURL: string, slug: string) {
@@ -131,47 +114,6 @@ export function createForgeAccessReconciliation(options: {
     await forge.repositoryGrant(owner, project.slug, userID, project.grant);
   }
 
-  async function finalizeReconciledAccount(
-    userID: string,
-    sourceID: number,
-    person: { email: string; name: string; allowed: boolean },
-    expectedGrants: ReadonlyArray<{ id: string; grant: boolean }>,
-  ) {
-    // Pre-check under the policy lock, run the external Forge HTTP RPC outside any DB
-    // transaction, then re-verify under the policy lock before accepting the final state.
-    await database.client.begin(async (transaction) => {
-      const unchanged = await verifyForgePermissions(
-        transaction,
-        userID,
-        person.allowed,
-        expectedGrants,
-      );
-      if (!unchanged) throw new Error("Forge permissions changed during reconciliation");
-    });
-    await forge.ensureAccount({
-      userID,
-      sourceID,
-      ...person,
-      enabled: person.allowed,
-    });
-    const unchanged = await database.client.begin((transaction) =>
-      verifyForgePermissions(transaction, userID, person.allowed, expectedGrants),
-    );
-    if (!unchanged) {
-      if (person.allowed) {
-        await forge
-          .ensureAccount({
-            userID,
-            sourceID,
-            ...person,
-            enabled: false,
-          })
-          .catch((cause) => console.error("[kabiro] Forge account rollback failed:", cause));
-      }
-      throw new Error("Forge permissions changed during reconciliation");
-    }
-  }
-
   return {
     async protectChange(changeID: string, writers: readonly string[]) {
       const [change] = await database.db
@@ -184,7 +126,7 @@ export function createForgeAccessReconciliation(options: {
         .innerJoin(projectTable, eq(projectTable.id, changeTable.projectId))
         .where(eq(changeTable.id, changeID));
       if (!change) throw new Error("Forge Change branch is unavailable");
-      await withForgeKeyLock(`forge-branch:${change.projectID}:${change.branch}`, async () => {
+      await forgeKeyQueue.run(`forge-branch:${change.projectID}:${change.branch}`, async () => {
         await forge.protectBranch({
           owner,
           repository: change.repository,
@@ -207,7 +149,7 @@ export function createForgeAccessReconciliation(options: {
           ),
         );
       if (!connection) return;
-      await withForgeKeyLock(`forge-account:${userID}`, async () => {
+      await forgeKeyQueue.run(`forge-account:${userID}`, async () => {
         const db = database.db;
         const systemManager = exists(
           db
@@ -292,7 +234,16 @@ export function createForgeAccessReconciliation(options: {
         for (const project of projects) {
           await reconcileProjectGrant(userID, project);
         }
-        await finalizeReconciledAccount(userID, connection.sourceID, person, projects);
+        if (!person.allowed) return;
+        if (!(await verifyForgePermissions(userID, projects))) {
+          throw new Error("Forge permissions changed during reconciliation");
+        }
+        await forge.ensureAccount({
+          userID,
+          sourceID: connection.sourceID,
+          ...person,
+          enabled: true,
+        });
       });
     },
   };
@@ -400,15 +351,7 @@ export function createForgeIdentityRoutes(options: {
       )
       .returning({ key: installationSetting.key });
     if (!intent) return json({ error: "Forge source differs from its intended identity" }, 409);
-    await options.database.client`
-      UPDATE kabiro.account_access
-      SET revocation = jsonb_build_object(
-        'state', 'pending',
-        'version', COALESCE((revocation->>'version')::bigint, 0) + 1,
-        'processedVersion', COALESCE((revocation->>'processedVersion')::bigint, 0),
-        'updatedAt', now()::text,
-        'completedAt', NULL
-      )`;
+    await enqueueAllAccessRevocations(options.database.client);
     // Native connection readiness is separate from retained per-account reconciliation.
     // Failed accounts remain prohibited and the durable worker retries their intent.
     await options.reconcile().catch(reportFailure("Forge access reconciliation remains pending"));

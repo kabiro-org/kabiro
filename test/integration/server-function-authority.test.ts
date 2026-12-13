@@ -11,6 +11,7 @@ import type { KabiroServices } from "../../apps/kabiro/src/platform/server-funct
 import { createServerFunctionEndpoint } from "../../apps/kabiro/src/platform/server-functions/endpoint";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
+import { withMockHttpServer } from "../fixtures/integration-helpers";
 import {
   callKabiroFunction,
   compiledKabiroEndpoint,
@@ -21,25 +22,26 @@ import { planningDesign } from "../fixtures/technical-planning";
 
 const uid = () => crypto.randomUUID();
 
-async function startCompiledServer(
+function withCompiledServer<T>(
   services: Partial<KabiroServices>,
   session: () => Promise<{ user: { id: string } } | null>,
+  run: (origin: string) => Promise<T>,
 ) {
   let endpoint: Awaited<ReturnType<typeof compiledKabiroEndpoint>>;
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    idleTimeout: 180,
-    fetch: (request) => endpoint(request),
-  });
-  endpoint = await compiledKabiroEndpoint({
-    origin: server.url.origin,
-    services: services as unknown as KabiroServices,
-    session,
-    maintenance: async () => false,
-    requireFresh: async () => {},
-  });
-  return server;
+  return withMockHttpServer(
+    (request) => endpoint(request),
+    async ({ url }) => {
+      endpoint = await compiledKabiroEndpoint({
+        origin: url,
+        services: services as unknown as KabiroServices,
+        session,
+        maintenance: async () => false,
+        requireFresh: async () => {},
+      });
+      return run(url);
+    },
+    { idleTimeout: 180 },
+  );
 }
 
 describe("compiled Access and Ticket server functions", () => {
@@ -51,8 +53,8 @@ describe("compiled Access and Ticket server functions", () => {
       uid(),
       uid(),
     ];
-    let fresh = false;
-    let maintenance = false;
+    let fresh = false,
+      maintenance = false;
     const effects: Array<{ method: string; args: unknown[] }> = [];
     const entry: typeof import("../../apps/kabiro/src/start-server") = await import(
       pathToFileURL(resolve(kabiroBuildDirectory(), "server/entry.js")).href
@@ -136,15 +138,13 @@ describe("compiled Access and Ticket server functions", () => {
       ],
       ["setAccountAccess", [targetID, "true"]],
       ["removeProjectMember", ["not-a-project", targetID]],
-    ] as Array<[string, unknown[]]>) {
+    ] as Array<[string, unknown[]]>)
       expect(await call(name, args)).toMatchObject({ ok: false, status: 400 });
-    }
     expect(effects).toEqual([]);
-    for (const [name, args] of commands) {
+    for (const [name, args] of commands)
       expect(await call(name, args)).toMatchObject(
         name.includes("Identity") ? { ok: false, status: 409 } : { ok: true },
       );
-    }
     expect(effects.map((e) => e.args[0])).toEqual(commands.map(() => actorID));
     expect(effects.find((e) => e.method === "membership")?.args).toEqual([
       actorID,
@@ -164,9 +164,9 @@ describe("compiled Access and Ticket server functions", () => {
     ];
     const effects: unknown[][] = [];
     const [admitted, released] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-    let maintenance = true;
-    let authenticated = true;
-    let allowed = true;
+    let maintenance = true,
+      authenticated = true,
+      allowed = true;
     const record =
       <T extends unknown[], R>(tag: string, result: (...args: T) => R, check = true) =>
       async (...args: T) => {
@@ -193,13 +193,6 @@ describe("compiled Access and Ticket server functions", () => {
       commandId: uid(),
       expectedRevisionId: uid(),
       content: planningDesign,
-    };
-    const project = {
-      name: "Owned Project",
-      slug: "owned-project",
-      repositoryUrl: "https://forge.test/kabiro/owned.git",
-      defaultBranch: "release",
-      actorTemplatePath: ".kabiro/actor-template.json",
     };
     const endpoint = await compiledKabiroEndpoint({
       origin,
@@ -238,10 +231,7 @@ describe("compiled Access and Ticket server functions", () => {
             return { id: change };
           },
         },
-        projects: {
-          list: record("list-projects", () => ({ projects: [] }), false),
-          register: record("register", () => ({ id: uid(), ...project }), false),
-        },
+        planning: { listProjects: record("list-projects", () => ({ projects: [] }), false) },
       } as unknown as KabiroServices,
     });
     const call = async (name: string, args: unknown[]) =>
@@ -256,7 +246,6 @@ describe("compiled Access and Ticket server functions", () => {
       ["trashTicket", [ticket]],
       ["restoreTicket", [ticket, 2]],
       ["implementTicket", [ticket, implementation]],
-      ["registerProject", [project]],
     ];
     for (const [name, args] of writes)
       expect(await call(name, args)).toMatchObject({ ok: false, status: 503 });
@@ -289,37 +278,35 @@ describe("compiled Access and Ticket server functions", () => {
       ["trashTicket", ["bad-id"]],
       ["restoreTicket", [ticket, -1]],
       ["implementTicket", [ticket, { ...implementation, codingReasoning: "low" }]],
-      ["registerProject", [{ ...project, slug: "../bad" }]],
-    ] as Array<[string, unknown[]]>) {
+    ] as Array<[string, unknown[]]>)
       expect(await call(name, args)).toMatchObject({ ok: false, status: 400 });
-    }
     expect(effects).toEqual([]);
     allowed = false;
     for (const [name, args] of [
       ["getTicketDetail", [ticket]],
       ["saveTicketDocument", [ticket, input]],
       ["saveTicketTechnicalDesign", [ticket, technicalInput]],
-    ] as Array<[string, unknown[]]>) {
+    ] as Array<[string, unknown[]]>)
       expect(await call(name, args)).toMatchObject({ ok: false, status: 404 });
-    }
     allowed = true;
     expect(await call("getTicketDetail", [ticket])).toMatchObject({ ok: true });
     for (const [name, args] of writes.filter(([n]) => n !== "implementTicket"))
       expect(await call(name, args)).toMatchObject({ ok: true });
-    expect(await call("getProjects", [])).toMatchObject({ ok: true, value: { projects: [] } });
+    expect(await call("getPlanningProjects", [])).toMatchObject({
+      ok: true,
+      value: { projects: [] },
+    });
     expect(effects).toContainEqual(["save", actor, ticket, input]);
     expect(effects).toContainEqual(["save-technical-design", actor, ticket, technicalInput]);
     expect(effects).toContainEqual(["restore", actor, ticket, 2]);
-    expect(effects).toContainEqual(["register", actor, project]);
     for (const removed of [
       "createRequirementRevision",
       "approveRequirementRevision",
       "startTicketChange",
-    ]) {
+    ])
       await expect(kabiroFunctionRequest(origin, removed, [])).rejects.toThrow(
         `Compiled Kabiro function is missing: ${removed}`,
       );
-    }
     const cancellation = new AbortController();
     const pending = endpoint(
       await kabiroFunctionRequest(
@@ -372,25 +359,28 @@ describe("compiled CSRF and server-function streams", () => {
       maintenance: async () => false,
       requireFresh: async () => {},
     });
-    for (const site of ["same-site", "cross-site"]) {
-      const res = await endpoint(
-        await kabiroFunctionRequest(origin, "getAgentView", [change], { "sec-fetch-site": site }),
-      );
-      expect(await decodeResponse(res)).toMatchObject({ ok: true });
-    }
+    for (const site of ["same-site", "cross-site"])
+      expect(
+        await decodeResponse(
+          await endpoint(
+            await kabiroFunctionRequest(origin, "getAgentView", [change], {
+              "sec-fetch-site": site,
+            }),
+          ),
+        ),
+      ).toMatchObject({ ok: true });
     for (const headers of [
       { origin: "https://foreign.test", "sec-fetch-site": "cross-site" },
       { "sec-fetch-site": "none" },
-    ]) {
+    ])
       expect(
         (await endpoint(await kabiroFunctionRequest(origin, "getAgentView", [change], headers)))
           .status,
       ).toBe(403);
-    }
     expect(reads).toBe(2);
   });
 
-  test("compiled Project message streams admit once before provisional text and finish after the browser disconnects", async () => {
+  test("compiled Project message streams admit once before provisional text and finish after the browser disconnects", () => {
     const [actor, project, turn, command] = [uid(), uid(), uid(), uid()];
     const [release, finished, text, admitted] = [
       Promise.withResolvers<void>(),
@@ -398,8 +388,8 @@ describe("compiled CSRF and server-function streams", () => {
       Promise.withResolvers<string>(),
       Promise.withResolvers<void>(),
     ];
-    let starts = 0;
-    let authenticated = true;
+    let starts = 0,
+      authenticated = true;
     const result: ConversationView = {
       id: uid(),
       projectId: project,
@@ -417,9 +407,8 @@ describe("compiled CSRF and server-function streams", () => {
     };
     const conversations = createConversationService({
       access: {
-        requireProject: async (userID, projectID) => {
-          expect([userID, projectID]).toEqual([actor, project]);
-        },
+        requireProject: async (userID, projectID) =>
+          void expect([userID, projectID]).toEqual([actor, project]),
       },
       controller: {
         get: async () => result as never,
@@ -456,72 +445,76 @@ describe("compiled CSRF and server-function streams", () => {
         },
       },
     });
-    const server = await startCompiledServer({ conversations }, async () =>
-      authenticated ? { user: { id: actor } } : null,
-    );
-    const abort = new AbortController();
-    const pending = streamConversation(
-      async (signal) =>
-        serverCall(
-          callKabiroFunction(
-            server.url.origin,
-            "sendConversationMessage",
-            [project, { commandId: command, text: "Retain my message" }],
-            {},
-            signal,
-          ),
-        ),
-      { signal: abort.signal },
-      (event) => {
-        if (event.type === "admitted") admitted.resolve();
-        if (event.type === "answer") text.resolve(event.text);
+    return withCompiledServer(
+      { conversations },
+      async () => (authenticated ? { user: { id: actor } } : null),
+      async (origin) => {
+        const abort = new AbortController();
+        const pending = streamConversation(
+          (signal) =>
+            serverCall(
+              callKabiroFunction(
+                origin,
+                "sendConversationMessage",
+                [project, { commandId: command, text: "Retain my message" }],
+                {},
+                signal,
+              ),
+            ),
+          { signal: abort.signal },
+          (event) => {
+            if (event.type === "admitted") admitted.resolve();
+            if (event.type === "answer") text.resolve(event.text);
+          },
+        );
+        void pending.catch(() => {});
+        try {
+          await admitted.promise;
+          expect(
+            await Promise.race([
+              text.promise,
+              Bun.sleep(500).then(() => {
+                throw new Error(
+                  "Admission arrived but the first answer was lost before completion",
+                );
+              }),
+            ]),
+          ).toBe("Grüße before completion");
+          expect(starts).toBe(1);
+          abort.abort();
+          await expect(pending).rejects.toThrow();
+          release.resolve();
+          await finished.promise;
+          expect(starts).toBe(1);
+          authenticated = false;
+          expect(
+            (
+              await fetch(
+                await kabiroFunctionRequest(origin, "sendConversationMessage", [
+                  project,
+                  { commandId: command, text: "Retain my message" },
+                ]),
+              )
+            ).status,
+          ).toBe(401);
+        } finally {
+          abort.abort();
+          release.resolve();
+          await pending.catch(() => {});
+        }
       },
     );
-    void pending.catch(() => {});
-    try {
-      await admitted.promise;
-      expect(
-        await Promise.race([
-          text.promise,
-          Bun.sleep(500).then(() => {
-            throw new Error("Admission arrived but the first answer was lost before completion");
-          }),
-        ]),
-      ).toBe("Grüße before completion");
-      expect(starts).toBe(1);
-      abort.abort();
-      await expect(pending).rejects.toThrow();
-      release.resolve();
-      await finished.promise;
-      expect(starts).toBe(1);
-      authenticated = false;
-      expect(
-        (
-          await fetch(
-            await kabiroFunctionRequest(server.url.origin, "sendConversationMessage", [
-              project,
-              { commandId: command, text: "Retain my message" },
-            ]),
-          )
-        ).status,
-      ).toBe(401);
-    } finally {
-      abort.abort();
-      release.resolve();
-      await pending.catch(() => {});
-      await server.stop(true);
-    }
   }, 15_000);
 
-  test("compiled Coding observations recheck current sessions and membership, reconnect by reading and never invoke commands", async () => {
+  test("compiled Coding observations recheck current sessions and membership, reconnect by reading and never invoke commands", () => {
     const [actor, change, project] = [uid(), uid(), uid()];
-    let authenticated = true;
-    let membership = true;
-    let developer = true;
-    let subscriptions = 0;
-    let detached = 0;
-    let commands = 0;
-    let reads = 0;
+    let authenticated = true,
+      membership = true,
+      developer = true,
+      subscriptions = 0,
+      detached = 0,
+      commands = 0,
+      reads = 0;
     let notify = () => {};
     const snapshot = () =>
       agentViewSchema.parse({
@@ -572,53 +565,52 @@ describe("compiled CSRF and server-function streams", () => {
         subscribeActivity(_id, wake) {
           subscriptions++;
           notify = wake;
-          return () => {
-            detached++;
-          };
+          return () => void detached++;
         },
       },
     });
-    const server = await startCompiledServer({ agent }, async () =>
-      authenticated ? { user: { id: actor } } : null,
+    return withCompiledServer(
+      { agent },
+      async () => (authenticated ? { user: { id: actor } } : null),
+      async (origin) => {
+        const [first, second] = [new AbortController(), new AbortController()];
+        const waitDetached = async (target: number) => {
+          for (let i = 0; i < 50 && detached !== target; i++) await Bun.sleep(10);
+          expect(detached).toBe(target);
+        };
+        try {
+          const open = (signal: AbortSignal) =>
+            serverCall(callKabiroFunction(origin, "getAgentActivity", [change], {}, signal));
+          const reader = (await open(first.signal)).getReader();
+          expect((await reader.read()).value).toMatchObject({
+            type: "snapshot",
+            view: { messages: [{ activity: { navigation: { path: "private/source.ts" } } }] },
+          });
+          first.abort();
+          await reader.cancel().catch(() => {});
+          await waitDetached(1);
+          developer = false;
+          const reconnected = (await open(second.signal)).getReader();
+          expect(JSON.stringify((await reconnected.read()).value)).not.toContain(
+            "private/source.ts",
+          );
+          expect(subscriptions).toBe(2);
+          authenticated = false;
+          notify();
+          await expect(reconnected.read()).rejects.toThrow();
+          await waitDetached(2);
+          authenticated = true;
+          membership = false;
+          expect(await callKabiroFunction(origin, "getAgentActivity", [change])).toMatchObject({
+            ok: false,
+            status: 404,
+          });
+          expect([reads, commands]).toEqual([2, 0]);
+        } finally {
+          first.abort();
+          second.abort();
+        }
+      },
     );
-    const [first, second] = [new AbortController(), new AbortController()];
-    const waitDetached = async (target: number) => {
-      for (let i = 0; i < 50 && detached !== target; i++) await Bun.sleep(10);
-      expect(detached).toBe(target);
-    };
-    try {
-      const open = async (signal: AbortSignal) =>
-        serverCall(callKabiroFunction(server.url.origin, "getAgentActivity", [change], {}, signal));
-      const reader = (await open(first.signal)).getReader();
-      expect((await reader.read()).value).toMatchObject({
-        type: "snapshot",
-        view: { messages: [{ activity: { navigation: { path: "private/source.ts" } } }] },
-      });
-      first.abort();
-      await reader.cancel().catch(() => {});
-      await waitDetached(1);
-      developer = false;
-      const reconnected = (await open(second.signal)).getReader();
-      expect(JSON.stringify((await reconnected.read()).value)).not.toContain("private/source.ts");
-      expect(subscriptions).toBe(2);
-      authenticated = false;
-      notify();
-      await expect(reconnected.read()).rejects.toThrow();
-      await waitDetached(2);
-      authenticated = true;
-      membership = false;
-      expect(
-        await callKabiroFunction(server.url.origin, "getAgentActivity", [change]),
-      ).toMatchObject({
-        ok: false,
-        status: 404,
-      });
-      expect(reads).toBe(2);
-      expect(commands).toBe(0);
-    } finally {
-      first.abort();
-      second.abort();
-      await server.stop(true);
-    }
   }, 15_000);
 });

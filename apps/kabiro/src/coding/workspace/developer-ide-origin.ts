@@ -1,6 +1,6 @@
 import { isolatedRuntimeOrigin } from "../../shared/runtime-origins";
 
-export function developerIDEOrigin(kabiroOrigin: string, userID: string, epoch: number) {
+export function developerIDEOrigin(kabiroOrigin: string, userID: string, epoch = 1) {
   const origin = new URL(kabiroOrigin);
   const secure = origin.protocol === "https:";
   const port = origin.port || (secure ? "443" : "80");

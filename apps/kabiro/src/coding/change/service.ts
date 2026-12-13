@@ -63,6 +63,14 @@ export function createTicketService(options: {
     approvedAt:
       row["approvedAt"] instanceof Date ? row["approvedAt"].toISOString() : row["approvedAt"],
   });
+  const requireTicketDevelopment = async (userID: string, ticketID: string) => {
+    const [savedTicket] = await database.db
+      .select({ projectID: ticket.projectId })
+      .from(ticket)
+      .where(eq(ticket.id, ticketID));
+    if (!savedTicket) throw new CommandError("not-found", "Ticket not found");
+    await access.requireDevelopment(userID, savedTicket.projectID);
+  };
   return {
     async detail(userID: string, ticketID: string) {
       const db = database.db;
@@ -290,13 +298,7 @@ export function createTicketService(options: {
       ticketID: string,
       input: z.output<typeof saveTechnicalDesignInput>,
     ) {
-      await access.requireTicket(userID, ticketID);
-      const [savedTicket] = await database.db
-        .select({ projectID: ticket.projectId })
-        .from(ticket)
-        .where(eq(ticket.id, ticketID));
-      if (!savedTicket) throw new CommandError("not-found", "Ticket not found.");
-      await access.requireDevelopment(userID, savedTicket.projectID);
+      await requireTicketDevelopment(userID, ticketID);
       const [previous] = await database.db
         .select({
           requirementRevisionId: ticketRevision.requirementRevisionId,
@@ -350,33 +352,23 @@ export function createTicketService(options: {
       return { id: input.commandId };
     },
     async save(userID: string, ticketID: string, input: TicketDocumentInput) {
-      await access.requireTicket(userID, ticketID);
       const saved = await options.documents.save(ticketID, userID, input);
       if (input.proposalEntryId)
         void options.planning?.recover().catch(reportFailure("Planning recovery"));
       return saved;
     },
     async followUp(userID: string, ticketID: string, input: TicketFollowUpInput) {
-      await access.requireTicket(userID, ticketID);
       return options.documents.followUp(ticketID, userID, input);
     },
     async trash(userID: string, ticketID: string) {
-      await access.requireTicket(userID, ticketID);
       await options.trash.trash(ticketID, userID);
     },
     async restore(userID: string, ticketID: string, expectedVersion: number) {
-      await access.requireTicket(userID, ticketID);
       await options.trash.restore(ticketID, userID, expectedVersion);
     },
     async implement(userID: string, ticketID: string, input: z.output<typeof implementationInput>) {
-      await access.requireTicket(userID, ticketID);
       if (input.codingReasoning) {
-        const [savedTicket] = await database.db
-          .select({ projectID: ticket.projectId })
-          .from(ticket)
-          .where(eq(ticket.id, ticketID));
-        if (!savedTicket) throw new CommandError("not-found", "Ticket not found");
-        await access.requireDevelopment(userID, savedTicket.projectID);
+        await requireTicketDevelopment(userID, ticketID);
       }
       const change = await options.changes.start(ticketID, userID, {
         commandID: input.commandId,

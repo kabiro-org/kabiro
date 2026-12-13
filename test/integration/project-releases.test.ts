@@ -6,8 +6,10 @@ import type { createForgejoClient } from "#forge/forge";
 import type { createForgejoReleases } from "#forge/releases";
 import type { ReleaseCredential } from "../../apps/kabiro/src/coding/releases/access-grants";
 import { createReleaseController } from "../../apps/kabiro/src/coding/releases/controller";
+import { seedProjectGraph, withOwnedResource } from "../fixtures/integration-helpers";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
+import { withEnv } from "../fixtures/substrate";
 
 const uid = () => crypto.randomUUID();
 type ReleaseOpts = Parameters<typeof createReleaseController>[0];
@@ -32,7 +34,7 @@ const attemptPayload = (id: string, overrides: Record<string, unknown> = {}) =>
     ...overrides,
   });
 
-async function withReleaseFixture<T>(
+function withReleaseFixture<T>(
   run: (f: {
     database: ReleaseOpts["database"];
     userID: string;
@@ -42,41 +44,43 @@ async function withReleaseFixture<T>(
     insertAttempt: (id: string, state: string, over?: Record<string, unknown>) => Promise<unknown>;
   }) => Promise<T>,
 ) {
-  const fixture = await kabiroProcess();
-  const database = fixture.connect();
-  const [userID, viewerID, projectID] = [uid(), uid(), uid()];
-  const makeController = (over: Partial<ReleaseOpts> = {}) =>
-    createReleaseController({
-      database,
-      signingKey: "owned-test-signing-key",
-      secrets: { configured: false, read: async () => undefined, create: async () => {} },
-      runtime: { startPublication: async () => {}, stop: async () => {} },
-      forge: {} as ReturnType<typeof createForgejoClient>,
-      publication: {} as ReturnType<typeof createForgejoReleases>,
-      apiURL: "https://forge.example/api/v1/",
-      publicURL: "https://forge.example",
-      owner: "kabiro",
-      ...over,
-    });
-  const insertAttempt = (id: string, state: string, over: Record<string, unknown> = {}) =>
-    database.client`UPDATE kabiro.project_release SET attempt=${attemptPayload(id, { state, ...over })}::jsonb WHERE id=${id}`;
-  try {
-    for (const [id, role] of [
-      [userID, "developer"],
-      [viewerID, "product-contributor"],
-    ] as const) {
-      await database.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${id},'Release proof',${`${id}@kabiro.invalid`},true)`;
-      await database.client`INSERT INTO kabiro.account_access(user_id) VALUES(${id}) ON CONFLICT DO NOTHING`;
-      if (id === userID)
-        await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-          VALUES(${projectID},${`release-${projectID.slice(0, 8)}`},'Release proof','https://forge.example/kabiro/project.git','main','.kabiro/actor-template.json',${userID})`;
-      await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by) VALUES(${projectID},${id},${role},${id === userID},${userID})`;
+  return withOwnedResource(kabiroProcess, async (fixture) => {
+    const database = fixture.connect();
+    try {
+      const seeded = await seedProjectGraph(database.client, {
+        userName: "Release proof",
+        projectName: "Release proof",
+        repositoryUrl: "https://forge.example/kabiro/project.git",
+      });
+      const viewerID = uid();
+      await database.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${viewerID},'Release proof',${`${viewerID}@kabiro.invalid`},true)`;
+      await database.client`INSERT INTO kabiro.account_access(user_id) VALUES(${viewerID}) ON CONFLICT DO NOTHING`;
+      await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by) VALUES(${seeded.projectId},${viewerID},'product-contributor',false,${seeded.userId})`;
+      return await run({
+        database,
+        userID: seeded.userId,
+        viewerID,
+        projectID: seeded.projectId,
+        makeController: (over = {}) =>
+          createReleaseController({
+            database,
+            signingKey: "owned-test-signing-key",
+            secrets: { configured: false, read: async () => undefined, create: async () => {} },
+            runtime: { startPublication: async () => {}, stop: async () => {} },
+            forge: {} as ReturnType<typeof createForgejoClient>,
+            publication: {} as ReturnType<typeof createForgejoReleases>,
+            apiURL: "https://forge.example/api/v1/",
+            publicURL: "https://forge.example",
+            owner: "kabiro",
+            ...over,
+          }),
+        insertAttempt: (id, state, over = {}) =>
+          database.client`UPDATE kabiro.project_release SET attempt=${attemptPayload(id, { state, ...over })}::jsonb WHERE id=${id}`,
+      });
+    } finally {
+      await database.client.end();
     }
-    return await run({ database, userID, viewerID, projectID, makeController, insertAttempt });
-  } finally {
-    await database.client.end();
-    await fixture.dispose();
-  }
+  });
 }
 
 test(
@@ -86,19 +90,17 @@ test(
       async ({ database, userID, viewerID, projectID, makeController, insertAttempt }) => {
         const sha = "a".repeat(40);
         const releaseID = uid();
-        let creates = 0;
-        let delivered = false;
+        let creates = 0,
+          delivered = false,
+          readTokens = 0;
         const accessStore = new Map<string, ReleaseCredential>();
-        let readTokens = 0;
         const removed: string[] = [];
 
         const controller = makeController({
           secrets: {
             configured: true,
             read: async (k) => accessStore.get(k),
-            create: async (k, v) => {
-              accessStore.set(k, v);
-            },
+            create: async (k, v) => void accessStore.set(k, v),
           },
           forge: {
             getDefaultBranch: async () => ({ headSha: sha }),
@@ -112,9 +114,8 @@ test(
               id: ++readTokens,
               sha1: `synthetic-read-token-${readTokens}`,
             }),
-            revokeMachine: async (_r: unknown, _o: string, username: string) => {
-              removed.push(username);
-            },
+            revokeMachine: async (_r: unknown, _o: string, username: string) =>
+              void removed.push(username),
             ensureRelease: async () => {
               if (!delivered) {
                 creates++;
@@ -171,123 +172,114 @@ test(
 test(
   "ending a running publication revokes credentials, blocks vending, and cleans up native Actor",
   () =>
-    withReleaseFixture(async ({ database, userID, projectID, makeController, insertAttempt }) => {
-      const sha = "a".repeat(40);
-      const publicationID = uid();
-      const signingKey = kabiroSigningSecret();
-      const identity = runtimeIdentity(publicationID, 1);
-      const contract = releaseContract.parse({ schemaVersion: 1, images: ["web"] });
-      const store = new Map<string, ReleaseCredential>();
-      let issued = 0;
-      let revoked = 0;
-      let cleanupAvailable = false;
-      let jobs: Awaited<ReturnType<typeof nativeJobsFixture>> | undefined;
-      const previous = [
-        ["KABIRO_FORGEJO_API_URL", process.env["KABIRO_FORGEJO_API_URL"]],
-        ["KABIRO_FORGEJO_PUBLIC_URL", process.env["KABIRO_FORGEJO_PUBLIC_URL"]],
-        ["KABIRO_FORGEJO_OWNER", process.env["KABIRO_FORGEJO_OWNER"]],
-      ] as const;
-      try {
-        Object.assign(process.env, {
+    withReleaseFixture(({ database, userID, projectID, makeController, insertAttempt }) =>
+      withEnv(
+        {
           KABIRO_FORGEJO_API_URL: "http://forgejo.internal:3000/api/v1/",
           KABIRO_FORGEJO_PUBLIC_URL: "https://forge.example",
           KABIRO_FORGEJO_OWNER: "kabiro",
-        });
-        await database.client`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,contract,notes,state,created_by)
-        VALUES(${publicationID},${projectID},${publicationID},'1.2.4',${sha},${JSON.stringify(contract)}::text::jsonb,'fixture','running',${userID})`;
-        await insertAttempt(publicationID, "running", {
-          dispatchIntendedAt: new Date().toISOString(),
-          runId: 71,
-          runnerUuid: uid(),
-          runnerToken: "owned-token",
-          jobHandle: "owned-job",
-        });
-        jobs = await nativeJobsFixture(database, projectID);
-        expect(await jobs.startPublication(publicationID, userID)).toBe(identity.attemptID);
-
-        const execution = jobs;
-        const controlled = makeController({
-          signingKey,
-          secrets: {
-            configured: true,
-            read: async (k) => store.get(k),
-            create: async (k, v) => {
-              store.set(k, v);
-            },
-          },
-          runtime: {
-            startPublication: async () => {
-              throw Error("Must not start another publication");
-            },
-            stop: async (id) => {
-              if (!cleanupAvailable) throw Error("Cleanup unavailable");
-              await execution.stop(id);
-            },
-          },
-          publication: {
-            configuredAccess: true,
-            run: async () => ({
-              id: 71,
-              index_in_repo: 7,
-              commit_sha: sha,
-              event: "workflow_dispatch",
-              workflow_id: "kabiro-release.yml",
-              status: "running",
-              html_url: "https://forge.example/owned",
-              trigger_user: { login: "kabiro" },
-              event_payload: JSON.stringify({
-                inputs: {
-                  kabiro_release_id: publicationID,
-                  version: "1.2.4",
-                  package_owner: releasePackageOwner(projectID),
-                },
-              }),
-            }),
-            attestTask: async () => true,
-            versionExists: async () => false,
-            ensureMachine: async () => 1,
-            packageGrant: async () => {},
-            issueToken: async () => ({ id: ++issued, sha1: "synthetic-publication-token" }),
-            revokeMachine: async () => {
-              revoked++;
-            },
-          } as unknown as ReturnType<typeof createForgejoReleases>,
-        });
-
-        const credReq = (token = runtimePublicationToken(signingKey, publicationID)) =>
-          new Request(`https://kabiro.example/internal/releases/${publicationID}/credentials`, {
-            method: "POST",
-            headers: { authorization: `Bearer ${token}` },
+        },
+        async () => {
+          const sha = "a".repeat(40);
+          const publicationID = uid();
+          const signingKey = kabiroSigningSecret();
+          const identity = runtimeIdentity(publicationID, 1);
+          const contract = releaseContract.parse({ schemaVersion: 1, images: ["web"] });
+          const store = new Map<string, ReleaseCredential>();
+          let issued = 0,
+            revoked = 0,
+            cleanupAvailable = false;
+          await database.client`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,contract,notes,state,created_by)
+            VALUES(${publicationID},${projectID},${publicationID},'1.2.4',${sha},${JSON.stringify(contract)}::text::jsonb,'fixture','running',${userID})`;
+          await insertAttempt(publicationID, "running", {
+            dispatchIntendedAt: new Date().toISOString(),
+            runId: 71,
+            runnerUuid: uid(),
+            runnerToken: "owned-token",
+            jobHandle: "owned-job",
           });
-        expect((await controlled.credentials(credReq("bad-token"), publicationID)).status).toBe(
-          403,
-        );
-        const vended = await controlled.credentials(credReq(), publicationID);
-        expect(vended.status).toBe(200);
-        expect(await vended.json()).not.toHaveProperty("password");
+          const execution = await nativeJobsFixture(database, projectID);
+          try {
+            expect(await execution.startPublication(publicationID, userID)).toBe(
+              identity.attemptID,
+            );
+            const controlled = makeController({
+              signingKey,
+              secrets: {
+                configured: true,
+                read: async (k) => store.get(k),
+                create: async (k, v) => void store.set(k, v),
+              },
+              runtime: {
+                startPublication: async () => {
+                  throw Error("Must not start another publication");
+                },
+                stop: async (id) => {
+                  if (!cleanupAvailable) throw Error("Cleanup unavailable");
+                  await execution.stop(id);
+                },
+              },
+              publication: {
+                configuredAccess: true,
+                run: async () => ({
+                  id: 71,
+                  index_in_repo: 7,
+                  commit_sha: sha,
+                  event: "workflow_dispatch",
+                  workflow_id: "kabiro-release.yml",
+                  status: "running",
+                  html_url: "https://forge.example/owned",
+                  trigger_user: { login: "kabiro" },
+                  event_payload: JSON.stringify({
+                    inputs: {
+                      kabiro_release_id: publicationID,
+                      version: "1.2.4",
+                      package_owner: releasePackageOwner(projectID),
+                    },
+                  }),
+                }),
+                attestTask: async () => true,
+                versionExists: async () => false,
+                ensureMachine: async () => 1,
+                packageGrant: async () => {},
+                issueToken: async () => ({ id: ++issued, sha1: "synthetic-publication-token" }),
+                revokeMachine: async () => void revoked++,
+              } as unknown as ReturnType<typeof createForgejoReleases>,
+            });
 
-        await expect(controlled.end(userID, projectID, publicationID)).rejects.toThrow(
-          "Cleanup unavailable",
-        );
-        expect([revoked, (await controlled.credentials(credReq(), publicationID)).status]).toEqual([
-          1, 409,
-        ]);
+            const credReq = (token = runtimePublicationToken(signingKey, publicationID)) =>
+              new Request(`https://kabiro.example/internal/releases/${publicationID}/credentials`, {
+                method: "POST",
+                headers: { authorization: `Bearer ${token}` },
+              });
+            expect((await controlled.credentials(credReq("bad-token"), publicationID)).status).toBe(
+              403,
+            );
+            const vended = await controlled.credentials(credReq(), publicationID);
+            expect(vended.status).toBe(200);
+            expect(await vended.json()).not.toHaveProperty("password");
 
-        cleanupAvailable = true;
-        await controlled.recover();
-        expect(
-          (
-            await database.client`SELECT deleted_at IS NOT NULL AS confirmed FROM kabiro.runtime_attempt WHERE id=${identity.attemptID}`
-          )[0],
-        ).toEqual({ confirmed: true });
-        expect(execution.calls.filter((c) => c.method === "DeleteActor")).toHaveLength(1);
-      } finally {
-        await jobs?.close();
-        for (const [k, v] of previous) {
-          if (v === undefined) delete process.env[k];
-          else process.env[k] = v;
-        }
-      }
-    }),
+            await expect(controlled.end(userID, projectID, publicationID)).rejects.toThrow(
+              "Cleanup unavailable",
+            );
+            expect([
+              revoked,
+              (await controlled.credentials(credReq(), publicationID)).status,
+            ]).toEqual([1, 409]);
+
+            cleanupAvailable = true;
+            await controlled.recover();
+            expect(
+              (
+                await database.client`SELECT deleted_at IS NOT NULL AS confirmed FROM kabiro.runtime_attempt WHERE id=${identity.attemptID}`
+              )[0],
+            ).toEqual({ confirmed: true });
+            expect(execution.calls.filter((c) => c.method === "DeleteActor")).toHaveLength(1);
+          } finally {
+            await execution.close();
+          }
+        },
+      ),
+    ),
   60_000,
 );

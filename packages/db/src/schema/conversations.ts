@@ -1,7 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
-  check,
   foreignKey,
   jsonb,
   type PgTableExtraConfigValue,
@@ -89,19 +88,6 @@ export const conversationEntry = kabiroSchema.table(
       table.conversationId,
       table.ordinal,
     ),
-    check(
-      "conversation_entry_kind_check",
-      sql`${table.kind} IN ('user-message', 'agent-message', 'question', 'answer', 'requirement')`,
-    ),
-    check(
-      "conversation_entry_actor_check",
-      sql`${table.actor} IN ('user', 'project-agent', 'change-agent', 'system')`,
-    ),
-    check("conversation_entry_mode_check", sql`${table.mode} IN ('plan', 'build')`),
-    check(
-      "conversation_entry_visibility_check",
-      sql`${table.visibility} = ANY (ARRAY['all'::text, 'developer'::text])`,
-    ),
   ],
 );
 
@@ -147,10 +133,5 @@ export const ticketConversation = kabiroSchema.table(
       foreignColumns: [ticket.id, ticket.projectId],
       name: "ticket_conversation_ticket_id_project_id_fkey",
     }).onDelete("restrict"),
-    check(
-      "ticket_conversation_space_values_check",
-      sql`${table.space} IN ('project', 'system', 'agents')`,
-    ),
-    check("ticket_conversation_mode_check", sql`${table.mode} IN ('plan', 'build')`),
   ],
 );

@@ -1,4 +1,6 @@
+import { expect, test } from "bun:test";
 import { planningDesign, planningProduct } from "../../../test/fixtures/technical-planning";
+import { createRequirementRevision } from "./digests";
 import {
   applicationFixPath,
   canonicalRequirementContent,
@@ -6,8 +8,6 @@ import {
   technicalDesignContentInput,
   validateTechnicalDesignCoverage,
 } from "./requirement";
-import { createRequirementRevision } from "./digests";
-import { expect, test } from "bun:test";
 
 test("requirement revisions, technical design coverage, and autofix path bounds", () => {
   const c = {

@@ -11,6 +11,7 @@ import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
 import { createLowlight } from "lowlight";
 import { Marked } from "marked";
+import { ACCEPTANCE_HEADING_PATTERN, NON_GOAL_HEADING_PATTERN } from "#domain/requirement";
 
 export const codeLanguages = [
   "plaintext",
@@ -97,12 +98,18 @@ const SPEC_BLOCK_LABELS: Readonly<Record<SpecBlockKind, string>> = {
   "non-goal": "Out of scope",
 };
 
-const SPEC_ACCEPTANCE_HEADING_RE =
-  /^#{1,3}[ \t]+(?:acceptance[ \t]+criteri(?:a|on)|akzeptanzkriterien)[ \t]*#*[ \t]*(?:\r?\n|$)/i;
-const SPEC_NON_GOAL_HEADING_RE =
-  /^#{1,3}[ \t]+(?:out[ \t]+of[ \t]+scope|non[-\s]?goals?|exclusions?|nicht[ \t]+im[ \t]+umfang|außerhalb[ \t]+des[ \t]+umfangs|abgrenzung)[ \t]*#*[ \t]*(?:\r?\n|$)/i;
-export const SPEC_BLOCK_START_RE =
-  /^#{1,3}[ \t]+(?:acceptance[ \t]+criteri(?:a|on)|akzeptanzkriterien|out[ \t]+of[ \t]+scope|non[-\s]?goals?|exclusions?|nicht[ \t]+im[ \t]+umfang|außerhalb[ \t]+des[ \t]+umfangs|abgrenzung)[ \t]*#*[ \t]*(?:\r?\n|$)/im;
+const SPEC_ACCEPTANCE_HEADING_RE = new RegExp(
+  `^#{1,3}[ \\t]+(?:${ACCEPTANCE_HEADING_PATTERN})[ \\t]*#*[ \\t]*(?:\\r?\\n|$)`,
+  "i",
+);
+const SPEC_NON_GOAL_HEADING_RE = new RegExp(
+  `^#{1,3}[ \\t]+(?:${NON_GOAL_HEADING_PATTERN})[ \\t]*#*[ \\t]*(?:\\r?\\n|$)`,
+  "i",
+);
+export const SPEC_BLOCK_START_RE = new RegExp(
+  `^#{1,3}[ \\t]+(?:${ACCEPTANCE_HEADING_PATTERN}|${NON_GOAL_HEADING_PATTERN})[ \\t]*#*[ \\t]*(?:\\r?\\n|$)`,
+  "im",
+);
 
 const SPEC_LIST_LINE_RE = /^[ \t]*(?:[-*+]|\d+[.)])(?:[ \t]+|$)/;
 const SPEC_EMPTY_LIST_LINE_RE = /^[ \t]*(?:[-*+]\s+\[[ xX]\]|[-*+]|\d+[.)])[ \t]*$/;
@@ -386,9 +393,4 @@ export function markdownHTML(
     ],
   });
   return citedReader.parse(markdown, { async: false });
-}
-
-export function documentRepeatsTitle(body: string, title: string) {
-  const heading = /^#{1,6}\s+(.+?)[ \t]*#*[ \t]*(?:\n|$)/.exec(body.trimStart());
-  return !!title.trim() && heading?.[1]?.trim() === title.trim();
 }

@@ -2,7 +2,7 @@ import { createMemo, createSignal, Loading, Show } from "solid-js";
 import { defaultDesktopBackgroundKey } from "#domain/interface";
 import { t, tRich } from "../../app/i18n/client";
 import { Checkbox } from "../../app/ui/checkbox";
-import { getMCPAuthorization } from "../../platform/server-functions/access";
+import { getMCPAuthorization } from "../../platform/server-functions/platform";
 import { serverCall } from "../../platform/server-functions/result";
 import { kabiroIdentityClient } from "../../shared/auth-client";
 import { plainErrorFor } from "../../shared/command-error";
@@ -117,9 +117,7 @@ export function MCPAuthorization(props: { query: string; userName: string }) {
                       {t("common.cancel")}
                     </button>
                     <button type="submit" class="primary-button" disabled={busy()}>
-                      {busy()
-                        ? t("settingsOps.mcpAuthConnecting")
-                        : t("settingsOps.mcpAuthConnectBtn")}
+                      {busy() ? t("common.connecting") : t("settingsOps.mcpAuthConnectBtn")}
                     </button>
                   </div>
                 </>

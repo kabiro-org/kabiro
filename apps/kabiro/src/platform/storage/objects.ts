@@ -286,6 +286,19 @@ export function createPrivateObjects(): PrivateObjects {
       reader.releaseLock();
     }
   }
+  async function listPage(prefix: string, continuationToken?: string): Promise<ObjectListPage> {
+    const response = await listObjectPage(storage(), prefix, continuationToken);
+    const entries = (response.contents ?? []).map((item) => ({
+      key: item.key,
+      lastModified: parseLastModified(item.lastModified),
+    }));
+    return {
+      entries,
+      ...(response.isTruncated && response.nextContinuationToken
+        ? { nextContinuationToken: response.nextContinuationToken }
+        : {}),
+    };
+  }
   const instance: PrivateObjects = {
     open(key, range) {
       return request(key, "GET", undefined, undefined, range, true);
@@ -323,29 +336,15 @@ export function createPrivateObjects(): PrivateObjects {
       const response = await request(key, "DELETE");
       await response.body?.cancel();
     },
-    async listPage(prefix, continuationToken) {
-      const response = await listObjectPage(storage(), prefix, continuationToken);
-      const entries = (response.contents ?? []).map((item) => ({
-        key: item.key,
-        lastModified: parseLastModified(item.lastModified),
-      }));
-      return {
-        entries,
-        ...(response.isTruncated && response.nextContinuationToken
-          ? { nextContinuationToken: response.nextContinuationToken }
-          : {}),
-      };
-    },
+    listPage,
     async list(prefix) {
       const results: Array<{ key: string; lastModified: Date }> = [];
       let continuationToken: string | undefined;
       for (let page = 0; page < 50; page++) {
-        const response = await listObjectPage(storage(), prefix, continuationToken);
-        for (const item of response.contents ?? []) {
-          results.push({ key: item.key, lastModified: parseLastModified(item.lastModified) });
-        }
-        if (!response.isTruncated || !response.nextContinuationToken) break;
-        continuationToken = response.nextContinuationToken;
+        const current = await listPage(prefix, continuationToken);
+        results.push(...current.entries);
+        if (!current.nextContinuationToken) break;
+        continuationToken = current.nextContinuationToken;
       }
       return results;
     },
@@ -422,31 +421,37 @@ async function readCompressedBlob(ref: BlobRef, objects: PrivateObjects): Promis
   );
 }
 
-async function readDecodedTextBlob(
+function readCachedBlob(
+  kind: "text",
+  ref: BlobRef,
+  objects: PrivateObjects,
+  cache?: BlobLruCache,
+): Promise<string>;
+function readCachedBlob(
+  kind: "binary",
+  ref: BlobRef,
+  objects: PrivateObjects,
+  cache?: BlobLruCache,
+): Promise<Uint8Array>;
+async function readCachedBlob(
+  kind: CachedBlobEntry["kind"],
   ref: BlobRef,
   objects: PrivateObjects,
   cache: BlobLruCache = defaultBlobCache,
-): Promise<string> {
-  const key = `${resolveBlobScopeKey(objects)}|${ref.key}|${ref.sha256}|${ref.bytes}`;
+): Promise<string | Uint8Array> {
+  const key = `${resolveBlobScopeKey(objects)}|${ref.key}|${ref.sha256}|${ref.bytes}|${kind}`;
   const cached = cache.get(key);
-  if (cached?.kind === "text") return cached.value;
+  if (cached?.kind === kind) {
+    return cached.kind === "binary" ? cached.value.slice() : cached.value;
+  }
   const raw = await readCompressedBlob(ref, objects);
+  if (kind === "binary") {
+    cache.set(key, { kind: "binary", value: raw.slice(), bytes: raw.byteLength });
+    return raw;
+  }
   const text = new TextDecoder().decode(raw);
   cache.set(key, { kind: "text", value: text, bytes: raw.byteLength });
   return text;
-}
-
-async function readCachedBinaryBlob(
-  ref: BlobRef,
-  objects: PrivateObjects,
-  cache: BlobLruCache = defaultBlobCache,
-): Promise<Uint8Array> {
-  const key = `${resolveBlobScopeKey(objects)}|${ref.key}|${ref.sha256}|${ref.bytes}|binary`;
-  const cached = cache.get(key);
-  if (cached?.kind === "binary") return cached.value.slice();
-  const raw = await readCompressedBlob(ref, objects);
-  cache.set(key, { kind: "binary", value: raw.slice(), bytes: raw.byteLength });
-  return raw;
 }
 
 export async function storeTextBlob(
@@ -479,7 +484,7 @@ export async function readTextBlob(
   if (!isBlobRef(parsed))
     throw new CommandError("unavailable", "The stored blob reference is invalid.");
   const objects = options?.objects ?? createPrivateObjects();
-  return readDecodedTextBlob(parsed, objects, options?.cache);
+  return readCachedBlob("text", parsed, objects, options?.cache);
 }
 
 export async function storeJsonBlob<T>(
@@ -502,7 +507,7 @@ export async function readJsonBlob<T>(
 ): Promise<T> {
   if (!isBlobRef(stored)) return stored;
   const objects = options?.objects ?? createPrivateObjects();
-  return JSON.parse(await readDecodedTextBlob(stored, objects, options?.cache)) as T;
+  return JSON.parse(await readCachedBlob("text", stored, objects, options?.cache)) as T;
 }
 
 export async function storeBinaryBlob(
@@ -538,5 +543,5 @@ export async function readBinaryBlob(
   if (!isBlobRef(parsed))
     throw new CommandError("unavailable", "The stored blob reference is invalid.");
   const objects = options?.objects ?? createPrivateObjects();
-  return readCachedBinaryBlob(parsed, objects, options?.cache);
+  return readCachedBlob("binary", parsed, objects, options?.cache);
 }

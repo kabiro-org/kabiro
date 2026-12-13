@@ -27,6 +27,35 @@ export async function validateTurnExecutionIn(
   return true;
 }
 
+export function startLeaseRenewal(options: {
+  renew: () => Promise<unknown>;
+  intervalMS?: number;
+  shouldSkip?: () => boolean;
+  onError?: (cause: unknown) => void;
+  unref?: boolean;
+}): () => Promise<void> {
+  let pending: Promise<void> | undefined;
+  const timer = setInterval(() => {
+    if (options.shouldSkip?.() || pending) return;
+    pending = Promise.resolve()
+      .then(() => options.renew())
+      .then(
+        () => {},
+        (cause) => {
+          options.onError?.(cause);
+        },
+      )
+      .finally(() => {
+        pending = undefined;
+      });
+  }, options.intervalMS ?? 10_000);
+  if (options.unref) timer.unref?.();
+  return async () => {
+    clearInterval(timer);
+    await pending;
+  };
+}
+
 export function createAgentTurnAuthority(database: Database) {
   function validateExecutionIn(
     sql: DatabaseTransaction,

@@ -2,10 +2,10 @@ import { mkdir } from "node:fs/promises";
 import { expect, type Locator } from "@playwright/test";
 import { createDatabase } from "#db/client";
 import { repositoryDocumentsSchema } from "../../apps/kabiro/src/planning/knowledge/contracts";
-import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { openProjectMenu, test } from "../fixtures/browser-test";
 import { browserBootstrap, mockKabiroFunctions } from "../fixtures/server-functions";
 import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+import { mockUnavailableWorkspaceRuntime, seedBrowserProject } from "./support/browser-seed";
 
 const evidence = ".kabiro/test-results/workspace-headings";
 test.use({ viewport: { width: 1440, height: 960 }, contextOptions: { reducedMotion: "reduce" } });
@@ -63,16 +63,7 @@ test("document titles share their action row and remain editable, wrapping and k
     )
       commissioned++;
   });
-  await mockKabiroFunctions(page, {
-    workspaces: {
-      ensurePersonalSource: async () => {
-        throw new CommandError("unavailable", "Owned header fixture starts no runtime");
-      },
-      ensureEditor: async () => {
-        throw new CommandError("unavailable", "Owned header fixture starts no runtime");
-      },
-    },
-  });
+  await mockUnavailableWorkspaceRuntime(page, "Owned header fixture starts no runtime");
   await mockKabiroFunctions(page, {
     knowledge: {
       documents: async () =>
@@ -85,8 +76,12 @@ test("document titles share their action row and remain editable, wrapping and k
     await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
     const { session } = await browserBootstrap(page);
     await database.client.begin(async (sql) => {
-      await sql`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-        VALUES(${projectID},${slug},'Header layout','https://example.invalid/owned-headers.git','main','.kabiro/actor-template.json',${session.user.id})`;
+      await seedBrowserProject(sql, session.user.id, {
+        id: projectID,
+        slug,
+        name: "Header layout",
+        repositoryUrl: "https://example.invalid/owned-headers.git",
+      });
       const revisions = JSON.stringify([
         {
           id: revisionID,

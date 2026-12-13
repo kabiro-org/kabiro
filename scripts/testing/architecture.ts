@@ -13,7 +13,7 @@ const browserEntry =
 const domainLibraries = new Set(["zod", "diff", "node:crypto", "node:path"]);
 const nodeLibraries = new Set(builtinModules.map((name) => name.replace(/^node:/, "")));
 const browserServerLibraries =
-  /^(?:postgres(?:\/|$)|drizzle-orm(?:\/|$)|@(?:ai-sdk|mastra|opencode)\/|@modelcontextprotocol\/(?:server|client)(?:\/|$)|@napi-rs\/canvas(?:\/|$)|mammoth(?:\/|$)|pdfjs-dist(?:\/|$)|stream-json(?:\/|$)|@tanstack\/solid-start\/server(?:\/|$)|bun$)/;
+  /^(?:postgres(?:\/|$)|drizzle-orm(?:\/|$)|@(?:ai-sdk|mastra|opencode)\/|@modelcontextprotocol\/(?:server|client)(?:\/|$)|@napi-rs\/canvas(?:\/|$)|mammoth(?:\/|$)|pdfjs-dist(?:\/|$)|@tanstack\/solid-start\/server(?:\/|$)|bun$)/;
 // Feature directories also contain public contracts, validators and browser helpers.
 // Classify implementation owners, not entire features. Their other helpers are
 // checked through the resolved graph, including type-only edges.
@@ -451,8 +451,8 @@ function cycles(graph: ReadonlyMap<string, Module>) {
   return errors;
 }
 
-export const MAX_SCC_FEATURE_COUNT = 19;
-export const MAX_PLATFORM_UPWARD_IMPORTS = 0;
+const MAX_SCC_FEATURE_COUNT = 19;
+const MAX_PLATFORM_UPWARD_IMPORTS = 0;
 const productFeatureDomain = /^(?:planning|coding|agents|integrations)\//;
 
 function tarjanSCCs(edges: ReadonlyMap<string, ReadonlySet<string>>): string[][] {

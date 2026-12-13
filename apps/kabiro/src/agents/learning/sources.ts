@@ -2,6 +2,7 @@ import {
   and,
   asc,
   eq,
+  inArray,
   isNotNull,
   like,
   notExists,
@@ -85,29 +86,39 @@ async function queryDueWikiOperations(db: LearningDrizzle) {
         typedSQL`EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(${project.knowledgeState}->'generations', '[]'::jsonb)) AS gen WHERE (gen->>'completedAt') IS NOT NULL AND (gen->>'completedAt')::timestamptz > now() - interval '3 days')`,
       ),
     );
+  const candidates = recentWikiCandidates(projects, Date.now() - 3 * 24 * 60 * 60 * 1000);
+  if (!candidates.length) return [];
+  const candidateIds = [...new Set(candidates.map((c) => c.id))];
+  const projectIds = [...new Set(candidates.map((c) => c.projectId))];
+  const wikiBaseId = (column: typeof savedCase.id | typeof usageOperation.id) =>
+    typedSQL<string>`split_part(${column}, ':', 1) || ':' || split_part(${column}, ':', 2)`;
+  const [existingRows, usageRows] = await Promise.all([
+    db
+      .select({ baseId: wikiBaseId(savedCase.id) })
+      .from(savedCase)
+      .where(and(like(savedCase.id, "wiki:%"), inArray(wikiBaseId(savedCase.id), candidateIds))),
+    db
+      .select({
+        projectId: usageOperation.projectId,
+        baseId: wikiBaseId(usageOperation.id),
+      })
+      .from(usageOperation)
+      .where(
+        and(
+          eq(usageOperation.purpose, "wiki"),
+          inArray(usageOperation.projectId, projectIds),
+          isNotNull(usageOperation.settledAt),
+          like(usageOperation.id, "wiki:%:%"),
+          inArray(wikiBaseId(usageOperation.id), candidateIds),
+        ),
+      ),
+  ]);
+  const existingIds = new Set(existingRows.map((row) => row.baseId));
+  const settledUsageKeys = new Set(usageRows.map((row) => `${row.projectId}:${row.baseId}`));
   const due = [];
-  for (const c of recentWikiCandidates(projects, Date.now() - 3 * 24 * 60 * 60 * 1000)) {
+  for (const c of candidates) {
     if (due.length >= 20) break;
-    const [[existing], [usage]] = await Promise.all([
-      db
-        .select({ id: savedCase.id })
-        .from(savedCase)
-        .where(or(eq(savedCase.id, c.id), like(savedCase.id, `${c.id}:%`)))
-        .limit(1),
-      db
-        .select({ id: usageOperation.id })
-        .from(usageOperation)
-        .where(
-          and(
-            eq(usageOperation.purpose, "wiki"),
-            eq(usageOperation.projectId, c.projectId),
-            isNotNull(usageOperation.settledAt),
-            like(usageOperation.id, `${c.id}:%`),
-          ),
-        )
-        .limit(1),
-    ]);
-    if (!existing && usage)
+    if (!existingIds.has(c.id) && settledUsageKeys.has(`${c.projectId}:${c.id}`))
       due.push({
         ...c,
         purpose: "wiki",
@@ -296,6 +307,10 @@ async function collectWikiEvidence(
     ? found["revisionIds"].filter((v): v is string => typeof v === "string")
     : [];
   const revIdSet = new Set(revIds);
+  const pageMatchFilters = [
+    ...(generation.commit ? [eq(knowledgePage.sourceCommitSha, generation.commit)] : []),
+    ...(revIds.length ? [inArray(knowledgePage.currentRevisionId, revIds)] : []),
+  ];
   const pages = await db
     .select({
       id: knowledgePage.id,
@@ -305,7 +320,12 @@ async function collectWikiEvidence(
       revisions: knowledgePage.revisions,
     })
     .from(knowledgePage)
-    .where(eq(knowledgePage.projectId, operation.projectId));
+    .where(
+      and(
+        eq(knowledgePage.projectId, operation.projectId),
+        pageMatchFilters.length ? or(...pageMatchFilters) : undefined,
+      ),
+    );
   const pageRevisions = await Promise.all(
     pages.map(async (page) => ({
       page,
@@ -434,15 +454,8 @@ async function processOperation(
     snapshot.evidence = [];
     snapshot.targets = [];
   }
-  let storedSnapshot: unknown = snapshot;
-  if (objects || objectStorageConfigured()) {
-    if (!(await database.client.begin((sql) => authorizedForCaseIn(sql, reviewerId, snapshot))))
-      return;
-    storedSnapshot = await storeLearningCaseSnapshot(snapshot, objects ? { objects } : undefined);
-  }
-  await database.client.begin(async (sql) => {
-    if (!(await authorizedForCaseIn(sql, reviewerId, snapshot))) return;
-    await drizzleTransaction(sql)
+  const insertCase = (db: LearningDrizzle, storedSnapshot: unknown) =>
+    db
       .insert(savedCase)
       .values({
         id: snapshot.id,
@@ -457,6 +470,15 @@ async function processOperation(
         selected,
       })
       .onConflictDoNothing();
+  let storedSnapshot: unknown = snapshot;
+  if (objects || objectStorageConfigured()) {
+    if (!(await database.client.begin((sql) => authorizedForCaseIn(sql, reviewerId, snapshot))))
+      return;
+    storedSnapshot = await storeLearningCaseSnapshot(snapshot, objects ? { objects } : undefined);
+  }
+  await database.client.begin(async (sql) => {
+    if (!(await authorizedForCaseIn(sql, reviewerId, snapshot))) return;
+    await insertCase(drizzleTransaction(sql), storedSnapshot);
   });
 }
 

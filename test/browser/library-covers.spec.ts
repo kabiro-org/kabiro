@@ -1,47 +1,14 @@
-import { spawn } from "node:child_process";
 import { mkdir } from "node:fs/promises";
-import { createInterface } from "node:readline";
 import { expect } from "@playwright/test";
-import { z } from "zod";
-import { createDatabase } from "#db/client";
-import { chooseSettingsPage, test } from "../fixtures/browser-test";
+import { chooseSettingsPage, browserHostTest as test } from "../fixtures/browser-test";
+import { databaseForURL, signInAs } from "./support/browser-seed";
 
 test("owned Kabiro saves thirty-choice covers across reloads without changing content or MCP access", async ({
   page,
+  browserHost: fixture,
 }) => {
   test.setTimeout(360_000);
-  const host = spawn(
-    "mise",
-    ["exec", "--", "bun", "--no-env-file", "test/fixtures/browser-host.ts"],
-    {
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
-  let stderr = "";
-  host.stderr.on("data", (chunk) => {
-    stderr += String(chunk);
-  });
-  const ready = z.object({ fixtureBase: z.url(), id: z.uuid(), databaseURL: z.string() });
-  const fixture = await new Promise<z.infer<typeof ready>>((resolve, reject) => {
-    const lines = createInterface({ input: host.stdout });
-    lines.on("line", (line) => {
-      if (line.startsWith('{"fixtureBase"')) {
-        try {
-          resolve(ready.parse(JSON.parse(line)));
-        } catch (error) {
-          reject(error);
-        }
-      }
-    });
-    host.once("exit", () =>
-      reject(new Error(`Owned cover browser host exited: ${stderr.slice(-3000)}`)),
-    );
-  });
-  const previousURL = process.env["DATABASE_URL"];
-  process.env["DATABASE_URL"] = fixture.databaseURL;
-  const database = createDatabase(1);
-  if (previousURL === undefined) delete process.env["DATABASE_URL"];
-  else process.env["DATABASE_URL"] = previousURL;
+  const database = databaseForURL(fixture.databaseURL, 1);
   const directory = ".kabiro/test-results/library-covers/browser";
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -74,11 +41,12 @@ test("owned Kabiro saves thirty-choice covers across reloads without changing co
     page.setDefaultTimeout(30_000);
     await page.setViewportSize({ width: 1440, height: 960 });
     await page.emulateMedia({ reducedMotion: "reduce" });
-    await page.goto(fixture.fixtureBase);
-    await page.getByLabel("Email", { exact: true }).fill(`owned-${fixture.id}@kabiro.local`);
-    await page.getByLabel("Password", { exact: true }).fill("owned-process-password-not-a-secret");
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
+    await signInAs(page, {
+      baseURL: fixture.fixtureBase,
+      email: `owned-${fixture.id}@kabiro.local`,
+      password: "owned-process-password-not-a-secret",
+      waitFor: "dock",
+    });
     for (const kind of ["skill", "mcp"] as const) {
       const name = `Owned ${kind} cover`;
       const libraryName = kind === "skill" ? "Skills" : "MCP connections";
@@ -193,7 +161,5 @@ test("owned Kabiro saves thirty-choice covers across reloads without changing co
     expect(errors).toEqual([]);
   } finally {
     await database.client.end();
-    host.kill("SIGTERM");
-    await new Promise<void>((resolve) => host.once("exit", () => resolve()));
   }
 });

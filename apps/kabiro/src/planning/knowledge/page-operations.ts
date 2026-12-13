@@ -6,8 +6,15 @@ import type { knowledgeEditInput } from "#domain/knowledge";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { editKnowledge, readKnowledgeRevisions } from "./edit";
 import {
+  appendKnowledgeRevision,
+  editKnowledge,
+  editKnowledgeIn,
+  readKnowledgeRevisions,
+  storeKnowledgeRevisions,
+} from "./edit";
+import {
+  createBoundedAsyncCache,
   isMarkdownDocument,
   type KnowledgeDatabase,
   type KnowledgeRepository,
@@ -43,48 +50,21 @@ export function searchSnippet(body: string, terms: readonly string[]) {
 type SearchCacheEntry = { path: string; sha: string; title: string; body: string };
 
 export function createDocumentSearchCache() {
-  const entries = new Map<string, { promise: Promise<SearchCacheEntry[]>; bytes: number }>();
-  let retainedBytes = 0;
+  const cache = createBoundedAsyncCache<SearchCacheEntry[]>({
+    maxEntries: 8,
+    maxTotalBytes: 32 * 1024 * 1024,
+    measureBytes: (documents) =>
+      documents.reduce(
+        (total, document) => total + new TextEncoder().encode(document.body).byteLength,
+        0,
+      ),
+  });
   return {
     get(key: string, load: () => Promise<SearchCacheEntry[]>) {
-      const cached = entries.get(key);
-      if (cached) return cached.promise;
-      const entry = { promise: Promise.resolve<SearchCacheEntry[]>([]), bytes: 0 };
-      entry.promise = load()
-        .then((documents) => {
-          const bytes = documents.reduce(
-            (total, document) => total + new TextEncoder().encode(document.body).byteLength,
-            0,
-          );
-          if (bytes > 16 * 1024 * 1024)
-            throw new Error("Repository documents exceed the full-text search size limit.");
-          if (entries.get(key) === entry) {
-            entry.bytes = bytes;
-            retainedBytes += bytes;
-            while (entries.size > 8 || retainedBytes > 32 * 1024 * 1024) {
-              const oldest = entries.entries().next().value;
-              if (!oldest) break;
-              retainedBytes -= oldest[1].bytes;
-              entries.delete(oldest[0]);
-            }
-          }
-          return documents;
-        })
-        .catch((cause: unknown) => {
-          if (entries.get(key) === entry) {
-            retainedBytes -= entry.bytes;
-            entries.delete(key);
-          }
-          throw cause;
-        });
-      entries.set(key, entry);
-      while (entries.size > 8) {
-        const oldest = entries.entries().next().value;
-        if (!oldest) break;
-        retainedBytes -= oldest[1].bytes;
-        entries.delete(oldest[0]);
-      }
-      return entry.promise;
+      return cache.get(key, load, {
+        bytes: 16 * 1024 * 1024,
+        error: "Repository documents exceed the full-text search size limit.",
+      });
     },
   };
 }
@@ -223,17 +203,43 @@ export function createKnowledgePages(
     },
     async restore(pageID: string, revisionID: string, expectedVersion: number, userID: string) {
       const [page] = await database.db
-        .select({ revisions: knowledgePage.revisions })
+        .select({
+          projectId: knowledgePage.projectId,
+          state: knowledgePage.state,
+          version: knowledgePage.version,
+          revisionId: knowledgePage.currentRevisionId,
+          commitSha: knowledgePage.sourceCommitSha,
+          citations: knowledgePage.citations,
+          revisions: knowledgePage.revisions,
+        })
         .from(knowledgePage)
         .where(eq(knowledgePage.id, pageID));
       const revisions = await readKnowledgeRevisions(page?.revisions);
       const revision = revisions.find((entry) => entry.id === revisionID);
-      if (!revision) throw new CommandError("not-found", "Revision not found");
-      return edit(
-        pageID,
-        { expectedVersion, title: revision.title, body: revision.body },
-        userID,
-        true,
+      if (!page || !revision) throw new CommandError("not-found", "Revision not found");
+      const restoreInput = { expectedVersion, title: revision.title, body: revision.body };
+      if (page.state !== "active" || page.version !== expectedVersion) {
+        return edit(pageID, restoreInput, userID, true);
+      }
+      await database.client.begin((sql) => projectAuthorityIn(sql, userID, page.projectId));
+      const nextRevisionID = crypto.randomUUID();
+      const { revisions: nextRevisions } = appendKnowledgeRevision(revisions, {
+        id: nextRevisionID,
+        kind: "human",
+        title: revision.title,
+        body: revision.body,
+        sourceCommitSha: page.commitSha,
+        citations: page.citations,
+        generationId: null,
+        createdBy: userID,
+      });
+      const stored = await storeKnowledgeRevisions(nextRevisions);
+      return database.client.begin((sql) =>
+        editKnowledgeIn(sql, pageID, restoreInput, userID, true, nextRevisionID, {
+          expectedVersion: page.version,
+          expectedRevisionId: page.revisionId,
+          stored,
+        }),
       );
     },
     async sources(pageID: string, userID: string) {

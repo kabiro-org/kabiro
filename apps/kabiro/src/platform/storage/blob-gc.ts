@@ -51,7 +51,6 @@ export const REFERENCED_BLOB_KEYS_QUERY = sql`
       FROM kabiro.project_agent,
       LATERAL (VALUES
         (CASE WHEN jsonb_typeof(knowledge_docs) = 'object' AND knowledge_docs ? '$blob' AND knowledge_docs->>'$blob' = 's3' THEN knowledge_docs->>'key' END),
-        (CASE WHEN jsonb_typeof(revisions) = 'object' AND revisions ? '$blob' AND revisions->>'$blob' = 's3' THEN revisions->>'key' END),
         (CASE WHEN jsonb_typeof(skills) = 'object' AND skills ? '$blob' AND skills->>'$blob' = 's3' THEN skills->>'key' END)
       ) AS v(key)
       WHERE v.key IS NOT NULL

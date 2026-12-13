@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { setupFile } from "#domain/project";
 import type { ActionRunState, ForgeRepository, RunnerRegistration } from "./contracts";
@@ -61,10 +62,15 @@ const setupFilesBatchPayload = (
   })),
 });
 
+export function gitBlobSha1(content: string | Uint8Array): string {
+  const buf = typeof content === "string" ? Buffer.from(content, "utf8") : content;
+  return createHash("sha1").update(`blob ${buf.byteLength}\0`).update(buf).digest("hex");
+}
+
 export function createForgeSetup(
   transport: ForgeTransport,
   branches: Pick<ForgeBranches, "getBranch" | "ensureBranch">,
-  files: Pick<ForgeFiles, "listFiles" | "getFile">,
+  files: Pick<ForgeFiles, "listFiles">,
 ) {
   return {
     setupRepository: (repository: ForgeRepository, setupID: string) =>
@@ -193,11 +199,12 @@ export function createForgeSetup(
           after.length !== before.length + paths.size
         )
           throw new ForgeConflictError("Setup would overwrite existing source");
+        const afterByPath = new Map(after.map((file) => [file.path, file.sha]));
         for (const file of before)
-          if (after.find((candidate) => candidate.path === file.path)?.sha !== file.sha)
+          if (afterByPath.get(file.path) !== file.sha)
             throw new ForgeConflictError("Setup changed source outside its confirmed file set");
         for (const file of input.files)
-          if ((await files.getFile(input.repository, file.path, commit)) !== file.content)
+          if (afterByPath.get(file.path) !== gitBlobSha1(file.content))
             throw new ForgeConflictError("Setup commit differs from the confirmed proposal");
         return commit;
       };

@@ -7,17 +7,10 @@ import { Icon } from "../../app/ui/icon";
 import {
   buildWebVttCaptions,
   getRetainedReviewView,
-  initialMediaState,
-  markMediaFailed,
-  markMediaLoaded,
   type PanelReviewCapture,
   type RecordingMediaState,
-  resetMediaForRecording,
   scenarioAt,
-  setMediaPaused,
-  setMediaPlayhead,
   shouldPreservePausedScenario,
-  updateMediaMetadata,
 } from "./panel-state";
 import {
   handlePlayerKeyDown,
@@ -233,7 +226,19 @@ export function RecordingStage(props: {
   onStageReady(handle: RecordingStageHandle): void;
   onRequestStageFullscreen?: (() => void) | undefined;
 }) {
-  const [media, setMedia] = createSignal<RecordingMediaState>(initialMediaState());
+  const [media, setMedia] = createSignal<RecordingMediaState>({
+    kind: "loading",
+    playhead: 0,
+    duration: 0,
+    ratio: 16 / 9,
+  });
+  const resetMedia = () =>
+    setMedia((prev) => ({
+      kind: "loading",
+      playhead: prev.playhead,
+      duration: 0,
+      ratio: prev.ratio,
+    }));
   const [fullscreen, setFullscreen] = createSignal(false);
   const [captionsURL, setCaptionsURL] = createSignal("");
   let video: HTMLVideoElement | undefined;
@@ -261,7 +266,7 @@ export function RecordingStage(props: {
   });
 
   createEffect(recordingIdentity, () => {
-    setMedia(resetMediaForRecording);
+    resetMedia();
     restoredRecording = undefined;
   });
 
@@ -303,7 +308,7 @@ export function RecordingStage(props: {
 
   const syncPlayhead = () => {
     if (!video) return;
-    setMedia((prev) => setMediaPlayhead(prev, video?.currentTime ?? 0));
+    setMedia((prev) => ({ ...prev, playhead: video?.currentTime ?? 0 }));
     const selected = props.view.scenarios.find((item) => item.id === props.selectedScenario);
     if (video.paused && shouldPreservePausedScenario(selected, video.currentTime)) return;
     props.onSelectedScenario(scenarioAt(props.view.scenarios, video.currentTime)?.id ?? "");
@@ -312,7 +317,7 @@ export function RecordingStage(props: {
   const seek = (seconds: number, scenarioID?: string) => {
     if (!video) return;
     video.currentTime = Math.max(0, Math.min(duration(), seconds));
-    setMedia((prev) => setMediaPlayhead(prev, video?.currentTime ?? 0));
+    setMedia((prev) => ({ ...prev, playhead: video?.currentTime ?? 0 }));
     // Apply the seek intent directly. A state reread in this same event can
     // still see the preceding selection; later media events sync playback.
     props.onSelectedScenario(
@@ -395,31 +400,52 @@ export function RecordingStage(props: {
                   toggleFullscreen: () => void toggleFullscreen(),
                 })
               }
-              onPlay={() => setMedia((prev) => setMediaPaused(prev, false))}
-              onPause={() => setMedia((prev) => setMediaPaused(prev, true))}
-              onEnded={() => setMedia((prev) => setMediaPaused(prev, true))}
+              onPlay={() =>
+                setMedia((prev) => (prev.kind === "ready" ? { ...prev, paused: false } : prev))
+              }
+              onPause={() =>
+                setMedia((prev) => (prev.kind === "ready" ? { ...prev, paused: true } : prev))
+              }
+              onEnded={() =>
+                setMedia((prev) => (prev.kind === "ready" ? { ...prev, paused: true } : prev))
+              }
               onLoadedMetadata={() => {
                 const { duration: nextDuration, ratio } = readVideoMetrics(
                   video,
                   props.view.recording,
                 );
-                setMedia((prev) => updateMediaMetadata(prev, nextDuration, ratio));
+                setMedia((prev) => ({
+                  ...prev,
+                  duration: nextDuration,
+                  ratio: ratio ?? prev.ratio,
+                }));
               }}
               onLoadedData={() => {
                 const { duration: nextDuration, ratio } = readVideoMetrics(
                   video,
                   props.view.recording,
                 );
-                setMedia((prev) =>
-                  markMediaLoaded(prev, video?.currentTime ?? 0, nextDuration, ratio),
-                );
+                setMedia((prev) => ({
+                  kind: "ready",
+                  paused: prev.kind === "ready" ? prev.paused : true,
+                  playhead: video?.currentTime ?? 0,
+                  duration: nextDuration,
+                  ratio: ratio ?? prev.ratio,
+                }));
                 const id = props.view.recording?.id;
                 if (restoredRecording === id) return;
                 restoredRecording = id;
                 restoreRetainedPlayhead(video, props.viewKey, id);
               }}
               onSeeked={syncPlayhead}
-              onError={() => setMedia(markMediaFailed)}
+              onError={() =>
+                setMedia((prev) => ({
+                  kind: "failed",
+                  playhead: prev.playhead,
+                  duration: prev.duration,
+                  ratio: prev.ratio,
+                }))
+              }
               onTimeUpdate={syncPlayhead}
             >
               <track
@@ -507,7 +533,7 @@ export function RecordingStage(props: {
             type="button"
             class="quiet-button"
             onClick={() => {
-              setMedia(resetMediaForRecording);
+              resetMedia();
               video?.load();
             }}
           >

@@ -1,40 +1,16 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import {
+  localBaseURL as baseURL,
+  namespace,
+  release,
+  run as runLocal,
+  runStreaming,
+} from "./local-kube";
 
-const kubeconfig = process.env["KUBECONFIG"] ?? resolve(".kabiro/local-cluster.kubeconfig");
-const namespace = process.env["KABIRO_LOCAL_NAMESPACE"] ?? "kabiro-local";
-const release = process.env["KABIRO_LOCAL_DEPLOYMENT"] ?? "kabiro";
-const baseURL = process.env["KABIRO_LOCAL_URL"] ?? "https://kabiro.local";
-const kenv = { ...process.env, KUBECONFIG: kubeconfig };
-
-async function run(command: string[], allowFailure = false) {
-  const proc = Bun.spawn(command, {
-    env: kenv,
-    stdin: "inherit",
-    stdout: "pipe",
-    stderr: "inherit",
-  });
-  const stdout = await new Response(proc.stdout).text();
-  const code = await proc.exited;
-  if (code !== 0 && !allowFailure) {
-    throw new Error(`Command failed (${code}): ${command.join(" ")}`);
-  }
-  return stdout.trim();
-}
-
-async function runStreaming(command: string[]) {
-  const proc = Bun.spawn(command, {
-    env: kenv,
-    stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-  const code = await proc.exited;
-  if (code !== 0) {
-    throw new Error(`Command failed (${code}): ${command.join(" ")}`);
-  }
-}
+const run = async (command: string[], allowFailure = false) =>
+  (await runLocal(command, { allowFailure })).stdout;
 
 const startedAt = Date.now();
 const workDir = await mkdtemp(join(tmpdir(), "kabiro-local-reset-"));
@@ -102,69 +78,45 @@ try {
       method,
       request,
     })}\n`;
+  const controlCmd = [
+    "kubectl",
+    "-n",
+    namespace,
+    "exec",
+    "-i",
+    `deployment/${release}`,
+    "-c",
+    "kabiro",
+    "--",
+    "/usr/local/bin/kabiro-substrate-control",
+  ];
   await Promise.allSettled(
     actorTargets.map(async (line) => {
       const [atespace, actorName] = line.split("|");
       if (!atespace || !actorName) return;
-      const getProc = Bun.spawn(
-        [
-          "kubectl",
-          "-n",
-          namespace,
-          "exec",
-          "-i",
-          `deployment/${release}`,
-          "-c",
-          "kabiro",
-          "--",
-          "/usr/local/bin/kabiro-substrate-control",
-        ],
-        {
-          env: kenv,
-          stdin: new TextEncoder().encode(
-            controlReq("GetActor", { actor: { atespace, name: actorName } }),
-          ),
-          stdout: "pipe",
-          stderr: "ignore",
-        },
-      );
-      const metaText = await new Response(getProc.stdout).text();
-      if ((await getProc.exited) !== 0) return;
+      const getResult = await runLocal(controlCmd, {
+        allowFailure: true,
+        captureStderr: true,
+        stdin: controlReq("GetActor", { actor: { atespace, name: actorName } }),
+      });
+      if (!getResult.ok) return;
       try {
-        const parsed = JSON.parse(metaText) as {
+        const parsed = JSON.parse(getResult.stdout) as {
           metadata?: { uid?: string; version?: string | number };
         };
         const uid = parsed.metadata?.uid;
         const version = parsed.metadata?.version;
         if (!uid || !version) return;
-        const delProc = Bun.spawn(
-          [
-            "kubectl",
-            "-n",
-            namespace,
-            "exec",
-            "-i",
-            `deployment/${release}`,
-            "-c",
-            "kabiro",
-            "--",
-            "/usr/local/bin/kabiro-substrate-control",
-          ],
-          {
-            env: kenv,
-            stdin: new TextEncoder().encode(
-              controlReq("DeleteActor", {
-                actor: { atespace, name: actorName },
-                options: { uid, version: String(version) },
-              }),
-            ),
-            stdout: "ignore",
-            stderr: "pipe",
-          },
-        );
-        const stderr = await new Response(delProc.stderr).text();
-        if ((await delProc.exited) !== 0 && stderr.trim()) {
-          console.warn(`[local-reset] DeleteActor ${atespace}/${actorName}: ${stderr.trim()}`);
+        const delResult = await runLocal(controlCmd, {
+          allowFailure: true,
+          captureStderr: true,
+          stdin: controlReq("DeleteActor", {
+            actor: { atespace, name: actorName },
+            options: { uid, version: String(version) },
+          }),
+        });
+        if (!delResult.ok && delResult.stderr) {
+          console.warn(`[local-reset] DeleteActor ${atespace}/${actorName}: ${delResult.stderr}`);
         }
       } catch {
         /* Actor already deleted or unreachable; continue reset. */

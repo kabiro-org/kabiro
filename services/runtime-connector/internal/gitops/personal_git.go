@@ -1,7 +1,6 @@
 package gitops
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -65,19 +64,6 @@ type personalGitStatus struct {
 var personalGitOperation = regexp.MustCompile(`^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$`)
 var personalGitSHA = regexp.MustCompile(`^[a-f0-9]{40}(?:[a-f0-9]{24})?$`)
 
-type gitOutputBuffer struct {
-	bytes.Buffer
-	exceeded bool
-}
-
-func (buffer *gitOutputBuffer) Write(data []byte) (int, error) {
-	if buffer.Len()+len(data) > 256<<10 {
-		buffer.exceeded = true
-		return 0, errors.New("Git output exceeds 256 KiB; narrow the selected diff")
-	}
-	return buffer.Buffer.Write(data)
-}
-
 // Git belongs to the user's execution Sandbox, not the privileged Source
 // service or the IDE backend. Project filters can never run as the parent.
 func PersonalGitCommand(ctx context.Context, workspace string, args ...string) (string, error) {
@@ -98,10 +84,10 @@ func PersonalGitCommand(ctx context.Context, workspace string, args ...string) (
 		}
 		command.SysProcAttr.Credential = &syscall.Credential{Uid: 1000, Gid: 1000, Groups: []uint32{}}
 	}
-	var output gitOutputBuffer
-	command.Stdout, command.Stderr = &output, &output
+	output := procutil.NewStrictBoundedBuffer(256<<10, errors.New("Git output exceeds 256 KiB; narrow the selected diff"))
+	command.Stdout, command.Stderr = output, output
 	if err := command.Run(); err != nil {
-		if output.exceeded {
+		if output.Truncated() {
 			return "", errors.New("Git output exceeds 256 KiB. Inspect the selected file in the terminal")
 		}
 		var exited *exec.ExitError
@@ -228,7 +214,7 @@ func hasStagedChanges(files []personalGitFile) bool {
 }
 
 func PersonalGit(ctx context.Context, assignment protocol.Assignment, message protocol.Message) (string, error) {
-	if !assignment.PreserveWorkspace || !personalGitOperation.MatchString(message.OperationID) {
+	if !personalGitOperation.MatchString(message.OperationID) {
 		return "", errors.New("Git requires an assigned retained Workspace and operation identity")
 	}
 	var input personalGitRequest

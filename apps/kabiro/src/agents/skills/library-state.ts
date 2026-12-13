@@ -64,14 +64,12 @@ export function skillSummary(content: Pick<SkillContent, "key" | "description">)
   return summary?.original === content.description ? summary.short : content.description;
 }
 
-const skillScopeLabel = (scope: SkillScope) =>
-  scope === "personal" ? "Only me" : scope === "project" ? "Project" : "Kabiro";
 export type SkillChoiceState = LibraryChoice["state"];
 export type SkillFilters = {
   query: string;
   owner: "all" | SkillScope;
   role: "all" | SkillRole;
-  availability: "all" | "enabled" | "disabled" | "required" | "updates";
+  availability: "all" | "enabled" | "disabled" | "required";
 };
 
 export function skillAvailability(
@@ -94,34 +92,17 @@ export function skillAvailability(
     role,
   );
   const effective = resolveLibraryChoice(scoped, entry.id, role);
-  const latest = entry.revisions[0];
-  const revision = entry.revisions.find((item) => item.id === effective?.revisionId) ?? latest;
-  const compatible = revision?.content.roles.includes(role) ?? false;
+  const compatible = entry.current.content.roles.includes(role);
   const enabled = compatible && Boolean(effective && effective.state !== "disable");
   const required = enabled && effective?.state === "required";
-  const source = effective?.scope;
   return {
     own,
     inherited,
     effective,
-    latest,
-    revision,
     compatible,
     enabled,
     required,
     locked: inherited?.state === "required",
-    updateAvailable: Boolean(effective && revision && latest && revision.id !== latest.id),
-    label: !compatible
-      ? "Not compatible"
-      : required
-        ? `Required by ${skillScopeLabel(source ?? "system")}`
-        : enabled
-          ? source === "personal"
-            ? "On · Your choice"
-            : `On · ${skillScopeLabel(source ?? "system")} default`
-          : source === "personal"
-            ? "Off · Your choice"
-            : "Off",
   };
 }
 
@@ -138,18 +119,8 @@ export function matchesSkill(
     .filter((state) => state.compatible);
   if (!states.length) return false;
   const query = filters.query.trim().toLocaleLowerCase();
-  // Search the displayed pinned versions as well as the latest publication.
-  if (
-    query &&
-    ![entry.revisions[0], ...states.map((state) => state.revision)].some(
-      (revision) =>
-        revision &&
-        `${revision.content.name} ${revision.content.description} ${revision.content.key}`
-          .toLocaleLowerCase()
-          .includes(query),
-    )
-  )
-    return false;
+  const { name, description, key } = entry.current.content;
+  if (query && !`${name} ${description} ${key}`.toLocaleLowerCase().includes(query)) return false;
   switch (filters.availability) {
     case "enabled":
       return states.some((state) => state.enabled);
@@ -157,8 +128,6 @@ export function matchesSkill(
       return states.every((state) => !state.enabled);
     case "required":
       return states.some((state) => state.required);
-    case "updates":
-      return states.some((state) => state.updateAvailable);
     default:
       return true;
   }
@@ -184,8 +153,7 @@ export type SkillSurfaceState =
 
 export type SkillActivityState =
   | { kind: "idle"; status: string; error: string }
-  | { kind: "loading"; status: string; error: string }
-  | { kind: "saving"; refreshing: boolean; status: string; error: string };
+  | { kind: "saving"; status: string; error: string };
 
 export const initialSkillFilters = (): SkillFilters => ({
   query: "",
@@ -233,7 +201,7 @@ export function openSkillEditor(
   const existing = activeSkillDraft(surface);
   const draft: SkillEditorDraft = existing ?? {
     ...(entry ? { entry } : {}),
-    content: entry?.revisions[0]?.content ?? defaultNewSkillContent(),
+    content: entry?.current.content ?? defaultNewSkillContent(),
   };
   return {
     kind: "editor",
@@ -380,38 +348,15 @@ export function visibleSkillEntries(
   return (view?.entries ?? [])
     .filter(
       (entry) =>
-        entry.revisions.length &&
         (!managing ||
           (entry.scope !== "personal" && (scope !== "system" || entry.scope === "system"))) &&
         matchesSkill(entry, view?.choices ?? [], scope, filters),
     )
-    .toSorted((a, b) =>
-      (a.revisions[0]?.content.name ?? "").localeCompare(b.revisions[0]?.content.name ?? ""),
-    );
+    .toSorted((a, b) => a.current.content.name.localeCompare(b.current.content.name));
 }
 
 export function skillActivityBusy(activity: SkillActivityState) {
   return activity.kind === "saving";
-}
-
-export function skillActivityLoading(activity: SkillActivityState) {
-  return activity.kind === "loading" || (activity.kind === "saving" && activity.refreshing);
-}
-
-export function skillActivityStatusText(activity: SkillActivityState) {
-  if (activity.kind === "saving") return "Saving…";
-  if (activity.kind === "loading") return "Loading skills…";
-  return activity.status;
-}
-
-export function beginSkillLoad(activity: SkillActivityState): SkillActivityState {
-  if (activity.kind === "saving") return { ...activity, refreshing: true };
-  return { kind: "loading", status: activity.status, error: activity.error };
-}
-
-export function finishSkillLoad(activity: SkillActivityState): SkillActivityState {
-  if (activity.kind === "saving") return { ...activity, refreshing: false };
-  return { kind: "idle", status: activity.status, error: activity.error };
 }
 
 export function finishSkillMutation(activity: SkillActivityState): SkillActivityState {

@@ -19,6 +19,7 @@ import { attachmentIDs, attachmentInput } from "#domain/conversation";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { readTextBlob, storeTextBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
+import { createIsolatedWorkerRunner } from "../isolated-worker";
 import type { ConvertedAttachment } from "./conversion";
 import {
   ATTACHMENT_STORAGE_SETTING_KEY,
@@ -26,6 +27,7 @@ import {
   type AttachmentDatabase,
   type AttachmentLimits,
   type AttachmentObjects,
+  type AttachmentRow,
   attachmentDigest,
   attachmentFields,
   attachmentSummaryFromRow,
@@ -48,47 +50,28 @@ export {
 const USER_VISIBLE_CONVERSION_ERROR =
   /^(?:The file content|This (?:image|PDF|DOCX)|Text files|Extracted text|Image processing|Use a regular DOCX|File processing)/;
 
-let activeConversions = 0;
+const attachmentWorker = createIsolatedWorkerRunner({
+  scriptURL: new URL("./conversion-worker.ts", import.meta.url).href,
+  maxConcurrent: 2,
+  timeoutMs: 60_000,
+  busyError: () =>
+    new Error("File processing is busy. Retry the upload explicitly after another file finishes."),
+  timeoutError: () => new Error("File processing timed out. Attach a smaller document."),
+  workerError: () => new Error("File processing failed. Check the document and try again."),
+});
 
 // Keep coordination in Kabiro; load native conversion engines only in the owned worker.
-export async function processAttachment(
+export function processAttachment(
   data: Uint8Array,
   mediaType: string,
 ): Promise<ConvertedAttachment> {
-  if (activeConversions >= 2)
-    throw new Error(
-      "File processing is busy. Retry the upload explicitly after another file finishes.",
-    );
-  activeConversions++;
-  let worker: Worker | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    worker = new Worker(new URL("./conversion-worker.ts", import.meta.url).href, {
-      env: {},
-      preload: [],
-    });
-    const running = worker;
-    return await new Promise<ConvertedAttachment>((resolve, reject) => {
-      timer = setTimeout(
-        () => reject(new Error("File processing timed out. Attach a smaller document.")),
-        60_000,
-      );
-      running.onmessage = (
-        event: MessageEvent<{ result?: ConvertedAttachment; error?: string }>,
-      ) => {
-        if (event.data.result) resolve(event.data.result);
-        else reject(new Error(event.data.error ?? "File processing failed."));
-      };
-      running.onerror = () => {
-        reject(new Error("File processing failed. Check the document and try again."));
-      };
-      running.postMessage({ data, mediaType });
-    });
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-    worker?.terminate();
-    activeConversions--;
-  }
+  return attachmentWorker.run<
+    { result?: ConvertedAttachment; error?: string },
+    ConvertedAttachment
+  >({ data, mediaType }, (response) => {
+    if (response.result) return response.result;
+    throw new Error(response.error ?? "File processing failed.");
+  });
 }
 
 function activeUploadWhere(id: string, token: string, checkExpiry = true) {
@@ -100,15 +83,48 @@ function activeUploadWhere(id: string, token: string, checkExpiry = true) {
   );
 }
 
-async function attachmentStorageId(database: AttachmentDatabase) {
-  const [storage] = await database.db
-    .select({ key: installationSetting.key, payload: installationSetting.payload })
-    .from(installationSetting)
-    .where(eq(installationSetting.key, ATTACHMENT_STORAGE_SETTING_KEY));
-  if (!storage) throw new Error("Attachment storage identity is unavailable");
-  return typeof storage.payload["id"] === "string" && storage.payload["id"].length > 0
-    ? storage.payload["id"]
-    : storage.key;
+const UPLOAD_PART_CONCURRENCY = 5;
+const SWEEP_DELETE_CONCURRENCY = 6;
+const attachmentStorageIdCache = new WeakMap<AttachmentDatabase, Promise<string>>();
+
+function attachmentStorageId(database: AttachmentDatabase): Promise<string> {
+  const cached = attachmentStorageIdCache.get(database);
+  if (cached) return cached;
+  const pending = (async () => {
+    const [storage] = await database.db
+      .select({ key: installationSetting.key, payload: installationSetting.payload })
+      .from(installationSetting)
+      .where(eq(installationSetting.key, ATTACHMENT_STORAGE_SETTING_KEY));
+    if (!storage) throw new Error("Attachment storage identity is unavailable");
+    return typeof storage.payload["id"] === "string" && storage.payload["id"].length > 0
+      ? storage.payload["id"]
+      : storage.key;
+  })();
+  pending.catch(() => {
+    if (attachmentStorageIdCache.get(database) === pending) {
+      attachmentStorageIdCache.delete(database);
+    }
+  });
+  attachmentStorageIdCache.set(database, pending);
+  return pending;
+}
+
+async function runBounded<T>(
+  items: readonly T[],
+  concurrency: number,
+  work: (item: T, index: number) => Promise<void>,
+) {
+  let cursor = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+      while (cursor < items.length) {
+        const index = cursor++;
+        const item = items[index];
+        if (item === undefined) break;
+        await work(item, index);
+      }
+    }),
+  );
 }
 
 function recordedManifestDiffers(
@@ -267,10 +283,16 @@ async function uploadAttachmentData(
             "conflict",
             "This upload already has a different recorded processing result. Choose the file again to start a new upload; the original intent is retained.",
           );
-        // Persist every key before the first external write, including previews.
+        // Persist every key before the first external write, including previews, and refresh the upload lease.
         await db
           .update(attachment)
-          .set({ reservedBytes: reserved, objects: manifest, textContent: storedText })
+          .set({
+            reservedBytes: reserved,
+            objects: manifest,
+            textContent: storedText,
+            textCharacters: converted.text.length,
+            uploadExpiresAt: expression`clock_timestamp()+interval '90 seconds'`,
+          })
           .where(eq(attachment.id, id));
         return null;
       });
@@ -278,21 +300,11 @@ async function uploadAttachmentData(
       preReadRaw = retryRaw;
       preReadText = await readTextBlob(retryRaw);
     }
-    for (const [index, part] of parts.entries()) {
-      await database.client.begin(async (sql) => {
-        await projectAuthorityIn(sql, userID, row.projectId);
-        const [current] = await drizzleTransaction(sql)
-          .update(attachment)
-          .set({ uploadExpiresAt: expression`clock_timestamp()+interval '90 seconds'` })
-          .where(activeUploadWhere(id, token))
-          .returning({ id: attachment.id });
-        if (!current)
-          throw new CommandError("conflict", "This upload no longer owns its file writes.");
-      });
+    await runBounded(parts, UPLOAD_PART_CONCURRENCY, async (part, index) => {
       const stored = manifest[index];
       if (!stored) throw new Error("Attachment processing lost its recorded object");
       await objects.put(stored.key, part.data, part.mediaType);
-    }
+    });
     return await database.client.begin(async (sql) => {
       await projectAuthorityIn(sql, userID, row.projectId);
       const [published] = await drizzleTransaction(sql)
@@ -378,6 +390,47 @@ async function readAttachmentResponse(
   });
 }
 
+async function readAttachmentContentForModel(
+  objects: AttachmentObjects,
+  asset: AttachmentRow,
+  page = 0,
+  offset = 0,
+) {
+  z.number().int().nonnegative().parse(page);
+  z.number().int().nonnegative().parse(offset);
+  const preview = asset.objects[page + 1];
+  if (page > 0 && !preview) throw new CommandError("not-found", "Attachment page not found");
+  if (asset.textCharacters !== null && offset > asset.textCharacters) {
+    z.number().int().nonnegative().max(asset.textCharacters).parse(offset);
+  }
+  const [text, image] = await Promise.all([
+    readTextBlob(asset.text),
+    preview ? readVerifiedAttachmentBytes(objects, preview) : Promise.resolve(undefined),
+  ]);
+  z.number().int().nonnegative().max(text.length).parse(offset);
+  if (offset > 0 && text.charCodeAt(offset) >= 0xdc00 && text.charCodeAt(offset) <= 0xdfff)
+    throw new CommandError(
+      "conflict",
+      "Use a returned nextOffset rather than splitting a Unicode character.",
+    );
+  let end = Math.min(text.length, offset + 16000);
+  if (end < text.length && text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff)
+    end--;
+  return {
+    id: asset.id,
+    name: asset.name,
+    sha256: asset.sha256,
+    pages: asset.objects.length - 1,
+    page: preview ? page : null,
+    imageLabel: preview?.name ?? null,
+    text: text.slice(offset, end),
+    nextOffset: text.length > end ? end : null,
+    ...(image
+      ? { image: Buffer.from(image).toString("base64"), mediaType: "image/jpeg" as const }
+      : {}),
+  };
+}
+
 async function readAttachmentForModel(
   database: AttachmentDatabase,
   objects: AttachmentObjects,
@@ -397,40 +450,15 @@ async function readAttachmentForModel(
       "Attachment is unavailable in this Project",
     ),
   );
-  const text = await readTextBlob(asset.text);
-  z.number().int().nonnegative().parse(page);
-  z.number().int().nonnegative().max(text.length).parse(offset);
-  if (offset > 0 && text.charCodeAt(offset) >= 0xdc00 && text.charCodeAt(offset) <= 0xdfff)
-    throw new CommandError(
-      "conflict",
-      "Use a returned nextOffset rather than splitting a Unicode character.",
-    );
-  let end = Math.min(text.length, offset + 16000);
-  if (end < text.length && text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff)
-    end--;
-  const preview = asset.objects[page + 1];
-  if (page > 0 && !preview) throw new CommandError("not-found", "Attachment page not found");
-  const image = preview ? await readVerifiedAttachmentBytes(objects, preview) : undefined;
+  const content = await readAttachmentContentForModel(objects, asset, page, offset);
   await database.client.begin((sql) => readableAttachmentIn(sql, userID, id));
-  return {
-    id,
-    name: asset.name,
-    sha256: asset.sha256,
-    pages: asset.objects.length - 1,
-    page: preview ? page : null,
-    imageLabel: preview?.name ?? null,
-    text: text.slice(offset, end),
-    nextOffset: text.length > end ? end : null,
-    ...(image
-      ? { image: Buffer.from(image).toString("base64"), mediaType: "image/jpeg" as const }
-      : {}),
-  };
+  return content;
 }
 
 async function sweepUnreferencedAttachments(
   database: AttachmentDatabase,
   objects: AttachmentObjects,
-) {
+): Promise<boolean> {
   // Accounted bytes are released only after every recorded owned key is deleted.
   // Never expire a file referenced by a revision, chat or admitted turn.
   const candidates = await database.db
@@ -453,6 +481,7 @@ async function sweepUnreferencedAttachments(
     )
     .orderBy(asc(attachment.createdAt), asc(attachment.id))
     .limit(100);
+  let swept = false;
   for (const candidate of candidates) {
     const row = await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
@@ -471,12 +500,16 @@ async function sweepUnreferencedAttachments(
       return row;
     });
     if (!row) continue;
-    for (const object of row.objects) await objects.remove(object.key);
+    swept = true;
+    await runBounded(row.objects, SWEEP_DELETE_CONCURRENCY, async (object) => {
+      await objects.remove(object.key);
+    });
     await database.db
       .update(attachment)
-      .set({ state: "deleted", textContent: "", deletedAt: expression`now()` })
+      .set({ state: "deleted", textContent: "", textCharacters: 0, deletedAt: expression`now()` })
       .where(and(eq(attachment.id, candidate.id), eq(attachment.state, "deleting")));
   }
+  return swept;
 }
 
 export function createAttachmentStore(
@@ -503,6 +536,9 @@ export function createAttachmentStore(
     },
     modelRead(userID: string, projectID: string, id: string, page = 0, offset = 0) {
       return readAttachmentForModel(database, objects, userID, projectID, id, page, offset);
+    },
+    modelReadAsset(asset: AttachmentRow, page = 0, offset = 0) {
+      return readAttachmentContentForModel(objects, asset, page, offset);
     },
     sweep() {
       return sweepUnreferencedAttachments(database, objects);

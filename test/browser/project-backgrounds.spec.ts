@@ -1,15 +1,18 @@
 import { mkdir } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
 import { z } from "zod";
-import { createDatabase } from "#db/client";
+import type { DesktopBackgroundKey } from "#domain/interface";
 import { desktopBackgrounds } from "../../apps/kabiro/src/app/desktop/artworks";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
-import { CommandError } from "../../apps/kabiro/src/shared/command-error";
-import { test } from "../fixtures/browser-host";
-import { openProjectMenu } from "../fixtures/browser-test";
-import { browserFunction, mockKabiroFunctions } from "../fixtures/server-functions";
-import { fixtureValue } from "../fixtures/value";
+import { openProjectMenu, browserHostTest as test } from "../fixtures/browser-test";
+import { browserFunction } from "../fixtures/server-functions";
 import { luminance } from "../support/visual-contrast";
+import {
+  databaseForURL,
+  mockUnavailableWorkspaceRuntime,
+  seedBrowserProject,
+  signInAs,
+} from "./support/browser-seed";
 
 test("Project backgrounds stay shared and persistent with a compact, expandable artwork picker", async ({
   page,
@@ -17,11 +20,7 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
   browserHost: fixture,
 }) => {
   test.setTimeout(360_000);
-  const previousURL = process.env["DATABASE_URL"];
-  process.env["DATABASE_URL"] = fixture.databaseURL;
-  const database = createDatabase(3);
-  if (previousURL === undefined) delete process.env["DATABASE_URL"];
-  else process.env["DATABASE_URL"] = previousURL;
+  const database = databaseForURL(fixture.databaseURL, 3);
   const evidence = ".kabiro/test-results/compact-wallpapers/browser";
   const projectId = crypto.randomUUID();
   const otherProjectId = crypto.randomUUID();
@@ -30,20 +29,7 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
   const observer = await observerContext.newPage();
   for (const target of [page, observer]) {
     target.on("pageerror", (error) => errors.push(error.message));
-    await mockKabiroFunctions(target, {
-      workspaces: {
-        ensurePersonalSource: async () => {
-          throw new CommandError("unavailable", "Planning-only wallpaper fixture");
-        },
-      },
-    });
-    await mockKabiroFunctions(target, {
-      workspaces: {
-        ensureEditor: async () => {
-          throw new CommandError("unavailable", "Planning-only wallpaper fixture");
-        },
-      },
-    });
+    await mockUnavailableWorkspaceRuntime(target, "Planning-only wallpaper fixture");
   }
   const desktop = (target: Page) => target.locator("main.kabiro-desktop");
   const picker = (target: Page) => target.getByRole("group", { name: "Project background" });
@@ -53,15 +39,13 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
     picker(target).getByRole("button", { name: "Show all 6 backgrounds", exact: true });
   const collapse = (target: Page) =>
     picker(target).getByRole("button", { name: "Show fewer backgrounds", exact: true });
-  const signIn = async (target: Page, email: string) => {
-    await target.goto(fixture.fixtureBase);
-    await target.getByLabel("Email", { exact: true }).fill(email);
-    await target
-      .getByLabel("Password", { exact: true })
-      .fill("owned-process-password-not-a-secret");
-    await target.getByRole("button", { name: "Sign in", exact: true }).click();
-    await expect(desktop(target)).toBeVisible();
-  };
+  const signIn = (target: Page, email: string) =>
+    signInAs(target, {
+      baseURL: fixture.fixtureBase,
+      email,
+      password: "owned-process-password-not-a-secret",
+      waitFor: "desktop",
+    });
   const openWallpaperPicker = async (target: Page) => {
     await target.keyboard.press("Control+k");
     await target.getByRole("option", { name: /Change wallpaper/ }).click();
@@ -108,17 +92,21 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
     const [administrator] = await database.client<{ id: string }[]>`
       SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL`;
     if (!administrator) throw new Error("Owned administrator missing");
-    for (const [id, slug, name, background] of [
+    for (const [id, slug, name, desktopBackgroundKey] of [
       [projectId, "coastal-studio", "Coastal Studio", "seaport-at-sunrise"],
       [otherProjectId, "harvest-studio", "Harvest Studio", "the-harvesters"],
-    ]) {
-      await database.client`INSERT INTO kabiro.project(
-        id,slug,name,repository_url,default_branch,actor_template_path,created_by,desktop_background_key)
-        VALUES(${fixtureValue(id, "id")},${fixtureValue(slug, "slug")},${fixtureValue(name, "name")},'https://example.invalid/wallpapers.git','main',
-          '.kabiro/actor-template.json',${administrator.id},${fixtureValue(background, "background")})`;
-      await database.client`INSERT INTO kabiro.ticket(id,project_id,title,description,created_by)
-        VALUES(${crypto.randomUUID()},${fixtureValue(id, "id")},'Give each Project a familiar workspace',
-          'Keep the shared background stable between visits.',${administrator.id})`;
+    ] as [string, string, string, DesktopBackgroundKey][]) {
+      await seedBrowserProject(database.client, administrator.id, {
+        id,
+        slug,
+        name,
+        repositoryUrl: "https://example.invalid/wallpapers.git",
+        desktopBackgroundKey,
+        ticket: {
+          title: "Give each Project a familiar workspace",
+          description: "Keep the shared background stable between visits.",
+        },
+      });
     }
     const contributorEmail = `contributor-${fixture.id}@background.test`;
     const memberResponse = await serverCall(

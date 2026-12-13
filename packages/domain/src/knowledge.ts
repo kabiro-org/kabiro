@@ -155,18 +155,12 @@ export const knowledgePageIconInput = z.object({
   icon: z.enum(knowledgeIcons),
 });
 
-export type KnowledgeNode = {
+type KnowledgeNode = {
   id: string;
   parentId?: string | null | undefined;
   sortOrder: number;
   title: string;
 };
-
-export const pageParentWouldCycle = (
-  pages: readonly KnowledgeNode[],
-  id: string,
-  parentId: string | null,
-) => hasParentCycle(pages, id, parentId);
 
 export function pageSiblings<T extends KnowledgeNode>(
   pages: readonly T[],
@@ -190,8 +184,7 @@ export function movePageOrder(
   if (!pages.some((page) => page.id === id)) throw new Error("Wiki page not found");
   if (parentId && !pages.some((page) => page.id === parentId))
     throw new Error("Parent page not found");
-  if (pageParentWouldCycle(pages, id, parentId))
-    throw new Error("Wiki pages cannot contain a cycle");
+  if (hasParentCycle(pages, id, parentId)) throw new Error("Wiki pages cannot contain a cycle");
   const siblings = pageSiblings(pages, parentId).filter((page) => page.id !== id);
   const index =
     beforeId === null ? siblings.length : siblings.findIndex((page) => page.id === beforeId);

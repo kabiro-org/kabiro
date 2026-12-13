@@ -8,20 +8,13 @@ import (
 	"syscall"
 
 	"kabiro.dev/services/runtime-connector/connector"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/sshgateway"
 )
 
-// takeConnectorToken reads the inherited token and removes it from the process
-// environment so no child process (Project preparation, Git, process manager)
-// inherits it. Children that need a token receive it explicitly.
-func takeConnectorToken() string {
-	token := os.Getenv("KABIRO_CONNECTOR_TOKEN")
-	_ = os.Unsetenv("KABIRO_CONNECTOR_TOKEN")
-	return token
-}
-
 func main() {
-	_ = takeConnectorToken()
-	if err := connector.ProtectProcess(); err != nil {
+	_ = os.Unsetenv("KABIRO_CONNECTOR_TOKEN")
+	if err := procutil.ProtectProcess(); err != nil {
 		fail("protect Connector process: " + err.Error())
 	}
 	if len(os.Args) < 2 {
@@ -55,7 +48,7 @@ func main() {
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer cancel()
-		if err := connector.RunSSHGateway(ctx, os.Stdin, os.Stdout); err != nil {
+		if err := sshgateway.Run(ctx, os.Stdin, os.Stdout); err != nil {
 			fail(err.Error())
 		}
 	default:

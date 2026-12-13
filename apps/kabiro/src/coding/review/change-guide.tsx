@@ -55,7 +55,7 @@ function reviewBadgeLabel(delivery: ChangeGuideDelivery): {
     if (delivery.verificationState === "succeeded" && blockingCount === 0) {
       return { label: t("workspace.guideBadgeCiPassedManualCheck"), tone: "neutral" };
     }
-    return { label: t("workspace.guideBadgeAutoReviewIncomplete"), tone: "warning" };
+    return { label: t("common.autoReviewIncomplete"), tone: "warning" };
   }
   if (delivery.reviewState === "running" || delivery.reviewState === "pending")
     return { label: t("workspace.guideBadgeRunningAutoReview"), tone: "running" };
@@ -177,7 +177,7 @@ export function ChangeGuide(props: {
                     data-tip={t("workspace.guideOpenCiLogsTip")}
                     data-tip-speed="quick"
                   >
-                    <span>{t("workspace.guideViewCiLogs")}</span>
+                    <span>{t("common.viewCiLogs")}</span>
                     <span aria-hidden="true">↗</span>
                   </a>
                 )}
@@ -222,7 +222,7 @@ export function ChangeGuide(props: {
             <Show when={criteria().length > 0}>
               <div class="change-guide-section grid gap-2 pt-2.5 border-t border-line-subtle">
                 <span class="change-guide-section-title text-ink-muted font-sans text-xs font-semibold leading-[1.3]">
-                  {t("workspace.guideAcceptanceCriteria")}
+                  {t("common.chatAcceptanceCriteria")}
                 </span>
                 <ul class="change-guide-criteria grid gap-2 m-0 p-0 list-none">
                   <For each={criteria()} keyed={(item) => item.index}>
@@ -280,7 +280,7 @@ export function ChangeGuide(props: {
                     <For
                       each={
                         [
-                          { id: "all", label: t("workspace.guideFilterAll") },
+                          { id: "all", label: t("common.all") },
                           {
                             id: "blocking",
                             label: t("workspace.guideFilterBlocking", {

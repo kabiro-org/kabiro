@@ -10,7 +10,7 @@ import {
   or,
   type SQL,
 } from "drizzle-orm";
-import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
+import type { AnyPgColumn, PgUpdateSetSource } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
@@ -39,6 +39,8 @@ import { removeRuntimeRepository } from "./git-http";
 import type { RuntimeHub } from "./hub";
 import { trackNativeOperation } from "./native-lock";
 import {
+  activeAgentTurnExistsSQL,
+  activeChangeSessionExistsSQL,
   hasUnsettledBootstrapIn,
   substrateBootstrapContinuationBlocked,
   substrateIsolatedGrantIn,
@@ -57,7 +59,6 @@ import {
   ensureProjectBaseTag,
   invalidateCachedBaseTag,
   invalidateVerifiedSubstrateMetadata,
-  isNotFoundRPC,
   isSourceTagFallbackRPC,
   projectAtespaceName,
   verifySubstrateEgress,
@@ -216,8 +217,6 @@ export function createSubstrateExecContext(
   const config = z
     .union([configurationSchema, verificationConfiguration, isolatedConfiguration])
     .parse(input);
-  if (config.deployment === "owned-test" && !/^owned_[a-f0-9]{32}$/.test(config.database))
-    throw new Error("Owned native proof requires its explicitly owned database");
   const call = rpc ?? createPersistentSubstrateControl(config.connection);
   const workspaceID = "workspaceID" in config ? config.workspaceID : undefined;
   const verificationID = "verificationID" in config ? config.verificationID : undefined;
@@ -351,12 +350,13 @@ export async function insertAttemptIntentIn(
   const declaredApps = ctx.config.declaredApps ?? [];
   const meta = {
     parentConnectorTokenHash: hashConnectorToken(ctx.tokens.parent),
-    createIntendedAt: new Date().toISOString(),
     actorName: ctx.actorName,
     bindingIntent: ctx.retainedIntent as Record<string, unknown>,
     ...(environmentIntent ? { environmentIntent } : {}),
     ...(fields.sourceOnlyStart ? { sourceOnlyStart: true } : {}),
   };
+  const eqOrNull = (col: AnyPgColumn, value: string | null | undefined) =>
+    value ? eq(col, value) : isNull(col);
   const [promoted] = await db
     .update(runtimeAttempt)
     .set({
@@ -374,21 +374,11 @@ export async function insertAttemptIntentIn(
         eq(runtimeAttempt.projectId, fields.projectId),
         eq(runtimeAttempt.generation, ctx.config.generation),
         eq(runtimeAttempt.state, "provisioning"),
-        fields.workspaceId
-          ? eq(runtimeAttempt.workspaceId, fields.workspaceId)
-          : isNull(runtimeAttempt.workspaceId),
-        fields.changeId
-          ? eq(runtimeAttempt.changeId, fields.changeId)
-          : isNull(runtimeAttempt.changeId),
-        fields.verificationId
-          ? eq(runtimeAttempt.verificationId, fields.verificationId)
-          : isNull(runtimeAttempt.verificationId),
-        fields.isolatedOwnerId
-          ? eq(runtimeAttempt.isolatedOwnerId, fields.isolatedOwnerId)
-          : isNull(runtimeAttempt.isolatedOwnerId),
-        fields.isolatedKind
-          ? eq(runtimeAttempt.isolatedKind, fields.isolatedKind)
-          : isNull(runtimeAttempt.isolatedKind),
+        eqOrNull(runtimeAttempt.workspaceId, fields.workspaceId),
+        eqOrNull(runtimeAttempt.changeId, fields.changeId),
+        eqOrNull(runtimeAttempt.verificationId, fields.verificationId),
+        eqOrNull(runtimeAttempt.isolatedOwnerId, fields.isolatedOwnerId),
+        eqOrNull(runtimeAttempt.isolatedKind, fields.isolatedKind),
       ),
     )
     .returning({ id: runtimeAttempt.id });
@@ -586,10 +576,11 @@ export async function observe(
   ctx: SubstrateExecContext,
   sql: Database["client"] | DatabaseTransaction,
   saved: Binding,
+  options?: { profileVerified?: boolean },
 ) {
   if (saved.createRejected)
     throw new Error("Native Create was rejected; an existing Actor is never adopted");
-  await profile(ctx);
+  if (!options?.profileVerified) await profile(ctx);
   const value = await getActor(ctx);
   if (!value) throw new Error("Original native Actor not observed; create is never replayed");
   const actor = await remember(ctx, sql, saved, value);
@@ -746,13 +737,10 @@ async function assertFreshPauseAllowed(ctx: SubstrateExecContext, sql: Database[
       "Initial Source is unavailable. No native checkpoint was dispatched because workload liveness is unconfirmed.",
     );
   if (!ctx.workspaceID) return;
-  const [active] = await sql`
+  const [active] = await drizzleTransaction(sql).execute<{ id: string }>(expression`
     SELECT a.id FROM kabiro.runtime_attempt a WHERE a.id=${ctx.attemptID}
-    AND (EXISTS(SELECT 1 FROM kabiro.agent_turn turn
-      WHERE turn.change_id=a.change_id AND turn.state IN ('pending','dispatching','running','uncertain'))
-      OR EXISTS(SELECT 1 FROM kabiro.change session
-        WHERE session.session_runtime_attempt_id=a.id
-          AND (session.session_stop_pending OR session.session_state IN ('starting','working'))))`;
+    AND (${activeAgentTurnExistsSQL(expression`a.change_id`)}
+      OR ${activeChangeSessionExistsSQL(expression`a.id`)})`);
   if (active)
     throw new CommandError(
       "conflict",
@@ -760,7 +748,46 @@ async function assertFreshPauseAllowed(ctx: SubstrateExecContext, sql: Database[
     );
 }
 
-export async function suspendIn(ctx: SubstrateExecContext, sql: Database["client"]) {
+export type SuspendDurability = "asynchronous" | "synchronous";
+
+// Only shared Ticket Workspaces (changeId !== null) may publish a project-wide base tag;
+// Personal Workspaces may consume it, but must never leak personal state to other users or background agents.
+function baseTagEnvVersion(
+  ctx: SubstrateExecContext,
+  changeId: string | null | undefined,
+  wasHealthy: boolean,
+): number | null {
+  const envVersion = ctx.config.environment?.version;
+  if (
+    ctx.workspaceID === undefined ||
+    changeId == null ||
+    ctx.isolated ||
+    ctx.verificationID ||
+    !wasHealthy ||
+    !ctx.atespace.startsWith("proj-") ||
+    !ctx.templateName.startsWith("tpl-") ||
+    envVersion == null
+  )
+    return null;
+  return envVersion;
+}
+
+function canAcceptPendingDurable(
+  durability: SuspendDurability,
+  continuation: ReturnType<typeof requireRecordedPause> | ReturnType<typeof retainedPauseProgress>,
+) {
+  const state =
+    continuation && "durableSnapshot" in continuation
+      ? continuation.durableSnapshot.state
+      : continuation?.state;
+  return durability === "asynchronous" && state !== "SNAPSHOT_STORAGE_STATE_COMPLETED";
+}
+
+export async function suspendIn(
+  ctx: SubstrateExecContext,
+  sql: Database["client"],
+  options?: { durability?: SuspendDurability },
+) {
   const saved = await binding(ctx, sql);
   if (isRetiredBinding(saved)) throw new Error("Native Actor is stopping");
   const before = await observe(ctx, sql, saved);
@@ -786,11 +813,15 @@ export async function suspendIn(ctx: SubstrateExecContext, sql: Database["client
   const wasHealthy =
     recorded?.readyAt !== null &&
     (recorded?.state === "ready" || (recorded?.state === "pausing" && !alreadySuspended));
+  const tagEnvVersion = baseTagEnvVersion(ctx, recorded?.changeId, wasHealthy);
+  const durability: SuspendDurability =
+    options?.durability ?? (tagEnvVersion !== null ? "synchronous" : "asynchronous");
   const continuation = reentering
     ? requireRecordedPause(before, saved)
     : alreadySuspended
       ? retainedPauseProgress(saved)
       : undefined;
+  const allowPendingDurable = canAcceptPendingDurable(durability, continuation);
   if (!alreadySuspended && !reentering) await assertFreshPauseAllowed(ctx, sql);
   await updateAttemptIn(sql, ctx.attemptID, { state: "pausing", updatedAt: expression`now()` }, [
     notInArray(runtimeAttempt.state, ["stopping", "stopped"]),
@@ -803,19 +834,29 @@ export async function suspendIn(ctx: SubstrateExecContext, sql: Database["client
         z.object({ actor: nativeActor }).parse(
           await ctx.call("SuspendActor", {
             actor: ctx.ref,
-            options: { mode: "DURABILITY_MODE_SYNCHRONOUS" },
+            options: {
+              mode:
+                durability === "synchronous"
+                  ? "DURABILITY_MODE_SYNCHRONOUS"
+                  : "DURABILITY_MODE_ASYNCHRONOUS",
+            },
           }),
         ).actor,
         boundActor,
       );
-  const returnedSnapshot = requireDurableROOTFS(returned, boundActor, continuation);
-  const actor = await observe(ctx, sql, await binding(ctx, sql));
-  const checkpoint = requireDurableROOTFS(actor, boundActor, returnedSnapshot);
+  if (!alreadySuspended && BigInt(returned.metadata.version) < BigInt(before.metadata.version))
+    throw new Error("Stale native resource version");
+  const checkpoint = requireDurableROOTFS(returned, boundActor, continuation, {
+    allowPendingDurable,
+  });
   if (
     before.status.state === "ACTOR_STATE_RUNNING" &&
     checkpoint.generation <= (before.status.lastAssignedGeneration ?? 0)
   )
     throw new Error("Suspend did not produce the next snapshot generation");
+  const nextObservation = alreadySuspended
+    ? undefined
+    : toRuntimeActorObservation(returned, boundActor);
   await sql.begin(async (tx) => {
     await patchAttemptMetaIn(
       tx,
@@ -827,42 +868,33 @@ export async function suspendIn(ctx: SubstrateExecContext, sql: Database["client
       ctx.attemptID,
       {
         state: "paused",
+        ...(nextObservation ? { observation: nextObservation } : {}),
         failure: expression`CASE WHEN ${runtimeAttempt.readyAt} IS NULL THEN ${runtimeAttempt.failure} ELSE NULL END`,
         updatedAt: expression`now()`,
       },
       [notInArray(runtimeAttempt.state, ["stopping", "stopped"])],
     );
   });
-  // Only shared Ticket Workspaces (changeId !== null) may publish a project-wide base tag;
-  // Personal Workspaces may consume it, but must never leak personal state to other users or background agents.
-  const envVersion = ctx.config.environment?.version;
   if (
-    ctx.workspaceID !== undefined &&
-    recorded?.changeId != null &&
-    !ctx.isolated &&
-    !ctx.verificationID &&
-    wasHealthy &&
-    ctx.atespace.startsWith("proj-") &&
-    ctx.templateName.startsWith("tpl-") &&
-    envVersion != null
+    tagEnvVersion !== null &&
+    checkpoint.durableSnapshot.state === "SNAPSHOT_STORAGE_STATE_COMPLETED"
   ) {
     await ensureProjectBaseTag(ctx.call, {
       atespace: ctx.atespace,
       templateName: ctx.templateName,
-      envVersion,
+      envVersion: tagEnvVersion,
       actorName: ctx.actorName,
     }).catch(reportFailure("Project base tag creation failed"));
   }
 }
 
-async function deleteNativeActorAndTemplate(
+async function deleteNativeActor(
   ctx: SubstrateExecContext,
   sql: Database["client"],
   saved: Binding,
 ) {
-  await profile(ctx);
   const value = await getActor(ctx);
-  invalidateVerifiedSubstrateMetadata(ctx.atespace, ctx.actorName);
+  invalidateVerifiedSubstrateMetadata(ctx.atespace, ctx.actorName, "actor");
   if (value) {
     if (!saved.actorUID) throw new Error("Delete requires previously observed original Actor UID");
     const actor = await remember(ctx, sql, saved, value);
@@ -875,22 +907,6 @@ async function deleteNativeActorAndTemplate(
     throw new Error(
       "Unknown create outcome retained; absent Actor without an original UID is not confirmed deletion",
     );
-  invalidateVerifiedSubstrateMetadata(ctx.atespace, ctx.templateName);
-  if (
-    !ctx.config.atespace ||
-    ctx.atespace.startsWith("proj-") ||
-    ctx.templateName === "runtime" ||
-    ctx.templateName.startsWith("tpl-")
-  )
-    return;
-  try {
-    await ctx.call("DeleteActorTemplate", {
-      actorTemplate: { atespace: ctx.atespace, name: ctx.templateName },
-      options: { uid: ctx.config.templateUID, version: ctx.config.templateVersion },
-    });
-  } catch (error) {
-    if (!isNotFoundRPC(error)) throw error;
-  }
 }
 
 export async function stopIn(ctx: SubstrateExecContext, sql: Database["client"]) {
@@ -906,7 +922,7 @@ export async function stopIn(ctx: SubstrateExecContext, sql: Database["client"])
     ctx.hub.revoke(ctx.attemptID);
     saved = await binding(ctx, sql);
     if (ctx.workspaceID) await requireStoppedAgentInputsIn(sql, ctx.attemptID);
-    await deleteNativeActorAndTemplate(ctx, sql, saved);
+    await deleteNativeActor(ctx, sql, saved);
     await removeRuntimeRepository(ctx.attemptID).catch(
       reportFailure("Runtime repository cleanup failed"),
     );

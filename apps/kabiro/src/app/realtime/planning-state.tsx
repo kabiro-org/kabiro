@@ -1,7 +1,6 @@
 import {
   type Accessor,
   createContext,
-  createEffect,
   createSignal,
   createStore,
   onCleanup,
@@ -22,10 +21,12 @@ import type {
   PlanningProjectsSnapshot,
   PlanningTicket,
 } from "../../planning/board/contracts";
-import { plainErrorFor } from "../../shared/command-error";
 import { createPlanningMutators } from "./planning-mutators";
 import {
+  createAbortableSlice,
   createKnowledgeSlices,
+  createMutationGate,
+  createSpeculativePreload,
   createTicketListSlice,
   type PlanningSliceRuntime,
 } from "./planning-slices";
@@ -33,9 +34,6 @@ import {
   defaultPlanningTransport,
   EMPTY_BOARD,
   EMPTY_PROJECTS,
-  isAbortError,
-  isUnauthenticated,
-  PRELOAD_FRESH_MS,
   type PendingBackgroundEntry,
   type PlanningBoardQueryParams,
   type PlanningFindTicketsQueryParams,
@@ -46,19 +44,12 @@ import {
   type PlanningTrashQueryParams,
   planningRowKey,
 } from "./planning-types";
-import { observeKabiroRead, SYSTEM_SCOPE_PROJECT_ID, useKabiroReadConnection } from "./reads";
-
-export type PlanningQueryCompleteness = "complete" | "unknown";
+import { createChangeEffect, SYSTEM_SCOPE_PROJECT_ID, useKabiroReadConnection } from "./reads";
 
 export type PlanningQueryError = {
   readonly message: string;
   readonly retry?: () => void;
 };
-
-export interface PlanningMutationHandle<T = unknown> {
-  readonly client: Promise<void>;
-  readonly server: Promise<T>;
-}
 
 export interface PlanningClient {
   useProjects(): {
@@ -91,8 +82,6 @@ export interface PlanningClient {
 
 interface PlanningProviderProps extends ParentProps {
   readonly userId: string;
-  readonly cacheScope: string;
-  readonly systemManager: boolean;
   readonly transport?: PlanningTransport;
 }
 
@@ -110,6 +99,14 @@ export function PlanningProvider(props: PlanningProviderProps) {
 
   const [authFailed, setAuthFailed] = createSignal(false);
 
+  const runtime: PlanningSliceRuntime = {
+    transport,
+    isDisposed: () => disposed,
+    identityEpoch: () => identityEpoch,
+    authFailed,
+    onUnauthorized: handleUnauthorized,
+  };
+
   // ---------------------------------------------------------------------------
   // Projects & Memberships Slice
   // ---------------------------------------------------------------------------
@@ -117,16 +114,45 @@ export function PlanningProvider(props: PlanningProviderProps) {
     projects: [],
     memberships: [],
   });
-  const [projectsHydrated, setProjectsHydrated] = createSignal(false);
-  const [projectsCompleteness, setProjectsCompleteness] =
-    createSignal<PlanningQueryCompleteness>("unknown");
-  const [projectsError, setProjectsError] = createSignal<PlanningQueryError | undefined>(undefined);
-  let projectsFetchSeq = 0;
-
-  // Per-project in-flight optimistic background mutation tracking so switching
-  // projects or receiving concurrent SSE refreshes never clobbers an active save.
   let backgroundSeq = 0;
   const pendingBackgrounds = new Map<string, PendingBackgroundEntry>();
+
+  function applyPendingBackgrounds(projects: PlanningProject[]): PlanningProject[] {
+    if (pendingBackgrounds.size === 0) return projects;
+    return projects.map((project) => {
+      const pending = pendingBackgrounds.get(project.id);
+      return pending ? { ...project, desktopBackgroundKey: pending.key } : project;
+    });
+  }
+
+  const projectsSlice = createAbortableSlice<string, PlanningProjectsSnapshot>({
+    runtime,
+    initialParams: () => SYSTEM_SCOPE_PROJECT_ID,
+    keyOf: (id) => id,
+    cloneParams: (id) => id,
+    readSource: () => ({
+      projectId: SYSTEM_SCOPE_PROJECT_ID,
+      scope: "projects",
+      resourceId: SYSTEM_SCOPE_PROJECT_ID,
+    }),
+    fetch: (_id, signal) => transport().listProjects(signal),
+    onData: (_id, data) => {
+      setProjectsStore(
+        reconcile(
+          {
+            projects: applyPendingBackgrounds(data.projects),
+            memberships: data.memberships,
+          },
+          planningRowKey,
+        ),
+      );
+      return true;
+    },
+    onClear: () => setProjectsStore(reconcile(EMPTY_PROJECTS, planningRowKey)),
+    onParamsChange: (previous, _target, controls) => {
+      if (previous === null && !controls.observed) controls.refresh();
+    },
+  });
 
   // ---------------------------------------------------------------------------
   // Active Board Slice + Per-Project Memory Cache
@@ -138,39 +164,79 @@ export function PlanningProvider(props: PlanningProviderProps) {
     epics: [],
     dependencies: [],
   });
-  const [boardParamsRef, setBoardParamsRef] = createSignal<
-    { readonly read: Accessor<PlanningBoardQueryParams | null> } | undefined
-  >(undefined);
-  const activeBoardParams = () => (authFailed() ? null : (boardParamsRef()?.read() ?? null));
-  const [boardHydrated, setBoardHydrated] = createSignal(false);
-  const [boardCompleteness, setBoardCompleteness] =
-    createSignal<PlanningQueryCompleteness>("unknown");
-  const [boardError, setBoardError] = createSignal<PlanningQueryError | undefined>(undefined);
-  let boardFetchSeq = 0;
-  let boardAbort: AbortController | undefined;
-  let boardAbortProjectId: string | undefined;
-  let activeBoardProjectId: string | undefined;
-
   const boardCache = new Map<
     string,
     { snapshot: PlanningProjectBoardSnapshot; updatedAt: number }
   >();
-  const preloadBoardInFlight = new Set<string>();
-  const activeBoardMutations = new Map<string, number>();
-  const boardMutationEpoch = new Map<string, number>();
-  const pendingBoardRefresh = new Set<string>();
+  const boardGate = createMutationGate((projectId) => {
+    if (untrack(boardSlice.activeParams)?.projectId === projectId) boardSlice.refreshIfActive();
+  });
+
+  const boardSlice = createAbortableSlice<
+    PlanningBoardQueryParams,
+    PlanningProjectBoardSnapshot,
+    number
+  >({
+    runtime,
+    keyOf: (target) => target.projectId,
+    cloneParams: (target) => ({ ...target }),
+    readSource: (target) => ({
+      projectId: target.projectId,
+      scope: "planning",
+      resourceId: target.projectId,
+    }),
+    beforeFetch: (target) => boardGate.epoch(target.projectId),
+    fetch: (target, signal) => transport().getProjectBoard(target, signal),
+    onData: (target, data, startEpoch) => {
+      if (boardGate.deferIfStale(target.projectId, startEpoch)) return false;
+      setBoardStore(reconcile(data, planningRowKey));
+      boardCache.set(target.projectId, { snapshot: data, updatedAt: Date.now() });
+      return true;
+    },
+    onClear: () => setBoardStore(reconcile(EMPTY_BOARD, planningRowKey)),
+    onParamsChange: (previous, target, controls) => {
+      if (previous?.projectId !== target.projectId) {
+        controls.cancelIfKeyDiffers(target.projectId);
+        controls.setError(undefined);
+        const cached = boardCache.get(target.projectId);
+        if (cached) {
+          setBoardStore(reconcile(cached.snapshot, planningRowKey));
+          controls.setStatus("refreshing");
+        } else {
+          setBoardStore(reconcile(EMPTY_BOARD, planningRowKey));
+          controls.setStatus("loading");
+        }
+        if (!controls.observed) controls.refresh();
+        return;
+      }
+      if (
+        previous &&
+        (previous.activeLimit !== target.activeLimit ||
+          previous.historyLimit !== target.historyLimit)
+      ) {
+        controls.markRefreshing();
+        controls.setError(undefined);
+        controls.refresh();
+      }
+    },
+  });
+
+  const boardPreload = createSpeculativePreload({
+    runtime,
+    cache: boardCache,
+    fetch: (projectId) =>
+      transport().getProjectBoard({ projectId, activeLimit: 201, historyLimit: 51 }),
+  });
+
+  function persistCurrentBoardSnapshot(projectId: string) {
+    if (untrack(boardSlice.activeParams)?.projectId !== projectId) return;
+    const data = structuredClone(snapshot(boardStore));
+    boardCache.set(projectId, { snapshot: data, updatedAt: Date.now() });
+  }
 
   // ---------------------------------------------------------------------------
   // Trash, Find Tickets, and Knowledge Slices
   // ---------------------------------------------------------------------------
-  const runtime: PlanningSliceRuntime = {
-    transport,
-    isDisposed: () => disposed,
-    identityEpoch: () => identityEpoch,
-    authFailed,
-    onUnauthorized: handleUnauthorized,
-  };
-
   const trashSlice = createTicketListSlice<PlanningTrashQueryParams>({
     runtime,
     fetch: (params, signal) => transport().listTrashTickets(params, signal),
@@ -190,27 +256,13 @@ export function PlanningProvider(props: PlanningProviderProps) {
   // ---------------------------------------------------------------------------
   function clearAllState() {
     identityEpoch += 1;
-    boardAbort?.abort();
-    boardAbort = undefined;
-    activeBoardProjectId = undefined;
-
     pendingBackgrounds.clear();
     boardCache.clear();
-    preloadBoardInFlight.clear();
-    activeBoardMutations.clear();
-    boardMutationEpoch.clear();
-    pendingBoardRefresh.clear();
+    boardPreload.clear();
+    boardGate.clear();
 
-    setProjectsStore(reconcile(EMPTY_PROJECTS, planningRowKey));
-    setProjectsHydrated(false);
-    setProjectsCompleteness("unknown");
-    setProjectsError(undefined);
-
-    setBoardStore(reconcile(EMPTY_BOARD, planningRowKey));
-    setBoardHydrated(false);
-    setBoardCompleteness("unknown");
-    setBoardError(undefined);
-
+    projectsSlice.reset();
+    boardSlice.reset();
     trashSlice.reset();
     findSlice.reset();
     knowledgeSlices.reset();
@@ -222,234 +274,28 @@ export function PlanningProvider(props: PlanningProviderProps) {
     readConnection.markNeedsAuth();
   }
 
-  function applyPendingBackgrounds(projects: PlanningProject[]): PlanningProject[] {
-    if (pendingBackgrounds.size === 0) return projects;
-    return projects.map((project) => {
-      const pending = pendingBackgrounds.get(project.id);
-      return pending ? { ...project, desktopBackgroundKey: pending.key } : project;
-    });
-  }
-
-  function persistCurrentBoardSnapshot(projectId: string) {
-    if (activeBoardProjectId !== projectId) return;
-    const data = structuredClone(snapshot(boardStore));
-    boardCache.set(projectId, { snapshot: data, updatedAt: Date.now() });
-  }
-
-  // ---------------------------------------------------------------------------
-  // Server Fetchers
-  // ---------------------------------------------------------------------------
-  async function refreshProjects(signal?: AbortSignal) {
-    if (disposed || untrack(authFailed)) return;
-    const epoch = identityEpoch;
-    const seq = ++projectsFetchSeq;
-    try {
-      const data = await transport().listProjects(signal);
-      if (disposed || epoch !== identityEpoch || seq !== projectsFetchSeq || untrack(authFailed)) {
-        return;
-      }
-      const next: PlanningProjectsSnapshot = {
-        projects: applyPendingBackgrounds(data.projects),
-        memberships: data.memberships,
-      };
-      setProjectsStore(reconcile(next, planningRowKey));
-      setProjectsHydrated(true);
-      setProjectsCompleteness("complete");
-      setProjectsError(undefined);
-    } catch (cause) {
-      if (isAbortError(cause, signal) || disposed || epoch !== identityEpoch) return;
-      if (isUnauthenticated(cause)) {
-        handleUnauthorized();
-        return;
-      }
-      setProjectsError({
-        message: plainErrorFor(cause),
-        retry: () => void refreshProjects(),
-      });
-      throw cause;
-    }
-  }
-
-  async function refreshBoard(signal?: AbortSignal) {
-    const target = untrack(activeBoardParams);
-    if (!target || disposed || untrack(authFailed)) return;
-    const epoch = identityEpoch;
-    const seq = ++boardFetchSeq;
-    const startMutationEpoch = boardMutationEpoch.get(target.projectId) ?? 0;
-
-    boardAbort?.abort();
-    const controller = new AbortController();
-    boardAbort = controller;
-    boardAbortProjectId = target.projectId;
-    const onExternalAbort = () => controller.abort();
-    signal?.addEventListener("abort", onExternalAbort, { once: true });
-
-    try {
-      const data = await transport().getProjectBoard(target, controller.signal);
-      if (
-        disposed ||
-        epoch !== identityEpoch ||
-        seq !== boardFetchSeq ||
-        untrack(authFailed) ||
-        untrack(activeBoardParams)?.projectId !== target.projectId
-      ) {
-        return;
-      }
-      if (
-        (activeBoardMutations.get(target.projectId) ?? 0) > 0 ||
-        (boardMutationEpoch.get(target.projectId) ?? 0) !== startMutationEpoch
-      ) {
-        // A local optimistic mutation ran while this read was in flight; defer overwrite.
-        pendingBoardRefresh.add(target.projectId);
-        return;
-      }
-      setBoardStore(reconcile(data, planningRowKey));
-      setBoardHydrated(true);
-      setBoardCompleteness("complete");
-      setBoardError(undefined);
-      boardCache.set(target.projectId, { snapshot: data, updatedAt: Date.now() });
-    } catch (cause) {
-      if (isAbortError(cause, controller.signal) || disposed || epoch !== identityEpoch) return;
-      if (isUnauthenticated(cause)) {
-        handleUnauthorized();
-        return;
-      }
-      setBoardError({
-        message: plainErrorFor(cause),
-        retry: () => void refreshBoard(),
-      });
-      throw cause;
-    } finally {
-      signal?.removeEventListener("abort", onExternalAbort);
-      if (boardAbort === controller) {
-        boardAbort = undefined;
-        boardAbortProjectId = undefined;
-      }
-    }
-  }
-
-  // ---------------------------------------------------------------------------
-  // Identity Reset Effect
-  // ---------------------------------------------------------------------------
-  let lastIdentityKey = `${props.userId}\0${props.cacheScope}`;
-
-  createEffect(
-    () => `${props.userId}\0${props.cacheScope}`,
-    (nextKey) => {
-      if (nextKey === lastIdentityKey) return;
-      lastIdentityKey = nextKey;
+  let lastUserId = props.userId;
+  createChangeEffect(
+    () => props.userId,
+    (nextUserId) => {
+      if (nextUserId === lastUserId) return;
+      lastUserId = nextUserId;
+      const wasAuthFailed = untrack(authFailed);
       setAuthFailed(false);
       clearAllState();
-      void refreshProjects().catch(() => {});
-      if (untrack(activeBoardParams)) void refreshBoard().catch(() => {});
-      trashSlice.refreshIfActive();
-      findSlice.refreshIfActive();
-      knowledgeSlices.refreshIfActive();
+      if (!wasAuthFailed) {
+        projectsSlice.refreshIfActive();
+        boardSlice.refreshIfActive();
+        trashSlice.refreshIfActive();
+        findSlice.refreshIfActive();
+        knowledgeSlices.refreshIfActive();
+      }
     },
   );
 
   // ---------------------------------------------------------------------------
-  // Board Parameter Change & In-Memory Cache Effect
-  // Registered BEFORE observeKabiroRead so project resets never abort a fresh
-  // fetch just started by observeKabiroRead for the same project.
+  // Optimistic Mutators & Client Surface
   // ---------------------------------------------------------------------------
-  let boardObserved = false;
-  let prevBoardParams: PlanningBoardQueryParams | null = null;
-  createEffect(activeBoardParams, (target) => {
-    const previous = prevBoardParams;
-    prevBoardParams = target ? { ...target } : null;
-    if (!target) {
-      boardAbort?.abort();
-      boardAbort = undefined;
-      boardAbortProjectId = undefined;
-      activeBoardProjectId = undefined;
-      setBoardStore(reconcile(EMPTY_BOARD, planningRowKey));
-      setBoardHydrated(false);
-      setBoardCompleteness("unknown");
-      setBoardError(undefined);
-      return;
-    }
-
-    const projectChanged = previous?.projectId !== target.projectId;
-    if (projectChanged) {
-      if (boardAbortProjectId !== target.projectId) {
-        boardAbort?.abort();
-        boardAbort = undefined;
-        boardAbortProjectId = undefined;
-      }
-      activeBoardProjectId = target.projectId;
-      setBoardCompleteness("unknown");
-      setBoardError(undefined);
-
-      const cached = boardCache.get(target.projectId);
-      if (cached) {
-        setBoardStore(reconcile(cached.snapshot, planningRowKey));
-        setBoardHydrated(true);
-      } else {
-        setBoardStore(reconcile(EMPTY_BOARD, planningRowKey));
-        setBoardHydrated(false);
-      }
-      if (!boardObserved) void refreshBoard().catch(() => {});
-      return;
-    }
-
-    // Same project, expanded limits -> retain current rows and fetch updated window.
-    if (
-      previous &&
-      (previous.activeLimit !== target.activeLimit || previous.historyLimit !== target.historyLimit)
-    ) {
-      setBoardCompleteness("unknown");
-      setBoardError(undefined);
-      void refreshBoard().catch(() => {});
-    }
-  });
-
-  // ---------------------------------------------------------------------------
-  // Live SSE Subscriptions via KabiroReadProvider
-  // ---------------------------------------------------------------------------
-  const projectsObserved = observeKabiroRead(
-    () =>
-      authFailed()
-        ? null
-        : {
-            projectId: SYSTEM_SCOPE_PROJECT_ID,
-            scope: "projects",
-            resourceId: SYSTEM_SCOPE_PROJECT_ID,
-          },
-    (signal) => refreshProjects(signal),
-  );
-  if (!projectsObserved) {
-    void refreshProjects().catch(() => {});
-  }
-
-  boardObserved = observeKabiroRead(
-    () => {
-      const target = activeBoardParams();
-      return target
-        ? { projectId: target.projectId, scope: "planning", resourceId: target.projectId }
-        : null;
-    },
-    (signal) => refreshBoard(signal),
-  );
-
-  // ---------------------------------------------------------------------------
-  // Board In-Flight Mutation Tracking + Optimistic Mutators
-  // ---------------------------------------------------------------------------
-  function beginBoardMutation(projectId: string) {
-    activeBoardMutations.set(projectId, (activeBoardMutations.get(projectId) ?? 0) + 1);
-    boardMutationEpoch.set(projectId, (boardMutationEpoch.get(projectId) ?? 0) + 1);
-  }
-
-  function finishBoardMutation(projectId: string) {
-    const nextCount = Math.max(0, (activeBoardMutations.get(projectId) ?? 1) - 1);
-    if (nextCount === 0) activeBoardMutations.delete(projectId);
-    else activeBoardMutations.set(projectId, nextCount);
-    boardMutationEpoch.set(projectId, (boardMutationEpoch.get(projectId) ?? 0) + 1);
-    if (nextCount === 0 && pendingBoardRefresh.delete(projectId)) {
-      if (activeBoardProjectId === projectId) void refreshBoard().catch(() => {});
-    }
-  }
-
   const mutate = createPlanningMutators({
     userId: () => props.userId,
     transport,
@@ -463,81 +309,30 @@ export function PlanningProvider(props: PlanningProviderProps) {
     board: {
       store: boardStore,
       setStore: setBoardStore,
-      activeProjectId: () => activeBoardProjectId,
-      beginMutation: beginBoardMutation,
-      finishMutation: finishBoardMutation,
+      activeProjectId: () => untrack(boardSlice.activeParams)?.projectId,
+      beginMutation: boardGate.begin,
+      finishMutation: boardGate.finish,
       persistSnapshot: persistCurrentBoardSnapshot,
     },
     knowledge: knowledgeSlices.mutatorDeps,
   });
 
-  // ---------------------------------------------------------------------------
-  // Preload Helpers
-  // ---------------------------------------------------------------------------
-  function preloadProject(projectId: string) {
-    if (!projectId || disposed || untrack(authFailed)) return;
-    if (preloadBoardInFlight.has(projectId)) return;
-    const cached = boardCache.get(projectId);
-    if (cached && Date.now() - cached.updatedAt < PRELOAD_FRESH_MS) return;
-    const epoch = identityEpoch;
-    preloadBoardInFlight.add(projectId);
-    void transport()
-      .getProjectBoard({ projectId, activeLimit: 201, historyLimit: 51 })
-      .then((data) => {
-        if (disposed || epoch !== identityEpoch || untrack(authFailed)) return;
-        boardCache.set(projectId, { snapshot: data, updatedAt: Date.now() });
-      })
-      .catch(() => {
-        // Preloads are speculative and stay silent on failure.
-      })
-      .finally(() => {
-        preloadBoardInFlight.delete(projectId);
-      });
-  }
-
-  // ---------------------------------------------------------------------------
-  // Client Surface
-  // ---------------------------------------------------------------------------
-  const retryProjects = () => void refreshProjects().catch(() => {});
-  const retryBoard = () => void refreshBoard().catch(() => {});
-
   const client: PlanningClient = {
     useProjects() {
       return {
-        projects: {
-          data: () => (projectsHydrated() ? projectsStore.projects : undefined),
-          completeness: projectsCompleteness,
-          error: projectsError,
-          retry: retryProjects,
-        },
-        memberships: {
-          data: () => (projectsHydrated() ? projectsStore.memberships : undefined),
-          completeness: projectsCompleteness,
-          error: projectsError,
-          retry: retryProjects,
-        },
+        projects: projectsSlice.result(() => projectsStore.projects),
+        memberships: projectsSlice.result(() => projectsStore.memberships),
       };
     },
 
     useBoard(params) {
-      const ref = { read: params };
-      setBoardParamsRef(ref);
-      onCleanup(() => {
-        if (untrack(boardParamsRef) === ref) setBoardParamsRef(undefined);
-      });
-      const isBoardActive = () => Boolean(activeBoardParams());
-      const makeBoardSlice = <T,>(read: () => T[]): PlanningQueryResult<T[] | undefined> => ({
-        data: () => (isBoardActive() && boardHydrated() ? read() : undefined),
-        completeness: () => (isBoardActive() ? boardCompleteness() : "unknown"),
-        error: () => (isBoardActive() ? boardError() : undefined),
-        retry: retryBoard,
-      });
+      boardSlice.bindParams(params);
       return {
-        tickets: makeBoardSlice(() => boardStore.activeTickets),
-        history: makeBoardSlice(() => boardStore.historyTickets),
-        prerequisiteTickets: makeBoardSlice(() => boardStore.prerequisiteTickets),
-        epics: makeBoardSlice(() => boardStore.epics),
-        dependencies: makeBoardSlice(() => boardStore.dependencies),
+        tickets: boardSlice.result(() => boardStore.activeTickets),
+        history: boardSlice.result(() => boardStore.historyTickets),
+        prerequisiteTickets: boardSlice.result(() => boardStore.prerequisiteTickets),
+        epics: boardSlice.result(() => boardStore.epics),
+        dependencies: boardSlice.result(() => boardStore.dependencies),
       };
     },
 
@@ -546,7 +341,7 @@ export function PlanningProvider(props: PlanningProviderProps) {
     useKnowledgeOutline: knowledgeSlices.useKnowledgeOutline,
     useKnowledgePage: knowledgeSlices.useKnowledgePage,
 
-    preloadProject,
+    preloadProject: boardPreload.preload,
     preloadKnowledgeOutline: knowledgeSlices.preloadKnowledgeOutline,
     mutate,
   };

@@ -170,16 +170,8 @@ export const ticketRevision = kabiroSchema.table(
     unique("ticket_revision_proposal_entry_id_key").on(table.proposalEntryId),
     unique("ticket_revision_turn_id_key").on(table.turnId),
     check(
-      "ticket_revision_kind_check",
-      sql`${table.kind} = ANY (ARRAY['document'::text, 'requirement'::text, 'technical_design'::text])`,
-    ),
-    check(
       "ticket_revision_requirement_kind_check",
       sql`${table.kind} <> 'requirement'::text OR ${table.requirementRevisionId} IS NULL`,
-    ),
-    check(
-      "ticket_revision_author_kind_check",
-      sql`${table.authorKind} = ANY (ARRAY['human'::text, 'ai'::text])`,
     ),
     check("ticket_revision_meta_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
   ],
@@ -301,10 +293,6 @@ export const ticket = kabiroSchema.table(
     unique("ticket_approved_requirement_revision_id_id_key").on(
       table.approvedRequirementRevisionId,
       table.id,
-    ),
-    check(
-      "ticket_state_check",
-      sql`${table.state} IN ('inbox', 'backlog', 'ready', 'in-progress', 'cancelled', 'done')`,
     ),
   ],
 );

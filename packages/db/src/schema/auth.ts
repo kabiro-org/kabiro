@@ -1,7 +1,5 @@
-import { sql } from "drizzle-orm";
 import {
   boolean,
-  check,
   foreignKey,
   index,
   integer,
@@ -100,10 +98,6 @@ export const authSession = authSchema.table(
       name: "session_user_id_fkey",
     }).onDelete("cascade"),
     unique("session_token_key").on(table.token),
-    check(
-      "session_login_method_check",
-      sql`${table.loginMethod} = ANY (ARRAY['password'::text, 'sso'::text, 'emergency'::text, 'identity-test'::text])`,
-    ),
   ],
 );
 

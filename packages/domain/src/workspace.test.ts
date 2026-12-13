@@ -11,7 +11,6 @@ import {
   parseOpenSSHPublicKey,
   parseWorkspaceSSHUsername,
   UTF8TextPageError,
-  utf8TextPage,
   workspaceLocalIDEURL,
   workspaceSSHCommand,
   workspaceSSHConfigBlock,
@@ -100,57 +99,8 @@ test("workspace identities, SSH helpers, key fingerprint, and UTF-8 paging", asy
   ])
     expect(pr).toContain(s);
 
-  const text = "A¢€😀\ufeff\ufffd\x00é界🦊B";
-  const bytes = enc(text);
-  let off = 0;
-  for (const ch of text) {
-    const w = enc(ch).length;
-    for (let lim = 1; lim <= 8; lim++) {
-      if (lim < w) {
-        expect(() => utf8TextPage(bytes, off, lim)).toThrow("increase limit");
-        continue;
-      }
-      const pg = utf8TextPage(bytes, off, lim);
-      const len = enc(pg.content).length;
-      expect(len).toBeLessThanOrEqual(lim);
-      expect(pg.nextOffset).toBe(off + len < bytes.length ? off + len : null);
-      expect(pg.content.startsWith(ch)).toBe(true);
-      expect(enc(pg.content)).toEqual(bytes.subarray(off, off + len));
-    }
-    for (let ct = 1; ct < w; ct++)
-      expect(() => utf8TextPage(bytes, off + ct, 4)).toThrow("character boundary");
-    off += w;
-  }
-  expect(utf8TextPage(bytes, off, 1)).toEqual({ content: "", nextOffset: null });
-  expect(utf8TextPage(new Uint8Array(), 0, 1)).toEqual({ content: "", nextOffset: null });
-
   const boms = enc("\ufeff\ufffd\ufeff");
   expect(decodeUTF8Text(boms)).toBe("\ufeff\ufffd\ufeff");
-  expect(utf8TextPage(boms, 0, 3)).toEqual({ content: "\ufeff", nextOffset: 3 });
-  expect(utf8TextPage(boms, 3, 3)).toEqual({ content: "\ufffd", nextOffset: 6 });
-  expect(utf8TextPage(boms, 6, 3)).toEqual({ content: "\ufeff", nextOffset: null });
-
-  const inv = [
-    [0x80],
-    [0xc0, 0xaf],
-    [0xe0, 0x80, 0x80],
-    [0xed, 0xa0, 0x80],
-    [0xf0, 0x80, 0x80, 0x80],
-    [0xf4, 0x90, 0x80, 0x80],
-    [0xf5, 0x80, 0x80, 0x80],
-    [0xff],
-    [0x41, 0xe2, 0x82],
-    [0x41, 0xe2, 0x28, 0xa1],
-    [0x41, 0xe2, 0x82, 0x42],
-  ];
-  for (const s of inv)
-    expect(() => utf8TextPage(Uint8Array.from(s), 0, 2)).toThrow("invalid encoding");
   expect(() => decodeUTF8Text(Uint8Array.from([0xe2, 0x82]))).toThrow(UTF8TextPageError);
   expect(decodeUTF8Text(enc("valid"))).toBe("valid");
-
-  const smp = enc("A€B");
-  for (const o of [-1, 6, 0.5, Number.MAX_SAFE_INTEGER + 1])
-    expect(() => utf8TextPage(smp, o, 4)).toThrow(UTF8TextPageError);
-  for (const l of [0, -1, 0.5, Number.MAX_SAFE_INTEGER + 1])
-    expect(() => utf8TextPage(smp, 0, l)).toThrow(UTF8TextPageError);
 });

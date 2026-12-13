@@ -1,20 +1,6 @@
-import { resolve } from "node:path";
+import { localBaseURL as baseURL, namespace, release, run as runLocal } from "./local-kube";
 
-const kubeconfig = process.env["KUBECONFIG"] ?? resolve(".kabiro/local-cluster.kubeconfig");
-const namespace = process.env["KABIRO_LOCAL_NAMESPACE"] ?? "kabiro-local";
-const release = process.env["KABIRO_LOCAL_DEPLOYMENT"] ?? "kabiro";
-const baseURL = process.env["KABIRO_LOCAL_URL"] ?? "https://kabiro.local";
-const kenv = { ...process.env, KUBECONFIG: kubeconfig };
-
-async function run(command: string[]) {
-  const proc = Bun.spawn(command, { env: kenv, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  return { ok: code === 0, stdout: stdout.trim(), stderr: stderr.trim() };
-}
+const run = (command: string[]) => runLocal(command, { allowFailure: true, captureStderr: true });
 
 const [helmList, pods, readyResp, dbStatus, metricsResp] = await Promise.all([
   run(["helm", "-n", namespace, "list", "-f", `^${release}$`]),

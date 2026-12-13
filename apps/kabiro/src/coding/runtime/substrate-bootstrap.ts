@@ -23,7 +23,6 @@ import {
 import { modelEnvironment } from "../../agents/models/api";
 import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
-import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import { runtimeSourceCapability } from "./git-http";
 import {
   ensureLatestIsolatedAttemptIn,
@@ -64,34 +63,13 @@ const provisionConfigSchema = z
   })
   .loose();
 
-const stagingDeclarationSchema = z.object({
-  actorTemplatePath: z.string(),
-  channels: z.array(
-    z.object({
-      name: z.string(),
-      kind: z.string(),
-      target: z.string(),
-      healthPath: z.string(),
-    }),
-  ),
-  processes: z.array(
-    z.object({
-      name: z.string(),
-      label: z.string(),
-      command: z.array(z.string()),
-    }),
-  ),
-});
-
 type DynamicRuntimeAssignment = {
   version: 1;
   runtimeAttemptId: string;
   generation: number;
   workspaceFolder?: string;
-  remoteWorkspaceFolder?: string;
   repositoryUrl?: string;
   repositoryIdentity?: string;
-  preserveWorkspace?: boolean;
   revision?: string;
   actorTemplatePath?: string;
   controlUrl: string;
@@ -102,6 +80,7 @@ type DynamicRuntimeAssignment = {
     label?: string;
     command: string[];
     env?: Record<string, string>;
+    autoStart?: boolean;
   }>;
   environmentVersion: number;
 };
@@ -113,6 +92,7 @@ type DynamicRuntimeSource = {
   repositoryUrl: string;
   originUrl: string;
   branch?: string;
+  shallow?: boolean;
 };
 
 type DynamicRuntimeBootstrapResponse = {
@@ -160,6 +140,7 @@ function cleanProcesses(processes: readonly SubstrateAssignmentProcess[]) {
       ...(proc.label !== undefined ? { label: proc.label } : {}),
       command: [...proc.command],
       ...(cleanEnv && Object.keys(cleanEnv).length > 0 ? { env: cleanEnv } : {}),
+      ...(proc.autoStart === false ? { autoStart: false } : {}),
     };
   });
 }
@@ -394,27 +375,9 @@ function buildStagingProcesses(
   attemptID: string,
 ): { channels: SubstrateAssignmentChannel[]; processes: SubstrateAssignmentProcess[] } {
   const parsedContract = systemContract.safeParse(intent["systemContract"]);
-  if (parsedContract.success)
-    return buildDeclaredAppAssignment(parsedContract.data, config, attemptID);
-  const parsedDecl = stagingDeclarationSchema.safeParse(intent["declaration"]);
-  if (!parsedDecl.success) return { channels: VERIFICATION_CHANNEL, processes: [] };
-  const publicOriginURL = new URL(
-    config.publicOrigin ?? `https://${new URL(config.connectorURL).host}`,
-  );
-  const origins = Object.fromEntries(
-    parsedDecl.data.channels.map((ch) => [
-      new URL(ch.target).port,
-      appRuntimeOrigin(publicOriginURL.origin, attemptID, ch.name),
-    ]),
-  );
-  const env = {
-    KABIRO_APP_ORIGINS: JSON.stringify(origins),
-    __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: `.runtime.${publicOriginURL.hostname}`,
-  };
-  return {
-    channels: parsedDecl.data.channels,
-    processes: parsedDecl.data.processes.map((proc) => ({ ...proc, env })),
-  };
+  return parsedContract.success
+    ? buildDeclaredAppAssignment(parsedContract.data, config, attemptID)
+    : { channels: VERIFICATION_CHANNEL, processes: [] };
 }
 
 async function buildIsolatedWorkloadIn(
@@ -572,10 +535,8 @@ export async function resolveActorEnvironmentEntryIn(
         runtimeAttemptId: row.id,
         generation: row.generation,
         workspaceFolder: workCheckout,
-        remoteWorkspaceFolder: workCheckout,
         repositoryUrl: repositoryURL,
         repositoryIdentity: row.projectID,
-        preserveWorkspace: true,
         revision: row.revision,
         actorTemplatePath: workload.actorTemplatePath,
         controlUrl: workload.config.connectorURL,
@@ -659,10 +620,8 @@ export function createRuntimeBootstrapEndpoint(database: Database, secret: strin
             runtimeAttemptId: row.id,
             generation: row.generation,
             workspaceFolder: "/var/lib/kabiro/source/project",
-            remoteWorkspaceFolder: "/var/lib/kabiro/source/project",
             repositoryUrl: repositoryURL,
             repositoryIdentity: row.projectID,
-            preserveWorkspace: true,
             revision: row.revision,
             actorTemplatePath: workload.actorTemplatePath,
             controlUrl: workload.config.connectorURL,
@@ -678,6 +637,9 @@ export function createRuntimeBootstrapEndpoint(database: Database, secret: strin
             ...(workload.branch !== undefined ? { branch: workload.branch } : {}),
             repositoryUrl: repositoryURL,
             originUrl: repositoryURL,
+            ...(row.isolatedKind === "staging" || row.verificationID !== null
+              ? { shallow: true }
+              : {}),
           },
           projectTemplate: {
             path: workload.projectTemplate.frozen.path,

@@ -513,8 +513,8 @@ func TestObservedPageUsesOnlyAssignedStructuredIdentity(t *testing.T) {
 }
 
 func TestBrowserNativeToolObservationIsBounded(t *testing.T) {
-	var out BoundedOutput
-	_, err := io.Copy(&out, strings.NewReader(strings.Repeat("x", 128<<10)))
+	out := NewBoundedOutput()
+	_, err := io.Copy(out, strings.NewReader(strings.Repeat("x", 128<<10)))
 	mustOK(t, err)
 	_, err = out.Write([]byte("x"))
 	check(t, err != nil && out.Len() == 128<<10, "native tool observation grew beyond bound")

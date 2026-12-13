@@ -10,7 +10,6 @@ export type MirrorActionState =
   | { kind: "idle"; notice?: string | undefined; error?: string | undefined }
   | { kind: "loading" }
   | { kind: "syncing" }
-  | { kind: "acknowledging" }
   | { kind: "adding" }
   | {
       kind: "confirming-remove";
@@ -40,7 +39,6 @@ export function isMirrorBusy(action: MirrorActionState): boolean {
   return (
     action.kind === "loading" ||
     action.kind === "syncing" ||
-    action.kind === "acknowledging" ||
     action.kind === "adding" ||
     action.kind === "removing"
   );

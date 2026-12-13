@@ -1,7 +1,8 @@
 import { z } from "zod";
-import type { ForgeRepository, PullRequestState } from "./contracts";
+import type { BranchState, ForgeRepository, PullRequestState } from "./contracts";
 import type { ForgeBranches, ForgeFiles } from "./forge-files";
 import {
+  branchProtectionPath,
   ForgeAmbiguousWriteError,
   ForgeConflictError,
   ForgeHttpError,
@@ -15,6 +16,7 @@ import {
   repositoryPath,
   segment,
   sha,
+  splitProtectedPatterns,
   VERIFICATION_WORKFLOW_PATH,
 } from "./forge-http";
 
@@ -42,6 +44,9 @@ function parsePullRequest(value: unknown): PullRequestState {
   };
 }
 
+const MERGE_RETRY_DELAYS_MS = [100, 150, 250, 400, 500] as const;
+const MERGE_RETRY_MAX_WAIT_MS = 10_000;
+
 export function createForgePullRequests(
   transport: ForgeTransport,
   branches: Pick<ForgeBranches, "getBranch" | "protectSetupWorkflow">,
@@ -60,37 +65,50 @@ export function createForgePullRequests(
       ),
     );
 
-  async function mergeFastForward(
+  async function postFastForwardMerge(
+    repository: ForgeRepository,
+    pullRequestNumber: number,
+    expectedHeadSha: string,
+  ) {
+    // Forgejo answers 405 while it still computes whether the pull request can merge. That
+    // check ends within seconds, so ask again with progressive backoff before treating it as a refusal.
+    for (let attempt = 0, waitedMs = 0; ; attempt += 1) {
+      try {
+        await transport.response(`${repositoryPath(repository)}/pulls/${pullRequestNumber}/merge`, {
+          method: "POST",
+          body: JSON.stringify({
+            Do: "fast-forward-only",
+            head_commit_id: expectedHeadSha,
+            delete_branch_after_merge: false,
+          }),
+        });
+        return;
+      } catch (error) {
+        const delayMs =
+          MERGE_RETRY_DELAYS_MS[Math.min(attempt, MERGE_RETRY_DELAYS_MS.length - 1)] ?? 500;
+        if (
+          !(error instanceof ForgeHttpError && error.status === 405) ||
+          waitedMs + delayMs > MERGE_RETRY_MAX_WAIT_MS
+        )
+          throw error;
+        waitedMs += delayMs;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+  }
+
+  async function runMergeFastForward(
     repository: ForgeRepository,
     pullRequestNumber: number,
     expectedHeadSha: string,
     defaultBranch: string,
+    knownBranch?: BranchState | null,
   ) {
-    const current = await branches.getBranch(repository, defaultBranch);
+    const current =
+      knownBranch !== undefined ? knownBranch : await branches.getBranch(repository, defaultBranch);
     if (current?.headSha === expectedHeadSha) return current;
     try {
-      // Forgejo answers 405 while it still computes whether the pull request can merge. That
-      // check ends within seconds, so ask again before treating the answer as a refusal.
-      for (let attempt = 0; ; attempt += 1) {
-        try {
-          await transport.response(
-            `${repositoryPath(repository)}/pulls/${pullRequestNumber}/merge`,
-            {
-              method: "POST",
-              body: JSON.stringify({
-                Do: "fast-forward-only",
-                head_commit_id: expectedHeadSha,
-                delete_branch_after_merge: false,
-              }),
-            },
-          );
-          break;
-        } catch (error) {
-          if (!(error instanceof ForgeHttpError && error.status === 405) || attempt >= 20)
-            throw error;
-          await new Promise((resolve) => setTimeout(resolve, 500));
-        }
-      }
+      await postFastForwardMerge(repository, pullRequestNumber, expectedHeadSha);
     } catch (error) {
       const observed = await readAfterWrite(
         error,
@@ -106,6 +124,15 @@ export function createForgePullRequests(
     if (observed?.headSha !== expectedHeadSha)
       throw new ForgeConflictError("Default branch did not advance to the approved commit");
     return observed;
+  }
+
+  function mergeFastForward(
+    repository: ForgeRepository,
+    pullRequestNumber: number,
+    expectedHeadSha: string,
+    defaultBranch: string,
+  ) {
+    return runMergeFastForward(repository, pullRequestNumber, expectedHeadSha, defaultBranch);
   }
 
   return {
@@ -169,15 +196,14 @@ export function createForgePullRequests(
         throw new ForgeConflictError(
           "Initial setup cannot replace an existing Verification workflow",
         );
-      const endpoint = `${repositoryPath(repository)}/branch_protections/${segment(defaultBranch)}`;
+      const endpoint = branchProtectionPath(repository, defaultBranch);
       const protection = z.object({
         rule_name: z.literal(defaultBranch),
         enable_push: z.literal(false),
         protected_file_patterns: z.string(),
       });
       const before = await transport.parse(endpoint, protection);
-      const patterns = before.protected_file_patterns
-        .split(";")
+      const patterns = splitProtectedPatterns(before.protected_file_patterns)
         .filter((pattern) => pattern !== VERIFICATION_WORKFLOW_PATH)
         .join(";");
       let merged: Awaited<ReturnType<typeof mergeFastForward>> | undefined;
@@ -191,11 +217,12 @@ export function createForgePullRequests(
           if (observed.protected_file_patterns !== patterns)
             throw new ForgeConflictError("Initial setup protection change is unconfirmed");
         }
-        merged = await mergeFastForward(
+        merged = await runMergeFastForward(
           repository,
           pullRequestNumber,
           expectedHeadSha,
           defaultBranch,
+          current,
         );
       } catch (cause) {
         primaryError = cause;

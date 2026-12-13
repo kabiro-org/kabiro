@@ -274,7 +274,7 @@ describe("judge-output wire contract", () => {
       expect((await reviewWorkWithModel(input)).cases).toEqual(
         baseCases.map((i) => ({ caseId: i.id, ...unknown })),
       );
-      expect([auths, settled]).toEqual([3, ["completed"]]);
+      expect([auths, settled]).toEqual([1, ["completed"]]);
 
       const broken = structuredClone(rev);
       delete broken.cases["c1"];

@@ -131,10 +131,6 @@ export const monitoringIncident = kabiroSchema.table(
     }),
     unique("monitoring_incident_hook_id_fingerprint_key").on(table.hookId, table.fingerprint),
     check(
-      "monitoring_incident_state_check",
-      sql`${table.state} = ANY (ARRAY['queued'::text, 'diagnosing'::text, 'insufficient-context'::text, 'not-application-defect'::text, 'prepared'::text, 'blocked'::text, 'uncertain'::text])`,
-    ),
-    check(
       "monitoring_incident_meta_object_check",
       sql`jsonb_typeof(${table.meta}) = 'object'::text`,
     ),

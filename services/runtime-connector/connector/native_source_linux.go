@@ -24,6 +24,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
@@ -55,7 +57,7 @@ func (owner *nativeSourceOwner) ServeHTTP(w http.ResponseWriter, r *http.Request
 // (new workspaceID and epoch), restarting the development-user Source subprocess
 // when backed by a live start factory.
 func (owner *nativeSourceOwner) Rebind(workspaceID string, epoch uint64) error {
-	if !identityPattern.MatchString(workspaceID) || epoch == 0 {
+	if !protocol.IdentityPattern.MatchString(workspaceID) || epoch == 0 {
 		return errors.New("native Source rebind identity is invalid")
 	}
 	owner.mu.Lock()
@@ -162,7 +164,7 @@ func startNativeSource(ctx context.Context, workspaceID string, generation uint6
 		return nil, nil, errors.New("native Source private directory is unavailable")
 	}
 	socket := filepath.Join(directory, "source.sock")
-	listener, err := listenPrivateUnix(socket)
+	listener, err := procutil.ListenPrivateUnix(socket)
 	if err != nil {
 		return nil, nil, errors.New("native Source listener is unavailable")
 	}
@@ -212,9 +214,9 @@ func startNativeSource(ctx context.Context, workspaceID string, generation uint6
 		_ = command.Process.Kill()
 		<-done
 		transport.CloseIdleConnections()
-		// removeStaleSocket checks the exact file type/UID and refuses a live
+		// RemoveStaleSocket checks the exact file type/UID and refuses a live
 		// replacement; never unlink an unrelated path during error cleanup.
-		_ = removeStaleSocket(socket)
+		_ = procutil.RemoveStaleSocket(socket)
 	}
 	// Announcing the Parent Source channel admits Project entry. Wait for the
 	// development-user service to signal on its inherited readiness pipe the

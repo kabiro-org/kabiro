@@ -1,5 +1,6 @@
 import { createSignal, For, Show } from "solid-js";
-import { knowledgeIcons, pageParentWouldCycle, pageSiblings } from "#domain/knowledge";
+import { knowledgeIcons, pageSiblings } from "#domain/knowledge";
+import { hasParentCycle } from "#domain/schema-primitives";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
@@ -12,9 +13,9 @@ const ICON_LABEL_KEYS = {
   knowledge: "knowledge.wikiIconKnowledge",
   home: "knowledge.wikiIconHome",
   ticket: "knowledge.wikiIconTicket",
-  ide: "knowledge.wikiIconIde",
-  preview: "knowledge.wikiIconPreview",
-  settings: "knowledge.wikiIconSettings",
+  ide: "common.code",
+  preview: "common.preview",
+  settings: "common.settings",
 } as const satisfies Record<(typeof knowledgeIcons)[number], string>;
 
 const ORDER_BUTTON_CLASS =
@@ -97,7 +98,7 @@ export function PageOrganization(props: {
               options={[
                 { value: "", label: t("knowledge.wikiRoot") },
                 ...props.pages
-                  .filter((page) => !pageParentWouldCycle(props.pages, props.page.id, page.id))
+                  .filter((page) => !hasParentCycle(props.pages, props.page.id, page.id))
                   .map((page) => ({ value: page.id, label: page.title })),
               ]}
               onChange={(value) => {

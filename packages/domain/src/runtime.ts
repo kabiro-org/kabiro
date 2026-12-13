@@ -180,22 +180,6 @@ export function runtimeConnectorTokens(secret: string, attemptID: string, genera
   return { parent: derive("parent"), child: derive("child") };
 }
 
-export function runtimeProjectEntryToken(
-  secret: string,
-  attemptID: string,
-  generation: number,
-  container: string,
-) {
-  if (!secret) throw new Error("Runtime connector secret is required");
-  assertPositiveGeneration(generation);
-  if (!/^[a-z][a-z0-9-]{0,62}$/.test(container))
-    throw new Error("Invalid native Project container name");
-  return hmacToken(
-    secret,
-    `kabiro-runtime-project-entry-v1:${attemptID}:${generation}:${container}`,
-  );
-}
-
 export function runtimeProjectParentBootstrapToken(secret: string, projectID: string) {
   if (!secret) throw new Error("Runtime connector secret is required");
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(projectID))

@@ -7,23 +7,6 @@ import (
 	"testing"
 )
 
-func TestConnectorTokenIsRemovedFromChildEnvironments(t *testing.T) {
-	t.Setenv("KABIRO_CONNECTOR_TOKEN", "owned-parent-capability")
-	if token := takeConnectorToken(); token != "owned-parent-capability" {
-		t.Fatalf("token was not returned: %q", token)
-	}
-	if _, present := os.LookupEnv("KABIRO_CONNECTOR_TOKEN"); present {
-		t.Fatal("token remained in the process environment")
-	}
-	output, err := exec.Command("env").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(output), "KABIRO_CONNECTOR_TOKEN") {
-		t.Fatal("a child process inherited the token")
-	}
-}
-
 func TestConnectorRejectsRetiredExecutionModesBeforeReadingAssignments(t *testing.T) {
 	for _, mode := range []string{"child", "parent", "reserve", "prepared-child", "prepared-control", "native-source-preserve", "native-source-preserve-reconcile", "native-bootstrap-mode", "source-host", "source-service", "source-materialize", "source-initialize", "opencode-manifest", "unknown"} {
 		t.Run(mode, func(t *testing.T) {

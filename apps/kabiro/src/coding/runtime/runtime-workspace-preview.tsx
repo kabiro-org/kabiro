@@ -10,7 +10,12 @@ import { ReviewPanel } from "../review/panel";
 import { PreviewReview } from "../review/preview";
 import type { VncConnectionState } from "../review/vnc-stage";
 import type { AppPreview, RuntimeAttempt } from "./contracts";
-import { appProcessCause, appResponseNotice, previewStatus } from "./runtime-workspace-state";
+import {
+  appProcessCause,
+  appResponseNotice,
+  createAutoRetry,
+  previewStatus,
+} from "./runtime-workspace-state";
 
 const VncStage = lazy(() => import("../review/vnc-stage").then((m) => ({ default: m.VncStage })));
 
@@ -326,18 +331,9 @@ export function AttachedRuntimeFrame(props: {
   const [vncCapture, setVncCapture] = createSignal<VncCapturePayload | undefined>(undefined);
 
   let attached = false;
-  let retryDelay = 1000;
-  let autoFrameRetries = 0;
-  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  const frameRetries = createAutoRetry([1_000, 2_000, 4_000, 8_000, 10_000]);
   let frame: HTMLIFrameElement | undefined;
   let captureVncFrame: (() => Promise<void>) | undefined;
-
-  function clearPendingRetryTimer() {
-    if (retryTimer !== undefined) {
-      clearTimeout(retryTimer);
-      retryTimer = undefined;
-    }
-  }
 
   const isRetryable = () => {
     const current = frameState();
@@ -386,12 +382,11 @@ export function AttachedRuntimeFrame(props: {
     postToFrame({ type: "kabiro-preview-navigate", action, ...(path ? { path } : {}) });
 
   function reload(resetBackoff = true) {
-    clearPendingRetryTimer();
+    frameRetries.cancel();
     if (!frame) return;
     if (resetBackoff) {
       attached = false;
-      retryDelay = 2000;
-      autoFrameRetries = 0;
+      frameRetries.reset();
     }
     setFrameState((previous) => ({
       kind: "loading",
@@ -434,8 +429,7 @@ export function AttachedRuntimeFrame(props: {
     () => props.url,
     () => {
       attached = false;
-      retryDelay = 2000;
-      autoFrameRetries = 0;
+      frameRetries.reset();
       setHasLoadedOnce(false);
       setRoutePath("/");
       setDraftPath("/");
@@ -496,9 +490,7 @@ export function AttachedRuntimeFrame(props: {
           retryable: untrack(isRetryable),
         })
       ) {
-        clearPendingRetryTimer();
-        retryDelay = 2000;
-        autoFrameRetries = 0;
+        frameRetries.reset();
         reload(false);
       }
     },
@@ -512,7 +504,7 @@ export function AttachedRuntimeFrame(props: {
         props.active !== false &&
         untrack(isRetryable)
       ) {
-        autoFrameRetries = 0;
+        frameRetries.reset();
         reload(false);
       }
     },
@@ -525,17 +517,11 @@ export function AttachedRuntimeFrame(props: {
       reconnecting: props.reconnecting,
     }),
     (current) => {
-      clearPendingRetryTimer();
+      frameRetries.cancel();
       // Bound auto-retries to genuine connection-refused errors without flooding slow dev SSR builds.
-      if (!current.retryable || !current.active || current.reconnecting || autoFrameRetries >= 5)
-        return;
-      retryTimer = setTimeout(() => {
-        retryTimer = undefined;
-        autoFrameRetries++;
-        retryDelay = Math.min(retryDelay * 2, 10_000);
-        reload(false);
-      }, retryDelay);
-      return clearPendingRetryTimer;
+      if (!current.retryable || !current.active || current.reconnecting) return;
+      frameRetries.schedule(() => reload(false));
+      return frameRetries.cancel;
     },
   );
   createChangeEffect(
@@ -561,7 +547,7 @@ export function AttachedRuntimeFrame(props: {
             shouldKeepCalmColdBootLoading({
               hasLoadedOnce: untrack(hasLoadedOnce),
               retryable,
-              autoFrameRetries,
+              autoFrameRetries: frameRetries.count,
               process: props.app?.process,
             })
           ) {

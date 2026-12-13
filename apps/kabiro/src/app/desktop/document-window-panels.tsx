@@ -6,13 +6,13 @@ import { ticketReference } from "../../planning/projects/contracts";
 import {
   getKnowledgeSources,
   restoreKnowledgePage,
-} from "../../platform/server-functions/knowledge";
+} from "../../platform/server-functions/planning";
 import { serverCall } from "../../platform/server-functions/result";
 import { ensureI18nNamespaces, t } from "../i18n/client";
 import { PaneBoundary } from "../ui/feedback";
 import { KeepMounted } from "../ui/workspace-chrome";
 import { resolveLocalConnectContext } from "./desktop-modals";
-import { type DocumentWindowModel, useDesktopWorkspace } from "./kabiro-view-models";
+import { type DesktopContext, useDesktopWorkspace } from "./kabiro-view-models";
 import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "./runtime-navigation";
 
 const EpicProposalWorkspace = lazy(async () => {
@@ -73,11 +73,10 @@ export function prefetchTicketWorkspace(): void {
 }
 
 function createTicketFromWikiSelection(
-  model: DocumentWindowModel,
+  desktop: DesktopContext,
   selectedText: string,
   pageTitle?: string,
 ) {
-  if (!model.openTicketDraft) return;
   const lines = selectedText
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -90,37 +89,43 @@ function createTicketFromWikiSelection(
   const body = pageTitle
     ? `${selectedText.trim()}\n\n${t("desktop.createdFromWiki", { pageTitle })}`
     : selectedText.trim();
-  model.openTicketDraft({ id: crypto.randomUUID(), title, description: body.slice(0, 10_000) });
+  desktop.commands.projectCommands.openTicketDraft({
+    id: crypto.randomUUID(),
+    title,
+    description: body.slice(0, 10_000),
+  });
 }
 
 async function moveKnowledgePage(
-  model: DocumentWindowModel,
+  desktop: DesktopContext,
   input: { pageId: string; parentId: string | null; beforeId: string | null },
 ) {
-  const page = model.knowledgePageList().find((entry) => entry.id === input.pageId);
-  const projectId = model.selectedProjectID();
+  const page = (desktop.controllers.knowledge.pages.data() ?? []).find(
+    (entry) => entry.id === input.pageId,
+  );
+  const projectId = desktop.core.signals.selectedProjectID();
   if (!page || !projectId) throw new Error(t("desktop.wikiPageNotFound"));
-  await model.planningStore.mutate.knowledge.move({
+  await desktop.core.planningStore.mutate.knowledge.move({
     projectId,
     pageId: input.pageId,
     parentId: input.parentId,
     beforeId: input.beforeId,
     expectedVersion: page.version,
-  }).server;
+  });
 }
 
 async function updateKnowledgePageIcon(
-  model: DocumentWindowModel,
+  desktop: DesktopContext,
   icon: "ticket" | "knowledge" | "home" | "ide" | "preview" | "settings",
 ) {
-  const page = model.selectedKnowledgePage();
+  const page = desktop.controllers.knowledge.page.data();
   if (!page) throw new Error(t("desktop.wikiPageNotFound"));
-  await model.planningStore.mutate.knowledge.setIcon({
+  await desktop.core.planningStore.mutate.knowledge.setIcon({
     projectId: page.projectId,
     pageId: page.id,
     expectedVersion: page.version,
     icon,
-  }).server;
+  });
 }
 
 const TODO_TOOL_NAMES = new Set(["todowrite", "todo_write", "update_plan"]);
@@ -136,20 +141,21 @@ function isTodoActivityName(name: string | undefined): boolean {
   );
 }
 
-function agentMatchesSelectedChange(model: DocumentWindowModel, ticketID: string): boolean {
-  const selectedChangeID = model.selectedChange()?.id;
+function agentMatchesSelectedChange(desktop: DesktopContext, ticketID: string): boolean {
+  const selectedChangeID = desktop.presentation.selectedChange()?.id;
   if (!selectedChangeID) return false;
-  const assistantTicketID = model.assistantTicketID();
+  const assistantTicketID = desktop.core.signals.assistantTicketID();
   if (!assistantTicketID || assistantTicketID === ticketID) return true;
-  const threadHasOtherChange = model
+  const threadHasOtherChange = desktop.core.signals
     .changes()
     .some((entry) => entry.ticketId === assistantTicketID && entry.id !== selectedChangeID);
   return !threadHasOtherChange;
 }
 
-function latestBuildActivity(model: DocumentWindowModel, ticketID: string): string | undefined {
-  if (!agentMatchesSelectedChange(model, ticketID) || !model.agentTurnBusy()) return undefined;
-  const messages = model.agent().messages;
+function latestBuildActivity(desktop: DesktopContext, ticketID: string): string | undefined {
+  if (!agentMatchesSelectedChange(desktop, ticketID) || !desktop.presentation.agentTurnBusy())
+    return undefined;
+  const messages = desktop.agentState.agent().messages;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message?.role !== "tool") continue;
@@ -161,12 +167,42 @@ function latestBuildActivity(model: DocumentWindowModel, ticketID: string): stri
 }
 
 export function DocumentWindowPanels(props: { onCloseWindow?: (() => void) | undefined }) {
-  const { documentWindowModel: model } = useDesktopWorkspace();
+  const desktop = useDesktopWorkspace();
+  const {
+    bootstrap,
+    trashTickets,
+    modelRelayConfigured,
+    browserRepository,
+    core: {
+      signals,
+      permissions,
+      planning,
+      workspaces,
+      board,
+      windowState,
+      studio,
+      pending,
+      mutate,
+      assistantPending,
+    },
+    agentState,
+    presentation,
+    controllers: { workspaceActions, knowledge, inboxState, urlSync },
+    commands: {
+      projectCommands,
+      ticketCommands,
+      codingCommands,
+      conversationCommands,
+      runtimeNavigation,
+      spaceActions,
+    },
+    derived,
+  } = desktop;
 
   const optimisticTicket = () => {
-    if (model.workspaceView() !== "ticket" || model.detail()) return undefined;
-    const id = model.activeWorkspaceTab()?.ticketID;
-    return id ? model.scopedTickets?.().find((candidate) => candidate.id === id) : undefined;
+    if (windowState.workspaceView() !== "ticket" || signals.detail()) return undefined;
+    const id = windowState.activeWorkspaceTab()?.ticketID;
+    return id ? board.scopedTickets().find((candidate) => candidate.id === id) : undefined;
   };
   const loadingFallback = () => (
     <p class="muted" role="status">
@@ -176,23 +212,24 @@ export function DocumentWindowPanels(props: { onCloseWindow?: (() => void) | und
 
   return (
     <>
-      <PaneBoundary loadingOn={model.activeWorkspaceTab()?.id} loading={loadingFallback()}>
+      <PaneBoundary loadingOn={windowState.activeWorkspaceTab()?.id} loading={loadingFallback()}>
         <Switch>
           <Match
             when={
-              model.workspaceView() === "epic-proposal" && model.activeWorkspaceTab()?.proposalID
+              windowState.workspaceView() === "epic-proposal" &&
+              windowState.activeWorkspaceTab()?.proposalID
             }
           >
             {(proposalID) => (
               <Show when={proposalID()} keyed>
                 {(id) => (
-                  <Show when={model.epicProposals()[id]}>
+                  <Show when={signals.epicProposals()[id]}>
                     {(proposal) => (
                       <EpicProposalWorkspace
                         initial={proposal()}
-                        storageKey={`epic-proposal:${model.bootstrap.session.user.id}:${id}`}
-                        pending={model.pending()}
-                        onConfirm={(value) => model.confirmEpicWork(id, value)}
+                        storageKey={`epic-proposal:${bootstrap.session.user.id}:${id}`}
+                        pending={pending()}
+                        onConfirm={(value) => ticketCommands.confirmEpicWork(id, value)}
                       />
                     )}
                   </Show>
@@ -200,15 +237,15 @@ export function DocumentWindowPanels(props: { onCloseWindow?: (() => void) | und
               </Show>
             )}
           </Match>
-          <Match when={model.workspaceView() === "ticket-draft"}>
+          <Match when={windowState.workspaceView() === "ticket-draft"}>
             <Show
               when={
-                model.selectedProjectID()
-                  ? `${model.selectedProjectID()}\0${
-                      model.activeWorkspaceTab()?.view === "ticket-draft"
-                        ? (model.activeWorkspaceTab()?.id ??
-                          `ticket-draft:${model.selectedProjectID()}`)
-                        : `ticket-draft:${model.selectedProjectID()}`
+                signals.selectedProjectID()
+                  ? `${signals.selectedProjectID()}\0${
+                      windowState.activeWorkspaceTab()?.view === "ticket-draft"
+                        ? (windowState.activeWorkspaceTab()?.id ??
+                          `ticket-draft:${signals.selectedProjectID()}`)
+                        : `ticket-draft:${signals.selectedProjectID()}`
                     }`
                   : undefined
               }
@@ -219,30 +256,32 @@ export function DocumentWindowPanels(props: { onCloseWindow?: (() => void) | und
                 const primaryTabID = `ticket-draft:${projectID}`;
                 const storageKey = tabID.replace(
                   /^ticket-draft:/,
-                  `ticket-draft:${model.bootstrap.session.user.id}:`,
+                  `ticket-draft:${bootstrap.session.user.id}:`,
                 );
                 return (
                   <TicketDraftWorkspace
                     storageKey={storageKey}
                     initial={
-                      model.personalDrafts.get(tabID) ??
-                      (tabID === primaryTabID ? model.personalDrafts.get(projectID) : undefined) ??
+                      signals.personalDrafts.get(tabID) ??
+                      (tabID === primaryTabID
+                        ? signals.personalDrafts.get(projectID)
+                        : undefined) ??
                       readPersonalTicketDraft(storageKey)
                     }
-                    pending={model.pending()}
+                    pending={pending()}
                     onCreate={(draft, state) =>
-                      model.publishTicketDraft(draft, state, projectID, tabID)
+                      projectCommands.publishTicketDraft(draft, state, projectID, tabID)
                     }
                     onChange={(draft) => {
-                      model.personalDrafts.set(tabID, draft);
+                      signals.personalDrafts.set(tabID, draft);
                       if (tabID === primaryTabID) {
-                        model.personalDrafts.set(projectID, draft);
+                        signals.personalDrafts.set(projectID, draft);
                       }
-                      model.updateWorkspaceTab(
+                      workspaces.update(
                         {
                           id: tabID,
                           view: "ticket-draft",
-                          label: draft.title || t("desktop.newTicket"),
+                          label: draft.title || t("common.newTicket"),
                         },
                         projectID,
                       );
@@ -252,7 +291,7 @@ export function DocumentWindowPanels(props: { onCloseWindow?: (() => void) | und
               }}
             </Show>
           </Match>
-          <Match when={model.workspaceView() === "ticket" ? model.detail() : undefined}>
+          <Match when={windowState.workspaceView() === "ticket" ? signals.detail() : undefined}>
             {(current) => (
               <TicketWorkspace
                 projectID={current().ticket.projectId}
@@ -264,92 +303,103 @@ export function DocumentWindowPanels(props: { onCloseWindow?: (() => void) | und
                     />
                   </Show>
                 }
-                feedbackID={model.inboxFeedbackID()}
-                drafts={model.ticketDrafts}
+                feedbackID={inboxState.inboxFeedbackID()}
+                drafts={signals.ticketDrafts}
                 current={current()}
-                onConfirmRequirements={model.confirmRequirements}
-                clarificationAction={model.ticketClarificationAction()}
+                onConfirmRequirements={ticketCommands.confirmRequirements}
+                clarificationAction={presentation.ticketClarificationAction()}
                 awaitingAnswer={
-                  model.ticketClarificationAction().question &&
-                  model.assistantTicketID() === current().ticket.id
+                  presentation.ticketClarificationAction().question &&
+                  signals.assistantTicketID() === current().ticket.id
                 }
                 ticketReference={ticketReference(current().ticket.id)}
-                change={model.selectedChange()}
-                delivery={model.delivery()}
-                deliveryBlock={model.deliveryBlockFor(model.selectedChange())}
-                latestRevision={model.latestRevision()}
-                latestRequirement={model.latestRequirement()}
-                pending={model.pending()}
-                buildInProgress={model.agentTurnBusy()}
+                change={presentation.selectedChange()}
+                delivery={signals.delivery()}
+                deliveryBlock={agentState.deliveryBlockFor(presentation.selectedChange())}
+                latestRevision={presentation.latestRevision()}
+                latestRequirement={presentation.latestRequirement()}
+                pending={pending()}
+                buildInProgress={presentation.agentTurnBusy()}
                 buildTodos={
-                  agentMatchesSelectedChange(model, current().ticket.id)
-                    ? model.agent().todos
+                  agentMatchesSelectedChange(desktop, current().ticket.id)
+                    ? agentState.agent().todos
                     : undefined
                 }
-                buildActivity={latestBuildActivity(model, current().ticket.id)}
-                epics={model.epicList()}
+                buildActivity={latestBuildActivity(desktop, current().ticket.id)}
+                epics={board.epicList()}
                 dependencies={{
-                  prerequisites: model.prerequisitesFor(current().ticket.id),
-                  candidates: model.dependencyCandidates(current().ticket.id),
-                  admitted: Boolean(model.selectedChange()),
-                  onOpen: model.selectTicket,
-                  onAdd: (id) => model.editDependency("add", id),
-                  onRemove: (id) => void model.editDependency("remove", id),
+                  prerequisites: board.prerequisitesFor(current().ticket.id),
+                  candidates: board.dependencyCandidates(current().ticket.id),
+                  admitted: Boolean(presentation.selectedChange()),
+                  onOpen: workspaceActions.selectTicket,
+                  onAdd: (id) => projectCommands.editDependency("add", id),
+                  onRemove: (id) => void projectCommands.editDependency("remove", id),
                 }}
-                onAssignEpic={(epicId) => void model.assignTicketEpic(epicId)}
-                onInterview={() => void model.beginRequirementsInterview()}
-                onFullPlanning={() => void model.beginRequirementsInterview("full-planning")}
+                onAssignEpic={(epicId) => void projectCommands.assignTicketEpic(epicId)}
+                onInterview={() => void conversationCommands.beginRequirementsInterview()}
+                onFullPlanning={() =>
+                  void conversationCommands.beginRequirementsInterview("full-planning")
+                }
                 onTechnicalPlanning={() =>
-                  void model.beginRequirementsInterview("technical-planning")
+                  void conversationCommands.beginRequirementsInterview("technical-planning")
                 }
-                onSaveTechnicalDesign={model.saveTechnicalDesign}
+                onSaveTechnicalDesign={ticketCommands.saveTechnicalDesign}
                 planningBusy={
-                  model.assistantPending() && model.assistantTicketID() === current().ticket.id
+                  assistantPending() && signals.assistantTicketID() === current().ticket.id
                 }
-                onSaveDocument={model.saveTicketDocument}
-                onFollowUp={() => void model.createFollowUp()}
-                onOpenTicket={model.selectTicket}
+                onSaveDocument={ticketCommands.saveTicketDocument}
+                onFollowUp={() => void ticketCommands.createFollowUp()}
+                onOpenTicket={workspaceActions.selectTicket}
                 onOpenEpic={(id) => {
-                  model.setSelectedEpicID(id);
-                  model.openBoard();
+                  planning.setSelectedEpicID(id);
+                  spaceActions.openHome();
                 }}
-                onTrash={() => void model.ticketTrashCommand(current().ticket.id, "trash")}
-                onRestore={() => void model.ticketTrashCommand(current().ticket.id, "restore")}
-                onImplement={(revisionID) =>
-                  void model.implementTicket(revisionID, model.preparingImplementation()?.reasoning)
+                onTrash={() => void ticketCommands.ticketTrashCommand(current().ticket.id, "trash")}
+                onRestore={() =>
+                  void ticketCommands.ticketTrashCommand(current().ticket.id, "restore")
                 }
-                onCodingOptions={model.openCodingOptions}
-                codingOptionsOpen={Boolean(model.preparingImplementation())}
-                implementationAvailable={model.modelRelayConfigured()}
-                computeWait={model.agent().computeWait}
-                onStopImplementation={() => void model.stopAgent()}
-                onOpenIDE={() => void model.openTicketIDE()}
+                onImplement={(revisionID) =>
+                  void ticketCommands.implementTicket(
+                    revisionID,
+                    presentation.preparingImplementation()?.reasoning,
+                  )
+                }
+                onCodingOptions={ticketCommands.openCodingOptions}
+                codingOptionsOpen={Boolean(presentation.preparingImplementation())}
+                implementationAvailable={modelRelayConfigured()}
+                computeWait={agentState.agent().computeWait}
+                onStopImplementation={() => void codingCommands.stopAgent()}
+                onOpenIDE={() => void spaceActions.openTicketIDE()}
                 onOpenLocalConnect={
-                  model.canDevelopProject()
+                  permissions.canDevelopProject()
                     ? () => {
                         void resolveLocalConnectContext({
-                          projectID: model.selectedProjectID(),
-                          userID: model.bootstrap.session.user.id,
+                          projectID: signals.selectedProjectID(),
+                          userID: bootstrap.session.user.id,
                           canDevelop: true,
                           ticket: current().ticket,
-                          change: model.selectedChange(),
-                          attempts: model.attempts(),
+                          change: presentation.selectedChange(),
+                          attempts: signals.attempts(),
                         }).then(openLocalConnect);
                       }
                     : undefined
                 }
                 onOpenPreview={
-                  model.selectedChange() &&
-                  (model.ticketPreviewTarget(model.selectedChange()?.id) ||
-                    (model.canDevelopProject() && model.selectedChange()?.state === "active"))
-                    ? () => void model.openTicketPreview()
+                  presentation.selectedChange() &&
+                  (runtimeNavigation.ticketPreviewTarget(presentation.selectedChange()?.id) ||
+                    (permissions.canDevelopProject() &&
+                      presentation.selectedChange()?.state === "active"))
+                    ? () => void spaceActions.openTicketPreview()
                     : undefined
                 }
                 livePreview={
-                  model.selectedChange() &&
-                  model.ticketPreviewTarget(model.selectedChange()?.id)?.attemptId
+                  presentation.selectedChange() &&
+                  runtimeNavigation.ticketPreviewTarget(presentation.selectedChange()?.id)
+                    ?.attemptId
                     ? () => {
-                        const target = model.ticketPreviewTarget(model.selectedChange()?.id);
+                        const target = runtimeNavigation.ticketPreviewTarget(
+                          presentation.selectedChange()?.id,
+                        );
                         if (!target?.attemptId) return null;
                         const syntheticTab = {
                           id: `qa-stage-preview:${target.id}`,
@@ -361,31 +411,31 @@ export function DocumentWindowPanels(props: { onCloseWindow?: (() => void) | und
                         };
                         return (
                           <RuntimeWorkspaceTabs
-                            projectID={model.selectedProjectID() ?? ""}
+                            projectID={signals.selectedProjectID() ?? ""}
                             tabs={[syntheticTab]}
                             activeTabID={syntheticTab.id}
-                            attempts={model.attempts()}
-                            previews={model.appPreviews()}
-                            pending={model.pending()}
-                            userID={model.bootstrap.session.user.id}
-                            canDevelop={model.canDevelopProject()}
-                            onRetryMainPreview={model.retryMainPreview}
+                            attempts={signals.attempts()}
+                            previews={signals.appPreviews()}
+                            pending={pending()}
+                            userID={bootstrap.session.user.id}
+                            canDevelop={permissions.canDevelopProject()}
+                            onRetryMainPreview={runtimeNavigation.retryMainPreview}
                           />
                         );
                       }
                     : undefined
                 }
                 active={
-                  model.workspaceVisible() &&
-                  model.workspaceView() === "ticket" &&
-                  model.ticketArtifactMode() === "document"
+                  windowState.workspaceVisible() &&
+                  windowState.workspaceView() === "ticket" &&
+                  windowState.hasPane("document")
                 }
-                onApproveDelivery={(changeID) => void model.approveDelivery(changeID)}
-                onRetryReview={(changeID) => void model.retryReview(changeID)}
-                onRetryPromotion={(changeID) => void model.retryPromotion(changeID)}
-                onResumeChecks={(changeID) => void model.resumeChecks(changeID)}
-                canDevelop={model.canDevelopProject()}
-                userID={model.bootstrap.session.user.id}
+                onApproveDelivery={(changeID) => void ticketCommands.approveDelivery(changeID)}
+                onRetryReview={(changeID) => void ticketCommands.retryReview(changeID)}
+                onRetryPromotion={(changeID) => void ticketCommands.retryPromotion(changeID)}
+                onResumeChecks={(changeID) => void ticketCommands.resumeChecks(changeID)}
+                canDevelop={permissions.canDevelopProject()}
+                userID={bootstrap.session.user.id}
               />
             )}
           </Match>
@@ -397,7 +447,7 @@ export function DocumentWindowPanels(props: { onCloseWindow?: (() => void) | und
                 aria-busy="true"
               >
                 <div class="ticket-editor-frame">
-                  <article class="ticket-document" aria-label={t("desktop.ticketDocumentAria")}>
+                  <article class="ticket-document" aria-label={t("common.ticketDocument")}>
                     <header class="ticket-document-heading workspace-heading">
                       <div class="ticket-eyebrow">
                         <span class="ticket-reference-pill">{ticketReference(cached().id)}</span>
@@ -416,40 +466,44 @@ export function DocumentWindowPanels(props: { onCloseWindow?: (() => void) | und
               </section>
             )}
           </Match>
-          <Match when={model.workspaceView() === "trash"}>
+          <Match when={windowState.workspaceView() === "trash"}>
             <TrashWorkspace
               tickets={
-                (model.trashTickets.data() as Ticket[] | undefined)?.slice(0, model.trashLimit()) ??
-                []
+                (trashTickets.data() as Ticket[] | undefined)?.slice(0, planning.trashLimit()) ?? []
               }
-              pending={model.pending()}
-              onOpen={model.selectTicket}
-              onRestore={(id) => void model.ticketTrashCommand(id, "restore")}
-              onRetry={(id) => void model.ticketTrashCommand(id, "trash")}
-              hasMore={(model.trashTickets.data()?.length ?? 0) > model.trashLimit()}
-              onShowMore={() => model.setTrashLimit((limit) => limit + 50)}
+              pending={pending()}
+              onOpen={workspaceActions.selectTicket}
+              onRestore={(id) => void ticketCommands.ticketTrashCommand(id, "restore")}
+              onRetry={(id) => void ticketCommands.ticketTrashCommand(id, "trash")}
+              hasMore={(trashTickets.data()?.length ?? 0) > planning.trashLimit()}
+              onShowMore={() => planning.setTrashLimit((limit) => limit + 50)}
             />
           </Match>
         </Switch>
       </PaneBoundary>
       <KeepMounted
-        active={Boolean(model.selectedProjectID()) && model.workspaceView() === "system"}
-        resetKey={model.selectedProjectID()}
+        active={Boolean(signals.selectedProjectID()) && windowState.workspaceView() === "system"}
+        resetKey={signals.selectedProjectID()}
         class="system-tab-panel col-span-full flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
       >
         <PaneBoundary loading={loadingFallback()}>
           <SystemStudioWorkspace
-            projectID={model.selectedProjectID() ?? ""}
-            projectName={model.selectedProject()?.name ?? t("desktop.project")}
-            projectSlug={model.selectedProject()?.slug}
-            active={model.workspaceVisible() && model.workspaceView() === "system"}
-            initialTab={model.systemInitialTab()}
-            orchestratorOpen={model.chatDock() !== "closed"}
+            projectID={signals.selectedProjectID() ?? ""}
+            projectName={board.selectedProject()?.name ?? t("common.project")}
+            projectSlug={board.selectedProject()?.slug}
+            active={windowState.workspaceVisible() && windowState.workspaceView() === "system"}
+            initialTab={derived.systemInitialTab()}
+            orchestratorOpen={windowState.agentOpen()}
+            codingChatOpen={
+              windowState.agentOpen() &&
+              signals.chatTarget().kind === "coding" &&
+              (signals.chatTarget() as { space?: string }).space === "system"
+            }
             onCloseWindow={props.onCloseWindow}
-            onFocusForOrchestrator={(focus) => model.setActiveStudioFocus(focus)}
-            onOpenStudioOrchestrator={(input) => void model.openStudioOrchestrator(input)}
+            onFocusForOrchestrator={(focus) => studio.setActiveStudioFocus(focus)}
+            onOpenStudioOrchestrator={(input) => void derived.openStudioOrchestrator(input)}
             onBuildWithOrchestrator={(input) =>
-              void model.openStudioOrchestrator({
+              void derived.openStudioOrchestrator({
                 focus: {
                   studio: "system",
                   kind: "topology",
@@ -460,105 +514,110 @@ export function DocumentWindowPanels(props: { onCloseWindow?: (() => void) | und
                 autoSend: false,
               })
             }
-            onOpenAgents={(target) => model.openAgentsSpace(false, undefined, target)}
-            onOpenTicket={(ticketID) => model.openTicketBeside(ticketID)}
+            onOpenAgents={(target) => derived.openAgentsSpace(false, undefined, target)}
+            onOpenTicket={(ticketID) => derived.openTicketBeside(ticketID)}
             onOpenSettings={(category) =>
-              model.openSettings(
+              workspaceActions.openSettings(
                 category === "environment" || category === "monitoring"
                   ? { scope: "project", category }
                   : undefined,
               )
             }
-            personalWorkspaceID={model.personalWorkspaceID()}
+            personalWorkspaceID={derived.personalWorkspaceID()}
           />
         </PaneBoundary>
       </KeepMounted>
       <KeepMounted
-        active={model.workspaceView() === "knowledge"}
-        resetKey={model.selectedProjectID()}
+        active={windowState.workspaceView() === "knowledge"}
+        resetKey={signals.selectedProjectID()}
         class="knowledge-tab-panel col-span-full flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
       >
         <PaneBoundary loading={loadingFallback()}>
           <KnowledgeWorkspace
-            projectID={model.selectedProjectID() ?? ""}
-            userID={model.bootstrap.session.user.id}
-            repositoryURL={model.browserRepository() ?? ""}
-            canDevelop={model.canDevelopProject()}
+            projectID={signals.selectedProjectID() ?? ""}
+            userID={bootstrap.session.user.id}
+            repositoryURL={browserRepository() ?? ""}
+            canDevelop={permissions.canDevelopProject()}
             onOpenIDE={() => {
-              const target = model.ideTargets().find((entry) => !entry.changeId);
-              if (target) void model.openIDETarget(target);
+              const target = agentState.ideTargets().find((entry) => !entry.changeId);
+              if (target) void runtimeNavigation.openIDETarget(target);
             }}
             onRestore={(pageID, revisionID, expectedVersion) =>
               serverCall(restoreKnowledgePage({ data: [pageID, revisionID, expectedVersion] }))
             }
-            drafts={model.knowledgeDrafts}
-            pages={model.knowledgePageList()}
-            loading={model.knowledgeLoading()}
-            selectedPage={model.selectedKnowledgePage()}
-            documents={model.repositoryDocuments()}
-            openDocument={model.openRepositoryDocument()}
-            generation={model.knowledgeGeneration()}
-            revisions={model.knowledgeHistory()}
-            searchResults={model.knowledgeSearch()}
-            searchQuery={model.knowledgeSearchQuery()}
-            pending={model.pending()}
-            onSelectPage={model.selectKnowledgePage}
-            onOpenDocument={(path) => void model.openDocument(path)}
-            onLoadDocuments={model.loadRepositoryDocuments}
-            onGenerate={() => void model.mutate(model.generateKnowledge)}
-            onSearch={(query) => model.searchProjectKnowledge(query)}
-            onSavePage={model.editKnowledgePage}
-            onHistory={model.loadKnowledgeHistory}
+            drafts={knowledge.drafts}
+            pages={knowledge.pages.data() ?? []}
+            loading={knowledge.loading()}
+            selectedPage={knowledge.page.data()}
+            documents={knowledge.documents()}
+            openDocument={knowledge.document()}
+            generation={knowledge.generation()}
+            revisions={knowledge.history()}
+            searchResults={knowledge.results()}
+            searchQuery={knowledge.query()}
+            pending={pending()}
+            onSelectPage={urlSync.selectKnowledgePage}
+            onOpenDocument={(path) => void urlSync.openDocument(path)}
+            onLoadDocuments={knowledge.loadDocuments}
+            onGenerate={() => void mutate(knowledge.generate)}
+            onSearch={(query) => knowledge.search(query)}
+            onSavePage={knowledge.save}
+            onHistory={knowledge.loadHistory}
             onSources={async (pageID) =>
               (await serverCall(getKnowledgeSources({ data: [pageID] }))).citations
             }
-            onArchive={() => void model.archiveKnowledgePage()}
-            onMove={(input) => moveKnowledgePage(model, input)}
-            onIcon={(icon) => updateKnowledgePageIcon(model, icon)}
+            onArchive={() => void urlSync.archiveKnowledgePage()}
+            onMove={(input) => moveKnowledgePage(desktop, input)}
+            onIcon={(icon) => updateKnowledgePageIcon(desktop, icon)}
             onCreateTicketFromSelection={(text, title) =>
-              createTicketFromWikiSelection(model, text, title)
+              createTicketFromWikiSelection(desktop, text, title)
             }
           />
         </PaneBoundary>
       </KeepMounted>
       <KeepMounted
-        active={model.workspaceView() === "inbox"}
+        active={windowState.workspaceView() === "inbox"}
         class="inbox-tab-panel col-span-full flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
       >
         <PaneBoundary loading={loadingFallback()}>
           <InboxWorkspace
-            position={model.inboxPosition()}
-            restoreKey={model.inboxRestoreKey()}
+            position={inboxState.inboxPosition()}
+            restoreKey={inboxState.inboxRestoreKey()}
             onPosition={(patch) =>
-              model.setInboxPosition((position) => ({ ...position, ...patch }))
+              inboxState.setInboxPosition((position) => ({ ...position, ...patch }))
             }
-            view={model.inbox.view()}
-            loading={model.inbox.loading()}
-            error={model.inbox.error()}
-            pendingActions={model.inbox.pendingActions()}
-            onRefresh={() => void model.inbox.refresh()}
-            onOpen={(item, queue) => void model.startInboxItem(item, queue)}
-            onMark={(item, action) => model.inbox.mark(item, action)}
+            view={inboxState.inbox.view()}
+            loading={inboxState.inbox.loading()}
+            error={inboxState.inbox.error()}
+            pendingActions={inboxState.inbox.pendingActions()}
+            onRefresh={() => void inboxState.inbox.refresh()}
+            onOpen={(item, queue) => void inboxState.startInboxItem(item, queue)}
+            onMark={(item, action) => inboxState.inbox.mark(item, action)}
           />
         </PaneBoundary>
       </KeepMounted>
       <KeepMounted
-        active={Boolean(model.selectedProjectID()) && model.workspaceView() === "agents"}
-        resetKey={model.selectedProjectID()}
+        active={Boolean(signals.selectedProjectID()) && windowState.workspaceView() === "agents"}
+        resetKey={signals.selectedProjectID()}
         class="agents-tab-panel col-span-full flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
       >
         <PaneBoundary loading={loadingFallback()}>
           <AgentsWorkspace
-            projectID={model.selectedProjectID() ?? ""}
-            projectName={model.selectedProject()?.name ?? t("desktop.project")}
-            active={model.workspaceVisible() && model.workspaceView() === "agents"}
-            initialTarget={model.agentsInitialTarget()}
-            orchestratorOpen={model.chatDock() !== "closed"}
-            personalWorkspaceID={model.personalWorkspaceID()}
+            projectID={signals.selectedProjectID() ?? ""}
+            projectName={board.selectedProject()?.name ?? t("common.project")}
+            active={windowState.workspaceVisible() && windowState.workspaceView() === "agents"}
+            initialTarget={derived.agentsInitialTarget()}
+            orchestratorOpen={windowState.agentOpen()}
+            codingChatOpen={
+              windowState.agentOpen() &&
+              signals.chatTarget().kind === "coding" &&
+              (signals.chatTarget() as { space?: string }).space === "agents"
+            }
+            personalWorkspaceID={derived.personalWorkspaceID()}
             onCloseWindow={props.onCloseWindow}
-            onOpenTicket={(ticketID) => model.selectTicket(ticketID)}
+            onOpenTicket={(ticketID) => workspaceActions.selectTicket(ticketID)}
             onBuildWithOrchestrator={(input) =>
-              void model.openStudioOrchestrator({
+              void derived.openStudioOrchestrator({
                 focus: {
                   studio: "agents",
                   kind: "agent",
@@ -569,31 +628,24 @@ export function DocumentWindowPanels(props: { onCloseWindow?: (() => void) | und
                 autoSend: false,
               })
             }
-            onOpenStudioOrchestrator={(input) => void model.openStudioOrchestrator(input)}
+            onOpenStudioOrchestrator={(input) => void derived.openStudioOrchestrator(input)}
             onOpenSettings={(category) =>
-              model.openSettings(
+              workspaceActions.openSettings(
                 category === "environment"
                   ? { scope: "project", category: "environment" }
                   : undefined,
               )
             }
-            onOpenSystem={() => model.openSystemSpace(false, undefined, "topology")}
-            onOpenSystemSignals={() => model.openSystemSpace(false, undefined, "signals")}
-            onOpenPreview={() => model.openPreviewSpace()}
-            onRequestCapability={(input) => {
-              model.openTicketDraft?.({
-                id: crypto.randomUUID(),
-                title: input.title.slice(0, 140),
-                description: input.description.slice(0, 10_000),
-              });
-            }}
+            onOpenSystem={() => derived.openSystemSpace(false, undefined, "topology")}
+            onOpenSystemSignals={() => derived.openSystemSpace(false, undefined, "signals")}
+            onOpenPreview={() => void spaceActions.openLiveApp()}
             onOpenIDE={(file) => {
               if (file?.path) {
-                void model.openIDEFile(file.path, file.line);
+                void runtimeNavigation.openIDEFile(file.path, file.line);
                 return;
               }
-              const target = model.ideTargets().find((entry) => !entry.changeId);
-              if (target) void model.openIDETarget(target);
+              const target = agentState.ideTargets().find((entry) => !entry.changeId);
+              if (target) void runtimeNavigation.openIDETarget(target);
             }}
           />
         </PaneBoundary>

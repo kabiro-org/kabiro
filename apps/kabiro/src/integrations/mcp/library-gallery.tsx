@@ -87,7 +87,7 @@ export function MCPLibraryFeedback(props: {
             disabled={props.disabled}
             onClick={props.onRetry}
           >
-            {t("settingsOps.mcpRetryLoading")}
+            {t("common.retryLoading")}
           </button>
         </div>
       </Show>
@@ -137,7 +137,7 @@ export function MCPLibraryHeader(props: {
         <h2 class="leading-[var(--leading-label)] @max-[760px]/skill-library:text-[24px]">
           {props.monitoringSetup
             ? t("settingsOps.mcpHeaderChooseSource")
-            : t("settingsOps.mcpHeaderTitle")}
+            : t("common.mcpConnections")}
         </h2>
         <span class="skill-result-count text-xs tabular-nums whitespace-nowrap text-ink-muted">
           {props.hasView
@@ -204,8 +204,8 @@ export function MCPLibraryHeader(props: {
                 ...(!props.monitoringSetup
                   ? [{ value: "personal", label: t("settingsOps.scopeOnlyMe") }]
                   : []),
-                { value: "project", label: t("settingsOps.scopeProject") },
-                { value: "system", label: t("settingsOps.scopeKabiro") },
+                { value: "project", label: t("common.project") },
+                { value: "system", label: t("common.brandName") },
               ]}
               onChange={props.onOwnerChange}
             />
@@ -218,15 +218,15 @@ export function MCPLibraryHeader(props: {
               value={props.workType}
               options={[
                 { value: "all", label: t("settingsOps.filterAllWorkTypes") },
-                { value: "planning", label: t("settingsOps.rolePlanning") },
-                { value: "build", label: t("settingsOps.roleBuild") },
+                { value: "planning", label: t("common.planning") },
+                { value: "build", label: t("common.build") },
               ]}
               onChange={props.onWorkTypeChange}
             />
           </div>
           <Show when={props.query || props.activeFilters}>
             <button type="button" class="quiet-button" onClick={props.onClearFilters}>
-              {t("settingsOps.clearFilters")}
+              {t("common.clearFilters")}
             </button>
           </Show>
         </LibraryFilterPopover>
@@ -253,16 +253,16 @@ export function MCPLibraryScopeContext(props: {
     if (props.canManageProject) {
       items.push({
         id: "project",
-        label: t("settingsOps.scopeProjectNamed", {
-          name: props.projectName ?? t("settingsOps.scopeProject"),
+        label: t("common.projectNamed", {
+          name: props.projectName ?? t("common.project"),
         }),
-        hint: t("settingsOps.scopeProjectHint"),
+        hint: t("common.projectScopeHint"),
       });
     }
     if (props.canManageSystem) {
       items.push({
         id: "system",
-        label: t("settingsOps.scopeKabiro"),
+        label: t("common.brandName"),
         hint: t("settingsOps.mcpScopeSystemHint"),
       });
     }
@@ -280,7 +280,7 @@ export function MCPLibraryScopeContext(props: {
             label: t("settingsOps.authorityProjectLabel"),
             tone: "project" as const,
             detail: t("settingsOps.authorityProjectDetail", {
-              project: props.projectName ?? t("settingsOps.scopeThisProjectLower"),
+              project: props.projectName ?? t("common.thisProjectLower"),
             }),
           }
         : {
@@ -406,7 +406,7 @@ export function MCPLibraryGallery(props: {
           <h3>{t("settingsOps.mcpEmptyTitle")}</h3>
           <p>{t("settingsOps.mcpEmptyBody")}</p>
           <button type="button" class="quiet-button" onClick={props.onClearFilters}>
-            {t("settingsOps.clearFilters")}
+            {t("common.clearFilters")}
           </button>
         </div>
       </Show>

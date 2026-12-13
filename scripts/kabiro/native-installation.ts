@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
-import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
+import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
 import {
   applyActorEdgeConfiguration,
   substrateInstallationConfiguration,

@@ -40,17 +40,19 @@ import {
 } from "./controller-runs";
 import {
   type AgentRow,
-  appendAgentRevision,
   hydrateAgentRow,
   hydrateRunRow,
   normalizeKnowledgeMediaType,
   type ProjectAgentsContext,
   type ProjectAgentsControllerDependencies,
+  readAgentKnowledgeDocs,
+  readAgentSkills,
   requireProjectAgent,
+  resolveCompatibleModelId,
   SUPPORTED_KNOWLEDGE_MEDIA_TYPES,
   storeAgentKnowledgeDocs,
-  storeAgentRevisions,
   storeAgentSkills,
+  summarizeRunRow,
   toAgentView,
   toEvalView,
   toRunView,
@@ -72,6 +74,8 @@ type ProjectAgentsSnapshotOptions = {
   includeRuns?: boolean | undefined;
 };
 
+const SNAPSHOT_HYDRATED_RUN_LIMIT = 12;
+
 function emptyRepoInfo(): RepoInspectionResult {
   return {
     mastraRoots: [],
@@ -83,19 +87,6 @@ function emptyRepoInfo(): RepoInspectionResult {
     repoProcessors: [],
     repoScorers: [],
   };
-}
-
-function computeNextRevisions(
-  existing: AgentRow,
-  input: ReturnType<typeof projectAgentUpdateInput.parse>,
-) {
-  const nextInstructions = input.instructions ?? existing.instructions;
-  const nextModelId = input.modelId !== undefined ? input.modelId : existing.modelId;
-  const promptChanged =
-    nextInstructions !== existing.instructions || nextModelId !== existing.modelId;
-  return input.recordRevision === true || (input.recordRevision !== false && promptChanged)
-    ? appendAgentRevision(existing.revisions ?? [], nextInstructions, nextModelId)
-    : (existing.revisions ?? []);
 }
 
 async function extractKnowledgeText(
@@ -133,37 +124,6 @@ async function listConfiguredEnvKeys(
     }
   }
   return [...keys].sort();
-}
-
-function modelMatchesProvider(modelId: string, provider: string): boolean {
-  const lower = modelId.trim().toLowerCase();
-  if (lower.includes("/")) return lower.startsWith(`${provider}/`);
-  if (lower.startsWith("gemini-")) return provider === "google";
-  if (lower.startsWith("claude-")) return provider === "anthropic";
-  if (lower.startsWith("deepseek-")) return provider === "deepseek";
-  if (/^(gpt-|o1|o3|o4)/.test(lower)) return provider === "openai";
-  return true;
-}
-
-function resolveCompatibleModelId(
-  preferredModelId: string | null | undefined,
-  provider: string,
-  fallbackModelId: string | null | undefined,
-): string | null {
-  const normalize = (id: string) => {
-    const trimmed = id.trim();
-    const prefix = `${provider}/`;
-    return trimmed.toLowerCase().startsWith(prefix) ? trimmed.slice(prefix.length) : trimmed;
-  };
-  const preferred = preferredModelId?.trim() || null;
-  if (preferred && modelMatchesProvider(preferred, provider)) {
-    return normalize(preferred);
-  }
-  const fallback = fallbackModelId?.trim() || null;
-  if (fallback && modelMatchesProvider(fallback, provider)) {
-    return normalize(fallback);
-  }
-  return null;
 }
 
 async function resolveProjectModelImpl(
@@ -276,7 +236,13 @@ async function buildSnapshotImpl(
           .where(eq(projectAgentRun.projectId, projectID))
           .orderBy(desc(projectAgentRun.createdAt))
           .limit(120)
-          .then((rows) => Promise.all(rows.map(hydrateRunRow)))
+          .then(async (rows) => {
+            const hydratedHead = await Promise.all(
+              rows.slice(0, SNAPSHOT_HYDRATED_RUN_LIMIT).map(hydrateRunRow),
+            );
+            const summarizedTail = rows.slice(SNAPSHOT_HYDRATED_RUN_LIMIT).map(summarizeRunRow);
+            return [...hydratedHead, ...summarizedTail];
+          })
       : Promise.resolve([]),
     database.db
       .select({ id: monitoringHook.id })
@@ -389,7 +355,6 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
           ...updated,
           skills: snapshot.skills,
           knowledgeDocs: nextDocs,
-          revisions: snapshot.revisions,
         });
       });
       if (saved) return saved;
@@ -408,13 +373,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       await requireDeveloperOrManager(userID, projectID);
       const input = projectAgentCreateInput.parse(raw);
       const now = new Date();
-      const initialRevisions = appendAgentRevision([], input.instructions, input.modelId ?? null, {
-        now,
-      });
-      const [storedSkills, storedRevisions] = await Promise.all([
-        storeAgentSkills(input.skills),
-        storeAgentRevisions(initialRevisions),
-      ]);
+      const storedSkills = await storeAgentSkills(input.skills);
       return database.client.begin(async (sql) => {
         await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`project-agent-create:${projectID}`}, 0))`;
         const db = drizzleTransaction(sql);
@@ -442,7 +401,6 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
             skills: storedSkills,
             knowledgeDocs: [],
             capabilities: normalizeProjectAgentCapabilities(input.capabilities),
-            revisions: storedRevisions,
             createdBy: userID,
             createdAt: now,
             updatedAt: now,
@@ -457,7 +415,6 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
           ...created,
           skills: input.skills,
           knowledgeDocs: [],
-          revisions: initialRevisions,
         });
       });
     },
@@ -469,55 +426,38 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
     ): Promise<ProjectAgentView> {
       await requireDeveloperOrManager(userID, projectID);
       const input = projectAgentUpdateInput.parse(raw);
-      const { recordRevision: _, capabilities, skills: inputSkills, ...patch } = input;
+      const { capabilities, skills: inputSkills, ...patch } = input;
       const defined = Object.fromEntries(
         Object.entries(patch).filter(([, value]) => value !== undefined),
       );
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const snapshot = await requireProjectAgent(database.db, projectID, agentID);
-        const nextSkills = inputSkills !== undefined ? inputSkills : snapshot.skills;
-        const nextRevisions = computeNextRevisions(snapshot, input);
-        const [storedSkills, storedRevisions] = await Promise.all([
-          inputSkills !== undefined ? storeAgentSkills(inputSkills) : Promise.resolve(undefined),
-          storeAgentRevisions(nextRevisions),
+      const storedSkills =
+        inputSkills !== undefined ? await storeAgentSkills(inputSkills) : undefined;
+      const updated = await database.client.begin(async (sql) => {
+        const db = drizzleTransaction(sql);
+        const [row] = await db
+          .update(projectAgent)
+          .set({
+            ...defined,
+            ...(storedSkills !== undefined ? { skills: storedSkills } : {}),
+            ...(capabilities !== undefined
+              ? { capabilities: normalizeProjectAgentCapabilities(capabilities) }
+              : {}),
+            updatedAt: new Date(),
+          })
+          .where(and(eq(projectAgent.id, agentID), eq(projectAgent.projectId, projectID)))
+          .returning();
+        if (!row) throw new CommandError("not-found", "Agent not found.");
+        await notifyInvalidation(sql, [
+          { projectId: projectID, scope: "agents" },
+          { projectId: projectID, scope: "system" },
         ]);
-        const saved = await database.client.begin(async (sql) => {
-          const db = drizzleTransaction(sql);
-          const [locked] = await db
-            .select({ id: projectAgent.id, updatedAt: projectAgent.updatedAt })
-            .from(projectAgent)
-            .where(and(eq(projectAgent.id, agentID), eq(projectAgent.projectId, projectID)))
-            .for("update");
-          if (!locked) throw new CommandError("not-found", "Agent not found.");
-          if (locked.updatedAt.getTime() !== snapshot.updatedAt.getTime()) return null;
-          const [updated] = await db
-            .update(projectAgent)
-            .set({
-              ...defined,
-              ...(storedSkills !== undefined ? { skills: storedSkills } : {}),
-              ...(capabilities !== undefined
-                ? { capabilities: normalizeProjectAgentCapabilities(capabilities) }
-                : {}),
-              revisions: storedRevisions,
-              updatedAt: new Date(),
-            })
-            .where(eq(projectAgent.id, locked.id))
-            .returning();
-          if (!updated) throw new CommandError("conflict", "Failed to update agent.");
-          await notifyInvalidation(sql, [
-            { projectId: projectID, scope: "agents" },
-            { projectId: projectID, scope: "system" },
-          ]);
-          return toAgentView({
-            ...updated,
-            skills: nextSkills,
-            knowledgeDocs: snapshot.knowledgeDocs,
-            revisions: nextRevisions,
-          });
-        });
-        if (saved) return saved;
-      }
-      throw new CommandError("conflict", "Failed to update agent.");
+        return row;
+      });
+      const [skills, knowledgeDocs] = await Promise.all([
+        inputSkills !== undefined ? Promise.resolve(inputSkills) : readAgentSkills(updated.skills),
+        readAgentKnowledgeDocs(updated.knowledgeDocs),
+      ]);
+      return toAgentView({ ...updated, skills, knowledgeDocs });
     },
     async deleteAgent(userID: string, projectID: string, agentID: string) {
       await requireDeveloperOrManager(userID, projectID);

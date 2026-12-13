@@ -5,22 +5,25 @@ import {
   hashConnectorToken,
   runtimeConnectorTokens,
   runtimeIdentity,
-  runtimeProjectEntryToken,
+  runtimeProjectEntryTokenV2,
 } from "#domain/runtime";
 import { createEnvironmentController } from "../../apps/kabiro/src/coding/environments/controller";
 import type {
   EnvironmentSecrets,
   StoredEnvironment,
 } from "../../apps/kabiro/src/coding/environments/openbao";
-import {
-  createRuntimeEnvironmentEndpoint,
-  freezeRuntimeEnvironment,
-} from "../../apps/kabiro/src/coding/environments/runtime";
+import { createRuntimeEnvironmentByActorEndpoint } from "../../apps/kabiro/src/coding/environments/runtime";
+import { withOwnedResource } from "../fixtures/integration-helpers";
 import { nativeProjectTemplate } from "../fixtures/native-project";
 import { ownedPostgresServer } from "../fixtures/postgres-server";
-import { recordUncreatedWorkspaceAttempt, substrateFixture } from "../fixtures/substrate";
+import {
+  recordRuntimeEnvironmentIntent,
+  recordUncreatedWorkspaceAttempt,
+  substrateFixture,
+} from "../fixtures/substrate";
 
 const secret = "owned-native-project-entry-secret";
+const connectorURL = "wss://kabiro.test/internal/runtime-connect";
 const inheritedPostgres = process.env["KABIRO_TEST_POSTGRES"];
 let postgres: Awaited<ReturnType<typeof ownedPostgresServer>> | undefined;
 beforeAll(async () => {
@@ -33,6 +36,53 @@ afterAll(async () => {
   if (inheritedPostgres === undefined) delete process.env["KABIRO_TEST_POSTGRES"];
   else process.env["KABIRO_TEST_POSTGRES"] = inheritedPostgres;
   await postgres?.dispose();
+});
+
+function makeEntryTransport(
+  database: Awaited<ReturnType<typeof substrateFixture>>["database"],
+  secrets: EnvironmentSecrets,
+  projectID: string,
+  attemptID: string,
+  actorUID: string,
+  initialConnected = true,
+) {
+  let connected = initialConnected;
+  const transport = {
+    sourceConnected: (requested: string) => requested === attemptID && connected,
+    sourceEpoch: (requested: string): number | undefined =>
+      requested === attemptID && connected ? 1 : undefined,
+  };
+  const endpoint = createRuntimeEnvironmentByActorEndpoint(database, secrets, secret, transport);
+  const request = (overrides: Record<string, string | null> = {}, method = "GET") => {
+    const headers = new Headers({
+      authorization: `Bearer ${runtimeProjectEntryTokenV2(secret, projectID, "work")}`,
+      "X-Kabiro-Project-ID": projectID,
+      "X-Kabiro-Runtime-Actor-UID": actorUID,
+      "X-Kabiro-Runtime-Container": "work",
+    });
+    for (const [name, value] of Object.entries(overrides))
+      if (value === null) headers.delete(name);
+      else headers.set(name, value);
+    return new Request("https://kabiro.test/internal/runtime-environment/by-actor", {
+      method,
+      headers,
+    });
+  };
+  return {
+    transport,
+    endpoint,
+    request,
+    setSourceConnected: (value: boolean) => {
+      connected = value;
+    },
+    entry: (overrides?: Record<string, string | null>, method?: string) =>
+      endpoint(request(overrides, method)),
+  };
+}
+
+const containerOverrides = (projectID: string, container: string) => ({
+  "X-Kabiro-Runtime-Container": container,
+  authorization: `Bearer ${runtimeProjectEntryTokenV2(secret, projectID, container)}`,
 });
 
 async function entryFixture(
@@ -51,16 +101,16 @@ async function entryFixture(
     let reads = 0;
     const secrets: EnvironmentSecrets = {
       configured: true,
-      async read(key) {
+      read: async (key) => {
         reads++;
         return stored.get(key);
       },
-      async create(key, value) {
+      create: async (key, value) => {
         stored.set(key, value);
       },
     };
-    await f.database.client`UPDATE kabiro.project_membership SET manage_project=true
-      WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
+    await f.database
+      .client`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
     const environments = createEnvironmentController(f.database, secrets, secret);
     const variables = [
       { name: "RUNTIME", runtime: true, verification: false },
@@ -68,7 +118,7 @@ async function entryFixture(
       { name: "VERIFIED_RUNTIME", runtime: true, verification: true },
       { name: "VERIFICATION_ONLY", runtime: false, verification: true },
     ]
-      .map((variable) => ({ ...variable, value: `owned-${variable.name}-value` }))
+      .map((v) => ({ ...v, value: `owned-${v.name}-value` }))
       .concat(options.variables ?? []);
     await environments.save(f.projectID, f.userID, "development", {
       commandID: crypto.randomUUID(),
@@ -80,74 +130,45 @@ async function entryFixture(
     const attemptID = runtimeIdentity(f.workspaceID, generation).attemptID;
     const actorUID = crypto.randomUUID();
     const tokens = runtimeConnectorTokens(secret, attemptID, generation);
-    // Controlled persisted ownership only: no controller or native Create runs.
     await f.database.client.begin(async (sql) => {
       const provisionIntent =
         options.provision !== false && generation === 1
           ? JSON.stringify({
+              configuration: { connectorURL },
               projectTemplate:
                 "projectTemplate" in options ? options.projectTemplate : nativeProjectTemplate,
             })
           : null;
-      await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,
-        revision,state,created_by,atespace,actor_uid,meta,provision_intent)
+      await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_uid,meta,provision_intent)
         VALUES(${attemptID},${f.projectID},${f.workspaceID},${f.kind === "ticket" ? f.changeID : null},
-          ${generation},${"a".repeat(40)},'create-intended',${f.userID},
-          ${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
-          jsonb_build_object(
-            'parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,
-            'createIntendedAt',now()::text,
-            'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,
-            'bindingIntent','{}'::jsonb,
-            'createAttemptedAt',now()::text
-          ),${provisionIntent}::jsonb)`;
-      await freezeRuntimeEnvironment(sql, attemptID);
+          ${generation},${"a".repeat(40)},'create-intended',${f.userID},${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
+          jsonb_build_object('parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,'createIntendedAt',now()::text,
+            'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,'bindingIntent','{}'::jsonb,'createAttemptedAt',now()::text),
+          ${provisionIntent}::jsonb)`;
+      await recordRuntimeEnvironmentIntent(sql, attemptID);
       await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${attemptID}`;
-      if (f.kind === "ticket") {
-        await sql`UPDATE kabiro.change SET runtime_attempt_id=${attemptID}
-          WHERE id=${f.changeID}`;
-      }
+      if (f.kind === "ticket")
+        await sql`UPDATE kabiro.change SET runtime_attempt_id=${attemptID} WHERE id=${f.changeID}`;
     });
-    let sourceConnected = options.sourceConnected ?? true;
-    const transport = {
-      sourceConnected: (requested: string) => requested === attemptID && sourceConnected,
-      sourceEpoch: (requested: string): number | undefined =>
-        requested === attemptID && sourceConnected ? 1 : undefined,
-    };
-    const endpoint = createRuntimeEnvironmentEndpoint(f.database, secrets, secret, transport);
-    function request(overrides: Record<string, string | null> = {}, method = "GET") {
-      const headers = new Headers({
-        authorization: `Bearer ${runtimeProjectEntryToken(secret, attemptID, generation, "work")}`,
-        "X-Kabiro-Runtime-Generation": String(generation),
-        "X-Kabiro-Runtime-Actor-UID": actorUID,
-        "X-Kabiro-Runtime-Container": "work",
-      });
-      for (const [name, value] of Object.entries(overrides))
-        if (value === null) headers.delete(name);
-        else headers.set(name, value);
-      return new Request(`https://kabiro.test/internal/runtime-environment/${attemptID}`, {
-        method,
-        headers,
-      });
-    }
+    const entry = makeEntryTransport(
+      f.database,
+      secrets,
+      f.projectID,
+      attemptID,
+      actorUID,
+      options.sourceConnected ?? true,
+    );
     return {
       ...f,
+      ...entry,
       attemptID,
       actorUID,
       tokens,
       secrets,
       stored,
       variables,
-      transport,
-      setSourceConnected(connected: boolean) {
-        sourceConnected = connected;
-      },
       environments,
-      endpoint,
-      request,
       reads: () => reads,
-      entry: (overrides?: Record<string, string | null>, method?: string) =>
-        endpoint(request(overrides, method), attemptID),
     };
   } catch (cause) {
     await f.dispose();
@@ -172,44 +193,37 @@ async function isolatedEntryFixture(
         ? runtimeIdentity(`staging:${f.projectID}`, 1).attemptID
         : crypto.randomUUID();
     const attemptID = runtimeIdentity(ownerID, 1).attemptID;
-    const actorUID = crypto.randomUUID();
-    const releaseID = crypto.randomUUID();
-    const runnerUUID = crypto.randomUUID();
+    const [actorUID, releaseID, runnerUUID] = [
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+    ];
     const tokens = runtimeConnectorTokens(secret, attemptID, 1);
-    // Synthetic confirmed native ownership in the owned database, preserving
-    // every baseline trigger. No ActorTemplate/Actor or controller is created.
     await f.database.client.begin(async (sql) => {
       const envName = kind === "staging" ? "main-preview" : "development";
       const [scope] = await sql<{ database: string; version: number; secretKey: string | null }[]>`
-        SELECT current_database() AS database,
-          (environments->${envName}->>'version')::int AS version,
+        SELECT current_database() AS database,(environments->${envName}->>'version')::int AS version,
           environments->${envName}->>'secretKey' AS "secretKey"
-        FROM kabiro.project
-        WHERE id=${f.projectID} AND environments ? ${envName}`;
+        FROM kabiro.project WHERE id=${f.projectID} AND environments ? ${envName}`;
       if (!scope) throw new Error("Owned isolated environment is missing");
       const environment = {
-        environment: kind === "staging" ? "main-preview" : "development",
+        environment: envName,
         version: kind === "publication" ? 0 : scope.version,
         secretKey: kind === "publication" ? null : scope.secretKey,
       };
       if (kind === "verification")
-        await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,
-          action_run_id,created_by,meta)
-          VALUES(${ownerID},${f.changeID},${"a".repeat(40)},1,1,
-            ${f.userID},${JSON.stringify({ runnerUuid: runnerUUID, runnerToken: "owned-runner-token", runnerJobHandle: "owned-entry-job" })}::jsonb)`;
+        await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
+          VALUES(${ownerID},${f.changeID},${"a".repeat(40)},1,1,${f.userID},${JSON.stringify({ runnerUuid: runnerUUID, runnerToken: "owned-runner-token", runnerJobHandle: "owned-entry-job" })}::jsonb)`;
       else if (kind === "staging")
-        await sql`UPDATE kabiro.project
-          SET staging_preview=${JSON.stringify({ state: "pending", revision: "a".repeat(40), runtimeAttemptId: null })}::jsonb
-          WHERE id=${f.projectID}`;
+        await sql`UPDATE kabiro.project SET staging_preview=${JSON.stringify({ state: "pending", revision: "a".repeat(40), runtimeAttemptId: null })}::jsonb WHERE id=${f.projectID}`;
       else {
-        const attemptCommandID = crypto.randomUUID();
         const nowIso = new Date().toISOString();
         await sql`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,attempt,created_by)
           VALUES(${releaseID},${f.projectID},${crypto.randomUUID()},'1.0.0',${"a".repeat(40)},'Owned publication','running',
             ${JSON.stringify({
               id: ownerID,
               releaseId: releaseID,
-              commandId: attemptCommandID,
+              commandId: crypto.randomUUID(),
               ordinal: 1,
               state: "running",
               dispatchIntendedAt: nowIso,
@@ -227,10 +241,7 @@ async function isolatedEntryFixture(
       const atespace = { metadata: { uid: crypto.randomUUID() } };
       const template = { metadata: { uid: crypto.randomUUID(), version: "1" } };
       const intent = {
-        configuration: {
-          projectID: f.projectID,
-          database: scope.database,
-        },
+        configuration: { projectID: f.projectID, database: scope.database, connectorURL },
         revision: "a".repeat(40),
         repository: "https://example.invalid/fixture.git",
         actorTemplatePath: nativeProjectTemplate.path,
@@ -239,7 +250,10 @@ async function isolatedEntryFixture(
         createdBy: f.userID,
         environment,
         promotionID: null,
-        declaration: kind === "staging" ? {} : null,
+        declaration:
+          kind === "staging"
+            ? { actorTemplatePath: nativeProjectTemplate.path, channels: [], processes: [] }
+            : null,
         runnerUUID,
         jobHandle: kind === "publication" || kind === "verification" ? "owned-entry-job" : null,
         version: "1.0.0",
@@ -257,69 +271,31 @@ async function isolatedEntryFixture(
         templateSHA256: intent.templateSHA256,
         environment,
       };
-      await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,isolated_kind,isolated_owner_id,verification_id,generation,
-        revision,state,created_by,atespace,actor_uid,meta,provision_intent,provision_resources)
+      await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,isolated_kind,isolated_owner_id,verification_id,generation,revision,state,created_by,atespace,actor_uid,meta,provision_intent,provision_resources)
         VALUES(${attemptID},${f.projectID},${kind},${kind === "verification" ? null : ownerID},${kind === "verification" ? ownerID : null},1,
-          ${"a".repeat(40)},'create-intended',${f.userID},
-          ${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
-          jsonb_build_object(
-            'parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,
-            'createIntendedAt',now()::text,
-            'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,
-            'bindingIntent',${JSON.stringify(binding)}::jsonb,
-            'createAttemptedAt',now()::text
-          ),
+          ${"a".repeat(40)},'create-intended',${f.userID},${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
+          jsonb_build_object('parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,'createIntendedAt',now()::text,
+            'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${JSON.stringify(binding)}::jsonb,'createAttemptedAt',now()::text),
           ${JSON.stringify(intent)}::text::jsonb,
-          jsonb_build_object(
-            'atespace',jsonb_build_object('attemptedAt',to_jsonb(now()),'value',${JSON.stringify(atespace)}::text::jsonb),
+          jsonb_build_object('atespace',jsonb_build_object('attemptedAt',to_jsonb(now()),'value',${JSON.stringify(atespace)}::text::jsonb),
             'policy',jsonb_build_object('attemptedAt',to_jsonb(now()),'value','{}'::jsonb),
             'template',jsonb_build_object('attemptedAt',to_jsonb(now()),'value',${JSON.stringify(template)}::text::jsonb)))`;
-      await freezeRuntimeEnvironment(sql, attemptID);
+      await recordRuntimeEnvironmentIntent(sql, attemptID);
       if (kind === "verification")
         await sql`UPDATE kabiro.verification SET runtime_attempt_id=${attemptID} WHERE id=${ownerID}`;
       else if (kind === "publication")
-        await sql`UPDATE kabiro.project_release
-          SET attempt=jsonb_set(attempt,'{runtimeAttemptId}',to_jsonb(${attemptID}::text))
-          WHERE attempt->>'id'=${ownerID}`;
+        await sql`UPDATE kabiro.project_release SET attempt=jsonb_set(attempt,'{runtimeAttemptId}',to_jsonb(${attemptID}::text)) WHERE attempt->>'id'=${ownerID}`;
       else
-        await sql`UPDATE kabiro.project
-          SET staging_preview=jsonb_set(jsonb_set(staging_preview,'{state}','"attached"'::jsonb),'{runtimeAttemptId}',to_jsonb(${attemptID}::text)),
-            updated_at=now()
-          WHERE id=${f.projectID}`;
+        await sql`UPDATE kabiro.project SET staging_preview=jsonb_set(jsonb_set(staging_preview,'{state}','"attached"'::jsonb),'{runtimeAttemptId}',to_jsonb(${attemptID}::text)),updated_at=now() WHERE id=${f.projectID}`;
       await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${attemptID}`;
     });
-    let connected = true;
-    const transport = {
-      sourceConnected: (requested: string) => requested === attemptID && connected,
-      sourceEpoch: (requested: string) => (requested === attemptID && connected ? 1 : undefined),
-    };
-    const endpoint = createRuntimeEnvironmentEndpoint(f.database, f.secrets, secret, transport);
-    function request(overrides: Record<string, string | null> = {}) {
-      const headers = new Headers({
-        authorization: `Bearer ${runtimeProjectEntryToken(secret, attemptID, 1, "work")}`,
-        "X-Kabiro-Runtime-Generation": "1",
-        "X-Kabiro-Runtime-Actor-UID": actorUID,
-        "X-Kabiro-Runtime-Container": "work",
-      });
-      for (const [name, value] of Object.entries(overrides))
-        if (value === null) headers.delete(name);
-        else headers.set(name, value);
-      return new Request(`https://kabiro.test/internal/runtime-environment/${attemptID}`, {
-        headers,
-      });
-    }
     return {
       ...f,
+      ...makeEntryTransport(f.database, f.secrets, f.projectID, attemptID, actorUID, true),
       attemptID,
       actorUID,
       ownerID,
       tokens,
-      transport,
-      request,
-      entry: (overrides?: Record<string, string | null>) => endpoint(request(overrides), attemptID),
-      setSourceConnected(value: boolean) {
-        connected = value;
-      },
     };
   } catch (cause) {
     await f.dispose();
@@ -327,127 +303,123 @@ async function isolatedEntryFixture(
   }
 }
 
-test("native entry authenticates the exact container, capability, immutable UID and generation without Parent fallback", async () => {
+const withEntry = <T>(
+  fn: (f: Awaited<ReturnType<typeof entryFixture>>) => Promise<T>,
+  options?: Parameters<typeof entryFixture>[0],
+) => withOwnedResource(() => entryFixture(options), fn);
+
+const withIsolatedEntry = <T>(
+  kind: "verification" | "staging" | "publication",
+  fn: (f: Awaited<ReturnType<typeof isolatedEntryFixture>>) => Promise<T>,
+  projectTemplate?: unknown,
+) => withOwnedResource(() => isolatedEntryFixture(kind, projectTemplate), fn);
+
+test("native v2 entry authenticates the exact container, capability, project and actor UID", () => {
   const password = {
     name: "POSTGRES_PASSWORD",
     value: "owned-native-database-password",
     runtime: true,
     verification: true,
   };
-  const f = await entryFixture({ variables: [password] });
-  try {
-    const work = await f.entry();
-    expect(work.status).toBe(200);
-    expect((await work.json()).bundle.variables).toContainEqual(password);
-    const before = f.reads();
-    for (const overrides of [
-      { authorization: null },
-      { authorization: "Bearer wrong" },
-      { authorization: `Bearer ${f.tokens.parent}` },
-      { authorization: `Bearer ${f.tokens.child}` },
-      {
-        authorization: `Bearer ${runtimeProjectEntryToken("other", f.attemptID, 1, "work")}`,
-      },
-      {
-        authorization: `Bearer ${runtimeProjectEntryToken(secret, crypto.randomUUID(), 1, "work")}`,
-      },
-      { "X-Kabiro-Runtime-Container": null },
-      { "X-Kabiro-Runtime-Container": "" },
-      { "X-Kabiro-Runtime-Container": "Work" },
-      { "X-Kabiro-Runtime-Container": "a".repeat(64) },
-      { "X-Kabiro-Runtime-Container": "database" },
-      ...[null, "0", "2", "01", "1.0", "1e0", "+1"].map((generation) => ({
-        "X-Kabiro-Runtime-Generation": generation,
-      })),
-    ])
-      expect((await f.entry(overrides)).status).toBe(401);
-    for (const actorUID of [null, crypto.randomUUID(), f.actorUID.toUpperCase()])
-      expect((await f.entry({ "X-Kabiro-Runtime-Actor-UID": actorUID })).status).toBe(403);
-    expect((await f.entry({}, "POST")).status).toBe(401);
-    expect(
-      (
-        await f.entry({
-          "X-Kabiro-Runtime-Container": "not-admitted",
-          authorization: `Bearer ${runtimeProjectEntryToken(secret, f.attemptID, 1, "not-admitted")}`,
-        })
-      ).status,
-    ).toBe(403);
-    expect(f.reads()).toBe(before);
-    const database = await f.entry({
-      "X-Kabiro-Runtime-Container": "database",
-      authorization: `Bearer ${runtimeProjectEntryToken(secret, f.attemptID, 1, "database")}`,
-    });
-    expect(database.status).toBe(200);
-    const environment = await database.json();
-    expect(environment.bundle.variables).toContainEqual(password);
-    expect(environment.bundle).not.toHaveProperty("registries");
-  } finally {
-    await f.dispose();
-  }
+  return withEntry(
+    async (f) => {
+      const work = await f.entry();
+      expect(work.status).toBe(200);
+      expect((await work.json()).environment.bundle.variables).toContainEqual(password);
+      const before = f.reads();
+      for (const overrides of [
+        { authorization: null },
+        { authorization: "Bearer wrong" },
+        { authorization: `Bearer ${f.tokens.parent}` },
+        { authorization: `Bearer ${f.tokens.child}` },
+        { authorization: `Bearer ${runtimeProjectEntryTokenV2("other", f.projectID, "work")}` },
+        {
+          authorization: `Bearer ${runtimeProjectEntryTokenV2(secret, crypto.randomUUID(), "work")}`,
+        },
+        { "X-Kabiro-Project-ID": null },
+        { "X-Kabiro-Runtime-Actor-UID": null },
+        { "X-Kabiro-Runtime-Container": null },
+        { "X-Kabiro-Runtime-Container": "" },
+        { "X-Kabiro-Runtime-Container": "Work" },
+        { "X-Kabiro-Runtime-Container": "a".repeat(64) },
+        { "X-Kabiro-Runtime-Container": "database" },
+      ])
+        expect((await f.entry(overrides)).status).toBe(401);
+      expect((await f.entry({ "X-Kabiro-Runtime-Actor-UID": crypto.randomUUID() })).status).toBe(
+        404,
+      );
+      expect((await f.entry({}, "POST")).status).toBe(401);
+      expect((await f.entry(containerOverrides(f.projectID, "not-admitted"))).status).toBe(403);
+      expect(f.reads()).toBe(before);
+      const database = await f.entry(containerOverrides(f.projectID, "database"));
+      expect(database.status).toBe(200);
+      const body = await database.json();
+      expect(body.environment.bundle.variables).toContainEqual(password);
+      expect(body.environment.bundle).not.toHaveProperty("registries");
+    },
+    { variables: [password] },
+  );
 }, 30_000);
 
-test("native entry waits for trusted Parent Source, including missing transport and disconnect during a secret read", async () => {
-  const f = await entryFixture({ sourceConnected: false });
-  try {
-    const disconnected = await f.entry();
-    expect(disconnected.status).toBe(409);
-    expect(disconnected.headers.get("cache-control")).toBe("no-store");
-    const withoutTransport = createRuntimeEnvironmentEndpoint(f.database, f.secrets, secret);
-    expect((await withoutTransport(f.request(), f.attemptID)).status).toBe(409);
-    expect(f.reads()).toBe(0);
-    // The existing Parent operation does not depend on the new native gate.
-    const legacy = createRuntimeEnvironmentEndpoint(f.database, f.secrets);
-    expect(
-      (
-        await legacy(
-          f.request({
-            "X-Kabiro-Runtime-Container": null,
-            authorization: `Bearer ${f.tokens.parent}`,
-          }),
-          f.attemptID,
-        )
-      ).status,
-    ).toBe(200);
-    f.setSourceConnected(true);
-    expect((await f.entry()).status).toBe(200);
-    const read = f.secrets.read;
-    f.secrets.read = async (key) => {
-      f.setSourceConnected(false);
-      return read(key);
-    };
-    expect((await f.entry()).status).toBe(409);
-    const reads = f.reads();
-    await f.database.client`DELETE FROM kabiro.project_membership
-      WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-    expect((await f.entry()).status).toBe(403);
-    expect(f.reads()).toBe(reads);
-  } finally {
-    await f.dispose();
-  }
-}, 30_000);
+test(
+  "native v2 entry waits for trusted Parent Source, including missing transport and disconnect during a secret read",
+  () =>
+    withEntry(
+      async (f) => {
+        const disconnected = await f.entry();
+        expect(disconnected.status).toBe(409);
+        expect(disconnected.headers.get("cache-control")).toBe("no-store");
+        expect(
+          (
+            await createRuntimeEnvironmentByActorEndpoint(
+              f.database,
+              f.secrets,
+              secret,
+            )(f.request())
+          ).status,
+        ).toBe(409);
+        expect(f.reads()).toBe(0);
+        f.setSourceConnected(true);
+        expect((await f.entry()).status).toBe(200);
+        const read = f.secrets.read;
+        f.secrets.read = async (key) => {
+          f.setSourceConnected(false);
+          return read(key);
+        };
+        expect((await f.entry()).status).toBe(409);
+        const reads = f.reads();
+        await f.database
+          .client`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
+        expect((await f.entry()).status).toBe(403);
+        expect(f.reads()).toBe(reads);
+      },
+      { sourceConnected: false },
+    ),
+  30_000,
+);
 
-test("native entry requires the exact restored Source epoch, including after a secrets read", async () => {
-  const f = await entryFixture();
-  try {
-    const epoch = f.transport.sourceEpoch;
-    f.transport.sourceEpoch = () => 0;
-    expect((await f.entry()).status).toBe(409);
-    expect(f.reads()).toBe(0);
-    f.transport.sourceEpoch = epoch;
-    const read = f.secrets.read;
-    f.secrets.read = async (key) => {
-      const bundle = await read(key);
-      f.transport.sourceEpoch = () => 2;
-      return bundle;
-    };
-    expect((await f.entry()).status).toBe(409);
-    f.transport.sourceEpoch = epoch;
-    f.secrets.read = read;
-    expect((await f.entry()).status).toBe(200);
-  } finally {
-    await f.dispose();
-  }
-}, 30000);
+test(
+  "native v2 entry requires the exact restored Source epoch, including after a secrets read",
+  () =>
+    withEntry(async (f) => {
+      const epoch = f.transport.sourceEpoch;
+      f.transport.sourceEpoch = () => 0;
+      expect((await f.entry()).status).toBe(409);
+      expect(f.reads()).toBe(0);
+      f.transport.sourceEpoch = epoch;
+      const read = f.secrets.read;
+      f.secrets.read = async (key) => {
+        const bundle = await read(key);
+        f.transport.sourceEpoch = () => 2;
+        return bundle;
+      };
+      expect((await f.entry()).status).toBe(409);
+      f.transport.sourceEpoch = epoch;
+      f.secrets.read = read;
+      expect((await f.entry()).status).toBe(200);
+    }),
+  30_000,
+);
 
 test.each([
   "ATE_IDENTITY",
@@ -466,139 +438,109 @@ test.each([
   "ALL_PROXY",
   "all_proxy",
 ])(
-  "native entry rejects runtime transport override %s",
-  async (name) => {
-    const f = await entryFixture({
-      variables: [{ name, value: "never-admit", runtime: true, verification: true }],
-    });
-
-    try {
-      const response = await f.entry();
-      expect(response.status).toBe(403);
-      expect(await response.text()).not.toContain("never-admit");
-      // Native restrictions must not change the existing Parent environment.
-      const parent = await f.entry({
-        "X-Kabiro-Runtime-Container": null,
-        authorization: `Bearer ${f.tokens.parent}`,
-      });
-      expect(parent.status).toBe(200);
-      expect((await parent.json()).bundle.variables.at(-1)).toMatchObject({
-        name,
-        value: "never-admit",
-      });
-    } finally {
-      await f.dispose();
-    }
-  },
+  "native v2 entry rejects runtime transport override %s",
+  (name) =>
+    withEntry(
+      async (f) => {
+        const response = await f.entry();
+        expect(response.status).toBe(403);
+        expect(await response.text()).not.toContain("never-admit");
+      },
+      { variables: [{ name, value: "never-admit", runtime: true, verification: true }] },
+    ),
   30_000,
 );
 
-test("non-runtime transport names are never selected for native entry", async () => {
-  const f = await entryFixture({
-    variables: [
-      {
-        name: "HTTP_PROXY",
-        value: "non-runtime-proxy",
-        runtime: false,
-        verification: true,
+test(
+  "non-runtime transport names are never selected for native v2 entry",
+  () =>
+    withEntry(
+      async (f) => {
+        const response = await f.entry();
+        expect(response.status).toBe(200);
+        expect((await response.json()).environment.bundle.variables).toEqual(
+          f.variables.filter((v) => v.runtime),
+        );
       },
       {
-        name: "ATE_IDENTITY",
-        value: "non-runtime-identity",
-        runtime: false,
-        verification: true,
+        variables: [
+          { name: "HTTP_PROXY", value: "non-runtime-proxy", runtime: false, verification: true },
+          {
+            name: "ATE_IDENTITY",
+            value: "non-runtime-identity",
+            runtime: false,
+            verification: true,
+          },
+        ],
       },
-    ],
-  });
-  try {
-    const response = await f.entry();
-    expect(response.status).toBe(200);
-    expect((await response.json()).bundle.variables).toEqual(
-      f.variables.filter((variable) => variable.runtime),
-    );
-  } finally {
-    await f.dispose();
-  }
-}, 30_000);
+    ),
+  30_000,
+);
 
-test("native entry and Parent return only frozen runtime variables in the same envelope", async () => {
-  const f = await entryFixture();
-  try {
-    const response = await f.entry();
-    expect(response.status).toBe(200);
-    expect(response.headers.get("cache-control")).toBe("no-store");
-    const expected = {
-      version: 1,
-      bundle: { variables: f.variables.filter((variable) => variable.runtime) },
-    };
-    expect(await response.json()).toEqual(expected);
-    const parent = await f.entry({
-      "X-Kabiro-Runtime-Container": null,
-      authorization: `Bearer ${f.tokens.parent}`,
-    });
-    expect(parent.status).toBe(200);
-    expect(await parent.json()).toEqual(expected);
-    await f.database.client`UPDATE kabiro.project SET actor_template_path='.kabiro/replaced.json'
-      WHERE id=${f.projectID}`;
-    await f.environments.save(f.projectID, f.userID, "development", {
-      commandID: crypto.randomUUID(),
-      version: 1,
-      variables: [
-        {
-          name: "NEW_RUNTIME",
-          value: "not-admitted",
-          runtime: true,
-          verification: true,
-        },
-      ],
-    });
-    expect(await (await f.entry()).json()).toEqual(expected);
-    const wire = JSON.stringify(expected);
-    for (const value of [
-      "VERIFICATION_ONLY",
-      "UNUSED",
-      "not-admitted",
-      f.tokens.parent,
-      f.tokens.child,
-      secret,
-    ])
-      expect(wire).not.toContain(value);
-  } finally {
-    await f.dispose();
-  }
-}, 30_000);
+test(
+  "native v2 entry returns only frozen runtime variables and ignores later edits",
+  () =>
+    withEntry(async (f) => {
+      const response = await f.entry();
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      const expected = { version: 1, bundle: { variables: f.variables.filter((v) => v.runtime) } };
+      expect((await response.json()).environment).toEqual(expected);
+      await f.database
+        .client`UPDATE kabiro.project SET actor_template_path='.kabiro/replaced.json' WHERE id=${f.projectID}`;
+      await f.environments.save(f.projectID, f.userID, "development", {
+        commandID: crypto.randomUUID(),
+        version: 1,
+        variables: [
+          { name: "NEW_RUNTIME", value: "not-admitted", runtime: true, verification: true },
+        ],
+      });
+      expect((await (await f.entry()).json()).environment).toEqual(expected);
+      const wire = JSON.stringify(expected);
+      for (const value of [
+        "VERIFICATION_ONLY",
+        "UNUSED",
+        "not-admitted",
+        f.tokens.parent,
+        f.tokens.child,
+        secret,
+      ])
+        expect(wire).not.toContain(value);
+    }),
+  30_000,
+);
 
 test.each([
-  ["missing provisioning", { provision: false }],
-  ["missing frozen template", { projectTemplate: null }],
+  ["missing provisioning", { provision: false }, [403, 404]],
+  ["missing frozen template", { projectTemplate: null }, [403]],
   [
     "metadata without raw bytes",
     { projectTemplate: { path: nativeProjectTemplate.path, sha256: nativeProjectTemplate.sha256 } },
+    [403],
   ],
   [
     "unconfirmed raw bytes",
     { projectTemplate: { ...nativeProjectTemplate, sha256: "0".repeat(64) } },
+    [403],
   ],
   [
     "malformed raw bytes",
     { projectTemplate: { content: "{", sha256: createHash("sha256").update("{").digest("hex") } },
+    [403],
   ],
   [
     "invalid Project template",
     { projectTemplate: { content: "{}", sha256: createHash("sha256").update("{}").digest("hex") } },
+    [403],
   ],
-  ["another Workspace generation", { generation: 2 }],
+  ["another Workspace generation", { generation: 2 }, [403, 404]],
 ] as const)(
-  "native entry rejects %s without reading secrets",
-  async (_name, options) => {
-    const f = await entryFixture(options);
-    try {
-      expect((await f.entry()).status).toBe(403);
+  "native v2 entry rejects %s without reading secrets",
+  (_name, options, statuses) =>
+    withEntry(async (f) => {
+      expect<number[]>([...statuses]).toContain((await f.entry()).status);
       expect(f.reads()).toBe(0);
-    } finally {
-      await f.dispose();
-    }
-  },
+    }, options),
   30_000,
 );
 
@@ -617,158 +559,129 @@ test.each([
   "directory-disabled",
   "newer-failed-attempt",
 ] as const)(
-  "native entry fails closed after %s",
-  async (scenario) => {
-    const f = await entryFixture();
-    try {
-      if (["stopping", "stopped"].includes(scenario))
-        await f.database.client`UPDATE kabiro.runtime_attempt SET state=${scenario}
-        WHERE id=${f.attemptID}`;
-      else if (["failed", "paused", "create-intended"].includes(scenario))
-        await f.database
-          .client`UPDATE kabiro.runtime_attempt SET state=${scenario} WHERE id=${f.attemptID}`;
+  "native v2 entry fails closed after %s",
+  (scenario) =>
+    withEntry(async (f) => {
+      const sql = f.database.client;
+      if (["stopping", "stopped", "failed", "paused", "create-intended"].includes(scenario))
+        await sql`UPDATE kabiro.runtime_attempt SET state=${scenario} WHERE id=${f.attemptID}`;
       else if (scenario === "delete-intended" || scenario === "deleted")
-        await f.database.client`UPDATE kabiro.runtime_attempt SET state='stopping',
-        deleted_at=CASE WHEN ${scenario === "deleted"} THEN now() END WHERE id=${f.attemptID}`;
+        await sql`UPDATE kabiro.runtime_attempt SET state='stopping',deleted_at=CASE WHEN ${scenario === "deleted"} THEN now() END WHERE id=${f.attemptID}`;
       else if (scenario === "rejected-create")
-        await f.database
-          .client`UPDATE kabiro.runtime_attempt SET meta=meta || '{"createRejected":true}'::jsonb
-        WHERE id=${f.attemptID}`;
+        await sql`UPDATE kabiro.runtime_attempt SET meta=meta || '{"createRejected":true}'::jsonb WHERE id=${f.attemptID}`;
       else if (scenario === "revoked")
-        await f.database.client`DELETE FROM kabiro.project_membership
-        WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
+        await sql`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
       else if (scenario === "demoted")
-        await f.database.client`UPDATE kabiro.project_membership SET role='product-contributor'
-        WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
+        await sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
       else if (scenario === "disabled")
-        await f.database
-          .client`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${f.userID}`;
+        await sql`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${f.userID}`;
       else if (scenario === "directory-disabled")
-        await f.database
-          .client`UPDATE kabiro.account_access SET directory_disabled_at=now() WHERE user_id=${f.userID}`;
+        await sql`UPDATE kabiro.account_access SET directory_disabled_at=now() WHERE user_id=${f.userID}`;
       else {
-        // Even a failed newer generation fences an older apparently active row.
-        await f.database
-          .client`UPDATE kabiro.runtime_attempt SET state='failed' WHERE id=${f.attemptID}`;
+        await sql`UPDATE kabiro.runtime_attempt SET state='failed' WHERE id=${f.attemptID}`;
         await recordUncreatedWorkspaceAttempt(f.database, {
           workspaceID: f.workspaceID,
           generation: 2,
           createdBy: f.userID,
           parentHash: hashConnectorToken("newer-parent"),
           childHash: hashConnectorToken("newer-child"),
-          connectorURL: "wss://kabiro.test/internal/runtime-connect",
+          connectorURL,
           state: "failed",
         });
-        await f.database
-          .client`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${f.attemptID}`;
+        await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${f.attemptID}`;
       }
       const response = await f.entry();
-      expect([401, 403]).toContain(response.status);
+      expect([401, 403, 404]).toContain(response.status);
       expect(response.headers.get("cache-control")).toBe("no-store");
       expect(f.reads()).toBe(0);
-    } finally {
-      await f.dispose();
-    }
-  },
+    }),
   30_000,
 );
 
-test("native entry preserves stored environment fingerprint, command and manifest checks", async () => {
-  const f = await entryFixture();
-  try {
-    const [key, original] = [...f.stored.entries()][0] ?? [];
-    if (!key || !original) throw new Error("Owned environment is missing");
-    for (const altered of [
-      undefined,
-      { ...original, fingerprint: "0".repeat(64) },
-      { ...original, commandID: crypto.randomUUID() },
-      {
-        ...original,
-        bundle: { ...original.bundle, variables: original.bundle.variables.slice(1) },
-      },
-    ]) {
-      if (altered) f.stored.set(key, altered);
-      else f.stored.delete(key);
-      const response = await f.entry();
-      expect(response.status).toBe(503);
-      expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(await response.text()).not.toContain("owned-RUNTIME-value");
-    }
-    f.stored.set(key, original);
-    expect((await f.entry()).status).toBe(200);
-  } finally {
-    await f.dispose();
-  }
-}, 30_000);
+test(
+  "native v2 entry preserves stored environment fingerprint, command and manifest checks",
+  () =>
+    withEntry(async (f) => {
+      const [key, original] = [...f.stored.entries()][0] ?? [];
+      if (!key || !original) throw new Error("Owned environment is missing");
+      for (const altered of [
+        undefined,
+        { ...original, fingerprint: "0".repeat(64) },
+        { ...original, commandID: crypto.randomUUID() },
+        {
+          ...original,
+          bundle: { ...original.bundle, variables: original.bundle.variables.slice(1) },
+        },
+      ]) {
+        if (altered) f.stored.set(key, altered);
+        else f.stored.delete(key);
+        const response = await f.entry();
+        expect(response.status).toBe(503);
+        expect(response.headers.get("cache-control")).toBe("no-store");
+        expect(await response.text()).not.toContain("owned-RUNTIME-value");
+      }
+      f.stored.set(key, original);
+      expect((await f.entry()).status).toBe(200);
+    }),
+  30_000,
+);
 
 test.each(["authority", "deletion", "stop"] as const)(
-  "native entry holds its %s grant through the secret read",
-  async (change) => {
-    const f = await entryFixture();
-    const reading = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const read = f.secrets.read;
-    let response: Promise<Response> | undefined;
-    let revoking: Promise<unknown> | undefined;
-    try {
-      f.secrets.read = async (key) => {
-        reading.resolve();
-        await release.promise;
-        return read(key);
-      };
-      response = f.entry();
-      await reading.promise;
-      revoking = f.database.client.begin(async (sql) => {
-        if (change === "authority")
-          await sql`DELETE FROM kabiro.project_membership
-            WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-        else if (change === "deletion")
-          await sql`UPDATE kabiro.runtime_attempt SET state='stopping'
-            WHERE id=${f.attemptID}`;
-        else
-          await sql`UPDATE kabiro.runtime_attempt SET state='stopping'
-            WHERE id=${f.attemptID}`;
-      });
-      let blocked = false;
-      for (let attempt = 0; attempt < 100; attempt++) {
-        const [wait] = await f.database.client<{ blocked: boolean }[]>`
-          SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-            AND pid<>pg_backend_pid() AND wait_event_type='Lock') AS blocked`;
-        if (wait?.blocked) {
-          blocked = true;
-          break;
+  "native v2 entry holds its %s grant through the secret read",
+  (change) =>
+    withEntry(async (f) => {
+      const [reading, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+      const read = f.secrets.read;
+      let response: Promise<Response> | undefined;
+      let revoking: Promise<unknown> | undefined;
+      try {
+        f.secrets.read = async (key) => {
+          reading.resolve();
+          await release.promise;
+          return read(key);
+        };
+        response = f.entry();
+        await reading.promise;
+        revoking = f.database.client.begin(async (sql) => {
+          if (change === "authority")
+            await sql`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
+          else
+            await sql`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${f.attemptID}`;
+        });
+        let blocked = false;
+        for (let attempt = 0; attempt < 100 && !blocked; attempt++) {
+          const [wait] = await f.database.client<{ blocked: boolean }[]>`
+            SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+              AND pid<>pg_backend_pid() AND wait_event_type='Lock') AS blocked`;
+          blocked = Boolean(wait?.blocked);
+          if (!blocked) await Bun.sleep(10);
         }
-        await Bun.sleep(10);
+        expect(blocked).toBe(true);
+        release.resolve();
+        expect((await response).status).toBe(200);
+        await revoking;
+        const reads = f.reads();
+        expect([401, 403, 404]).toContain((await f.entry()).status);
+        expect(f.reads()).toBe(reads);
+      } finally {
+        release.resolve();
+        await Promise.allSettled([response, revoking]);
       }
-      expect(blocked).toBe(true);
-      release.resolve();
-      expect((await response).status).toBe(200);
-      await revoking;
-      const reads = f.reads();
-      expect([401, 403]).toContain((await f.entry()).status);
-      expect(f.reads()).toBe(reads);
-    } finally {
-      release.resolve();
-      await Promise.allSettled([response, revoking]);
-      await f.dispose();
-    }
-  },
+    }),
   30_000,
 );
 
 test.each(["verification", "staging", "publication"] as const)(
-  "native %s entry uses its exact product grant and waits for Parent Source",
-  async (kind) => {
-    const f = await isolatedEntryFixture(kind);
-    try {
+  "native v2 %s entry uses its exact product grant and waits for Parent Source",
+  (kind) =>
+    withIsolatedEntry(kind, async (f) => {
       const before = f.reads();
       f.setSourceConnected(false);
       expect((await f.entry()).status).toBe(409);
       expect(f.reads()).toBe(before);
       expect((await f.entry({ "X-Kabiro-Runtime-Actor-UID": crypto.randomUUID() })).status).toBe(
-        403,
+        404,
       );
-      expect((await f.entry({ "X-Kabiro-Runtime-Generation": "2" })).status).toBe(401);
       f.setSourceConnected(true);
       const response = await f.entry();
       expect(response.status).toBe(200);
@@ -776,78 +689,56 @@ test.each(["verification", "staging", "publication"] as const)(
       const variables =
         kind === "publication"
           ? []
-          : f.variables.filter(
-              (variable) => variable.runtime && (kind !== "verification" || variable.verification),
-            );
-      expect(await response.json()).toEqual({
+          : f.variables.filter((v) => v.runtime && (kind !== "verification" || v.verification));
+      expect((await response.json()).environment).toEqual({
         version: kind === "publication" ? 0 : 1,
         bundle: { variables },
       });
       if (kind === "verification")
-        await f.database.client`UPDATE kabiro.verification SET state='cancelled',completed_at=now()
-          WHERE id=${f.ownerID}`;
+        await f.database
+          .client`UPDATE kabiro.verification SET state='cancelled',completed_at=now() WHERE id=${f.ownerID}`;
       else if (kind === "staging")
-        await f.database.client`UPDATE kabiro.project
-          SET staging_preview=jsonb_set(staging_preview,'{revision}',to_jsonb(${"b".repeat(40)}::text)),
-            updated_at=now()
-          WHERE id=${f.projectID}`;
-      else if (kind === "publication")
+        await f.database
+          .client`UPDATE kabiro.project SET staging_preview=jsonb_set(staging_preview,'{revision}',to_jsonb(${"b".repeat(40)}::text)),updated_at=now() WHERE id=${f.projectID}`;
+      else
         await f.database
           .client`UPDATE kabiro.project_release SET attempt = attempt || '{"state":"failed"}'::jsonb WHERE attempt->>'id'=${f.ownerID}`;
       const reads = f.reads();
       expect((await f.entry()).status).toBe(403);
-      // Disconnection cannot turn revoked authority into a retryable wait.
       f.setSourceConnected(false);
       expect((await f.entry()).status).toBe(403);
       expect(f.reads()).toBe(reads);
-    } finally {
-      await f.dispose();
-    }
-  },
+    }),
   30_000,
 );
 
 test.each(["verification", "staging", "publication"] as const)(
-  "native %s membership uses its own frozen bytes, not another native owner or mutable Project configuration",
-  async (kind) => {
+  "native v2 %s membership uses its own frozen bytes, not another native owner or mutable Project configuration",
+  (kind) => {
     const template = JSON.parse(nativeProjectTemplate.content);
     template.containers[1].name = "frozen-service";
     const content = `${JSON.stringify(template)}\n`;
-    const f = await isolatedEntryFixture(kind, {
-      path: nativeProjectTemplate.path,
-      content,
-      sha256: createHash("sha256").update(content).digest("hex"),
-    });
-    try {
-      await f.database.client`UPDATE kabiro.project SET actor_template_path='.kabiro/replaced.json'
-        WHERE id=${f.projectID}`;
-      const before = f.reads();
-      // The Workspace fixture admits database. This isolated owner does not.
-      expect(
-        (
-          await f.entry({
-            "X-Kabiro-Runtime-Container": "database",
-            authorization: `Bearer ${runtimeProjectEntryToken(secret, f.attemptID, 1, "database")}`,
-          })
-        ).status,
-      ).toBe(403);
-      expect(f.reads()).toBe(before);
-      expect(
-        (
-          await f.entry({
-            "X-Kabiro-Runtime-Container": "frozen-service",
-            authorization: `Bearer ${runtimeProjectEntryToken(secret, f.attemptID, 1, "frozen-service")}`,
-          })
-        ).status,
-      ).toBe(200);
-      await f.database.client`DELETE FROM kabiro.project_membership
-        WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-      const reads = f.reads();
-      expect((await f.entry()).status).toBe(403);
-      expect(f.reads()).toBe(reads);
-    } finally {
-      await f.dispose();
-    }
+    return withIsolatedEntry(
+      kind,
+      async (f) => {
+        await f.database
+          .client`UPDATE kabiro.project SET actor_template_path='.kabiro/replaced.json' WHERE id=${f.projectID}`;
+        const before = f.reads();
+        expect((await f.entry(containerOverrides(f.projectID, "database"))).status).toBe(403);
+        expect(f.reads()).toBe(before);
+        expect((await f.entry(containerOverrides(f.projectID, "frozen-service"))).status).toBe(200);
+        await f.database
+          .client`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
+        const reads = f.reads();
+        expect((await f.entry()).status).toBe(403);
+        expect(f.reads()).toBe(reads);
+      },
+      {
+        path: nativeProjectTemplate.path,
+        content,
+        sha256: createHash("sha256").update(content).digest("hex"),
+      },
+    );
   },
   30_000,
 );

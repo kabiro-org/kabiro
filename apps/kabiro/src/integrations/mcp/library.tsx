@@ -8,8 +8,9 @@ import {
   SYSTEM_SCOPE_PROJECT_ID,
 } from "../../app/realtime/reads";
 import { SettingsScopeBarSkeleton } from "../../app/ui/settings-controls";
-import { getMCPLibrary } from "../../platform/server-functions/mcp";
+import { getMCPLibrary } from "../../platform/server-functions/integrations";
 import { serverCall } from "../../platform/server-functions/result";
+import { createSettingsAction } from "../../shared/settings-action";
 import { createMCPLibraryCommands } from "./library-commands";
 import { MCPLibraryDetail } from "./library-detail";
 import { MCPLibraryEditor } from "./library-editor";
@@ -52,7 +53,9 @@ export function MCPLibrary(props: {
     setEditor,
   } = navigation;
   const [draftState, setDraftState] = createSignal(state.initialMCPDraftState());
-  const [activity, setActivity] = createSignal(state.initialMCPActivity());
+  const action = createSettingsAction({ fallbackError: "The MCP action failed. Try again." });
+  const [refreshing, setRefreshing] = createSignal(false);
+  const [commandReadError, setCommandReadError] = createSignal("");
   const [detail, setDetail] = createSignal(state.initialMCPDetailInteraction());
 
   let lastSyncedView: MCPLibraryView | undefined;
@@ -86,9 +89,9 @@ export function MCPLibrary(props: {
       ),
     fallbackError: "Could not load connections.",
     staleCacheKey: (projectId) => `mcp:library:${projectId ?? "system"}`,
-    shouldRefresh: () => !untrack(() => state.isMCPBusy(activity()) || Boolean(activity().error)),
+    shouldRefresh: () => !untrack(() => action.busy() || Boolean(action.error())),
     onSuccess: (value) => {
-      setActivity((prev) => (prev.readError ? { ...prev, readError: "" } : prev));
+      setCommandReadError("");
       syncLoadedView(value);
     },
   });
@@ -97,9 +100,9 @@ export function MCPLibrary(props: {
 
   const draft = () => state.activeMCPDraft(draftState());
   const editor = () => navigation.editor() && Boolean(draft());
-  const busy = () => state.isMCPBusy(activity());
-  const loading = () => libraryQuery.loading() || state.isMCPLoading(activity());
-  const readError = () => activity().readError || libraryQuery.error();
+  const busy = action.busy;
+  const loading = () => libraryQuery.loading() || refreshing();
+  const readError = () => commandReadError() || libraryQuery.error();
   const activeFilters = () => state.activeMCPFilterCount(owner(), workType());
   const setupHere = () => state.isMonitoringSetupHere(props.monitoringSetup, props.projectId);
   const setupBlocked = () =>
@@ -136,8 +139,9 @@ export function MCPLibrary(props: {
     scope,
     selected,
     entry,
-    activity,
-    updateActivity: setActivity,
+    action,
+    setRefreshing,
+    setReadError: setCommandReadError,
     draftState,
     detailState: detail,
     setDraftState,
@@ -157,14 +161,14 @@ export function MCPLibrary(props: {
   createChangeEffect(
     () => ({ active: props.active, projectId: props.projectId }),
     () => {
-      setActivity((prev) => (prev.readError ? { ...prev, readError: "" } : prev));
+      setCommandReadError("");
       return commands.invalidateLoads;
     },
   );
   createChangeEffect(
     () => props.monitoringSetup?.id,
     (id) => {
-      setActivity((prev) => ({ ...prev, error: "", message: "" }));
+      action.reset();
       if (!id) {
         const currentAllowed = untrack(() => entry()?.connection?.allowedTools ?? []);
         setDetail((prev) => state.resetMCPDetailInteraction(prev, currentAllowed));
@@ -199,7 +203,7 @@ export function MCPLibrary(props: {
     setFilters(false);
     setSelected(item.id);
     setDetail((prev) => state.resetMCPDetailInteraction(prev, item.connection?.allowedTools ?? []));
-    setActivity((prev) => ({ ...prev, error: "" }));
+    action.clearError();
     requestAnimationFrame(() => detailHeading?.focus({ preventScroll: true }));
   }
   function close() {
@@ -270,11 +274,11 @@ export function MCPLibrary(props: {
       />
       <MCPLibraryFeedback
         readError={readError()}
-        error={activity().error}
-        statusText={loading() ? t("settingsOps.mcpLoadingConnections") : activity().message}
+        error={action.error()}
+        statusText={loading() ? t("common.loadingConnections") : action.notice()}
         disabled={loading() || busy()}
         onRetry={() => {
-          setActivity((prev) => ({ ...prev, readError: "" }));
+          setCommandReadError("");
           void libraryQuery.reload();
         }}
       />
@@ -305,7 +309,7 @@ export function MCPLibrary(props: {
         onDiscard={() => {
           setDraftState(state.initialMCPDraftState());
           setEditor(false);
-          setActivity((prev) => ({ ...prev, error: "" }));
+          action.clearError();
         }}
       />
       <div

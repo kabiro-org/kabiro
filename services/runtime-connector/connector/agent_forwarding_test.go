@@ -20,6 +20,11 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"kabiro.dev/services/runtime-connector/internal/gitops"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/terminal"
 )
 
 func TestFailedRecoveryReadDoesNotPoisonAgentAdmission(t *testing.T) {
@@ -27,7 +32,7 @@ func TestFailedRecoveryReadDoesNotPoisonAgentAdmission(t *testing.T) {
 		t.Run(method, func(t *testing.T) {
 			var seen []string
 			a := validAssignment()
-			a.Channels = []Channel{{Name: "agent", Kind: "agent", Target: "http://127.0.0.1:1", HealthPath: "/health"}}
+			a.Channels = []protocol.Channel{{Name: "agent", Kind: "agent", Target: "http://127.0.0.1:1", HealthPath: "/health"}}
 			rt := &childRuntime{assignment: a, agentRequests: make(chan func(), 16), httpClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				seen = append(seen, r.Method+" "+r.URL.Path)
 				if len(seen) == 1 {
@@ -36,7 +41,7 @@ func TestFailedRecoveryReadDoesNotPoisonAgentAdmission(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"data":[],"hasMore":false}`))}, nil
 			})}}
 			path := map[string]string{http.MethodGet: "/api/session/owned/inbox", http.MethodPost: "/api/session/owned/prompt"}[method]
-			for _, msg := range []Message{{StreamID: "lost", Channel: "agent", Method: method, Path: path}, {StreamID: "retry", Channel: "agent", Method: http.MethodGet, Path: "/api/session/owned/inbox"}, {StreamID: "later", Channel: "agent", Method: http.MethodPost, Path: "/api/session/owned/interrupt"}} {
+			for _, msg := range []protocol.Message{{StreamID: "lost", Channel: "agent", Method: method, Path: path}, {StreamID: "retry", Channel: "agent", Method: http.MethodGet, Path: "/api/session/owned/inbox"}, {StreamID: "later", Channel: "agent", Method: http.MethodPost, Path: "/api/session/owned/interrupt"}} {
 				rt.startHTTPRequest(context.Background(), msg)
 				select {
 				case fn := <-rt.agentRequests:
@@ -61,7 +66,7 @@ func TestDetachedRecoveryReadReleasesAgentQueue(t *testing.T) {
 			defer cancel()
 			entered, cancelled, interrupted := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			a := validAssignment()
-			a.Channels = []Channel{{Name: "agent", Kind: "agent", Target: "http://127.0.0.1:1", HealthPath: "/health"}}
+			a.Channels = []protocol.Channel{{Name: "agent", Kind: "agent", Target: "http://127.0.0.1:1", HealthPath: "/health"}}
 			rt := &childRuntime{assignment: a, agentRequests: make(chan func(), 16), httpClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				if r.Method == http.MethodGet {
 					close(entered)
@@ -72,19 +77,19 @@ func TestDetachedRecoveryReadReleasesAgentQueue(t *testing.T) {
 				close(interrupted)
 				return &http.Response{StatusCode: http.StatusNoContent, Header: make(http.Header), Body: http.NoBody}, nil
 			})}}
-			rt.terminals = newTerminalManager(ctx, a, func(Message) error { return nil })
+			rt.terminals = terminal.NewManager(ctx, a, func(protocol.Message) error { return nil })
 			defer rt.terminals.CloseAll()
 			done := make(chan struct{})
 			go func() { rt.forwardAgentRequests(ctx); close(done) }()
 			defer func() { cancel(); awaitSig(t, done, time.Second, "read observer did not stop") }()
-			rt.startHTTPRequest(ctx, Message{StreamID: "history", Channel: "agent", Method: http.MethodGet, Path: "/api/session/owned/message?limit=100"})
+			rt.startHTTPRequest(ctx, protocol.Message{StreamID: "history", Channel: "agent", Method: http.MethodGet, Path: "/api/session/owned/message?limit=100"})
 			awaitSig(t, entered, time.Second, "history did not reach upstream")
 			if loss == "stream-close" {
 				rt.closeStream("history")
 			} else {
 				rt.disconnectStreams()
 			}
-			rt.startHTTPRequest(ctx, Message{StreamID: "stop", Channel: "agent", Method: http.MethodPost, Path: "/api/session/owned/interrupt"})
+			rt.startHTTPRequest(ctx, protocol.Message{StreamID: "stop", Channel: "agent", Method: http.MethodPost, Path: "/api/session/owned/interrupt"})
 			awaitSig(t, cancelled, time.Second, "detached read occupied queue")
 			awaitSig(t, interrupted, time.Second, "detached read blocked Stop")
 			check(t, !rt.agentUncertain, "read cancellation poisoned Agent admission")
@@ -141,13 +146,13 @@ func testAgentRecoveryOrdering(t *testing.T, history bool) {
 			var conns atomic.Int32
 			control := startWSServer(t, true, func(conn *websocket.Conn, _ *http.Request) {
 				conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-				var hello Message
+				var hello protocol.Message
 				if err := conn.ReadJSON(&hello); err != nil || hello.Type != "hello" || hello.Role != "child" {
 					completed <- fmt.Errorf("missing child hello: %v", err)
 					return
 				}
 				if conns.Add(1) == 1 {
-					if err := conn.WriteJSON(Message{Type: "http-request", StreamID: "prompt", Channel: "agent", Method: http.MethodPost, Path: "/api/session/owned/prompt"}); err != nil {
+					if err := conn.WriteJSON(protocol.Message{Type: "http-request", StreamID: "prompt", Channel: "agent", Method: http.MethodPost, Path: "/api/session/owned/prompt"}); err != nil {
 						completed <- err
 						return
 					}
@@ -161,7 +166,7 @@ func testAgentRecoveryOrdering(t *testing.T, history bool) {
 						return
 					}
 					if loss == "stream-close" {
-						if err := conn.WriteJSON(Message{Type: "stream-close", StreamID: "prompt"}); err != nil {
+						if err := conn.WriteJSON(protocol.Message{Type: "stream-close", StreamID: "prompt"}); err != nil {
 							completed <- err
 							return
 						}
@@ -173,7 +178,7 @@ func testAgentRecoveryOrdering(t *testing.T, history bool) {
 			defer cancel()
 			a := validAssignment()
 			a.WorkspaceFolder, a.ControlURL = t.TempDir(), wsURL(control)
-			a.Channels = []Channel{{Name: "agent", Kind: "agent", Target: app.URL, HealthPath: "/health"}}
+			a.Channels = []protocol.Channel{{Name: "agent", Kind: "agent", Target: app.URL, HealthPath: "/health"}}
 			runRes := startChild(t, ctx, a, "owned-test-token")
 			awaitErr(t, completed, 10*time.Second, "agent forwarding test timed out")
 			releasePrompt()
@@ -185,12 +190,12 @@ func testAgentRecoveryOrdering(t *testing.T, history bool) {
 
 func exerciseHeldAgentAdmission(conn *websocket.Conn, interrupts <-chan bool, release func(), uncertain, history bool) error {
 	defer release()
-	proof := Message{Type: "http-request", StreamID: "interrupt", Channel: "agent", Method: http.MethodPost, Path: "/api/session/owned/interrupt"}
+	proof := protocol.Message{Type: "http-request", StreamID: "interrupt", Channel: "agent", Method: http.MethodPost, Path: "/api/session/owned/interrupt"}
 	wantStatus := http.StatusNoContent
 	if history {
 		proof.Method, proof.Path, wantStatus = http.MethodGet, "/api/session/owned/inbox", http.StatusOK
 	}
-	for _, req := range []Message{proof, {Type: "http-request", StreamID: "health", Channel: "agent", Method: http.MethodGet, Path: "/health"}} {
+	for _, req := range []protocol.Message{proof, {Type: "http-request", StreamID: "health", Channel: "agent", Method: http.MethodGet, Path: "/health"}} {
 		if err := conn.WriteJSON(req); err != nil {
 			return err
 		}
@@ -199,7 +204,7 @@ func exerciseHeldAgentAdmission(conn *websocket.Conn, interrupts <-chan bool, re
 	var acked, ended bool
 	var status int
 	for {
-		var msg Message
+		var msg protocol.Message
 		if err := conn.ReadJSON(&msg); err != nil {
 			return err
 		}
@@ -240,7 +245,7 @@ func exerciseHeldAgentAdmission(conn *websocket.Conn, interrupts <-chan bool, re
 			case <-time.After(time.Second):
 				return errors.New("recovery read did not reach upstream inbox")
 			}
-			if err := conn.WriteJSON(Message{Type: "http-request", StreamID: "follow-up-interrupt", Channel: "agent", Method: http.MethodPost, Path: "/api/session/owned/interrupt"}); err != nil {
+			if err := conn.WriteJSON(protocol.Message{Type: "http-request", StreamID: "follow-up-interrupt", Channel: "agent", Method: http.MethodPost, Path: "/api/session/owned/interrupt"}); err != nil {
 				return err
 			}
 			if s, _, _, err := readHTTPStream(conn, "follow-up-interrupt"); s != 0 || err == nil || !strings.Contains(err.Error(), "uncertain") {
@@ -314,9 +319,9 @@ func TestChildShutdownJoinsWorkerWhileAgentAdmissionIsHeld(t *testing.T) {
 	defer releasePrompt()
 	control := startWSServer(t, true, func(conn *websocket.Conn, _ *http.Request) {
 		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-		var msg Message
+		var msg protocol.Message
 		if conn.ReadJSON(&msg) == nil {
-			_ = conn.WriteJSON(Message{Type: "http-request", StreamID: "held-prompt", Channel: "agent", Method: http.MethodPost, Path: "/api/session/owned/prompt"})
+			_ = conn.WriteJSON(protocol.Message{Type: "http-request", StreamID: "held-prompt", Channel: "agent", Method: http.MethodPost, Path: "/api/session/owned/prompt"})
 			_ = conn.ReadJSON(&msg)
 		}
 	})
@@ -324,7 +329,7 @@ func TestChildShutdownJoinsWorkerWhileAgentAdmissionIsHeld(t *testing.T) {
 	defer cancel()
 	a := validAssignment()
 	a.WorkspaceFolder, a.ControlURL = t.TempDir(), wsURL(control)
-	a.Channels = []Channel{{Name: "agent", Kind: "agent", Target: app.URL, HealthPath: "/health"}}
+	a.Channels = []protocol.Channel{{Name: "agent", Kind: "agent", Target: app.URL, HealthPath: "/health"}}
 	res := startChild(t, ctx, a, "owned-test-token")
 	awaitSig(t, entered, 3*time.Second, "held admission did not reach upstream")
 	cancel()
@@ -340,9 +345,6 @@ func TestRuntimeEnvironmentProxySubprocess(t *testing.T) {
 	if os.Getenv("KABIRO_ENVIRONMENT_PROXY_TEST") != "1" {
 		return
 	}
-	a := validAssignment()
-	v := uint64(3)
-	a.EnvironmentVersion, a.ControlURL = &v, os.Getenv("KABIRO_ENVIRONMENT_CONTROL_URL")
 	deadline := 3 * time.Second
 	if os.Getenv("KABIRO_ENVIRONMENT_PROXY_CASE") == "caller-deadline" {
 		deadline = 80 * time.Millisecond
@@ -351,13 +353,13 @@ func TestRuntimeEnvironmentProxySubprocess(t *testing.T) {
 	defer cancel()
 	started := time.Now()
 	entry := nativeProjectServiceFixture()
-	entry.Assignment, entry.EntryToken = a, "owned-environment-capability"
+	entry.ControlURL, entry.EntryToken = os.Getenv("KABIRO_ENVIRONMENT_CONTROL_URL"), "owned-environment-capability"
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	env, err := readNativeProjectEnvironment(ctx, entry, "bda5f2f0-5ef7-4e8d-92d4-167c8397ad31", client)
+	resp, err := readNativeProjectEnvironmentByActor(ctx, entry, "bda5f2f0-5ef7-4e8d-92d4-167c8397ad31", client)
 	success := os.Getenv("KABIRO_ENVIRONMENT_PROXY_EXPECT") == "success"
 	checkf(t, (err == nil) == success, "environment read: %v", err)
 	check(t, err == nil || (!strings.Contains(err.Error(), "owned-environment-capability") && !strings.Contains(err.Error(), "secret-do-not-disclose")), "failure disclosed private data")
-	check(t, !success || (env.Version == v && len(env.Bundle.Variables) == 1 && env.Bundle.Variables[0].Value == "owned-value"), "retried read lost pinned environment")
+	check(t, !success || (resp.Environment.Version == 3 && len(resp.Environment.Bundle.Variables) == 1 && resp.Environment.Bundle.Variables[0].Value == "owned-value"), "retried read lost pinned environment")
 	check(t, success || time.Since(started) <= time.Second, "permanent failure or caller cancellation was retried")
 }
 
@@ -382,7 +384,6 @@ func TestRuntimeEnvironmentRetriesOnlyTransientReadFailuresThroughTLSProxy(t *te
 		{"origin-unauthenticated", 0, 401, "example.com", false, 1, 1},
 		{"wrong-serving-name", 0, 0, "wrong.kabiro.invalid", false, 1, 0},
 		{"untrusted-ca", 0, 0, "example.com", false, 1, 0},
-		{"origin-not-found", 0, 404, "example.com", false, 1, 1},
 		{"wrong-version", 0, 0, "example.com", false, 1, 1},
 		{"invalid-response", 0, 0, "example.com", false, 1, 1},
 		{"redirect", 0, 307, "example.com", false, 1, 1},
@@ -392,8 +393,8 @@ func TestRuntimeEnvironmentRetriesOnlyTransientReadFailuresThroughTLSProxy(t *te
 			var connects, requests atomic.Int32
 			target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				attempt := requests.Add(1)
-				if r.Method != http.MethodGet || r.URL.Path != "/internal/runtime-environment/"+validAssignment().RuntimeAttemptID ||
-					r.Header.Get("Authorization") != "Bearer owned-environment-capability" || r.Header.Get("X-Kabiro-Runtime-Generation") != "1" ||
+				if r.Method != http.MethodGet || r.URL.Path != "/internal/runtime-environment/by-actor" ||
+					r.Header.Get("Authorization") != "Bearer owned-environment-capability" || r.Header.Get("X-Kabiro-Project-ID") != "proj-alpha" ||
 					r.Header.Get("X-Kabiro-Runtime-Actor-UID") != "bda5f2f0-5ef7-4e8d-92d4-167c8397ad31" || r.Header.Get("X-Kabiro-Runtime-Container") != "database" {
 					t.Error("environment read changed authority/identity")
 					w.WriteHeader(403)
@@ -410,10 +411,14 @@ func TestRuntimeEnvironmentRetriesOnlyTransientReadFailuresThroughTLSProxy(t *te
 					return
 				}
 				ver := uint64(3)
+				expected := uint64(3)
 				if sc.name == "wrong-version" {
 					ver++
 				}
-				json.NewEncoder(w).Encode(runtimeEnvironment{Version: ver, Bundle: environmentBundle{Variables: []environmentVariable{{Name: "API_KEY", Value: "owned-value", Runtime: true}}}})
+				json.NewEncoder(w).Encode(runtimeEnvironmentByActorResponse{
+					Environment: procutil.RuntimeEnvironment{Version: ver, Bundle: procutil.EnvironmentBundle{Variables: []procutil.EnvironmentVariable{{Name: "API_KEY", Value: "owned-value", Runtime: true}}}},
+					Assignment:  protocol.Assignment{EnvironmentVersion: &expected},
+				})
 			}))
 			defer target.Close()
 			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -491,83 +496,28 @@ func TestSourceGitKeepsPublicTrustWithoutCredentialLeaks(t *testing.T) {
 	for k, v := range map[string]string{"GIT_SSL_CAINFO": "/owned/admitted-ca", "GIT_SSL_NO_VERIFY": "true", "DOCKER_AUTH_CONFIG": "private-registry-credentials", "KABIRO_CONNECTOR_TOKEN": "private-parent-capability"} {
 		t.Setenv(k, v)
 	}
-	env := strings.Join(hardenedGitCommand(t.Context(), "", nil, "ls-remote", "https://forge.kabiro/project.git").Env, "\n")
+	env := strings.Join(gitops.HardenedGitCommand(t.Context(), "", nil, "ls-remote", "https://forge.kabiro/project.git").Env, "\n")
 	check(t, strings.Contains(env, "GIT_SSL_CAINFO=/owned/admitted-ca"), "Source Git discarded public trust")
 	for _, f := range []string{"GIT_SSL_NO_VERIFY=", "DOCKER_AUTH_CONFIG=", "KABIRO_CONNECTOR_TOKEN=", "private-"} {
 		checkf(t, !strings.Contains(env, f), "Source Git inherited %s", f)
 	}
 }
 
-func TestNativeProjectEntryKeepsOnlyItsOwnExecutionAuthority(t *testing.T) {
-	entry := nativeProjectServiceFixture()
-	encode := func(v nativeProject) string { b, err := json.Marshal(v); must(t, err); return string(b) }
-	_, err := decodeNativeProject(encode(entry))
-	must(t, err)
-	for _, mutate := range []func(*nativeProject){
-		func(p *nativeProject) { p.ChildToken = "must-not-reach-service" },
-		func(p *nativeProject) { p.Assignment.RepositoryURL = "https://kabiro.example/private-source" },
-		func(p *nativeProject) { p.Assignment.ControlURL = "ws://kabiro.example/internal/runtime-connect" },
-		func(p *nativeProject) { p.Assignment.EnvironmentVersion = nil },
-		func(p *nativeProject) { p.Assignment.WorkspaceFolder = "/another-container" },
-		func(p *nativeProject) { p.Container = "../work" },
-		func(p *nativeProject) { p.Command = nil },
-		func(p *nativeProject) { p.Command = []string{"postgres", "\x00"} },
-	} {
-		cur := entry
-		mutate(&cur)
-		_, err := decodeNativeProject(encode(cur))
-		check(t, err != nil, "foreign or invalid service authority accepted")
-	}
-	_, err = decodeNativeProject(encode(entry) + " {}")
-	check(t, err != nil, "trailing bootstrap data accepted")
-	work := entry
-	work.Container, work.Command, work.ChildToken, work.Assignment = "work", nil, "owned-child", validAssignment()
-	work.Assignment.ControlURL, work.Assignment.EnvironmentVersion = entry.Assignment.ControlURL, entry.Assignment.EnvironmentVersion
-	_, err = decodeNativeProject(encode(work))
-	must(t, err)
-}
-
-func TestNativeProjectWaitsForItsExactSourceAdmissionWithoutCredentials(t *testing.T) {
-	entry := nativeProjectServiceFixture()
-	const actorUID = "bda5f2f0-5ef7-4e8d-92d4-167c8397ad31"
-	var calls atomic.Int32
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/internal/runtime-environment/owned-attempt" ||
-			r.Header.Get("Authorization") != "Bearer owned-entry" || r.Header.Get("X-Kabiro-Runtime-Generation") != "2" ||
-			r.Header.Get("X-Kabiro-Runtime-Actor-UID") != actorUID || r.Header.Get("X-Kabiro-Runtime-Container") != "database" {
-			t.Error("native entry lost Actor/container binding")
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		if calls.Add(1) == 1 {
-			w.WriteHeader(http.StatusConflict)
-			return
-		}
-		json.NewEncoder(w).Encode(runtimeEnvironment{Version: 7, Bundle: environmentBundle{Variables: []environmentVariable{{Name: "DATABASE_URL", Value: "owned-runtime", Runtime: true}}}})
-	}))
-	defer srv.Close()
-	entry.Assignment.ControlURL = strings.Replace(srv.URL, "https://", "wss://", 1) + "/internal/runtime-connect"
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	got, err := readNativeProjectEnvironment(ctx, entry, actorUID, srv.Client())
-	checkf(t, err == nil && calls.Load() == 2 && len(got.Bundle.Variables) == 1, "native admission mismatch: %+v %v", got, err)
-}
-
 func TestNativeProjectRejectsNonRuntimeAndTransportAuthority(t *testing.T) {
 	entry := nativeProjectServiceFixture()
 	for _, body := range []string{
-		`{"version":7,"bundle":{"variables":[{"name":"DISABLED","value":"secret","runtime":false}]}}`,
-		`{"version":7,"bundle":{"variables":[{"name":"HTTPS_PROXY","value":"foreign","runtime":true}]}}`,
-		`{"version":7,"bundle":{"variables":[{"name":"ATE_TOKEN","value":"foreign","runtime":true}]}}`,
-		`{"version":7,"bundle":{"variables":[{"name":"APP_TOKEN","value":"owned","runtime":true,"verification":false,"build":false}]}}`,
-		`{"version":7,"bundle":{"variables":[],"registries":[]}}`,
+		`{"environment":{"version":7,"bundle":{"variables":[{"name":"DISABLED","value":"secret","runtime":false}]}},"assignment":{"environmentVersion":7}}`,
+		`{"environment":{"version":7,"bundle":{"variables":[{"name":"HTTPS_PROXY","value":"foreign","runtime":true}]}},"assignment":{"environmentVersion":7}}`,
+		`{"environment":{"version":7,"bundle":{"variables":[{"name":"ATE_TOKEN","value":"foreign","runtime":true}]}},"assignment":{"environmentVersion":7}}`,
+		`{"environment":{"version":7,"bundle":{"variables":[{"name":"APP_TOKEN","value":"owned","runtime":true,"verification":false,"build":false}]}},"assignment":{"environmentVersion":7}}`,
+		`{"environment":{"version":7,"bundle":{"variables":[],"registries":[]}},"assignment":{"environmentVersion":7}}`,
 	} {
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.Write([]byte(body))
 		}))
-		entry.Assignment.ControlURL = strings.Replace(srv.URL, "https://", "wss://", 1)
-		_, err := readNativeProjectEnvironment(t.Context(), entry, "bda5f2f0-5ef7-4e8d-92d4-167c8397ad31", srv.Client())
+		entry.ControlURL = strings.Replace(srv.URL, "https://", "wss://", 1)
+		_, err := readNativeProjectEnvironmentByActor(t.Context(), entry, "bda5f2f0-5ef7-4e8d-92d4-167c8397ad31", srv.Client())
 		srv.Close()
 		check(t, err != nil, "Project received non-runtime or retired authority")
 	}
@@ -587,9 +537,12 @@ func TestNativeProjectV2DecodeAndDynamicByActorEnvironment(t *testing.T) {
 	for _, bad := range []struct {
 		name, raw string
 	}{
+		{"retired-v1", `{"version":1,"projectId":"proj-alpha","container":"work","controlUrl":"wss://kabiro.example/internal/runtime-connect","entryToken":"tok","workspaceFolder":"/workspace/project"}`},
 		{"unsupported-version", `{"version":3,"projectId":"proj-alpha","container":"work","controlUrl":"wss://kabiro.example/internal/runtime-connect","entryToken":"tok","workspaceFolder":"/workspace/project"}`},
 		{"unknown-v1-field-in-v2", `{"version":2,"projectId":"proj-alpha","container":"work","controlUrl":"wss://kabiro.example/internal/runtime-connect","entryToken":"tok","workspaceFolder":"/workspace/project","childToken":"forbidden"}`},
 		{"public-ws-scheme", `{"version":2,"projectId":"proj-alpha","container":"work","controlUrl":"ws://kabiro.example/internal/runtime-connect","entryToken":"tok","workspaceFolder":"/workspace/project"}`},
+		{"invalid-container", `{"version":2,"projectId":"proj-alpha","container":"../work","controlUrl":"wss://kabiro.example/internal/runtime-connect","entryToken":"tok","command":["postgres"]}`},
+		{"null-byte-command", `{"version":2,"projectId":"proj-alpha","container":"postgres","controlUrl":"wss://kabiro.example/internal/runtime-connect","entryToken":"tok","command":["postgres","\u0000"]}`},
 		{"work-missing-workspace", `{"version":2,"projectId":"proj-alpha","container":"work","controlUrl":"wss://kabiro.example/internal/runtime-connect","entryToken":"tok"}`},
 		{"work-with-command", `{"version":2,"projectId":"proj-alpha","container":"work","controlUrl":"wss://kabiro.example/internal/runtime-connect","entryToken":"tok","workspaceFolder":"/workspace/project","command":["sh"]}`},
 		{"service-with-prep", `{"version":2,"projectId":"proj-alpha","container":"postgres","controlUrl":"wss://kabiro.example/internal/runtime-connect","entryToken":"tok","command":["postgres"],"preparation":{"command":["echo"]}}`},
@@ -607,8 +560,7 @@ func TestNativeProjectV2DecodeAndDynamicByActorEnvironment(t *testing.T) {
 	a.RepositoryIdentity = "proj-alpha"
 	a.EnvironmentVersion = &envVersion
 	a.WorkspaceFolder = "/workspace/project"
-	a.RemoteWorkspaceFolder = "/workspace/project"
-	a.Processes = []Process{{Name: "app", Command: []string{"bun", "run", "dev"}}}
+	a.Processes = []protocol.Process{{Name: "app", Command: []string{"bun", "run", "dev"}}}
 
 	var calls atomic.Int32
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -625,9 +577,9 @@ func TestNativeProjectV2DecodeAndDynamicByActorEnvironment(t *testing.T) {
 			return
 		}
 		json.NewEncoder(w).Encode(runtimeEnvironmentByActorResponse{
-			Environment: runtimeEnvironment{
+			Environment: procutil.RuntimeEnvironment{
 				Version: envVersion,
-				Bundle:  environmentBundle{Variables: []environmentVariable{{Name: "APP_ENV", Value: "preview", Runtime: true}}},
+				Bundle:  procutil.EnvironmentBundle{Variables: []procutil.EnvironmentVariable{{Name: "APP_ENV", Value: "preview", Runtime: true}}},
 			},
 			Assignment: a,
 			ChildToken: "dynamic-child-token",
@@ -645,7 +597,7 @@ func TestNativeProjectV2DecodeAndDynamicByActorEnvironment(t *testing.T) {
 	// Reject service container receiving a childToken.
 	badSvcSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		json.NewEncoder(w).Encode(runtimeEnvironmentByActorResponse{
-			Environment: runtimeEnvironment{Version: 1},
+			Environment: procutil.RuntimeEnvironment{Version: 1},
 			ChildToken:  "forbidden-service-child-token",
 		})
 	}))

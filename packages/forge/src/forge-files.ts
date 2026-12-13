@@ -1,12 +1,12 @@
 import { z } from "zod";
 import type { BranchState, ForgeRepository } from "./contracts";
 import {
+  branchProtectionPath,
   encodeRepoFilePath,
-  ForgeAmbiguousWriteError,
+  ensureBranchProtection,
   ForgeConflictError,
   type ForgeTransport,
   hasInvalidRelativePath,
-  isAmbiguousError,
   isNotFound,
   nonEmpty,
   nonNegInt,
@@ -16,6 +16,7 @@ import {
   repositoryPath,
   segment,
   sha,
+  splitProtectedPatterns,
   VERIFICATION_WORKFLOW_PATH,
 } from "./forge-http";
 
@@ -48,7 +49,7 @@ function isLastTreePage(
   return total !== undefined ? entriesSize === total : value.tree.length < 1000;
 }
 
-const IMMUTABLE_SHA_RE = /^[0-9a-f]{40}$/i;
+const IMMUTABLE_SHA_RE = /^[0-9a-f]{40}$/;
 const OPTIONAL_FILE_CACHE_MAX = 512;
 const LIST_FILES_CACHE_MAX = 64;
 const DEFAULT_BRANCH_CACHE_MAX = 64;
@@ -71,8 +72,10 @@ function lruSet<V>(cache: Map<string, V>, key: string, value: V, max: number): v
 }
 
 export function createForgeFiles(transport: ForgeTransport) {
-  const optionalFileCache = new Map<string, string | null>();
+  const fileContentCache = new Map<string, string | null>();
   const listFilesCache = new Map<string, readonly { path: string; sha: string; size: number }[]>();
+  const fileCacheKey = (repository: ForgeRepository, path: string, ref: string) =>
+    `${repository.owner}/${repository.name}@${ref}:${path}`;
 
   async function getFileInfo(repository: ForgeRepository, path: string, ref: string) {
     const value = await transport.parse(
@@ -130,19 +133,30 @@ export function createForgeFiles(transport: ForgeTransport) {
 
   return {
     getFileInfo,
-    getFile: async (repository: ForgeRepository, path: string, ref: string) =>
-      (await getFileInfo(repository, path, ref)).content,
+    getFile: async (repository: ForgeRepository, path: string, ref: string) => {
+      const cacheable = IMMUTABLE_SHA_RE.test(ref);
+      const cacheKey = cacheable ? fileCacheKey(repository, path, ref) : "";
+      if (cacheable) {
+        const cached = lruGet(fileContentCache, cacheKey);
+        if (cached.hit && cached.value !== null) return cached.value;
+      }
+      const content = (await getFileInfo(repository, path, ref)).content;
+      if (cacheable) lruSet(fileContentCache, cacheKey, content, OPTIONAL_FILE_CACHE_MAX);
+      return content;
+    },
     getOptionalFile: async (repository: ForgeRepository, path: string, ref: string) => {
       const cacheable = IMMUTABLE_SHA_RE.test(ref);
-      const cacheKey = cacheable ? `${repository.owner}/${repository.name}@${ref}:${path}` : "";
+      const cacheKey = cacheable ? fileCacheKey(repository, path, ref) : "";
       if (cacheable) {
-        const cached = lruGet(optionalFileCache, cacheKey);
+        const cached = lruGet(fileContentCache, cacheKey);
         if (cached.hit) return cached.value;
       }
       const value = await nullOnNotFound(
         async () => (await getFileInfo(repository, path, ref)).content,
       );
-      if (cacheable) lruSet(optionalFileCache, cacheKey, value, OPTIONAL_FILE_CACHE_MAX);
+      if (cacheable && value !== null) {
+        lruSet(fileContentCache, cacheKey, value, OPTIONAL_FILE_CACHE_MAX);
+      }
       return value;
     },
     async listFiles(repository: ForgeRepository, commitSha: string) {
@@ -204,8 +218,6 @@ const repositoryResponse = z.looseObject({
   default_branch: nonEmpty,
   owner: ownerLoginSchema,
 });
-const splitProtectedPatterns = (patterns: string | undefined) =>
-  (patterns ?? "").split(";").filter(Boolean);
 
 export function createForgeBranches(transport: ForgeTransport) {
   const defaultBranchCache = new Map<string, { value: BranchState; expiresAt: number }>();
@@ -238,16 +250,16 @@ export function createForgeBranches(transport: ForgeTransport) {
     ): Promise<BranchState> {
       const key = `${repository.owner}/${repository.name}`;
       const now = Date.now();
-      const cached = defaultBranchCache.get(key);
-      if (cached && cached.expiresAt > now) return cached.value;
+      const cached = lruGet(defaultBranchCache, key);
+      if (cached.hit && cached.value.expiresAt > now) return { ...cached.value.value };
       const inflight = defaultBranchInflight.get(key);
-      if (inflight) return inflight;
+      if (inflight) return inflight.then((b) => ({ ...b }));
       const promise = getDefaultBranch(repository)
         .then((branch) => {
           lruSet(
             defaultBranchCache,
             key,
-            { value: branch, expiresAt: Date.now() + ttlMs },
+            { value: { ...branch }, expiresAt: Date.now() + ttlMs },
             DEFAULT_BRANCH_CACHE_MAX,
           );
           return branch;
@@ -256,7 +268,7 @@ export function createForgeBranches(transport: ForgeTransport) {
           defaultBranchInflight.delete(key);
         });
       defaultBranchInflight.set(key, promise);
-      return promise;
+      return promise.then((b) => ({ ...b }));
     },
     async ensureBranch(repository: ForgeRepository, branch: string, startSha: string) {
       const existing = await getBranch(repository, branch);
@@ -292,54 +304,40 @@ export function createForgeBranches(transport: ForgeTransport) {
       branch: string,
       protectWorkflow = true,
     ) {
-      const path = `${repositoryPath(repository)}/branch_protections`;
-      const endpoint = `${path}/${segment(branch)}`;
       const protection = z.object({
         rule_name: z.literal(branch),
         enable_push: z.literal(false),
         protected_file_patterns: z.string().optional(),
       });
-      const confirm = (value: unknown) => {
-        const observed = protection.safeParse(value);
-        if (
-          !observed.success ||
-          (protectWorkflow &&
-            !splitProtectedPatterns(observed.data.protected_file_patterns).includes(
-              VERIFICATION_WORKFLOW_PATH,
-            ))
-        )
-          throw new ForgeConflictError("Default branch protection was not confirmed");
-        return value;
-      };
-      try {
-        return confirm(await transport.json(endpoint));
-      } catch (error) {
-        if (!isNotFound(error)) throw error;
-      }
-      try {
-        return confirm(
-          await transport.jsonBody(path, "POST", {
+      return ensureBranchProtection({
+        repository,
+        branch,
+        updateExisting: false,
+        ambiguousMessage: "Branch protection outcome is unknown",
+        read: (endpoint) => nullOnNotFound(() => transport.json(endpoint)),
+        write: (method, target) =>
+          transport.jsonBody(target, method, {
             rule_name: branch,
             enable_push: false,
             enable_status_check: false,
             protected_file_patterns: protectWorkflow ? VERIFICATION_WORKFLOW_PATH : "",
           }),
-        );
-      } catch (error) {
-        // Forgejo can report a concurrent identical create as 403, not only
-        // 422. Observe once before classifying the failed response.
-        try {
-          return confirm(await transport.json(endpoint));
-        } catch {
-          // Missing, denied or lost readback cannot confirm the intended write.
-        }
-        if (isAmbiguousError(error))
-          throw new ForgeAmbiguousWriteError("Branch protection outcome is unknown");
-        throw error;
-      }
+        confirm(value) {
+          const observed = protection.safeParse(value);
+          if (
+            !observed.success ||
+            (protectWorkflow &&
+              !splitProtectedPatterns(observed.data.protected_file_patterns).includes(
+                VERIFICATION_WORKFLOW_PATH,
+              ))
+          )
+            throw new ForgeConflictError("Default branch protection was not confirmed");
+          return value;
+        },
+      });
     },
     async protectSetupWorkflow(repository: ForgeRepository, branch: string) {
-      const endpoint = `${repositoryPath(repository)}/branch_protections/${segment(branch)}`;
+      const endpoint = branchProtectionPath(repository, branch);
       const value = await transport.parse(
         endpoint,
         z.looseObject({ enable_push: z.boolean(), protected_file_patterns: z.string().optional() }),

@@ -1,5 +1,15 @@
-export { createAgentTurnAuthority, validateTurnExecutionIn } from "./authority";
-export { currentAuthorityIn, lockTurnChangeIn, offloadTurnMetaBlobs } from "./turn-store-coding";
+export {
+  createAgentTurnAuthority,
+  startLeaseRenewal,
+  validateTurnExecutionIn,
+} from "./authority";
+export {
+  activeBuildTurnPredicate,
+  assertActiveBuildTurnIn,
+  currentAuthorityIn,
+  lockTurnChangeIn,
+  offloadTurnMetaBlobs,
+} from "./turn-store-coding";
 export {
   assertOutcomeSummary,
   type Database,

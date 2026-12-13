@@ -178,7 +178,6 @@ for (const [name, prompt, history, research, dependencies, verify] of cases)
               id: crypto.randomUUID(),
               revision: 1,
               digest: "a".repeat(64),
-              published: true,
               content: requirementsInterviewSkill,
             },
           ],

@@ -470,6 +470,24 @@ export async function readResearch(
   });
 }
 
+export function createGuardedToolReader(
+  scope: { authorize(): Promise<void>; signal: AbortSignal },
+  maxChars?: number,
+) {
+  return async <T>(read: () => Promise<T>) => {
+    scope.signal.throwIfAborted();
+    await scope.authorize();
+    const result = await read();
+    scope.signal.throwIfAborted();
+    await scope.authorize();
+    const serialized = JSON.stringify(result);
+    return {
+      content: maxChars === undefined ? serialized : serialized.slice(0, maxChars),
+      isError: false,
+    };
+  };
+}
+
 /**
  * Build reads the same authorized sources as Project research, without calling
  * another model or receiving database/provider credentials. Scope is server-owned.
@@ -484,14 +502,7 @@ export function projectResearchTools(
     discoveredAttachments?: (ids: string[]) => Promise<void>;
   },
 ): MCPSourceTool[] {
-  const guarded = async <T>(read: () => Promise<T>) => {
-    scope.signal.throwIfAborted();
-    await scope.authorize();
-    const result = await read();
-    scope.signal.throwIfAborted();
-    await scope.authorize();
-    return { content: JSON.stringify(result), isError: false };
-  };
+  const guarded = createGuardedToolReader(scope);
   return [
     {
       name: "search_project",

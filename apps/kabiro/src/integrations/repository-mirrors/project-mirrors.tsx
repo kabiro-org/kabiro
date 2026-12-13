@@ -1,39 +1,28 @@
-import { createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { createSignal, For, Show, untrack } from "solid-js";
 import type { RepositoryMirror, RepositoryMirrorView } from "#domain/project";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import {
-  acknowledgeRepositoryMirrorOperation,
   createRepositoryMirror,
   getRepositoryMirrors,
   removeRepositoryMirror,
   syncRepositoryMirrors,
-} from "../../platform/server-functions/repository-mirrors";
+} from "../../platform/server-functions/integrations";
 import { serverCall } from "../../platform/server-functions/result";
-import { plainErrorMessage } from "../../shared/command-error";
+import { createSettingsAction, readableSettingsError } from "../../shared/settings-action";
 import { MirrorAddForm, MirrorTargetCard } from "./mirror-form";
-import {
-  clearMirrorToken,
-  confirmingRemoteName,
-  emptyMirrorDraft,
-  isMirrorBusy,
-  type MirrorActionState,
-  type MirrorDraftState,
-  mirrorActionError,
-  mirrorActionNotice,
-} from "./mirror-state";
+import { clearMirrorToken, emptyMirrorDraft, type MirrorDraftState } from "./mirror-state";
 
 export function ProjectMirrors(props: { projectID: string; active: boolean }) {
-  const [action, setAction] = createSignal<MirrorActionState>({ kind: "idle" });
+  const action = createSettingsAction({
+    fallbackError: t("settingsOps.mirrorOperationUnconfirmed"),
+  });
+  const [syncing, setSyncing] = createSignal(false);
+  const [confirmingRemote, setConfirmingRemote] = createSignal<string>();
   const [draft, setDraft] = createSignal<MirrorDraftState>(emptyMirrorDraft());
   let targetInput: HTMLInputElement | undefined;
   let addButton: HTMLButtonElement | undefined;
   let syncButton: HTMLButtonElement | undefined;
-  let disposed = false;
-
-  onCleanup(() => {
-    disposed = true;
-  });
 
   const query = createLiveQuery<RepositoryMirrorView>({
     scope: () => (props.active && props.projectID ? props.projectID : undefined),
@@ -42,18 +31,15 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
     fetch: (projectID, signal) =>
       serverCall(getRepositoryMirrors({ data: [projectID], ...(signal ? { signal } : {}) })),
     fallbackError: t("settingsOps.mirrorStatusUnavailable"),
-    formatError: (cause) =>
-      cause instanceof Error
-        ? plainErrorMessage(cause.message)
-        : t("settingsOps.mirrorStatusUnavailable"),
+    formatError: (cause) => readableSettingsError(cause, t("settingsOps.mirrorStatusUnavailable")),
     onSuccess: (current) => {
       if (current.mirrors.length && !untrack(draft).open) setDraft(clearMirrorToken);
     },
   });
   const view = query.data;
-  const busy = () => isMirrorBusy(action()) || query.loading();
-  const error = () => mirrorActionError(action()) || query.error();
-  const notice = () => mirrorActionNotice(action());
+  const busy = () => action.busy() || query.loading();
+  const error = () => action.error() || query.error();
+  const notice = action.notice;
 
   createChangeEffect(
     () => props.active,
@@ -65,57 +51,51 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
   createChangeEffect(
     () => props.projectID,
     () => {
-      setAction({ kind: "idle" });
+      action.reset();
+      setConfirmingRemote(undefined);
       setDraft(emptyMirrorDraft());
     },
     { defer: true },
   );
 
   async function load() {
-    if (busy() || disposed) return;
-    setAction({ kind: "idle" });
+    if (busy() || action.disposed()) return;
+    action.reset();
+    setConfirmingRemote(undefined);
     await query.reload();
   }
 
   async function runCommand(
-    pendingState: Extract<
-      MirrorActionState,
-      { kind: "syncing" | "acknowledging" | "adding" | "removing" }
-    >,
+    kind: "syncing" | "adding" | "removing",
     run: () => Promise<RepositoryMirrorView>,
     message: string,
     onSuccess?: () => void,
+    removingRemote?: string,
   ) {
-    if (busy() || disposed) return;
+    if (busy() || action.disposed()) return;
     const targetProjectID = props.projectID;
-    setAction(pendingState);
-    try {
-      const result = await run();
-      if (!disposed && untrack(() => props.projectID) === targetProjectID) {
-        query.mutate(result);
-        setAction({ kind: "idle", notice: message });
-        onSuccess?.();
-      }
-    } catch (cause) {
-      if (!disposed && untrack(() => props.projectID) === targetProjectID) {
-        const messageText =
-          cause instanceof Error
-            ? plainErrorMessage(cause.message)
-            : t("settingsOps.mirrorOperationUnconfirmed");
-        setAction(
-          pendingState.kind === "removing"
-            ? {
-                kind: "confirming-remove",
-                remoteName: pendingState.remoteName,
-                error: messageText,
-              }
-            : { kind: "idle", error: messageText },
-        );
-      }
-    } finally {
-      // Do not retain a credential in a hidden or failed form.
-      setDraft(clearMirrorToken);
-    }
+    if (kind === "syncing") setSyncing(true);
+    if (kind === "removing") setConfirmingRemote(removingRemote);
+    else setConfirmingRemote(undefined);
+    await action.run(
+      async () => {
+        const result = await run();
+        if (!action.disposed() && untrack(() => props.projectID) === targetProjectID) {
+          query.mutate(result);
+          setConfirmingRemote(undefined);
+          onSuccess?.();
+        }
+      },
+      {
+        notice: message,
+        isCurrent: () => untrack(() => props.projectID) === targetProjectID,
+        onFinally: () => {
+          if (kind === "syncing") setSyncing(false);
+          // Do not retain a credential in a hidden or failed form.
+          setDraft(clearMirrorToken);
+        },
+      },
+    );
   }
 
   function create(event: SubmitEvent) {
@@ -123,7 +103,7 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
     const current = draft();
     if (!current.token || !current.confirmed) return;
     void runCommand(
-      { kind: "adding" },
+      "adding",
       () =>
         serverCall(
           createRepositoryMirror({
@@ -149,7 +129,7 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
 
   function remove(mirror: RepositoryMirror) {
     return runCommand(
-      { kind: "removing", remoteName: mirror.remoteName },
+      "removing",
       () =>
         serverCall(
           removeRepositoryMirror({
@@ -164,6 +144,8 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
           }),
         ),
       t("settingsOps.mirrorRemovedNotice"),
+      undefined,
+      mirror.remoteName,
     );
   }
 
@@ -178,7 +160,7 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
             ref={addButton}
             type="button"
             class="quiet-button"
-            disabled={busy() || Boolean(view()?.pending)}
+            disabled={busy()}
             onClick={() => {
               setDraft((current) => ({ ...current, open: true }));
               queueMicrotask(() => targetInput?.focus());
@@ -200,10 +182,10 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
             ref={syncButton}
             type="button"
             class={!draft().open ? "primary-button" : "quiet-button"}
-            disabled={busy() || draft().open || Boolean(view()?.pending)}
+            disabled={busy() || draft().open}
             onClick={() =>
               void runCommand(
-                { kind: "syncing" },
+                "syncing",
                 () =>
                   serverCall(
                     syncRepositoryMirrors({
@@ -214,9 +196,7 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
               )
             }
           >
-            {action().kind === "syncing"
-              ? t("settingsOps.mirrorSyncing")
-              : t("settingsOps.mirrorSyncNowBtn")}
+            {syncing() ? t("settingsOps.mirrorSyncing") : t("settingsOps.mirrorSyncNowBtn")}
           </button>
         </Show>
       </fieldset>
@@ -238,33 +218,6 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
       >
         {(current) => (
           <>
-            <Show when={current().pending}>
-              {(pending) => (
-                <div>
-                  <p role="status">{t("settingsOps.mirrorPendingStatus")}</p>
-                  <p>{t("settingsOps.mirrorPendingHelp")}</p>
-                  <button
-                    type="button"
-                    class="quiet-button"
-                    disabled={busy()}
-                    onClick={() =>
-                      void runCommand(
-                        { kind: "acknowledging" },
-                        () =>
-                          serverCall(
-                            acknowledgeRepositoryMirrorOperation({
-                              data: [props.projectID, { commandID: pending().commandID }],
-                            }),
-                          ),
-                        t("settingsOps.mirrorAcknowledgedNotice"),
-                      )
-                    }
-                  >
-                    {t("settingsOps.mirrorKeepObservedBtn")}
-                  </button>
-                </div>
-              )}
-            </Show>
             <Show
               when={current().mirrors.length}
               fallback={<p>{t("settingsOps.mirrorNoneConfigured")}</p>}
@@ -274,23 +227,10 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
                   {(mirror) => (
                     <MirrorTargetCard
                       mirror={mirror}
-                      confirming={confirmingRemoteName(action()) === mirror.remoteName}
+                      confirming={confirmingRemote() === mirror.remoteName}
                       busy={busy()}
-                      onStartRemove={() =>
-                        setAction((state) => ({
-                          kind: "confirming-remove",
-                          remoteName: mirror.remoteName,
-                          notice: mirrorActionNotice(state) || undefined,
-                          error: mirrorActionError(state) || undefined,
-                        }))
-                      }
-                      onCancelRemove={() =>
-                        setAction((state) => ({
-                          kind: "idle",
-                          notice: mirrorActionNotice(state) || undefined,
-                          error: mirrorActionError(state) || undefined,
-                        }))
-                      }
+                      onStartRemove={() => setConfirmingRemote(mirror.remoteName)}
+                      onCancelRemove={() => setConfirmingRemote(undefined)}
                       onConfirmRemove={() => void remove(mirror)}
                     />
                   )}
@@ -301,7 +241,6 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
               <MirrorAddForm
                 draft={draft()}
                 busy={busy()}
-                pending={Boolean(current().pending)}
                 canCancel={Boolean(current().mirrors.length)}
                 targetRef={(element) => {
                   targetInput = element;

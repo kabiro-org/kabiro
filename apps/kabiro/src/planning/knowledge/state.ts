@@ -10,7 +10,7 @@ import {
   getRepositoryDocuments,
   saveKnowledgePage,
   searchKnowledge,
-} from "../../platform/server-functions/knowledge";
+} from "../../platform/server-functions/planning";
 import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
@@ -157,9 +157,7 @@ export function createKnowledgeState(options: {
     drafts,
     pages,
     page,
-    loading: () =>
-      pages.completeness() !== "complete" ||
-      Boolean(selectedPageID() && page.completeness() !== "complete"),
+    loading: () => pages.loading() || Boolean(selectedPageID() && page.loading()),
     selectedPageID,
     documents,
     document,

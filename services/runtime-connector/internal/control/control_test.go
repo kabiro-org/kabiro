@@ -40,8 +40,8 @@ func must(t testing.TB, err error) {
 func validAssignment() protocol.Assignment {
 	return protocol.Assignment{
 		Version: protocol.AssignmentVersion, RuntimeAttemptID: "runtime-test", Generation: 1,
-		WorkspaceFolder: "/workspace/outer", RemoteWorkspaceFolder: "/workspace/project",
-		RepositoryURL: "file:///kabiro/source/project.bundle", RepositoryIdentity: "20e65e28-8bad-4c05-a063-3b629808d549",
+		WorkspaceFolder: "/workspace/outer",
+		RepositoryURL:   "file:///kabiro/source/project.bundle", RepositoryIdentity: "20e65e28-8bad-4c05-a063-3b629808d549",
 		Revision: "main", ActorTemplatePath: ".devcontainer/devcontainer.json",
 		ControlURL: "wss://kabiro.example.test/runtime/connect",
 		Channels:   []protocol.Channel{{Name: "app", Kind: "app", Target: "http://127.0.0.1:4300", HealthPath: "/health"}},

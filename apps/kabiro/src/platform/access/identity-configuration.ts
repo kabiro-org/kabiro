@@ -11,15 +11,15 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import { accountAccess, authSession, installationSetting } from "#db/schema";
 import {
   type IdentityConfiguration,
+  type IdentityConfigurationView,
   identityConfiguration,
-  identityConfigurationView,
   identityConfigurationWrite,
   identityMetadata,
 } from "#domain/identity";
 import { CommandError } from "../../shared/command-error";
 import { createOpenBaoKV } from "../secrets/openbao";
 import { logFailure } from "../server/failure-log";
-import { requireActiveAccountIn } from "./authority";
+import { requireActiveAccountIn, requireSystemManagerIn } from "./authority";
 
 const IDENTITY_CONFIGURATION_KEY = "identity_configuration";
 const IDENTITY_CANDIDATES_KEY = "identity_configuration_candidates";
@@ -307,6 +307,25 @@ export function createIdentityConfiguration(
     }
     return active.auth.handler(request);
   }
+  type ActiveAuth = ReturnType<typeof createKabiroAuth>;
+  async function withActive<T>(run: (auth: ActiveAuth) => T | Promise<T>): Promise<T> {
+    await refresh();
+    return run(active);
+  }
+  function delegate<
+    K extends {
+      [P in keyof ActiveAuth]: ActiveAuth[P] extends (...args: never[]) => unknown ? P : never;
+    }[keyof ActiveAuth],
+  >(method: K) {
+    return (...args: Parameters<ActiveAuth[K]>): Promise<Awaited<ReturnType<ActiveAuth[K]>>> =>
+      withActive((auth) =>
+        (
+          auth[method] as (
+            ...inner: Parameters<ActiveAuth[K]>
+          ) => Promise<Awaited<ReturnType<ActiveAuth[K]>>>
+        )(...args),
+      );
+  }
   return {
     async bootstrap() {
       await active.bootstrap();
@@ -331,61 +350,21 @@ export function createIdentityConfiguration(
       }
       return response;
     },
-    session: async (request: Request) => {
-      await refresh();
-      return active.session(request);
-    },
-    mcpDiscovery: async () => {
-      await refresh();
-      return active.mcpDiscovery();
-    },
-    mcpResourceMetadata: async () => {
-      await refresh();
-      return active.mcpResourceMetadata();
-    },
-    mcpSession: async (request: Request) => {
-      await refresh();
-      return active.mcpSession(request);
-    },
-    mcpConsentDetails: async (request: Request, query: string) => {
-      await refresh();
-      return active.mcpConsentDetails(request, query);
-    },
-    mcpConsent: async (request: Request, query: string, accept: boolean, work: boolean) => {
-      await refresh();
-      return active.mcpConsent(request, query, accept, work);
-    },
-    requireFresh: async (request: Request) => {
-      await refresh();
-      return active.requireFresh(request);
-    },
-    ensureForgeClient: async (headers: Headers, redirectURI: string) => {
-      await refresh();
-      return active.ensureForgeClient(headers, redirectURI);
-    },
-    discovery: async () => {
-      await refresh();
-      return active.discovery();
-    },
-    createManagedUser: async (input: { name: string; email: string; password: string }) => {
-      await refresh();
-      return active.createManagedUser(input);
-    },
-    changePassword: async (
-      userID: string,
-      sessionID: string,
-      input: { currentPassword: string; newPassword: string; confirmPassword: string },
-    ) => {
-      await refresh();
-      return active.changePassword(userID, sessionID, input);
-    },
+    session: delegate("session"),
+    mcpDiscovery: delegate("mcpDiscovery"),
+    mcpResourceMetadata: delegate("mcpResourceMetadata"),
+    mcpSession: delegate("mcpSession"),
+    mcpConsentDetails: delegate("mcpConsentDetails"),
+    mcpConsent: delegate("mcpConsent"),
+    requireFresh: delegate("requireFresh"),
+    ensureForgeClient: delegate("ensureForgeClient"),
+    discovery: delegate("discovery"),
+    createManagedUser: delegate("createManagedUser"),
+    changePassword: delegate("changePassword"),
     get policy(): IdentityPolicyStatus {
       return active.policy;
     },
-    async currentPolicy(): Promise<IdentityPolicyStatus> {
-      await refresh();
-      return active.policy;
-    },
+    currentPolicy: () => withActive((auth) => auth.policy),
     async view(userID: string) {
       await database.client.begin((sql) => manager(sql, userID));
       await refresh(true);
@@ -405,12 +384,14 @@ export function createIdentityConfiguration(
         .filter((row) => row.createdBy === userID && row.state === "saved")
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
         .slice(0, MAX_SAVED_CANDIDATES);
-      return identityConfigurationView.parse({
+      return {
         version: activeVersion,
-        ...metadata,
+        mode: metadata.mode,
+        sessionDays: metadata.sessionDays,
         issuer: metadata.issuer ?? null,
         clientID: metadata.clientID ?? null,
         domain: metadata.domain ?? null,
+        directoryEnabled: metadata.directoryEnabled,
         storeConfigured: secrets.configured,
         candidates: rows.map((row) => ({
           commandID: row.id,
@@ -419,9 +400,10 @@ export function createIdentityConfiguration(
           state: row.state,
           tested: row.tested,
         })),
-      });
+      } satisfies IdentityConfigurationView;
     },
     async save(userID: string, value: z.output<typeof identityConfigurationWrite>) {
+      await requireSystemManagerIn(database.client, userID, undefined, false);
       const input = identityConfigurationWrite.parse(value);
       if (input.configuration.issuer) {
         const url = new URL(input.configuration.issuer);
@@ -494,6 +476,7 @@ export function createIdentityConfiguration(
       return this.view(userID);
     },
     async activate(userID: string, commandID: string) {
+      await requireSystemManagerIn(database.client, userID, undefined, false);
       const row = await setup(commandID);
       const configuration = await stored(row);
       // Build the native configuration before publishing its exact identity.

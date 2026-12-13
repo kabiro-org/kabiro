@@ -1,6 +1,9 @@
 # Substrate Operator Profile
 
-Kabiro runs all Project Workspaces, Coding turns, Verification, Previews, and isolated Browsers on **pinned official Substrate v1.0.1** (`agent-substrate/substrate`, commit `20778a6dbb01f13024642851bb592bf67c9fec05`) using gVisor (`runsc`) or Cloud Hypervisor microVM workers.
+Kabiro runs all Project Workspaces, Coding turns, Verification, Previews, and isolated Browsers on **pinned official Substrate v1.0.1** (`agent-substrate/substrate`, commit `20778a6dbb01f13024642851bb592bf67c9fec05`).
+
+- **Recommended production runtime**: **Vanilla Substrate `microvm`** (`ateworker-microvm`, [worker-pool.yaml](worker-pool.yaml)) on KVM-enabled Linux nodes (e.g. Azure AKS `Standard_D8ds_v5` / `D16ds_v5` with local NVMe at `/var/lib/ate/snapshots`). Provides **`userfaultfd` demand-paged memory restore** (~1–3 s warm resume even on multi-GB monorepos) and **`virtio-fs` rootfs** (3–5× faster package install & Git I/O), out of the box with no custom worker image or flag wrapper.
+- **Local / non-KVM clusters**: Use `gvisor` (`ateworker-gvisor`) in your `WorkerPool` when running on local Kind or nodes without `/dev/kvm`.
 
 ## Runtime responsibilities
 
@@ -10,12 +13,13 @@ Kabiro runs all Project Workspaces, Coding turns, Verification, Previews, and is
 - **Substrate Control Bridge** (`services/substrate-control`) multiplexes gRPC calls to the Substrate API over a persistent stdio daemon.
 
 After first Source admission, the native Actor remains the canonical Source owner:
-- **Pause** calls synchronous `SuspendActor` (`DURABILITY_MODE_SYNCHRONOUS`) and verifies `durableSnapshot.state=COMPLETED` with fidelity `MEMORY` or `ROOTFS` (never `VOLUMES`).
-- **Resume** restores the original Actor without copying Source or starting AI inference. `ROOTFS` fallback restarts processes/PTYs cleanly while preserving all files.
+- **Pause** calls `SuspendActor` (`DURABILITY_MODE_ASYNCHRONOUS` for fast idle-preempt and ordinary pauses, `DURABILITY_MODE_SYNCHRONOUS` when publishing a shared project base tag via `CreateTag`) and verifies `durableSnapshot` with fidelity `MEMORY` or `ROOTFS` (never `VOLUMES`).
+- **Resume** restores the original Actor without copying Source or starting AI inference (accepting `SNAPSHOT_STORAGE_STATE_PENDING` directly from the local node cache). `ROOTFS` fallback restarts processes/PTYs cleanly while preserving all files.
 
 ## Qualification scope
 
-- **Primary verified product path**: Linux `arm64` Kubernetes cluster with official Substrate v1.0.1, gVisor worker profile, shared multi-replica WorkerPool, and Kabiro's Helm chart.
+- **Recommended production path**: Linux `amd64` or `arm64` Kubernetes cluster (`>= 1.37` on AKS) with official Substrate v1.0.1, **`microvm` (`ateworker-microvm`)** shared multi-replica WorkerPool on KVM + local NVMe nodes, and Kabiro's Helm chart.
+- **Local / non-KVM verified path**: Linux `arm64`/`amd64` Kind or non-KVM cluster with official Substrate v1.0.1, **`gvisor`** WorkerPool, and Kabiro's Helm chart.
 - **Component & packaging checks**: `bun run connector:check` (host + Linux `-race`), `bun run substrate:check` (`-race`), `bun run test:unit`, and `bun run test:controllers` qualify adapters, charts, and controller invariants without requiring a live cluster.
 - **Live native & paid lanes**: Explicitly opt-in via `bun run test:native` and `bun run test:live` using separately owned cluster fixtures; never part of default unit tests.
 
@@ -47,16 +51,8 @@ Use **shared, multi-replica WorkerPools** rather than one WorkerPool per Project
 
 ## Pins and build
 
-- [pins.json](pins.json) pins the official Substrate v1.0.1 commit, Worker/CLI checksums, and gVisor nightly archive SHA256/SHA512 checksums.
-- [internal_flags.json](internal_flags.json) is embedded in `Worker.Dockerfile` (`--tar-timestamp-resolution=nanoseconds` is required for reliable incremental snapshots).
-
-Build and push the pinned worker image for your target architecture (`arm64` or `amd64`):
-
-```sh
-mise exec -- bun --no-env-file scripts/runtime/substrate-profile-command.ts assets "$OUT" "$ARCH"
-mise exec -- bun --no-env-file scripts/runtime/substrate-profile-command.ts verify-assets "$OUT/gvisor.tar.zstd" "$ARCH"
-docker build --platform "linux/$ARCH" -f deploy/substrate/Worker.Dockerfile -t "$REGISTRY/worker:rootfs-ns" .
-docker push "$REGISTRY/worker:rootfs-ns"
-```
+- [pins.json](pins.json) pins the official Substrate v1.0.1 release/commit and the `ateworker-microvm` and `ateworker-gvisor` multi-arch image digests.
+- **Production (`microvm`)**: Use `ghcr.io/agent-substrate/substrate/ateworker-microvm@sha256:c424bf0ca945bf0b4328d40b2709030f56195e90d7a7599a92b74423769111ab` directly ([worker-pool.yaml](worker-pool.yaml)) — vanilla Substrate out of the box, no custom worker image build required.
+- **Fallback (`gvisor` on non-KVM / local Kind)**: Use `ghcr.io/agent-substrate/substrate/ateworker-gvisor@sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a` directly with `sandboxClasses: [{ name: "gvisor" }]` — no custom worker image build required.
 
 Build the unified Actor runtime image (`runtime-host`) with [deploy/runtime-host/Dockerfile](../runtime-host/Dockerfile) (`--target runtime-host`).

@@ -1,6 +1,13 @@
 import { sso } from "@better-auth/sso";
 import { APIError, betterAuth, type DBAdapter, getCurrentAdapter } from "better-auth";
-import { type AuthDatabase, createInstallationBridgedAdapter } from "./adapter-bridge";
+import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { accountAccess, betterAuthSchema } from "#db/schema";
+import {
+  type AuthDatabase,
+  createExternalIdentityStore,
+  reconcileDirectoryAccess,
+  recordIdentitySetupTest,
+} from "./adapter-bridge";
 import { forgeBackchannelOrigin, kabiroForgeIssuer, requireLocalForgeIssuer } from "./forge-issuer";
 import { createOidcMcpHelpers } from "./oidc-mcp";
 import {
@@ -76,14 +83,7 @@ function createBetterAuthInstance(params: {
   cookiePrefix: string;
 }) {
   const { database, policy, baseURL, secret, cookiePrefix } = params;
-  const { databaseAdapter, recordIdentitySetupTest, reconcileDirectoryAccess } =
-    createInstallationBridgedAdapter(database.db);
-  const identityPolicyPlugin = identityPolicy(policy);
-  const {
-    externalIdentity: _externalIdentity,
-    identitySetup: _identitySetup,
-    ...identityPolicySchema
-  } = identityPolicyPlugin.schema ?? {};
+  const externalIdentities = createExternalIdentityStore(database.db);
 
   return betterAuth({
     appName: "Kabiro",
@@ -94,17 +94,27 @@ function createBetterAuthInstance(params: {
       new URL(baseURL).origin,
       ...(policy.provider?.oidcConfig ? [new URL(policy.provider.oidcConfig.issuer).origin] : []),
     ],
-    database: databaseAdapter,
+    database: drizzleAdapter(database.db, {
+      provider: "pg",
+      schema: { ...betterAuthSchema, accountAccess },
+      schemaName: "auth",
+      transaction: true,
+    }),
     logger: { disabled: true },
     plugins: [
-      { ...identityPolicyPlugin, schema: identityPolicySchema },
+      identityPolicy(policy),
       ...kabiroForgeIssuer(database, secret, baseURL, policy),
-      ...directoryProvisioning(policy, reconcileDirectoryAccess),
+      ...directoryProvisioning(policy, {
+        findExternalIdentity: externalIdentities.findExternalIdentity,
+        reconcileAccess: (userId, active, txAdapter) =>
+          reconcileDirectoryAccess(database.db, userId, active, txAdapter),
+      }),
       ...(policy.provider
         ? [
             sso({
               defaultSSO: [policy.provider],
-              resolveUser: (input, context) => resolveIdentity(input, context.database, policy),
+              resolveUser: (input, context) =>
+                resolveIdentity(input, context.database, policy, externalIdentities),
             }),
           ]
         : []),
@@ -113,7 +123,9 @@ function createBetterAuthInstance(params: {
       storeStateStrategy: "database",
       accountLinking: { enabled: false, disableImplicitLinking: true },
     },
-    databaseHooks: createAuthDatabaseHooks(policy, recordIdentitySetupTest),
+    databaseHooks: createAuthDatabaseHooks(policy, (setupCommandID, userId) =>
+      recordIdentitySetupTest(database.db, setupCommandID, userId),
+    ),
     emailAndPassword: {
       enabled: true,
       disableSignUp: true,

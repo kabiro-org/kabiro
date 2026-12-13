@@ -8,6 +8,7 @@ import { createProjectAgentsController } from "../../apps/kabiro/src/agents/stud
 import { createSystemTopologyController } from "../../apps/kabiro/src/coding/system-topology/controller";
 import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
 import { createMonitoringRoutes } from "../../apps/kabiro/src/integrations/monitoring/routes";
+import { seedProjectGraph, withOwnedResource } from "../fixtures/integration-helpers";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 const uid = () => crypto.randomUUID();
@@ -20,7 +21,7 @@ const otlpTraces = (
     resourceSpans: [{ resource: { attributes: resourceAttrs }, scopeSpans: [{ spans }] }],
   });
 
-async function withAgentsDb<T>(
+function withAgentsDb<T>(
   prefix: string,
   run: (ctx: {
     db: ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
@@ -34,52 +35,57 @@ async function withAgentsDb<T>(
     ) => Promise<string>;
   }) => Promise<T>,
 ) {
-  const host = await kabiroProcess(),
-    db = host.connect();
-  const mgr = uid(),
-    pid = uid();
-  const addUser = async (
-    name: string,
-    role?: "developer" | "product-contributor",
-    manage = false,
-  ) => {
-    const id = uid();
-    await db.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${id},${name},${`${id}@agents.test`},true)`;
-    if (role)
-      await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by) VALUES(${pid},${id},${role},${manage},${mgr})`;
-    return id;
-  };
-  try {
-    await db.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${mgr},'Project Manager',${`${mgr}@agents.test`},true)`;
-    await db.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by,desktop_background_key)
-      VALUES(${pid},${`${prefix}-${pid.slice(0, 8)}`},'Agents Studio Test',${`https://example.invalid/${prefix}.git`},'main','.kabiro/actor-template.json',${mgr},'the-harvesters')`;
-    await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by) VALUES(${pid},${mgr},'developer',true,${mgr})`;
-    return await run({
-      db,
-      ctrl: createProjectAgentsController({ database: db }),
-      mgr,
-      pid,
-      addUser,
-    });
-  } finally {
-    await db.client.end();
-    await host.dispose();
-  }
+  return withOwnedResource(kabiroProcess, async (host) => {
+    const db = host.connect();
+    try {
+      const pid = uid();
+      const { userId: mgr } = await seedProjectGraph(db.client, {
+        userName: "Project Manager",
+        projectId: pid,
+        projectSlug: `${prefix}-${pid.slice(0, 8)}`,
+        projectName: "Agents Studio Test",
+        repositoryUrl: `https://example.invalid/${prefix}.git`,
+        desktopBackgroundKey: "the-harvesters",
+      });
+      const addUser = async (
+        name: string,
+        role?: "developer" | "product-contributor",
+        manage = false,
+      ) => {
+        const id = uid();
+        await db.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${id},${name},${`${id}@agents.test`},true)`;
+        if (role)
+          await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by) VALUES(${pid},${id},${role},${manage},${mgr})`;
+        return id;
+      };
+      return await run({
+        db,
+        ctrl: createProjectAgentsController({ database: db }),
+        mgr,
+        pid,
+        addUser,
+      });
+    } finally {
+      await db.client.end();
+    }
+  });
 }
 
-test("Project Agents Studio controller supports CRUD, knowledge conversion, evals, and role boundaries", async () => {
-  await withAgentsDb("agents", async ({ db, ctrl, mgr, pid, addUser }) => {
+test("Project Agents Studio controller supports CRUD, knowledge conversion, evals, and role boundaries", () =>
+  withAgentsDb("agents", async ({ db, ctrl, mgr, pid, addUser }) => {
     const contrib = await addUser("Product Contributor", "product-contributor", false);
     const devOnly = await addUser("Pure Developer", "developer", false);
     const outsider = await addUser("Outsider");
-    await expect(ctrl.snapshot(outsider, pid)).rejects.toThrow(/Project not found/i);
+    const forbidden = { code: "forbidden", status: 403 };
+    const conflict = { code: "conflict", status: 409 };
 
+    await expect(ctrl.snapshot(outsider, pid)).rejects.toThrow(/Project not found/i);
     await expect(
       ctrl.createAgent(contrib, pid, {
         name: "Unauthorized Agent",
         instructions: "Should be blocked for contributors.",
       }),
-    ).rejects.toMatchObject({ code: "forbidden", status: 403 });
+    ).rejects.toMatchObject(forbidden);
 
     const created = await ctrl.createAgent(devOnly, pid, {
       name: "Kunden-Support Agent",
@@ -88,13 +94,13 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
       skills: [{ id: "sk-1", name: "Tone Guide", content: "Be concise and polite." }],
     });
     expect(created.slug).toBe("kunden-support-agent");
-    expect([created.skills.length, created.revisions.length]).toEqual([1, 1]);
+    expect(created.skills).toHaveLength(1);
 
     await expect(
       ctrl.updateAgent(contrib, pid, created.id, {
         instructions: "Contributor update must be rejected.",
       }),
-    ).rejects.toMatchObject({ code: "forbidden", status: 403 });
+    ).rejects.toMatchObject(forbidden);
 
     const voice = {
       mode: "realtime" as const,
@@ -114,8 +120,7 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
         a2a: { enabled: false },
       },
     });
-    expect(revised.revisions).toHaveLength(2);
-    expect(revised.revisions[1]?.version).toBe(2);
+    expect(revised.instructions).toContain("escalate above 500 EUR");
     expect(revised.capabilities.voice).toMatchObject(voice);
     expect(revised.capabilities.tools).toEqual(["fuel-prices"]);
     expect(revised.capabilities.guardrails.promptInjection).toBe(true);
@@ -129,7 +134,7 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
         mediaType: "text/markdown",
         base64: Buffer.from("# Refunds\n").toString("base64"),
       }),
-    ).rejects.toMatchObject({ code: "forbidden", status: 403 });
+    ).rejects.toMatchObject(forbidden);
 
     const withKnow = await ctrl.uploadKnowledge(devOnly, pid, created.id, {
       fileName: "refund-policy.md",
@@ -146,51 +151,35 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
       prompt: "Test refund policy",
       expected: "Mentions 30 days",
     });
-    expect(contribEval.lastStatus).toBe("pending");
-
     const evalCase = await ctrl.createEval(devOnly, pid, created.id, {
       name: "Refund window check",
       prompt: "How many days do I have for a refund?",
       expected: "Mentions 30 days",
     });
-    expect(evalCase.lastStatus).toBe("pending");
-    await expect(ctrl.runEvals(contrib, pid, created.id, evalCase.id)).rejects.toMatchObject({
-      code: "conflict",
-      status: 409,
-    });
-    await expect(ctrl.chat(contrib, pid, created.id, { message: "Hello" })).rejects.toMatchObject({
-      code: "conflict",
-      status: 409,
-    });
+    expect([contribEval.lastStatus, evalCase.lastStatus]).toEqual(["pending", "pending"]);
+    await expect(ctrl.runEvals(contrib, pid, created.id, evalCase.id)).rejects.toMatchObject(
+      conflict,
+    );
+    await expect(ctrl.chat(contrib, pid, created.id, { message: "Hello" })).rejects.toMatchObject(
+      conflict,
+    );
 
     const snap = await ctrl.snapshot(contrib, pid);
     expect([snap.agents.length, snap.evals.length, snap.canPublishToRepo]).toEqual([2, 2, false]);
-    await expect(ctrl.publishToRepo(contrib, pid, created.id)).rejects.toMatchObject({
-      code: "forbidden",
-      status: 403,
-    });
+    await expect(ctrl.publishToRepo(contrib, pid, created.id)).rejects.toMatchObject(forbidden);
     await expect(ctrl.publishToRepo(contrib, pid, created.id)).rejects.toThrow(
       /Developer or Project Manager/i,
     );
 
     const docId = withKnow.knowledgeDocs[0]?.id;
     if (!docId) throw new Error("Expected knowledge document");
-    await expect(ctrl.deleteKnowledge(contrib, pid, created.id, docId)).rejects.toMatchObject({
-      code: "forbidden",
-      status: 403,
-    });
-    await expect(ctrl.deleteEval(contrib, pid, evalCase.id)).rejects.toMatchObject({
-      code: "forbidden",
-      status: 403,
-    });
-    await expect(ctrl.deleteEval(contrib, pid, contribEval.id)).rejects.toMatchObject({
-      code: "forbidden",
-      status: 403,
-    });
-    await expect(ctrl.deleteAgent(contrib, pid, created.id)).rejects.toMatchObject({
-      code: "forbidden",
-      status: 403,
-    });
+    for (const denied of [
+      ctrl.deleteKnowledge(contrib, pid, created.id, docId),
+      ctrl.deleteEval(contrib, pid, evalCase.id),
+      ctrl.deleteEval(contrib, pid, contribEval.id),
+      ctrl.deleteAgent(contrib, pid, created.id),
+    ])
+      await expect(denied).rejects.toMatchObject(forbidden);
     expect(
       (await ctrl.deleteKnowledge(devOnly, pid, created.id, docId)).knowledgeDocs,
     ).toHaveLength(0);
@@ -206,17 +195,14 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
       instructions: "Help customers.",
     });
     const woke: string[] = [];
-    const routes = createMonitoringRoutes(
-      createMonitoringController(db, "test-signing-key", "https://kabiro.test", (id) =>
-        woke.push(id),
-      ),
-    );
-    const savedHook = await createMonitoringController(
+    const monitoring = createMonitoringController(
       db,
       "test-signing-key",
       "https://kabiro.test",
       (id) => woke.push(id),
-    ).save(pid, mgr, {
+    );
+    const routes = createMonitoringRoutes(monitoring);
+    const savedHook = await monitoring.save(pid, mgr, {
       commandId: uid(),
       id: uid(),
       expectedVersion: 0,
@@ -227,43 +213,47 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
       captureOtelPayloads: true,
     });
     expect(savedHook.url).toBeTruthy();
+    const postTraces = (body: string) =>
+      routes.intake(
+        new Request(`${savedHook.url}/v1/traces`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body,
+        }),
+      );
 
-    const otlpRes = await routes.intake(
-      new Request(`${savedHook.url}/v1/traces`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: otlpTraces(
-          [attr("service.name", "demo-app"), attr("deployment.environment.name", "production")],
-          [
-            {
-              traceId: "trace-prod-001",
-              spanId: "span-1",
-              name: "agent.support",
-              startTimeUnixNano: "1700000000000000000",
-              endTimeUnixNano: "1700000000850000000",
-              attributes: [
-                attr("gen_ai.agent.name", "support-assistant"),
-                attr("gen_ai.request.model", "gpt-6.1-sol"),
-                attr("gen_ai.prompt.version", "v3"),
-                { key: "gen_ai.usage.input_tokens", value: { intValue: "120" } },
-                { key: "gen_ai.usage.output_tokens", value: { intValue: "45" } },
-                { key: "feedback.score", value: { doubleValue: 0.95 } },
-                attr("gen_ai.prompt", "Refund for max@example.de?"),
-                attr("gen_ai.completion", "Within 30 days."),
-              ],
-            },
-            {
-              traceId: "trace-err-002",
-              spanId: "span-2",
-              name: "POST /api/pay",
-              startTimeUnixNano: "1700000000000000000",
-              endTimeUnixNano: "1700000000400000000",
-              status: { code: 2, message: "Stripe timeout" },
-              attributes: [attr("http.route", "/api/pay")],
-            },
-          ],
-        ),
-      }),
+    const otlpRes = await postTraces(
+      otlpTraces(
+        [attr("service.name", "demo-app"), attr("deployment.environment.name", "production")],
+        [
+          {
+            traceId: "trace-prod-001",
+            spanId: "span-1",
+            name: "agent.support",
+            startTimeUnixNano: "1700000000000000000",
+            endTimeUnixNano: "1700000000850000000",
+            attributes: [
+              attr("gen_ai.agent.name", "support-assistant"),
+              attr("gen_ai.request.model", "gpt-6.1-sol"),
+              attr("gen_ai.prompt.version", "v3"),
+              { key: "gen_ai.usage.input_tokens", value: { intValue: "120" } },
+              { key: "gen_ai.usage.output_tokens", value: { intValue: "45" } },
+              { key: "feedback.score", value: { doubleValue: 0.95 } },
+              attr("gen_ai.prompt", "Refund for max@example.de?"),
+              attr("gen_ai.completion", "Within 30 days."),
+            ],
+          },
+          {
+            traceId: "trace-err-002",
+            spanId: "span-2",
+            name: "POST /api/pay",
+            startTimeUnixNano: "1700000000000000000",
+            endTimeUnixNano: "1700000000400000000",
+            status: { code: 2, message: "Stripe timeout" },
+            attributes: [attr("http.route", "/api/pay")],
+          },
+        ],
+      ),
     );
     expect(otlpRes?.status).toBe(200);
     expect(await otlpRes?.json()).toMatchObject({ tracesAccepted: 1, incidentsAccepted: 1 });
@@ -287,38 +277,34 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
       (await topo.snapshot(devOnly, pid)).nodes.some((n) => n.id === "agent:support-assistant"),
     ).toBe(true);
 
-    const liveRes = await routes.intake(
-      new Request(`${savedHook.url}/v1/traces`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: otlpTraces(
-          [
-            attr("service.name", "checkout-api"),
-            attr("service.version", "2.1.0"),
-            attr("deployment.environment.name", "staging"),
-          ],
-          [
-            {
-              traceId: "live-topo-1",
-              spanId: "s-root",
-              name: "GET /health",
-              startTimeUnixNano: "1700000000000000000",
-              endTimeUnixNano: "1700000000024000000",
-              status: { code: 1 },
-            },
-            {
-              traceId: "live-topo-1",
-              spanId: "s-db",
-              parentSpanId: "s-root",
-              name: "SELECT 1",
-              startTimeUnixNano: "1700000000002000000",
-              endTimeUnixNano: "1700000000006000000",
-              status: { code: 1 },
-              attributes: [attr("db.system", "postgresql")],
-            },
-          ],
-        ),
-      }),
+    const liveRes = await postTraces(
+      otlpTraces(
+        [
+          attr("service.name", "checkout-api"),
+          attr("service.version", "2.1.0"),
+          attr("deployment.environment.name", "staging"),
+        ],
+        [
+          {
+            traceId: "live-topo-1",
+            spanId: "s-root",
+            name: "GET /health",
+            startTimeUnixNano: "1700000000000000000",
+            endTimeUnixNano: "1700000000024000000",
+            status: { code: 1 },
+          },
+          {
+            traceId: "live-topo-1",
+            spanId: "s-db",
+            parentSpanId: "s-root",
+            name: "SELECT 1",
+            startTimeUnixNano: "1700000000002000000",
+            endTimeUnixNano: "1700000000006000000",
+            status: { code: 1 },
+            attributes: [attr("db.system", "postgresql")],
+          },
+        ],
+      ),
     );
     expect(liveRes?.status).toBe(200);
     const liveTopo = await topo.snapshot(devOnly, pid);
@@ -333,8 +319,7 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
       ),
     ).toBeDefined();
     expect(liveTopo.workspaceOverlayPaths).toEqual([]);
-  });
-});
+  }));
 
 test.each<[string, Partial<ProjectAgentCapabilities>, Partial<ProjectAgentCapabilities>?]>([
   [
@@ -452,8 +437,8 @@ test.each<[string, Partial<ProjectAgentCapabilities>, Partial<ProjectAgentCapabi
   ],
   ["A2A enabled persists cleanly", { a2a: { enabled: true } }],
   ["A2A disabled persists cleanly", { a2a: { enabled: false } }],
-])("Mastra capabilities persist and normalize: %s", async (_label, input, expected = input) => {
-  await withAgentsDb("cap", async ({ ctrl, mgr, pid }) => {
+])("Mastra capabilities persist and normalize: %s", (_label, input, expected = input) =>
+  withAgentsDb("cap", async ({ ctrl, mgr, pid }) => {
     const created = await ctrl.createAgent(mgr, pid, {
       name: "Capabilities Agent",
       instructions: "Test Mastra capability persistence.",
@@ -465,8 +450,8 @@ test.each<[string, Partial<ProjectAgentCapabilities>, Partial<ProjectAgentCapabi
     expect(
       (await ctrl.snapshot(mgr, pid)).agents.find((a) => a.id === created.id)?.capabilities,
     ).toMatchObject(expected);
-  });
-});
+  }),
+);
 
 test.each<[string, Record<string, unknown>]>([
   ["unsupported voice mode", { voice: { mode: "telepathy" } }],

@@ -1,8 +1,7 @@
-import { and, asc, eq, gt, lt, lte, type SQL, sql as query } from "drizzle-orm";
+import { and, asc, eq, gt, lt, lte, sql as query, type SQL } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { monitoringIncident, projectAgentRun } from "#db/schema";
-import type { createAgentController } from "../../agents/agent/api";
 import type { BroadcastPhraser } from "../../agents/conversations/api";
 import {
   createModelConnections,
@@ -11,8 +10,6 @@ import {
 } from "../../agents/models/api";
 import type { clarifyProjectInput } from "../../agents/orchestrator/api";
 import { createSkillController } from "../../agents/skills/api";
-import type { createChangeController } from "../../coding/change/api";
-import type { createDeliveryController } from "../../coding/delivery/api";
 import type { createKnowledgeController } from "../../planning/knowledge/api";
 import { reportFailure } from "../../platform/server/failure-log";
 import { createUsageJournal } from "../../platform/usage/api";
@@ -62,9 +59,6 @@ export function createMonitoringWorker(
   input: {
     mcp: ReturnType<typeof createMCPConnections>;
     code: Pick<ReturnType<typeof createKnowledgeController>, "codePaths" | "code">;
-    changes?: Pick<ReturnType<typeof createChangeController>, "start">;
-    agent?: Pick<ReturnType<typeof createAgentController>, "admitStartIn">;
-    delivery?: Pick<ReturnType<typeof createDeliveryController>, "get" | "approve">;
     signingKey: string;
     modelSettings?: ReturnType<typeof createModelSettingsController>;
     modelConnections?: ReturnType<typeof createModelConnections>;
@@ -101,7 +95,6 @@ export function createMonitoringWorker(
   let closing: Promise<void> | undefined;
   let sweeping = false;
   let sweepCursor: string | undefined;
-  let lastOtelPruneAt = 0;
 
   function project(projectId: string): Promise<void> {
     if (closed) return Promise.resolve();
@@ -178,43 +171,40 @@ export function createMonitoringWorker(
       for (const row of projects)
         void project(row.id).catch(reportFailure("Monitoring project sweep"));
 
-      // Enforce 14-day retention on production OpenTelemetry traces every ~10 minutes.
-      const now = Date.now();
-      if (now - lastOtelPruneAt >= 10 * 60_000) {
-        lastOtelPruneAt = now;
-        const pruned = await database.db
-          .delete(projectAgentRun)
-          .where(
-            and(
-              eq(projectAgentRun.source, "production"),
-              lt(projectAgentRun.createdAt, query`now() - interval '14 days'`),
-            ),
-          )
-          .returning({ projectId: projectAgentRun.projectId })
-          .catch((cause) => {
-            reportFailure("Production trace retention cleanup")(cause);
-            return [];
-          });
-        if (pruned.length > 0) {
-          await notifyInvalidation(
-            database.db,
-            pruned.flatMap((row) => [
-              { projectId: row.projectId, scope: "agents" as const },
-              { projectId: row.projectId, scope: "system" as const },
-              { projectId: row.projectId, scope: "inputs" as const },
-            ]),
-          ).catch(reportFailure("Production trace retention invalidation"));
-        }
-      }
       return expired.length > 0 || projects.length > 0 || running.size > 0;
     } finally {
       sweeping = false;
     }
   }
 
+  async function pruneRetention(): Promise<boolean> {
+    if (closed) return false;
+    const pruned = await database.db
+      .delete(projectAgentRun)
+      .where(
+        and(
+          eq(projectAgentRun.source, "production"),
+          lt(projectAgentRun.createdAt, query`now() - interval '14 days'`),
+        ),
+      )
+      .returning({ projectId: projectAgentRun.projectId });
+    if (pruned.length === 0) return false;
+    const uniqueProjectIds = [...new Set(pruned.map((row) => row.projectId))];
+    await notifyInvalidation(
+      database.db,
+      uniqueProjectIds.flatMap((projectId) => [
+        { projectId, scope: "agents" as const },
+        { projectId, scope: "system" as const },
+        { projectId, scope: "inputs" as const },
+      ]),
+    ).catch(reportFailure("Production trace retention invalidation"));
+    return true;
+  }
+
   return {
     project,
     sweep,
+    pruneRetention,
     async recover() {
       await sweep();
     },

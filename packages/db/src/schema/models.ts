@@ -55,10 +55,6 @@ export const modelSettings = kabiroSchema.table(
       name: "model_settings_updated_by_fkey",
     }),
     check(
-      "model_settings_scope_type_check",
-      sql`${table.scopeType} = ANY (ARRAY['default'::text, 'project'::text, 'personal'::text, 'role_connection'::text, 'connection'::text])`,
-    ),
-    check(
       "model_settings_connection_pair_check",
       sql`(${table.connectionId} IS NULL) = (${table.connectionVersion} IS NULL)`,
     ),

@@ -1,9 +1,9 @@
 import type { JSX } from "@solidjs/web";
 import { type Accessor, For, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { Icon } from "../../app/ui/icon";
 import { Checkbox } from "../../app/ui/checkbox";
 import { CopyButton } from "../../app/ui/feedback";
+import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
 import {
   SettingsAuthorityBadge,
@@ -122,8 +122,8 @@ function MonitoringSecretView(props: {
               </button>
               <CopyButton
                 value={props.secret()?.url ?? ""}
-                label={t("settingsOps.monitoringCopyUrl")}
-                accessibleLabel={t("settingsOps.monitoringCopyUrl")}
+                label={t("common.copyUrl")}
+                accessibleLabel={t("common.copyUrl")}
                 scope={props.secret()?.projectId ?? ""}
                 class="primary-button input-copy-action h-9 px-3.5 text-xs"
                 successMessage={t("settingsOps.monitoringCopyUrlSuccess")}
@@ -182,7 +182,7 @@ function MonitoringHookEditor(props: { state: MonitoringSettingsState; onOpenMCP
           </Show>
           <fieldset class="grid gap-4 min-w-0 border-0 p-0 m-0" disabled={!props.state.editable()}>
             <label class="control-field">
-              {t("settingsOps.fieldName")}
+              {t("common.name")}
               <Input
                 required
                 maxlength={100}
@@ -192,7 +192,7 @@ function MonitoringHookEditor(props: { state: MonitoringSettingsState; onOpenMCP
               />
             </label>
             <label class="control-field">
-              {t("settingsOps.monitoringFieldTask")}
+              {t("common.task")}
               <Textarea
                 required
                 class="min-h-[156px]"
@@ -215,7 +215,7 @@ function MonitoringHookEditor(props: { state: MonitoringSettingsState; onOpenMCP
                     <button
                       type="button"
                       class="input-chip inline-flex items-center gap-2 min-h-[var(--control-height)] max-w-full bg-accent border-0 rounded-pill py-1 px-2 text-sm wrap-anywhere text-left shadow-none transition-[background] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-accent-strong"
-                      aria-label={t("settingsOps.monitoringRemoveSourceAria", {
+                      aria-label={t("common.removeNamed", {
                         name: props.state.sourceName(id),
                       })}
                       onClick={() => props.state.toggleSource(id)}
@@ -252,8 +252,8 @@ function MonitoringHookEditor(props: { state: MonitoringSettingsState; onOpenMCP
                             {t("settingsOps.monitoringSourceScopeConnection", {
                               scope:
                                 source.scope === "system"
-                                  ? t("settingsOps.scopeKabiro")
-                                  : t("settingsOps.scopeProject"),
+                                  ? t("common.brandName")
+                                  : t("common.project"),
                             })}
                           </small>
                         </span>
@@ -384,7 +384,7 @@ export function MonitoringSettings(props: {
         <header class="flex h-11 flex-none items-center justify-between gap-3 border-b border-line-subtle px-5">
           <div class="flex min-w-0 items-center gap-2.5">
             {props.headerNav}
-            <h2 class="sr-only">{t("settingsOps.monitoringTitle")}</h2>
+            <h2 class="sr-only">{t("common.inputsAndPublishing")}</h2>
           </div>
           <div class="flex flex-none items-center gap-1.5">
             <Show when={!activeSecret()}>
@@ -447,25 +447,6 @@ export function MonitoringSettings(props: {
               {state.running() ? t("settingsOps.monitoringSaving") : state.notice()}
             </p>
           </Show>
-          <Show when={!state.running() && !editorOpen() && state.retryable()}>
-            {(operation) => (
-              <div class="input-confirmation my-3 py-3 border-y border-line-subtle [&>:not(:first-child)]:mt-2">
-                <p class="m-0 wrap-anywhere max-w-[70ch]">
-                  {t("settingsOps.monitoringUnconfirmedRetryDesc", {
-                    project: operation().projectName,
-                  })}
-                </p>
-                <button
-                  type="button"
-                  class="workspace-action"
-                  disabled={operation().projectId !== props.project?.id}
-                  onClick={() => void state.execute(operation())}
-                >
-                  {t("settingsOps.monitoringRetrySameCommand")}
-                </button>
-              </div>
-            )}
-          </Show>
           <Show when={Boolean(activeSecret())}>
             <MonitoringSecretView secret={activeSecret} state={state} />
           </Show>
@@ -474,7 +455,7 @@ export function MonitoringSettings(props: {
               <header class="input-overview-heading workspace-heading mb-5">
                 <div class="workspace-heading-title basis-auto">
                   <h2 class="input-wide-title m-0 text-xl font-semibold tracking-[var(--tracking-tight)] text-ink">
-                    {t("settingsOps.monitoringTitle")}
+                    {t("common.inputsAndPublishing")}
                   </h2>
                   <div class="workspace-action-leading">{props.navigation}</div>
                 </div>
@@ -499,7 +480,7 @@ export function MonitoringSettings(props: {
                         label={
                           current().canManage
                             ? t("settingsOps.monitoringBadgeManager")
-                            : t("settingsOps.monitoringBadgeReadOnly")
+                            : t("common.viewOnly")
                         }
                         tone={current().canManage ? "project" : "readonly"}
                         detail={

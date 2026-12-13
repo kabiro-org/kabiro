@@ -13,11 +13,9 @@ import {
   SettingsScopeTabs,
 } from "../../app/ui/settings-controls";
 import { WorkspaceActionBar } from "../../app/ui/workspace-actions";
-import { SkillDialogRow, SkillRevisionDetails } from "./gallery-detail";
 import {
   activeSkillFilterCount,
   type SkillFilters,
-  skillAvailability,
   skillCover,
   skillSummary,
 } from "./library-state";
@@ -70,7 +68,7 @@ export function SkillLibraryHeader(props: {
     >
       <div class="skill-library-title workspace-heading-title flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
         <h2 class="leading-[var(--leading-label)] @max-[760px]/skill-library:text-[24px]">
-          {t("settingsOps.skillsTitle")}
+          {t("common.skills")}
         </h2>
         <Show when={props.browsing}>
           <span
@@ -99,7 +97,7 @@ export function SkillLibraryHeader(props: {
             title={props.hasDraft ? t("settingsOps.skillsImportDraftBlockedTitle") : undefined}
             onClick={props.onOpenImport}
           >
-            {t("settingsOps.skillsImportBtn")}
+            {t("common.import")}
           </button>
         </Show>
         <button
@@ -144,8 +142,8 @@ export function SkillLibraryHeader(props: {
                 ...(!props.managing
                   ? [{ value: "personal", label: t("settingsOps.scopeOnlyMe") }]
                   : []),
-                { value: "project", label: t("settingsOps.scopeProject") },
-                { value: "system", label: t("settingsOps.scopeKabiro") },
+                { value: "project", label: t("common.project") },
+                { value: "system", label: t("common.brandName") },
               ]}
               onChange={(value) => props.onUpdateFilters({ owner: value as SkillFilters["owner"] })}
             />
@@ -154,8 +152,8 @@ export function SkillLibraryHeader(props: {
               value={props.filters.role}
               options={[
                 { value: "all", label: t("settingsOps.filterAllWorkTypes") },
-                { value: "planning", label: t("settingsOps.rolePlanning") },
-                { value: "build", label: t("settingsOps.roleBuild") },
+                { value: "planning", label: t("common.planning") },
+                { value: "build", label: t("common.build") },
               ]}
               onChange={(value) => props.onUpdateFilters({ role: value as SkillFilters["role"] })}
             />
@@ -167,7 +165,6 @@ export function SkillLibraryHeader(props: {
                 { value: "enabled", label: t("common.enabled") },
                 { value: "disabled", label: t("settingsOps.skillsAvailabilityOff") },
                 { value: "required", label: t("settingsOps.optionRequired") },
-                { value: "updates", label: t("settingsOps.skillsFilterUpdatesAvailable") },
               ]}
               onChange={(value) =>
                 props.onUpdateFilters({
@@ -205,16 +202,16 @@ export function SkillManageContextBar(props: {
     if (props.canManageProject && props.projectId) {
       items.push({
         id: "project",
-        label: t("settingsOps.scopeProjectNamed", {
+        label: t("common.projectNamed", {
           name: props.projectName ?? t("settingsOps.scopeThisProject"),
         }),
-        hint: t("settingsOps.scopeProjectHint"),
+        hint: t("common.projectScopeHint"),
       });
     }
     if (props.canManageSystem) {
       items.push({
         id: "system",
-        label: t("settingsOps.scopeKabiro"),
+        label: t("common.brandName"),
         hint: t("settingsOps.skillsScopeSystemHint"),
       });
     }
@@ -232,7 +229,7 @@ export function SkillManageContextBar(props: {
             label: t("settingsOps.authorityProjectLabel"),
             tone: "project" as const,
             detail: t("settingsOps.authorityProjectDetail", {
-              project: props.projectName ?? t("settingsOps.scopeThisProjectLower"),
+              project: props.projectName ?? t("common.thisProjectLower"),
             }),
           }
         : {
@@ -266,11 +263,8 @@ export function SkillManageContextBar(props: {
 
 export function SkillLibraryGallery(props: {
   hidden: boolean;
-  managing: boolean;
   view: SkillLibraryView | undefined;
   entries: SkillLibraryEntry[];
-  scope: SkillScope;
-  roleFilter: SkillFilters["role"];
   selectedId: string | undefined;
   onGalleryRef: (element: HTMLDivElement) => void;
   onOpenSkill: (id: string) => void;
@@ -288,48 +282,35 @@ export function SkillLibraryGallery(props: {
           aria-label={t("settingsOps.skillsGalleryAria")}
         >
           <For each={props.entries}>
-            {(entry) => {
-              const states = () =>
-                (["planning", "build"] as const)
-                  .filter((item) => props.roleFilter === "all" || item === props.roleFilter)
-                  .map((item) => ({
-                    role: item,
-                    ...skillAvailability(entry, props.view?.choices ?? [], props.scope, item),
-                  }))
-                  .filter((item) => item.compatible);
-              const revision = () => states()[0]?.revision ?? entry.revisions[0];
-              return (
-                <article class="skill-gallery-card min-w-0" aria-label={revision()?.content.name}>
-                  <button
-                    id={`skill-open-${entry.id}`}
-                    type="button"
-                    class="skill-tile group block w-full rounded-none border-0 bg-transparent p-0 text-left text-sm font-normal leading-[var(--leading-body)] shadow-none [overflow-wrap:anywhere]"
-                    aria-pressed={props.selectedId === entry.id ? "true" : "false"}
-                    onClick={() => props.onOpenSkill(entry.id)}
-                  >
-                    <img
-                      class="skill-cover block aspect-[3/4] h-auto w-full rounded-xs object-cover shadow-[0_5px_12px_color-mix(in_srgb,var(--color-ink)_13%,transparent)]"
-                      src={skillCover(entry.id, entry.cover)}
-                      width="384"
-                      height="512"
-                      alt=""
-                      loading="lazy"
-                      decoding="async"
-                    />
-                    <span class="skill-tile-caption mt-2 block">
-                      <span class="skill-tile-title block text-md font-semibold leading-[var(--leading-label)] group-hover:text-river-deep group-hover:underline group-hover:underline-offset-[3px]">
-                        {revision()?.content.name}
-                      </span>
-                      <span class="skill-tile-description mt-1 line-clamp-2 text-ink-muted">
-                        <Show when={revision()}>
-                          {(item) => <>{skillSummary(item().content)}</>}
-                        </Show>
-                      </span>
+            {(entry) => (
+              <article class="skill-gallery-card min-w-0" aria-label={entry.current.content.name}>
+                <button
+                  id={`skill-open-${entry.id}`}
+                  type="button"
+                  class="skill-tile group block w-full rounded-none border-0 bg-transparent p-0 text-left text-sm font-normal leading-[var(--leading-body)] shadow-none [overflow-wrap:anywhere]"
+                  aria-pressed={props.selectedId === entry.id ? "true" : "false"}
+                  onClick={() => props.onOpenSkill(entry.id)}
+                >
+                  <img
+                    class="skill-cover block aspect-[3/4] h-auto w-full rounded-xs object-cover shadow-[0_5px_12px_color-mix(in_srgb,var(--color-ink)_13%,transparent)]"
+                    src={skillCover(entry.id, entry.cover)}
+                    width="384"
+                    height="512"
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                  />
+                  <span class="skill-tile-caption mt-2 block">
+                    <span class="skill-tile-title block text-md font-semibold leading-[var(--leading-label)] group-hover:text-river-deep group-hover:underline group-hover:underline-offset-[3px]">
+                      {entry.current.content.name}
                     </span>
-                  </button>
-                </article>
-              );
-            }}
+                    <span class="skill-tile-description mt-1 line-clamp-2 text-ink-muted">
+                      {skillSummary(entry.current.content)}
+                    </span>
+                  </span>
+                </button>
+              </article>
+            )}
           </For>
         </section>
       </Show>
@@ -338,32 +319,9 @@ export function SkillLibraryGallery(props: {
           <h3>{t("settingsOps.skillsEmptyTitle")}</h3>
           <p>{t("settingsOps.skillsEmptyBody")}</p>
           <button type="button" class="quiet-button" onClick={props.onClearFilters}>
-            {t("settingsOps.clearFilters")}
+            {t("common.clearFilters")}
           </button>
         </div>
-      </Show>
-      <Show when={props.view?.sharedVersions.length && !props.managing}>
-        <SkillDialogRow
-          class="settings-section skill-shared-history mt-5"
-          rowTitle={t("settingsOps.skillsSharedHistoryTitle")}
-          rowSubtitle={t("settingsOps.skillsSharedHistoryDesc")}
-          buttonLabel={t("settingsOps.skillsViewVersionsBtn", {
-            count: props.view?.sharedVersions.length ?? 0,
-          })}
-          dialogTitle={t("settingsOps.skillsSharedHistoryTitle")}
-          dialogSubtitle={t("settingsOps.skillsSharedHistoryDesc")}
-        >
-          <For each={props.view?.sharedVersions}>
-            {(revision) => (
-              <section>
-                <h4>
-                  {revision.content.name} · v{revision.revision}
-                </h4>
-                <SkillRevisionDetails revision={revision} />
-              </section>
-            )}
-          </For>
-        </SkillDialogRow>
       </Show>
     </div>
   );

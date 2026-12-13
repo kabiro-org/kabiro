@@ -12,7 +12,6 @@ import { createLiveQuery } from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import { SettingsScopeBarSkeleton } from "../../app/ui/settings-controls";
-import { serverCall } from "../../platform/server-functions/result";
 import {
   checkSkillSourceUpdate,
   getSkillLibrary,
@@ -20,12 +19,13 @@ import {
   previewSkillImport,
   saveSkillChoice,
   saveSkillCover,
-} from "../../platform/server-functions/skills";
+} from "../../platform/server-functions/agents";
+import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
 import { type ChooseSkill, SkillGalleryDetail } from "./gallery-detail";
 import { SkillLibraryGallery, SkillLibraryHeader, SkillManageContextBar } from "./library-gallery";
+import type { SkillFilters } from "./library-state";
 import * as state from "./library-state";
-import { type SkillFilters, skillAvailability } from "./library-state";
 import { SkillRevisionEditor } from "./revision-editor";
 
 export function SkillLibrary(props: {
@@ -72,7 +72,7 @@ export function SkillLibrary(props: {
     return `${current.entry?.id ?? "new"}:${current.content.key}:${current.warnings?.length ?? 0}`;
   };
   const busy = () => state.skillActivityBusy(activity());
-  const loading = () => query.loading() || state.skillActivityLoading(activity());
+  const loading = () => query.loading();
   const error = () => activity().error || query.error();
   const selectedEntry = () => view()?.entries.find((entry) => entry.id === surface().selectedId);
   const entries = () => state.visibleSkillEntries(view(), mode(), scope(), filters());
@@ -102,7 +102,7 @@ export function SkillLibrary(props: {
 
   async function mutate(action: () => Promise<unknown>, message: string) {
     if (busy()) return false;
-    setActivity({ kind: "saving", refreshing: false, status: "", error: "" });
+    setActivity({ kind: "saving", status: "", error: "" });
     try {
       const result = await action();
       const nextStatus = typeof result === "string" ? result : message;
@@ -123,9 +123,7 @@ export function SkillLibrary(props: {
     }
   }
 
-  const choose: ChooseSkill = (entry, target, selectedRole, nextState, revisionId) => {
-    const current = skillAvailability(entry, view()?.choices ?? [], target, selectedRole);
-    const selectedRevision = revisionId ?? current.revision?.id;
+  const choose: ChooseSkill = (entry, target, selectedRole, nextState) => {
     const projectId = props.projectId;
     void mutate(
       () =>
@@ -138,8 +136,6 @@ export function SkillLibrary(props: {
                 ...(projectId ? { projectId } : {}),
                 role: selectedRole,
                 state: nextState,
-                ...(selectedRevision ? { revisionId: selectedRevision } : {}),
-                expectedVersion: current.own?.version ?? 0,
               },
             ],
           }),
@@ -154,8 +150,7 @@ export function SkillLibrary(props: {
     if (draft()) return;
     const projectId = props.projectId;
     void mutate(async () => {
-      const revision = entry.revisions[0];
-      if (!revision) return;
+      const revision = entry.current;
       const result = await serverCall(
         projectId
           ? checkSkillSourceUpdate({ data: [revision.id, projectId] })
@@ -355,11 +350,8 @@ export function SkillLibrary(props: {
         <div class="skill-library-layout flex min-h-0 flex-1 flex-col">
           <SkillLibraryGallery
             hidden={Boolean(selectedEntry())}
-            managing={managing()}
             view={view()}
             entries={entries()}
-            scope={scope()}
-            roleFilter={filters().role}
             selectedId={surface().selectedId}
             onGalleryRef={(element) => {
               galleryScroll = element;
@@ -379,7 +371,6 @@ export function SkillLibrary(props: {
                     projectName={props.projectName}
                     busy={busy()}
                     hasDraft={Boolean(draft())}
-                    preferredRole={filters().role}
                     onChoose={choose}
                     onClose={closeSkill}
                     onEdit={edit}
@@ -573,7 +564,7 @@ function SkillImportPanel(props: {
             />
           </label>
           <button class="primary-button" type="submit" disabled={busy()}>
-            {t("settingsOps.skillsImportPreviewBtn")}
+            {t("common.previewImport")}
           </button>
         </form>
       </Show>

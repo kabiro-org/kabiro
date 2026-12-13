@@ -9,11 +9,7 @@ import { t } from "../../app/i18n/client";
 import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { SettingsCardSkeleton } from "../../app/ui/settings-controls";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
-import {
-  discardEnvironmentSave,
-  getEnvironment,
-  saveEnvironment,
-} from "../../platform/server-functions/environments";
+import { getEnvironment, saveEnvironment } from "../../platform/server-functions/coding";
 import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
 import {
@@ -38,40 +34,11 @@ import {
   isEnvironmentDirty,
   isVariableChanged,
   mergeImportedVariables,
-  pendingEnvironmentRetry,
   previewEnvironmentImport,
   type VariableEditorState,
   type VariableFilters,
 } from "./settings-state";
 import { EnvironmentVariableList } from "./variable-row";
-
-async function runDiscardEnvironmentSave(
-  projectID: string,
-  scope: EnvironmentSettingsView["environment"],
-  commandID: string,
-  currentRetry: EnvironmentWrite | undefined,
-): Promise<
-  | { ok: true; value: EnvironmentSettingsView; phase: EnvironmentPhase }
-  | { ok: false; phase: EnvironmentPhase }
-> {
-  try {
-    const value = await serverCall(discardEnvironmentSave({ data: [projectID, scope, commandID] }));
-    return {
-      ok: true,
-      value,
-      phase: { kind: "ready", notice: t("settingsCore.envDiscardNotice") },
-    };
-  } catch {
-    return {
-      ok: false,
-      phase: {
-        kind: "ready",
-        pendingRetry: currentRetry,
-        error: t("settingsCore.envDiscardError"),
-      },
-    };
-  }
-}
 
 async function runSaveEnvironment(
   projectID: string,
@@ -95,13 +62,11 @@ async function runSaveEnvironment(
     const latest = await serverCall(getEnvironment({ data: [projectID, scope] })).catch(
       () => undefined,
     );
-    const keepRetry = !latest || (latest.pending && latest.pendingCommandID === input.commandID);
     return {
       ok: false,
       latest,
       phase: {
         kind: "ready",
-        pendingRetry: keepRetry ? input : undefined,
         error:
           cause instanceof Error
             ? plainErrorMessage(cause.message)
@@ -189,27 +154,19 @@ function EnvironmentDocument(
   });
 
   const busy = () => isEnvironmentBusy(phase()) || query.loading();
-  const saving = () => phase().kind === "saving";
-  const retry = () => pendingEnvironmentRetry(phase());
-  const unconfirmed = () => !saving() && (Boolean(retry()) || Boolean(view()?.pending));
   const error = () => environmentError(phase()) || query.error();
   const notice = () => environmentNotice(phase());
-  const editable = () =>
-    view()?.canManage === true &&
-    view()?.storeConfigured === true &&
-    !busy() &&
-    (!view()?.pending || Boolean(retry()));
-  const canEditDraft = () => editable() && !retry();
+  const editable = () => view()?.canManage === true && view()?.storeConfigured === true && !busy();
+  const canEditDraft = () => editable();
   const dirty = () => isEnvironmentDirty(variables(), view());
   const visibleVariables = () =>
     filterAndSortVariables(variables(), view(), filters(), props.sort, editor());
 
-  function setDraftNotice(message: string, clearRetry = false) {
+  function setDraftNotice(message: string) {
     setPhase((current) =>
       current.kind === "ready"
         ? {
             ...current,
-            pendingRetry: clearRetry ? undefined : current.pendingRetry,
             notice: message,
           }
         : current,
@@ -279,7 +236,6 @@ function EnvironmentDocument(
     addButton?.focus({ preventScroll: true });
   }
   function changeVariable(index: number, patch: Partial<EnvironmentVariable>) {
-    if (retry()) return;
     setVariables((items) =>
       items.map((item, position) => (position === index ? { ...item, ...patch } : item)),
     );
@@ -297,34 +253,17 @@ function EnvironmentDocument(
     setPhase({ kind: "ready" });
     await query.reload();
   }
-  async function discardPending() {
-    const currentRetry = retry();
-    const commandID = view()?.pendingCommandID ?? currentRetry?.commandID;
-    if (!commandID || !view()?.canManage || busy()) return;
-    const epoch = generation;
-    setPhase({ kind: "discarding", pendingRetry: currentRetry });
-    const outcome = await runDiscardEnvironmentSave(
-      props.projectID,
-      environment(),
-      commandID,
-      currentRetry,
-    );
-    if (epoch !== generation) return;
-    if (outcome.ok) publish(outcome.value);
-    setPhase(outcome.phase);
-  }
   async function save(event: SubmitEvent) {
     event.preventDefault();
     const current = view();
-    const currentRetry = retry();
-    if (!editable() || !current || (!dirty() && !currentRetry)) return;
+    if (!editable() || !current || !dirty()) return;
     const epoch = generation;
-    const input = currentRetry ?? {
+    const input: EnvironmentWrite = {
       commandID: crypto.randomUUID(),
       version: current.version,
       variables: variables(),
     };
-    setPhase({ kind: "saving", retry: input });
+    setPhase({ kind: "saving" });
     const outcome = await runSaveEnvironment(props.projectID, environment(), input);
     if (epoch !== generation) return;
     if (outcome.ok) publish(outcome.value);
@@ -339,7 +278,7 @@ function EnvironmentDocument(
     setVariables((items) => mergeImportedVariables(items, entries));
     closeImport();
     clearFilters();
-    setDraftNotice(t("settingsCore.envVariablesAddedNotice"), true);
+    setDraftNotice(t("settingsCore.envVariablesAddedNotice"));
   }
   createChangeEffect(
     () => [props.projectID, environment()] as const,
@@ -372,7 +311,6 @@ function EnvironmentDocument(
       const hasDraftEdits =
         !scopeChanged &&
         (currentPhase.kind !== "ready" ||
-          Boolean(pendingEnvironmentRetry(currentPhase)) ||
           untrack(editor).kind === "editing" ||
           isEnvironmentDirty(untrack(variables), lastSyncedView));
       if (hasDraftEdits) return;
@@ -430,7 +368,7 @@ function EnvironmentDocument(
                     disabled={busy()}
                     onClick={() => void reload()}
                   >
-                    {t("settingsCore.envRetryLoading")}
+                    {t("common.retryLoading")}
                   </button>
                 </Show>
               </div>
@@ -446,12 +384,7 @@ function EnvironmentDocument(
       >
         {(current) => (
           <>
-            <EnvironmentStatusNotices
-              current={saving() ? { ...current(), pending: false } : current()}
-              hasRetry={Boolean(retry()) && !saving()}
-              busy={busy()}
-              onDiscardPending={() => void discardPending()}
-            />
+            <EnvironmentStatusNotices current={current()} />
             <EnvironmentFilterToolbar
               filtersID={filtersID}
               filters={filters()}
@@ -506,11 +439,9 @@ function EnvironmentDocument(
                 onClearFilters={clearFilters}
               />
               <EnvironmentSaveBar
-                visible={current().canManage && (dirty() || Boolean(retry()) || current().pending)}
-                unconfirmed={unconfirmed()}
+                visible={current().canManage && dirty()}
                 editable={editable()}
                 busy={busy()}
-                hasRetry={Boolean(retry()) && !saving()}
               />
             </form>
           </>

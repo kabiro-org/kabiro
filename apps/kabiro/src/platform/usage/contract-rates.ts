@@ -144,8 +144,11 @@ export function createContractRates(database: ReturnType<typeof createDatabase>)
       return rate ? usageRate.parse(rate) : usageCatalogue.get(provider, model);
     },
     async list(userID: string) {
-      await database.client.begin((tx) =>
-        requireSystemManagerIn(tx, userID, "Contract prices require System management"),
+      await requireSystemManagerIn(
+        database.client,
+        userID,
+        "Contract prices require System management",
+        false,
       );
       const rows = await database.db
         .select({ payload: installationSetting.payload })

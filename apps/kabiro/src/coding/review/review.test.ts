@@ -6,143 +6,31 @@ import {
   t,
 } from "../../app/i18n/client";
 import { jpegDimensions } from "./media";
-import { createReviewMediaRoutes, reviewRequestBody } from "./media-routes";
+import { createReviewMediaRoutes } from "./media-routes";
 import {
-  activeFeedbackID,
   adjacentScenario,
   buildCriteriaMatrix,
   buildFeedbackAnnotation,
   buildPreviewPins,
-  cancelComposer,
-  cancelVideoMarking,
   classifyReviewPath,
-  composerSourceLabel,
   createPreviewCapture,
   createReviewSessionTracker,
   defaultReviewStageTab,
-  dismissComposer,
-  ensurePopoverMounted,
   filterReviewFindings,
-  hasPreviewDraft,
-  initialComposerPhase,
-  initialMediaState,
-  isCommandBusy,
-  isCommandLocked,
   isFeedbackSeekable,
-  isPopoverMounted,
-  isPopoverOpen,
-  isSendingRevision,
-  markMediaFailed,
-  markMediaLoaded,
-  markReviewLoadFailed,
-  openComposerAt,
-  openComposerWithCapture,
   type PanelReviewCapture,
   parsePreviewBridgeMessage,
-  pendingRetryCommand,
-  previewHintMessage,
-  previewToggleLabel,
-  resetComposerAfterSave,
-  resetMediaForRecording,
   resolveReviewStagePresentation,
-  restoreComposerPhase,
   reviewTime,
-  reviewViewOf,
   scenarioAt,
-  selectVideoFramePoint,
-  setMediaPaused,
-  setMediaPlayhead,
-  startVideoMarking,
   summarizeFindingsScope,
-  updateMediaMetadata,
 } from "./panel-state";
 import { createBridgeSession, previewBridge } from "./preview-bridge";
 
 const sha = "a".repeat(40);
-const recordingCapture: PanelReviewCapture = {
-  id: "cap-1",
-  context: { source: "recording", recordingId: "rec-1", timestampMs: 1200 },
-  timestampMs: 1200,
-  page: "QA abcdef12",
-};
 
 describe("panel machine and stage presentation", () => {
-  test("composer, media, command state, and session tracker transitions", async () => {
-    const closed = initialComposerPhase(false);
-    expect(closed.kind).toBe("closed");
-    const marking = startVideoMarking(closed, recordingCapture);
-    expect(marking).toMatchObject({ kind: "marking", capture: { id: "cap-1" } });
-    const cancelledMark = cancelVideoMarking(marking);
-    expect(cancelledMark.kind).toBe("closed");
-    expect(cancelledMark.capture).toBeUndefined();
-    const selected = selectVideoFramePoint(marking, 0.25, 0.75, { x: 40, y: 80 });
-    expect(selected).toMatchObject({
-      kind: "open",
-      position: { x: 40, y: 80 },
-      capture: { region: { x: 0.25, y: 0.75, width: 0.001, height: 0.001 } },
-    });
-    const dismissed = dismissComposer(selected);
-    expect(dismissed).toMatchObject({ kind: "closed", capture: { id: "cap-1" } });
-    const cancelled = cancelComposer(dismissed);
-    expect(cancelled.kind).toBe("closed");
-    expect(cancelled.capture).toBeUndefined();
-    const opened = openComposerWithCapture(cancelled, recordingCapture);
-    expect(opened.kind).toBe("open");
-    expect(resetComposerAfterSave(opened, true)).toEqual({
-      kind: "open",
-      position: { x: 40, y: 80 },
-    });
-    expect(openComposerAt(opened, { x: 100, y: 12 }, false).capture).toBeUndefined();
-    expect(
-      restoreComposerPhase({
-        body: "",
-        kind: "comment",
-        capture: recordingCapture,
-        time: 1,
-        scenario: "",
-        composing: false,
-        marking: true,
-        position: { x: 20, y: 30 },
-        replies: {},
-      }).kind,
-    ).toBe("marking");
-
-    const initMedia = initialMediaState();
-    expect(initMedia).toEqual({ kind: "loading", playhead: 0, duration: 0, ratio: 16 / 9 });
-    const withMeta = updateMediaMetadata(initMedia, 12.5, 4 / 3);
-    const ready = markMediaLoaded(withMeta, 1.5, 12.5, undefined);
-    expect(ready).toEqual({
-      kind: "ready",
-      paused: true,
-      playhead: 1.5,
-      duration: 12.5,
-      ratio: 4 / 3,
-    });
-    const playing = setMediaPaused(ready, false);
-    expect(playing.kind === "ready" && playing.paused).toBe(false);
-    const scrubbed = setMediaPlayhead(playing, 4.2);
-    expect(scrubbed.playhead).toBe(4.2);
-    const failed = markMediaFailed(scrubbed);
-    expect(failed.kind).toBe("failed");
-    expect(resetMediaForRecording(failed)).toEqual({
-      kind: "loading",
-      playhead: 4.2,
-      duration: 0,
-      ratio: 4 / 3,
-    });
-
-    expect(reviewViewOf({ kind: "loading" })).toBeUndefined();
-    expect(markReviewLoadFailed({ kind: "loading" })).toEqual({ kind: "failed" });
-    expect(isCommandBusy({ kind: "idle" })).toBe(false);
-    expect(isCommandBusy({ kind: "uploading" })).toBe(true);
-    expect(isCommandLocked({ kind: "idle" })).toBe(false);
-    const sendCmd = {
-      action: "send" as const,
-      input: { commandId: "11111111-1111-4111-8111-111111111111", feedback: [] },
-    };
-    expect(isSendingRevision({ kind: "submitting", command: sendCmd })).toBe(true);
-    expect(pendingRetryCommand({ kind: "unconfirmed", command: sendCmd })).toEqual(sendCmd);
-
+  test("session tracker epoch and single-flight transitions", () => {
     const tracker = createReviewSessionTracker();
     const epoch = tracker.advanceScope();
     expect(tracker.isCurrent(epoch)).toBe(true);
@@ -150,18 +38,8 @@ describe("panel machine and stage presentation", () => {
     expect(tracker.beginFlight()).toBe(false);
     tracker.endFlight(epoch);
     expect(tracker.isInFlight()).toBe(false);
-    let published = 0;
-    const deferred = Promise.withResolvers<never>();
-    const stale = tracker.runRead(
-      false,
-      () => deferred.promise,
-      () => void published++,
-      () => {},
-    );
-    tracker.advanceScope();
-    deferred.reject(new Error("stale"));
-    await stale.catch(() => {});
-    expect(published).toBe(0);
+    tracker.invalidateScope();
+    expect(tracker.isCurrent(epoch)).toBe(false);
   });
 
   const mkRec = (
@@ -238,7 +116,6 @@ describe("panel machine and stage presentation", () => {
       page: "Video · Health check",
       timestampMs: 4200,
     };
-    expect(composerSourceLabel(capture)).toBe("Video · 0:04.2");
     expect(buildFeedbackAnnotation(capture, { id: mediaID, page: "/health" })).toEqual({
       source: "recording",
       mediaId: mediaID,
@@ -429,27 +306,9 @@ describe("preview bridge and preview state", () => {
     });
   });
 
-  test("preview popover helpers, bridge message parsing, and pins", () => {
+  test("preview bridge message parsing, capture creation, and pins", () => {
     const docId = "11111111-1111-4111-8111-111111111111";
     const selectionId = "22222222-2222-4222-8222-222222222222";
-    expect(isPopoverMounted({ kind: "unmounted" })).toBe(false);
-    expect(ensurePopoverMounted({ kind: "unmounted" })).toEqual({ kind: "closed" });
-    expect(ensurePopoverMounted({ kind: "composer" })).toEqual({ kind: "composer" });
-    expect(isPopoverOpen({ kind: "closed" })).toBe(false);
-    expect(isPopoverOpen({ kind: "composer" })).toBe(true);
-    expect(activeFeedbackID({ kind: "feedback", feedbackID: "fb-1" })).toBe("fb-1");
-    expect(activeFeedbackID({ kind: "composer" })).toBeUndefined();
-    expect(previewHintMessage({ kind: "connecting" })).toBe("Opening comment mode…");
-    expect(previewHintMessage({ kind: "selecting" })).toContain("Hover an element");
-    expect(previewToggleLabel({ kind: "idle" }, { capture: undefined, dirty: false })).toBe(
-      "Comment",
-    );
-    expect(previewToggleLabel({ kind: "idle" }, { capture: undefined, dirty: true })).toBe(
-      "Continue feedback",
-    );
-    expect(previewToggleLabel({ kind: "selecting" }, { capture: undefined, dirty: false })).toBe(
-      "Done commenting",
-    );
 
     expect(
       parsePreviewBridgeMessage({ type: "kabiro-review-ready", documentId: docId, page: "/app" }),
@@ -474,7 +333,7 @@ describe("preview bridge and preview state", () => {
     });
     if (sel?.type !== "selection") throw new Error("expected selection");
     const capture = createPreviewCapture(sel.payload, "attempt-1");
-    expect(hasPreviewDraft({ capture, dirty: false })).toBe(true);
+    expect(capture).toMatchObject({ id: selectionId, page: "/app", selector: "#submit" });
 
     expect(
       buildPreviewPins(
@@ -597,25 +456,20 @@ describe("media routes, HTTP upload bounds, playback, and change guide", () => {
     expect(stored).toBe(false);
 
     let cancelled = false;
-    const req = new Request("https://kabiro.invalid", {
-      method: "POST",
-      body: new ReadableStream({
-        start: (c) => c.enqueue(new Uint8Array(20)),
-        cancel: () => {
-          cancelled = true;
-        },
-      }),
-    });
-    await expect(reviewRequestBody(req, 10)).rejects.toThrow("size limit");
+    const oversizedReq = new Request(
+      `https://kabiro.test/api/changes/${crypto.randomUUID()}/review/stills`,
+      {
+        method: "POST",
+        body: new ReadableStream({
+          start: (c) => c.enqueue(new Uint8Array(2_162_689)),
+          cancel: () => {
+            cancelled = true;
+          },
+        }),
+      },
+    );
+    await expect(bounded(oversizedReq, crypto.randomUUID())).rejects.toThrow("size limit");
     expect(cancelled).toBe(true);
-    expect(
-      (
-        await reviewRequestBody(
-          new Request("https://kabiro.invalid", { method: "POST", body: "small" }),
-          10,
-        )
-      ).toString(),
-    ).toBe("small");
     expect(jpegDimensions(Buffer.from("<script>not an image</script>"))).toBeNull();
     expect(jpegDimensions(new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0xff, 0xff]))).toBeNull();
   });

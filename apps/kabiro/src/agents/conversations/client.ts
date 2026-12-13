@@ -5,4 +5,9 @@ export {
   splitInlineCode,
   technicalDesignProblem,
 } from "./conversation-proposal-diff";
-export { observeConversationStream, streamConversation } from "./conversation-stream";
+export {
+  observeConversationStream,
+  observeReconnectingStream,
+  readEventStream,
+  streamConversation,
+} from "./conversation-stream";

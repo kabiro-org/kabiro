@@ -1,5 +1,4 @@
 import { Agent } from "@mastra/core/agent";
-import { createScorer } from "@mastra/core/evals";
 import { createTool } from "@mastra/core/tools";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
@@ -12,7 +11,6 @@ import {
   type ProjectAgentChatMessage,
   type ProjectAgentEvalView,
   type ProjectAgentKnowledgeDoc,
-  type ProjectAgentRevision,
   type ProjectAgentRunStep,
   type ProjectAgentRunView,
   type ProjectAgentSkill,
@@ -26,6 +24,7 @@ import type { createWorkspaceCommands } from "../../coding/workspace/api";
 import type { projectAccessIn } from "../../platform/access/authority";
 import {
   type BlobRef,
+  isBlobRef,
   readJsonBlob,
   readTextBlob,
   storeJsonBlob,
@@ -79,18 +78,6 @@ export function readAgentKnowledgeDocs(
   return readJsonColumn(stored, []);
 }
 
-export function storeAgentRevisions(
-  revisions: AgentRow["revisions"],
-): Promise<AgentRow["revisions"]> {
-  return storeJsonColumn("agent-revisions", revisions);
-}
-
-function readAgentRevisions(
-  stored: AgentRow["revisions"] | null | undefined,
-): Promise<AgentRow["revisions"]> {
-  return readJsonColumn(stored, []);
-}
-
 function storeAgentRunSteps(steps: RunRow["steps"]): Promise<RunRow["steps"]> {
   return storeJsonColumn("agent-run-steps", steps);
 }
@@ -108,12 +95,11 @@ function readAgentRunOutput(stored: string): Promise<string> {
 }
 
 export async function hydrateAgentRow(row: AgentRow): Promise<AgentRow> {
-  const [skills, knowledgeDocs, revisions] = await Promise.all([
+  const [skills, knowledgeDocs] = await Promise.all([
     readAgentSkills(row.skills),
     readAgentKnowledgeDocs(row.knowledgeDocs),
-    readAgentRevisions(row.revisions),
   ]);
-  return { ...row, skills, knowledgeDocs, revisions };
+  return { ...row, skills, knowledgeDocs };
 }
 
 export async function hydrateRunRow(row: RunRow): Promise<RunRow> {
@@ -124,14 +110,20 @@ export async function hydrateRunRow(row: RunRow): Promise<RunRow> {
   return { ...row, outputText, steps };
 }
 
+export function summarizeRunRow(row: RunRow): RunRow {
+  return {
+    ...row,
+    outputText: row.outputText.startsWith("s3blob:v1:") ? "" : row.outputText,
+    steps: isBlobRef(row.steps) ? [] : (row.steps ?? []),
+  };
+}
+
 export type ProjectAgentsControllerDependencies = {
   database: ReturnType<typeof createDatabase>;
   forge?: ReturnType<typeof createForgejoClient> | undefined;
   forgeOwner?: string | undefined;
   modelSettings?: ReturnType<typeof createModelSettingsController> | undefined;
   modelConnections?: ReturnType<typeof createModelConnections> | undefined;
-  /** @deprecated Unused; retained for wiring compatibility. */
-  mcpConnections?: unknown | undefined;
   fallbackModelConnection?: (() => ResolvedModelConnection | undefined) | undefined;
   convertDocument?:
     | ((data: Uint8Array, mediaType: string) => Promise<{ text: string }>)
@@ -174,7 +166,6 @@ export function toAgentView(row: AgentRow): ProjectAgentView {
     skills: row.skills ?? [],
     knowledgeDocs: row.knowledgeDocs ?? [],
     capabilities: normalizeProjectAgentCapabilities(row.capabilities),
-    revisions: row.revisions ?? [],
     publishedAt: row.publishedAt?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -228,36 +219,40 @@ export function uniqueAgentSlug(baseSlug: string, existingSlugs: ReadonlySet<str
   return slug;
 }
 
-export function appendAgentRevision(
-  existingRevisions: readonly ProjectAgentRevision[],
-  instructions: string,
-  modelId: string | null,
-  options?: { force?: boolean; now?: Date },
-): ProjectAgentRevision[] {
-  const latest = existingRevisions.at(-1);
-  if (
-    !options?.force &&
-    latest &&
-    latest.instructions === instructions &&
-    latest.modelId === modelId
-  ) {
-    return [...existingRevisions];
-  }
-  const nextVersion = existingRevisions.reduce((max, rev) => Math.max(max, rev.version), 0) + 1;
-  return [
-    ...existingRevisions,
-    {
-      version: nextVersion,
-      savedAt: (options?.now ?? new Date()).toISOString(),
-      instructions,
-      modelId,
-    },
-  ].slice(-20);
-}
-
 export function stripModelProvider(model: string | null | undefined): string | null {
   if (!model) return null;
   return model.includes("/") ? model.split("/").slice(1).join("/") : model;
+}
+
+function stripProviderPrefix(modelId: string, provider: string): string {
+  const trimmed = modelId.trim();
+  const prefix = `${provider.toLowerCase()}/`;
+  return trimmed.toLowerCase().startsWith(prefix) ? trimmed.slice(prefix.length) : trimmed;
+}
+
+function modelMatchesProvider(modelId: string, provider: string): boolean {
+  const lower = modelId.trim().toLowerCase();
+  const normalizedProvider = provider.toLowerCase();
+  if (lower.includes("/")) return lower.startsWith(`${normalizedProvider}/`);
+  if (lower.startsWith("gemini-")) return normalizedProvider === "google";
+  if (lower.startsWith("claude-")) return normalizedProvider === "anthropic";
+  if (lower.startsWith("deepseek-")) return normalizedProvider === "deepseek";
+  if (/^(gpt-|o1|o3|o4)/.test(lower)) return normalizedProvider === "openai";
+  return true;
+}
+
+export function resolveCompatibleModelId(
+  preferredModelId: string | null | undefined,
+  provider: string,
+  fallbackModelId: string | null | undefined,
+): string | null {
+  for (const candidate of [preferredModelId, fallbackModelId]) {
+    const trimmed = candidate?.trim();
+    if (trimmed && modelMatchesProvider(trimmed, provider)) {
+      return stripProviderPrefix(trimmed, provider);
+    }
+  }
+  return null;
 }
 
 export function findRepoAgentMatch(
@@ -768,38 +763,20 @@ export async function gradeAgentEvalResponse(input: {
   signal?: AbortSignal | undefined;
 }): Promise<{ pass: boolean; score: number; reason: string }> {
   const signal = timeoutSignal(input.signal, 45_000);
-  const scorer = createScorer<{ prompt: string; expected: string }, { actualOutput: string }>({
-    id: "kabiro-agent-eval-judge",
-    name: "Kabiro Agent Eval Judge",
-    description: "Evaluates whether an agent output fulfills expected criteria.",
-  })
-    .analyze(({ run }) =>
-      runStructuredMastraAgent({
-        id: "kabiro-agent-eval-judge-model",
-        name: "Eval Judge",
-        instructions:
-          "You are a strict, fair QA evaluator. Compare the actual agent answer against the expected criteria. Return pass=true only if the actual answer clearly satisfies the expected requirement, score between 0.0 and 1.0, and a short 1-sentence reason in the same language as the prompt/expected criteria.",
-        payload: {
-          prompt: run.input?.prompt ?? input.prompt,
-          expected: run.input?.expected ?? input.expected,
-          actualOutput: run.output?.actualOutput ?? input.actualOutput,
-        },
-        schema: evalVerdictSchema,
-        maxOutputTokens: 600,
-        modelId: input.modelId,
-        connection: input.connection,
-        signal,
-      }),
-    )
-    .generateScore(({ results }) => results.analyzeStepResult.score);
-
-  getKabiroMastraRuntime().createHost({ scorers: { evalJudge: scorer } });
-  const runResult = await scorer.run({
-    input: { prompt: input.prompt, expected: input.expected },
-    output: { actualOutput: input.actualOutput },
+  return runStructuredMastraAgent({
+    id: "kabiro-agent-eval-judge-model",
+    name: "Eval Judge",
+    instructions:
+      "You are a strict, fair QA evaluator. Compare the actual agent answer against the expected criteria. Return pass=true only if the actual answer clearly satisfies the expected requirement, score between 0.0 and 1.0, and a short 1-sentence reason in the same language as the prompt/expected criteria.",
+    payload: {
+      prompt: input.prompt,
+      expected: input.expected,
+      actualOutput: input.actualOutput,
+    },
+    schema: evalVerdictSchema,
+    maxOutputTokens: 600,
+    modelId: input.modelId,
+    connection: input.connection,
+    signal,
   });
-  if (!runResult.analyzeStepResult) {
-    throw new Error("Evaluation judge did not produce a verdict.");
-  }
-  return runResult.analyzeStepResult;
 }

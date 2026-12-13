@@ -96,8 +96,7 @@ async function isSystemManagerIn(db: PlanningTransaction, userID: string): Promi
       administratorSince: accountAccess.administratorSince,
     })
     .from(accountAccess)
-    .where(eq(accountAccess.userId, userID))
-    .for("share");
+    .where(eq(accountAccess.userId, userID));
   if (!account || account.disabledAt || account.directoryDisabledAt) {
     throw new CommandError("forbidden", "Account access is disabled");
   }
@@ -179,6 +178,17 @@ export function createPlanningService(
     });
   }
 
+  async function withProjectRead<T>(
+    userID: string,
+    projectID: string,
+    run: (db: PlanningTransaction, uid: string) => Promise<T>,
+  ): Promise<T> {
+    const uid = z.uuid().parse(userID);
+    const pid = z.uuid().parse(projectID);
+    await requireProjectAccess(database.db, uid, pid, false);
+    return run(database.db, uid);
+  }
+
   return {
     async listProjects(userID: string) {
       const uid = z.uuid().parse(userID);
@@ -221,7 +231,7 @@ export function createPlanningService(
         ...(options?.activeLimit !== undefined ? { activeLimit: options.activeLimit } : {}),
         ...(options?.historyLimit !== undefined ? { historyLimit: options.historyLimit } : {}),
       });
-      return withProjectTx(userID, parsed.projectId, async (tx) => {
+      return withProjectRead(userID, parsed.projectId, async (db) => {
         const activeFilter = and(
           eq(ticket.projectId, parsed.projectId),
           isNull(ticket.trashedAt),
@@ -229,26 +239,26 @@ export function createPlanningService(
         );
         const [activeRows, historyRows, prerequisiteRows, epicRows, dependencyRows] =
           await Promise.all([
-            tx
+            db
               .select(ticketFields)
               .from(ticket)
               .where(and(activeFilter, notInArray(ticket.state, ["done", "cancelled"])))
               .orderBy(desc(ticket.updatedAt))
               .limit(parsed.activeLimit),
-            tx
+            db
               .select(ticketFields)
               .from(ticket)
               .where(and(activeFilter, inArray(ticket.state, ["done", "cancelled"])))
               .orderBy(desc(ticket.updatedAt))
               .limit(parsed.historyLimit),
-            tx
+            db
               .select(ticketFields)
               .from(ticket)
               .where(
                 and(
                   eq(ticket.projectId, parsed.projectId),
                   exists(
-                    tx
+                    db
                       .select({ one: sql`1` })
                       .from(ticketDependency)
                       .where(
@@ -260,12 +270,12 @@ export function createPlanningService(
                   ),
                 ),
               ),
-            tx
+            db
               .select(epicFields)
               .from(epic)
               .where(eq(epic.projectId, parsed.projectId))
               .orderBy(asc(epic.title)),
-            tx
+            db
               .select(dependencyFields)
               .from(ticketDependency)
               .where(eq(ticketDependency.projectId, parsed.projectId)),
@@ -282,8 +292,8 @@ export function createPlanningService(
 
     listTrashTickets(userID: string, projectID: string, limit = 51) {
       const parsed = planningTrashQueryInput.parse({ projectId: projectID, limit });
-      return withProjectTx(userID, parsed.projectId, async (tx) => {
-        const rows = await tx
+      return withProjectRead(userID, parsed.projectId, async (db) => {
+        const rows = await db
           .select(ticketFields)
           .from(ticket)
           .where(and(eq(ticket.projectId, parsed.projectId), isNotNull(ticket.trashedAt)))
@@ -296,7 +306,7 @@ export function createPlanningService(
     findTickets(userID: string, projectID: string, text: string) {
       const parsed = planningFindTicketsQueryInput.parse({ projectId: projectID, text });
       const tokens = parseTicketSearchTokens(parsed.text);
-      return withProjectTx(userID, parsed.projectId, async (tx) => {
+      return withProjectRead(userID, parsed.projectId, async (db) => {
         const conditions: SQL[] = [
           eq(ticket.projectId, parsed.projectId),
           isNull(ticket.trashedAt),
@@ -313,7 +323,7 @@ export function createPlanningService(
             conditions.push(ilike(ticket.title, token.pattern));
           }
         }
-        const rows = await tx
+        const rows = await db
           .select(ticketFields)
           .from(ticket)
           .where(and(...conditions))
@@ -324,8 +334,8 @@ export function createPlanningService(
     },
 
     listKnowledgeOutline(userID: string, projectID: string) {
-      return withProjectTx(userID, projectID, async (tx) => {
-        const rows = await tx
+      return withProjectRead(userID, projectID, async (db) => {
+        const rows = await db
           .select(knowledgeOutlineFields)
           .from(knowledgePage)
           .where(and(eq(knowledgePage.projectId, projectID), eq(knowledgePage.state, "active")))
@@ -334,7 +344,7 @@ export function createPlanningService(
       });
     },
 
-    getKnowledgePage(
+    async getKnowledgePage(
       userID: string,
       projectID: string,
       pageID: string,
@@ -343,8 +353,8 @@ export function createPlanningService(
         projectId: projectID,
         pageId: pageID,
       });
-      return withProjectTx(userID, parsed.projectId, async (tx) => {
-        const [pageRow] = await tx
+      const pageRow = await withProjectRead(userID, parsed.projectId, async (db) => {
+        const [row] = await db
           .select({
             ...knowledgeOutlineFields,
             revisions: knowledgePage.revisions,
@@ -358,20 +368,21 @@ export function createPlanningService(
             ),
           )
           .limit(1);
-        if (!pageRow) return null;
-        const { revisions, ...outlineRow } = pageRow;
-        const outline = mapKnowledgeOutline(outlineRow);
-        if (!pageRow.currentRevisionId) return outline;
-        const decodedRevisions = await readJsonBlob<KnowledgeRevisionRecord[]>(
-          revisions as BlobRef | KnowledgeRevisionRecord[],
-        );
-        const revisionRow = (Array.isArray(decodedRevisions) ? decodedRevisions : []).find(
-          (entry) => entry.id === pageRow.currentRevisionId,
-        );
-        return revisionRow
-          ? { ...outline, currentRevision: mapKnowledgeRevision(pageRow.id, revisionRow) }
-          : outline;
+        return row ?? null;
       });
+      if (!pageRow) return null;
+      const { revisions, ...outlineRow } = pageRow;
+      const outline = mapKnowledgeOutline(outlineRow);
+      if (!pageRow.currentRevisionId) return outline;
+      const decodedRevisions = await readJsonBlob<KnowledgeRevisionRecord[]>(
+        revisions as BlobRef | KnowledgeRevisionRecord[],
+      );
+      const revisionRow = (Array.isArray(decodedRevisions) ? decodedRevisions : []).find(
+        (entry) => entry.id === pageRow.currentRevisionId,
+      );
+      return revisionRow
+        ? { ...outline, currentRevision: mapKnowledgeRevision(pageRow.id, revisionRow) }
+        : outline;
     },
 
     async setProjectBackground(
@@ -462,22 +473,7 @@ export function createPlanningService(
     ): Promise<PlanningTicket> {
       const args = assignTicketEpicInput.parse(rawInput);
       return withProjectTx(userID, args.projectId, async (tx) => {
-        const current = await tx.query.ticket.findFirst({
-          where: (row, { and: whereAnd, eq: whereEq }) =>
-            whereAnd(whereEq(row.id, args.ticketId), whereEq(row.projectId, args.projectId)),
-        });
-        if (!current || current.version !== args.expectedVersion) {
-          throw new CommandError("conflict", "Ticket version conflict");
-        }
-        if (current.trashedAt) {
-          throw new CommandError("conflict", "Restore the Ticket before editing");
-        }
-        if (current.convertedToEpicId) {
-          throw new CommandError(
-            "conflict",
-            "Open the Epic instead of editing the original intent",
-          );
-        }
+        await assertEditableTicket(tx, args.projectId, args.ticketId, args.expectedVersion);
         if (args.epicId) {
           const target = await tx.query.epic.findFirst({
             where: (row, { and: whereAnd, eq: whereEq }) =>

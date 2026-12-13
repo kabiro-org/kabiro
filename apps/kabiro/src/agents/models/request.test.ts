@@ -1,20 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { ModelRequestError, readModelRequest } from "./relay";
 
-async function withRoot(prefix: string, run: (root: string) => Promise<void>) {
-  const root = await mkdtemp(join(tmpdir(), prefix));
-  try {
-    await run(root);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-}
-
-const post = (body: BodyInit, signal?: AbortSignal) =>
-  new Request("http://owned.invalid", { method: "POST", body, ...(signal ? { signal } : {}) });
+const post = (body: BodyInit, options?: { signal?: AbortSignal; headers?: HeadersInit }) =>
+  new Request("http://owned.invalid", { method: "POST", body, ...options });
 
 test.each([
   [
@@ -44,103 +32,95 @@ test.each([
     true,
   ],
 ] as const)("streamed model controls retain native semantics: %#", async (body, reasoningValid) => {
-  await withRoot("owned-model-request-", async (root) => {
-    const bytes = new TextEncoder().encode(body);
-    let i = 0;
-    const req = post(
-      new ReadableStream({
-        pull(c) {
-          if (i === bytes.byteLength) c.close();
-          else c.enqueue(bytes.subarray(i, ++i));
-        },
-      }),
-    );
-    const res = await readModelRequest(req, "medium", { temporaryRoot: root });
-    try {
-      expect(res).toMatchObject({ model: "owned", reasoningValid });
-      expect(await res.body.text()).toBe(body);
-      const [dir] = await readdir(root);
-      if (!dir) throw new Error("Owned spool missing");
-      expect((await stat(join(root, dir))).mode & 0o777).toBe(0o700);
-      expect((await stat(join(root, dir, "request.json"))).mode & 0o777).toBe(0o600);
-    } finally {
-      await res.dispose();
-    }
-    expect(await readdir(root)).toEqual([]);
-  });
+  const bytes = new TextEncoder().encode(body);
+  let i = 0;
+  const req = post(
+    new ReadableStream({
+      pull(c) {
+        if (i === bytes.byteLength) c.close();
+        else c.enqueue(bytes.subarray(i, ++i));
+      },
+    }),
+  );
+  const res = await readModelRequest(req, "medium");
+  expect(res).toMatchObject({ model: "owned", reasoningValid, bytes: bytes.byteLength });
+  expect(res.body).toBe(body);
 });
 
 test.each([
-  '{"model":"other","model":"owned","reasoning":{"effort":"medium"}}',
-  '{"model":"owned","reasoning":{"effort":"low","effort":"medium"}}',
-  '{"model":"owned","input":[],"input":[{"type":"configuration_update","reasoning":{"effort":"low"}}]}',
-  '{"model":"owned","input":[{"type":"message","type":"configuration_update"}]}',
-  '{"model":"owned","input":[{"type":"configuration_update","reasoning":{"effort":"low","effort":"medium"}}]}',
+  [
+    '{"model":"other","model":"owned","reasoning":{"effort":"medium"}}',
+    '{"model":"owned","reasoning":{"effort":"medium"}}',
+    true,
+  ],
+  [
+    '{"model":"owned","reasoning":{"effort":"low","effort":"medium"}}',
+    '{"model":"owned","reasoning":{"effort":"medium"}}',
+    true,
+  ],
+  [
+    '{"model":"owned","input":[],"input":[{"type":"configuration_update","reasoning":{"effort":"low"}}]}',
+    '{"model":"owned","input":[{"type":"configuration_update","reasoning":{"effort":"low"}}]}',
+    false,
+  ],
+] as const)(
+  "duplicate control keys are canonicalized so upstream sees only validated values: %#",
+  async (raw, expectedBody, reasoningValid) => {
+    const res = await readModelRequest(post(raw), "medium");
+    expect(res).toMatchObject({ model: "owned", reasoningValid, body: expectedBody });
+  },
+);
+
+test.each([
   '{"model":"owned"} {}',
   '{"model":"owned"',
   "\uFEFF{}",
   "[",
   new Uint8Array([0x7b, 0x22, 0xff, 0x22, 0x3a, 0x31, 0x7d]),
-  `${"[".repeat(257)}0${"]".repeat(257)}`,
-  `{"${"x".repeat(65_537)}":0}`,
-])("invalid or ambiguous native JSON is rejected without retaining input: %#", async (body) => {
-  await withRoot("owned-model-invalid-", async (root) => {
-    await expect(
-      readModelRequest(post(body), "medium", { temporaryRoot: root }),
-    ).rejects.toMatchObject({
-      status: 400,
-    });
-    expect(await readdir(root)).toEqual([]);
-  });
+])("invalid native JSON or UTF-8 is rejected with 400: %#", async (body) => {
+  await expect(readModelRequest(post(body), "medium")).rejects.toMatchObject({ status: 400 });
 });
 
-test("HTTP byte overflow, cancellation, and unavailable storage never retain input", async () => {
-  await withRoot("owned-model-overflow-", async (root) => {
-    const body = JSON.stringify({ model: "owned", content: "Übung 👋".repeat(8) });
-    await expect(
-      readModelRequest(post(body), "medium", { temporaryRoot: root, maximumBytes: body.length }),
-    ).rejects.toMatchObject({ status: 413 });
+test("HTTP byte overflow, content-length guard, missing body, and cancellation", async () => {
+  await expect(
+    readModelRequest(new Request("http://owned.invalid", { method: "POST" }), "medium"),
+  ).rejects.toMatchObject({ status: 400 });
 
-    const abort = new AbortController();
-    const started = Promise.withResolvers<void>();
-    let cancelled = false;
-    const reading = readModelRequest(
-      post(
-        new ReadableStream({
-          start(c) {
-            c.enqueue(new TextEncoder().encode('{"model":"owned"'));
-            started.resolve();
-          },
-          cancel() {
-            cancelled = true;
-          },
-        }),
-        abort.signal,
-      ),
+  await expect(
+    readModelRequest(
+      post('{"model":"owned"}', { headers: { "content-length": "999" } }),
       "medium",
-      { temporaryRoot: root },
-    );
-    await started.promise;
-    abort.abort();
-    await expect(reading).rejects.toBeInstanceOf(ModelRequestError);
-    expect(cancelled).toBe(true);
-    expect(await readdir(root)).toEqual([]);
+      {
+        maximumBytes: 100,
+      },
+    ),
+  ).rejects.toMatchObject({ status: 413 });
 
-    let unavailableCancelled = false;
-    await expect(
-      readModelRequest(
-        post(
-          new ReadableStream({
-            cancel() {
-              unavailableCancelled = true;
-            },
-          }),
-        ),
-        "medium",
-        { temporaryRoot: join(root, "unavailable") },
-      ),
-    ).rejects.toMatchObject({ status: 503 });
-    expect(unavailableCancelled).toBe(true);
-    expect(await readdir(root)).toEqual([]);
-  });
+  const body = JSON.stringify({ model: "owned", content: "Übung 👋".repeat(8) });
+  await expect(
+    readModelRequest(post(body), "medium", { maximumBytes: body.length }),
+  ).rejects.toMatchObject({ status: 413 });
+
+  const abort = new AbortController();
+  const started = Promise.withResolvers<void>();
+  let cancelled = false;
+  const reading = readModelRequest(
+    post(
+      new ReadableStream({
+        start(c) {
+          c.enqueue(new TextEncoder().encode('{"model":"owned"'));
+          started.resolve();
+        },
+        cancel() {
+          cancelled = true;
+        },
+      }),
+      { signal: abort.signal },
+    ),
+    "medium",
+  );
+  await started.promise;
+  abort.abort();
+  await expect(reading).rejects.toBeInstanceOf(ModelRequestError);
+  expect(cancelled).toBe(true);
 });

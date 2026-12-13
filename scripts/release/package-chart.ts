@@ -16,7 +16,7 @@ function replaceOnce(text: string, pattern: RegExp, replacement: string, label: 
 }
 
 /** Pin the control plane only. Runtime authority/trust comes from the operator's native configuration. */
-export function releaseChartFiles(
+function releaseChartFiles(
   files: { chart: string; values: string },
   input: z.infer<typeof releaseSchema>,
 ) {
@@ -32,7 +32,7 @@ export function releaseChartFiles(
   return { chart, values };
 }
 
-export async function packageKabiroChart(input: {
+async function packageKabiroChart(input: {
   version: string;
   kabiroImage: string;
   artifacts: unknown;

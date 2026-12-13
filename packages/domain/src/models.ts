@@ -1,5 +1,5 @@
-import { nonNegInt, posInt, safeNonNegInt, trimmed } from "./schema-primitives";
 import { z } from "zod";
+import { nonNegInt, posInt, safeNonNegInt, trimmed } from "./schema-primitives";
 
 export const modelIdInput = trimmed(200)
   .regex(/^[\w./:-]+$/)
@@ -11,7 +11,7 @@ const modelListInput = z
   .max(100)
   .refine((ids) => new Set(ids).size === ids.length);
 
-export const modelRuleInput = z.strictObject({
+const modelRuleInput = z.strictObject({
   models: modelListInput,
   allowOverride: z.boolean(),
 });
@@ -36,18 +36,19 @@ export const modelDefaultsInput = z.strictObject({
   rules: modelRulesInput.optional(),
 });
 
-export const modelSettingsView = modelDefaultsInput.extend({
-  rules: modelRulesInput,
-  source: z.enum(["environment", "administrator"]),
-  models: z.array(modelIdInput),
-  connection: z.object({
-    configured: z.boolean(),
-    host: z.string().nullable(),
-    buildProvider: z.enum(["openai", "anthropic", "deepseek", "google"]).default("openai"),
-  }),
-});
-
-export type ModelSettingsView = z.infer<typeof modelSettingsView>;
+export type ModelSettingsView = {
+  version: number;
+  planningModelId: string;
+  buildModelId: string;
+  rules: z.infer<typeof modelRulesInput>;
+  source: "environment" | "administrator";
+  models: string[];
+  connection: {
+    configured: boolean;
+    host: string | null;
+    buildProvider: ModelProvider;
+  };
+};
 
 export function approvedModelCatalogue(input: {
   planningModelId: string;
@@ -117,16 +118,11 @@ const modelProbeResult = z.strictObject({
 
 export type ModelProbeResult = z.output<typeof modelProbeResult>;
 
-const modelConnectionView = modelConnectionMetadata
-  .extend({
-    connectionID: z.uuid(),
-    version: nonNegInt,
-    configured: z.boolean(),
-    pendingCommandID: z.uuid().nullable(),
-  })
-  .strict();
-
-export type ModelConnectionView = z.output<typeof modelConnectionView>;
+export type ModelConnectionView = ModelConnectionMetadata & {
+  connectionID: string;
+  version: number;
+  configured: boolean;
+};
 
 export const modelConnectionReference = z.strictObject({
   connectionID: z.uuid(),
@@ -135,7 +131,11 @@ export const modelConnectionReference = z.strictObject({
 
 export type ModelConnectionReference = z.output<typeof modelConnectionReference>;
 
-const roleEnum = z.enum(["planning", "build"]);
+export const modelRoles = ["planning", "build"] as const;
+
+export type ModelRole = (typeof modelRoles)[number];
+
+const roleEnum = z.enum(modelRoles);
 
 export const modelRoleConnectionInput = modelConnectionReference
   .extend({
@@ -155,21 +155,19 @@ export const modelRoleConnectionInput = modelConnectionReference
     { message: "Coding reasoning must be medium or higher", path: ["reasoningEffort"] },
   );
 
-export const modelRoleConnectionView = z.strictObject({
-  role: roleEnum,
-  active: modelConnectionReference.extend({ modelId: modelIdInput }).nullable(),
-  check: z
-    .object({
-      commandID: z.uuid(),
-      state: z.enum(["probing", "finished", "uncertain"]),
-      result: modelProbeResult.nullable(),
-    })
-    .nullable(),
+export const modelRoleConnectionCheck = z.object({
+  commandID: z.uuid(),
+  state: z.literal("finished"),
+  result: modelProbeResult.nullable(),
 });
 
-export const modelRoles = ["planning", "build"] as const;
+type ModelRoleConnectionCheck = z.output<typeof modelRoleConnectionCheck>;
 
-export type ModelRole = (typeof modelRoles)[number];
+export type ModelRoleConnectionView = {
+  role: ModelRole;
+  active: { connectionID: string; version: number; modelId: string } | null;
+  check: ModelRoleConnectionCheck | null;
+};
 
 const projectRoleInput = z.strictObject({
   modelId: modelIdInput.nullable(),
@@ -193,30 +191,26 @@ export type ProjectModelSettings = z.infer<typeof projectModelInput>;
 
 export type PersonalModelSettings = z.infer<typeof personalModelInput>;
 
-const effectiveModelView = z.object({
-  modelId: modelIdInput,
-  models: z.array(modelIdInput),
-  source: z.enum(["system", "project", "personal"]),
-  allowOverride: z.boolean(),
-  lockedReason: z.string().nullable(),
-  ignoredReason: z.string().nullable(),
-  available: z.boolean(),
-});
+type EffectiveModel = {
+  modelId: string;
+  models: string[];
+  source: "system" | "project" | "personal";
+  allowOverride: boolean;
+  lockedReason: string | null;
+  ignoredReason: string | null;
+  available: boolean;
+};
 
-export type EffectiveModel = z.infer<typeof effectiveModelView>;
+type RoleEffectivePair = { planning: EffectiveModel; build: EffectiveModel };
 
-const roleEffectivePair = z.object({ planning: effectiveModelView, build: effectiveModelView });
-
-export const inheritedModelSettingsView = z.object({
-  system: modelSettingsView,
-  project: projectModelInput,
-  personal: personalModelInput,
-  effective: roleEffectivePair,
-  projectEffective: roleEffectivePair,
-  canManageProject: z.boolean(),
-});
-
-export type InheritedModelSettingsView = z.infer<typeof inheritedModelSettingsView>;
+export type InheritedModelSettingsView = {
+  system: ModelSettingsView;
+  project: ProjectModelSettings;
+  personal: PersonalModelSettings;
+  effective: RoleEffectivePair;
+  projectEffective: RoleEffectivePair;
+  canManageProject: boolean;
+};
 
 export function resolveRoleModel(input: {
   systemModelId: string;

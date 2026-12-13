@@ -29,6 +29,7 @@ import { isBlobRef } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import {
   type createSkillController,
+  createSkillService,
   nativeInputSkills,
   nativeSkillId,
   nativeSkillManifest,
@@ -42,13 +43,11 @@ import {
 import {
   activeSkillDraft,
   applySkillImportPreview,
-  beginSkillLoad,
   closeSkillEditor,
   closeSkillImport,
   discardSkillDraft,
   enterSkillManageMode,
   exitSkillManageMode,
-  finishSkillLoad,
   finishSkillMutation,
   initialSkillActivity,
   initialSkillSurface,
@@ -63,15 +62,12 @@ import {
   selectSkillEntry,
   setSkillManageTarget,
   skillActivityBusy,
-  skillActivityLoading,
-  skillActivityStatusText,
   skillAvailability,
   skillCover,
   skillInvocationQuery,
   skillSummary,
 } from "./library-state";
 import { requirementsInterviewSkill } from "./reviewed";
-import { createSkillService } from "./controller";
 import { starterSkills } from "./starters";
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -94,7 +90,6 @@ function packageManifest() {
         ],
       },
       digest: "a".repeat(64),
-      published: true,
     },
   ]);
 }
@@ -241,7 +236,6 @@ describe("skill library, gallery, native input, service, chat invocation, and co
       id: "rev-1",
       revision: 1,
       digest: "digest-1",
-      published: true,
       content: {
         key: "test-skill",
         name: "Test skill",
@@ -258,7 +252,7 @@ describe("skill library, gallery, native input, service, chat invocation, and co
       projectId: null,
       cover: null,
       editable: true,
-      revisions: [rev],
+      current: rev,
     };
 
     const opened = openSkillEditor(selectSkillEntry(initialSkillSurface(), entry.id), entry);
@@ -292,7 +286,6 @@ describe("skill library, gallery, native input, service, chat invocation, and co
       canManageSystem: true,
       entries: [],
       choices: [],
-      sharedVersions: [],
     };
     const browse = initialSkillViewMode();
     expect(resolveSkillScope(view, "proj-1", browse)).toBe("personal");
@@ -305,48 +298,36 @@ describe("skill library, gallery, native input, service, chat invocation, and co
     expect(exited).toEqual({ kind: "browse", lastTarget: "system" });
     expect(resolveManagementScope(view, "proj-1", enterSkillManageMode(exited))).toBe("system");
 
-    const loading = beginSkillLoad(initialSkillActivity());
-    expect(skillActivityLoading(loading)).toBe(true);
-    expect(skillActivityBusy(loading)).toBe(false);
-    expect(skillActivityStatusText(loading)).toBe("Loading skills…");
-    expect(finishSkillLoad(loading).kind).toBe("idle");
-    const refreshing = beginSkillLoad({
-      kind: "saving",
-      refreshing: false,
+    expect(skillActivityBusy(initialSkillActivity())).toBe(false);
+    const saving = {
+      kind: "saving" as const,
       status: "Saved",
       error: "",
-    });
-    expect(skillActivityBusy(refreshing)).toBe(true);
-    expect(skillActivityLoading(refreshing)).toBe(true);
-    expect(skillActivityStatusText(refreshing)).toBe("Saving…");
-    const doneRefresh = finishSkillLoad(refreshing);
-    expect(skillActivityBusy(doneRefresh)).toBe(true);
-    expect(skillActivityLoading(doneRefresh)).toBe(false);
-    expect(finishSkillMutation(doneRefresh)).toEqual({ kind: "idle", status: "Saved", error: "" });
+    };
+    expect(skillActivityBusy(saving)).toBe(true);
+    expect(finishSkillMutation(saving)).toEqual({ kind: "idle", status: "Saved", error: "" });
   });
 
   test("gallery availability inheritance, scope isolation, and metadata filters", () => {
-    const mkRev = (id: string, num: number, roles: Array<"planning" | "build">) => ({
-      id,
-      revision: num,
-      digest: "a".repeat(64),
-      published: true,
-      content: {
-        key: "review-code",
-        name: `Code review v${num}`,
-        description: "Inspect changed source before delivery.",
-        instructions: "Read the diff.",
-        roles,
-        references: [],
-      },
-    });
     const entry: SkillLibraryEntry = {
       id: "library",
       scope: "system",
       ownerId: null,
       projectId: null,
       editable: false,
-      revisions: [mkRev("new", 2, ["build"]), mkRev("old", 1, ["planning", "build"])],
+      current: {
+        id: "rev-2",
+        revision: 2,
+        digest: "a".repeat(64),
+        content: {
+          key: "review-code",
+          name: "Code review",
+          description: "Inspect changed source before delivery.",
+          instructions: "Read the diff.",
+          roles: ["build"],
+          references: [],
+        },
+      },
     };
     const choice = (
       scope: LibraryChoice["scope"],
@@ -357,8 +338,6 @@ describe("skill library, gallery, native input, service, chat invocation, and co
       scope,
       state,
       role,
-      revisionId: "old",
-      version: 1,
     });
     const filters: SkillFilters = { query: "", owner: "all", role: "all", availability: "all" };
 
@@ -371,18 +350,9 @@ describe("skill library, gallery, native input, service, chat invocation, and co
       ),
     ).toMatchObject({
       enabled: true,
+      required: true,
       locked: true,
-      label: "Required by Project",
-      updateAvailable: true,
     });
-    expect(
-      skillAvailability(
-        entry,
-        [choice("system", "enable"), choice("project", "required"), choice("personal", "disable")],
-        "personal",
-        "build",
-      ).revision?.id,
-    ).toBe("old");
 
     const scoped = [
       choice("system", "disable"),
@@ -392,25 +362,23 @@ describe("skill library, gallery, native input, service, chat invocation, and co
     expect(skillAvailability(entry, scoped, "project", "build").enabled).toBe(true);
     expect(skillAvailability(entry, scoped, "system", "build").enabled).toBe(false);
     expect(skillAvailability(entry, scoped, "personal", "build").enabled).toBe(false);
-    expect(skillAvailability(entry, [], "personal", "build").label).toBe("Off");
+    expect(skillAvailability(entry, [], "personal", "build").enabled).toBe(false);
     expect(
       skillAvailability(entry, [choice("personal", "disable")], "personal", "build"),
     ).toMatchObject({
       enabled: false,
-      label: "Off · Your choice",
-      updateAvailable: true,
     });
 
-    const planChoices = [choice("system", "enable", "planning")];
+    const buildChoices = [choice("system", "enable", "build")];
     for (const [choices, patch, expected] of [
-      [planChoices, { role: "planning" as const }, true],
+      [buildChoices, { role: "build" as const }, true],
+      [buildChoices, { role: "planning" as const }, false],
       [[], { role: "planning" as const }, false],
-      [planChoices, { query: " V1 " }, true],
-      [planChoices, { query: "review-code" }, true],
-      [planChoices, { owner: "personal" as const }, false],
-      [planChoices, { availability: "updates" as const }, true],
-      [planChoices, { availability: "enabled" as const }, true],
-      [planChoices, { availability: "disabled" as const }, false],
+      [buildChoices, { query: "CODE REVIEW" }, true],
+      [buildChoices, { query: "review-code" }, true],
+      [buildChoices, { owner: "personal" as const }, false],
+      [buildChoices, { availability: "enabled" as const }, true],
+      [buildChoices, { availability: "disabled" as const }, false],
     ] as const) {
       expect(matchesSkill(entry, [...choices], "personal", { ...filters, ...patch })).toBe(
         expected,
@@ -424,7 +392,6 @@ describe("skill library, gallery, native input, service, chat invocation, and co
       revision: 1,
       content: { ...requirementsInterviewSkill, key, roles: ["build"], manualOnly },
       digest: "a".repeat(64),
-      published: true,
     });
     const req = mkRev("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "required-rule");
     const opt = mkRev("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "optional-guidance");
@@ -459,46 +426,41 @@ describe("skill library, gallery, native input, service, chat invocation, and co
     expect(observedNativeSkillIds(msgs, "owned-input", [req.id, opt.id, man.id])).toEqual([req.id]);
     expect(observedNativeSkillIds(msgs, "different-input", [req.id])).toEqual([]);
 
-    const choices = Object.assign([], { count: 0, command: "SELECT", statement: "private SQL" });
+    const libraryCalls: Array<[string, string | undefined]> = [];
+    const expectedLibrary = {
+      entries: [],
+      choices: [],
+      canManageProject: false,
+      canManageSystem: false,
+    };
     const dtoService = createSkillService(
       {
-        getLibrary: async () => ({
-          sharedVersions: [],
-          entries: [],
-          choices,
-          canManageProject: false,
-          canManageSystem: false,
-          privateField: "not a DTO",
-        }),
+        getLibrary: async (userId: string, projectId?: string) => {
+          libraryCalls.push([userId, projectId]);
+          return expectedLibrary;
+        },
       } as unknown as ReturnType<typeof createSkillController>,
-      { requireProject: async () => {}, requireSystemManager: async () => {} },
+      { requireProject: async () => {} },
     );
-    const dto = await dtoService.library(crypto.randomUUID());
-    expect(dto.choices).toEqual([]);
-    expect(Object.keys(dto.choices)).toEqual([]);
-    expect(JSON.stringify(dto)).not.toMatch(/SELECT|private/);
+    const libraryUser = crypto.randomUUID();
+    const libraryProject = crypto.randomUUID();
+    expect(await dtoService.library(libraryUser, libraryProject)).toEqual(expectedLibrary);
+    expect(libraryCalls).toEqual([[libraryUser, libraryProject]]);
 
     let effects = 0;
     const gatedService = createSkillService(
       {
         invocations: async () => effects++,
-        setPublication: async () => effects++,
       } as unknown as ReturnType<typeof createSkillController>,
       {
         requireProject: async () => {
           throw new CommandError("not-found", "Project not found");
-        },
-        requireSystemManager: async () => {
-          throw new CommandError("forbidden", "Manager required");
         },
       },
     );
     await expect(
       gatedService.invocations(crypto.randomUUID(), crypto.randomUUID(), "planning"),
     ).rejects.toMatchObject({ status: 404 });
-    await expect(
-      gatedService.setPublication(crypto.randomUUID(), crypto.randomUUID(), false),
-    ).rejects.toMatchObject({ status: 403 });
     expect(effects).toBe(0);
 
     let cause: Error = new Error("Choose a package containing a text SKILL.md at its root");
@@ -506,7 +468,7 @@ describe("skill library, gallery, native input, service, chat invocation, and co
       { library: { preview: async () => Promise.reject(cause) } } as unknown as ReturnType<
         typeof createSkillController
       >,
-      { requireProject: async () => {}, requireSystemManager: async () => {} },
+      { requireProject: async () => {} },
     );
     const importInput = {
       files: [{ path: "README.md", body: "No Skill", encoding: "utf8" as const }],

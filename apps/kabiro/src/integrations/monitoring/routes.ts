@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { CommandError } from "../../shared/command-error";
 import { json, readBoundedRequestBody } from "../../platform/server/http";
-import type { createMonitoringController } from "./controller";
+import { CommandError } from "../../shared/command-error";
+import type { AuthenticatedHookPreview, createMonitoringController } from "./controller";
 import { monitoringSignals } from "./payload";
 
 async function boundedBody(request: Request, limit: number) {
@@ -30,28 +30,20 @@ type MonitoringController = ReturnType<typeof createMonitoringController>;
 type ParsedIntakeRoute = {
   hookId: string;
   presentedCredential: string;
-  authKind: "secret" | "deploy-bearer";
   isOtlpTraces: boolean;
 };
 
-function parseIntakeRoute(request: Request, pathname: string): ParsedIntakeRoute | null {
+function parseIntakeRoute(pathname: string): ParsedIntakeRoute | null {
   const route = pathname.match(
     /^\/hooks\/(?:inputs|monitoring)\/([0-9a-f-]{36})\/([A-Za-z0-9_-]{43})(\/v1\/traces)?$/,
   );
-  const bearerOtlpRoute = route
-    ? null
-    : pathname.match(/^\/hooks\/(?:inputs|monitoring)\/([0-9a-f-]{36})\/v1\/traces$/);
-  const authHeader = request.headers.get("authorization") ?? "";
-  const bearerMatch = /^Bearer\s+([A-Za-z0-9_-]{20,128})$/i.exec(authHeader.trim());
-
-  const hookId = route?.[1] ?? bearerOtlpRoute?.[1];
-  const presentedCredential = route?.[2] ?? bearerMatch?.[1];
+  const hookId = route?.[1];
+  const presentedCredential = route?.[2];
   if (!hookId || !presentedCredential || !z.uuid().safeParse(hookId).success) return null;
   return {
     hookId,
     presentedCredential,
-    authKind: route ? "secret" : "deploy-bearer",
-    isOtlpTraces: Boolean(route?.[3] || bearerOtlpRoute),
+    isOtlpTraces: Boolean(route[3]),
   };
 }
 
@@ -60,16 +52,19 @@ async function handleOtlpIntake(
   parsed: ParsedIntakeRoute,
   digest: string,
   payload: unknown,
+  authenticated?: AuthenticatedHookPreview,
 ): Promise<Response> {
   let result: Awaited<ReturnType<MonitoringController["receiveOtel"]>>;
   try {
-    result = await controller.receiveOtel(
-      parsed.hookId,
-      parsed.presentedCredential,
-      digest,
-      payload,
-      parsed.authKind,
-    );
+    result = await (authenticated
+      ? controller.receiveOtel(
+          parsed.hookId,
+          parsed.presentedCredential,
+          digest,
+          payload,
+          authenticated,
+        )
+      : controller.receiveOtel(parsed.hookId, parsed.presentedCredential, digest, payload));
   } catch (cause) {
     if (cause instanceof CommandError) throw cause;
     return response(
@@ -94,6 +89,7 @@ async function handleAlertIntake(
   parsed: ParsedIntakeRoute,
   digest: string,
   payload: unknown,
+  authenticated?: AuthenticatedHookPreview,
 ): Promise<Response> {
   let signals: ReturnType<typeof monitoringSignals>;
   try {
@@ -101,12 +97,9 @@ async function handleAlertIntake(
   } catch (cause) {
     return response({ error: cause instanceof Error ? cause.message : "Invalid alert" }, 400);
   }
-  const result = await controller.receive(
-    parsed.hookId,
-    parsed.presentedCredential,
-    digest,
-    signals,
-  );
+  const result = await (authenticated
+    ? controller.receive(parsed.hookId, parsed.presentedCredential, digest, signals, authenticated)
+    : controller.receive(parsed.hookId, parsed.presentedCredential, digest, signals));
   if (result.limited)
     return response({ error: "Webhook rate limit reached" }, 429, { "retry-after": "60" });
   return response(
@@ -123,11 +116,10 @@ async function authenticateIntakeRoute(
   controller: MonitoringController,
   request: Request,
   parsed: ParsedIntakeRoute | null,
-): Promise<boolean> {
-  if (!parsed || request.headers.has("origin")) return false;
-  return parsed.authKind === "secret"
-    ? Boolean(await controller.authenticate(parsed.hookId, parsed.presentedCredential))
-    : Boolean(await controller.authenticateDeployOtel?.(parsed.hookId, parsed.presentedCredential));
+): Promise<AuthenticatedHookPreview | true | null> {
+  if (!parsed || request.headers.has("origin")) return null;
+  const authenticated = await controller.authenticate(parsed.hookId, parsed.presentedCredential);
+  return authenticated || null;
 }
 
 function validateIntakeHeaders(request: Request): Response | null {
@@ -151,18 +143,19 @@ export function createMonitoringRoutes(controller: MonitoringController) {
     async intake(request: Request): Promise<Response | undefined> {
       const url = new URL(request.url);
       if (!/^\/hooks\/(?:inputs|monitoring)\//.test(url.pathname)) return undefined;
-      const parsed = parseIntakeRoute(request, url.pathname);
-      if (!(await authenticateIntakeRoute(controller, request, parsed)) || !parsed)
-        return response({ error: "Webhook not found" }, 404);
+      const parsed = parseIntakeRoute(url.pathname);
+      const auth = await authenticateIntakeRoute(controller, request, parsed);
+      if (!auth || !parsed) return response({ error: "Webhook not found" }, 404);
       const headerError = validateIntakeHeaders(request);
       if (headerError) return headerError;
+      const preauthenticated = typeof auth === "object" ? auth : undefined;
       try {
         const raw = await boundedBody(request, parsed.isOtlpTraces ? 512 * 1024 : 128 * 1024);
         const payload: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
         const digest = createHash("sha256").update(raw).digest("hex");
         return parsed.isOtlpTraces
-          ? await handleOtlpIntake(controller, parsed, digest, payload)
-          : await handleAlertIntake(controller, parsed, digest, payload);
+          ? await handleOtlpIntake(controller, parsed, digest, payload, preauthenticated)
+          : await handleAlertIntake(controller, parsed, digest, payload, preauthenticated);
       } catch (cause) {
         return mapIntakeError(cause);
       }

@@ -150,24 +150,34 @@ type ExpectedSnapshot = {
   durableSnapshot?: { object: { snapshotUri: string } };
 };
 
+export const recordedPauseSnapshot = nativeSnapshot.extend({
+  durableSnapshot: nativeSnapshot.shape.durableSnapshot.extend({
+    state: z.enum(["SNAPSHOT_STORAGE_STATE_PENDING", "SNAPSHOT_STORAGE_STATE_COMPLETED"]),
+  }),
+});
+
+type RecordedPauseSnapshot = z.infer<typeof recordedPauseSnapshot>;
+
 export function requireDurableROOTFS(
   actor: NativeActor,
   binding: Pick<ObservationBinding, "intent" | "atespace" | "actorUID">,
   expected?: ExpectedSnapshot,
+  options?: { allowPendingDurable?: boolean },
 ) {
   if (actor.metadata.uid !== binding.actorUID || actor.status.state !== "ACTOR_STATE_SUSPENDED")
     throw new Error("Original native Actor is not suspended");
-  return requireROOTFSSnapshot(actor, binding, expected);
+  return requireROOTFSSnapshot(actor, binding, expected, options);
 }
 
 export function requireROOTFSSnapshot(
   actor: NativeActor,
   binding: Pick<ObservationBinding, "intent" | "atespace" | "actorUID">,
   expected?: ExpectedSnapshot,
+  options?: { allowPendingDurable?: boolean },
 ) {
   if (actor.metadata.uid !== binding.actorUID)
     throw new Error("ROOTFS snapshot belongs to another native Actor");
-  const snapshot = nativeSnapshot.parse(
+  const snapshot = (options?.allowPendingDurable ? recordedPauseSnapshot : nativeSnapshot).parse(
     currentGenerationSnapshot(actor, "Current ROOTFS snapshot generation is unconfirmed"),
   );
   const expectedUri = expected?.snapshotUri ?? expected?.durableSnapshot?.object.snapshotUri;
@@ -185,19 +195,11 @@ export function requireROOTFSSnapshot(
   return { actorUID: actor.metadata.uid, templateUID: binding.intent.templateUID, ...snapshot };
 }
 
-const recordedPauseSnapshot = nativeSnapshot.extend({
-  durableSnapshot: nativeSnapshot.shape.durableSnapshot.extend({
-    state: z.enum(["SNAPSHOT_STORAGE_STATE_PENDING", "SNAPSHOT_STORAGE_STATE_COMPLETED"]),
-  }),
-});
-
-type RecordedPauseSnapshot = z.infer<typeof recordedPauseSnapshot>;
-
 function extractPauseSnapshot(
   actor: NativeActor,
   saved: ObservationBinding,
 ): NonNullable<RuntimeActorObservation["pauseSnapshot"]> | null {
-  const previous = saved.checkpoint ? nativeSnapshot.parse(saved.checkpoint) : null;
+  const previous = saved.checkpoint ? recordedPauseSnapshot.parse(saved.checkpoint) : null;
   const expectedGeneration = (previous?.generation ?? 0) + 1;
   if (actor.status.lastAssignedGeneration !== expectedGeneration) return null;
   const matching = (actor.status.snapshots ?? []).filter(
@@ -247,7 +249,7 @@ export function requireRecordedPause(
       "Recorded native pause identity is unconfirmed; no operation was repeated",
     );
   const snapshot = progress.data;
-  const previous = saved.checkpoint ? nativeSnapshot.parse(saved.checkpoint) : null;
+  const previous = saved.checkpoint ? recordedPauseSnapshot.parse(saved.checkpoint) : null;
   if (
     !snapshotMatchesBinding(snapshot, actor, saved) ||
     snapshot.generation !== (previous?.generation ?? 0) + 1
@@ -258,7 +260,7 @@ export function requireRecordedPause(
 
 export function retainedPauseProgress(saved: ObservationBinding) {
   const observed = runtimeActorObservationSchema.safeParse(saved.observation);
-  const previous = saved.checkpoint ? nativeSnapshot.parse(saved.checkpoint) : null;
+  const previous = saved.checkpoint ? recordedPauseSnapshot.parse(saved.checkpoint) : null;
   if (!observed.success || observed.data.lastAssignedGeneration !== (previous?.generation ?? 0) + 1)
     return undefined;
   if (!observed.data.pauseSnapshot)

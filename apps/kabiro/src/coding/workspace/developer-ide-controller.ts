@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, eq, exists, isNull } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { accountAccess, projectMembership } from "#db/schema";
 import type { DeveloperIDEState } from "#domain/workspace";
@@ -10,7 +10,6 @@ type IDEQuery = Database["client"] | DatabaseTransaction;
 
 export interface DeveloperIDEView {
   readonly serviceID: string;
-  readonly epoch: number;
   readonly state: DeveloperIDEState;
   readonly endpoint?: string;
   readonly failure: string | null;
@@ -38,7 +37,17 @@ function resolveDeveloperIDEOrigin(configuredURL?: string): string {
 async function developerAuthority(sql: IDEQuery, userID: string) {
   const db = drizzleTransaction(sql);
   const [access] = await db
-    .select({ userID: accountAccess.userId })
+    .select({
+      administratorSince: accountAccess.administratorSince,
+      isDeveloper: exists(
+        db
+          .select({ userID: projectMembership.userId })
+          .from(projectMembership)
+          .where(
+            and(eq(projectMembership.userId, userID), eq(projectMembership.role, "developer")),
+          ),
+      ),
+    })
     .from(accountAccess)
     .where(
       and(
@@ -48,21 +57,12 @@ async function developerAuthority(sql: IDEQuery, userID: string) {
       ),
     );
   if (!access) throw new CommandError("forbidden", "Account access is disabled");
-  const administrators = await db
-    .select({ userID: accountAccess.userId })
-    .from(accountAccess)
-    .where(and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)));
-  if (administrators.length) return;
-  const memberships = await db
-    .select({ userID: projectMembership.userId })
-    .from(projectMembership)
-    .where(and(eq(projectMembership.userId, userID), eq(projectMembership.role, "developer")));
-  if (!memberships.length) throw new CommandError("forbidden", "Developer access required");
+  if (!access.administratorSince && !access.isDeveloper)
+    throw new CommandError("forbidden", "Developer access required");
 }
 
 const sharedView = (endpoint: string): DeveloperIDEView => ({
   serviceID: "shared-developer-ide",
-  epoch: 1,
   state: "ready",
   endpoint,
   failure: null,
@@ -79,9 +79,8 @@ export function createDeveloperIDEController(database: Database, configuredURL?:
       await developerAuthority(database.client, userID);
       return sharedView(resolveDeveloperIDEOrigin(configuredURL));
     },
-    async connection(userID: string, epoch: number): Promise<string> {
+    async connection(userID: string): Promise<string> {
       await developerAuthority(database.client, userID);
-      if (epoch !== 1) throw new CommandError("unavailable", "Editor connection has expired");
       return resolveDeveloperIDEOrigin(configuredURL);
     },
   };

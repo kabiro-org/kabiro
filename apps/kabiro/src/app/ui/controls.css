@@ -547,28 +547,13 @@
     gap: var(--space-2) var(--space-3);
     min-width: 0;
   }
-  .settings-scope-bar > p,
-  .settings-content .settings-scope-bar > .settings-scope-description {
+  .settings-scope-bar > p {
     margin: 0;
     padding-inline: 0;
     font-size: var(--text-sm);
     color: var(--color-ink-muted);
     line-height: var(--leading-body);
     flex: 1 1 18rem;
-  }
-  .settings-scope-picker {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: var(--text-xs);
-    font-weight: var(--weight-medium);
-    color: var(--color-ink-muted);
-    flex: none;
-  }
-  .settings-scope-picker select {
-    width: auto;
-    min-width: 11rem;
-    font-size: var(--text-sm);
   }
   @media (max-width: 600px) {
     .settings-row {
@@ -578,14 +563,6 @@
     }
     .settings-row-control {
       justify-content: flex-start;
-    }
-    .settings-scope-picker {
-      width: 100%;
-      justify-content: space-between;
-    }
-    .settings-scope-picker .kabiro-select-trigger {
-      flex: 1;
-      min-width: 0;
     }
   }
 }

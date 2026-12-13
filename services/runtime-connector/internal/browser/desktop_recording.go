@@ -1,7 +1,6 @@
 package browser
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -147,48 +146,6 @@ func (r *desktopX11Recorder) Stop(ctx context.Context) error {
 // Overridden only by unit tests running on non-root / non-Linux hosts.
 var prepareDesktopProcess = prepareNativeBrowserProcess
 
-type cappedWriter struct {
-	mu        sync.Mutex
-	buf       bytes.Buffer
-	limit     int
-	truncated bool
-}
-
-func (w *cappedWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	remaining := w.limit - w.buf.Len()
-	if remaining <= 0 {
-		w.truncated = true
-		return len(p), nil
-	}
-	if len(p) > remaining {
-		_, _ = w.buf.Write(p[:remaining])
-		w.truncated = true
-		return len(p), nil
-	}
-	_, _ = w.buf.Write(p)
-	return len(p), nil
-}
-
-func (w *cappedWriter) Bytes() []byte {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return bytes.Clone(w.buf.Bytes())
-}
-
-func (w *cappedWriter) Len() int {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.buf.Len()
-}
-
-func (w *cappedWriter) Truncated() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.truncated
-}
-
 func createDisposableSandboxDir() (string, error) {
 	dir, err := os.MkdirTemp("", "kabiro-qa-sandbox-")
 	if err != nil {
@@ -261,7 +218,7 @@ func runDisposableShellInDir(ctx context.Context, sandboxDir string, raw json.Ra
 		"NO_PROXY=127.0.0.1,localhost",
 		"CI=1",
 	}
-	out := &cappedWriter{limit: desktopShellMaxBytes}
+	out := procutil.NewBoundedBuffer(desktopShellMaxBytes)
 	cmd.Stdout = out
 	cmd.Stderr = out
 	runErr := cmd.Run()

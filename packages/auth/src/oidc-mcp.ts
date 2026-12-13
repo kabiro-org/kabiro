@@ -1,14 +1,14 @@
 import { oauthProviderResourceClient } from "@better-auth/oauth-provider/resource-client";
 import { APIError } from "better-auth";
-import { and, eq, sql as expression, isNotNull } from "drizzle-orm";
+import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
-import { drizzleTransaction } from "#db/client";
-import { accountAccess, installationSetting, oauthClient } from "#db/schema";
+import { accountAccess, authSession, oauthClient } from "#db/schema";
 import type { AuthDatabase } from "./adapter-bridge";
 import { forgeBackchannelMetadata, forgeClientID, forgeClientSecret } from "./forge-issuer";
 import { kabiroMCPClientPrefix, kabiroMCPResource, kabiroMCPScopes } from "./mcp-registration";
-import { emergencyAdministratorID, type IdentityPolicy } from "./policy";
+import type { IdentityPolicy } from "./policy";
 import type { KabiroBetterAuth } from "./server";
+import { activeSessionPolicyWhere } from "./session-access";
 
 export function createOidcMcpHelpers(deps: {
   database: AuthDatabase;
@@ -100,15 +100,21 @@ export function createOidcMcpHelpers(deps: {
       const sessionID = z.uuid().parse(payload["sid"]);
       const clientID = z.string().startsWith(kabiroMCPClientPrefix).parse(payload["azp"]);
       const scopes = z.string().parse(payload["scope"]).split(/\s+/);
-      const [session] = await client`SELECT session.id FROM auth.session session
-        JOIN kabiro.account_access access ON access.user_id=session.user_id
-        JOIN auth."oauthClient" oauth ON oauth."clientId"=${clientID}
-        WHERE session.id=${sessionID} AND session.user_id=${userID} AND session.expires_at>now()
-          AND session.login_method<>'identity-test'
-          AND (${!policy.provider} OR session.login_method<>'password' OR session.user_id=${emergencyAdministratorID})
-          AND (session.login_method<>'sso' OR session.authenticated_at>now()-interval '24 hours')
-          AND access.disabled_at IS NULL AND access.directory_disabled_at IS NULL AND NOT oauth.disabled
-          AND oauth."tokenEndpointAuthMethod"='none'`;
+      const [session] = await db
+        .select({ id: authSession.id })
+        .from(authSession)
+        .innerJoin(accountAccess, eq(accountAccess.userId, authSession.userId))
+        .innerJoin(oauthClient, eq(oauthClient.clientId, clientID))
+        .where(
+          and(
+            activeSessionPolicyWhere(userID, policy, sessionID),
+            isNull(accountAccess.disabledAt),
+            isNull(accountAccess.directoryDisabledAt),
+            eq(oauthClient.disabled, false),
+            eq(oauthClient.tokenEndpointAuthMethod, "none"),
+          ),
+        )
+        .limit(1);
       const [consent] = await client<{ scopes: string[] }[]>`SELECT scopes FROM auth."oauthConsent"
         WHERE "userId"=${userID} AND "clientId"=${clientID} AND scopes @> ARRAY['kabiro:read']::text[]`;
       if (!session || !consent)
@@ -176,31 +182,6 @@ export function createOidcMcpHelpers(deps: {
           ),
         );
       if (!manager) throw new APIError("FORBIDDEN");
-      const settingKey = "oidc_forgejo_client";
-      await client.begin(async (sql) => {
-        const transaction = drizzleTransaction(sql);
-        await transaction
-          .insert(installationSetting)
-          .values({
-            key: settingKey,
-            state: "create-intended",
-            payload: {
-              clientId: forgeClientID,
-              redirectUri: redirectURI,
-              createdBy: session.user.id,
-              createdAt: new Date().toISOString(),
-              completedAt: null,
-            },
-            updatedBy: session.user.id,
-          })
-          .onConflictDoNothing({ target: installationSetting.key });
-        const [intent] = await transaction
-          .select({ payload: installationSetting.payload })
-          .from(installationSetting)
-          .where(eq(installationSetting.key, settingKey));
-        if (intent?.payload["redirectUri"] !== redirectURI)
-          throw new Error("Forgejo callback differs from its intended identity");
-      });
       async function recordedClient() {
         const [previous] = await db
           .select({
@@ -252,14 +233,6 @@ export function createOidcMcpHelpers(deps: {
         }
       }
       if (!(await recordedClient())) throw new Error("Forgejo client creation is not confirmed");
-      await db
-        .update(installationSetting)
-        .set({
-          state: "ready",
-          payload: expression`jsonb_set(${installationSetting.payload}, '{completedAt}', coalesce(NULLIF(${installationSetting.payload}->'completedAt', 'null'::jsonb), to_jsonb(now())), true)`,
-          updatedAt: expression`now()`,
-        })
-        .where(eq(installationSetting.key, settingKey));
       return forgeClientID;
     },
   };

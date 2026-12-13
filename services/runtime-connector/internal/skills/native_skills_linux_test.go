@@ -31,8 +31,8 @@ func TestNativeSkillsCommandCancelsDescendants(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "descendant")
 	cmd := nativeSkillsCommand(ctx, "")
 	cmd.Path, cmd.Args = "/bin/sh", []string{"sh", "-c", `sleep 60 & printf '%s' "$!" > "$1"; wait`, "sh", pidFile}
-	var out nativeSkillsOutput
-	cmd.Stdout, cmd.Stderr = &out, &out
+	out := newNativeSkillsOutput()
+	cmd.Stdout, cmd.Stderr = out, out
 	must(t, cmd.Start())
 	var desc int
 	t.Cleanup(func() {

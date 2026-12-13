@@ -1,9 +1,9 @@
+import { expect, test } from "bun:test";
 import { fixtureValue } from "../../../test/fixtures/value";
-import * as EP from "./usage";
 import * as MS from "./models";
 import { modelRoleConnectionInput, resolveRoleModel } from "./models";
+import * as EP from "./usage";
 import * as U from "./usage";
-import { expect, test } from "bun:test";
 
 const uid = () => crypto.randomUUID();
 

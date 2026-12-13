@@ -11,8 +11,8 @@ import { Checkbox } from "../../app/ui/checkbox";
 import { Input, Textarea } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
+import { saveSkill } from "../../platform/server-functions/agents";
 import { serverCall } from "../../platform/server-functions/result";
-import { saveSkill } from "../../platform/server-functions/skills";
 import { APIRequestError } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { decodeUploadedFile } from "./library-state";
@@ -55,7 +55,7 @@ export function SkillRevisionEditor(props: {
     scope: props.entry?.scope ?? props.scope,
     reviewed: !props.warnings?.length,
     libraryId: props.entry?.id ?? crypto.randomUUID(),
-    expectedRevision: props.entry?.revisions[0]?.revision ?? 0,
+    expectedRevision: props.entry?.current.revision ?? 0,
   }));
   const [draft, setDraft] = createSignal(initial.content);
   let currentDraft = initial.content;
@@ -192,7 +192,7 @@ export function SkillRevisionEditor(props: {
         {props.entry ? t("settingsOps.skillsEditSkill") : t("settingsOps.skillsNewSkill")}
       </h3>
       <label>
-        {t("settingsOps.fieldName")}
+        {t("common.name")}
         <Input
           name="skill-name"
           required
@@ -217,7 +217,7 @@ export function SkillRevisionEditor(props: {
         />
       </label>
       <label>
-        {t("settingsOps.skillsInstructionsTitle")}
+        {t("common.instructions")}
         <Textarea
           required
           rows={9}
@@ -228,9 +228,9 @@ export function SkillRevisionEditor(props: {
         />
       </label>
       <div class="grid gap-1">
-        <span class="text-sm font-medium">{t("settingsOps.skillsAvailableTo")}</span>
+        <span class="text-sm font-medium">{t("common.availableTo")}</span>
         <ChoiceSelect
-          aria-label={t("settingsOps.skillsAvailableTo")}
+          aria-label={t("common.availableTo")}
           value={scope()}
           disabled={busy() || Boolean(props.entry) || Boolean(pending) || expectedRevision > 0}
           options={[
@@ -256,7 +256,7 @@ export function SkillRevisionEditor(props: {
           <Input value={draft().key} disabled={busy()} onValueChange={(key) => update({ key })} />
         </label>
         <div class="control-actions">
-          <Show when={props.entry?.revisions[0]}>
+          <Show when={props.entry?.current}>
             <button type="button" class="quiet-button" onClick={() => setCompareOpen(true)}>
               {t("settingsOps.skillsCompareWithSaved")}
             </button>
@@ -284,7 +284,7 @@ export function SkillRevisionEditor(props: {
                     })
                   }
                 />
-                {role === "planning" ? t("settingsOps.rolePlanning") : t("settingsOps.roleBuild")}
+                {role === "planning" ? t("common.planning") : t("common.build")}
               </label>
             )}
           </For>
@@ -382,7 +382,7 @@ export function SkillRevisionEditor(props: {
           <p class="model-settings-note">{draft().review?.adaptations}</p>
         </Show>
         <SettingsDialog
-          open={compareOpen() && Boolean(props.entry?.revisions[0])}
+          open={compareOpen() && Boolean(props.entry?.current)}
           title={t("settingsOps.skillsCompareWithSaved")}
           wide
           onClose={() => setCompareOpen(false)}
@@ -392,7 +392,7 @@ export function SkillRevisionEditor(props: {
             </button>
           }
         >
-          <Show when={props.entry?.revisions[0]}>
+          <Show when={props.entry?.current}>
             {(saved) => (
               <pre>
                 {createPatch(

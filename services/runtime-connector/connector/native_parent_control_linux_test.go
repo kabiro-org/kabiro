@@ -19,13 +19,15 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/trust"
 	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
 type nativeParentControlFixture struct {
 	t          *testing.T
 	ctx        context.Context
-	assignment Assignment
+	assignment protocol.Assignment
 	source     *nativeSourceOwner
 	peers      chan *websocket.Conn
 	done       chan struct{}
@@ -45,7 +47,7 @@ func newNativeParentControlFixture(t *testing.T) *nativeParentControlFixture {
 	f.assignment.SetNativeSource(f.source)
 	f.assignment.SetNativeActorUID("10eea218-07af-4093-8d35-fb6b42ee0bed")
 	const token = "owned-native-parent-control-capability"
-	up := websocket.Upgrader{Subprotocols: []string{ConnectorProtocol}}
+	up := websocket.Upgrader{Subprotocols: []string{protocol.ConnectorProtocol}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if f.requests.Add(1) > 2 {
 			t.Error("native Parent opened more than the original and replacement control sockets")
@@ -56,7 +58,7 @@ func newNativeParentControlFixture(t *testing.T) *nativeParentControlFixture {
 			"Authorization": "Bearer " + token, "X-Kabiro-Runtime-Attempt": f.assignment.RuntimeAttemptID,
 			"X-Kabiro-Runtime-Generation": strconv.FormatUint(f.assignment.Generation, 10),
 			"X-Kabiro-Runtime-Actor-UID":  f.assignment.NativeActorUID(),
-			"X-Kabiro-Connector-Role":     "parent", "Sec-WebSocket-Protocol": ConnectorProtocol,
+			"X-Kabiro-Connector-Role":     "parent", "Sec-WebSocket-Protocol": protocol.ConnectorProtocol,
 		} {
 			if r.Header.Get(header) != want {
 				t.Errorf("native Parent changed admitted %s on connection %d", header, f.requests.Load())
@@ -92,7 +94,10 @@ func newNativeParentControlFixture(t *testing.T) *nativeParentControlFixture {
 			t.Error("owned native controller did not stop and join after cancellation")
 		}
 	})
-	go func() { f.err = runNativeController(ctx, f.assignment, token, f.source); close(f.done) }()
+	go func() {
+		f.err = runNativeControllerWithOptions(ctx, f.assignment, token, f.source, nativeControllerOptions{})
+		close(f.done)
+	}()
 	return f
 }
 
@@ -109,40 +114,40 @@ func (f *nativeParentControlFixture) peer() *websocket.Conn {
 	return nil
 }
 
-func (f *nativeParentControlFixture) write(peer *websocket.Conn, msg Message) {
+func (f *nativeParentControlFixture) write(peer *websocket.Conn, msg protocol.Message) {
 	f.t.Helper()
 	d, _ := f.ctx.Deadline()
 	must(f.t, peer.SetWriteDeadline(d))
 	must(f.t, peer.WriteJSON(msg))
 }
 
-func (f *nativeParentControlFixture) read(peer *websocket.Conn) Message {
+func (f *nativeParentControlFixture) read(peer *websocket.Conn) protocol.Message {
 	f.t.Helper()
 	d, _ := f.ctx.Deadline()
 	must(f.t, peer.SetReadDeadline(d))
-	var msg Message
+	var msg protocol.Message
 	must(f.t, peer.ReadJSON(&msg))
 	return msg
 }
 
 func (f *nativeParentControlFixture) started(peer *websocket.Conn, sourceReady bool) {
 	f.t.Helper()
-	want := Message{Type: "hello", Role: "parent", AttemptID: f.assignment.RuntimeAttemptID, Generation: f.assignment.Generation}
+	want := protocol.Message{Type: "hello", Role: "parent", AttemptID: f.assignment.RuntimeAttemptID, Generation: f.assignment.Generation}
 	if sourceReady {
 		epoch := uint64(7)
-		want.Channels, want.SourceEpoch = []Channel{{Name: "source", Kind: "source"}}, &epoch
+		want.Channels, want.SourceEpoch = []protocol.Channel{{Name: "source", Kind: "source"}}, &epoch
 	}
 	if got := f.read(peer); !reflect.DeepEqual(got, want) {
 		f.t.Fatalf("native hello changed identity or Source readiness: got %#v want %#v", got, want)
 	}
-	if got := f.read(peer); !reflect.DeepEqual(got, Message{Type: "status", Phase: "child-started"}) {
+	if got := f.read(peer); !reflect.DeepEqual(got, protocol.Message{Type: "status", Phase: "child-started"}) {
 		f.t.Fatalf("native controller did not announce readiness on its transport: %#v", got)
 	}
 }
 
-func (f *nativeParentControlFixture) reply(peer *websocket.Conn, req Message, wantErr string) {
+func (f *nativeParentControlFixture) reply(peer *websocket.Conn, req protocol.Message, wantErr string) {
 	f.t.Helper()
-	want := Message{Type: "operation-response", Action: req.Action, OperationID: req.OperationID, Error: wantErr}
+	want := protocol.Message{Type: "operation-response", Action: req.Action, OperationID: req.OperationID, Error: wantErr}
 	if got := f.read(peer); !reflect.DeepEqual(got, want) {
 		f.t.Fatalf("native operation response: got %#v want %#v", got, want)
 	}
@@ -150,8 +155,8 @@ func (f *nativeParentControlFixture) reply(peer *websocket.Conn, req Message, wa
 
 func (f *nativeParentControlFixture) stop(peer *websocket.Conn) {
 	f.t.Helper()
-	f.write(peer, Message{Type: "stop"})
-	if got := f.read(peer); !reflect.DeepEqual(got, Message{Type: "status", Phase: "stopping"}) {
+	f.write(peer, protocol.Message{Type: "stop"})
+	if got := f.read(peer); !reflect.DeepEqual(got, protocol.Message{Type: "status", Phase: "stopping"}) {
 		f.t.Fatalf("native Stop was not acknowledged: %#v", got)
 	}
 	select {
@@ -217,8 +222,8 @@ func (g *nativeParentControlGit) calls(t *testing.T) int {
 	return len(strings.Fields(string(data)))
 }
 
-func nativeParentControlGitRequest() Message {
-	return Message{
+func nativeParentControlGitRequest() protocol.Message {
+	return protocol.Message{
 		Type: "operation-request", Action: "git-observe-commit", OperationID: "owned-observe",
 		ExpectedSHA: strings.Repeat("a", 40), CommitMessage: "observe only",
 		AuthorName: "Owned Fixture", AuthorEmail: "fixture@example.invalid",
@@ -229,7 +234,7 @@ func TestNativeParentControlRejectsUnsupportedSourceOperations(t *testing.T) {
 	f := newNativeParentControlFixture(t)
 	peer := f.peer()
 	f.started(peer, true)
-	for _, req := range []Message{
+	for _, req := range []protocol.Message{
 		{Type: "operation-request", Action: "source-resume", OperationID: "old-resume"},
 		{Type: "operation-request", Action: "source-drain", OperationID: "old-drain"},
 	} {
@@ -269,7 +274,7 @@ func TestNativeParentControlReconnectRetainsOriginalTransport(t *testing.T) {
 	}
 	f.started(second, true)
 	must(t, git.process.Signal(syscall.Signal(0)))
-	probes := []Message{
+	probes := []protocol.Message{
 		{Type: "operation-request", Action: "source-drain", OperationID: "retired-drain"},
 		{Type: "operation-request", Action: "source-resume", OperationID: "retired-resume"},
 	}
@@ -290,27 +295,27 @@ func TestNativeBrowserInspectionRequiresCurrentNativeSourceIdentity(t *testing.T
 	const actorUID = "6ec64223-9bdd-49e2-85a0-0cfa1f9a13d1"
 	cases := []struct {
 		name   string
-		mutate func(a *Assignment, s **nativeSourceOwner, actor *string)
+		mutate func(a *protocol.Assignment, s **nativeSourceOwner, actor *string)
 	}{
 		{"exact", nil},
-		{"foreign-actor", func(_ *Assignment, _ **nativeSourceOwner, actor *string) { *actor = "559d9659-2148-4df2-8263-0af82e2c979d" }},
-		{"unadmitted-actor", func(a *Assignment, _ **nativeSourceOwner, _ *string) { a.SetNativeActorUID("") }},
-		{"nil-owner", func(_ *Assignment, s **nativeSourceOwner, _ *string) { *s = nil }},
-		{"foreign-owner", func(a *Assignment, _ **nativeSourceOwner, _ *string) { a.SetNativeSource(&nativeSourceOwner{}) }},
-		{"no-assigned-source", func(a *Assignment, _ **nativeSourceOwner, _ *string) { a.SetNativeSource(nil) }},
-		{"not-ready", func(_ *Assignment, s **nativeSourceOwner, _ *string) { (*s).ready.Store(false) }},
-		{"no-service", func(_ *Assignment, s **nativeSourceOwner, _ *string) { (*s).service = nil }},
-		{"no-epoch", func(_ *Assignment, s **nativeSourceOwner, _ *string) { (*s).epoch.Store(0) }},
-		{"foreign-path", func(a *Assignment, _ **nativeSourceOwner, _ *string) { a.WorkspaceFolder = "/foreign/project" }},
-		{"unclean-path", func(a *Assignment, _ **nativeSourceOwner, _ *string) { a.WorkspaceFolder += "/." }},
-		{"foreign-control", func(a *Assignment, _ **nativeSourceOwner, _ *string) { a.ConnectorStateDir = "/foreign/control" }},
+		{"foreign-actor", func(_ *protocol.Assignment, _ **nativeSourceOwner, actor *string) { *actor = "559d9659-2148-4df2-8263-0af82e2c979d" }},
+		{"unadmitted-actor", func(a *protocol.Assignment, _ **nativeSourceOwner, _ *string) { a.SetNativeActorUID("") }},
+		{"nil-owner", func(_ *protocol.Assignment, s **nativeSourceOwner, _ *string) { *s = nil }},
+		{"foreign-owner", func(a *protocol.Assignment, _ **nativeSourceOwner, _ *string) { a.SetNativeSource(&nativeSourceOwner{}) }},
+		{"no-assigned-source", func(a *protocol.Assignment, _ **nativeSourceOwner, _ *string) { a.SetNativeSource(nil) }},
+		{"not-ready", func(_ *protocol.Assignment, s **nativeSourceOwner, _ *string) { (*s).ready.Store(false) }},
+		{"no-service", func(_ *protocol.Assignment, s **nativeSourceOwner, _ *string) { (*s).service = nil }},
+		{"no-epoch", func(_ *protocol.Assignment, s **nativeSourceOwner, _ *string) { (*s).epoch.Store(0) }},
+		{"foreign-path", func(a *protocol.Assignment, _ **nativeSourceOwner, _ *string) { a.WorkspaceFolder = "/foreign/project" }},
+		{"unclean-path", func(a *protocol.Assignment, _ **nativeSourceOwner, _ *string) { a.WorkspaceFolder += "/." }},
+		{"foreign-control", func(a *protocol.Assignment, _ **nativeSourceOwner, _ *string) { a.ConnectorStateDir = "/foreign/control" }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			source := &nativeSourceOwner{service: &nativeSourceService{Handler: http.NotFoundHandler()}}
 			source.ready.Store(true)
 			source.epoch.Store(1)
-			a := Assignment{WorkspaceFolder: "/var/lib/kabiro/source/project", ConnectorStateDir: nativeBootstrapStateDirectory}
+			a := protocol.Assignment{WorkspaceFolder: "/var/lib/kabiro/source/project", ConnectorStateDir: trust.BootstrapStateDirectory}
 			a.SetNativeActorUID(actorUID)
 			a.SetNativeSource(source)
 			curActor := actorUID
@@ -333,34 +338,15 @@ func TestNativeBrowserInspectionRejectsWrongScopeBeforeSourceAccess(t *testing.T
 	}
 }
 
-func TestDecodeSubstrateBootstrapSupportsV1AndV2(t *testing.T) {
+func TestDecodeSubstrateBootstrap(t *testing.T) {
 	v2Raw := `{"version":2,"projectId":"proj-alpha","controlUrl":"wss://kabiro.example/internal/runtime-connect","bootstrapToken":"boot-tok-v2","kabiroCA":"ca-pem","workspaceFolder":"/var/lib/kabiro/source/project","connectorStateDir":"/var/lib/kabiro/control"}`
-	v1, v2, err := decodeSubstrateBootstrap(v2Raw)
+	v2, err := decodeSubstrateBootstrap(v2Raw)
 	must(t, err)
-	check(t, v1 == nil && v2 != nil && v2.Version == 2 && v2.ProjectID == "proj-alpha" && v2.BootstrapToken == "boot-tok-v2", "v2 decode mismatch")
-
-	rev := strings.Repeat("a", 40)
-	a := validAssignment()
-	a.WorkspaceFolder = "/var/lib/kabiro/source/project"
-	a.ConnectorStateDir = nativeBootstrapStateDirectory
-	a.PreserveWorkspace = true
-	a.RepositoryIdentity = "proj-alpha"
-	a.Revision = rev
-	a.RepositoryURL = "https://forge.kabiro.invalid/proj-alpha.git"
-	v1Payload := bootstrap{
-		Assignment:  a,
-		Source:      workspacefiles.Initialization{WorkspaceID: "ws-1", ProjectID: "proj-alpha", Revision: rev, RepositoryURL: a.RepositoryURL, OriginURL: a.RepositoryURL},
-		ParentToken: "parent-v1",
-		ChildToken:  "child-v1",
-		KabiroCA:    "ca-pem",
-	}
-	v1Bytes, err := json.Marshal(v1Payload)
-	must(t, err)
-	v1, v2, err = decodeSubstrateBootstrap(string(v1Bytes))
-	must(t, err)
-	check(t, v1 != nil && v2 == nil && v1.ParentToken == "parent-v1", "v1 decode mismatch")
+	check(t, v2.Version == 2 && v2.ProjectID == "proj-alpha" && v2.BootstrapToken == "boot-tok-v2", "v2 decode mismatch")
 
 	for _, bad := range []struct{ name, raw string }{
+		{"retired-v1", `{"version":1,"projectId":"proj-alpha","controlUrl":"wss://kabiro.example/internal/runtime-connect","bootstrapToken":"tok","kabiroCA":"ca","workspaceFolder":"/var/lib/kabiro/source/project","connectorStateDir":"/var/lib/kabiro/control"}`},
+		{"retired-v0", `{"projectId":"proj-alpha","controlUrl":"wss://kabiro.example/internal/runtime-connect","bootstrapToken":"tok","kabiroCA":"ca","workspaceFolder":"/var/lib/kabiro/source/project","connectorStateDir":"/var/lib/kabiro/control"}`},
 		{"unknown-version", `{"version":3,"projectId":"proj-alpha"}`},
 		{"v2-unknown-field", `{"version":2,"projectId":"proj-alpha","controlUrl":"wss://kabiro.example/internal/runtime-connect","bootstrapToken":"tok","kabiroCA":"ca","workspaceFolder":"/var/lib/kabiro/source/project","connectorStateDir":"/var/lib/kabiro/control","parentToken":"forbidden"}`},
 		{"v2-wrong-workspace", `{"version":2,"projectId":"proj-alpha","controlUrl":"wss://kabiro.example/internal/runtime-connect","bootstrapToken":"tok","kabiroCA":"ca","workspaceFolder":"/foreign","connectorStateDir":"/var/lib/kabiro/control"}`},
@@ -368,7 +354,7 @@ func TestDecodeSubstrateBootstrapSupportsV1AndV2(t *testing.T) {
 		{"v2-trailing", v2Raw + " {}"},
 	} {
 		t.Run(bad.name, func(t *testing.T) {
-			_, _, err := decodeSubstrateBootstrap(bad.raw)
+			_, err := decodeSubstrateBootstrap(bad.raw)
 			check(t, err != nil, "invalid bootstrap accepted")
 		})
 	}
@@ -381,8 +367,7 @@ func TestFetchRuntimeBootstrapRetriesAndValidatesResponse(t *testing.T) {
 	a.RuntimeAttemptID = "attempt-dyn-1"
 	a.Generation = 3
 	a.WorkspaceFolder = "/var/lib/kabiro/source/project"
-	a.ConnectorStateDir = nativeBootstrapStateDirectory
-	a.PreserveWorkspace = true
+	a.ConnectorStateDir = trust.BootstrapStateDirectory
 	a.RepositoryIdentity = "proj-dyn"
 	a.Revision = rev
 	a.RepositoryURL = "https://forge.kabiro.invalid/proj-dyn.git"
@@ -422,7 +407,7 @@ func TestFetchRuntimeBootstrapRetriesAndValidatesResponse(t *testing.T) {
 		ControlURL:        strings.Replace(srv.URL, "https://", "wss://", 1) + "/internal/runtime-connect",
 		BootstrapToken:    "boot-secret",
 		WorkspaceFolder:   "/var/lib/kabiro/source/project",
-		ConnectorStateDir: nativeBootstrapStateDirectory,
+		ConnectorStateDir: trust.BootstrapStateDirectory,
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -441,17 +426,17 @@ func TestNativeParentForkDetectionReconcilesAndRebindsSource(t *testing.T) {
 		attempt string
 		token   string
 		uid     string
-		hello   Message
+		hello   protocol.Message
 	}
 	observed := make(chan connView, 4)
 	peers := make(chan *websocket.Conn, 4)
-	up := websocket.Upgrader{Subprotocols: []string{ConnectorProtocol}}
+	up := websocket.Upgrader{Subprotocols: []string{protocol.ConnectorProtocol}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := up.Upgrade(w, r, nil)
 		if err != nil {
 			return
 		}
-		var hello, status Message
+		var hello, status protocol.Message
 		if err := conn.ReadJSON(&hello); err != nil {
 			conn.Close()
 			return
@@ -601,7 +586,7 @@ func TestNativeParentSourceUpdateOperation(t *testing.T) {
 
 	a := validAssignment()
 	a.WorkspaceFolder = checkout
-	reply := handleSourceUpdate(t.Context(), a, Message{
+	reply := handleSourceUpdate(t.Context(), a, protocol.Message{
 		Type:          "operation-request",
 		OperationID:   "op-upd-1",
 		Action:        "source-update",
@@ -686,4 +671,34 @@ func TestWaitForNativeSourceReadyPipeAndRebind(t *testing.T) {
 	must(t, owner.Rebind("ws-new", 4))
 	check(t, owner.workspaceID == "ws-new" && owner.epoch.Load() == 4, "owner Rebind did not update identity")
 	check(t, owner.Rebind("INVALID_WS", 5) != nil && owner.Rebind("ws-new", 0) != nil, "owner Rebind accepted invalid identity")
+}
+
+func TestDefaultPackageCacheEnvironmentAppliesUnsetAndPreservesExplicit(t *testing.T) {
+	keys := []string{"PNPM_STORE_DIR", "NPM_CONFIG_CACHE", "BUN_INSTALL_CACHE_DIR", "UV_CACHE_DIR", "PIP_CACHE_DIR", "GOCACHE"}
+	for _, k := range keys {
+		t.Setenv(k, "")
+		must(t, os.Unsetenv(k))
+	}
+	// Ambient container env var must never be overridden.
+	t.Setenv("PIP_CACHE_DIR", "/container/custom-pip")
+	// Explicit project env var in values map must never be overridden.
+	values := map[string]string{
+		"PNPM_STORE_DIR": "/project/custom-pnpm",
+	}
+	cacheRoot := filepath.Join(t.TempDir(), "kabiro-cache")
+	must(t, applyDefaultPackageCacheEnvironment(values, cacheRoot))
+
+	info, err := os.Stat(cacheRoot)
+	must(t, err)
+	check(t, info.IsDir() && info.Mode().Perm() == 0755, "cache root directory mode mismatch", info.Mode())
+	check(t, os.Getenv("PIP_CACHE_DIR") == "/container/custom-pip", "ambient PIP_CACHE_DIR was overridden")
+	check(t, values["PNPM_STORE_DIR"] == "/project/custom-pnpm", "explicit project PNPM_STORE_DIR was overridden")
+	for name, want := range map[string]string{
+		"NPM_CONFIG_CACHE":      filepath.Join(cacheRoot, "npm"),
+		"BUN_INSTALL_CACHE_DIR": filepath.Join(cacheRoot, "bun"),
+		"UV_CACHE_DIR":          filepath.Join(cacheRoot, "uv"),
+		"GOCACHE":               filepath.Join(cacheRoot, "go-build"),
+	} {
+		checkf(t, os.Getenv(name) == want && values[name] == want, "default %s mismatch: env=%q map=%q want=%q", name, os.Getenv(name), values[name], want)
+	}
 }

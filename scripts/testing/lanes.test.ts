@@ -4,7 +4,6 @@ import { access, chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 
 import { resolve } from "node:path";
 import playwright from "../../playwright.config";
 import {
-  browserLane,
   controllerBatchTimeoutMS,
   controllerNeedsDatabase,
   integrationLane,
@@ -31,7 +30,7 @@ async function laneFixture(phase: string) {
     "scripts/owned-client-process.ts",
   ])
     await writeFile(resolve(dir, p), await readFile(resolve(root, p)));
-  await writeFile(resolve(dir, "test/integration/starter.test.ts"), "");
+  await writeFile(resolve(dir, "test/integration/starter-preview-auth.test.ts"), "");
   for (const p of ["package.json", "package-lock.json"])
     await writeFile(resolve(dir, "templates/starter-app", p), "{}");
   await writeFile(resolve(dir, "templates/starter-app/.kabiro/repair-framework-export.mjs"), "");
@@ -247,7 +246,7 @@ test.each(sigCases)(
 );
 
 test("lane classification, database/build requirements, sharding, workers, batching, and timeouts", () => {
-  const laneMap: Array<[string, "native" | "controllers" | "live", boolean?, boolean?]> = [
+  const laneMap: Array<[string, "native" | "controllers", boolean?, boolean?]> = [
     ["backup-runner.native", "native", false, false],
     ["project-environment", "controllers"],
     ["native-skill-loading", "native"],
@@ -256,7 +255,6 @@ test("lane classification, database/build requirements, sharding, workers, batch
     ["substrate-workspaces", "controllers", false, false],
     ["substrate-verification", "controllers", false],
     ["substrate-adapter", "controllers", false],
-    ["project-environments.live", "live"],
     ["openbao", "native", false, false],
     ["candidate-review-delivery", "controllers"],
     ["candidate-review", "controllers"],
@@ -264,10 +262,8 @@ test("lane classification, database/build requirements, sharding, workers, batch
     ["session-archive-store", "controllers"],
     ["substrate-browser", "controllers", true, false],
     ["runtime-declared-apps", "controllers", false],
-    ["verification-cancellation", "controllers", false],
     ["usage-cleanup", "controllers", false],
     ["example-feature.native", "native"],
-    ["example-feature.native.live", "live"],
   ];
   for (const [name, lane, db, build] of laneMap) {
     const p = intPath(name);
@@ -275,8 +271,6 @@ test("lane classification, database/build requirements, sharding, workers, batch
     if (db !== undefined) expect(controllerNeedsDatabase(p), name).toBe(db);
     if (build !== undefined) expect(integrationNeedsApplicationBuild(p), name).toBe(build);
   }
-  expect(browserLane("skill-settings.spec.ts")).toBe("ui");
-  expect(() => browserLane("unclassified.live.spec.ts")).toThrow("Unclassified");
   expect([intPath("substrate-adapter.native")].some(integrationNeedsApplicationBuild)).toBe(false);
   expect(
     [intPath("substrate-adapter.native"), intPath("substrate-workspaces.native")].some(
@@ -291,23 +285,23 @@ test("lane classification, database/build requirements, sharding, workers, batch
 
   const noDbNames = (
     "attachments-store conversation-persistence review-media native-project-releases schema-baseline " +
-    "postgres-baseline native-project-entry server-function-knowledge " +
+    "native-project-entry server-function-knowledge " +
     "server-function-workspaces server-function-attachments server-function-writer-review " +
     "server-function-mcp-inputs server-function-setup server-function-skills server-function-settings " +
     "server-function-authority example-baseline server-function-example"
   ).split(" ");
   for (const n of noDbNames) expect(controllerNeedsDatabase(intPath(n)), n).toBe(false);
-  for (const n of "server-functions bootstrap project-setup-readiness project-registration-authority server-function-mcp-authority".split(
+  for (const n of "server-functions bootstrap project-setup project-registration-authority server-function-mcp-authority".split(
     " ",
   ))
     expect(controllerNeedsDatabase(intPath(n)), n).toBe(true);
 
   const noBuildNames = (
-    "attachments-store conversation-persistence review-media schema-baseline postgres-baseline " +
+    "attachments-store conversation-persistence review-media schema-baseline " +
     "project-registration-authority example-baseline " +
-    "project-release-store mcp-library mcp-oauth mcp-cancellation agent-read agent-turn-store " +
-    "retained-stop-maintenance inbox usage-policy coding-budget " +
-    "workspace-commands workspace-container-files developer-ide"
+    "project-release-store mcp-library agent-turn-store " +
+    "retained-stop-maintenance inbox usage-policy " +
+    "workspace-commands developer-ide"
   ).split(" ");
   for (const n of noBuildNames) expect(integrationNeedsApplicationBuild(intPath(n)), n).toBe(false);
   for (const n of ["server-function-runtime", "server-function-example"])
@@ -354,14 +348,13 @@ test("lane classification, database/build requirements, sharding, workers, batch
   // Batches & timeouts.
   expect(
     planControllerBatches(
-      "epics schema-baseline attachments substrate-workspaces postgres-baseline bootstrap conversation-persistence inbox substrate-factory-e2e"
+      "epics schema-baseline attachments substrate-workspaces bootstrap conversation-persistence inbox substrate-factory-e2e"
         .split(" ")
         .map(intPath),
       2,
     ),
   ).toEqual(
     [
-      ["postgres-baseline"],
       ["schema-baseline"],
       ["conversation-persistence"],
       ["substrate-factory-e2e"],

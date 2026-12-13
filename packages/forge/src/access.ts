@@ -1,11 +1,13 @@
 import { z } from "zod";
 import {
   collectPages,
-  createAllow404Request,
+  createAllow404Http,
   createForgeTransport,
+  ensureBranchProtection,
   permissionSchema,
   posInt,
   RESTRICTED_ACCOUNT_PATCH,
+  repositoryPath,
 } from "./forge-http";
 
 const accountSchema = z.looseObject({
@@ -77,30 +79,27 @@ export function createForgejoAccess(options: {
   token: string;
   fetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 }) {
-  const request = createAllow404Request(
+  const {
+    allow404: request,
+    reqJson,
+    pages,
+  } = createAllow404Http(
     createForgeTransport({
       apiURL: options.apiURL,
       token: options.token,
       ...(options.fetch ? { fetch: options.fetch } : {}),
     }),
-    (status) => `Forge access operation failed with HTTP ${status}`,
+    {
+      formatError: (status) => `Forge access operation failed with HTTP ${status}`,
+      overflowMessage: "Forge access inventory exceeds its bound",
+      unavailableMessage: "Forge access inventory is unavailable",
+    },
   );
-  const reqJson = async <T>(path: string, schema: z.ZodType<T>, method = "GET", body?: unknown) =>
-    schema.parse(await (await request(path, method, body)).json());
 
   async function readAccount(username: string) {
     const res = await request(`users/${seg(username)}`);
     return res.status === 404 ? undefined : accountSchema.parse(await res.json());
   }
-  const pages = (path: string) =>
-    collectPages({
-      overflowMessage: "Forge access inventory exceeds its bound",
-      async fetchPage(page) {
-        const res = await request(`${path}?limit=50&page=${page}`);
-        if (res.status === 404) throw new Error("Forge access inventory is unavailable");
-        return z.array(z.unknown()).parse(await res.json());
-      },
-    });
 
   async function createAccountRecord(
     username: string,
@@ -213,7 +212,7 @@ export function createForgejoAccess(options: {
         if (repo.owner.login === username)
           throw new Error("Kabiro identities must not own native repositories");
         if (allowed.some((g) => g.owner === repo.owner.login && g.name === repo.name)) continue;
-        const path = `repos/${seg(repo.owner.login)}/${seg(repo.name)}/collaborators/${seg(username)}`;
+        const path = `${repositoryPath({ owner: repo.owner.login, name: repo.name })}/collaborators/${seg(username)}`;
         await request(path, "DELETE");
         const perm = await request(`${path}/permission`);
         if (perm.status !== 404 && repo.private) {
@@ -223,14 +222,15 @@ export function createForgejoAccess(options: {
       }
     },
     async repositoryGrant(owner: string, repository: string, userID: string, enabled: boolean) {
+      const repoRoute = repositoryPath({ owner, name: repository });
       if (enabled) {
-        const res = await request(`repos/${seg(owner)}/${seg(repository)}`);
+        const res = await request(repoRoute);
         if (res.status === 404) throw new Error("Kabiro repository is missing");
         const observed = repositoryIdentitySchema.parse(await res.json());
         if (!observed.private || observed.name !== repository || observed.owner.login !== owner)
           throw new Error("Kabiro repository must have its exact private identity");
       }
-      const path = `repos/${seg(owner)}/${seg(repository)}/collaborators/${seg(forgeUsername(userID))}`;
+      const path = `${repoRoute}/collaborators/${seg(forgeUsername(userID))}`;
       await request(
         path,
         enabled ? "PUT" : "DELETE",
@@ -246,7 +246,6 @@ export function createForgejoAccess(options: {
       merger: string;
       protectedFiles?: string;
     }) {
-      const path = `repos/${seg(input.owner)}/${seg(input.repository)}/branch_protections`;
       const desired = {
         enable_push: input.writers.length > 0,
         enable_push_whitelist: input.writers.length > 0,
@@ -261,18 +260,21 @@ export function createForgejoAccess(options: {
           ? { protected_file_patterns: input.protectedFiles }
           : {}),
       };
-      const rulePath = `${path}/${seg(input.branch)}`;
-      const isNew = (await request(rulePath)).status === 404;
-      try {
-        await request(isNew ? path : rulePath, isNew ? "POST" : "PATCH", {
-          ...desired,
-          rule_name: input.branch,
-        });
-      } catch (cause) {
-        if ((await request(rulePath)).status === 404) throw cause;
-      }
-      if (!isBranchProtectionConfirmed(await reqJson(rulePath, protectionSchema), desired, input))
-        throw new Error("Forge branch writer protection was not confirmed");
+      await ensureBranchProtection({
+        repository: { owner: input.owner, name: input.repository },
+        branch: input.branch,
+        updateExisting: true,
+        verifyReadback: true,
+        read: async (endpoint) => {
+          const res = await request(endpoint);
+          return res.status === 404 ? null : res.json();
+        },
+        write: (method, target) => request(target, method, { ...desired, rule_name: input.branch }),
+        confirm(value) {
+          if (!isBranchProtectionConfirmed(protectionSchema.parse(value), desired, input))
+            throw new Error("Forge branch writer protection was not confirmed");
+        },
+      });
     },
   };
 }

@@ -1,18 +1,23 @@
 import { createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
-import { type RequirementContent, ticketDocumentInput } from "#domain/requirement";
+import {
+  parseRequirementMarkdown,
+  type RequirementContent,
+  ticketDocumentInput,
+} from "#domain/requirement";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import type { TicketDocumentSave, TicketDraft } from "../../coding/change/contracts";
+import { ticketLifecycleSnapshot } from "./ticket-section-state";
 import {
   canEditTicketSpecification,
-  createDraftBlock,
-  type DraftBlock,
   normalizedRequirement,
   parseRequirement,
   type RequirementRevisionView,
   sameRequirement,
   type TicketWorkspaceProps,
 } from "./ticket-workspace-types";
+
+export { parseRequirementMarkdown };
 
 export type DraftSaveState =
   | { kind: "pristine"; saved: boolean; error?: string | undefined }
@@ -126,12 +131,6 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
     parseRequirementMarkdown(draftBody(), { includeStandaloneCheckboxes: false }),
   );
   const draftSummary = () => parsedRequirement().summary;
-  const draftAcceptance = createMemo<DraftBlock[]>(() =>
-    parsedRequirement().acceptanceCriteria.map(createDraftBlock),
-  );
-  const draftNonGoals = createMemo<DraftBlock[]>(() =>
-    parsedRequirement().nonGoals.map(createDraftBlock),
-  );
   const separateSummary = () =>
     Boolean((options.props.latestRevision || proposal()) && draftSummary() !== draftDescription());
 
@@ -413,8 +412,6 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
     summary: draftSummary,
     bodyMarkdown: draftBody,
     updateBody,
-    acceptance: draftAcceptance,
-    nonGoals: draftNonGoals,
     updateDescription,
     retainDraft,
     scheduleAutosave,
@@ -428,16 +425,6 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
 }
 
 export type TicketDraftController = ReturnType<typeof createTicketDraft>;
-
-const ACCEPTANCE_HEADING = /^#{1,3}\s+(?:acceptance\s+criteri(?:a|on)|akzeptanzkriterien)\s*$/i;
-const NON_GOAL_HEADING =
-  /^#{1,3}\s+(?:out\s+of\s+scope|non[-\s]?goals?|exclusions?|nicht\s+im\s+umfang|außerhalb\s+des\s+umfangs|abgrenzung)\s*$/i;
-const ANY_SECTION_HEADING = /^#{1,3}\s+/;
-const EMPTY_LIST_MARKER = /^(?:[-*+]|\d+[.)]|[-*+]\s+\[[ xX]\]|\[[ xX]\])$/;
-const LIST_ITEM_PREFIX = /^(?:[-*+]\s+\[[ xX]\](?:\s+|$)|[-*+]\s+|\d+[.)]\s+|\[[ xX]\](?:\s+|$))/;
-const LIST_LINE_START = /^(?:[-*+]|\d+[.)]|\[[ xX]\])(?:\s|$)/;
-const INDENTED_CONTINUATION = /^(?:[ ]{2,}|\t)\S/;
-const CHECKBOX_ITEM = /^[-*+]\s+\[[ xX]\]\s+(.+)$/;
 
 function formatListSection(heading: string, prefix: string, items: readonly string[]): string {
   const clean = items.map((item) => item.trim()).filter(Boolean);
@@ -462,116 +449,6 @@ export function formatRequirementMarkdown(requirement: RequirementContent): stri
     .join("\n\n");
 }
 
-function normalizeLineItem(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed || EMPTY_LIST_MARKER.test(trimmed)) return "";
-  const stripped = trimmed.replace(LIST_ITEM_PREFIX, "").trim();
-  return !stripped || EMPTY_LIST_MARKER.test(stripped) ? "" : stripped;
-}
-
-function appendSummaryLine(summaryLines: string[], rawLine: string) {
-  if (summaryLines.length > 0 && summaryLines.at(-1)?.trim() !== "") summaryLines.push("");
-  summaryLines.push(rawLine);
-}
-
-type ParseState = {
-  section: "summary" | "acceptance" | "non-goals";
-  sawAcceptanceHeading: boolean;
-  sawList: boolean;
-  sawBlankAfterList: boolean;
-  summaryLines: string[];
-  acceptanceCriteria: string[];
-  nonGoals: string[];
-};
-
-function setSection(state: ParseState, next: ParseState["section"]) {
-  state.section = next;
-  state.sawList = false;
-  state.sawBlankAfterList = false;
-}
-
-function consumeSectionLine(state: ParseState, rawLine: string, trimmed: string) {
-  if (!trimmed) {
-    if (state.sawList) state.sawBlankAfterList = true;
-    return;
-  }
-  const isList = LIST_LINE_START.test(trimmed);
-  if (!isList && state.sawBlankAfterList) {
-    setSection(state, "summary");
-    appendSummaryLine(state.summaryLines, rawLine);
-    return;
-  }
-  const target = state.section === "acceptance" ? state.acceptanceCriteria : state.nonGoals;
-  if (
-    !isList &&
-    state.sawList &&
-    !state.sawBlankAfterList &&
-    INDENTED_CONTINUATION.test(rawLine) &&
-    target.length > 0
-  ) {
-    target[target.length - 1] = `${target[target.length - 1]}\n${trimmed}`;
-    return;
-  }
-  if (isList) {
-    state.sawList = true;
-    state.sawBlankAfterList = false;
-  }
-  const item = normalizeLineItem(rawLine);
-  if (item) target.push(item);
-}
-
-function collectStandaloneCheckboxes(lines: readonly string[]): string[] {
-  const items: string[] = [];
-  for (const line of lines) {
-    const match = CHECKBOX_ITEM.exec(line.trim());
-    const normalized = match?.[1] ? normalizeLineItem(match[1]) : "";
-    if (normalized) items.push(normalized);
-  }
-  return items;
-}
-
-export function parseRequirementMarkdown(
-  markdown: string,
-  options?: { includeStandaloneCheckboxes?: boolean | undefined },
-): RequirementContent {
-  const state: ParseState = {
-    section: "summary",
-    sawAcceptanceHeading: false,
-    sawList: false,
-    sawBlankAfterList: false,
-    summaryLines: [],
-    acceptanceCriteria: [],
-    nonGoals: [],
-  };
-
-  for (const rawLine of markdown.replace(/\r\n?/g, "\n").split("\n")) {
-    const trimmed = rawLine.trim();
-    if (ACCEPTANCE_HEADING.test(trimmed)) {
-      setSection(state, "acceptance");
-      state.sawAcceptanceHeading = true;
-    } else if (NON_GOAL_HEADING.test(trimmed)) {
-      setSection(state, "non-goals");
-    } else if (state.section !== "summary" && ANY_SECTION_HEADING.test(trimmed)) {
-      setSection(state, "summary");
-      appendSummaryLine(state.summaryLines, rawLine);
-    } else if (state.section === "summary") {
-      state.summaryLines.push(rawLine);
-    } else {
-      consumeSectionLine(state, rawLine, trimmed);
-    }
-  }
-
-  if ((options?.includeStandaloneCheckboxes ?? true) && !state.sawAcceptanceHeading) {
-    state.acceptanceCriteria.push(...collectStandaloneCheckboxes(state.summaryLines));
-  }
-
-  return {
-    summary: state.summaryLines.join("\n").trim(),
-    acceptanceCriteria: state.acceptanceCriteria,
-    nonGoals: state.nonGoals,
-  };
-}
-
 type WorkflowStep = {
   id: "ideas" | "requirements" | "implementation" | "review" | "delivered";
   labelKey: TranslationKey;
@@ -580,11 +457,11 @@ type WorkflowStep = {
 };
 
 const WORKFLOW_STEPS = [
-  { id: "ideas", labelKey: "tickets.workflowIdeas" },
-  { id: "requirements", labelKey: "tickets.workflowRequirements" },
-  { id: "implementation", labelKey: "tickets.workflowImplementation" },
-  { id: "review", labelKey: "tickets.workflowReview" },
-  { id: "delivered", labelKey: "tickets.workflowDelivered" },
+  { id: "ideas", labelKey: "common.ideas" },
+  { id: "requirements", labelKey: "common.specs" },
+  { id: "implementation", labelKey: "common.building" },
+  { id: "review", labelKey: "common.review" },
+  { id: "delivered", labelKey: "common.published" },
 ] as const satisfies ReadonlyArray<{ id: WorkflowStep["id"]; labelKey: TranslationKey }>;
 
 export function resolveTicketWorkflowSteps(options: {
@@ -594,28 +471,22 @@ export function resolveTicketWorkflowSteps(options: {
   const { workspace, implementationBusy } = options;
   const ticket = workspace.current.ticket;
   const change = workspace.change;
-  if (
-    ticket.trashedAt ||
-    ticket.convertedToEpicId ||
-    ticket.state === "cancelled" ||
-    change?.state === "cancelled"
-  )
-    return undefined;
-  if (change?.state === "delivered" || ticket.state === "done") {
+  const lifecycle = ticketLifecycleSnapshot(workspace);
+  if (lifecycle.trashed || lifecycle.converted || lifecycle.cancelled) return undefined;
+  if (lifecycle.delivered) {
     return WORKFLOW_STEPS.map((step, index) => ({
       ...step,
       state: index === WORKFLOW_STEPS.length - 1 ? "current" : "done",
       complete: true,
     }));
   }
-  const correcting = ["pending", "dispatching", "running"].includes(
-    workspace.delivery?.correctionState ?? "",
-  );
   const currentIndex =
     change?.state === "delivering"
       ? 4
       : change
-        ? implementationBusy || correcting || change.implementationState !== "committed"
+        ? implementationBusy ||
+          lifecycle.correctionActive ||
+          change.implementationState !== "committed"
           ? 2
           : 3
         : ticket.state === "in-progress"

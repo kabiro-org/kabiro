@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { downsampleTo16kInt16, int16ToBase64, pcm24kBase64ToFloat32 } from "./duplex-audio";
 import type { ServerWebSocket } from "bun";
+import { downsampleTo16kInt16, int16ToBase64, pcm24kBase64ToFloat32 } from "./duplex-audio";
 import { createVoiceRoutes, MAX_VOICE_BYTES } from "./routes";
 import {
   createVoiceStreamHandler,

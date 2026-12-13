@@ -1,41 +1,35 @@
 import { expect } from "@playwright/test";
-import { createDatabase } from "#db/client";
 import { openProjectMenu, test } from "../fixtures/browser-test";
-import { browserBootstrap } from "../fixtures/server-functions";
-import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+import { createBrowserSession } from "./support/browser-seed";
 
 test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
 test.setTimeout(120_000);
 
-let database: ReturnType<typeof createDatabase>;
-let userID = "";
-const projects: string[] = [];
+let session: Awaited<ReturnType<typeof createBrowserSession>>;
 
-async function addProject(name: string, slug: string) {
-  const id = crypto.randomUUID();
-  projects.push(id);
-  await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by,desktop_background_key)
-    VALUES(${id},${`${slug}-${id.slice(0, 8)}`},${name},'https://example.invalid/shell.git','main','.kabiro/actor-template.json',${userID},'the-harvesters')`;
-  return id;
+async function addProject(name: string, slugPrefix: string) {
+  const { projectId } = await session.addProject({
+    name,
+    slugPrefix,
+    repositoryUrl: "https://example.invalid/shell.git",
+    desktopBackgroundKey: "the-harvesters",
+  });
+  return projectId;
 }
 
 test.beforeEach(async ({ page }) => {
-  await signIn(page);
-  userID = (await browserBootstrap(page)).session.user.id;
-  database = createDatabase(1);
+  session = await createBrowserSession(page);
 });
 
 test.afterEach(async () => {
-  for (const id of projects.splice(0)) await deleteKabiroProject(id, database);
-  await database?.client.end();
+  await session?.dispose();
 });
 
 test("Wiki opens as a single floating glass window without multi-tab chrome and unavailable links leave no blank window", async ({
   page,
 }) => {
   const id = await addProject("Tabs project", "shell-tabs");
-  await database.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by)
-    VALUES(${crypto.randomUUID()},${id},'First shell ticket','ready',${userID})`;
+  await session.addTicket(id, { title: "First shell ticket", state: "ready" });
   await page.goto(`/projects/${id}`);
   await page.getByRole("button", { name: "Wiki", exact: true }).click();
   await expect(page.locator(".workspace-tabbar")).toHaveCount(0);
@@ -85,14 +79,15 @@ test("an empty Project offers Ideas + for the first Ticket and surfaces Needs yo
   await page.goto(`/projects/${id}`);
   await expect(page.locator('.lane[aria-label="ideas"] .lane-add-ticket')).toBeVisible();
   await expect(page.locator(".home-bottom-composer-dock .home-brain-dump")).toBeVisible();
-  await database.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by)
-    VALUES(${ticketID},${id},'Question ticket','ready',${userID})`;
+  await session.addTicket(id, { id: ticketID, title: "Question ticket", state: "ready" });
   await expect(
     page.getByRole("region", { name: "Ticket board" }).getByText("Question ticket"),
   ).toBeVisible();
-  await database.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,mode,created_by)
-    VALUES(${conversationID},${id},${ticketID},'plan',${userID})`;
-  await database.client`INSERT INTO kabiro.conversation_entry(id,conversation_id,ordinal,kind,actor,mode,body,payload)
+  await session.database
+    .client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,mode,created_by)
+    VALUES(${conversationID},${id},${ticketID},'plan',${session.userID})`;
+  await session.database
+    .client`INSERT INTO kabiro.conversation_entry(id,conversation_id,ordinal,kind,actor,mode,body,payload)
     VALUES(${crypto.randomUUID()},${conversationID},1,'question','project-agent','plan','Which flow?',
       '{"question":{"type":"free-text","prompt":"Which flow?","placeholder":"Answer"}}'::jsonb)`;
   await expect(page.locator(".dock-orchestrator-badge")).toHaveText("1");
@@ -135,8 +130,12 @@ for (const touch of [false, true]) {
       page,
     }) => {
       const id = await addProject("Toast project", "shell-toast");
-      await database.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by,trashed_at,trashed_by)
-        VALUES(${crypto.randomUUID()},${id},'Removed shell ticket','ready',${userID},now(),${userID})`;
+      await session.addTicket(id, {
+        title: "Removed shell ticket",
+        state: "ready",
+        trashedAt: new Date(),
+        trashedBy: session.userID,
+      });
       await openProjectMenu(page);
       await page
         .locator("#project-popover")
@@ -211,8 +210,7 @@ test("an empty Board is keyboard reachable because it scrolls sideways on phones
   await page.goto(`/projects/${id}`);
   const board = page.getByRole("group", { name: "Ticket stages" });
   await expect(board).toHaveAttribute("tabindex", "0");
-  await database.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by)
-    VALUES(${crypto.randomUUID()},${id},'First scroll ticket','ready',${userID})`;
+  await session.addTicket(id, { title: "First scroll ticket", state: "ready" });
   await expect(board).toHaveCount(0);
   await expect(page.locator(".board")).not.toHaveAttribute("tabindex", /.*/);
 });
@@ -283,9 +281,10 @@ test("Connect local agent stays out of the primary Ticket bar and opens cleanly 
   page,
 }, testInfo) => {
   const id = await addProject("Local agent project", "shell-local-agent");
-  const ticketID = crypto.randomUUID();
-  await database.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by)
-    VALUES(${ticketID},${id},'Ship zero-CLI local MCP agent flow','ready',${userID})`;
+  const ticketID = await session.addTicket(id, {
+    title: "Ship zero-CLI local MCP agent flow",
+    state: "ready",
+  });
 
   await page.goto(`/projects/${id}/tickets/${ticketID}`);
   // Primary Ticket bar stays uncluttered; no browser IDE mounts.

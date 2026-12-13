@@ -1,15 +1,14 @@
-import { and, desc, eq, exists, isNotNull, or, sql } from "drizzle-orm";
-import { type createDatabase, drizzleTransaction, isUniqueViolation } from "#db/client";
-import { membershipInvalidationEvents, notifyInvalidation } from "#db/invalidation";
-import { accountAccess, project, projectMembership } from "#db/schema";
+import { and, desc, eq, sql } from "drizzle-orm";
+import { type createDatabase, isUniqueViolation } from "#db/client";
+import { project } from "#db/schema";
 import { createRegisterProjectInput, type RegisterProjectInput } from "#domain/project";
-import { enqueueAccessRevocationIn, enqueueProjectAccessIn } from "../../platform/access/api";
+import { enqueueAccessRevocationIn } from "../../platform/access/api";
 import { requireActiveAccountIn, requireSystemManagerIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { kabiroForgeSource } from "../knowledge/forge-source";
 import { projectSchema } from "./contracts";
-import { createProjectIn, projectFields } from "./creation";
+import { commitRegisteredProjectIn, projectFields, visibleProjectsWhere } from "./creation";
 
 type Database = ReturnType<typeof createDatabase>;
 
@@ -52,32 +51,7 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
       const rows = await db
         .select(projectFields)
         .from(project)
-        .where(
-          or(
-            exists(
-              db
-                .select({ userId: accountAccess.userId })
-                .from(accountAccess)
-                .where(
-                  and(
-                    eq(accountAccess.userId, userID),
-                    isNotNull(accountAccess.administratorSince),
-                  ),
-                ),
-            ),
-            exists(
-              db
-                .select({ projectId: projectMembership.projectId })
-                .from(projectMembership)
-                .where(
-                  and(
-                    eq(projectMembership.projectId, project.id),
-                    eq(projectMembership.userId, userID),
-                  ),
-                ),
-            ),
-          ),
-        )
+        .where(visibleProjectsWhere(db, userID))
         .orderBy(desc(project.createdAt));
       return { projects: rows.map(dto) };
     },
@@ -116,8 +90,7 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
         const { rows, skippedAdmins } = await dependencies.database.client.begin(async (client) => {
           // Acquire FOR NO KEY UPDATE upfront so enqueueProjectAccessIn never upgrades FOR SHARE -> FOR NO KEY UPDATE.
           await client`SELECT user_id FROM kabiro.account_access WHERE user_id = ${userID}::uuid FOR NO KEY UPDATE`;
-          const { systemManager } = await requireActiveAccountIn(client, userID, true);
-          if (!systemManager) throw new CommandError("forbidden", "System Manager access required");
+          await requireSystemManagerIn(client, userID);
           if (!defaultBranch)
             throw new CommandError(
               "unavailable",
@@ -129,43 +102,37 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
               "invalid",
               "Project branch must match the repository default branch.",
             );
-          const db = drizzleTransaction(client);
-          const created = await createProjectIn(client, {
-            id,
-            ...input,
-            createdBy: userID,
-          });
-          await db.insert(projectMembership).values({
-            projectId: id,
-            userId: userID,
-            role: "developer",
-            manageProject: true,
-            updatedBy: userID,
-          });
-          const deferredAdmins = await enqueueProjectAccessIn(client, id, userID);
           const now = new Date().toISOString();
-          await db
-            .update(project)
-            .set({
-              setupReadiness: {
-                configuration: {
-                  id: crypto.randomUUID(),
-                  state: "pending",
-                  payload: { task: "configuration", commandId: crypto.randomUUID() },
-                  result: null,
-                  error: null,
-                  createdBy: userID,
-                  createdAt: now,
-                  updatedAt: now,
-                  completedAt: null,
-                },
+          const { created, skippedAdmins: deferredAdmins } = await commitRegisteredProjectIn(
+            client,
+            {
+              id,
+              ...input,
+              createdBy: userID,
+            },
+            {
+              afterAccessEnqueued: async (db) => {
+                await db
+                  .update(project)
+                  .set({
+                    setupReadiness: {
+                      configuration: {
+                        id: crypto.randomUUID(),
+                        state: "pending",
+                        payload: { task: "configuration", commandId: crypto.randomUUID() },
+                        result: null,
+                        error: null,
+                        createdBy: userID,
+                        createdAt: now,
+                        updatedAt: now,
+                        completedAt: null,
+                      },
+                    },
+                  })
+                  .where(eq(project.id, id));
               },
-            })
-            .where(eq(project.id, id));
-          await notifyInvalidation(client, [
-            ...membershipInvalidationEvents(id, userID),
-            { projectId: id, scope: "lifecycle" },
-          ]);
+            },
+          );
           return { rows: created, skippedAdmins: deferredAdmins };
         });
         const registered = rows[0];

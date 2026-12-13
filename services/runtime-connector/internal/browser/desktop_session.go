@@ -209,17 +209,20 @@ func startDBusSession(ctx context.Context) (*exec.Cmd, string) {
 	return dbusCmd, dbusAddr
 }
 
-func waitForXvncReady(timeout time.Duration) bool {
+func waitForXvncReady(ctx context.Context, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		conn, dialErr := net.DialTimeout("tcp", defaultVNCAddress, 100*time.Millisecond)
 		if dialErr == nil {
 			_ = conn.Close()
-			return true
+			return nil
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	return false
+	return errors.New("virtual desktop VNC did not become ready in time")
 }
 
 func startOpenboxWM(ctx context.Context, state desktopSessionState, withAgentDesktop bool) *exec.Cmd {
@@ -313,7 +316,7 @@ func startVirtualDesktopMode(ctx context.Context, withAgentDesktop bool) (deskto
 		return desktopSessionState{}, func() {}, false
 	}
 
-	if !waitForXvncReady(4 * time.Second) {
+	if waitForXvncReady(ctx, 4*time.Second) != nil {
 		killCmd(xvncCmd)
 		killCmd(dbusCmd)
 		return desktopSessionState{}, func() {}, false

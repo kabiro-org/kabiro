@@ -1,9 +1,11 @@
 import { expect, type Page } from "@playwright/test";
 import { projectSetupView, setupReadiness } from "#domain/project";
 import { test as base, openProjectMenu } from "../../fixtures/browser-test";
+import { withDisposable, withOwnedResource } from "../../fixtures/integration-helpers";
 import { kabiroProcess } from "../../fixtures/kabiro-process";
 import { ownedPostgresServer } from "../../fixtures/postgres-server";
 import { mockKabiroFunctions } from "../../fixtures/server-functions";
+import { signInAs } from "./browser-seed";
 
 export type SignIn = (page: Page) => Promise<void>;
 
@@ -23,12 +25,7 @@ export const test = base.extend<
   postgres: [
     // biome-ignore lint/correctness/noEmptyPattern: Playwright requires a destructured fixture argument.
     async ({}, use) => {
-      const postgres = await ownedPostgresServer();
-      try {
-        await use(postgres);
-      } finally {
-        await postgres.dispose();
-      }
+      await withOwnedResource(() => ownedPostgresServer(), use);
     },
     // A cold owned PostgreSQL container took 64s through initdb before accepting
     // TCP. This bounds fixture setup, not an application or inference deadline.
@@ -45,12 +42,10 @@ export const test = base.extend<
         if (previous === undefined) delete process.env["KABIRO_TEST_POSTGRES"];
         else process.env["KABIRO_TEST_POSTGRES"] = previous;
       }
-      try {
-        await kabiro.start();
-        await use(kabiro);
-      } finally {
-        await kabiro.dispose();
-      }
+      await withDisposable(kabiro, async (owned) => {
+        await owned.start();
+        await use(owned);
+      });
     },
     // The setup commands are mocked; each test owns a fresh browser context.
     // Share only this suite's authenticated host, never a retained installation.
@@ -58,22 +53,27 @@ export const test = base.extend<
     { scope: "worker", timeout: 180_000 },
   ],
   signIn: async ({ kabiro }, use) => {
-    await use(async (page) => {
-      await page.goto(kabiro.base);
-      await page.getByLabel("Email", { exact: true }).fill(`owned-${kabiro.id}@kabiro.local`);
-      await page
-        .getByLabel("Password", { exact: true })
-        .fill("owned-process-password-not-a-secret");
-      await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    });
+    await use((page) =>
+      signInAs(page, {
+        baseURL: kabiro.base,
+        email: `owned-${kabiro.id}@kabiro.local`,
+        password: "owned-process-password-not-a-secret",
+      }),
+    );
   },
 });
+
+export async function openSetupDialog(page: Page, signIn: SignIn) {
+  await signIn(page);
+  await openProjectMenu(page);
+  await page.getByRole("button", { name: /^(Create project|Continue setup)$/ }).click();
+  return page.getByRole("region", { name: "Project setup", exact: true });
+}
 
 export async function openImportedSetup(page: Page, signIn: SignIn) {
   const projectID = crypto.randomUUID();
   const draft = {
     id: crypto.randomUUID(),
-    version: 1,
     name: "Owned recovery import",
     slug: `recovery-${projectID.slice(0, 8)}`,
     kind: "import",
@@ -86,7 +86,6 @@ export async function openImportedSetup(page: Page, signIn: SignIn) {
   await mockKabiroFunctions(page, {
     setup: {
       draft: async () => projectSetupView.parse(draft),
-      begin: async () => projectSetupView.parse(draft),
       readiness: async () => [],
     },
   });

@@ -96,6 +96,21 @@ function conversationScopeWhere(
   );
 }
 
+async function notifyConversationInvalidation(
+  transaction: DatabaseTransaction,
+  row: { projectId: string; ticketId: string | null; createdBy: string },
+  audience?: string,
+) {
+  await notifyInvalidation(
+    transaction,
+    conversationInvalidationEvents({
+      projectId: row.projectId,
+      ticketId: row.ticketId,
+      audience: audience ?? (row.ticketId === null ? row.createdBy : "shared"),
+    }),
+  );
+}
+
 export async function ensureConversationIn(
   transaction: DatabaseTransaction,
   projectID: string,
@@ -177,14 +192,7 @@ export async function ensureConversationIn(
       activeCodingContextId: ticketConversation.activeCodingContextId,
     });
   if (created) {
-    await notifyInvalidation(
-      transaction,
-      conversationInvalidationEvents({
-        projectId: created.projectId,
-        ticketId: created.ticketId,
-        audience: created.ticketId ? "shared" : userID,
-      }),
-    );
+    await notifyConversationInvalidation(transaction, { ...created, createdBy: userID });
     return created;
   }
   const [raced] = await selectConversation();
@@ -247,14 +255,7 @@ export async function appendConversationEntry(
     });
     const devOnly = entry.payload?.["visibility"] === "developer";
     const audience = conv.ticketId === null ? conv.createdBy : devOnly ? "developer" : "shared";
-    await notifyInvalidation(
-      transaction,
-      conversationInvalidationEvents({
-        projectId: conv.projectId,
-        ticketId: conv.ticketId,
-        audience,
-      }),
-    );
+    await notifyConversationInvalidation(transaction, conv, audience);
   }
   return { ...created, createdAt: created.createdAt.toISOString() };
 }
@@ -368,23 +369,15 @@ export function capArchivedContexts(
   return contexts.filter((_item, idx) => !dropped.has(idx));
 }
 
-async function prepareContextTranscript(value: unknown): Promise<unknown> {
-  if (value === null || value === undefined) return value;
-  return storeJsonBlob("conversation-transcripts", value);
-}
-
-async function prepareContextSession(value: unknown): Promise<unknown> {
-  if (value === null || value === undefined) return value;
-  return storeJsonBlob("conversation-sessions", value);
-}
-
 export async function prepareContextArchive(archive: {
   session?: unknown;
   transcript?: unknown;
 }): Promise<{ session: unknown; transcript: unknown }> {
+  const storeIfPresent = (prefix: string, value: unknown) =>
+    value === null || value === undefined ? value : storeJsonBlob(prefix, value);
   const [session, transcript] = await Promise.all([
-    prepareContextSession(archive.session),
-    prepareContextTranscript(archive.transcript),
+    storeIfPresent("conversation-sessions", archive.session),
+    storeIfPresent("conversation-transcripts", archive.transcript),
   ]);
   return { session, transcript };
 }
@@ -555,66 +548,14 @@ type ContextInsert = {
     }
 );
 
-/** All context kinds allocate history ordinals under the same Conversation row lock. */
-export async function insertContextIn(transaction: DatabaseTransaction, context: ContextInsert) {
-  const coding = context.kind === "coding" ? context : undefined;
-  const db = drizzleTransaction(transaction);
-  const [row] = await db
-    .select({
-      projectId: ticketConversation.projectId,
-      ticketId: ticketConversation.ticketId,
-      createdBy: ticketConversation.createdBy,
-      contexts: ticketConversation.contexts,
-      activeCodingContextId: ticketConversation.activeCodingContextId,
-    })
-    .from(ticketConversation)
-    .where(eq(ticketConversation.id, context.conversationID))
-    .for("update");
-  if (!row) throw new CommandError("not-found", "Conversation not found.");
-  const ordinal = row.contexts.reduce((max, item) => Math.max(max, item.ordinal), 0) + 1;
-  // Callers pre-store archive blobs outside FOR UPDATE via prepareContextArchive
-  // so no S3 PUTs occur while holding the ticket_conversation row lock.
-  const archivedSession = coding?.archive?.session;
-  const transcript = coding?.archive?.transcript !== undefined ? coding.archive.transcript : [];
-  // Omitting `archivedSession` preserves unarchived (SQL NULL) semantics, while explicit `null`
-  // serializes as JSON null so retained null archives remain distinct from active contexts.
-  const record: ConversationContextRecord = {
-    id: context.id,
-    commandId: context.commandID,
-    kind: context.kind,
-    mode: context.mode,
-    ordinal,
-    title: context.title,
-    createdBy: context.createdBy,
-    createdAt: new Date().toISOString(),
-    changeId: coding?.changeID ?? null,
-    nativeSessionId: coding?.nativeSessionID ?? null,
-    previousContextId: coding?.previousContextID ?? null,
-    original: coding?.original ?? false,
-    archivedSession,
-    transcript,
-  };
-  await db
-    .update(ticketConversation)
-    .set({
-      contexts: capArchivedContexts([...row.contexts, record], row.activeCodingContextId),
-    })
-    .where(eq(ticketConversation.id, context.conversationID));
-  await notifyInvalidation(
-    transaction,
-    conversationInvalidationEvents({
-      projectId: row.projectId,
-      ticketId: row.ticketId,
-      audience: row.ticketId === null ? row.createdBy : "shared",
-    }),
-  );
-}
-
-export async function archiveContextIn(
+async function updateLockedConversationContextsIn(
   transaction: DatabaseTransaction,
   conversationID: string,
-  contextID: string,
-  archive: { session: unknown; transcript: unknown },
+  transform: (row: {
+    contexts: ConversationContextRecord[];
+    activeCodingContextId: string | null;
+  }) => { contexts: ConversationContextRecord[]; activeCodingContextId?: string | null },
+  missingError = () => new CommandError("not-found", "Conversation not found."),
 ) {
   const db = drizzleTransaction(transaction);
   const [row] = await db
@@ -628,32 +569,80 @@ export async function archiveContextIn(
     .from(ticketConversation)
     .where(eq(ticketConversation.id, conversationID))
     .for("update");
-  const index = row?.contexts.findIndex((item) => item.id === contextID) ?? -1;
-  if (!row || index < 0) throw new CommandError("conflict", "Conversation context changed.");
-  // Callers pre-store archive blobs outside FOR UPDATE via prepareContextArchive
-  // so no S3 PUTs occur while holding the ticket_conversation row lock.
-  const updated = row.contexts.map((item, i) =>
-    i !== index
-      ? item
-      : {
-          ...item,
-          ...(archive.session !== undefined ? { archivedSession: archive.session } : {}),
-          ...(archive.transcript !== undefined ? { transcript: archive.transcript } : {}),
-        },
-  );
+  if (!row) throw missingError();
+  const next = transform(row);
   const retainedActiveId =
-    row.activeCodingContextId === contextID ? null : row.activeCodingContextId;
+    next.activeCodingContextId !== undefined
+      ? next.activeCodingContextId
+      : row.activeCodingContextId;
   await db
     .update(ticketConversation)
-    .set({ contexts: capArchivedContexts(updated, retainedActiveId) })
+    .set({ contexts: capArchivedContexts(next.contexts, retainedActiveId) })
     .where(eq(ticketConversation.id, conversationID));
-  await notifyInvalidation(
+  await notifyConversationInvalidation(transaction, row);
+}
+
+/** All context kinds allocate history ordinals under the same Conversation row lock. */
+export async function insertContextIn(transaction: DatabaseTransaction, context: ContextInsert) {
+  const coding = context.kind === "coding" ? context : undefined;
+  // Callers pre-store archive blobs outside FOR UPDATE via prepareContextArchive
+  // so no S3 PUTs occur while holding the ticket_conversation row lock.
+  const archivedSession = coding?.archive?.session;
+  const transcript = coding?.archive?.transcript !== undefined ? coding.archive.transcript : [];
+  await updateLockedConversationContextsIn(transaction, context.conversationID, (row) => {
+    const ordinal = row.contexts.reduce((max, item) => Math.max(max, item.ordinal), 0) + 1;
+    // Omitting `archivedSession` preserves unarchived (SQL NULL) semantics, while explicit `null`
+    // serializes as JSON null so retained null archives remain distinct from active contexts.
+    const record: ConversationContextRecord = {
+      id: context.id,
+      commandId: context.commandID,
+      kind: context.kind,
+      mode: context.mode,
+      ordinal,
+      title: context.title,
+      createdBy: context.createdBy,
+      createdAt: new Date().toISOString(),
+      changeId: coding?.changeID ?? null,
+      nativeSessionId: coding?.nativeSessionID ?? null,
+      previousContextId: coding?.previousContextID ?? null,
+      original: coding?.original ?? false,
+      archivedSession,
+      transcript,
+    };
+    return { contexts: [...row.contexts, record] };
+  });
+}
+
+export async function archiveContextIn(
+  transaction: DatabaseTransaction,
+  conversationID: string,
+  contextID: string,
+  archive: { session: unknown; transcript: unknown },
+) {
+  // Callers pre-store archive blobs outside FOR UPDATE via prepareContextArchive
+  // so no S3 PUTs occur while holding the ticket_conversation row lock.
+  const conflict = () => new CommandError("conflict", "Conversation context changed.");
+  await updateLockedConversationContextsIn(
     transaction,
-    conversationInvalidationEvents({
-      projectId: row.projectId,
-      ticketId: row.ticketId,
-      audience: row.ticketId === null ? row.createdBy : "shared",
-    }),
+    conversationID,
+    (row) => {
+      const index = row.contexts.findIndex((item) => item.id === contextID);
+      if (index < 0) throw conflict();
+      return {
+        contexts: row.contexts.map((item, i) =>
+          i !== index
+            ? item
+            : {
+                ...item,
+                ...(archive.session !== undefined ? { archivedSession: archive.session } : {}),
+                ...(archive.transcript !== undefined ? { transcript: archive.transcript } : {}),
+              },
+        ),
+        activeCodingContextId:
+          row.activeCodingContextId === contextID ? null : row.activeCodingContextId,
+      };
+    },
+    conflict,
   );
 }
 
@@ -672,14 +661,5 @@ export async function activateCodingContextIn(
       ticketId: ticketConversation.ticketId,
       createdBy: ticketConversation.createdBy,
     });
-  if (updated) {
-    await notifyInvalidation(
-      transaction,
-      conversationInvalidationEvents({
-        projectId: updated.projectId,
-        ticketId: updated.ticketId,
-        audience: updated.ticketId === null ? updated.createdBy : "shared",
-      }),
-    );
-  }
+  if (updated) await notifyConversationInvalidation(transaction, updated);
 }

@@ -25,7 +25,7 @@ function buildScopeOptions(draft: MCPDraft, canManageProject: boolean, canManage
           {
             value: "project",
             label: t("settingsOps.skillsScopeLibrary", {
-              scope: draft.projectName ?? t("settingsOps.scopeProject"),
+              scope: draft.projectName ?? t("common.project"),
             }),
           },
         ]
@@ -139,7 +139,7 @@ function MCPLibraryEditorForm(props: {
         </p>
       </Show>
       <label>
-        {t("settingsOps.fieldName")}
+        {t("common.name")}
         <Input
           required
           maxlength={100}
@@ -203,7 +203,7 @@ function MCPLibraryEditorForm(props: {
       <Show when={isMonitoringDraft()}>
         <p>
           {t("settingsOps.mcpEditorMonitoringSharedHelp", {
-            project: props.draft.projectName ?? t("settingsOps.scopeThisProjectLower"),
+            project: props.draft.projectName ?? t("common.thisProjectLower"),
           })}
         </p>
       </Show>
@@ -216,7 +216,7 @@ function MCPLibraryEditorForm(props: {
           }
         >
           {isMonitoringDraft()
-            ? t("settingsOps.mcpEditorSaveConnection")
+            ? t("common.saveConnection")
             : t("settingsOps.mcpEditorSaveDefinition")}
         </button>
         <button type="button" class="quiet-button" disabled={props.busy} onClick={props.onDiscard}>

@@ -7,6 +7,11 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"kabiro.dev/services/runtime-connector/internal/containerfiles"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/terminal"
 )
 
 func (runtime *childRuntime) isDevelopment() bool {
@@ -14,8 +19,8 @@ func (runtime *childRuntime) isDevelopment() bool {
 	return processes != nil && processes.Development()
 }
 
-func (runtime *childRuntime) handleOperation(message Message) {
-	response := Message{
+func (runtime *childRuntime) handleOperation(message protocol.Message) {
+	response := protocol.Message{
 		Type:        "operation-response",
 		OperationID: message.OperationID,
 		Action:      message.Action,
@@ -33,14 +38,14 @@ func (runtime *childRuntime) handleOperation(message Message) {
 		if processes == nil {
 			response.Error = "process manager is unavailable"
 		} else {
-			response.Error = errorText(processes.Action(message.Process, message.Action))
+			response.Error = protocol.ErrorText(processes.Action(message.Process, message.Action))
 		}
 	case message.Action == "terminal-close":
 		terminals := runtime.currentTerminals()
 		if terminals == nil {
 			response.Error = "terminal is unavailable"
 		} else {
-			response.Error = errorText(terminals.Close(message.TerminalID))
+			response.Error = protocol.ErrorText(terminals.Close(message.TerminalID))
 		}
 	case strings.HasPrefix(message.Action, "file-") && runtime.currentFiles() != nil && runtime.isDevelopment():
 		value, err := runtime.handleFileOperation(message)
@@ -58,16 +63,16 @@ func (runtime *childRuntime) handleOperation(message Message) {
 }
 
 type runtimeReloadPayload struct {
-	LockfileHash string    `json:"lockfileHash,omitempty"`
-	Processes    []Process `json:"processes,omitempty"`
-	Channels     []Channel `json:"channels,omitempty"`
+	LockfileHash string             `json:"lockfileHash,omitempty"`
+	Processes    []protocol.Process `json:"processes,omitempty"`
+	Channels     []protocol.Channel `json:"channels,omitempty"`
 }
 
-func (runtime *childRuntime) handleRuntimeReload(ctx context.Context, message Message) (map[string]any, error) {
+func (runtime *childRuntime) handleRuntimeReload(ctx context.Context, message protocol.Message) (map[string]any, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	reloadCtx, cancel := context.WithTimeout(ctx, runtimeReloadTimeout)
+	reloadCtx, cancel := context.WithTimeout(ctx, procutil.RuntimeReloadTimeout)
 	defer cancel()
 
 	var payload runtimeReloadPayload
@@ -130,12 +135,12 @@ func (runtime *childRuntime) handleRuntimeReload(ctx context.Context, message Me
 	}, nil
 }
 
-func (runtime *childRuntime) handleFileOperation(message Message) (any, error) {
+func (runtime *childRuntime) handleFileOperation(message protocol.Message) (any, error) {
 	files := runtime.currentFiles()
 	if files == nil {
 		return nil, errors.New("container file access is unavailable")
 	}
-	input, err := decodeOperationJSON[ContainerFileRequest](message.Data)
+	input, err := decodeOperationJSON[containerfiles.Request](message.Data)
 	if err != nil {
 		return nil, err
 	}
@@ -175,53 +180,53 @@ func (runtime *childRuntime) handleFileOperation(message Message) (any, error) {
 	}
 }
 
-func (runtime *childRuntime) handlePTYOperation(message Message) (CommandView, error) {
+func (runtime *childRuntime) handlePTYOperation(message protocol.Message) (protocol.CommandView, error) {
 	terminals := runtime.currentTerminals()
 	if terminals == nil {
-		return CommandView{}, errors.New("terminal is unavailable")
+		return protocol.CommandView{}, errors.New("terminal is unavailable")
 	}
 	switch message.Action {
 	case "pty-open":
-		input, err := decodeOperationJSON[CommandRequest](message.Data)
+		input, err := decodeOperationJSON[protocol.CommandRequest](message.Data)
 		if err != nil {
-			return CommandView{}, err
+			return protocol.CommandView{}, err
 		}
 		return terminals.OpenCommand(input)
 	case "pty-read", "pty-close":
-		input, err := decodeOperationJSON[CommandRead](message.Data)
+		input, err := decodeOperationJSON[protocol.CommandRead](message.Data)
 		if err != nil {
-			return CommandView{}, err
+			return protocol.CommandView{}, err
 		}
 		if message.Action == "pty-read" {
 			return terminals.ReadCommand(input)
 		}
 		return terminals.CloseCommand(input)
 	case "pty-input", "pty-resize":
-		input, err := decodeOperationJSON[terminalCommandInput](message.Data)
+		input, err := decodeOperationJSON[terminal.CommandInput](message.Data)
 		if err != nil {
-			return CommandView{}, err
+			return protocol.CommandView{}, err
 		}
 		return terminals.InputCommand(input, message.Action == "pty-resize")
 	default:
-		return CommandView{}, errors.New("unsupported PTY operation")
+		return protocol.CommandView{}, errors.New("unsupported PTY operation")
 	}
 }
 
-func (runtime *childRuntime) handleCommandOperation(message Message) (CommandView, error) {
+func (runtime *childRuntime) handleCommandOperation(message protocol.Message) (protocol.CommandView, error) {
 	commands := runtime.currentCommands()
 	if commands == nil {
-		return CommandView{}, errors.New("command execution is unavailable")
+		return protocol.CommandView{}, errors.New("command execution is unavailable")
 	}
 	if message.Action == "command-start" {
-		input, err := decodeOperationJSON[CommandRequest](message.Data)
+		input, err := decodeOperationJSON[protocol.CommandRequest](message.Data)
 		if err != nil {
-			return CommandView{}, err
+			return protocol.CommandView{}, err
 		}
 		return commands.Start(input)
 	}
-	input, err := decodeOperationJSON[CommandRead](message.Data)
+	input, err := decodeOperationJSON[protocol.CommandRead](message.Data)
 	if err != nil {
-		return CommandView{}, err
+		return protocol.CommandView{}, err
 	}
 	switch message.Action {
 	case "command-read":
@@ -229,7 +234,7 @@ func (runtime *childRuntime) handleCommandOperation(message Message) (CommandVie
 	case "command-cancel":
 		return commands.Cancel(input.ID)
 	default:
-		return CommandView{}, errors.New("unsupported command operation")
+		return protocol.CommandView{}, errors.New("unsupported command operation")
 	}
 }
 
@@ -239,11 +244,11 @@ func decodeOperationJSON[T any](raw string) (T, error) {
 	return input, err
 }
 
-func encodeOperationResult(response *Message, value any, err error) {
-	response.Error = errorText(err)
+func encodeOperationResult(response *protocol.Message, value any, err error) {
+	response.Error = protocol.ErrorText(err)
 	if err == nil {
 		data, encodeErr := json.Marshal(value)
-		response.Error = errorText(encodeErr)
+		response.Error = protocol.ErrorText(encodeErr)
 		response.Data = string(data)
 	}
 }

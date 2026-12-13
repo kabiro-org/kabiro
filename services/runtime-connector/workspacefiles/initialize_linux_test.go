@@ -685,3 +685,49 @@ func TestReconcileForkedCheckoutAndUpdateCheckout(t *testing.T) {
 	badProject.ProjectID = "other-project"
 	check(t, ReconcileForkedCheckout(ctx, checkout, badProject, nil) != nil, "fork reconcile adopted wrong project")
 }
+
+func TestSourceInitializationShallowCloneAndNonTipFallback(t *testing.T) {
+	ctx := context.Background()
+	repo, firstRev := initTestRepo(t, "source.txt", "commit-0")
+	for i := 1; i <= 5; i++ {
+		must(t, os.WriteFile(filepath.Join(repo, "source.txt"), fmt.Appendf(nil, "commit-%d", i), 0644))
+		_, err := initGit(ctx, repo, "add", "source.txt")
+		must(t, err)
+		_, err = initGit(ctx, repo, "commit", "-m", fmt.Sprintf("Commit %d", i))
+		must(t, err)
+	}
+	tipRev, err := initGit(ctx, repo, "rev-parse", "HEAD")
+	must(t, err)
+
+	t.Run("tip-stays-shallow-depth-1", func(t *testing.T) {
+		parent := t.TempDir()
+		intent := Initialization{
+			WorkspaceID: "ws-shallow-tip", ProjectID: "proj-shallow", Revision: tipRev,
+			RepositoryURL: "file://" + repo, OriginURL: "https://forge.kabiro.invalid/shallow.git",
+			Shallow: true,
+		}
+		must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), nil))
+		canonical := filepath.Join(parent, "project")
+		_, shallowErr := os.Lstat(filepath.Join(canonical, ".git", "shallow"))
+		check(t, shallowErr == nil, "shallow clone missing .git/shallow marker", shallowErr)
+		count, cErr := initGit(ctx, canonical, "rev-list", "--count", "HEAD")
+		check(t, cErr == nil && count == "1", "shallow clone commit count mismatch", count, cErr)
+		content, rErr := os.ReadFile(filepath.Join(canonical, "source.txt"))
+		check(t, rErr == nil && string(content) == "commit-5", "shallow checkout content mismatch", string(content))
+	})
+
+	t.Run("non-tip-falls-back-cleanly", func(t *testing.T) {
+		parent := t.TempDir()
+		intent := Initialization{
+			WorkspaceID: "ws-shallow-old", ProjectID: "proj-shallow", Revision: firstRev,
+			RepositoryURL: "file://" + repo, OriginURL: "https://forge.kabiro.invalid/shallow.git",
+			Shallow: true,
+		}
+		must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), nil))
+		canonical := filepath.Join(parent, "project")
+		head, hErr := initGit(ctx, canonical, "rev-parse", "HEAD")
+		check(t, hErr == nil && head == firstRev, "shallow non-tip HEAD mismatch", head, hErr)
+		content, rErr := os.ReadFile(filepath.Join(canonical, "source.txt"))
+		check(t, rErr == nil && string(content) == "commit-0", "shallow non-tip content mismatch", string(content))
+	})
+}

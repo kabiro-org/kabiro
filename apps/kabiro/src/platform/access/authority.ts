@@ -1,4 +1,4 @@
-import { and, eq, isNotNull } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   accountAccess,
@@ -32,21 +32,13 @@ export async function requireActiveAccountIn(sql: AuthoritySQL, userID: string, 
   return { systemManager: Boolean(account.administratorSince) };
 }
 
-export async function administratorIn(sql: AuthoritySQL, userID: string, lock = false) {
-  const query = drizzleTransaction(sql)
-    .select({ userId: accountAccess.userId })
-    .from(accountAccess)
-    .where(and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)));
-  const [row] = lock ? await query.for("share") : await query;
-  return Boolean(row);
-}
-
 export async function requireSystemManagerIn(
-  sql: DatabaseTransaction,
+  sql: AuthoritySQL,
   userID: string,
   message = "System Manager access required",
+  lock = true,
 ) {
-  const { systemManager } = await requireActiveAccountIn(sql, userID, true);
+  const { systemManager } = await requireActiveAccountIn(sql, userID, lock);
   if (!systemManager) throw new CommandError("forbidden", message);
 }
 
@@ -55,8 +47,9 @@ export async function projectAccessIn(
   userID: string,
   projectID: string,
   lock = false,
+  account?: { systemManager: boolean },
 ) {
-  const { systemManager } = await requireActiveAccountIn(sql, userID, lock);
+  const { systemManager } = account ?? (await requireActiveAccountIn(sql, userID, lock));
   const db = drizzleTransaction(sql);
   const memberQuery = db
     .select({ role: projectMembership.role, manageProject: projectMembership.manageProject })
@@ -74,12 +67,13 @@ export async function projectAccessIn(
 }
 
 export async function projectAuthorityIn(
-  sql: DatabaseTransaction,
+  sql: AuthoritySQL,
   userID: string,
   projectID: string,
   manage = false,
+  lock = true,
 ) {
-  const access = await projectAccessIn(sql, userID, projectID, true);
+  const access = await projectAccessIn(sql, userID, projectID, lock);
   if (manage && !access.manage)
     throw new CommandError("forbidden", "Project Manager access required");
   return access.manage;

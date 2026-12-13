@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
-import { t } from "../../app/i18n/client";
+import { formatPlural, t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
@@ -311,7 +311,7 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
 
   return (
     <form
-      class="flex flex-col overflow-hidden rounded-md border border-line-accent bg-card [background-image:var(--glass-sheen)] shadow-control animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none"
+      class="agent-message assistant flex w-[90%] max-w-[90%] self-start mt-2.5 flex-col overflow-hidden rounded-[16px_16px_16px_4px] border border-[color-mix(in_srgb,var(--line-accent)_75%,var(--line-subtle))] bg-[color-mix(in_srgb,var(--material-card)_86%,transparent)] text-ink animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none"
       aria-label={props.form.title}
       onSubmit={(event) => {
         event.preventDefault();
@@ -324,26 +324,20 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
         }
       }}
     >
-      <div class="flex items-center justify-between gap-2 border-b border-line-subtle/80 bg-[color-mix(in_srgb,var(--material-accent)_35%,transparent)] px-3.5 py-2">
-        <div class="flex min-w-0 items-center gap-2">
-          <span
-            class="inline-grid size-5 flex-none place-items-center rounded-pill bg-accent text-river-deep [&_svg]:size-3"
-            aria-hidden="true"
-          >
-            <Icon name="agent" />
-          </span>
-          <h4 class="m-0 min-w-0 truncate text-xs font-semibold text-ink">{props.form.title}</h4>
-        </div>
+      <div class="px-3 pt-2.5 pb-1">
+        <h4 class="m-0 min-w-0 text-sm font-semibold leading-[1.35] text-ink">
+          {props.form.title}
+        </h4>
       </div>
 
-      <div class="flex max-h-[42vh] flex-col gap-3 overflow-y-auto px-3.5 py-2.5 [scrollbar-width:thin] [scrollbar-color:var(--line-strong)_transparent]">
+      <div class="flex flex-col gap-2.5 px-3 py-1.5">
         <For each={props.form.fields}>
           {(field) => {
             const fieldDraft = () => drafts()[field.key] ?? defaultDraftForField(field);
             const labelText = () => field.title || field.key;
 
             return (
-              <div class="flex flex-col gap-1.5">
+              <div class="flex flex-col gap-1">
                 <Show when={field.type !== "boolean"}>
                   <div class="flex items-baseline justify-between gap-2">
                     <span class="text-xs font-medium text-ink">
@@ -364,7 +358,10 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
                 </Show>
 
                 <Show when={isChoiceSingleField(field)}>
-                  <fieldset aria-label={labelText()} class="m-0 flex flex-col gap-1 border-0 p-0">
+                  <fieldset
+                    aria-label={labelText()}
+                    class="m-0 -mx-3 flex flex-col divide-y divide-line-subtle/75 border-0 border-y border-line-subtle/80 p-0"
+                  >
                     <For each={field.options ?? []}>
                       {(option) => {
                         const selected = () => {
@@ -375,12 +372,12 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
                         };
                         return (
                           <label
-                            class={`flex items-start gap-2 w-full px-2.5 py-1.5 rounded-xs border text-left cursor-pointer transition-[border-color,background-color] duration-[var(--duration-fast)] ease-standard has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-1 has-[input:focus-visible]:outline-focus ${
+                            class={`flex items-start gap-2 w-full px-3 py-2 text-left cursor-pointer transition-colors duration-[var(--duration-fast)] ease-standard has-[input:focus-visible]:outline-2 has-[input:focus-visible]:-outline-offset-2 has-[input:focus-visible]:outline-focus ${
                               props.submitting ? "cursor-not-allowed opacity-50" : ""
                             } ${
                               selected()
-                                ? "border-line-accent bg-river-soft/75 text-ink"
-                                : "border-line-subtle bg-input text-ink hover:border-line-strong"
+                                ? "bg-river-soft/65 text-ink"
+                                : "bg-transparent text-ink hover:bg-river-soft/35"
                             }`}
                           >
                             <input
@@ -404,12 +401,12 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
                               class={`mt-0.5 inline-grid size-3.5 flex-none place-items-center rounded-full border transition-colors ${
                                 selected()
                                   ? "border-river-deep bg-river-deep"
-                                  : "border-line-default bg-card"
+                                  : "border-line-default bg-transparent"
                               }`}
                               aria-hidden="true"
                             >
                               <Show when={selected()}>
-                                <span class="size-1.5 rounded-full bg-white" />
+                                <span class="size-1.5 rounded-full bg-ink-inverse" />
                               </Show>
                             </span>
                             <span class="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -429,7 +426,7 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
                       }}
                     </For>
                     <Show when={field.custom}>
-                      <div class="mt-0.5">
+                      <div class="px-3 py-1.5">
                         <Input
                           type="text"
                           disabled={isSubmitting()}
@@ -470,7 +467,7 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
                 </Show>
 
                 <Show when={isMultiSelectField(field)}>
-                  <div class="flex flex-col gap-1">
+                  <div class="-mx-3 flex flex-col divide-y divide-line-subtle/75 border-y border-line-subtle/80">
                     <For each={field.options ?? []}>
                       {(option) => {
                         const checked = () => {
@@ -479,10 +476,10 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
                         };
                         return (
                           <label
-                            class={`flex items-start gap-2 px-2.5 py-1.5 rounded-xs border cursor-pointer transition-[border-color,background-color] duration-[var(--duration-fast)] ease-standard ${
+                            class={`flex items-start gap-2 px-3 py-2 cursor-pointer transition-colors duration-[var(--duration-fast)] ease-standard ${
                               checked()
-                                ? "border-line-accent bg-river-soft/75"
-                                : "border-line-subtle bg-input hover:border-line-strong"
+                                ? "bg-river-soft/65"
+                                : "bg-transparent hover:bg-river-soft/35"
                             }`}
                           >
                             <Checkbox
@@ -522,7 +519,7 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
                       }}
                     </For>
                     <Show when={field.custom}>
-                      <div class="mt-0.5">
+                      <div class="px-3 py-1.5">
                         <Input
                           type="text"
                           disabled={isSubmitting()}
@@ -579,26 +576,18 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
         </For>
       </div>
 
-      <div class="flex items-center justify-between gap-2 border-t border-line-subtle/80 bg-window/55 px-3.5 py-2">
-        <span class="font-mono text-[10.5px] text-ink-faint">⌘↵</span>
-        <div class="flex items-center gap-1.5">
-          <Button
-            variant="ghost"
-            size="xs"
-            disabled={isSubmitting()}
-            onClick={() => props.onCancel()}
-          >
-            {t("desktop.formSkip")}
-          </Button>
-          <Button
-            type="submit"
-            variant="primary"
-            size="xs"
-            disabled={props.submitting || !isValid()}
-          >
-            {props.submitting ? t("common.saving") : t("common.continue")}
-          </Button>
-        </div>
+      <div class="flex items-center justify-end gap-1.5 border-t border-line-subtle/75 px-3 py-1.5">
+        <Button
+          variant="ghost"
+          size="xs"
+          disabled={isSubmitting()}
+          onClick={() => props.onCancel()}
+        >
+          {t("desktop.formSkip")}
+        </Button>
+        <Button type="submit" variant="primary" size="xs" disabled={props.submitting || !isValid()}>
+          {props.submitting ? t("common.saving") : t("common.continue")}
+        </Button>
       </div>
     </form>
   );
@@ -640,19 +629,15 @@ export function PersonalCodingQueuedStrip(props: {
 
   return (
     <div
-      class="flex flex-col gap-1.5 rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-accent)_45%,var(--material-card))] px-2.5 py-1.5"
+      class="flex flex-col gap-1 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-accent)_32%,transparent)] px-3 py-1.5"
       role="status"
       aria-label={queuedLabel()}
     >
       <div class="flex items-center justify-between gap-2">
-        <span class="font-mono text-[10.5px] font-semibold tracking-[0.04em] uppercase text-river-deep">
-          {queuedLabel()}
-        </span>
+        <span class="font-sans text-[11px] font-medium text-river-deep">{queuedLabel()}</span>
         <div class="flex items-center gap-2">
           <Show when={!props.isAvailable}>
-            <span class="font-mono text-[10.5px] text-ink-faint">
-              {t("desktop.workspaceWaking")}
-            </span>
+            <span class="font-sans text-[11px] text-ink-faint">{t("desktop.workspaceWaking")}</span>
           </Show>
           <Show when={props.paused && props.onRetry}>
             {(retry) => (
@@ -668,11 +653,11 @@ export function PersonalCodingQueuedStrip(props: {
           </Show>
         </div>
       </div>
-      <div class="flex flex-wrap gap-1.5">
+      <div class="flex flex-wrap gap-1">
         <For each={props.items} keyed={(item) => item.id}>
           {(item) => (
             <span
-              class="inline-flex max-w-full items-center gap-1 rounded-pill border border-line-subtle bg-card/90 py-0.5 pl-2 pr-1 text-[11px] text-ink"
+              class="inline-flex max-w-full items-center gap-1 rounded-pill border border-line-subtle bg-card/85 py-0.5 pl-2 pr-1 text-[11px] text-ink"
               title={item().text}
             >
               <span class="min-w-0 max-w-[200px] truncate">{queuedPromptLabel(item())}</span>
@@ -707,18 +692,21 @@ export function PersonalCodingChangeReceipt(props: {
   onShipToReview: () => void;
 }) {
   const fileCountLabel = () =>
-    t("desktop.workspaceFilesChanged", { count: String(props.dirtyFiles.length) });
+    formatPlural(props.dirtyFiles.length, {
+      one: "common.attachmentFileOne",
+      other: "common.attachmentFileOther",
+    });
 
   return (
-    <div class="overflow-hidden rounded-sm border border-line-subtle bg-card/90 text-xs shadow-control">
+    <div class="border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-window)_55%,transparent)] text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
         <button
           type="button"
-          class="inline-flex items-center gap-2 border-0 bg-transparent p-0 text-xs font-medium text-ink cursor-pointer hover:text-river-deep focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus"
+          class="inline-flex items-center gap-1.5 border-0 bg-transparent p-0 text-xs font-medium text-ink cursor-pointer hover:text-river-deep focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus"
           aria-expanded={props.diffOpen ? "true" : "false"}
           onClick={() => props.onToggleDiff()}
         >
-          <span class="size-2 flex-none rounded-full bg-success" aria-hidden="true" />
+          <span class="size-1.5 flex-none rounded-full bg-success" aria-hidden="true" />
           <span>{fileCountLabel()}</span>
         </button>
 
@@ -728,7 +716,7 @@ export function PersonalCodingChangeReceipt(props: {
             class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-ink-muted hover:text-ink"
             onClick={() => props.onToggleDiff()}
           >
-            {t("desktop.workspaceDiff")}
+            {t("common.chatDiff")}
           </button>
           <Show when={props.canUndoLast}>
             <button
@@ -743,7 +731,7 @@ export function PersonalCodingChangeReceipt(props: {
           <button
             type="button"
             disabled={props.shipping || props.actionBusy}
-            class="inline-flex h-6 cursor-pointer items-center rounded-pill border border-line-accent bg-river-deep px-2.5 text-[11px] font-medium text-white shadow-none transition-opacity hover:not-disabled:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+            class="inline-flex h-6 cursor-pointer items-center rounded-pill border border-line-accent bg-river-deep px-2.5 text-[11px] font-medium text-ink-inverse shadow-none transition-opacity hover:not-disabled:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
             onClick={() => props.onShipToReview()}
           >
             {props.shipping ? t("desktop.workspaceShipping") : t("desktop.workspaceShipToReview")}
@@ -781,7 +769,7 @@ export function PersonalCodingChangeReceipt(props: {
                     class="flex-none cursor-pointer border-0 bg-transparent p-0 font-sans text-[10.5px] text-ink-faint hover:text-danger"
                     onClick={() => props.onDiscard(file.path)}
                   >
-                    {t("desktop.workspaceDiscardFile")}
+                    {t("common.discard")}
                   </button>
                 </div>
                 <Show when={props.activeDiff?.path === file.path}>

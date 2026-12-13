@@ -65,6 +65,7 @@ export type SubstrateAssignmentProcess = {
   label?: string | undefined;
   command: readonly string[];
   env?: Record<string, string | undefined> | undefined;
+  autoStart?: boolean | undefined;
 };
 
 export const VERIFICATION_CHANNEL: SubstrateAssignmentChannel[] = [
@@ -75,7 +76,7 @@ export const VERIFICATION_CHANNEL: SubstrateAssignmentChannel[] = [
     healthPath: "/health",
   },
 ];
-export const isNotFoundRPC = (error: unknown): boolean =>
+const isNotFoundRPC = (error: unknown): boolean =>
   error instanceof SubstrateRPCError && error.code === "NotFound";
 export const isSourceTagFallbackRPC = (error: unknown): boolean =>
   error instanceof SubstrateRPCError &&
@@ -144,6 +145,7 @@ export function buildDeclaredAppAssignment(
       label: app.label,
       command: app.command,
       ...(env ? { env } : {}),
+      ...(app.autoStart === false && app.id !== contract.primaryApp ? { autoStart: false } : {}),
     })),
   };
 }
@@ -492,7 +494,39 @@ export const verifiedSubstrateTemplateSchema = z
 type VerifiedSubstrateTemplate = z.infer<typeof verifiedSubstrateTemplateSchema>;
 
 const VERIFIED_SUBSTRATE_METADATA_TTL_MS = 30_000;
-const VERIFIED_SUBSTRATE_METADATA_MAX_ENTRIES = 1024;
+const BASE_TAG_CACHE_TTL_MS = 15_000;
+const SUBSTRATE_CACHE_MAX_ENTRIES = 1024;
+
+function createTTLCache<V>(ttlMS: number, maxEntries = SUBSTRATE_CACHE_MAX_ENTRIES) {
+  const entries = new Map<string, { expiresAt: number; value: V }>();
+  return {
+    get(key: string, now = Date.now()): V | undefined {
+      const entry = entries.get(key);
+      if (!entry) return undefined;
+      if (entry.expiresAt <= now) {
+        entries.delete(key);
+        return undefined;
+      }
+      return entry.value;
+    },
+    set(key: string, value: V, now = Date.now()) {
+      if (entries.has(key)) entries.delete(key);
+      else if (entries.size >= maxEntries) {
+        const oldest = entries.keys().next().value;
+        if (oldest !== undefined) entries.delete(oldest);
+      }
+      entries.set(key, { expiresAt: now + ttlMS, value });
+    },
+    deleteWhere(predicate: (key: string, value: V) => boolean) {
+      for (const [key, entry] of entries) {
+        if (predicate(key, entry.value)) entries.delete(key);
+      }
+    },
+    clear() {
+      entries.clear();
+    },
+  };
+}
 
 type VerifiedProfileKey = {
   atespace: string;
@@ -512,18 +546,17 @@ type VerifiedEgressKey = {
   rulesDigest: string;
 };
 
-type TimedCacheEntry<T> = {
-  atespace: string;
-  name: string;
-  templateName: string;
-  expiresAt: number;
-  value: T;
-};
+type TaggedCacheValue<T> = { atespace: string; name: string; templateName: string; value: T };
 
-const verifiedProfileCache = new Map<string, TimedCacheEntry<VerifiedSubstrateTemplate>>();
-const verifiedEgressCache = new Map<string, TimedCacheEntry<true>>();
-const baseTagCache = new Map<string, { expiresAt: number; actorTemplateUid: string | undefined }>();
-const BASE_TAG_CACHE_TTL_MS = 15_000;
+const verifiedProfileCache = createTTLCache<TaggedCacheValue<VerifiedSubstrateTemplate>>(
+  VERIFIED_SUBSTRATE_METADATA_TTL_MS,
+);
+const verifiedEgressCache = createTTLCache<TaggedCacheValue<true>>(
+  VERIFIED_SUBSTRATE_METADATA_TTL_MS,
+);
+const baseTagCache = createTTLCache<{ actorTemplateUid: string | undefined }>(
+  BASE_TAG_CACHE_TTL_MS,
+);
 
 export function baseTagName(templateName: string, envVersion: number): string | null {
   if (!/^tpl-[a-f0-9]{8,58}$/.test(templateName)) return null;
@@ -537,43 +570,10 @@ export function baseTagName(templateName: string, envVersion: number): string | 
 
 const baseTagCacheKey = (atespace: string, name: string) => `${atespace}\0${name}`;
 
-function markCachedBaseTag(
-  atespace: string,
-  name: string,
-  actorTemplateUid: string | undefined,
-  now = Date.now(),
-) {
-  const key = baseTagCacheKey(atespace, name);
-  if (baseTagCache.has(key)) baseTagCache.delete(key);
-  else if (baseTagCache.size >= VERIFIED_SUBSTRATE_METADATA_MAX_ENTRIES) {
-    const oldest = baseTagCache.keys().next().value;
-    if (oldest !== undefined) baseTagCache.delete(oldest);
-  }
-  baseTagCache.set(key, { expiresAt: now + BASE_TAG_CACHE_TTL_MS, actorTemplateUid });
-}
-
-function getCachedBaseTag(
-  atespace: string,
-  name: string,
-  now = Date.now(),
-): { actorTemplateUid: string | undefined } | undefined {
-  const key = baseTagCacheKey(atespace, name);
-  const entry = baseTagCache.get(key);
-  if (!entry) return undefined;
-  if (entry.expiresAt <= now) {
-    baseTagCache.delete(key);
-    return undefined;
-  }
-  return entry;
-}
-
 export function invalidateCachedBaseTag(atespace: string, name?: string) {
-  for (const key of baseTagCache.keys()) {
-    if (
-      name === undefined ? key.startsWith(`${atespace}\0`) : key === baseTagCacheKey(atespace, name)
-    )
-      baseTagCache.delete(key);
-  }
+  baseTagCache.deleteWhere((key) =>
+    name === undefined ? key.startsWith(`${atespace}\0`) : key === baseTagCacheKey(atespace, name),
+  );
 }
 
 export async function ensureProjectBaseTag(
@@ -585,32 +585,32 @@ export async function ensureProjectBaseTag(
   if (!name) return null;
   const client = typeof control === "function" ? createSubstrateControl(control) : control;
   const tagRef: NativeTagRef = { atespace: input.atespace, name };
-  try {
-    const existing = await client.getTag(tagRef);
-    if (existing.status?.snapshot?.durableSnapshot?.state === "SNAPSHOT_STORAGE_STATE_COMPLETED") {
-      markCachedBaseTag(input.atespace, name, existing.status.actorTemplateUid);
+  const cacheCompletedTag = (tag: Awaited<ReturnType<SubstrateControl["getTag"]>>) => {
+    if (tag.status?.snapshot?.durableSnapshot?.state === "SNAPSHOT_STORAGE_STATE_COMPLETED") {
+      baseTagCache.set(baseTagCacheKey(input.atespace, name), {
+        actorTemplateUid: tag.status.actorTemplateUid,
+      });
     }
+  };
+  try {
+    cacheCompletedTag(await client.getTag(tagRef));
     return tagRef;
   } catch (error) {
     if (!isNotFoundRPC(error)) return null;
   }
   try {
-    const created = await client.createTag({
-      tag: {
-        metadata: tagRef,
-        scope: "TAG_SCOPE_ATESPACE",
-        sourceActor: { atespace: input.atespace, name: input.actorName },
-      },
-    });
-    if (created.status?.snapshot?.durableSnapshot?.state === "SNAPSHOT_STORAGE_STATE_COMPLETED") {
-      markCachedBaseTag(input.atespace, name, created.status.actorTemplateUid);
-    }
+    cacheCompletedTag(
+      await client.createTag({
+        tag: {
+          metadata: tagRef,
+          scope: "TAG_SCOPE_ATESPACE",
+          sourceActor: { atespace: input.atespace, name: input.actorName },
+        },
+      }),
+    );
     return tagRef;
   } catch (error) {
-    if (error instanceof SubstrateRPCError && error.code === "AlreadyExists") {
-      return tagRef;
-    }
-    return null;
+    return error instanceof SubstrateRPCError && error.code === "AlreadyExists" ? tagRef : null;
   }
 }
 
@@ -625,11 +625,12 @@ export async function resolveProjectBaseTag(
   const name = baseTagName(templateName, envVersion);
   if (!name) return undefined;
   const tagRef: NativeTagRef = { atespace, name };
-  const cached = getCachedBaseTag(atespace, name);
+  const cacheKey = baseTagCacheKey(atespace, name);
+  const cached = baseTagCache.get(cacheKey);
   if (cached) {
-    if (expectedTemplateUid !== undefined && cached.actorTemplateUid !== expectedTemplateUid)
-      return undefined;
-    return tagRef;
+    return expectedTemplateUid !== undefined && cached.actorTemplateUid !== expectedTemplateUid
+      ? undefined
+      : tagRef;
   }
   const client = typeof control === "function" ? createSubstrateControl(control) : control;
   try {
@@ -637,10 +638,10 @@ export async function resolveProjectBaseTag(
     if (tag.status?.snapshot?.durableSnapshot?.state !== "SNAPSHOT_STORAGE_STATE_COMPLETED")
       return undefined;
     const actorTemplateUid = tag.status.actorTemplateUid;
-    markCachedBaseTag(atespace, name, actorTemplateUid);
-    if (expectedTemplateUid !== undefined && actorTemplateUid !== expectedTemplateUid)
-      return undefined;
-    return tagRef;
+    baseTagCache.set(cacheKey, { actorTemplateUid });
+    return expectedTemplateUid !== undefined && actorTemplateUid !== expectedTemplateUid
+      ? undefined
+      : tagRef;
   } catch {
     return undefined;
   }
@@ -652,31 +653,11 @@ const profileCacheKey = (k: VerifiedProfileKey) =>
 const egressCacheKey = (k: VerifiedEgressKey) =>
   `${k.atespace}\0${k.actorName}\0${k.templateName}\0${k.templateVersion}\0${k.templateUID}\0${k.rulesDigest}`;
 
-function setBoundedEntry<T>(
-  map: Map<string, TimedCacheEntry<T>>,
-  key: string,
-  entry: TimedCacheEntry<T>,
-) {
-  if (map.has(key)) map.delete(key);
-  else if (map.size >= VERIFIED_SUBSTRATE_METADATA_MAX_ENTRIES) {
-    const oldest = map.keys().next().value;
-    if (oldest !== undefined) map.delete(oldest);
-  }
-  map.set(key, entry);
-}
-
 export function getCachedVerifiedProfile(
   key: VerifiedProfileKey,
   now = Date.now(),
 ): VerifiedSubstrateTemplate | undefined {
-  const k = profileCacheKey(key);
-  const entry = verifiedProfileCache.get(k);
-  if (!entry) return undefined;
-  if (entry.expiresAt <= now) {
-    verifiedProfileCache.delete(k);
-    return undefined;
-  }
-  return entry.value;
+  return verifiedProfileCache.get(profileCacheKey(key), now)?.value;
 }
 
 const egressRuleSchema = z.object({
@@ -746,7 +727,7 @@ export async function verifySubstrateEgress(input: {
     templateUID: input.templateUID,
     rulesDigest,
   };
-  if (hasCachedVerifiedEgress(key)) return;
+  if (verifiedEgressCache.get(egressCacheKey(key))) return;
   let value: unknown;
   try {
     value = await input.call("GetActorEgressPolicy", { actor: input.ref, name: "default" });
@@ -769,7 +750,12 @@ export async function verifySubstrateEgress(input: {
     JSON.stringify(canonicalSubstrateJSON(parsedRules.data)) !== rulesDigest
   )
     throw new Error("Native Connector egress differs from its pinned restricted policy");
-  setCachedVerifiedEgress(key);
+  verifiedEgressCache.set(egressCacheKey(key), {
+    atespace: key.atespace,
+    name: key.actorName,
+    templateName: key.templateName,
+    value: true,
+  });
 }
 
 export function setCachedVerifiedProfile(
@@ -777,34 +763,11 @@ export function setCachedVerifiedProfile(
   value: VerifiedSubstrateTemplate,
   now = Date.now(),
 ) {
-  setBoundedEntry(verifiedProfileCache, profileCacheKey(key), {
-    atespace: key.atespace,
-    name: key.templateName,
-    templateName: key.templateName,
-    expiresAt: now + VERIFIED_SUBSTRATE_METADATA_TTL_MS,
-    value,
-  });
-}
-
-function hasCachedVerifiedEgress(key: VerifiedEgressKey, now = Date.now()): boolean {
-  const k = egressCacheKey(key);
-  const entry = verifiedEgressCache.get(k);
-  if (!entry) return false;
-  if (entry.expiresAt <= now) {
-    verifiedEgressCache.delete(k);
-    return false;
-  }
-  return true;
-}
-
-function setCachedVerifiedEgress(key: VerifiedEgressKey, now = Date.now()) {
-  setBoundedEntry(verifiedEgressCache, egressCacheKey(key), {
-    atespace: key.atespace,
-    name: key.actorName,
-    templateName: key.templateName,
-    expiresAt: now + VERIFIED_SUBSTRATE_METADATA_TTL_MS,
-    value: true,
-  });
+  verifiedProfileCache.set(
+    profileCacheKey(key),
+    { atespace: key.atespace, name: key.templateName, templateName: key.templateName, value },
+    now,
+  );
 }
 
 export type SubstrateActorObservation = {
@@ -833,17 +796,11 @@ export function invalidateVerifiedSubstrateMetadata(
   name?: string,
   kind: "actor" | "template" | "all" = "all",
 ) {
-  const maps =
-    kind === "actor" ? [verifiedEgressCache] : [verifiedProfileCache, verifiedEgressCache];
-  for (const map of maps) {
-    for (const [key, entry] of map) {
-      if (
-        entry.atespace === atespace &&
-        (name === undefined || entry.name === name || entry.templateName === name)
-      )
-        map.delete(key);
-    }
-  }
+  const matches = (_key: string, entry: TaggedCacheValue<unknown>) =>
+    entry.atespace === atespace &&
+    (name === undefined || entry.name === name || entry.templateName === name);
+  if (kind !== "actor") verifiedProfileCache.deleteWhere(matches);
+  verifiedEgressCache.deleteWhere(matches);
 }
 
 export function clearVerifiedSubstrateMetadataCache() {
@@ -886,22 +843,6 @@ export async function deleteNativeResource(
     }
     return false;
   }
-}
-
-const currentDatabaseNameCache = new WeakMap<SubstrateDatabase["client"], string>();
-
-export async function assertCurrentSubstrateDatabase(
-  sql: SubstrateDatabase["client"],
-  expectedDatabase: string,
-  errorMessage: string,
-) {
-  let name = currentDatabaseNameCache.get(sql);
-  if (name === undefined) {
-    const [cur] = await sql<{ name: string }[]>`SELECT current_database() AS name`;
-    name = cur?.name;
-    if (name !== undefined) currentDatabaseNameCache.set(sql, name);
-  }
-  if (name !== expectedDatabase) throw new Error(errorMessage);
 }
 
 export async function readProjectEnvironmentIn(

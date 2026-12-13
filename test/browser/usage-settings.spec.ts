@@ -3,11 +3,11 @@ import { expect } from "@playwright/test";
 import { createDatabase } from "#db/client";
 import { defaultExecutionPolicy } from "#domain/usage";
 import type { KabiroFunctionContext } from "../../apps/kabiro/src/platform/server-functions/context";
-import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { chooseSettingsPage, openProjectMenu, test } from "../fixtures/browser-test";
-import { mockKabiroFunctions, mockUsageFunctions } from "../fixtures/server-functions";
+import { mockUsageFunctions } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+import { mockUnavailableWorkspaceRuntime, seedBrowserProject } from "./support/browser-seed";
 
 test.use({ trace: "off" });
 
@@ -20,11 +20,11 @@ test.beforeEach(async () => {
   const [actor] = await database.client<{ id: string }[]>`
     SELECT id FROM auth."user" WHERE email=${email}`;
   if (!actor) throw new Error("Owned Usage fixture administrator is unavailable");
-  projectID = crypto.randomUUID();
-  projectSlug = `usage-proof-${projectID.slice(0, 8)}`;
-  await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-    VALUES(${projectID},${projectSlug},'Usage transport proof','https://example.invalid/owned-usage.git',
-      'main','.kabiro/actor-template.json',${actor.id})`;
+  ({ projectId: projectID, projectSlug } = await seedBrowserProject(database.client, actor.id, {
+    name: "Usage transport proof",
+    slugPrefix: "usage-proof",
+    repositoryUrl: "https://example.invalid/owned-usage.git",
+  }));
 });
 test.afterEach(async ({ page }) => {
   await page.close();
@@ -42,16 +42,7 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
   page,
 }) => {
   test.setTimeout(60_000);
-  await mockKabiroFunctions(page, {
-    workspaces: {
-      ensurePersonalSource: async () => {
-        throw new CommandError("unavailable", "Compute is outside this UI fixture.");
-      },
-      ensureEditor: async () => {
-        throw new CommandError("unavailable", "Compute is outside this UI fixture.");
-      },
-    },
-  });
+  await mockUnavailableWorkspaceRuntime(page, "Compute is outside this UI fixture.");
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const policy = defaultExecutionPolicy();

@@ -7,10 +7,10 @@ import type {
 import { and, eq, sql as expression, gt, isNotNull, ne } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { mcpSourceInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { libraryItem } from "#db/schema";
 import { createTypedOpenBaoStore, type OpenBaoOptions } from "../../platform/secrets/openbao";
 import { CommandError } from "../../shared/command-error";
+import { mcpInvalidationReturning, notifyMCPItemInvalidation } from "./controller-library";
 import type { createMCPLibrary } from "./library-service";
 
 const mcpSecret = z
@@ -104,23 +104,8 @@ export async function markConnectionReconnect(
           : and(isNotNull(libraryItem.connectionState), ne(libraryItem.connectionState, "revoked")),
       ),
     )
-    .returning({
-      scope: libraryItem.scope,
-      projectId: libraryItem.projectId,
-      ownerId: libraryItem.ownerId,
-      projectGrants: libraryItem.projectGrants,
-    });
-  if (reconnecting) {
-    await notifyInvalidation(
-      db,
-      mcpSourceInvalidationEvents({
-        scope: reconnecting.scope,
-        projectId: reconnecting.projectId,
-        ownerId: reconnecting.ownerId,
-        grantedProjectIds: Object.keys(reconnecting.projectGrants ?? {}),
-      }),
-    );
-  }
+    .returning(mcpInvalidationReturning);
+  await notifyMCPItemInvalidation(db, reconnecting);
 }
 
 export async function readMaterial(
@@ -198,10 +183,7 @@ export async function persistMaterial(
       )
       .returning({
         id: libraryItem.id,
-        scope: libraryItem.scope,
-        projectId: libraryItem.projectId,
-        ownerId: libraryItem.ownerId,
-        projectGrants: libraryItem.projectGrants,
+        ...mcpInvalidationReturning,
       });
     if (updated.length && tokenRefresh) {
       await db
@@ -217,17 +199,7 @@ export async function persistMaterial(
           ),
         );
     }
-    if (updated[0]) {
-      await notifyInvalidation(
-        sql,
-        mcpSourceInvalidationEvents({
-          scope: updated[0].scope,
-          projectId: updated[0].projectId,
-          ownerId: updated[0].ownerId,
-          grantedProjectIds: Object.keys(updated[0].projectGrants ?? {}),
-        }),
-      );
-    }
+    await notifyMCPItemInvalidation(sql, updated[0]);
     return updated.length > 0;
   });
   if (!committed)

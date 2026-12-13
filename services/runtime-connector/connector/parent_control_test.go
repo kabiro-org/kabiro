@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -12,15 +13,22 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"kabiro.dev/services/runtime-connector/internal/browser"
+	"kabiro.dev/services/runtime-connector/internal/control"
+	"kabiro.dev/services/runtime-connector/internal/gitops"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 func TestParentControlRejectsObsoleteOperations(t *testing.T) {
 	for _, action := range []string{"source-drain", "browser-call", "browser-renew", "browser-close", "browser-recording-start", "browser-recording-finish", "browser-recording-chunk"} {
-		msg := Message{Type: "operation-request", OperationID: "retired-parent-request", Action: action}
+		msg := protocol.Message{Type: "operation-request", OperationID: "retired-parent-request", Action: action}
 		r := handleParentOperation(context.Background(), validAssignment(), msg)
 		checkf(t, r.Type == "operation-response" && r.OperationID == msg.OperationID && r.Action == action && r.Error == "unsupported parent operation" && r.Data == "", "obsolete route: %+v", r)
 	}
@@ -28,16 +36,16 @@ func TestParentControlRejectsObsoleteOperations(t *testing.T) {
 
 func TestParentOperationsRunInOrderAndReportAFullQueue(t *testing.T) {
 	release := make(chan struct{})
-	ops := startParentOperations(context.Background(), func(_ context.Context, msg Message) Message {
+	ops := startParentOperations(context.Background(), func(_ context.Context, msg protocol.Message) protocol.Message {
 		if msg.OperationID == "first" {
 			<-release
 		}
-		return Message{Type: "operation-response", OperationID: msg.OperationID}
+		return protocol.Message{Type: "operation-response", OperationID: msg.OperationID}
 	})
-	responses := make(chan Message, parentOperationQueueLimit+2)
+	responses := make(chan protocol.Message, procutil.ParentOperationQueueLimit+2)
 	srv := startWSServer(t, true, func(conn *websocket.Conn, _ *http.Request) {
 		for {
-			var msg Message
+			var msg protocol.Message
 			if conn.ReadJSON(&msg) != nil {
 				return
 			}
@@ -46,17 +54,17 @@ func TestParentOperationsRunInOrderAndReportAFullQueue(t *testing.T) {
 	})
 	a := validAssignment()
 	a.ControlURL = wsURL(srv)
-	control, err := dialControl(context.Background(), a, "parent", "owned-test-capability")
+	ctrl, err := control.Dial(context.Background(), a, "parent", "owned-test-capability")
 	must(t, err)
-	defer control.Close()
-	check(t, ops.submit(control, Message{OperationID: "first"}), "first operation refused")
+	defer ctrl.Close()
+	check(t, ops.submit(ctrl, protocol.Message{OperationID: "first"}), "first operation refused")
 	accepted := 0
-	for range parentOperationQueueLimit + 2 {
-		if ops.submit(control, Message{OperationID: "queued"}) {
+	for range procutil.ParentOperationQueueLimit + 2 {
+		if ops.submit(ctrl, protocol.Message{OperationID: "queued"}) {
 			accepted++
 		}
 	}
-	checkf(t, accepted >= parentOperationQueueLimit && accepted <= parentOperationQueueLimit+1, "queue admitted %d", accepted)
+	checkf(t, accepted >= procutil.ParentOperationQueueLimit && accepted <= procutil.ParentOperationQueueLimit+1, "queue admitted %d", accepted)
 	close(release)
 	select {
 	case msg := <-responses:
@@ -73,13 +81,13 @@ func TestControlReadDeadlineDetectsHalfOpenSockets(t *testing.T) {
 	defer close(release)
 	a := validAssignment()
 	a.ControlURL = wsURL(srv)
-	control, err := dialControl(context.Background(), a, "parent", "owned-test-capability")
+	ctrl, err := control.Dial(context.Background(), a, "parent", "owned-test-capability")
 	must(t, err)
-	defer control.Close()
-	control.ArmReadDeadline(200 * time.Millisecond)
+	defer ctrl.Close()
+	ctrl.ArmReadDeadline(200 * time.Millisecond)
 	started := time.Now()
-	var msg Message
-	check(t, control.Read(&msg) != nil && time.Since(started) <= 3*time.Second, "half-open peer not detected within deadline")
+	var msg protocol.Message
+	check(t, ctrl.Read(&msg) != nil && time.Since(started) <= 3*time.Second, "half-open peer not detected within deadline")
 }
 
 func TestControlPingsKeepAnIdleSocketAlive(t *testing.T) {
@@ -97,32 +105,32 @@ func TestControlPingsKeepAnIdleSocketAlive(t *testing.T) {
 				return
 			}
 		}
-		conn.WriteJSON(Message{Type: "stop"})
+		conn.WriteJSON(protocol.Message{Type: "stop"})
 	})
 	a := validAssignment()
 	a.ControlURL = wsURL(srv)
-	control, err := dialControl(context.Background(), a, "parent", "owned-test-capability")
+	ctrl, err := control.Dial(context.Background(), a, "parent", "owned-test-capability")
 	must(t, err)
-	defer control.Close()
-	control.ArmReadDeadline(300 * time.Millisecond)
-	var msg Message
-	checkf(t, control.Read(&msg) == nil && msg.Type == "stop", "heartbeat failed: %#v", msg)
+	defer ctrl.Close()
+	ctrl.ArmReadDeadline(300 * time.Millisecond)
+	var msg protocol.Message
+	checkf(t, ctrl.Read(&msg) == nil && msg.Type == "stop", "heartbeat failed: %#v", msg)
 }
 
 func TestReconnectBackoffGrowsWithJitterAndResets(t *testing.T) {
-	var backoff reconnectBackoff
-	floor := controlReconnectMin
+	var backoff control.Backoff
+	floor := procutil.ControlReconnectMin
 	for i := range 12 {
 		delay := backoff.Next()
 		checkf(t, delay >= floor && delay <= floor+floor/2, "attempt %d waited %v, floor %v", i, delay, floor)
-		floor = min(floor*2, controlReconnectMax)
+		floor = min(floor*2, procutil.ControlReconnectMax)
 	}
-	check(t, floor == controlReconnectMax, "backoff never reached cap")
+	check(t, floor == procutil.ControlReconnectMax, "backoff never reached cap")
 	backoff.Reset()
-	check(t, backoff.Next() <= controlReconnectMin+controlReconnectMin/2, "reset did not restart backoff")
+	check(t, backoff.Next() <= procutil.ControlReconnectMin+procutil.ControlReconnectMin/2, "reset did not restart backoff")
 	seen := map[time.Duration]bool{}
 	for range 20 {
-		var fresh reconnectBackoff
+		var fresh control.Backoff
 		seen[fresh.Next()] = true
 	}
 	check(t, len(seen) >= 2, "reconnect delays have no jitter")
@@ -134,7 +142,7 @@ func TestParentInjectedChildProcess(t *testing.T) {
 	}
 	content, err := os.ReadFile(os.Getenv("KABIRO_INJECTION_ASSIGNMENT"))
 	must(t, err)
-	var a Assignment
+	var a protocol.Assignment
 	var creds struct {
 		Token       string            `json:"token"`
 		Environment map[string]string `json:"environment"`
@@ -170,19 +178,19 @@ func TestCommitControlFixture(t *testing.T) {
 	if raw == "" {
 		t.Skip("requires the owned Kabiro integration fixture")
 	}
-	var a Assignment
+	var a protocol.Assignment
 	must(t, json.Unmarshal([]byte(raw), &a))
-	control, err := dialControl(context.Background(), a, "parent", os.Getenv("KABIRO_OWNED_COMMIT_TOKEN"))
+	ctrl, err := control.Dial(context.Background(), a, "parent", os.Getenv("KABIRO_OWNED_COMMIT_TOKEN"))
 	must(t, err)
-	defer control.Close()
-	must(t, control.Write(Message{Type: "hello", Role: "parent", AttemptID: a.RuntimeAttemptID, Generation: a.Generation}))
+	defer ctrl.Close()
+	must(t, ctrl.Write(protocol.Message{Type: "hello", Role: "parent", AttemptID: a.RuntimeAttemptID, Generation: a.Generation}))
 	for {
-		var msg Message
-		if control.Read(&msg) != nil {
+		var msg protocol.Message
+		if ctrl.Read(&msg) != nil {
 			return
 		}
 		check(t, msg.Type == "operation-request", "owned commit fixture accepts only parent operations")
-		if control.Write(handleParentOperation(context.Background(), a, msg)) != nil {
+		if ctrl.Write(handleParentOperation(context.Background(), a, msg)) != nil {
 			return
 		}
 	}
@@ -202,13 +210,13 @@ func installGitFailShim(t *testing.T, subcommand string) string {
 func TestPrepareCommitRecoveryPreservesManualFiles(t *testing.T) {
 	ws, msg := commitRepository(t)
 	commitFile(t, ws, "app.txt", "implementation\n")
-	first, err := prepareCommit(context.Background(), ws, msg)
+	first, err := gitops.PrepareCommit(context.Background(), ws, msg)
 	must(t, err)
 	commitFile(t, ws, "manual.txt", "manual work after the lost response\n")
 	commitFile(t, ws, "app.txt", "manual unsaved edit\n")
 	before := commitGit(t, ws, "status", "--porcelain")
 	msg.Action = "git-observe-commit"
-	r := handleParentOperation(context.Background(), Assignment{WorkspaceFolder: ws}, msg)
+	r := handleParentOperation(context.Background(), protocol.Assignment{WorkspaceFolder: ws}, msg)
 	checkf(t, r.Error == "" && r.CommitSHA == first && commitGit(t, ws, "rev-list", "--count", "HEAD") == "2" && commitGit(t, ws, "status", "--porcelain") == before, "commit recovery mismatch: %+v", r)
 }
 
@@ -238,7 +246,7 @@ func TestPrepareCommitRecoveryRejectsFalseIdentity(t *testing.T) {
 			}
 			head := commitGit(t, ws, "rev-parse", "HEAD")
 			commitFile(t, ws, "manual.txt", "preserve me\n")
-			_, err := prepareCommit(context.Background(), ws, msg)
+			_, err := gitops.PrepareCommit(context.Background(), ws, msg)
 			check(t, err != nil && commitGit(t, ws, "rev-parse", "HEAD") == head && commitGit(t, ws, "status", "--porcelain") == "?? manual.txt", "false identity accepted or mutated repo")
 		})
 	}
@@ -248,7 +256,7 @@ func TestUnconfirmedPrepareRecoveryNeverCommitsLaterManualWork(t *testing.T) {
 	ws, msg := commitRepository(t)
 	commitFile(t, ws, "app.txt", "implementation\n")
 	origPath := installGitFailShim(t, "commit")
-	_, err := prepareCommit(context.Background(), ws, msg)
+	_, err := gitops.PrepareCommit(context.Background(), ws, msg)
 	check(t, err != nil, "fixture did not fail commit")
 	t.Setenv("PATH", origPath)
 	index := commitGit(t, ws, "diff", "--cached")
@@ -257,7 +265,7 @@ func TestUnconfirmedPrepareRecoveryNeverCommitsLaterManualWork(t *testing.T) {
 	commitFile(t, ws, "manual.txt", "later manual file\n")
 	status := commitGit(t, ws, "status", "--porcelain")
 	msg.Action = "git-observe-commit"
-	_, err = prepareCommit(context.Background(), ws, msg)
+	_, err = gitops.PrepareCommit(context.Background(), ws, msg)
 	check(t, err != nil && commitGit(t, ws, "rev-parse", "HEAD") == msg.ExpectedSHA && commitGit(t, ws, "diff", "--cached") == index && commitGit(t, ws, "status", "--porcelain") == status, "observation changed HEAD, index or manual work")
 	for name, want := range map[string]string{"app.txt": "later manual edit\n", "manual.txt": "later manual file\n"} {
 		b, err := os.ReadFile(filepath.Join(ws, name))
@@ -274,26 +282,26 @@ func TestPushCommitRecoveryObservesExactRemote(t *testing.T) {
 	commitGit(t, ws, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "expired-source"))
 	msg.RepositoryURL = "file://" + remote
 	commitFile(t, ws, "app.txt", "implementation\n")
-	sha, err := prepareCommit(context.Background(), ws, msg)
+	sha, err := gitops.PrepareCommit(context.Background(), ws, msg)
 	must(t, err)
 	msg.CommitSHA = sha
-	first, err := pushCommit(context.Background(), ws, msg)
+	first, err := gitops.PushCommit(context.Background(), ws, msg)
 	checkf(t, err == nil && first == sha && commitGit(t, ws, "remote", "get-url", "origin") != remote, "push failed or replaced origin: %q %v", first, err)
 	commitFile(t, ws, "manual.txt", "preserve after push\n")
 	installGitFailShim(t, "push")
-	second, err := pushCommit(context.Background(), ws, msg)
+	second, err := gitops.PushCommit(context.Background(), ws, msg)
 	checkf(t, err == nil && second == sha && commitGit(t, ws, "status", "--porcelain") == "?? manual.txt", "push recovery failed: %q %v", second, err)
 	commitGit(t, remote, "update-ref", "refs/heads/"+msg.Branch, msg.ExpectedSHA)
 	msg.ExpectedSHA = strings.Repeat("1", 40)
-	_, err = pushCommit(context.Background(), ws, msg)
+	_, err = gitops.PushCommit(context.Background(), ws, msg)
 	check(t, err != nil, "accepted changed remote head")
 	msg.ExpectedSHA, msg.RepositoryURL = commitGit(t, ws, "rev-parse", "HEAD^"), "file://"+filepath.Join(t.TempDir(), "unavailable-forge")
-	_, err = pushCommit(context.Background(), ws, msg)
+	_, err = gitops.PushCommit(context.Background(), ws, msg)
 	checkf(t, err != nil && err.Error() == "remote branch could not be observed", "wrong remote read error: %v", err)
 	msg.RepositoryURL = "file://" + remote
 	commitGit(t, ws, "add", "-A")
 	commitGit(t, ws, "commit", "-m", "Later manual work")
-	_, err = pushCommit(context.Background(), ws, msg)
+	_, err = gitops.PushCommit(context.Background(), ws, msg)
 	check(t, err != nil, "accepted changed local head")
 }
 
@@ -306,7 +314,7 @@ func TestParentGitCancellationBoundsInheritedPipes(t *testing.T) {
 	defer cancel()
 	done, joined := make(chan error, 1), false
 	go func() {
-		cmd := hardenedGitCommand(ctx, "", nil, "status")
+		cmd := gitops.HardenedGitCommand(ctx, "", nil, "status")
 		var out, errBuf bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errBuf
 		done <- cmd.Run()
@@ -357,48 +365,48 @@ func TestParentGitCancellationBoundsInheritedPipes(t *testing.T) {
 	}
 }
 
-func browserInspectionFixture(t *testing.T) (Assignment, browserRuntimeRequest, Message) {
+func browserInspectionFixture(t *testing.T) (protocol.Assignment, browser.RuntimeRequest, protocol.Message) {
 	t.Helper()
-	a := Assignment{RuntimeAttemptID: "owned-browser-attempt", Generation: 7, Channels: []Channel{{Name: "web", Kind: "app"}, {Name: "source", Kind: "source"}}}
-	scope := browserRuntimeRequest{
+	a := protocol.Assignment{RuntimeAttemptID: "owned-browser-attempt", Generation: 7, Channels: []protocol.Channel{{Name: "web", Kind: "app"}, {Name: "source", Kind: "source"}}}
+	scope := browser.RuntimeRequest{
 		SessionID: "owned-browser-session", TurnID: "owned-browser-turn", AgentSessionID: "ses_owned_browser",
 		OwnerID: strings.Repeat("a", 64), ExpiresAt: time.Now().Add(20 * time.Second),
-		Call: browserToolCall{Name: "browser-inspection", Arguments: json.RawMessage(`{"app":"web"}`)},
+		Call: browser.ToolCall{Name: "browser-inspection", Arguments: json.RawMessage(`{"app":"web"}`)},
 	}
 	data, err := json.Marshal(scope)
 	must(t, err)
-	return a, scope, Message{Type: "operation-request", Action: "browser-inspection", OperationID: "owned-observation", AttemptID: a.RuntimeAttemptID, Generation: a.Generation, Data: string(data)}
+	return a, scope, protocol.Message{Type: "operation-request", Action: "browser-inspection", OperationID: "owned-observation", AttemptID: a.RuntimeAttemptID, Generation: a.Generation, Data: string(data)}
 }
 
 func TestBrowserInspectionRequiresExactFreshPrivateScope(t *testing.T) {
 	cases := []struct {
 		name   string
-		mutate func(*Assignment, *browserRuntimeRequest, *Message)
+		mutate func(*protocol.Assignment, *browser.RuntimeRequest, *protocol.Message)
 		raw    func(string) string
 	}{
 		{"exact", nil, nil},
-		{"attempt", func(_ *Assignment, _ *browserRuntimeRequest, m *Message) { m.AttemptID = "another-attempt" }, nil},
-		{"generation", func(_ *Assignment, _ *browserRuntimeRequest, m *Message) { m.Generation++ }, nil},
-		{"empty-attempt", func(a *Assignment, _ *browserRuntimeRequest, m *Message) { a.RuntimeAttemptID, m.AttemptID = "", "" }, nil},
-		{"zero-generation", func(a *Assignment, _ *browserRuntimeRequest, m *Message) { a.Generation, m.Generation = 0, 0 }, nil},
-		{"operation", func(_ *Assignment, _ *browserRuntimeRequest, m *Message) { m.OperationID = "" }, nil},
-		{"type", func(_ *Assignment, _ *browserRuntimeRequest, m *Message) { m.Type = "http-request" }, nil},
-		{"action", func(_ *Assignment, _ *browserRuntimeRequest, m *Message) { m.Action = "browser-call" }, nil},
-		{"expired", func(_ *Assignment, s *browserRuntimeRequest, _ *Message) { s.ExpiresAt = time.Now().Add(-time.Second) }, nil},
-		{"overlong", func(_ *Assignment, s *browserRuntimeRequest, _ *Message) { s.ExpiresAt = time.Now().Add(31 * time.Second) }, nil},
-		{"session", func(_ *Assignment, s *browserRuntimeRequest, _ *Message) { s.SessionID = "../session" }, nil},
-		{"turn", func(_ *Assignment, s *browserRuntimeRequest, _ *Message) { s.TurnID = "" }, nil},
-		{"owner", func(_ *Assignment, s *browserRuntimeRequest, _ *Message) { s.OwnerID = "foreign" }, nil},
-		{"agent-session", func(_ *Assignment, s *browserRuntimeRequest, _ *Message) { s.AgentSessionID = "foreign" }, nil},
-		{"public-tool", func(_ *Assignment, s *browserRuntimeRequest, _ *Message) { s.Call.Name = "browser_screenshot" }, nil},
-		{"undeclared-app", func(_ *Assignment, s *browserRuntimeRequest, _ *Message) { s.Call.Arguments = json.RawMessage(`{"app":"foreign"}`) }, nil},
-		{"non-app-channel", func(_ *Assignment, s *browserRuntimeRequest, _ *Message) { s.Call.Arguments = json.RawMessage(`{"app":"source"}`) }, nil},
-		{"no-app", func(_ *Assignment, s *browserRuntimeRequest, _ *Message) { s.Call.Arguments = json.RawMessage(`{}`) }, nil},
-		{"null-arguments", func(_ *Assignment, s *browserRuntimeRequest, _ *Message) { s.Call.Arguments = json.RawMessage(`null`) }, nil},
-		{"array-arguments", func(_ *Assignment, s *browserRuntimeRequest, _ *Message) { s.Call.Arguments = json.RawMessage(`[]`) }, nil},
-		{"filesystem", func(_ *Assignment, s *browserRuntimeRequest, _ *Message) { s.Call.Arguments = json.RawMessage(`{"app":"web","path":"/foreign"}`) }, nil},
-		{"git-arguments", func(_ *Assignment, s *browserRuntimeRequest, _ *Message) { s.Call.Arguments = json.RawMessage(`{"app":"web","git":["--git-dir=/foreign"]}`) }, nil},
-		{"fake-commit", func(_ *Assignment, s *browserRuntimeRequest, _ *Message) { s.Call.Arguments = json.RawMessage(`{"app":"web","headCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`) }, nil},
+		{"attempt", func(_ *protocol.Assignment, _ *browser.RuntimeRequest, m *protocol.Message) { m.AttemptID = "another-attempt" }, nil},
+		{"generation", func(_ *protocol.Assignment, _ *browser.RuntimeRequest, m *protocol.Message) { m.Generation++ }, nil},
+		{"empty-attempt", func(a *protocol.Assignment, _ *browser.RuntimeRequest, m *protocol.Message) { a.RuntimeAttemptID, m.AttemptID = "", "" }, nil},
+		{"zero-generation", func(a *protocol.Assignment, _ *browser.RuntimeRequest, m *protocol.Message) { a.Generation, m.Generation = 0, 0 }, nil},
+		{"operation", func(_ *protocol.Assignment, _ *browser.RuntimeRequest, m *protocol.Message) { m.OperationID = "" }, nil},
+		{"type", func(_ *protocol.Assignment, _ *browser.RuntimeRequest, m *protocol.Message) { m.Type = "http-request" }, nil},
+		{"action", func(_ *protocol.Assignment, _ *browser.RuntimeRequest, m *protocol.Message) { m.Action = "browser-call" }, nil},
+		{"expired", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.ExpiresAt = time.Now().Add(-time.Second) }, nil},
+		{"overlong", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.ExpiresAt = time.Now().Add(31 * time.Second) }, nil},
+		{"session", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.SessionID = "../session" }, nil},
+		{"turn", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.TurnID = "" }, nil},
+		{"owner", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.OwnerID = "foreign" }, nil},
+		{"agent-session", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.AgentSessionID = "foreign" }, nil},
+		{"public-tool", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.Call.Name = "browser_screenshot" }, nil},
+		{"undeclared-app", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.Call.Arguments = json.RawMessage(`{"app":"foreign"}`) }, nil},
+		{"non-app-channel", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.Call.Arguments = json.RawMessage(`{"app":"source"}`) }, nil},
+		{"no-app", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.Call.Arguments = json.RawMessage(`{}`) }, nil},
+		{"null-arguments", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.Call.Arguments = json.RawMessage(`null`) }, nil},
+		{"array-arguments", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.Call.Arguments = json.RawMessage(`[]`) }, nil},
+		{"filesystem", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.Call.Arguments = json.RawMessage(`{"app":"web","path":"/foreign"}`) }, nil},
+		{"git-arguments", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.Call.Arguments = json.RawMessage(`{"app":"web","git":["--git-dir=/foreign"]}`) }, nil},
+		{"fake-commit", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.Call.Arguments = json.RawMessage(`{"app":"web","headCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`) }, nil},
 		{"trailing-json", nil, func(s string) string { return s + " {}" }},
 		{"unknown-scope", nil, func(s string) string { return strings.TrimSuffix(s, "}") + `,"workspaceFolder":"/foreign"}` }},
 		{"oversize", nil, func(s string) string { return s + strings.Repeat(" ", 16385) }},
@@ -415,12 +423,12 @@ func TestBrowserInspectionRequiresExactFreshPrivateScope(t *testing.T) {
 			if tc.raw != nil {
 				msg.Data = tc.raw(msg.Data)
 			}
-			obs, app, err := decodeBrowserInspectionRequest(msg, a)
+			obs, app, err := browser.DecodeInspectionRequest(msg, a)
 			if tc.name != "exact" {
 				check(t, err != nil, "unadmitted inspection scope reached Source reader")
 				return
 			}
-			checkf(t, err == nil && app == "web" && sameBrowserScope(obs, scope), "private scope rejected: %q %+v %v", app, obs, err)
+			checkf(t, err == nil && app == "web" && browser.SameScope(obs, scope), "private scope rejected: %q %+v %v", app, obs, err)
 		})
 	}
 }
@@ -527,4 +535,43 @@ func TestBrowserObservationUsesTheExactAdmittedSourceWithoutProjectGit(t *testin
 	_, mErr := os.Stat(marker)
 	after, aErr := os.ReadFile(filepath.Join(ws, ".git", "index"))
 	check(t, os.IsNotExist(mErr) && aErr == nil && bytes.Equal(after, before), "inspection executed fsmonitor or modified index")
+}
+
+func TestSleepWithWakeDetection(t *testing.T) {
+	t.Run("normal-delay", func(t *testing.T) {
+		base := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+		var tick atomic.Int64
+		wake, fatalErr := sleepWithWakeDetectionClock(t.Context(), 30*time.Millisecond, nil, func() time.Time {
+			return base.Add(time.Duration(tick.Add(1)) * 15 * time.Millisecond)
+		})
+		checkf(t, !wake && fatalErr == nil, "normal delay mismatch: wake=%v fatal=%v", wake, fatalErr)
+	})
+
+	t.Run("wall-clock-jump-wakes-immediately", func(t *testing.T) {
+		base := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+		var calls atomic.Int32
+		started := time.Now()
+		wake, fatalErr := sleepWithWakeDetectionClock(t.Context(), 5*time.Second, nil, func() time.Time {
+			if calls.Add(1) == 1 {
+				return base
+			}
+			// Simulate Substrate Memory-Restore wall-clock jump (+30s) during sleep.
+			return base.Add(30 * time.Second)
+		})
+		elapsed := time.Since(started)
+		checkf(t, wake && fatalErr == nil && elapsed < time.Second, "wall-clock jump did not wake immediately: wake=%v fatal=%v elapsed=%v", wake, fatalErr, elapsed)
+	})
+
+	t.Run("context-cancel-and-fatal-channel", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		wake, fatalErr := sleepWithWakeDetection(ctx, 5*time.Second, nil)
+		checkf(t, !wake && fatalErr == nil, "canceled sleep mismatch: wake=%v fatal=%v", wake, fatalErr)
+
+		fatalCh := make(chan error, 1)
+		wantErr := errors.New("process exited")
+		fatalCh <- wantErr
+		wake, fatalErr = sleepWithWakeDetection(t.Context(), 5*time.Second, fatalCh)
+		checkf(t, !wake && errors.Is(fatalErr, wantErr), "fatal channel mismatch: wake=%v fatal=%v", wake, fatalErr)
+	})
 }

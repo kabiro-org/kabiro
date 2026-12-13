@@ -1,7 +1,6 @@
 import { and, eq, sql as expression, isNotNull } from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { mcpSourceInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { agentTurn, libraryItem, type MCPProjectGrantRecord } from "#db/schema";
 import {
   type MCPAssignment,
@@ -19,8 +18,12 @@ import {
   chooseMCPDefault,
   connectionIn,
   decodeMCPTools,
+  hydrateMCPLibraryView,
   lockMCPKeyIn,
   type MCPDatabase,
+  mcpInvalidationReturning,
+  notifyMCPItemInvalidation,
+  readMCPLibrarySnapshotIn,
   revisionIn,
   saveMCPLibraryCover,
   saveMCPLibraryEntry,
@@ -75,23 +78,8 @@ async function reviewMCPConnection(
             isNotNull(libraryItem.connectionState),
           ),
         )
-        .returning({
-          scope: libraryItem.scope,
-          projectId: libraryItem.projectId,
-          ownerId: libraryItem.ownerId,
-          projectGrants: libraryItem.projectGrants,
-        });
-      if (updated) {
-        await notifyInvalidation(
-          sql,
-          mcpSourceInvalidationEvents({
-            scope: updated.scope,
-            projectId: updated.projectId,
-            ownerId: updated.ownerId,
-            grantedProjectIds: Object.keys(updated.projectGrants ?? {}),
-          }),
-        );
-      }
+        .returning(mcpInvalidationReturning);
+      await notifyMCPItemInvalidation(sql, updated);
       return "saved" as const;
     });
     if (outcome === "saved") return { saved: true };
@@ -157,12 +145,7 @@ async function grantMCPConnection(
           >`jsonb_set(${libraryItem.projectGrants}, ARRAY[${projectId}::text], ${JSON.stringify(grantPayload)}::jsonb, true)`,
         })
         .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, id)))
-        .returning({
-          scope: libraryItem.scope,
-          projectId: libraryItem.projectId,
-          ownerId: libraryItem.ownerId,
-          projectGrants: libraryItem.projectGrants,
-        });
+        .returning(mcpInvalidationReturning);
     } else {
       [updatedGrants] = await db
         .update(libraryItem)
@@ -172,27 +155,9 @@ async function grantMCPConnection(
           >`${libraryItem.projectGrants} - ${projectId}::text`,
         })
         .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, id)))
-        .returning({
-          scope: libraryItem.scope,
-          projectId: libraryItem.projectId,
-          ownerId: libraryItem.ownerId,
-          projectGrants: libraryItem.projectGrants,
-        });
+        .returning(mcpInvalidationReturning);
     }
-    if (updatedGrants) {
-      await notifyInvalidation(
-        sql,
-        mcpSourceInvalidationEvents({
-          scope: updatedGrants.scope,
-          projectId: updatedGrants.projectId,
-          ownerId: updatedGrants.ownerId,
-          grantedProjectIds: new Set([
-            ...Object.keys(updatedGrants.projectGrants ?? {}),
-            projectId,
-          ]),
-        }),
-      );
-    }
+    await notifyMCPItemInvalidation(sql, updatedGrants, [projectId]);
   });
   return { saved: true };
 }
@@ -217,23 +182,8 @@ async function disconnectMCPConnection(database: MCPDatabase, id: string, userId
           isNotNull(libraryItem.connectionState),
         ),
       )
-      .returning({
-        scope: libraryItem.scope,
-        projectId: libraryItem.projectId,
-        ownerId: libraryItem.ownerId,
-        projectGrants: libraryItem.projectGrants,
-      });
-    if (disconnected) {
-      await notifyInvalidation(
-        sql,
-        mcpSourceInvalidationEvents({
-          scope: disconnected.scope,
-          projectId: disconnected.projectId,
-          ownerId: disconnected.ownerId,
-          grantedProjectIds: Object.keys(disconnected.projectGrants ?? {}),
-        }),
-      );
-    }
+      .returning(mcpInvalidationReturning);
+    await notifyMCPItemInvalidation(sql, disconnected);
   });
   return { saved: true };
 }
@@ -268,20 +218,30 @@ async function admitMCPTurnIn(
     if (full.version !== connection.version || full.revisionId !== connection.revisionId) {
       throw new CommandError("conflict", "MCP connection changed during turn admission. Retry.");
     }
-    const approvedTools = connection.tools.filter((tool) =>
-      full.allowedTools.some(
-        (allowed) => allowed.name === tool.name && allowed.digest === tool.digest,
-      ),
-    );
-    const payload = {
-      turnId,
-      connectionId: full.id,
-      credentialEpoch: full.credentialEpoch,
-      revisionId: full.revisionId,
-      policyVersion: full.version,
-      tools: approvedTools,
-      required: choice.state === "required",
-    };
+    const payload = isBlobRef(full.tools)
+      ? {
+          turnId,
+          connectionId: full.id,
+          credentialEpoch: full.credentialEpoch,
+          revisionId: full.revisionId,
+          policyVersion: full.version,
+          tools: full.tools,
+          allowedTools: full.allowedTools,
+          required: choice.state === "required",
+        }
+      : {
+          turnId,
+          connectionId: full.id,
+          credentialEpoch: full.credentialEpoch,
+          revisionId: full.revisionId,
+          policyVersion: full.version,
+          tools: full.tools.filter((tool) =>
+            full.allowedTools.some(
+              (allowed) => allowed.name === tool.name && allowed.digest === tool.digest,
+            ),
+          ),
+          required: choice.state === "required",
+        };
     await drizzleTransaction(sql)
       .update(agentTurn)
       .set({
@@ -310,11 +270,19 @@ async function listMCPTurnAssignments(
         rawPayload as BlobRef | Record<string, unknown>,
       );
       const rawTools = payload["tools"];
-      const tools = isBlobRef(rawTools)
+      const decodedTools = isBlobRef(rawTools)
         ? await readJsonBlob<MCPTool[]>(rawTools)
         : Array.isArray(rawTools)
           ? (rawTools as MCPTool[])
           : [];
+      const rawAllowed = payload["allowedTools"];
+      const tools = Array.isArray(rawAllowed)
+        ? decodedTools.filter((tool) =>
+            (rawAllowed as Array<{ name: string; digest: string }>).some(
+              (allowed) => allowed.name === tool.name && allowed.digest === tool.digest,
+            ),
+          )
+        : decodedTools;
       return {
         connectionId,
         credentialEpoch: String(payload["credentialEpoch"] ?? ""),
@@ -334,8 +302,12 @@ export function createMCPLibrary(database: MCPDatabase) {
     revisionIn,
     usableIn,
     viewIn: viewMCPLibraryIn,
-    view: (userId: string, projectId?: string) =>
-      database.client.begin((sql) => viewMCPLibraryIn(sql, userId, projectId)),
+    view: async (userId: string, projectId?: string) => {
+      const snapshot = await database.client.begin((sql) =>
+        readMCPLibrarySnapshotIn(sql, userId, projectId),
+      );
+      return hydrateMCPLibraryView(snapshot);
+    },
     save: (value: unknown, userId: string) => saveMCPLibraryEntry(database, value, userId),
     cover: (value: unknown, userId: string) => saveMCPLibraryCover(database, value, userId),
     choose: (value: unknown, userId: string) => chooseMCPDefault(database, value, userId),

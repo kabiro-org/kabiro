@@ -4,7 +4,7 @@ import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
 import { kabiroIdentityClient } from "../../shared/auth-client";
 import { plainErrorMessage } from "../../shared/command-error";
-import { getAuthenticationState } from "../server-functions/access";
+import { getAuthenticationState } from "../server-functions/platform";
 import { type ServerValue, serverCall } from "../server-functions/result";
 
 export function FreshAuthentication(props: {
@@ -31,38 +31,51 @@ export function FreshAuthentication(props: {
   const [busy, setBusy] = createSignal(false);
   const [signInError, setSignInError] = createSignal("");
   const error = () => signInError() || authQuery.error();
+  let pendingRefresh = false;
+  let refreshAgain = false;
+  let refreshDisposed = false;
+  async function refreshAuth() {
+    if (refreshDisposed) return;
+    if (pendingRefresh) {
+      refreshAgain = true;
+      return;
+    }
+    pendingRefresh = true;
+    try {
+      await authQuery.reload();
+    } finally {
+      pendingRefresh = false;
+      if (refreshAgain && !refreshDisposed) {
+        refreshAgain = false;
+        void refreshAuth();
+      }
+    }
+  }
   createChangeEffect(
     () => props.active !== false,
     (active) => {
       if (!active) return;
-      let disposed = false;
-      let pending = false;
-      let refreshAgain = false;
-      async function refresh() {
-        if (disposed) return;
-        if (pending) {
-          refreshAgain = true;
-          return;
-        }
-        pending = true;
-        try {
-          await authQuery.reload();
-        } finally {
-          pending = false;
-          if (refreshAgain && !disposed) {
-            refreshAgain = false;
-            void refresh();
-          }
-        }
-      }
-      const timer = setInterval(() => {
-        if (!document.hidden) void refresh();
-      }, 30_000);
-      window.addEventListener("focus", refresh);
+      refreshDisposed = false;
+      const onFocus = () => {
+        if (!document.hidden) void refreshAuth();
+      };
+      window.addEventListener("focus", onFocus);
       return () => {
-        disposed = true;
-        clearInterval(timer);
-        window.removeEventListener("focus", refresh);
+        refreshDisposed = true;
+        window.removeEventListener("focus", onFocus);
+      };
+    },
+  );
+  createChangeEffect(
+    () => [props.active !== false, state()?.fresh ?? false, state()?.freshUntilMs ?? null] as const,
+    ([active, fresh, freshUntilMs]) => {
+      if (!active || !fresh || freshUntilMs === null) return;
+      const delayMs = Math.max(250, freshUntilMs - Date.now() + 250);
+      const timer = setTimeout(() => {
+        if (!document.hidden) void refreshAuth();
+      }, delayMs);
+      return () => {
+        clearTimeout(timer);
       };
     },
   );
@@ -121,7 +134,7 @@ export function FreshAuthentication(props: {
               }}
             >
               <label class="control-field">
-                {t("settingsCore.reauthPasswordLabel")}
+                {t("common.password")}
                 <Input
                   name="password"
                   type="password"

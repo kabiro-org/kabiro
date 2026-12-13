@@ -3,7 +3,11 @@ package connector
 import (
 	"context"
 
+	"kabiro.dev/services/runtime-connector/internal/control"
 	"kabiro.dev/services/runtime-connector/internal/gitops"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/skills"
 )
 
 // parentOperations runs Parent operations one at a time, in order,
@@ -15,14 +19,14 @@ type parentOperations struct {
 }
 
 type parentOperation struct {
-	control *controlConnection
-	message Message
+	control *control.Connection
+	message protocol.Message
 }
 
-func startParentOperations(ctx context.Context, handle func(context.Context, Message) Message) *parentOperations {
+func startParentOperations(ctx context.Context, handle func(context.Context, protocol.Message) protocol.Message) *parentOperations {
 	ctx, cancel := context.WithCancel(ctx)
 	operations := &parentOperations{
-		queue:  make(chan parentOperation, parentOperationQueueLimit),
+		queue:  make(chan parentOperation, procutil.ParentOperationQueueLimit),
 		cancel: cancel,
 		done:   make(chan struct{}),
 	}
@@ -45,9 +49,9 @@ func startParentOperations(ctx context.Context, handle func(context.Context, Mes
 	return operations
 }
 
-func (operations *parentOperations) submit(control *controlConnection, message Message) bool {
+func (operations *parentOperations) submit(ctrl *control.Connection, message protocol.Message) bool {
 	select {
-	case operations.queue <- parentOperation{control: control, message: message}:
+	case operations.queue <- parentOperation{control: ctrl, message: message}:
 		return true
 	default:
 		return false
@@ -59,27 +63,27 @@ func (operations *parentOperations) stop() {
 	<-operations.done
 }
 
-func handleParentOperation(ctx context.Context, assignment Assignment, message Message) Message {
-	response := Message{Type: "operation-response", OperationID: message.OperationID, Action: message.Action}
+func handleParentOperation(ctx context.Context, assignment protocol.Assignment, message protocol.Message) protocol.Message {
+	response := protocol.Message{Type: "operation-response", OperationID: message.OperationID, Action: message.Action}
 	if message.OperationID == "" {
 		response.Error = "operation identity is required"
 		return response
 	}
 	switch message.Action {
 	case "workspace-git":
-		result, err := personalGit(ctx, assignment, message)
+		result, err := gitops.PersonalGit(ctx, assignment, message)
 		if err != nil {
 			response.Error = err.Error()
 		} else {
 			response.Data = result
 		}
 	case "skills-install":
-		response.Error = errorText(installAdmittedSkills(ctx, assignment, message.Data))
+		response.Error = protocol.ErrorText(skills.InstallAdmittedSkills(ctx, assignment, message.Data))
 	case "git-prepare-commit", "git-observe-commit", "git-prepare-integration":
 		if assignment.NativeActorUID() != "" {
 			ctx = gitops.WithNativeCommitGit(ctx, true)
 		}
-		commit, err := prepareCommit(ctx, assignment.WorkspaceFolder, message)
+		commit, err := gitops.PrepareCommit(ctx, assignment.WorkspaceFolder, message)
 		if err != nil {
 			response.Error = err.Error()
 		} else {
@@ -89,7 +93,7 @@ func handleParentOperation(ctx context.Context, assignment Assignment, message M
 		if assignment.NativeActorUID() != "" {
 			ctx = gitops.WithNativeCommitGit(ctx, true)
 		}
-		remote, err := pushCommit(ctx, assignment.WorkspaceFolder, message)
+		remote, err := gitops.PushCommit(ctx, assignment.WorkspaceFolder, message)
 		if err != nil {
 			response.Error = err.Error()
 		} else {

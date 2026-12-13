@@ -24,7 +24,7 @@ const bgEntry = (ordinal: number, body: string): ConversationEntry => ({
 
 function setup(fetch: () => Response) {
   const srv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch });
-  const runtime = createMastraRuntime({ connectionString: null });
+  const runtime = createMastraRuntime();
   cleanups.push(
     () => runtime.shutdown(),
     () => srv.stop(true),

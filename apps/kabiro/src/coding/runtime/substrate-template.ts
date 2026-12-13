@@ -110,9 +110,21 @@ export function renderSubstrateTemplate(
   const resources = substrateResourceReservation(config);
   const project = structuredClone(projectTemplate);
   if (
-    project.volumes.some((v) => ["kabiro-state", "kabiro-public", "kabiro-skills"].includes(v.name))
+    project.volumes.some((v) =>
+      [
+        "kabiro-state",
+        "kabiro-public",
+        "kabiro-skills",
+        "kabiro-tools",
+        "kabiro-trust",
+        "kabiro-identity",
+      ].includes(v.name),
+    )
   )
     throw new Error("Kabiro state and public trust volumes belong to Kabiro control");
+  const sourceVolume = project.volumes.find((v) => v.name === "source");
+  if (!sourceVolume || !("durableDir" in sourceVolume))
+    throw new Error("Project source volume must be a durable directory");
   const toolsPath = "/opt/kabiro-tools";
   const publicTrustPath = "/run/kabiro-public";
   const skillsPath = "/run/kabiro-skills";

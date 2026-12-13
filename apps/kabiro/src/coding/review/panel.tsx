@@ -12,8 +12,8 @@ import { pendingReviewThreads, type ReviewFeedback, type VisualReview } from "#d
 import { formatPlural, t } from "../../app/i18n/client";
 import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { TicketActionBar } from "../../app/ui/ticket-action-bar";
+import { getVisualReview } from "../../platform/server-functions/coding";
 import { serverCall } from "../../platform/server-functions/result";
-import { getVisualReview } from "../../platform/server-functions/review";
 import { ReviewComposer } from "./feedback-item";
 import { ReviewPanelBody } from "./panel-body";
 import {
@@ -25,15 +25,15 @@ import {
   seekFeedbackOnStage,
   submitReviewFeedback,
 } from "./panel-commands";
-import * as machine from "./panel-state";
 import {
-  calculateAddFeedbackPosition,
-  countOpenThreads,
+  type ComposerPhase,
+  createReviewSessionTracker,
   type PanelReviewCapture,
-  type PendingReviewCommand,
-  reviewCommandKey,
+  type ReviewBannerState,
+  type ReviewBusyAction,
+  type ReviewDraftState,
+  type ReviewLoadState,
   reviewTime,
-  reviewViewKey,
 } from "./panel-state";
 import type { RecordingStageHandle } from "./player-controls";
 
@@ -98,24 +98,16 @@ function ReviewPanelHeader(props: {
       ? [
           {
             id: "revision",
-            label: formatPlural(
-              action.count,
-              action.sending
-                ? {
-                    one: "workspace.reviewRequestingRevisionOne",
-                    other: "workspace.reviewRequestingRevisionOther",
-                  }
-                : {
-                    one: "workspace.reviewRequestRevisionOne",
-                    other: "workspace.reviewRequestRevisionOther",
-                  },
+            label: t(
+              action.sending ? "common.requestingChangesCount" : "common.requestChangesCount",
+              { count: action.count },
             ),
             disabled: action.disabled,
             title:
               action.disabledReason ??
               formatPlural(action.count, {
-                one: "workspace.reviewReviseThreadsTitleOne",
-                other: "workspace.reviewReviseThreadsTitleOther",
+                one: "common.requestChangesTipOne",
+                other: "common.requestChangesTipOther",
               }),
             primary: true,
             run: () => props.revision?.request(),
@@ -143,9 +135,9 @@ function ReviewPanelHeader(props: {
         >
           {props.compact
             ? props.feedbackID
-              ? t("workspace.reviewFeedbackHeading")
+              ? t("common.feedback")
               : t("workspace.reviewCommentOnPreviewHeading")
-            : t("workspace.reviewHeading")}
+            : t("common.review")}
         </h3>
         <Show when={props.showThreadStatus}>
           <ReviewThreadStatus count={props.openCount} />
@@ -168,7 +160,7 @@ function ReviewPanelHeader(props: {
               ? [
                   {
                     id: "feedback",
-                    label: t("workspace.reviewAddFeedback"),
+                    label: t("common.addFeedback"),
                     disabled: !props.canAddFeedback,
                     title: !props.hasView
                       ? props.loadFailed
@@ -187,31 +179,12 @@ function ReviewPanelHeader(props: {
   );
 }
 
-function ReviewPanelStatus(props: {
-  banner: machine.ReviewBannerState;
-  commandState: machine.ReviewCommandState;
-  onRetry(command: PendingReviewCommand): void;
-}) {
-  const retry = () => machine.pendingRetryCommand(props.commandState);
+function ReviewPanelStatus(props: { banner: ReviewBannerState }) {
   return (
     <>
       <Show when={props.banner.error}>
         <p role="alert" class="review-error m-0 text-danger">
-          {props.banner.error}{" "}
-          <Show when={retry()}>
-            {(pending) => (
-              <button
-                type="button"
-                class="text-button"
-                disabled={machine.isCommandBusy(props.commandState)}
-                onClick={() => props.onRetry(pending())}
-              >
-                {pending().action === "send"
-                  ? t("workspace.reviewRetryCorrection")
-                  : t("workspace.reviewRetrySave")}
-              </button>
-            )}
-          </Show>
+          {props.banner.error}
         </p>
       </Show>
       <Show when={props.banner.notice}>
@@ -228,12 +201,12 @@ function ReviewPanelComposerPlacement(props: {
   compact: boolean;
   active: boolean;
   hasView: boolean;
-  draft: machine.ReviewDraftState;
-  composerPhase: machine.ComposerPhase;
-  commandState: machine.ReviewCommandState;
+  draft: ReviewDraftState;
+  composerPhase: ComposerPhase;
+  busy: boolean;
   frameURL: string;
-  setDraft(updater: (prev: machine.ReviewDraftState) => machine.ReviewDraftState): void;
-  setComposerPhase(updater: (prev: machine.ComposerPhase) => machine.ComposerPhase): void;
+  setDraft(updater: (prev: ReviewDraftState) => ReviewDraftState): void;
+  setComposerPhase(updater: (prev: ComposerPhase) => ComposerPhase): void;
   onSubmit(event: SubmitEvent): void;
   onCaptureCleared?: (() => void) | undefined;
   onClose?: (() => void) | undefined;
@@ -259,8 +232,8 @@ function ReviewPanelComposerPlacement(props: {
         attachmentScopeKey={`feedback:${props.changeID}:new`}
         body={props.draft.body}
         kind={props.draft.kind}
-        busy={machine.isCommandBusy(props.commandState)}
-        locked={Boolean(machine.pendingRetryCommand(props.commandState)) || !props.hasView}
+        busy={props.busy}
+        locked={!props.hasView}
         source={localizedComposerSource(capture())}
         image={capture()?.frame ? props.frameURL || undefined : undefined}
         reconstructed={capture()?.context.source === "preview"}
@@ -270,12 +243,16 @@ function ReviewPanelComposerPlacement(props: {
         reveal={!props.compact && matchMedia("(max-width: 780px)").matches}
         onSubmit={props.onSubmit}
         onDismiss={() => {
-          props.setComposerPhase(machine.dismissComposer);
+          props.setComposerPhase((prev) => ({
+            kind: "closed",
+            position: prev.position,
+            capture: prev.capture,
+          }));
           props.onClose?.();
         }}
         onCancel={() => {
           props.setDraft((prev) => ({ ...prev, body: "" }));
-          props.setComposerPhase(machine.cancelComposer);
+          props.setComposerPhase((prev) => ({ kind: "closed", position: prev.position }));
           props.onCaptureCleared?.();
           props.onClose?.();
         }}
@@ -305,18 +282,21 @@ export function ReviewPanel(props: {
   livePreview?: (() => JSX.Element) | undefined;
   onActions?(actions: Accessor<ReviewActions | undefined> | undefined): void;
 }) {
-  const [commandState, setCommandState] = createSignal<machine.ReviewCommandState>({
-    kind: "idle",
+  const [busyAction, setBusyAction] = createSignal<ReviewBusyAction>(null);
+  const [composerPhase, setComposerPhase] = createSignal<ComposerPhase>({
+    kind: untrack(() => (props.compact ? "open" : "closed")),
+    position: { x: 12, y: 12 },
   });
-  const [composerPhase, setComposerPhase] = createSignal<machine.ComposerPhase>(
-    machine.initialComposerPhase(untrack(() => Boolean(props.compact))),
-  );
-  const [draft, setDraft] = createSignal<machine.ReviewDraftState>(machine.initialDraftState());
-  const [banner, setBanner] = createSignal<machine.ReviewBannerState>({ error: "", notice: "" });
+  const [draft, setDraft] = createSignal<ReviewDraftState>({
+    body: "",
+    kind: "thread",
+    replies: {},
+  });
+  const [banner, setBanner] = createSignal<ReviewBannerState>({ error: "", notice: "" });
   const [resolvedOpen, setResolvedOpen] = createSignal(false);
   const [selectedScenario, setSelectedScenario] = createSignal("");
   const [frameURL, setFrameURL] = createSignal("");
-  const tracker = machine.createReviewSessionTracker();
+  const tracker = createReviewSessionTracker();
   let surface: HTMLElement | undefined;
   let stage: RecordingStageHandle | undefined;
 
@@ -349,16 +329,21 @@ export function ReviewPanel(props: {
     },
   });
 
-  const loadState = createMemo<machine.ReviewLoadState>(() => {
+  const loadState = createMemo<ReviewLoadState>(() => {
     const current = reviewQuery.data();
     if (current) return { kind: "loaded", view: current };
     if (reviewQuery.error()) return { kind: "failed" };
     return { kind: "loading" };
   });
-  const view = () => machine.reviewViewOf(loadState());
-  const commandKey = () => reviewCommandKey(props.userID, props.changeID);
+  const view = () => {
+    const state = loadState();
+    return state.kind === "loaded" ? state.view : undefined;
+  };
+  const busy = () => busyAction() !== null;
+  const openThreadCount = (feedback: readonly ReviewFeedback[]) =>
+    feedback.filter((item) => item.kind === "thread" && item.state !== "resolved").length;
   const viewKey = () =>
-    reviewViewKey(props.userID, props.changeID, Boolean(props.compact), props.viewID);
+    `${props.userID}:${props.changeID}:${props.compact ? (props.viewID ?? "preview") : "ticket"}`;
   const mediaURL = (id: string) => reviewMediaURL(props.changeID, id);
   const readOnly = () => Boolean(props.readOnly || view()?.readOnly);
   const capturedBlob = createMemo(() => composerPhase().capture?.frame);
@@ -372,7 +357,7 @@ export function ReviewPanel(props: {
     () => reviewQuery.data(),
     (result) => {
       if (!result) return;
-      props.onThreadCount?.(countOpenThreads(result.feedback));
+      props.onThreadCount?.(openThreadCount(result.feedback));
       props.onFeedback?.(result.feedback, Boolean(result.readOnly));
     },
   );
@@ -391,13 +376,12 @@ export function ReviewPanel(props: {
   const commandContext: PanelCommandContext = {
     changeID: () => props.changeID,
     compact: () => Boolean(props.compact),
-    commandKey,
     tracker,
     getDraft: draft,
     setDraft,
     getComposerPhase: composerPhase,
     setComposerPhase,
-    setCommandState,
+    setBusyAction,
     setBanner,
     refresh,
     onCaptureCleared: () => props.onCaptureCleared?.(),
@@ -416,7 +400,6 @@ export function ReviewPanel(props: {
       const key = scopeIdentity();
       return untrack(() => ({
         key,
-        commandKey: commandKey(),
         changeID: props.changeID,
         compact: Boolean(props.compact),
       }));
@@ -432,8 +415,7 @@ export function ReviewPanel(props: {
         setComposerPhase,
         getSelectedScenario: selectedScenario,
         setSelectedScenario,
-        setLoadState: () => {},
-        setCommandState,
+        setBusyAction,
         setBanner,
         setResolvedOpen,
         getRecordingID: () => view()?.recording?.id,
@@ -449,7 +431,7 @@ export function ReviewPanel(props: {
     () => props.capture,
     (value) => {
       if (!value) return;
-      setComposerPhase((prev) => machine.openComposerWithCapture(prev, value));
+      setComposerPhase((prev) => ({ kind: "open", position: prev.position, capture: value }));
       setNotice("");
     },
   );
@@ -473,7 +455,11 @@ export function ReviewPanel(props: {
     (active) => {
       if (active === false) stage?.pause();
       else if (props.compact && !props.feedbackID)
-        setComposerPhase(machine.openComposerKeepingPosition);
+        setComposerPhase((prev) => ({
+          kind: "open",
+          position: prev.position,
+          capture: prev.capture,
+        }));
     },
   );
 
@@ -482,10 +468,10 @@ export function ReviewPanel(props: {
     !props.compact && !readOnly() && pendingThreads().length
       ? {
           count: pendingThreads().length,
-          disabled: machine.isCommandLocked(commandState()) || view()?.canSendCorrections === false,
+          disabled: busy() || view()?.canSendCorrections === false,
           disabledReason:
             view()?.canSendCorrections === false ? t("tickets.actionTipRevisionBusy") : undefined,
-          sending: machine.isSendingRevision(commandState()),
+          sending: busyAction() === "send",
           request: () => {
             void executeReviewCommand(commandContext, "send", {
               commandId: crypto.randomUUID(),
@@ -527,9 +513,11 @@ export function ReviewPanel(props: {
       return;
     }
     if (!hasBody) setDraft((prev) => ({ ...prev, kind: "thread" }));
-    setComposerPhase((prev) =>
-      machine.openComposerAt(prev, calculateAddFeedbackPosition(surface?.clientWidth), hasBody),
-    );
+    setComposerPhase((prev) => ({
+      kind: "open",
+      position: { x: Math.max(12, (surface?.clientWidth ?? 340) - 326), y: 12 },
+      capture: hasBody ? prev.capture : undefined,
+    }));
     focusActiveComposer();
   }
 
@@ -556,7 +544,7 @@ export function ReviewPanel(props: {
       hasView={Boolean(view())}
       draft={draft()}
       composerPhase={composerPhase()}
-      commandState={commandState()}
+      busy={busy()}
       frameURL={frameURL()}
       setDraft={setDraft}
       setComposerPhase={setComposerPhase}
@@ -578,7 +566,7 @@ export function ReviewPanel(props: {
         compact={Boolean(props.compact)}
         hasExternalActions={Boolean(props.onActions)}
         showThreadStatus={!props.onThreadCount && Boolean(view())}
-        openCount={countOpenThreads(view()?.feedback ?? [])}
+        openCount={openThreadCount(view()?.feedback ?? [])}
         readOnly={readOnly()}
         hasView={Boolean(view())}
         loadFailed={loadState().kind === "failed"}
@@ -589,18 +577,12 @@ export function ReviewPanel(props: {
         onOpenPreview={props.onOpenPreview}
         onAddFeedback={addFeedback}
       />
-      <ReviewPanelStatus
-        banner={banner()}
-        commandState={commandState()}
-        onRetry={(pending) =>
-          void executeReviewCommand(commandContext, pending.action, pending.input)
-        }
-      />
+      <ReviewPanelStatus banner={banner()} />
       <ReviewPanelBody
         changeID={props.changeID}
         state={{
           loadState: loadState(),
-          commandState: commandState(),
+          busy: busy(),
           composerPhase: composerPhase(),
           draft: draft(),
           selectedScenario: selectedScenario(),

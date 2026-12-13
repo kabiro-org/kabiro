@@ -1,7 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
   boolean,
-  check,
   doublePrecision,
   foreignKey,
   index,
@@ -13,73 +12,16 @@ import {
   unique,
   uuid,
 } from "drizzle-orm/pg-core";
+import type {
+  AgentReasoningEffort,
+  ProjectAgentCapabilitiesInput,
+  ProjectAgentKnowledgeDoc,
+  ProjectAgentRunStep,
+  ProjectAgentSkill,
+} from "#domain/project-agents";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
-
-export type ProjectAgentSkillRecord = {
-  id: string;
-  name: string;
-  content: string;
-};
-
-export type ProjectAgentKnowledgeRecord = {
-  id: string;
-  name: string;
-  mediaType: string;
-  content: string;
-  bytes: number;
-  addedAt: string;
-};
-
-export type ProjectAgentRevisionRecord = {
-  version: number;
-  savedAt: string;
-  instructions: string;
-  modelId: string | null;
-  evalPassed?: number | undefined;
-  evalTotal?: number | undefined;
-};
-
-export type ProjectAgentCapabilitiesRecord = {
-  tools?: string[] | undefined;
-  mcpServers?: Array<{
-    id: string;
-    name: string;
-    url: string;
-    authEnvVar?: string | undefined;
-    enabled: boolean;
-  }>;
-  voice?: {
-    mode: "off" | "composite" | "realtime";
-    provider?: string | undefined;
-    inputProvider?: string | undefined;
-    outputProvider?: string | undefined;
-    model?: string | undefined;
-    speaker?: string | undefined;
-    language?: string | undefined;
-  } | null;
-  channels?: Array<{ kind: "web" | "voice-ws" | "slack" | "teams" | "discord"; enabled: boolean }>;
-  guardrails?: {
-    pii?: Array<"iban" | "email" | "phone" | "secrets"> | undefined;
-    promptInjection?: boolean | undefined;
-    customProcessors?: string[] | undefined;
-  };
-  scorers?: string[] | undefined;
-  schedules?: Array<{ id: string; cron: string; prompt: string; enabled: boolean }>;
-  a2a?: { enabled: boolean } | undefined;
-};
-
-export type ProjectAgentRunStepRecord = {
-  id: string;
-  kind: "model" | "tool" | "sub-agent" | "workflow-step";
-  name: string;
-  status: "ok" | "error";
-  durationMs: number;
-  inputPreview?: string | undefined;
-  outputPreview?: string | undefined;
-  error?: string | undefined;
-};
 
 export const projectAgent = kabiroSchema.table(
   "project_agent",
@@ -91,19 +33,18 @@ export const projectAgent = kabiroSchema.table(
     description: text("description").default("").notNull(),
     instructions: text("instructions").default("").notNull(),
     modelId: text("model_id"),
-    reasoningEffort: text("reasoning_effort").$type<"low" | "medium" | "high">(),
+    reasoningEffort: text("reasoning_effort").$type<AgentReasoningEffort>(),
     memoryEnabled: boolean("memory_enabled").default(true).notNull(),
     subAgentIds: jsonb("sub_agent_ids").$type<string[]>().default([]).notNull(),
-    skills: jsonb("skills").$type<ProjectAgentSkillRecord[]>().default([]).notNull(),
+    skills: jsonb("skills").$type<ProjectAgentSkill[]>().default([]).notNull(),
     knowledgeDocs: jsonb("knowledge_docs")
-      .$type<ProjectAgentKnowledgeRecord[]>()
+      .$type<ProjectAgentKnowledgeDoc[]>()
       .default([])
       .notNull(),
     capabilities: jsonb("capabilities")
-      .$type<ProjectAgentCapabilitiesRecord>()
+      .$type<ProjectAgentCapabilitiesInput>()
       .default({})
       .notNull(),
-    revisions: jsonb("revisions").$type<ProjectAgentRevisionRecord[]>().default([]).notNull(),
     publishedBranch: text("published_branch"),
     publishedPrUrl: text("published_pr_url"),
     publishedAt: timestamp("published_at", { withTimezone: true }),
@@ -124,10 +65,6 @@ export const projectAgent = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "project_agent_created_by_fkey",
     }),
-    check(
-      "project_agent_reasoning_effort_check",
-      sql`(${table.reasoningEffort} IS NULL) OR (${table.reasoningEffort} = ANY (ARRAY['low'::text, 'medium'::text, 'high'::text]))`,
-    ),
   ],
 );
 
@@ -171,10 +108,6 @@ export const projectAgentEval = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "project_agent_eval_created_by_fkey",
     }),
-    check(
-      "project_agent_eval_status_check",
-      sql`${table.lastStatus} = ANY (ARRAY['pending'::text, 'pass'::text, 'fail'::text])`,
-    ),
   ],
 );
 
@@ -200,7 +133,7 @@ export const projectAgentRun = kabiroSchema.table(
     durationMs: integer("duration_ms").default(0).notNull(),
     inputTokens: integer("input_tokens"),
     outputTokens: integer("output_tokens"),
-    steps: jsonb("steps").$type<ProjectAgentRunStepRecord[]>().default([]).notNull(),
+    steps: jsonb("steps").$type<ProjectAgentRunStep[]>().default([]).notNull(),
     createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -230,17 +163,5 @@ export const projectAgentRun = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "project_agent_run_created_by_fkey",
     }),
-    check(
-      "project_agent_run_source_check",
-      sql`${table.source} = ANY (ARRAY['studio'::text, 'production'::text])`,
-    ),
-    check(
-      "project_agent_run_kind_check",
-      sql`${table.kind} = ANY (ARRAY['chat'::text, 'eval'::text, 'workflow'::text])`,
-    ),
-    check(
-      "project_agent_run_status_check",
-      sql`${table.status} = ANY (ARRAY['ok'::text, 'error'::text])`,
-    ),
   ],
 );

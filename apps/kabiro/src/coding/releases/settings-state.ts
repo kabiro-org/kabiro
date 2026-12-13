@@ -10,7 +10,7 @@ import {
   reconcileProjectRelease,
   revokeReleaseAccess,
   rotateReleaseAccess,
-} from "../../platform/server-functions/releases";
+} from "../../platform/server-functions/coding";
 import { serverCall } from "../../platform/server-functions/result";
 import { APIRequestError } from "../../shared/api-client";
 
@@ -44,9 +44,9 @@ const stateLabelKeys: Record<Release["state"], TranslationKey> = {
   dispatching: "settingsOps.releaseStateDispatching",
   running: "settingsOps.releaseStateRunning",
   checking: "settingsOps.releaseStateChecking",
-  publishing: "settingsOps.releaseStatePublishing",
-  published: "settingsOps.releaseStatePublished",
-  failed: "settingsOps.releaseStateFailed",
+  publishing: "common.publishing",
+  published: "common.published",
+  failed: "common.chatActivityFailed",
   uncertain: "settingsOps.releaseStateUncertain",
 };
 

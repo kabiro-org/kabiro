@@ -14,7 +14,7 @@ import (
 
 const (
 	browserAuthorityPath         = "/kabiro/browser/config/authority.json"
-	browserAuthorityPollInterval = 500 * time.Millisecond
+	browserAuthorityPollInterval = 2 * time.Second
 )
 
 type browserAuthority struct {

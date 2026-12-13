@@ -1,7 +1,6 @@
 package browser
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
@@ -54,6 +54,7 @@ type browserRuntime struct {
 	recordingEnded   time.Time
 	recordingBytes   int64
 	recordingIndexed bool
+	recordingDir     string
 	recordingMu      sync.Mutex
 	recordingFinish  *browserRecordingFinalization
 	desktopRecorder   *desktopX11Recorder
@@ -89,18 +90,10 @@ func sameBrowserScope(left, right browserRuntimeRequest) bool {
 		left.OwnerID == right.OwnerID && left.AgentSessionID == right.AgentSessionID
 }
 
-// Bounded native tool output and read-only Source observations. This buffer does
-// not dispatch commands or own an execution lifecycle.
-type BoundedOutput struct{ buffer bytes.Buffer }
-
-func (output *BoundedOutput) Bytes() []byte { return output.buffer.Bytes() }
-func (output *BoundedOutput) Len() int      { return output.buffer.Len() }
-
-func (output *BoundedOutput) Write(data []byte) (int, error) {
-	if output.Len()+len(data) > 128<<10 {
-		return 0, errors.New("browser observation exceeds its bound")
-	}
-	return output.buffer.Write(data)
+// NewBoundedOutput returns a 128 KiB strict bounded buffer for native browser
+// tool output and read-only Source observations.
+func NewBoundedOutput() *procutil.BoundedWriter {
+	return procutil.NewStrictBoundedBuffer(128<<10, errors.New("browser observation exceeds its bound"))
 }
 
 func writeBrowserAuthority(directory string, request browserRuntimeRequest) error {

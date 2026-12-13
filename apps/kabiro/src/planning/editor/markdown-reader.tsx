@@ -10,12 +10,17 @@ export function MarkdownReader(props: {
   label: string;
   scopeKey?: string | undefined;
   class: string;
+  html?: string | undefined;
   onEdit?: (() => void) | undefined;
   onNavigate?: ((href: string) => boolean) | undefined;
+  onCitation?: ((reference: number) => void) | undefined;
   wikiPages?: readonly { slug: string; title: string }[] | undefined;
 }) {
   const scope = createMemo(() => ({ value: props.value, key: props.scopeKey }));
   const language = createMemo(() => documentationLanguage([props.value]));
+  const rendered = createMemo(
+    () => props.html ?? markdownHTML(props.value, true, [], props.wikiPages),
+  );
   const clipboard = createClipboardFeedback(scope);
   const [copyButton, setCopyButton] = createSignal<HTMLButtonElement>();
   createChangeEffect(
@@ -37,10 +42,16 @@ export function MarkdownReader(props: {
         tabindex={props.onEdit ? "0" : undefined}
         aria-label={props.label}
         lang={language()}
-        innerHTML={markdownHTML(props.value, true, [], props.wikiPages)}
+        innerHTML={rendered()}
         onClick={async (event) => {
           const target = event.target;
           if (!(target instanceof HTMLElement)) return;
+          const citation = target.closest<HTMLButtonElement>("button[data-citation]");
+          if (citation && event.currentTarget.contains(citation)) {
+            const reference = Number(citation.dataset["citation"]);
+            if (Number.isFinite(reference)) props.onCitation?.(reference);
+            return;
+          }
           const link = target.closest<HTMLAnchorElement>("a");
           if (
             link &&

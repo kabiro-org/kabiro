@@ -4,7 +4,6 @@ import { fixtureValue } from "../../../../../test/fixtures/value";
 import type { ActivityEvent, AgentView } from "../../agents/agent/contracts";
 import { observeAgentStream } from "../../agents/agent/observe-stream";
 import { generateProjectResponse } from "../../agents/orchestrator/adapter";
-import { diagnoseMonitoringIncident } from "../../integrations/monitoring/diagnosis";
 import { generateWiki } from "../../planning/knowledge/generation-agent";
 import { inspectConfiguration } from "../../platform/setup/inspection-agent";
 import { composerKeyDown, followConversation } from "./assistant-interaction";
@@ -367,8 +366,11 @@ describe("assistant-interaction", () => {
     };
     const emit = (name: string, event = {}) => listeners.get(name)?.({ type: name, ...event });
     let follower: ReturnType<typeof followConversation> | undefined;
+    const atBottomHistory: boolean[] = [];
     try {
-      follower = followConversation(element as unknown as HTMLDivElement);
+      follower = followConversation(element as unknown as HTMLDivElement, {
+        onAtBottomChange: (atBottom) => atBottomHistory.push(atBottom),
+      });
       element.scrollHeight = 1200;
       update();
       frame();
@@ -380,12 +382,14 @@ describe("assistant-interaction", () => {
       update();
       frame();
       expect(element.scrollTop).toBe(300);
+      expect(atBottomHistory).toContain(false);
       element.scrollTop = 1200;
       emit("scroll");
       element.scrollHeight = 1600;
       update();
       frame();
       expect(element.scrollTop).toBe(1400);
+      expect(atBottomHistory.at(-1)).toBe(true);
       follower.dispose();
       expect(listeners.size).toBe(0);
     } finally {
@@ -405,11 +409,6 @@ describe("inference-loading", () => {
     [
       "knowledge",
       (signal: AbortSignal) => generateWiki({ signal } as Parameters<typeof generateWiki>[0]),
-    ],
-    [
-      "monitoring",
-      (signal: AbortSignal) =>
-        diagnoseMonitoringIncident({ signal } as Parameters<typeof diagnoseMonitoringIncident>[0]),
     ],
     [
       "setup",

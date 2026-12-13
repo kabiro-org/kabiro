@@ -1,4 +1,4 @@
-export type { createRuntimeController } from "./controller";
+export { type createRuntimeController, createRuntimeService } from "./controller";
 export {
   createDesktopVncHandler,
   type DesktopVncSocketData,
@@ -19,9 +19,6 @@ export {
   authorizeRuntimeSourceIn,
   latestWorkspaceAttemptWhere,
   liveNativeActorWhere,
-  nativeProjectEntryIn,
-  substrateRuntimePrincipalIn,
-  substrateWorkspaceGrantIn,
 } from "./substrate-authority";
 export {
   createRuntimeBootstrapEndpoint,

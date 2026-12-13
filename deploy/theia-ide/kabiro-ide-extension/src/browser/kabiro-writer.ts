@@ -1,14 +1,32 @@
 import type { FrontendApplicationContribution } from "@theia/core/lib/browser/frontend-application-contribution";
 import { StatusBar, StatusBarAlignment } from "@theia/core/lib/browser/status-bar/status-bar";
 import { inject, injectable } from "@theia/core/shared/inversify";
-import { authorizedKabiroOrigin } from "./kabiro-parent-context";
+import { listenKabiroParentMessages } from "./kabiro-parent-context";
 import { kabiroRuntimeContext, kabiroWorkspaceRuntimePath } from "./kabiro-runtime-context";
-import { observeKabiroRuntimeUse } from "./kabiro-runtime-use";
-import { kabiroWriteContext } from "./kabiro-write-context";
-import { type KabiroWriterState, kabiroWriterLabel } from "./kabiro-writer-label";
+import {
+  type KabiroWriterState,
+  kabiroWriteContext,
+  kabiroWriterLabel,
+} from "./kabiro-write-context";
 
 const STATUS_BAR_ID = "kabiro-writing";
 const POLL_INTERVAL_MS = 60_000;
+
+function observeKabiroRuntimeUse(target: Document, use: () => void | Promise<void>) {
+  const listener = (event: Event) => {
+    if (event.isTrusted && !target.hidden) void use();
+  };
+  // Lumino tabs stop propagation at their widget. Observe genuine use before
+  // those handlers, without cancelling the widget's normal interaction.
+  const options = { passive: true, capture: true };
+  const events = ["pointerdown", "wheel", "keydown"] as const;
+  for (const event of events) target.addEventListener(event, listener, options);
+  return {
+    dispose() {
+      for (const event of events) target.removeEventListener(event, listener, options);
+    },
+  };
+}
 
 function parseWriterStatus(
   value: unknown,
@@ -75,36 +93,12 @@ export class KabiroWriterContribution implements FrontendApplicationContribution
   }
 
   #bindParentMessages() {
-    let kabiroOrigin: string | undefined;
-    let pendingRefreshOrigin: string | undefined;
-    let disposed = false;
-    void authorizedKabiroOrigin(window.location.href, document.referrer)
-      .then((origin) => {
-        if (disposed) return;
-        kabiroOrigin = origin;
-        if (pendingRefreshOrigin && pendingRefreshOrigin === origin) {
-          pendingRefreshOrigin = undefined;
-          if (this.#workspaceID) void this.#read();
-        }
-      })
-      .catch(() => {
-        /* Standalone or unauthorized parent contexts fall back to focus/visibility/safety polling. */
-      });
-    const onMessage = (event: MessageEvent<unknown>) => {
-      if (window.parent === window || event.source !== window.parent) return;
-      if (!isRefreshWriterMessage(event.data)) return;
-      if (!kabiroOrigin) {
-        pendingRefreshOrigin = event.origin;
-        return;
-      }
-      if (event.origin !== kabiroOrigin) return;
-      if (this.#workspaceID) void this.#read();
-    };
-    window.addEventListener("message", onMessage);
-    this.#unbindParentMessages = () => {
-      disposed = true;
-      window.removeEventListener("message", onMessage);
-    };
+    this.#unbindParentMessages = listenKabiroParentMessages(
+      (data) => {
+        if (isRefreshWriterMessage(data) && this.#workspaceID) void this.#read();
+      },
+      { bufferEarly: true },
+    );
   }
 
   async #read() {

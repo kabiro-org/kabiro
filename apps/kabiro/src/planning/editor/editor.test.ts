@@ -20,13 +20,7 @@ import {
   supportsDocumentMarkdown,
   voiceSlashCommand,
 } from "./document-model";
-import {
-  codeBlockHighlighter,
-  codeHighlighter,
-  documentRepeatsTitle,
-  highlightedCode,
-  markdownHTML,
-} from "./markdown";
+import { codeBlockHighlighter, codeHighlighter, highlightedCode, markdownHTML } from "./markdown";
 
 function withEditor<T>(
   content: string,
@@ -738,11 +732,6 @@ describe("markdown rendering and code highlighting", () => {
     expect(markdownHTML(`[Brief.pdf](/api/attachments/${id})`)).toContain(
       'class="kabiro-attachment-file" download',
     );
-
-    expect(documentRepeatsTitle("\n# Kabiro starter\n\nBody", "Kabiro starter")).toBe(true);
-    expect(documentRepeatsTitle("# Kabiro starter guide\n", "Kabiro starter")).toBe(false);
-    expect(documentRepeatsTitle("## Purpose\n", "Kabiro starter")).toBe(false);
-    expect(documentRepeatsTitle("No heading", "")).toBe(false);
 
     const docCode = markdownHTML('```ts\nconst safe = "<script>";\n```', true);
     for (const frag of [

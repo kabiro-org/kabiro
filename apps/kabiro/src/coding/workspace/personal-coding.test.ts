@@ -4,10 +4,12 @@ import type { createDatabase } from "#db/client";
 import { requirementContentInput } from "#domain/requirement";
 import type { createOpenCodeClient } from "../../agents/agent/api";
 import { CommandError } from "../../shared/command-error";
+import { createWorkspaceService } from "./api";
 import {
   createPersonalCoding,
   personalCodingFormCancelInput,
   personalCodingFormReplyInput,
+  personalCodingPromptInput,
 } from "./personal-coding";
 import {
   createPersonalCodingStream,
@@ -18,7 +20,6 @@ import {
 } from "./personal-coding-sessions";
 import { type ShippedWorkspaceRecord, shipWorkspaceToReview } from "./personal-coding-ship";
 import type { createPersonalGit } from "./personal-git";
-import { createWorkspaceService } from "./service";
 
 type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
 type Database = ReturnType<typeof createDatabase>;
@@ -61,24 +62,9 @@ function makeFormInfo(overrides: Partial<FormInfo> = {}): FormInfo {
         default: ["pii"],
         custom: false,
       },
-      {
-        key: "streaming",
-        type: "boolean",
-        title: "Enable streaming",
-        default: true,
-      },
-      {
-        key: "temperature",
-        type: "number",
-        title: "Temperature",
-        default: 0.2,
-      },
-      {
-        key: "maxSteps",
-        type: "integer",
-        title: "Max steps",
-        default: 8,
-      },
+      { key: "streaming", type: "boolean", title: "Enable streaming", default: true },
+      { key: "temperature", type: "number", title: "Temperature", default: 0.2 },
+      { key: "maxSteps", type: "integer", title: "Max steps", default: 8 },
     ],
     ...overrides,
   };
@@ -111,15 +97,21 @@ function makeSessionRow(overrides: Record<string, unknown> = {}) {
 function createFakeDatabase() {
   const notifications: Array<{ sql: string; values: unknown[] }> = [];
   const updates: Array<Record<string, unknown>> = [];
-  const client = (strings: TemplateStringsArray, ...values: unknown[]) => {
-    notifications.push({ sql: strings.join("?"), values });
-    return Promise.resolve([]);
-  };
+  const client = Object.assign(
+    (strings: TemplateStringsArray, ...values: unknown[]) => {
+      notifications.push({ sql: strings.join("?"), values });
+      return Promise.resolve([]);
+    },
+    {
+      unsafe: (query: string, params: unknown[] = []) => {
+        notifications.push({ sql: query, values: [params[0], params.slice(1)] });
+        return Promise.resolve([]);
+      },
+    },
+  );
   const db = {
     execute: () => Promise.resolve([]),
-    insert: () => ({
-      values: () => Promise.resolve([]),
-    }),
+    insert: () => ({ values: () => Promise.resolve([]) }),
     update: () => ({
       set: (values: Record<string, unknown>) => {
         updates.push(values);
@@ -132,36 +124,48 @@ function createFakeDatabase() {
       },
     }),
   };
-  return {
-    database: { client, db } as unknown as Database,
-    notifications,
-    updates,
-  };
+  return { database: { client, db } as unknown as Database, notifications, updates };
+}
+
+function makePersonalCodingHarness(
+  options: {
+    connected?: boolean;
+    sessions?: ReturnType<typeof makeSessionRow>[];
+    client?: OpenCodeClient;
+    deps?: Partial<NonNullable<Parameters<typeof createPersonalCoding>[2]>>;
+  } = {},
+) {
+  const connected = options.connected ?? true;
+  const { database } = createFakeDatabase();
+  return createPersonalCoding(
+    database,
+    {
+      connected: () => connected,
+      request: async () => new Response(),
+      parentOperation: (async () => ({})) as never,
+    },
+    {
+      ...(options.client ? { clientFor: () => options.client as OpenCodeClient } : {}),
+      resolveWorkspace: async () => ({
+        workspaceID: WORKSPACE_ID,
+        projectID: PROJECT_ID,
+        attemptID: ATTEMPT_ID,
+        attemptState: connected ? "ready" : "starting",
+      }),
+      loadSessions: async () => (options.sessions ?? [makeSessionRow()]) as never,
+      readGitStatus: async () => null,
+      ...options.deps,
+    },
+  );
 }
 
 describe("ensureOpenCodeSession permissions", () => {
   test.each([
-    {
-      name: "plan mode updating existing session allows question before wildcard deny",
-      mode: "plan" as const,
-      exists: true,
-    },
-    {
-      name: "plan mode creating new session allows question before wildcard deny",
-      mode: "plan" as const,
-      exists: false,
-    },
-    {
-      name: "build mode updating existing session allows all tools",
-      mode: "build" as const,
-      exists: true,
-    },
-    {
-      name: "build mode creating new session allows all tools",
-      mode: "build" as const,
-      exists: false,
-    },
-  ])("$name", async ({ mode, exists }) => {
+    ["plan mode updating existing session allows question before wildcard deny", "plan", true],
+    ["plan mode creating new session allows question before wildcard deny", "plan", false],
+    ["build mode updating existing session allows all tools", "build", true],
+    ["build mode creating new session allows all tools", "build", false],
+  ] as const)("%s", async (_name, mode, exists) => {
     let capturedPermissions: Array<{ action: string; resource: string; effect: string }> = [];
     const client = {
       session: {
@@ -203,14 +207,14 @@ describe("ensureOpenCodeSession permissions", () => {
 
 describe("pendingForm mapping and hydration", () => {
   test.each([
-    {
-      name: "maps all supported field types and preserves metadata",
-      form: makeFormInfo(),
-      expectedFieldKeys: ["storage", "guardrails", "streaming", "temperature", "maxSteps"],
-    },
-    {
-      name: "drops hidden and external fields while keeping visible fields",
-      form: makeFormInfo({
+    [
+      "maps all supported field types and preserves metadata",
+      makeFormInfo(),
+      ["storage", "guardrails", "streaming", "temperature", "maxSteps"],
+    ],
+    [
+      "drops hidden and external fields while keeping visible fields",
+      makeFormInfo({
         fields: [
           { key: "ext", type: "external", url: "https://example.test", title: "OAuth" },
           { key: "secret", type: "string", hidden: true, default: "x" },
@@ -218,19 +222,19 @@ describe("pendingForm mapping and hydration", () => {
           { key: "ratio", type: "number", default: "Infinity" },
         ],
       }),
-      expectedFieldKeys: ["retries", "ratio"],
-    },
-    {
-      name: "returns null when no supported visible fields remain",
-      form: makeFormInfo({
+      ["retries", "ratio"],
+    ],
+    [
+      "returns null when no supported visible fields remain",
+      makeFormInfo({
         fields: [
           { key: "ext", type: "external", url: "https://example.test" },
           { key: "hidden_bool", type: "boolean", hidden: true },
         ],
       }),
-      expectedFieldKeys: null,
-    },
-  ])("mapPendingForm: $name", ({ form, expectedFieldKeys }) => {
+      null,
+    ],
+  ] as const)("mapPendingForm: %s", (_name, form, expectedFieldKeys) => {
     const mapped = mapPendingForm(form);
     if (expectedFieldKeys === null) {
       expect(mapped).toBeNull();
@@ -242,40 +246,31 @@ describe("pendingForm mapping and hydration", () => {
     expect(mapped?.title).toBe(form.title);
     expect(mapped?.fields.map((f) => f.key)).toEqual([...expectedFieldKeys]);
     for (const field of mapped?.fields ?? []) {
-      if (field.type === "number" || field.type === "integer") {
-        if (typeof field.default === "number") {
-          expect(Number.isFinite(field.default)).toBe(true);
-        }
+      if (
+        (field.type === "number" || field.type === "integer") &&
+        typeof field.default === "number"
+      ) {
+        expect(Number.isFinite(field.default)).toBe(true);
       }
     }
   });
 
   test.each([
-    {
-      name: "hydrates first mappable form and skips unmappable entries",
-      listResult: [
+    [
+      "hydrates first mappable form and skips unmappable entries",
+      [
         makeFormInfo({
           id: "form_ext_only",
           fields: [{ key: "ext", type: "external", url: "https://example.test" }],
         }),
         makeFormInfo({ id: "form_active" }),
       ],
-      throws: false,
-      expectedID: "form_active",
-    },
-    {
-      name: "returns null when form list is empty",
-      listResult: [],
-      throws: false,
-      expectedID: null,
-    },
-    {
-      name: "returns null safely when client.session.form.list throws",
-      listResult: [],
-      throws: true,
-      expectedID: null,
-    },
-  ])("readPendingForm: $name", async ({ listResult, throws, expectedID }) => {
+      false,
+      "form_active",
+    ],
+    ["returns null when form list is empty", [], false, null],
+    ["returns null safely when client.session.form.list throws", [], true, null],
+  ] as const)("readPendingForm: %s", async (_name, listResult, throws, expectedID) => {
     const client = {
       session: {
         form: {
@@ -286,9 +281,7 @@ describe("pendingForm mapping and hydration", () => {
         },
       },
     } as unknown as OpenCodeClient;
-
-    const result = await readPendingForm(client, OC_SESSION_ID);
-    expect(result?.id ?? null).toBe(expectedID);
+    expect((await readPendingForm(client, OC_SESSION_ID))?.id ?? null).toBe(expectedID);
   });
 });
 
@@ -298,155 +291,155 @@ describe("watcher form and filesystem live invalidation", () => {
     projectID: PROJECT_ID,
     userID: USER_ID,
   };
+  const fsChange = (file: string) => ({
+    type: "filesystem.changed",
+    data: { file, event: "change" },
+  });
 
   test.each([
-    {
-      name: "form.created for active session emits personal-coding invalidation",
-      events: [{ type: "form.created", data: { form: makeFormInfo() } }],
-      timestamps: [0],
-      expectedPersonalCodingCount: 1,
-      expectedStudioCount: 0,
-    },
-    {
-      name: "form.replied and form.cancelled for active session emit personal-coding invalidation",
-      events: [
+    [
+      "form.created for active session emits personal-coding invalidation",
+      [{ type: "form.created", data: { form: makeFormInfo() } }],
+      [0],
+      1,
+      0,
+    ],
+    [
+      "form.replied and form.cancelled for active session emit personal-coding invalidation",
+      [
         { type: "form.replied", data: { id: "form_1", sessionID: OC_SESSION_ID, answer: {} } },
         { type: "form.cancelled", data: { id: "form_1", sessionID: OC_SESSION_ID } },
       ],
-      timestamps: [0, 100],
-      expectedPersonalCodingCount: 2,
-      expectedStudioCount: 0,
-    },
-    {
-      name: "form events for another session are ignored",
-      events: [
-        {
-          type: "form.created",
-          data: { form: makeFormInfo({ sessionID: "ses_other_session" }) },
-        },
+      [0, 100],
+      2,
+      0,
+    ],
+    [
+      "form events for another session are ignored",
+      [
+        { type: "form.created", data: { form: makeFormInfo({ sessionID: "ses_other_session" }) } },
         {
           type: "form.replied",
           data: { id: "form_2", sessionID: "ses_other_session", answer: {} },
         },
       ],
-      timestamps: [0, 100],
-      expectedPersonalCodingCount: 0,
-      expectedStudioCount: 0,
-    },
-    {
-      name: "filesystem.changed throttles studio invalidations to once per 1.5s",
-      events: [
-        { type: "filesystem.changed", data: { file: "src/mastra/index.ts", event: "change" } },
-        { type: "filesystem.changed", data: { file: "src/mastra/agents.ts", event: "change" } },
-        { type: "filesystem.changed", data: { file: "src/mastra/tools.ts", event: "change" } },
-        { type: "filesystem.changed", data: { file: ".kabiro/system.json", event: "change" } },
+      [0, 100],
+      0,
+      0,
+    ],
+    [
+      "filesystem.changed throttles studio invalidations to once per 1.5s",
+      [
+        fsChange("src/mastra/index.ts"),
+        fsChange("src/mastra/agents.ts"),
+        fsChange("src/mastra/tools.ts"),
+        fsChange(".kabiro/system.json"),
       ],
-      timestamps: [1_000, 1_500, 2_499, 2_500],
-      expectedPersonalCodingCount: 0,
-      expectedStudioCount: 2,
-    },
-    {
-      name: "session.idle always emits personal-coding and studio invalidations even right after filesystem.changed",
-      events: [
-        { type: "filesystem.changed", data: { file: "src/mastra/index.ts", event: "change" } },
+      [1_000, 1_500, 2_499, 2_500],
+      0,
+      2,
+    ],
+    [
+      "session.idle always emits personal-coding and studio invalidations even right after filesystem.changed",
+      [
+        fsChange("src/mastra/index.ts"),
         { type: "session.idle", data: { sessionID: OC_SESSION_ID } },
       ],
-      timestamps: [1_000, 1_100],
-      expectedPersonalCodingCount: 1,
-      expectedStudioCount: 2,
-    },
-    {
-      name: "mid-turn progress events throttle personal-coding invalidations to once per 1.2s",
-      events: [
+      [1_000, 1_100],
+      1,
+      2,
+    ],
+    [
+      "mid-turn progress events throttle personal-coding invalidations to once per 1.2s",
+      [
         { type: "session.tool.called", data: { sessionID: OC_SESSION_ID, tool: "read" } },
         { type: "message.part.updated", data: { part: { sessionID: OC_SESSION_ID } } },
         { type: "session.tool.completed", data: { sessionID: OC_SESSION_ID, tool: "read" } },
         { type: "message.part.updated", data: { part: { sessionID: OC_SESSION_ID } } },
       ],
-      timestamps: [1_000, 1_500, 2_199, 2_200],
-      expectedPersonalCodingCount: 2,
-      expectedStudioCount: 0,
-    },
-    {
-      name: "mid-turn progress events for another session are ignored",
-      events: [
+      [1_000, 1_500, 2_199, 2_200],
+      2,
+      0,
+    ],
+    [
+      "mid-turn progress events for another session are ignored",
+      [
         { type: "session.tool.called", data: { sessionID: "ses_other_session", tool: "read" } },
         { type: "message.part.updated", data: { part: { sessionID: "ses_other_session" } } },
       ],
-      timestamps: [1_000, 3_000],
-      expectedPersonalCodingCount: 0,
-      expectedStudioCount: 0,
+      [1_000, 3_000],
+      0,
+      0,
+    ],
+  ] as const)(
+    "%s",
+    async (_name, events, timestamps, expectedPersonalCodingCount, expectedStudioCount) => {
+      const { database, notifications } = createFakeDatabase();
+      let tickIdx = 0;
+      const now = () => timestamps[Math.min(tickIdx++, timestamps.length - 1)] ?? 0;
+      const done = Promise.withResolvers<void>();
+      const client = {
+        event: {
+          async *subscribe() {
+            try {
+              for (const event of events) yield event;
+            } finally {
+              queueMicrotask(() => done.resolve());
+            }
+          },
+        },
+        message: { list: async () => ({ data: [] }) },
+        session: { active: async () => ({}) },
+      } as unknown as OpenCodeClient;
+
+      const stream = createPersonalCodingStream(database, () => client, now);
+      stream.startWatcher(ROW_ID, ATTEMPT_ID, OC_SESSION_ID, [], scope);
+      await done.promise;
+      await Bun.sleep(15);
+      stream.stopWatcher(ROW_ID);
+
+      const parsedNotifs = notifications.map((n) => ({
+        channel: n.values[0],
+        payloads: Array.isArray(n.values[1])
+          ? n.values[1].map((item) => JSON.parse(String(item)) as Record<string, unknown>)
+          : [],
+      }));
+      const personalNotifs = parsedNotifs.filter((n) =>
+        n.payloads.some((p) => p["scope"] === "personal-coding"),
+      );
+      const studioNotifs = parsedNotifs.filter((n) =>
+        n.payloads.some((p) => p["scope"] === "agents"),
+      );
+      expect(personalNotifs).toHaveLength(expectedPersonalCodingCount);
+      expect(studioNotifs).toHaveLength(expectedStudioCount);
+      for (const notif of personalNotifs) {
+        expect(notif.channel).toBe("kabiro_read_invalidation");
+        expect(notif.payloads).toEqual([
+          {
+            projectId: PROJECT_ID,
+            scope: "personal-coding",
+            resourceId: WORKSPACE_ID,
+            audience: USER_ID,
+          },
+        ]);
+      }
+      for (const notif of studioNotifs) {
+        expect(notif.channel).toBe("kabiro_read_invalidation");
+        expect(notif.payloads).toEqual([
+          { projectId: PROJECT_ID, scope: "agents", resourceId: PROJECT_ID, audience: "shared" },
+          { projectId: PROJECT_ID, scope: "system", resourceId: PROJECT_ID, audience: "shared" },
+        ]);
+      }
     },
-  ])("$name", async ({ events, timestamps, expectedPersonalCodingCount, expectedStudioCount }) => {
-    const { database, notifications } = createFakeDatabase();
-    let tickIdx = 0;
-    const now = () => timestamps[Math.min(tickIdx++, timestamps.length - 1)] ?? 0;
-    const done = Promise.withResolvers<void>();
-    const client = {
-      event: {
-        async *subscribe() {
-          try {
-            for (const event of events) yield event;
-          } finally {
-            queueMicrotask(() => done.resolve());
-          }
-        },
-      },
-      message: {
-        list: async () => ({ data: [] }),
-      },
-      session: {
-        active: async () => ({}),
-      },
-    } as unknown as OpenCodeClient;
-
-    const stream = createPersonalCodingStream(database, () => client, now);
-    stream.startWatcher(ROW_ID, ATTEMPT_ID, OC_SESSION_ID, [], scope);
-    await done.promise;
-    await Bun.sleep(15);
-    stream.stopWatcher(ROW_ID);
-
-    const parsedNotifs = notifications.map((n) => ({
-      channel: n.values[0],
-      payloads: Array.isArray(n.values[1])
-        ? n.values[1].map((item) => JSON.parse(String(item)) as Record<string, unknown>)
-        : [],
-    }));
-    const personalNotifs = parsedNotifs.filter((n) =>
-      n.payloads.some((p) => p["scope"] === "personal-coding"),
-    );
-    const studioNotifs = parsedNotifs.filter((n) =>
-      n.payloads.some((p) => p["scope"] === "agents"),
-    );
-    expect(personalNotifs).toHaveLength(expectedPersonalCodingCount);
-    expect(studioNotifs).toHaveLength(expectedStudioCount);
-    for (const notif of personalNotifs) {
-      expect(notif.channel).toBe("kabiro_read_invalidation");
-      expect(notif.payloads).toEqual([
-        {
-          projectId: PROJECT_ID,
-          scope: "personal-coding",
-          resourceId: WORKSPACE_ID,
-          audience: USER_ID,
-        },
-      ]);
-    }
-    for (const notif of studioNotifs) {
-      expect(notif.channel).toBe("kabiro_read_invalidation");
-      expect(notif.payloads).toEqual([
-        { projectId: PROJECT_ID, scope: "agents", resourceId: PROJECT_ID, audience: "shared" },
-        { projectId: PROJECT_ID, scope: "system", resourceId: PROJECT_ID, audience: "shared" },
-      ]);
-    }
-  });
+  );
 });
 
 describe("replyPersonalCodingForm, cancelPersonalCodingForm, and view hydration", () => {
   test.each([
-    {
-      name: "reply input accepts string, number, boolean, and string[] answers",
-      schema: personalCodingFormReplyInput,
-      payload: {
+    [
+      "reply input accepts string, number, boolean, and string[] answers",
+      personalCodingFormReplyInput,
+      {
         space: "agents",
         sessionId: ROW_ID,
         formID: "form_1",
@@ -457,120 +450,98 @@ describe("replyPersonalCodingForm, cancelPersonalCodingForm, and view hydration"
           maxSteps: 8,
         },
       },
-      valid: true,
-    },
-    {
-      name: "reply input rejects empty formID",
-      schema: personalCodingFormReplyInput,
-      payload: { formID: "", answer: { storage: "postgres" } },
-      valid: false,
-    },
-    {
-      name: "cancel input accepts optional message within 400 chars",
-      schema: personalCodingFormCancelInput,
-      payload: { space: "system", sessionId: OC_SESSION_ID, formID: "form_1", message: "Skip" },
-      valid: true,
-    },
-    {
-      name: "cancel input rejects message over 400 chars",
-      schema: personalCodingFormCancelInput,
-      payload: { formID: "form_1", message: "x".repeat(401) },
-      valid: false,
-    },
-  ])("schema validation: $name", ({ schema, payload, valid }) => {
+      true,
+    ],
+    [
+      "reply input rejects empty formID",
+      personalCodingFormReplyInput,
+      { formID: "", answer: { storage: "postgres" } },
+      false,
+    ],
+    [
+      "cancel input accepts optional message within 400 chars",
+      personalCodingFormCancelInput,
+      { space: "system", sessionId: OC_SESSION_ID, formID: "form_1", message: "Skip" },
+      true,
+    ],
+    [
+      "cancel input rejects message over 400 chars",
+      personalCodingFormCancelInput,
+      { formID: "form_1", message: "x".repeat(401) },
+      false,
+    ],
+    [
+      "personal prompt input accepts steer delivery",
+      personalCodingPromptInput,
+      { text: "Switch to Postgres", space: "system", delivery: "steer" },
+      true,
+    ],
+    [
+      "personal prompt input rejects unknown delivery",
+      personalCodingPromptInput,
+      { text: "Switch to Postgres", delivery: "interrupt" },
+      false,
+    ],
+  ] as const)("schema validation: %s", (_name, schema, payload, valid) => {
     expect(schema.safeParse(payload).success).toBe(valid);
   });
 
   test.each([
-    {
-      name: "hydrates pendingForm when connected with active session",
-      connected: true,
-      sessions: [makeSessionRow()],
-      forms: [makeFormInfo({ id: "form_live" })],
-      expectedPendingID: "form_live",
-    },
-    {
-      name: "returns pendingForm null when workspace is disconnected",
-      connected: false,
-      sessions: [makeSessionRow()],
-      forms: [makeFormInfo({ id: "form_live" })],
-      expectedPendingID: null,
-    },
-    {
-      name: "returns pendingForm null when there is no active session",
-      connected: true,
-      sessions: [],
-      forms: [makeFormInfo({ id: "form_live" })],
-      expectedPendingID: null,
-    },
-  ])(
-    "view pendingForm hydration: $name",
-    async ({ connected, sessions, forms, expectedPendingID }) => {
-      const { database } = createFakeDatabase();
+    [
+      "hydrates pendingForm when connected with active session",
+      true,
+      [makeSessionRow()],
+      "form_live",
+    ],
+    ["returns pendingForm null when workspace is disconnected", false, [makeSessionRow()], null],
+    ["returns pendingForm null when there is no active session", true, [], null],
+  ] as const)(
+    "view pendingForm hydration: %s",
+    async (_name, connected, sessions, expectedPendingID) => {
       const client = {
         session: {
           active: async () => ({ [OC_SESSION_ID]: true }),
-          form: { list: async () => forms },
+          form: { list: async () => [makeFormInfo({ id: "form_live" })] },
         },
         message: { list: async () => ({ data: [] }) },
       } as unknown as OpenCodeClient;
-      const personalCoding = createPersonalCoding(
-        database,
-        {
-          connected: () => connected,
-          request: async () => new Response(),
-          parentOperation: (async () => ({})) as never,
-        },
-        {
-          clientFor: () => client,
-          resolveWorkspace: async () => ({
-            workspaceID: WORKSPACE_ID,
-            projectID: PROJECT_ID,
-            attemptID: ATTEMPT_ID,
-            attemptState: connected ? "ready" : "starting",
-          }),
-          loadSessions: async () => sessions as never,
-          readGitStatus: async () => null,
-        },
-      );
-
+      const personalCoding = makePersonalCodingHarness({
+        connected,
+        sessions: [...sessions],
+        client,
+      });
       const view = await personalCoding.view(USER_ID, WORKSPACE_ID, { space: "agents" });
       expect(view.pendingForm?.id ?? null).toBe(expectedPendingID);
     },
   );
 
-  test.each([
-    {
-      name: "replyForm resolves session by row UUID, forwards answer, restarts watcher, and clears pendingForm",
-      action: "reply" as const,
-      sessionIdInput: ROW_ID,
-      answer: {
-        storage: "postgres",
-        guardrails: ["pii"],
-        streaming: true,
-        maxSteps: 8,
-      } as Record<string, string | number | boolean | string[]>,
-    },
-    {
-      name: "replyForm resolves session by OpenCode session ID",
-      action: "reply" as const,
-      sessionIdInput: OC_SESSION_ID,
-      answer: { storage: "memory" } as Record<string, string | number | boolean | string[]>,
-    },
-    {
-      name: "cancelForm resolves latest session when sessionId omitted and forwards message",
-      action: "cancel" as const,
-      sessionIdInput: undefined,
-      message: "Use defaults instead",
-    },
-    {
-      name: "cancelForm works without optional message",
-      action: "cancel" as const,
-      sessionIdInput: ROW_ID,
-      message: undefined,
-    },
-  ])("$name", async ({ action, sessionIdInput, answer, message }) => {
-    const { database } = createFakeDatabase();
+  type FormAnswer = Record<string, string | number | boolean | string[]>;
+  test.each<
+    [string, "reply" | "cancel", string | undefined, FormAnswer | undefined, string | undefined]
+  >([
+    [
+      "replyForm resolves session by row UUID, forwards answer, restarts watcher, and clears pendingForm",
+      "reply",
+      ROW_ID,
+      { storage: "postgres", guardrails: ["pii"], streaming: true, maxSteps: 8 },
+      undefined,
+    ],
+    [
+      "replyForm resolves session by OpenCode session ID",
+      "reply",
+      OC_SESSION_ID,
+      { storage: "memory" },
+      undefined,
+    ],
+    [
+      "cancelForm resolves latest session when sessionId omitted and forwards message",
+      "cancel",
+      undefined,
+      undefined,
+      "Use defaults instead",
+    ],
+    ["cancelForm works without optional message", "cancel", ROW_ID, undefined, undefined],
+  ])("%s", async (_name, action, sessionIdInput, answer, message) => {
     let activeForms: FormInfo[] = [makeFormInfo({ id: "form_live" })];
     const replyCalls: unknown[] = [];
     const cancelCalls: unknown[] = [];
@@ -598,23 +569,9 @@ describe("replyPersonalCodingForm, cancelPersonalCodingForm, and view hydration"
       message: { list: async () => ({ data: [] }) },
     } as unknown as OpenCodeClient;
 
-    const personalCoding = createPersonalCoding(
-      database,
-      {
-        connected: () => true,
-        request: async () => new Response(),
-        parentOperation: (async () => ({})) as never,
-      },
-      {
-        clientFor: () => client,
-        resolveWorkspace: async () => ({
-          workspaceID: WORKSPACE_ID,
-          projectID: PROJECT_ID,
-          attemptID: ATTEMPT_ID,
-          attemptState: "ready",
-        }),
-        loadSessions: async () => [makeSessionRow()] as never,
-        readGitStatus: async () => null,
+    const personalCoding = makePersonalCodingHarness({
+      client,
+      deps: {
         stream: {
           stopWatcher: () => {},
           syncRunningState: async () => "working",
@@ -623,8 +580,7 @@ describe("replyPersonalCodingForm, cancelPersonalCodingForm, and view hydration"
           },
         },
       },
-    );
-
+    });
     const service = createWorkspaceService({
       sources: {} as never,
       editors: {} as never,
@@ -673,54 +629,24 @@ describe("replyPersonalCodingForm, cancelPersonalCodingForm, and view hydration"
   });
 
   test.each([
-    {
-      name: "replyForm rejects with unavailable when workspace is disconnected",
-      action: "reply" as const,
-      connected: false,
-      sessions: [makeSessionRow()],
-      expectedKind: "unavailable",
-    },
-    {
-      name: "cancelForm rejects with unavailable when workspace is disconnected",
-      action: "cancel" as const,
-      connected: false,
-      sessions: [makeSessionRow()],
-      expectedKind: "unavailable",
-    },
-    {
-      name: "replyForm rejects with not-found when no session exists",
-      action: "reply" as const,
-      connected: true,
-      sessions: [],
-      expectedKind: "not-found",
-    },
-    {
-      name: "cancelForm rejects with not-found when no session exists",
-      action: "cancel" as const,
-      connected: true,
-      sessions: [],
-      expectedKind: "not-found",
-    },
-  ])("error handling: $name", async ({ action, connected, sessions, expectedKind }) => {
-    const { database } = createFakeDatabase();
-    const personalCoding = createPersonalCoding(
-      database,
-      {
-        connected: () => connected,
-        request: async () => new Response(),
-        parentOperation: (async () => ({})) as never,
-      },
-      {
-        resolveWorkspace: async () => ({
-          workspaceID: WORKSPACE_ID,
-          projectID: PROJECT_ID,
-          attemptID: ATTEMPT_ID,
-          attemptState: connected ? "ready" : "starting",
-        }),
-        loadSessions: async () => sessions as never,
-      },
-    );
-
+    [
+      "replyForm rejects with unavailable when workspace is disconnected",
+      "reply",
+      false,
+      [makeSessionRow()],
+      "unavailable",
+    ],
+    [
+      "cancelForm rejects with unavailable when workspace is disconnected",
+      "cancel",
+      false,
+      [makeSessionRow()],
+      "unavailable",
+    ],
+    ["replyForm rejects with not-found when no session exists", "reply", true, [], "not-found"],
+    ["cancelForm rejects with not-found when no session exists", "cancel", true, [], "not-found"],
+  ] as const)("error handling: %s", async (_name, action, connected, sessions, expectedKind) => {
+    const personalCoding = makePersonalCodingHarness({ connected, sessions: [...sessions] });
     const run =
       action === "reply"
         ? () =>
@@ -734,7 +660,6 @@ describe("replyPersonalCodingForm, cancelPersonalCodingForm, and view hydration"
               space: "agents",
               formID: "form_1",
             });
-
     try {
       await run();
       throw new Error("Expected CommandError");
@@ -742,6 +667,115 @@ describe("replyPersonalCodingForm, cancelPersonalCodingForm, and view hydration"
       expect(error).toBeInstanceOf(CommandError);
       expect((error as CommandError).code).toBe(expectedKind);
     }
+  });
+
+  test("listSessions returns all spaces sorted without waking compute", async () => {
+    const { database } = createFakeDatabase();
+    let wakeArg: boolean | undefined;
+    const rows = [
+      {
+        ...makeSessionRow(),
+        id: ROW_ID,
+        space: "system" as const,
+        title: "OTel wiring",
+        state: "idle" as const,
+      },
+      {
+        ...makeSessionRow(),
+        id: "01994a7d-0000-7000-8000-000000000051",
+        space: "agents" as const,
+        title: "",
+        state: "working" as const,
+      },
+    ];
+    const pc = createPersonalCoding(
+      database,
+      {
+        connected: () => false,
+        request: async () => new Response(),
+        parentOperation: async () => ({}) as never,
+      },
+      {
+        resolveWorkspace: async (_db, _ws, _user, wake) => {
+          wakeArg = wake;
+          return {
+            workspaceID: WORKSPACE_ID,
+            projectID: PROJECT_ID,
+            attemptID: null,
+            attemptState: null,
+          };
+        },
+        loadAllSessions: async () => rows,
+      },
+    );
+    const list = await pc.listSessions(USER_ID, WORKSPACE_ID);
+    expect(wakeArg).toBe(false);
+    expect(list.map((s) => ({ space: s.space, title: s.title, state: s.state }))).toEqual([
+      { space: "system", title: "OTel wiring", state: "idle" },
+      { space: "agents", title: "New session", state: "working" },
+    ]);
+  });
+
+  test.each([
+    ["steers a working session without clobbering cachedMessages or state", false],
+    ["preserves working session state when transient steer prompt throws", true],
+  ] as const)("mid-turn steer: %s", async (_name, shouldThrow) => {
+    const { database } = createFakeDatabase();
+    const promptCalls: unknown[] = [];
+    const workingRow = { ...makeSessionRow(), state: "working" as const };
+    const client = {
+      session: {
+        active: async () => ({ [OC_SESSION_ID]: true }),
+        form: { list: async () => [] },
+        prompt: async (input: unknown) => {
+          promptCalls.push(input);
+          if (shouldThrow) throw new Error("transient rpc timeout");
+          return {};
+        },
+      },
+      message: { list: async () => ({ data: [] }) },
+    } as unknown as OpenCodeClient;
+    const pc = createPersonalCoding(
+      database,
+      {
+        connected: () => true,
+        request: async () => new Response(),
+        parentOperation: async () => ({}) as never,
+      },
+      {
+        clientFor: () => client,
+        resolveWorkspace: async () => ({
+          workspaceID: WORKSPACE_ID,
+          projectID: PROJECT_ID,
+          attemptID: ATTEMPT_ID,
+          attemptState: "ready",
+        }),
+        resolveModel: async () => ({
+          modelId: "gpt-5",
+          modelConnection: { connectionID: "conn-1", version: 1 },
+        }),
+        loadSessions: async () => [workingRow],
+        readGitStatus: async () => null,
+      },
+    );
+    if (shouldThrow) {
+      await expect(
+        pc.prompt(USER_ID, WORKSPACE_ID, {
+          text: "Use Postgres instead",
+          space: "agents",
+          delivery: "steer",
+        }),
+      ).rejects.toThrow("transient rpc timeout");
+    } else {
+      const view = await pc.prompt(USER_ID, WORKSPACE_ID, {
+        text: "Use Postgres instead",
+        space: "agents",
+        delivery: "steer",
+      });
+      expect(view.state).toBe("working");
+    }
+    expect(promptCalls).toHaveLength(1);
+    expect((promptCalls[0] as { delivery?: string }).delivery).toBe("steer");
   });
 });
 
@@ -752,87 +786,65 @@ describe("shipWorkspaceToReview branch contract and canonical requirement JSON",
   const COMMIT_SHA = "b".repeat(40);
 
   test.each([
-    {
-      name: "creates kabiro/change-<12hex> branch and stages all files in 1 batch RPC on default main branch",
-      initialBranch: "main",
-      expectBranchCreate: true,
-      space: "system" as const,
-      files: [
+    [
+      "creates kabiro/change-<12hex> branch and stages all files in 1 batch RPC on default main branch",
+      "main",
+      "system",
+      [
         { path: ".kabiro/actor-template.json", status: "M" },
         { path: "src/index.ts", status: "??" },
       ],
-      commits: [{ sha: HEAD_SHA, message: "init" }],
-      expectedStageCount: 1,
-      expectedCommitCount: 1,
-      expectedBaseSha: HEAD_SHA,
-      expectedCommitSha: COMMIT_SHA,
-    },
-    {
-      name: "creates kabiro/change-<12hex> branch when starting on non-matching feature branch",
-      initialBranch: "studio/agents-abc123",
-      expectBranchCreate: true,
-      space: "agents" as const,
-      files: [{ path: "src/mastra/agents/support.ts", status: "A" }],
-      commits: [{ sha: HEAD_SHA, message: "init" }],
-      expectedStageCount: 1,
-      expectedCommitCount: 1,
-      expectedBaseSha: HEAD_SHA,
-      expectedCommitSha: COMMIT_SHA,
-    },
-    {
-      name: "mints a fresh kabiro/change-<12hex> branch when already on a prior change branch",
-      initialBranch: "kabiro/change-0123456789ab",
-      expectBranchCreate: true,
-      space: "ide" as const,
-      files: [{ path: "README.md", status: "M" }],
-      commits: [{ sha: HEAD_SHA, message: "init" }],
-      expectedStageCount: 1,
-      expectedCommitCount: 1,
-      expectedBaseSha: HEAD_SHA,
-      expectedCommitSha: COMMIT_SHA,
-    },
-    {
-      name: "resolves distinct ancestor baseSha when shipping already-committed clean feature branch",
-      initialBranch: "feature/already-committed",
-      expectBranchCreate: true,
-      space: "ide" as const,
-      files: [],
-      commits: [
+      [{ sha: HEAD_SHA, message: "init" }],
+      1,
+      1,
+      HEAD_SHA,
+      COMMIT_SHA,
+    ],
+    [
+      "creates kabiro/change-<12hex> branch when starting on non-matching feature branch",
+      "studio/agents-abc123",
+      "agents",
+      [{ path: "src/mastra/agents/support.ts", status: "A" }],
+      [{ sha: HEAD_SHA, message: "init" }],
+      1,
+      1,
+      HEAD_SHA,
+      COMMIT_SHA,
+    ],
+    [
+      "mints a fresh kabiro/change-<12hex> branch when already on a prior change branch",
+      "kabiro/change-0123456789ab",
+      "ide",
+      [{ path: "README.md", status: "M" }],
+      [{ sha: HEAD_SHA, message: "init" }],
+      1,
+      1,
+      HEAD_SHA,
+      COMMIT_SHA,
+    ],
+    [
+      "resolves distinct ancestor baseSha when shipping already-committed clean feature branch",
+      "feature/already-committed",
+      "ide",
+      [],
+      [
         { sha: HEAD_SHA, message: "feature commit" },
         { sha: BASE_SHA, message: "main base commit" },
       ],
-      expectedStageCount: 0,
-      expectedCommitCount: 0,
-      expectedBaseSha: BASE_SHA,
-      expectedCommitSha: HEAD_SHA,
-    },
-  ])(
-    "$name",
-    async ({
-      initialBranch,
-      expectBranchCreate,
-      space,
-      files,
-      commits,
-      expectedStageCount,
-      expectedCommitCount,
-      expectedBaseSha,
-      expectedCommitSha,
-    }) => {
+      0,
+      0,
+      BASE_SHA,
+      HEAD_SHA,
+    ],
+  ] as const)(
+    "%s",
+    async (_name, initialBranch, space, files, commits, expectedStageCount, expectedCommitCount, expectedBaseSha, expectedCommitSha) => {
       const mutations: Array<{ action: string; payload: Record<string, unknown> }> = [];
       const persisted: ShippedWorkspaceRecord[] = [];
       let currentBranch: string = initialBranch;
       let currentHead: string = HEAD_SHA;
-
-      const database = {} as unknown as Database;
-
       const git = {
-        read: async () => ({
-          branch: currentBranch,
-          head: currentHead,
-          files,
-          commits,
-        }),
+        read: async () => ({ branch: currentBranch, head: currentHead, files, commits }),
         mutate: async (
           _workspaceID: string,
           _userID: string,
@@ -840,17 +852,14 @@ describe("shipWorkspaceToReview branch contract and canonical requirement JSON",
           payload: Record<string, unknown>,
         ) => {
           mutations.push({ action, payload });
-          if (action === "branch-create" && typeof payload["targetBranch"] === "string") {
+          if (action === "branch-create" && typeof payload["targetBranch"] === "string")
             currentBranch = payload["targetBranch"];
-          }
-          if (action === "commit") {
-            currentHead = COMMIT_SHA;
-          }
+          if (action === "commit") currentHead = COMMIT_SHA;
         },
       } as unknown as ReturnType<typeof createPersonalGit>;
 
       const result = await shipWorkspaceToReview(
-        database,
+        {} as unknown as Database,
         git,
         {
           userID: USER_ID,
@@ -866,15 +875,12 @@ describe("shipWorkspaceToReview branch contract and canonical requirement JSON",
 
       expect(result.branch).toMatch(CHANGE_BRANCH_RE);
       expect(result.commitSha).toBe(expectedCommitSha);
-      const branchCreates = mutations.filter((m) => m.action === "branch-create");
-      expect(branchCreates).toHaveLength(expectBranchCreate ? 1 : 0);
+      expect(mutations.filter((m) => m.action === "branch-create")).toHaveLength(1);
       expect(result.branch).not.toBe(initialBranch);
 
       const stageCalls = mutations.filter((m) => m.action === "stage");
       expect(stageCalls).toHaveLength(expectedStageCount);
-      for (const stageCall of stageCalls) {
-        expect(stageCall.payload["path"]).toBeUndefined();
-      }
+      for (const stageCall of stageCalls) expect(stageCall.payload["path"]).toBeUndefined();
       expect(mutations.filter((m) => m.action === "commit")).toHaveLength(expectedCommitCount);
 
       expect(persisted).toHaveLength(1);
@@ -898,17 +904,17 @@ describe("shipWorkspaceToReview branch contract and canonical requirement JSON",
 
 describe("promptPersonalCoding fast-path RPC count and fallback", () => {
   test.each([
-    {
-      name: "existing OpenCode session uses 2 Actor RPCs (session.update + session.prompt) without location/model/get",
-      existingSessions: [makeSessionRow({ state: "idle" })],
-      updateFails: false,
-      expectedPromptRPCs: ["session.update", "session.prompt"],
-    },
-    {
-      name: "existing OpenCode session falls back to full ensureOpenCodeSession when session.update fails with 404",
-      existingSessions: [makeSessionRow({ state: "idle" })],
-      updateFails: true,
-      expectedPromptRPCs: [
+    [
+      "existing OpenCode session uses 2 Actor RPCs (session.update + session.prompt) without location/model/get",
+      [makeSessionRow({ state: "idle" })],
+      false,
+      ["session.update", "session.prompt"],
+    ],
+    [
+      "existing OpenCode session falls back to full ensureOpenCodeSession when session.update fails with 404",
+      [makeSessionRow({ state: "idle" })],
+      true,
+      [
         "session.update",
         "location.get",
         "model.list",
@@ -916,30 +922,20 @@ describe("promptPersonalCoding fast-path RPC count and fallback", () => {
         "session.create",
         "session.prompt",
       ],
-    },
-    {
-      name: "brand-new session runs full ensureOpenCodeSession cold path",
-      existingSessions: [],
-      updateFails: false,
-      expectedPromptRPCs: [
-        "location.get",
-        "model.list",
-        "session.get",
-        "session.create",
-        "session.prompt",
-      ],
-    },
-  ])("$name", async ({ existingSessions, updateFails, expectedPromptRPCs }) => {
-    const { database } = createFakeDatabase();
+    ],
+    [
+      "brand-new session runs full ensureOpenCodeSession cold path",
+      [],
+      false,
+      ["location.get", "model.list", "session.get", "session.create", "session.prompt"],
+    ],
+  ] as const)("%s", async (_name, existingSessions, updateFails, expectedPromptRPCs) => {
     const promptRPCs: string[] = [];
     const client = {
       location: {
         get: async () => {
           promptRPCs.push("location.get");
-          return {
-            directory: "/workspace/project",
-            project: { directory: "/workspace/project" },
-          };
+          return { directory: "/workspace/project", project: { directory: "/workspace/project" } };
         },
       },
       model: {
@@ -969,41 +965,27 @@ describe("promptPersonalCoding fast-path RPC count and fallback", () => {
       message: { list: async () => ({ data: [] }) },
     } as unknown as OpenCodeClient;
 
-    const personalCoding = createPersonalCoding(
-      database,
-      {
-        connected: () => true,
-        request: async () => new Response(),
-        parentOperation: (async () => ({})) as never,
-      },
-      {
-        clientFor: () => client,
-        resolveWorkspace: async () => ({
-          workspaceID: WORKSPACE_ID,
-          projectID: PROJECT_ID,
-          attemptID: ATTEMPT_ID,
-          attemptState: "ready",
-        }),
+    const personalCoding = makePersonalCodingHarness({
+      sessions: [...existingSessions],
+      client,
+      deps: {
         resolveModel: async () => ({
           modelId: "kabiro-coding-model",
           modelConnection: { connectionID: "conn-1", version: 1 },
         }),
-        loadSessions: async () => existingSessions as never,
-        readGitStatus: async () => null,
         stream: {
           stopWatcher: () => {},
           syncRunningState: async () => "working",
           startWatcher: () => {},
         },
       },
-    );
+    });
 
     await personalCoding.prompt(USER_ID, WORKSPACE_ID, {
       space: "agents",
       text: "Update the agent prompt",
       mode: "build",
     });
-
     expect(promptRPCs).toEqual([...expectedPromptRPCs]);
   });
 });

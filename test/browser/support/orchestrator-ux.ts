@@ -1,22 +1,10 @@
 import type { Page } from "@playwright/test";
 import type { createDatabase } from "#db/client";
-import { CommandError } from "../../../apps/kabiro/src/shared/command-error";
-import { mockKabiroFunctions } from "../../fixtures/server-functions";
+import { mockUnavailableWorkspaceRuntime, seedBrowserProject } from "./browser-seed";
+
+export { mockUnavailableWorkspaceRuntime };
 
 type Database = ReturnType<typeof createDatabase>;
-
-export async function mockUnavailableWorkspaceRuntime(page: Page, message: string) {
-  await mockKabiroFunctions(page, {
-    workspaces: {
-      ensurePersonalSource: async () => {
-        throw new CommandError("unavailable", message);
-      },
-      ensureEditor: async () => {
-        throw new CommandError("unavailable", message);
-      },
-    },
-  });
-}
 
 export async function seedOrchestratorUxProject(database: Database, userID: string) {
   const projectID = crypto.randomUUID();
@@ -30,20 +18,26 @@ export async function seedOrchestratorUxProject(database: Database, userID: stri
   const revID = crypto.randomUUID();
 
   await database.client.begin(async (sql) => {
-    await sql`
-      INSERT INTO kabiro.project(
-        id, slug, name, repository_url, default_branch, actor_template_path, created_by, desktop_background_key
-      ) VALUES (
-        ${projectID}, ${slug}, 'Orchestrator UX Proof',
-        'https://example.invalid/ux.git', 'main', '.kabiro/actor-template.json', ${userID}, 'seaport-at-sunrise'
-      )
-    `;
-    await sql`
-      INSERT INTO kabiro.ticket(id, project_id, title, description, state, created_by)
-      VALUES
-        (${questionTicketID}, ${projectID}, 'Clarify billing flow', 'Need to decide invoice trigger.', 'ready', ${userID}),
-        (${buildTicketID}, ${projectID}, 'Ship dark theme tokens', 'Apply warm dark surface tokens.', 'in-progress', ${userID})
-    `;
+    await seedBrowserProject(sql, userID, {
+      id: projectID,
+      slug,
+      name: "Orchestrator UX Proof",
+      repositoryUrl: "https://example.invalid/ux.git",
+      tickets: [
+        {
+          id: questionTicketID,
+          title: "Clarify billing flow",
+          description: "Need to decide invoice trigger.",
+          state: "ready",
+        },
+        {
+          id: buildTicketID,
+          title: "Ship dark theme tokens",
+          description: "Apply warm dark surface tokens.",
+          state: "in-progress",
+        },
+      ],
+    });
     await sql`
       INSERT INTO kabiro.ticket_conversation(id, project_id, ticket_id, mode, created_by)
       VALUES
@@ -105,18 +99,18 @@ export async function seedLinearCraftProject(database: Database, userID: string)
   const commit = "b".repeat(40);
 
   await database.client.begin(async (sql) => {
-    await sql`
-      INSERT INTO kabiro.project(
-        id, slug, name, repository_url, default_branch, actor_template_path, created_by, desktop_background_key
-      ) VALUES (
-        ${projectID}, ${slug}, 'Linear Craft Studio',
-        'https://example.invalid/craft.git', 'main', '.kabiro/actor-template.json', ${userID}, 'seaport-at-sunrise'
-      )
-    `;
-    await sql`
-      INSERT INTO kabiro.ticket(id, project_id, title, description, state, created_by)
-      VALUES (${ticketID}, ${projectID}, 'Instant optimistic ticket paint', 'Rendered straight from local planning cache.', 'ready', ${userID})
-    `;
+    await seedBrowserProject(sql, userID, {
+      id: projectID,
+      slug,
+      name: "Linear Craft Studio",
+      repositoryUrl: "https://example.invalid/craft.git",
+      ticket: {
+        id: ticketID,
+        title: "Instant optimistic ticket paint",
+        description: "Rendered straight from local planning cache.",
+        state: "ready",
+      },
+    });
     const wikiRevisionID = crypto.randomUUID();
     const wikiRevisions = JSON.stringify([
       {

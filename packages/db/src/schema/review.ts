@@ -1,6 +1,5 @@
 import { sql } from "drizzle-orm";
 import {
-  check,
   foreignKey,
   index,
   integer,
@@ -78,10 +77,6 @@ export const candidateReview = kabiroSchema.table(
     unique("candidate_review_supersedes_id_key").on(table.supersedesId),
     unique("candidate_review_turn_id_key").on(table.turnId),
     unique("candidate_review_repair_command_id_key").on(table.repairCommandId),
-    check(
-      "candidate_review_state_check",
-      sql`${table.state} = ANY (ARRAY['pending'::text, 'running'::text, 'passed'::text, 'changes-requested'::text, 'incomplete'::text])`,
-    ),
   ],
 );
 
@@ -130,14 +125,6 @@ export const reviewFeedback = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "review_feedback_resolved_by_fkey",
     }),
-    check(
-      "review_feedback_kind_check",
-      sql`${table.kind} = ANY (ARRAY['comment'::text, 'thread'::text])`,
-    ),
-    check(
-      "review_feedback_state_check",
-      sql`${table.state} = ANY (ARRAY['open'::text, 'implemented'::text, 'resolved'::text])`,
-    ),
   ],
 );
 
@@ -165,6 +152,7 @@ export const reviewMedia = kabiroSchema.table(
       .notNull(),
     completedAt: timestamp("completed_at", { withTimezone: true }),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    objectDeletedAt: timestamp("object_deleted_at", { withTimezone: true }),
   },
   (table): PgTableExtraConfigValue[] => [
     index("review_media_retention").using(
@@ -173,6 +161,9 @@ export const reviewMedia = kabiroSchema.table(
       table.kind.asc().nullsLast(),
       table.state.asc().nullsLast(),
     ),
+    index("review_media_sweep_idx")
+      .on(table.state, table.kind, table.createdAt)
+      .where(sql`${table.objectDeletedAt} IS NULL`),
     foreignKey({
       columns: [table.changeId],
       foreignColumns: [change.id],
@@ -194,13 +185,5 @@ export const reviewMedia = kabiroSchema.table(
       name: "review_media_runtime_attempt_id_fkey",
     }),
     unique("review_media_browser_session_id_kind_key").on(table.browserSessionId, table.kind),
-    check(
-      "review_media_kind_check",
-      sql`${table.kind} = ANY (ARRAY['recording'::text, 'still'::text])`,
-    ),
-    check(
-      "review_media_state_check",
-      sql`${table.state} = ANY (ARRAY['intended'::text, 'recording'::text, 'complete'::text, 'unavailable'::text, 'deleted'::text])`,
-    ),
   ],
 );

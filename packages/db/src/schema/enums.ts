@@ -1,95 +1,68 @@
-export const agentTurnStates = [
-  "pending",
-  "dispatching",
-  "running",
-  "completed",
-  "failed",
-  "stopped",
-  "uncertain",
-] as const;
-export type AgentTurnState = (typeof agentTurnStates)[number];
+export type AgentTurnState =
+  | "pending"
+  | "dispatching"
+  | "running"
+  | "completed"
+  | "failed"
+  | "stopped"
+  | "uncertain";
 
-export const changeAgentStates = [
-  "starting",
-  "working",
-  "waiting",
-  "stopped",
-  "failed",
-  "committed",
-] as const;
-export type ChangeAgentState = (typeof changeAgentStates)[number];
+export type ChangeAgentState =
+  | "starting"
+  | "working"
+  | "waiting"
+  | "stopped"
+  | "failed"
+  | "committed";
 
-export const changeStates = [
-  "starting",
-  "active",
-  "cancelling",
-  "cancelled",
-  "failed",
-  "delivering",
-  "delivered",
-] as const;
-export type ChangeState = (typeof changeStates)[number];
+export type ChangeState =
+  | "starting"
+  | "active"
+  | "cancelling"
+  | "cancelled"
+  | "failed"
+  | "delivering"
+  | "delivered";
 
-export const conversationActors = ["user", "project-agent", "change-agent", "system"] as const;
-export type ConversationActor = (typeof conversationActors)[number];
+export type ConversationActor = "user" | "project-agent" | "change-agent" | "system";
 
-export const conversationEntryKinds = [
-  "user-message",
-  "agent-message",
-  "question",
-  "answer",
-  "requirement",
-] as const;
-export type ConversationEntryKind = (typeof conversationEntryKinds)[number];
+export type ConversationEntryKind =
+  | "user-message"
+  | "agent-message"
+  | "question"
+  | "answer"
+  | "requirement";
 
-export const conversationModes = ["plan", "build"] as const;
-export type ConversationMode = (typeof conversationModes)[number];
+export type ConversationMode = "plan" | "build";
 
-export const conversationSpaces = ["project", "system", "agents"] as const;
-export type ConversationSpace = (typeof conversationSpaces)[number];
+export type ConversationSpace = "project" | "system" | "agents";
 
-export const workspaceKinds = ["personal", "ticket"] as const;
-export type WorkspaceKind = (typeof workspaceKinds)[number];
+export type WorkspaceKind = "personal" | "ticket";
 
-export const isolatedRuntimeKinds = ["staging", "verification", "publication"] as const;
-export type IsolatedRuntimeKind = (typeof isolatedRuntimeKinds)[number];
+export type IsolatedRuntimeKind = "staging" | "verification" | "publication";
 
-export const knowledgePageStates = ["active", "archived"] as const;
-export type KnowledgePageState = (typeof knowledgePageStates)[number];
+export type KnowledgePageState = "active" | "archived";
 
-export const knowledgeRevisionKinds = ["generated", "human"] as const;
-export type KnowledgeRevisionKind = (typeof knowledgeRevisionKinds)[number];
+export type KnowledgeRevisionKind = "generated" | "human";
 
-export const runtimeAttemptStates = [
-  "provisioning",
-  "create-intended",
-  "starting",
-  "ready",
-  "stopping",
-  "stopped",
-  "failed",
-  "pausing",
-  "paused",
-  "resuming",
-] as const;
-export type RuntimeAttemptState = (typeof runtimeAttemptStates)[number];
+export type RuntimeAttemptState =
+  | "provisioning"
+  | "create-intended"
+  | "starting"
+  | "ready"
+  | "stopping"
+  | "stopped"
+  | "failed"
+  | "pausing"
+  | "paused"
+  | "resuming";
 
-export const ticketStates = [
-  "inbox",
-  "backlog",
-  "ready",
-  "in-progress",
-  "cancelled",
-  "done",
-] as const;
-export type TicketState = (typeof ticketStates)[number];
+export type TicketState = "inbox" | "backlog" | "ready" | "in-progress" | "cancelled" | "done";
 
-export const verificationStates = [
-  "pending",
-  "runner-starting",
-  "running",
-  "succeeded",
-  "failed",
-  "cancelled",
-] as const;
-export type VerificationState = (typeof verificationStates)[number];
+export type VerificationState =
+  | "pending"
+  | "runner-starting"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "cancelled";

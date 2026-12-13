@@ -167,10 +167,7 @@ class PersistentSubstrateBridge {
       // Native lifecycle budgets include snapshot transfer and wakeup, but still
       // enforce a finite upper bound so a wedged bridge cannot hang callers forever.
       const timeoutMs =
-        method === "SuspendActor" ||
-        method === "ResumeActor" ||
-        method === "CreateTag" ||
-        method === "RevertActor"
+        method === "SuspendActor" || method === "ResumeActor" || method === "CreateTag"
           ? 20 * 60_000
           : 185_000;
       entry.timer = setTimeout(() => {
@@ -336,25 +333,10 @@ type CreateTagRequest = {
   };
 };
 
-type DeleteTagRequest = {
-  tag: NativeTagRef;
-  options: { uid: string; version: string | number };
-};
-
-type RevertActorRequest = {
-  actor: NativeTagRef;
-  snapshotUuid?: string;
-  generation?: number;
-  sourceTag?: NativeTagRef;
-};
-
 export type SubstrateControl = {
   call: SubstrateCall;
   createTag(request: CreateTagRequest): Promise<NativeTag>;
   getTag(tag: NativeTagRef): Promise<NativeTag>;
-  listTags(atespace: string): Promise<NativeTag[]>;
-  deleteTag(request: DeleteTagRequest): Promise<void>;
-  revertActor(request: RevertActorRequest): Promise<unknown>;
 };
 
 export function createSubstrateControl(call: SubstrateCall): SubstrateControl {
@@ -365,19 +347,6 @@ export function createSubstrateControl(call: SubstrateCall): SubstrateControl {
     },
     async getTag(tag) {
       return nativeTag.parse(await call("GetTag", { tag }));
-    },
-    async listTags(atespace) {
-      const result = z
-        .object({ tags: z.array(nativeTag).optional() })
-        .loose()
-        .parse(await call("ListTags", { atespace }));
-      return result.tags ?? [];
-    },
-    async deleteTag(request) {
-      await call("DeleteTag", request);
-    },
-    async revertActor(request) {
-      return call("RevertActor", request);
     },
   };
 }

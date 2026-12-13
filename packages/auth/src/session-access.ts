@@ -1,7 +1,7 @@
 import { APIError } from "better-auth";
 import { parseCookies } from "better-auth/cookies";
 import { constantTimeEqual, makeSignature } from "better-auth/crypto";
-import { and, DrizzleQueryError, eq, sql as expression, ne } from "drizzle-orm";
+import { and, DrizzleQueryError, eq, sql as expression, gt, isNull, ne, or } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { notifyUserInboxInvalidation } from "#db/invalidation";
 import { accountAccess, authAccount, authSession, authUser } from "#db/schema";
@@ -18,6 +18,65 @@ import {
 import type { KabiroBetterAuth } from "./server";
 
 const administratorID = emergencyAdministratorID;
+
+export type SessionPolicyInput = {
+  readonly companySignIn?: boolean;
+  readonly provider?: unknown;
+  readonly emergencyOnly?: boolean;
+};
+
+export function activeSessionPolicyWhere(
+  userId: string,
+  policy: SessionPolicyInput | undefined,
+  sessionId?: string,
+) {
+  const restricted =
+    Boolean(policy?.companySignIn || policy?.provider) && userId !== emergencyAdministratorID;
+  return and(
+    ...(sessionId !== undefined ? [eq(authSession.id, sessionId)] : []),
+    eq(authSession.userId, userId),
+    gt(authSession.expiresAt, expression`now()`),
+    ne(authSession.loginMethod, "identity-test"),
+    ...(restricted ? [ne(authSession.loginMethod, "password")] : []),
+    or(
+      ne(authSession.loginMethod, "sso"),
+      gt(authSession.authenticatedAt, expression`now()-interval '24 hours'`),
+    ),
+  );
+}
+
+export async function hasActivePolicySession(
+  db: AuthDatabase["db"],
+  input: {
+    userId: string;
+    sessionId?: string;
+    policy?: SessionPolicyInput | undefined;
+    requireAccountActive?: boolean;
+  },
+): Promise<boolean> {
+  if (input.policy?.emergencyOnly && input.userId !== emergencyAdministratorID) return false;
+  if (input.requireAccountActive) {
+    const [row] = await db
+      .select({ id: authSession.id })
+      .from(authSession)
+      .innerJoin(accountAccess, eq(accountAccess.userId, authSession.userId))
+      .where(
+        and(
+          activeSessionPolicyWhere(input.userId, input.policy, input.sessionId),
+          isNull(accountAccess.disabledAt),
+          isNull(accountAccess.directoryDisabledAt),
+        ),
+      )
+      .limit(1);
+    return Boolean(row);
+  }
+  const [row] = await db
+    .select({ id: authSession.id })
+    .from(authSession)
+    .where(activeSessionPolicyWhere(input.userId, input.policy, input.sessionId))
+    .limit(1);
+  return Boolean(row);
+}
 
 // Failed current-password checks per account. Five failures lock changes for fifteen minutes,
 // in the same process that answers sign-in, and a success clears them.

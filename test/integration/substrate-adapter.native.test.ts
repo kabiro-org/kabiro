@@ -11,7 +11,7 @@ import {
   nativeSnapshot,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { createRuntimeEnvironmentEndpoint } from "../../apps/kabiro/src/coding/environments/runtime";
+import { createRuntimeEnvironmentByActorEndpoint } from "../../apps/kabiro/src/coding/environments/runtime";
 import {
   prepareRuntimeRepository,
   readRepositoryFileAtRevision,
@@ -25,10 +25,12 @@ import {
   substrateTemplateSHA256,
 } from "../../apps/kabiro/src/coding/runtime/substrate";
 import { createInternalProtocol } from "../../apps/kabiro/src/platform/server/protocols";
+import { withOwnedResource } from "../fixtures/integration-helpers";
 import {
   nativeAdapterTemplate,
   substrateFixture,
   substrateTestTransport,
+  withEnv,
 } from "../fixtures/substrate";
 
 const liveSchema = z.object({
@@ -97,11 +99,26 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
     ".kabiro/actor-template.json",
   );
   const f = await substrateFixture(live.sourceRevision);
+  await withOwnedResource(
+    () => f,
+    () =>
+      withEnv(
+        { KABIRO_AUTH_SECRET: "owned-native-adapter-source-signing-secret-not-production" },
+        () => runNativeAdapterProof(live, repository, projectTemplateContent, f),
+      ),
+  );
+}, 300_000);
+
+async function runNativeAdapterProof(
+  live: z.output<typeof liveSchema>,
+  repository: string,
+  projectTemplateContent: string,
+  f: Awaited<ReturnType<typeof substrateFixture>>,
+) {
   const sql = f.database.client;
   const k = ["kubectl", "--kubeconfig", live.kubeconfig, "--context", live.context];
   const cli = [live.cli, "--kubeconfig", live.kubeconfig, "--context", live.context, "-o", "json"];
   const secret = "owned-native-secret";
-  const previousSecret = process.env["KABIRO_AUTH_SECRET"];
   const kabiroOrigin = `https://${live.kabiroHostname}:${live.kabiroPort}`;
   const connectorURL = `${kabiroOrigin.replace("https:", "wss:")}/internal/runtime-connect`;
   let c: ReturnType<typeof f.execution> | undefined;
@@ -124,7 +141,6 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
   };
 
   try {
-    process.env["KABIRO_AUTH_SECRET"] = "owned-native-adapter-source-signing-secret-not-production";
     await sql`UPDATE kabiro.project SET repository_url=${repository} WHERE id=${f.projectID}`;
     await prepareRuntimeRepository(f.attemptID, repository, live.sourceRevision);
     const labels = substrateActorSelector(secret, f.attemptID);
@@ -155,7 +171,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
           templateSHA256,
         },
       )}::jsonb)`;
-    const runtimeEnvironmentEndpoint = createRuntimeEnvironmentEndpoint(
+    const runtimeEnvironmentByActorEndpoint = createRuntimeEnvironmentByActorEndpoint(
       f.database,
       {
         configured: false,
@@ -173,7 +189,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
     const internal = createInternalProtocol({
       database: f.database,
       kabiroOrigin,
-      runtimeEnvironmentEndpoint,
+      runtimeEnvironmentByActorEndpoint,
     } as Parameters<typeof createInternalProtocol>[0]);
     server = Bun.serve<RuntimeSocketData>({
       hostname: "0.0.0.0",
@@ -298,7 +314,10 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
     if (!originalUID) throw new Error("Kabiro did not retain the native Actor UID");
     await pollUntil(async () => (await exec.get()).state === "ACTOR_STATE_RUNNING", 60_000);
     expect((await exec.get()).state).toBe("ACTOR_STATE_RUNNING");
-    const actorRef = { atespace: f.atespace, name: `runtime-${f.attemptID.replaceAll("-", "")}` };
+    const actorRef = {
+      atespace: f.atespace,
+      name: `runtime-${f.attemptID.replaceAll("-", "")}`,
+    };
     const metadata = z
       .object({ metadata: z.object({ uid: z.uuid(), version: z.string() }) })
       .parse(await rpc("GetActor", { actor: actorRef })).metadata;
@@ -379,7 +398,10 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
       },
     );
     await exec.suspend();
-    expect(await exec.get()).toMatchObject({ state: "ACTOR_STATE_SUSPENDED", portable: false });
+    expect(await exec.get()).toMatchObject({
+      state: "ACTOR_STATE_SUSPENDED",
+      portable: false,
+    });
     const [checkpoint] =
       await sql`SELECT NULLIF(meta->'checkpoint', 'null'::jsonb) AS checkpoint FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
     const snapshot = nativeSnapshot
@@ -487,8 +509,5 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
       );
     }
     await removeRuntimeRepository(f.attemptID);
-    await f.dispose();
-    if (previousSecret === undefined) delete process.env["KABIRO_AUTH_SECRET"];
-    else process.env["KABIRO_AUTH_SECRET"] = previousSecret;
   }
-}, 300_000);
+}

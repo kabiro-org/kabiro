@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js";
 import { attachmentLimits as defaultAttachmentLimits } from "#domain/conversation";
-import { getBootstrap } from "../../platform/server-functions/bootstrap";
+import { getBootstrap } from "../../platform/server-functions/platform";
 import { serverCall } from "../../platform/server-functions/result";
 
 import { browserBootstrap } from "./browser-origin";

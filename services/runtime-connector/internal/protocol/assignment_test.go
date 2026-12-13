@@ -2,8 +2,6 @@ package protocol
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,8 +11,8 @@ import (
 func validAssignment() Assignment {
 	return Assignment{
 		Version: AssignmentVersion, RuntimeAttemptID: "runtime-test", Generation: 1,
-		WorkspaceFolder: "/workspace/outer", RemoteWorkspaceFolder: "/workspace/project",
-		RepositoryURL: "file:///kabiro/source/project.bundle", RepositoryIdentity: "20e65e28-8bad-4c05-a063-3b629808d549",
+		WorkspaceFolder: "/workspace/outer",
+		RepositoryURL:   "file:///kabiro/source/project.bundle", RepositoryIdentity: "20e65e28-8bad-4c05-a063-3b629808d549",
 		Revision: "main", ActorTemplatePath: ".devcontainer/devcontainer.json",
 		ControlURL: "wss://kabiro.example.test/runtime/connect",
 		Channels:   []Channel{{Name: "app", Kind: "app", Target: "http://127.0.0.1:4300", HealthPath: "/health"}},
@@ -22,7 +20,7 @@ func validAssignment() Assignment {
 }
 
 func TestAssignmentRejectsRetiredPreparationWireFields(t *testing.T) {
-	for _, field := range []string{"preparedImage", "deferRuntimeProcesses", "prebuild", "composeProjectName"} {
+	for _, field := range []string{"preparedImage", "deferRuntimeProcesses", "prebuild", "composeProjectName", "remoteWorkspaceFolder", "preserveWorkspace"} {
 		t.Run(field, func(t *testing.T) {
 			enc, err := json.Marshal(validAssignment())
 			if err != nil {
@@ -32,11 +30,10 @@ func TestAssignmentRejectsRetiredPreparationWireFields(t *testing.T) {
 			_ = json.Unmarshal(enc, &doc)
 			doc[field] = nil
 			enc, _ = json.Marshal(doc)
-			path := filepath.Join(t.TempDir(), "assignment.json")
-			if err := os.WriteFile(path, enc, 0600); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := ReadAssignment(path); err == nil || !strings.Contains(err.Error(), "unknown field") {
+			var decoded Assignment
+			decoder := json.NewDecoder(strings.NewReader(string(enc)))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&decoded); err == nil || !strings.Contains(err.Error(), "unknown field") {
 				t.Fatalf("retired preparation field still belongs to the assignment contract: %v", err)
 			}
 		})
@@ -135,5 +132,41 @@ func TestAssignmentControlURLRequiresTLSOutsideLocalEndpoints(t *testing.T) {
 		if a.Validate() == nil {
 			t.Fatalf("%s would send the Bearer capability over plain HTTP", url)
 		}
+	}
+}
+
+func TestProcessShouldAutoStartDefaultsTrueAndRoundTrips(t *testing.T) {
+	trueVal, falseVal := true, false
+	if !(Process{Name: "app"}).ShouldAutoStart() {
+		t.Fatal("nil AutoStart should default to true")
+	}
+	if !(Process{Name: "app", AutoStart: &trueVal}).ShouldAutoStart() {
+		t.Fatal("true AutoStart should be true")
+	}
+	if (Process{Name: "app-lazy", AutoStart: &falseVal}).ShouldAutoStart() {
+		t.Fatal("false AutoStart should be false")
+	}
+	a := validAssignment()
+	a.Processes = []Process{
+		{Name: "app", Command: []string{"node", "server.js"}},
+		{Name: "app-lazy", Command: []string{"node", "docs.js"}, AutoStart: &falseVal},
+	}
+	raw, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded Assignment
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&decoded); err != nil {
+		t.Fatalf("decode assignment failed with autoStart: %v", err)
+	}
+	if err := decoded.Validate(); err != nil {
+		t.Fatalf("Validate failed with autoStart: %v", err)
+	}
+	p1, ok1 := decoded.Process("app")
+	p2, ok2 := decoded.Process("app-lazy")
+	if !ok1 || !p1.ShouldAutoStart() || !ok2 || p2.ShouldAutoStart() {
+		t.Fatalf("decoded process autoStart mismatch: p1=%+v p2=%+v", p1, p2)
 	}
 }

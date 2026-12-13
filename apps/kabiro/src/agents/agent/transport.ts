@@ -1,10 +1,15 @@
-import { and, eq, sql as query } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { change, runtimeAttempt } from "#db/schema";
+import { agentTurn, change, project, runtimeAttempt } from "#db/schema";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { CommandError } from "../../shared/command-error";
+import {
+  activeBuildTurnPredicate,
+  assertActiveBuildTurnIn,
+  LIVE_TURN_STATES,
+} from "../turn-authority/api";
 import { createAgentTurnStore } from "./turn-store";
 
 // Recovery may confirm Stop while its original dispatcher is still awaiting a
@@ -72,28 +77,15 @@ export function createChangeAgentTransport(
         ? undefined
         : async (send) => {
             const allowed = await turns.validateExecution(turnID, ownerToken, async (sql) => {
-              const queryStarted = performance.now();
-              const current = await sql<Array<{ id: string; leaseRemainingMS: number }>>`
-                SELECT turn.id AS id,
-                  EXTRACT(EPOCH FROM (turn.owner_expires_at - clock_timestamp()))::float8 * 1000 AS "leaseRemainingMS"
-                FROM kabiro.agent_turn turn
-                JOIN kabiro.change change ON change.id = turn.change_id
-                JOIN kabiro.runtime_attempt attempt ON attempt.id = turn.coding_runtime_attempt_id
-                WHERE turn.id = ${turnID} AND turn.coding_prompt_id IS NOT NULL
-                  AND turn.coding_runtime_attempt_id = ${attemptID}
-                  AND turn.owner_token = ${ownerToken} AND turn.owner_expires_at > clock_timestamp()
-                  AND turn.state IN ('pending', 'dispatching', 'running')
-                  AND change.runtime_attempt_id = ${attemptID} AND attempt.state = 'ready'
-                  AND change.session_runtime_attempt_id = ${attemptID} AND change.session_active_turn_id = ${turnID}
-                  AND change.opencode_session_id = turn.coding_session_id
-                  AND change.session_state IN ('starting', 'working', 'failed') AND NOT change.session_stop_pending`;
-              // Include SQL/result delivery time conservatively. This uses the
-              // database lease clock without assuming the app clock matches it.
-              if (!current[0] || performance.now() - queryStarted >= current[0].leaseRemainingMS)
-                throw new CommandError(
-                  "conflict",
-                  "Build runtime authority changed before dispatch",
-                );
+              await assertActiveBuildTurnIn(sql, {
+                turnID,
+                attemptID,
+                ownerToken,
+                turnStates: LIVE_TURN_STATES,
+                sessionStates: ["starting", "working", "failed"],
+                requireLiveLeaseWindow: true,
+                errorMessage: "Build runtime authority changed before dispatch",
+              });
               send();
             });
             if (!allowed)
@@ -121,34 +113,46 @@ export function createAgentCommitTransport(
   ) =>
     hub.parentOperation(attemptID, operation, async (send) => {
       const allowed = await turns.validateCommit(operation.operationId, async (sql) => {
-        const current = await sql<
-          Array<{ id: string; repositoryURL: string; nativeIntent: unknown }>
-        >`
-          SELECT turn.id, project.repository_url AS "repositoryURL",
-            NULLIF(attempt.meta->'bindingIntent', 'null'::jsonb) AS "nativeIntent"
-          FROM kabiro.agent_turn turn
-          JOIN kabiro.change change ON change.id = turn.change_id
-          JOIN kabiro.project project ON project.id = change.project_id
-          JOIN kabiro.runtime_attempt attempt ON attempt.id = change.runtime_attempt_id
-          WHERE turn.id = ${operation.operationId} AND turn.coding_prompt_id IS NOT NULL
-            AND turn.coding_runtime_attempt_id = ${attemptID} AND change.runtime_attempt_id = ${attemptID}
-            AND attempt.state = 'ready'
-            AND attempt.atespace IS NOT NULL AND attempt.deleted_at IS NULL
-            AND change.session_runtime_attempt_id = ${attemptID} AND change.session_active_turn_id = turn.id
-            AND change.opencode_session_id = turn.coding_session_id AND change.session_state = 'waiting'
-            AND NOT change.session_stop_pending
-            AND COALESCE(change.head_sha, change.base_sha) = ${operation.expectedSha ?? ""}
-            AND (${operation.action !== "git-push"} OR change.branch_name = ${operation.branch ?? ""})
-          FOR SHARE OF attempt, project`;
-        if (!current[0])
+        const turn = alias(agentTurn, "turn");
+        const lockedChange = alias(change, "change");
+        const lockedProject = alias(project, "project");
+        const attempt = alias(runtimeAttempt, "attempt");
+        const [current] = await drizzleTransaction(sql)
+          .select({
+            id: turn.id,
+            repositoryURL: lockedProject.repositoryUrl,
+            nativeIntent: query<unknown>`NULLIF(${attempt.meta}->'bindingIntent', 'null'::jsonb)`,
+          })
+          .from(turn)
+          .innerJoin(lockedChange, eq(lockedChange.id, turn.changeId))
+          .innerJoin(lockedProject, eq(lockedProject.id, lockedChange.projectId))
+          .innerJoin(attempt, eq(attempt.id, lockedChange.runtimeAttemptId))
+          .where(
+            and(
+              activeBuildTurnPredicate({
+                turnID: operation.operationId,
+                attemptID,
+                sessionStates: ["waiting"],
+                tables: { turn, change: lockedChange, attempt },
+              }),
+              isNotNull(attempt.atespace),
+              isNull(attempt.deletedAt),
+              query`COALESCE(${lockedChange.headSha}, ${lockedChange.baseSha}) = ${operation.expectedSha ?? ""}`,
+              operation.action === "git-push"
+                ? eq(lockedChange.branchName, operation.branch ?? "")
+                : undefined,
+            ),
+          )
+          .for("share", { of: [attempt, lockedProject] });
+        if (!current)
           throw new CommandError(
             "conflict",
             "Build commit runtime authority changed before dispatch",
           );
         if (operation.action === "git-push") {
           const destination = substrateRepositoryCloneURL(
-            current[0].repositoryURL,
-            current[0].nativeIntent,
+            current.repositoryURL,
+            current.nativeIntent,
           );
           if (operation["repositoryURL"] !== destination)
             throw new CommandError(

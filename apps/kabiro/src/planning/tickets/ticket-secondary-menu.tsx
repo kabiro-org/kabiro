@@ -455,7 +455,7 @@ export function TicketSecondaryActions(props: {
                 <Show when={showTechnical()}>
                   <SecondaryMenuButton
                     icon="file"
-                    label={t("tickets.technicalNotes")}
+                    label={t("tickets.chapterTechnicalDesign")}
                     expanded={Boolean(props.technicalOpen)}
                     onClick={() => {
                       props.onTechnicalNotes?.();
@@ -466,7 +466,7 @@ export function TicketSecondaryActions(props: {
                 <Show when={props.historyAvailable}>
                   <SecondaryMenuButton
                     icon="history"
-                    label={t("tickets.history")}
+                    label={t("common.history")}
                     class="history-trigger cursor-pointer aria-expanded:bg-accent"
                     expanded={props.historyOpen}
                     onClick={() => {
@@ -500,7 +500,7 @@ export function TicketSecondaryActions(props: {
                 <Show when={showLocalAgent()}>
                   <SecondaryMenuButton
                     icon="agent"
-                    label={t("workspace.localAgentMenuAction")}
+                    label={t("workspace.localAgentTitle")}
                     onClick={() => {
                       close();
                       props.onConnectLocalAgent?.();
@@ -528,7 +528,7 @@ export function TicketSecondaryActions(props: {
                 </Show>
                 <SecondaryMenuButton
                   icon="trash"
-                  label={t("tickets.moveToTrash")}
+                  label={t("common.moveToTrash")}
                   danger
                   disabled={props.pending}
                   onClick={() => {

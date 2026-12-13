@@ -9,6 +9,9 @@ const (
 	// ChannelReadinessTimeout is one shared window for every declared channel to
 	// answer its health path after the child starts its processes.
 	ChannelReadinessTimeout = 420 * time.Second
+	// OnDemandChannelReadinessTimeout bounds waiting for a lazy (autoStart=false)
+	// App channel to answer its health endpoint when started by an incoming request.
+	OnDemandChannelReadinessTimeout = 120 * time.Second
 	// ChannelReadinessPollInterval bounds the retry delay between local loopback
 	// readiness probes after the immediate initial check.
 	ChannelReadinessPollInterval = 100 * time.Millisecond
@@ -45,7 +48,7 @@ const (
 	// ControlReconnectMin and ControlReconnectMax bound the exponential backoff
 	// between control reconnect attempts. Each delay gets up to 50% jitter.
 	ControlReconnectMin = 50 * time.Millisecond
-	ControlReconnectMax = 5 * time.Second
+	ControlReconnectMax = 1 * time.Second
 
 	// RuntimeReloadTimeout bounds a warm runtime-reload operation (process stop,
 	// conditional preparation, process restart, and channel readiness).

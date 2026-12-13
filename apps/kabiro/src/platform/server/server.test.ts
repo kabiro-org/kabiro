@@ -74,7 +74,6 @@ describe("readServerConfig", () => {
         KABIRO_FORGEJO_ADMIN_TOKEN: "admin-tok",
         KABIRO_IDENTITY_ALLOWED_ORIGINS: " https://idp.a.test , , https://idp.b.test ",
         KABIRO_MODEL_ALLOWED_ORIGINS: "https://models.local",
-        KABIRO_PLANNING_CACHE_EPOCH: "epoch-7",
         KABIRO_WIKI_WEBHOOK_URL: "https://hooks.example.com",
         KABIRO_WIKI_WEBHOOK_SECRET: "hook-secret",
         KABIRO_MODEL_BASE_URL: "https://api.example.com",
@@ -91,7 +90,6 @@ describe("readServerConfig", () => {
         "https://idp.b.test",
       ],
       modelAllowedOrigins: ["https://models.local"],
-      planningCacheEpoch: "epoch-7",
       wiki: { receiverURL: "https://hooks.example.com", webhookSecret: "hook-secret" },
       fallbackModelConfigured: true,
       helmRelease: "kabiro-prod",
@@ -320,9 +318,9 @@ describe("createBackgroundJobs", () => {
       expectBackoff: false,
     },
     {
-      name: "one task returns undefined / void (un-instrumented lane never stalls)",
+      name: "one task returns undefined / void (fail-idle backoff engages)",
       outcomes: [false, undefined, false] as const,
-      expectBackoff: false,
+      expectBackoff: true,
     },
   ])("lane backoff respects task outcomes: $name", async ({ outcomes, expectBackoff }) => {
     const jobs = createBackgroundJobs();

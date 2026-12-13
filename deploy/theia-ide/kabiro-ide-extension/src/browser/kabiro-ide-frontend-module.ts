@@ -1,10 +1,10 @@
-import { CommandContribution, MenuContribution } from "@theia/core/lib/common";
 import { FrontendApplicationContribution } from "@theia/core/lib/browser/frontend-application-contribution";
 import { LabelProviderContribution } from "@theia/core/lib/browser/label-provider";
 import { ApplicationShellOptions } from "@theia/core/lib/browser/shell/application-shell";
 import { bindViewContribution } from "@theia/core/lib/browser/shell/view-contribution";
 import { StatusBar, StatusBarImpl } from "@theia/core/lib/browser/status-bar/status-bar";
 import { WidgetFactory } from "@theia/core/lib/browser/widget-manager";
+import { CommandContribution, MenuContribution } from "@theia/core/lib/common";
 import { ResourceResolver } from "@theia/core/lib/common/resource";
 import { ContainerModule } from "@theia/core/shared/inversify";
 import { FileSearchService } from "@theia/file-search/lib/common/file-search-service";
@@ -30,12 +30,11 @@ import {
 import { KabiroSourceClient } from "./kabiro-source-client";
 import { KabiroStatusBar } from "./kabiro-status-bar";
 import { KabiroWorkspaceFileSearch } from "./kabiro-workspace-file-search";
-import { KabiroWorkspaceFiles, KabiroWorkspaceFileContribution } from "./kabiro-workspace-files";
+import { KabiroWorkspaceFileContribution, KabiroWorkspaceFiles } from "./kabiro-workspace-files";
 import { KabiroWorkspaceLabels } from "./kabiro-workspace-labels";
-import { KabiroWorkspaceNavigator } from "./kabiro-workspace-navigator";
+import { KabiroWorkspaceNavigator, KabiroWorkspaceTree } from "./kabiro-workspace-navigator";
 import { KabiroWorkspaceSearch } from "./kabiro-workspace-search";
 import { KabiroWorkspaceSelection } from "./kabiro-workspace-selection";
-import { KabiroWorkspaceTree } from "./kabiro-workspace-tree";
 import { KabiroWorkspaceWidget } from "./kabiro-workspace-widget";
 import { KabiroWriterContribution } from "./kabiro-writer";
 import "./kabiro-ide.css";

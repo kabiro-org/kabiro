@@ -1,3 +1,7 @@
+import { ModelExecutionBoundError, modelExecutionBound } from "../../shared/model-execution-bound";
+
+export { ModelExecutionBoundError, modelExecutionBound };
+
 // These are native Mastra controls, shared by our four inference adapters.
 // A lost request is never retried by the SDK or an error processor.
 export const nativeAgentPolicy = {
@@ -5,26 +9,6 @@ export const nativeAgentPolicy = {
   errorProcessorDefaults: false,
   maxProcessorRetries: 0,
 } as const;
-
-export class ModelExecutionBoundError extends Error {
-  constructor(bound: "input" | "requests") {
-    super(`Model ${bound} bound reached. No additional provider request was started.`);
-    this.name = "ModelExecutionBoundError";
-  }
-}
-
-export function modelExecutionBound(cause: unknown): "input" | "requests" | undefined {
-  let current = cause;
-  for (let depth = 0; depth < 8 && current && typeof current === "object"; depth++) {
-    const record = current as Record<string, unknown>;
-    if (record["name"] === "ModelExecutionBoundError" && typeof record["message"] === "string") {
-      if (record["message"].startsWith("Model input bound reached.")) return "input";
-      if (record["message"].startsWith("Model requests bound reached.")) return "requests";
-    }
-    current = record["cause"];
-  }
-  return undefined;
-}
 
 export function nativeInputSize(input: {
   messages: readonly unknown[];

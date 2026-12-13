@@ -1,5 +1,6 @@
-import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { APIRequestContext, APIResponse, Page, Route } from "@playwright/test";
 import {
   decodeResponse as decodeNativeResponse,
@@ -14,238 +15,48 @@ import type {
 import { createServerFunctionEndpoint } from "../../apps/kabiro/src/platform/server-functions/endpoint";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 
-const serviceFunctions = {
-  repositoryMirrors: {
-    getRepositoryMirrorProjects: "projects",
-    getRepositoryMirrors: "get",
-    createRepositoryMirror: "create",
-    removeRepositoryMirror: "remove",
-    syncRepositoryMirrors: "sync",
-    acknowledgeRepositoryMirrorOperation: "acknowledge",
-  },
-  learning: {
-    getLearning: "get",
-    saveLearning: "set",
-    decideLearning: "decide",
-    rollbackLearning: "rollback",
-    reviewLearningNow: "reviewNow",
-  },
-  inbox: {
-    getInbox: "list",
-    getAttentionPeople: "people",
-    getTicketAttention: "ticket",
-    setTicketResponsibility: "responsibility",
-    setTicketFollowing: "follow",
-    markInboxItem: "receipt",
-  },
-  runtime: {
-    startPersonalWorkspace: "startPersonal",
-    startTicketWorkspace: "startTicket",
-    stopRuntimeAttempt: "stop",
-    cancelChange: "cancelChange",
-    getChanges: "changes",
-    getRuntimeAttempts: "attempts",
-    getProjectPreviews: "previews",
-    getProjectLifecycle: "projectLifecycle",
-    ensureStaging: "ensureStaging",
-  },
-  agent: {
-    getAgentView: "get",
-    getAgentActivity: "activity",
-    startCoding: "start",
-    stopCoding: "stop",
-    sendCodingPrompt: "prompt",
-    requestCodingChanges: "requestChanges",
-  },
-  conversations: {
-    getConversation: "get",
-    sendConversationMessage: "message",
-    observeConversationTurn: "observe",
-    answerConversationQuestion: "answer",
-    confirmEpicProposal: "confirmEpic",
-  },
-  delivery: {
-    getDelivery: "get",
-    approveDelivery: "approve",
-    retryCandidateReview: "retryReview",
-    retryStagingPromotion: "retryPromotion",
-    resumeVerification: "resumeChecks",
-  },
-  projects: {
-    getProjects: "list",
-    registerProject: "register",
-  },
-  tickets: {
-    getTicketDetail: "detail",
-    saveTicketDocument: "save",
-    saveTicketTechnicalDesign: "saveTechnicalDesign",
-    createTicketFollowUp: "followUp",
-    trashTicket: "trash",
-    restoreTicket: "restore",
-    implementTicket: "implement",
-  },
-  knowledge: {
-    getKnowledgeGeneration: "generation",
-    generateKnowledge: "generate",
-    saveKnowledgePage: "save",
-    archiveKnowledgePage: "archive",
-    restoreKnowledgePage: "restore",
-    getKnowledgeSources: "sources",
-    getKnowledgeHistory: "history",
-    searchKnowledge: "search",
-    getRepositoryDocuments: "documents",
-    getRepositoryDocument: "document",
-  },
-  workspaces: {
-    getWorkspaceSource: "getSource",
-    ensureWorkspaceSource: "ensureSource",
-    ensurePersonalSource: "ensurePersonalSource",
-    ensureChangeSource: "ensureChangeSource",
-    getDeveloperIDE: "getEditor",
-    ensureDeveloperIDE: "ensureEditor",
-    replyPersonalCodingForm: "replyPersonalCodingForm",
-    cancelPersonalCodingForm: "cancelPersonalCodingForm",
-  },
-  attachments: {
-    getAttachmentMetadata: "metadata",
-    beginAttachment: "begin",
-  },
-  review: {
-    getVisualReview: "get",
-    createReviewFeedback: "create",
-    updateReviewFeedback: "update",
-    sendReviewRevision: "send",
-  },
-  projectAgents: {
-    getProjectAgentsStudio: "snapshot",
-    runProjectAgentWorkflow: "runWorkflow",
-    compareProjectAgentPrompt: "comparePrompt",
-    getProjectAgentEvalSummary: "evalSummary",
-  },
-  mcp: {
-    getMCPLibrary: "get",
-    saveMCPDefinition: "save",
-    saveMCPCover: "cover",
-    saveMCPChoice: "choose",
-    connectMCP: "connect",
-    reviewMCPAccess: "review",
-    grantMCPProject: "grant",
-    disconnectMCP: "disconnect",
-  },
-  monitoring: {
-    getProjectMonitoring: "get",
-    saveProjectMonitoring: "save",
-    disableProjectMonitoring: "disable",
-    rotateProjectMonitoring: "rotate",
-  },
-  skills: {
-    getSkillLibrary: "library",
-    getSkillInvocations: "invocations",
-    previewSkillImport: "previewImport",
-    previewRepositorySkill: "previewRepository",
-    saveSkill: "save",
-    saveSkillCover: "cover",
-    saveSkillChoice: "choose",
-    getSkillRevision: "revision",
-    checkSkillSourceUpdate: "sourceUpdate",
-    setSkillPublication: "setPublication",
-  },
-  setup: {
-    getSetupDraft: "draft",
-    beginSetupDraft: "begin",
-    startAnotherSetupDraft: "startAnother",
-    saveSetupDraft: "save",
-    createSetupProject: "create",
-    checkSetupProject: "check",
-    retrySetupProject: "retry",
-    getSetupInspection: "inspection",
-    startSetupInspection: "inspect",
-    confirmSetupInspection: "confirm",
-    stopSetupInspection: "stop",
-    getSetupReadiness: "readiness",
-    retrySetupTask: "retryTask",
-  },
-  bootstrap: {
-    getBootstrap: "get",
-    getModelAvailability: "modelAvailability",
-  },
-  usage: {
-    getUsage: "get",
-    saveUsage: "set",
-    getContractPrices: "rates",
-    saveContractPrices: "setRate",
-  },
-  models: {
-    getModelSettings: "get",
-    saveModelSettings: "set",
-    getProjectModels: "inherited",
-    saveProjectModels: "setProject",
-    savePersonalModels: "setPersonal",
-    getModelConnections: "catalogue",
-    getModelConnection: "connection",
-    saveModelConnection: "saveConnection",
-    adoptDeploymentModelConnection: "adoptDeployment",
-    selectModelRole: "selectRole",
-  },
-  environments: {
-    getEnvironment: "get",
-    saveEnvironment: "save",
-    discardEnvironmentSave: "discard",
-  },
-  releases: {
-    getProjectReleases: "view",
-    publishProjectRelease: "publish",
-    reconcileProjectRelease: "reconcile",
-    createReleaseAccess: "createAccess",
-    rotateReleaseAccess: "rotateAccess",
-    revokeReleaseAccess: "revokeAccess",
-    endProjectPublication: "end",
-  },
-  access: {
-    getSecurityPolicy: "policy",
-    getAuthenticationState: "authentication",
-    getPasswordChangeState: "passwordChange",
-    changeOwnPassword: "changePassword",
-    getSignOutDestination: "signOutDestination",
-    endOwnSessions: "endOwnSessions",
-    getAccounts: "users",
-    createAccount: "createUser",
-    setAccountAccess: "setAccountAccess",
-    endAccountSessions: "endAccountSessions",
-    getProjectMembers: "members",
-    saveProjectMember: "setMember",
-    removeProjectMember: "removeMember",
-    getIdentityConfiguration: "identityConfiguration",
-    saveIdentityConfiguration: "saveIdentity",
-    activateIdentityConfiguration: "activateIdentity",
-  },
-} as const;
+const serverFunctionsDir = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  "../../apps/kabiro/src/platform/server-functions",
+);
+let cachedServiceFunctions: Record<string, Record<string, string>> | undefined;
+
+// Derive service-method -> server-function mapping directly from authored server-function modules.
+function serviceFunctionsMap(): Record<string, Record<string, string>> {
+  if (cachedServiceFunctions) return cachedServiceFunctions;
+  const map: Record<string, Record<string, string>> = {};
+  const record = (service: string, fnName: string, method: string) => {
+    let entries = map[service];
+    if (!entries) {
+      entries = {};
+      map[service] = entries;
+    }
+    entries[fnName] = method;
+  };
+  for (const file of readdirSync(serverFunctionsDir).sort()) {
+    if (
+      !file.endsWith(".ts") ||
+      file.endsWith(".test.ts") ||
+      /(?:context|entry|endpoint|result|shared-reads|client-transport)\.ts$/.test(file)
+    )
+      continue;
+    const source = readFileSync(resolve(serverFunctionsDir, file), "utf8");
+    for (const block of source.split(/(?=^export const \w+\s*=\s*createServerFn)/m).slice(1)) {
+      const fnName = /^export const (\w+)/.exec(block)?.[1];
+      if (!fnName) continue;
+      if (/\bcontext\.readBootstrap\s*\(/.test(block)) record("bootstrap", fnName, "get");
+      for (const [, service, method] of block.matchAll(/\bcontext\.(\w+)\??\.(\w+)\b/g)) {
+        if (service && method) record(service, fnName, method);
+      }
+    }
+  }
+  cachedServiceFunctions = map;
+  return map;
+}
 
 type ServiceDoubles = { [K in keyof KabiroServices]?: Partial<KabiroServices[K]> };
-type Functions = typeof import("../../apps/kabiro/src/platform/server-functions/releases") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/repository-mirrors") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/learning") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/inbox") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/models") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/runtime") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/agent") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/conversations") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/tickets") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/projects") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/delivery") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/knowledge") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/workspaces") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/personal-coding") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/attachments") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/review") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/mcp") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/monitoring") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/skills") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/setup") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/bootstrap") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/access") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/environments") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/usage");
+type Functions =
+  typeof import("../../apps/kabiro/src/platform/server-functions/entry").kabiroFunctions;
 type FunctionName = {
   [K in keyof Functions]: Functions[K] extends (...args: never[]) => unknown ? K : never;
 }[keyof Functions];
@@ -294,8 +105,9 @@ export async function compiledKabiroEndpoint(
 // UI fixtures use the actual compiled functions and wire encoder, injecting
 // only service doubles. Unspecified functions go to the real owned server.
 function controlledFunctionNames(services: ServiceDoubles) {
+  const serviceFunctions = serviceFunctionsMap();
   for (const [service, double] of Object.entries(services)) {
-    const functions = serviceFunctions[service as keyof typeof serviceFunctions];
+    const functions = serviceFunctions[service];
     const mapped = new Set<string>(Object.values(functions ?? {}));
     const missing = Object.keys(double ?? {}).find((method) => !mapped.has(method));
     if (missing)

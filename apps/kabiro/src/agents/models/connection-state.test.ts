@@ -11,6 +11,7 @@ import {
   isProbingRole,
   nextPendingAdoption,
   nextPendingCheck,
+  patchConnectionForm,
   startEditingConnection,
   upsertCatalogueConnection,
 } from "./connection-state";
@@ -21,7 +22,6 @@ const sample: ModelConnectionView = {
   provider: "openai",
   endpoint: "https://my-resource.openai.azure.com/openai/v1",
   configured: true,
-  pendingCommandID: null,
 };
 
 test("connectionLabel, lock state, probing role, and role access status", () => {
@@ -38,19 +38,23 @@ test("connectionLabel, lock state, probing role, and role access status", () => 
     endpoint: null,
     apiKey: "secret",
   };
+  const editingWithPending = {
+    kind: "editing" as const,
+    target: sample,
+    provider: "openai" as const,
+    apiKey: "",
+    endpoint: "",
+    pendingSave,
+  };
   expect([
     editing.kind,
     isConnectionFormLocked(editing),
     isConnectionFormLocked({ kind: "viewing", saved: true }),
-    isConnectionFormLocked({
-      kind: "editing",
-      target: sample,
-      provider: "openai",
-      apiKey: "",
-      endpoint: "",
-      pendingSave,
-    }),
-  ]).toEqual(["editing", false, false, true]);
+    isConnectionFormLocked(editingWithPending),
+    isConnectionFormLocked({ ...editingWithPending, kind: "saving" }),
+  ]).toEqual(["editing", false, false, false, true]);
+  const patched = patchConnectionForm(editingWithPending, { apiKey: "new-key" });
+  expect(patched).toMatchObject({ kind: "editing", apiKey: "new-key", pendingSave: undefined });
   const probe = { kind: "probing" as const, role: "build" as const, abort: new AbortController() };
   expect([
     isProbingRole(probe, "build"),

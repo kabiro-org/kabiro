@@ -57,7 +57,7 @@ export function WorkspaceHistoricalRevision(props: {
               disabled={props.restoring || props.dirty}
               onClick={() => props.onRestore(props.revision)}
             >
-              {t("knowledge.wikiRestoreVersion")}
+              {t("common.restoreVersion")}
             </button>
           </Show>
         </WorkspaceActionBar>

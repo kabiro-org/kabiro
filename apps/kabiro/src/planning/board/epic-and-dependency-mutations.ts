@@ -2,12 +2,13 @@ import { and, eq, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import { epic, ticket, ticketDependency } from "#db/schema";
-import { dependencyWouldCycle, epicParentWouldCycle } from "#domain/ticket";
+import { hasParentCycle } from "#domain/schema-primitives";
+import { dependencyWouldCycle } from "#domain/ticket";
 import { CommandError } from "../../shared/command-error";
-import {
+import type {
   createEpicInput,
-  type PlanningDependency,
-  type PlanningEpic,
+  PlanningDependency,
+  PlanningEpic,
   ticketDependencyInput,
   updateEpicInput,
 } from "./contracts";
@@ -45,7 +46,7 @@ async function assertValidEpicParent(
   if (!epics.some((row) => row.id === parentId)) {
     throw new CommandError("not-found", "Parent Epic not found");
   }
-  if (epicId && epicParentWouldCycle(epics, epicId, parentId)) {
+  if (epicId && hasParentCycle(epics, epicId, parentId)) {
     throw new CommandError("conflict", "Epic hierarchy cannot contain a cycle");
   }
 }
@@ -53,9 +54,8 @@ async function assertValidEpicParent(
 export async function createEpic(
   tx: PlanningTransaction,
   userID: string,
-  rawArgs: z.input<typeof createEpicInput>,
+  args: z.output<typeof createEpicInput>,
 ): Promise<PlanningEpic> {
-  const args = createEpicInput.parse(rawArgs);
   await requireProjectAccess(tx, userID, args.projectId);
   const lockedProject = await tx.execute(
     sql`SELECT id FROM kabiro.project WHERE id = ${args.projectId}::uuid FOR UPDATE`,
@@ -74,9 +74,8 @@ export async function createEpic(
 export async function updateEpic(
   tx: PlanningTransaction,
   userID: string,
-  rawArgs: z.input<typeof updateEpicInput>,
+  args: z.output<typeof updateEpicInput>,
 ): Promise<PlanningEpic> {
-  const args = updateEpicInput.parse(rawArgs);
   await requireProjectAccess(tx, userID, args.projectId);
   await tx.execute(
     sql`SELECT id FROM kabiro.project WHERE id = ${args.projectId}::uuid FOR UPDATE`,
@@ -116,9 +115,8 @@ export async function updateEpic(
 export async function addTicketDependency(
   tx: PlanningTransaction,
   userID: string,
-  rawArgs: z.input<typeof ticketDependencyInput>,
+  args: z.output<typeof ticketDependencyInput>,
 ): Promise<{ dependency: PlanningDependency; version: number }> {
-  const args = ticketDependencyInput.parse(rawArgs);
   await requireProjectAccess(tx, userID, args.projectId);
   await lockTicketForDependency(tx, args.projectId, args.ticketId, args.expectedVersion);
   const [target] = await tx
@@ -190,9 +188,8 @@ export async function addTicketDependency(
 export async function removeTicketDependency(
   tx: PlanningTransaction,
   userID: string,
-  rawArgs: z.input<typeof ticketDependencyInput>,
+  args: z.output<typeof ticketDependencyInput>,
 ): Promise<{ ticketId: string; prerequisiteId: string; version: number }> {
-  const args = ticketDependencyInput.parse(rawArgs);
   await requireProjectAccess(tx, userID, args.projectId);
   await lockTicketForDependency(tx, args.projectId, args.ticketId, args.expectedVersion);
   const removed = await tx

@@ -17,7 +17,7 @@ import (
 // Read the admitted Source, never checkout claims supplied by a Browser Actor.
 // The caller owns native Source authority.
 // Only fixed, hardened Git queries run here; no Docker or checkout mutation.
-func readBrowserCheckoutContext(ctx context.Context, assignment Assignment, scope browser.RuntimeRequest, app string) (*browser.InspectionContext, error) {
+func readBrowserCheckoutContext(ctx context.Context, assignment protocol.Assignment, scope browser.RuntimeRequest, app string) (*browser.InspectionContext, error) {
 	workspace := assignment.WorkspaceFolder
 	if workspace == "" || !filepath.IsAbs(workspace) || filepath.Clean(workspace) != workspace {
 		return nil, errors.New("browser checkout context is unavailable")
@@ -38,8 +38,8 @@ func readBrowserCheckoutContext(ctx context.Context, assignment Assignment, scop
 	}
 	read := func(arguments ...string) ([]byte, error) {
 		command := gitops.HardenedGitCommand(ctx, workspace, nil, append([]string{"--no-optional-locks"}, arguments...)...)
-		var output browser.BoundedOutput
-		command.Stdout, command.Stderr = &output, io.Discard
+		output := browser.NewBoundedOutput()
+		command.Stdout, command.Stderr = output, io.Discard
 		if err := command.Run(); err != nil {
 			return nil, err
 		}

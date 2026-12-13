@@ -187,7 +187,7 @@ Map user actions directly to their owning code and focused regression checks (co
 | Manage access or register a Project | [Access](apps/kabiro/src/platform/access/controller.ts), [Projects](apps/kabiro/src/planning/projects/service.ts) | `bun run test:controllers project-registration-authority project-access` |
 | Save requirements & Implement exact revision | [Ticket documents](apps/kabiro/src/coding/change/document.ts), [Change admission](apps/kabiro/src/coding/change/controller.ts) | `bun run test:controllers change-document-drizzle implementation-admission technical-planning` |
 | Create Ticket, switch Projects, retain edits | [Desktop commands](apps/kabiro/src/app/desktop/kabiro-workspace-commands.ts), [Ticket editor](apps/kabiro/src/planning/tickets/ticket-workspace.tsx) | `bun run test:browser requirements-entry.spec.ts ticket-autosave-ack.spec.ts board-navigation.spec.ts` |
-| Open Source, IDE, or Workspace | [Workspace](apps/kabiro/src/coding/workspace/service.ts) | `bun run test:controllers developer-ide workspace-commands`; native profile in [deploy/substrate/README.md](deploy/substrate/README.md) |
+| Open Source, IDE, or Workspace | [Workspace](apps/kabiro/src/coding/workspace/api.ts) | `bun run test:controllers developer-ide workspace-commands`; native profile in [deploy/substrate/README.md](deploy/substrate/README.md) |
 | Start Coding or Stop admitted work | [Coding](apps/kabiro/src/agents/agent/controller.ts) | `bun run test:controllers implementation-admission`; `bun run test:native substrate-coding-stop` |
 | Verify, review & deliver a candidate | [Delivery](apps/kabiro/src/coding/delivery/controller.ts), [Review](apps/kabiro/src/agents/agent/candidate-review.ts) | `bun run test:controllers candidate-review-delivery delivery-controller-drizzle parallel-delivery` |
 | Generate or update the Wiki | [Knowledge](apps/kabiro/src/planning/knowledge/generation-workflow.ts) | `bun run test:unit plan-coverage generation-speed`; `bun run test:controllers wiki-generation wiki-authoring wiki-lifecycle` |
@@ -196,7 +196,7 @@ Map user actions directly to their owning code and focused regression checks (co
 
 ## Install
 
-Install official Substrate v1.0.1 on a dedicated **gVisor** runtime worker node pool (see [deploy/substrate/worker-pool.yaml](deploy/substrate/worker-pool.yaml); on Azure AKS use **Kubernetes >= 1.37** for native `PodCertificateRequest` and `ClusterTrustBundle` APIs), then deploy Kabiro with a single `domain` and Substrate credentials in `private-values.yaml`:
+Install official Substrate v1.0.1 on a dedicated **microVM** runtime worker node pool (or **gVisor** on non-KVM / local Kind clusters; see [deploy/substrate/worker-pool.yaml](deploy/substrate/worker-pool.yaml); on Azure AKS use **Kubernetes >= 1.37** for native `PodCertificateRequest` and `ClusterTrustBundle` APIs), then deploy Kabiro with a single `domain` and Substrate credentials in `private-values.yaml`:
 
 ```sh
 mise exec -- kubectl create namespace kabiro

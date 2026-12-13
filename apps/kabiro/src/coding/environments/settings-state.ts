@@ -21,12 +21,10 @@ export type EnvironmentPhase =
   | { kind: "load-error"; message: string }
   | {
       kind: "ready";
-      pendingRetry?: EnvironmentWrite | undefined;
       notice?: string | undefined;
       error?: string | undefined;
     }
-  | { kind: "saving"; retry: EnvironmentWrite }
-  | { kind: "discarding"; pendingRetry?: EnvironmentWrite | undefined };
+  | { kind: "saving" };
 
 export type VariableEditorState =
   | { kind: "idle" }
@@ -61,13 +59,7 @@ export function defaultVariableFilters(open = false): VariableFilters {
 }
 
 export function isEnvironmentBusy(phase: EnvironmentPhase): boolean {
-  return phase.kind === "loading" || phase.kind === "saving" || phase.kind === "discarding";
-}
-
-export function pendingEnvironmentRetry(phase: EnvironmentPhase): EnvironmentWrite | undefined {
-  if (phase.kind === "saving") return phase.retry;
-  if (phase.kind === "ready" || phase.kind === "discarding") return phase.pendingRetry;
-  return undefined;
+  return phase.kind === "loading" || phase.kind === "saving";
 }
 
 export function environmentError(phase: EnvironmentPhase): string {

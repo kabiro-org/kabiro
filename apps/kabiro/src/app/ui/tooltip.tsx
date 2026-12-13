@@ -35,71 +35,14 @@ function tooltipTargetFrom(node: EventTarget | null): HTMLElement | null {
   return text ? match : null;
 }
 
-function removeDescribedByToken(el: HTMLElement | null, id: string) {
+function updateDescribedBy(el: HTMLElement | null, id: string, add: boolean) {
   if (!el) return;
   const tokens = (el.getAttribute("aria-describedby") ?? "")
     .split(/\s+/)
     .filter((token) => token && token !== id);
+  if (add) tokens.push(id);
   if (tokens.length > 0) el.setAttribute("aria-describedby", tokens.join(" "));
   else el.removeAttribute("aria-describedby");
-}
-
-function addDescribedByToken(el: HTMLElement, id: string) {
-  const tokens = (el.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean);
-  if (!tokens.includes(id)) tokens.push(id);
-  el.setAttribute("aria-describedby", tokens.join(" "));
-}
-
-function createDescribedByManager(tooltipId: string) {
-  let describedElement: HTMLElement | null = null;
-  return {
-    clear() {
-      removeDescribedByToken(describedElement, tooltipId);
-      describedElement = null;
-    },
-    set(el: HTMLElement) {
-      if (describedElement === el) return;
-      removeDescribedByToken(describedElement, tooltipId);
-      describedElement = el;
-      addDescribedByToken(el, tooltipId);
-    },
-  };
-}
-
-function bindTooltipGlobalListeners(handlers: {
-  onPointerOver: (event: PointerEvent) => void;
-  onPointerMove: (event: PointerEvent) => void;
-  onPointerOut: (event: PointerEvent) => void;
-  onImmediateDismiss: () => void;
-  onFocusIn: (event: FocusEvent) => void;
-  onFocusOut: () => void;
-  onKeyDown: (event: KeyboardEvent) => void;
-  onScroll: (event: Event) => void;
-  onCleanup: () => void;
-}) {
-  document.addEventListener("pointerover", handlers.onPointerOver, true);
-  document.addEventListener("pointermove", handlers.onPointerMove, true);
-  document.addEventListener("pointerout", handlers.onPointerOut, true);
-  document.addEventListener("pointerdown", handlers.onImmediateDismiss, true);
-  document.addEventListener("focusin", handlers.onFocusIn, true);
-  document.addEventListener("focusout", handlers.onFocusOut, true);
-  document.addEventListener("keydown", handlers.onKeyDown, true);
-  window.addEventListener("scroll", handlers.onScroll, true);
-  window.addEventListener("resize", handlers.onImmediateDismiss);
-  window.addEventListener("blur", handlers.onImmediateDismiss);
-  return () => {
-    handlers.onCleanup();
-    document.removeEventListener("pointerover", handlers.onPointerOver, true);
-    document.removeEventListener("pointermove", handlers.onPointerMove, true);
-    document.removeEventListener("pointerout", handlers.onPointerOut, true);
-    document.removeEventListener("pointerdown", handlers.onImmediateDismiss, true);
-    document.removeEventListener("focusin", handlers.onFocusIn, true);
-    document.removeEventListener("focusout", handlers.onFocusOut, true);
-    document.removeEventListener("keydown", handlers.onKeyDown, true);
-    window.removeEventListener("scroll", handlers.onScroll, true);
-    window.removeEventListener("resize", handlers.onImmediateDismiss);
-    window.removeEventListener("blur", handlers.onImmediateDismiss);
-  };
 }
 
 /**
@@ -110,9 +53,9 @@ function bindTooltipGlobalListeners(handlers: {
  */
 export function SmartTooltipHost() {
   const tooltipId = `kabiro-smart-tooltip-${createUniqueId()}`;
-  const describedBy = createDescribedByManager(tooltipId);
   const [active, setActive] = createSignal<ActiveTooltip | null>(null);
   let tooltipEl: HTMLDivElement | undefined;
+  let describedElement: HTMLElement | null = null;
   let pendingTimer: ReturnType<typeof setTimeout> | undefined;
   let exitTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingTarget: HTMLElement | null = null;
@@ -122,31 +65,49 @@ export function SmartTooltipHost() {
   let shownAnchorLeft = 0;
   let warmup: TooltipWarmupState = { active: false, lastHiddenAt: 0 };
 
+  function setDescribedBy(el: HTMLElement | null) {
+    if (describedElement === el) return;
+    updateDescribedBy(describedElement, tooltipId, false);
+    describedElement = el;
+    updateDescribedBy(el, tooltipId, true);
+  }
+
   function anchorModeOf(element: HTMLElement): TooltipAnchorMode {
     return element.getAttribute("data-tip-anchor") === "pointer" ? "pointer" : "edge";
   }
 
-  function clearTimer() {
-    if (pendingTimer !== undefined) {
-      clearTimeout(pendingTimer);
-      pendingTimer = undefined;
-    }
+  function placeFor(
+    element: HTMLElement,
+    size: { width: number; height: number },
+    anchor = element.getBoundingClientRect(),
+  ) {
+    return computeTooltipPlacement(
+      anchor,
+      size,
+      { width: window.innerWidth, height: window.innerHeight },
+      8,
+      8,
+      { anchorMode: anchorModeOf(element), pointerY: activePointerY },
+    );
+  }
+
+  function clearPending() {
+    clearTimeout(pendingTimer);
+    pendingTimer = undefined;
     pendingTarget = null;
     pendingPointerY = undefined;
   }
 
-  function clearExitTimer() {
-    if (exitTimer !== undefined) {
-      clearTimeout(exitTimer);
-      exitTimer = undefined;
-    }
+  function clearExit() {
+    clearTimeout(exitTimer);
+    exitTimer = undefined;
   }
 
   function hide(recordWarmup = true) {
-    clearTimer();
-    clearExitTimer();
+    clearPending();
+    clearExit();
     activePointerY = undefined;
-    describedBy.clear();
+    setDescribedBy(null);
     if (warmup.active && recordWarmup) {
       warmup = { active: false, lastHiddenAt: Date.now() };
     } else if (!recordWarmup) {
@@ -156,9 +117,8 @@ export function SmartTooltipHost() {
   }
 
   function scheduleHide(recordWarmup = true) {
-    clearTimer();
-    if (!active()) return;
-    if (exitTimer !== undefined) return;
+    clearPending();
+    if (!active() || exitTimer !== undefined) return;
     exitTimer = setTimeout(() => {
       exitTimer = undefined;
       hide(recordWarmup);
@@ -166,76 +126,51 @@ export function SmartTooltipHost() {
   }
 
   function showFor(element: HTMLElement, instant: boolean, pointerY?: number) {
-    clearExitTimer();
-    if (!element.isConnected) {
-      hide(false);
-      return;
-    }
-    const text = element.getAttribute("data-tip")?.trim();
-    if (!text) {
+    clearExit();
+    const text = element.isConnected ? element.getAttribute("data-tip")?.trim() : "";
+    const anchor = text ? element.getBoundingClientRect() : undefined;
+    if (!text || !anchor || (anchor.width === 0 && anchor.height === 0)) {
       hide(false);
       return;
     }
     const shortcuts = parseShortcuts(element.getAttribute("data-tip-kbd"));
-    const anchor = element.getBoundingClientRect();
-    if (anchor.width === 0 && anchor.height === 0) {
-      hide(false);
-      return;
-    }
-    const anchorMode = anchorModeOf(element);
-    activePointerY = anchorMode === "pointer" ? pointerY : undefined;
+    activePointerY = anchorModeOf(element) === "pointer" ? pointerY : undefined;
     shownAnchorTop = anchor.top;
     shownAnchorLeft = anchor.left;
     warmup = { active: true, lastHiddenAt: 0 };
-    const initial = computeTooltipPlacement(
-      anchor,
-      { width: Math.min(260, text.length * 7 + shortcuts.length * 24 + 24), height: 28 },
-      { width: window.innerWidth, height: window.innerHeight },
-      8,
-      8,
-      { anchorMode, pointerY: activePointerY },
-    );
-    describedBy.set(element);
-    setActive({
+    const initial = placeFor(
       element,
-      text,
-      shortcuts,
-      left: initial.left,
-      top: initial.top,
-      side: initial.side,
-      instant,
-    });
+      { width: Math.min(260, text.length * 7 + shortcuts.length * 24 + 24), height: 28 },
+      anchor,
+    );
+    setDescribedBy(element);
+    setActive({ element, text, shortcuts, ...initial, instant });
     queueMicrotask(() => {
       if (!tooltipEl || !element.isConnected || active()?.element !== element) return;
       const measuredRect = element.getBoundingClientRect();
       shownAnchorTop = measuredRect.top;
       shownAnchorLeft = measuredRect.left;
-      const measured = computeTooltipPlacement(
-        measuredRect,
+      const measured = placeFor(
+        element,
         { width: tooltipEl.offsetWidth, height: tooltipEl.offsetHeight },
-        { width: window.innerWidth, height: window.innerHeight },
-        8,
-        8,
-        { anchorMode: anchorModeOf(element), pointerY: activePointerY },
+        measuredRect,
       );
       setActive((current) =>
-        current && current.element === element
-          ? { ...current, left: measured.left, top: measured.top, side: measured.side }
-          : current,
+        current?.element === element ? { ...current, ...measured } : current,
       );
     });
   }
 
   function scheduleShow(element: HTMLElement, pointerY?: number) {
-    clearExitTimer();
+    clearExit();
     if (active()?.element === element) return;
     if (pendingTarget === element) {
       if (pointerY !== undefined) pendingPointerY = pointerY;
       return;
     }
-    clearTimer();
-    const speedAttr = element.getAttribute("data-tip-speed");
-    const speed: TooltipSpeed = speedAttr === "quick" ? "quick" : "normal";
+    clearPending();
+    const speed: TooltipSpeed =
+      element.getAttribute("data-tip-speed") === "quick" ? "quick" : "normal";
     const delay = resolveTooltipDelay(warmup, speed, Date.now());
     if (delay === 0) {
       showFor(element, true, pointerY);
@@ -246,124 +181,141 @@ export function SmartTooltipHost() {
     pendingTimer = setTimeout(() => {
       const target = pendingTarget;
       const savedPointerY = pendingPointerY;
-      pendingTimer = undefined;
-      pendingTarget = null;
-      pendingPointerY = undefined;
+      clearPending();
       if (target) showFor(target, false, savedPointerY);
     }, delay);
   }
 
   onSettled(() => {
-    const onPointerOver = (event: PointerEvent) => {
-      if (event.pointerType === "touch") return;
-      const target = tooltipTargetFrom(event.target);
-      if (!target) {
-        if (active() || pendingTarget) scheduleHide(true);
-        return;
-      }
-      scheduleShow(target, event.clientY);
-    };
-
-    const onPointerMove = (event: PointerEvent) => {
-      if (event.pointerType === "touch") return;
-      if (pendingTarget && anchorModeOf(pendingTarget) === "pointer") {
-        pendingPointerY = event.clientY;
-        return;
-      }
-      const current = active();
-      if (!current || !tooltipEl || anchorModeOf(current.element) !== "pointer") return;
-      activePointerY = event.clientY;
-      const measured = computeTooltipPlacement(
-        current.element.getBoundingClientRect(),
-        { width: tooltipEl.offsetWidth, height: tooltipEl.offsetHeight },
-        { width: window.innerWidth, height: window.innerHeight },
-        8,
-        8,
-        { anchorMode: "pointer", pointerY: activePointerY },
-      );
-      if (
-        measured.left !== current.left ||
-        measured.top !== current.top ||
-        measured.side !== current.side
-      ) {
-        setActive((prev) =>
-          prev && prev.element === current.element
-            ? { ...prev, left: measured.left, top: measured.top, side: measured.side }
-            : prev,
-        );
-      }
-    };
-
-    const onPointerOut = (event: PointerEvent) => {
-      if (event.pointerType === "touch") return;
-      const current = active()?.element ?? pendingTarget;
-      if (!current) return;
-      const related = event.relatedTarget;
-      if (related instanceof Node && current.contains(related)) return;
-      const next = tooltipTargetFrom(related);
-      if (next) {
-        scheduleShow(next, event.clientY);
-        return;
-      }
-      scheduleHide(true);
-    };
-
-    const onFocusIn = (event: FocusEvent) => {
-      const target = tooltipTargetFrom(event.target);
-      if (!target) return;
-      // Show on keyboard focus-visible, not after a pointer click.
-      try {
-        if (!target.matches(":focus-visible")) return;
-      } catch {
-        return;
-      }
-      scheduleShow(target, undefined);
-    };
-
-    const onFocusOut = () => {
-      if (active() || pendingTarget) hide(false);
-    };
-
+    const controller = new AbortController();
+    const capture = { capture: true, signal: controller.signal };
     const onImmediateDismiss = () => hide(false);
-    const onScroll = (event: Event) => {
-      const current = active();
-      if (!current) {
-        if (pendingTarget) hide(false);
-        return;
-      }
-      const scrollTarget = event.target;
-      if (
-        scrollTarget instanceof Node &&
-        scrollTarget !== document &&
-        !scrollTarget.contains(current.element)
-      ) {
-        return;
-      }
-      const rect = current.element.getBoundingClientRect();
-      if (Math.abs(rect.top - shownAnchorTop) < 4 && Math.abs(rect.left - shownAnchorLeft) < 4) {
-        return;
-      }
-      hide(false);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") hide(false);
-    };
 
-    return bindTooltipGlobalListeners({
-      onPointerOver,
-      onPointerMove,
-      onPointerOut,
-      onImmediateDismiss,
-      onFocusIn,
-      onFocusOut,
-      onKeyDown,
-      onScroll,
-      onCleanup: () => {
-        clearTimer();
-        clearExitTimer();
-        describedBy.clear();
+    document.addEventListener(
+      "pointerover",
+      (event: PointerEvent) => {
+        if (event.pointerType === "touch") return;
+        const target = tooltipTargetFrom(event.target);
+        if (!target) {
+          if (active() || pendingTarget) scheduleHide(true);
+          return;
+        }
+        scheduleShow(target, event.clientY);
       },
-    });
+      capture,
+    );
+
+    document.addEventListener(
+      "pointermove",
+      (event: PointerEvent) => {
+        if (event.pointerType === "touch") return;
+        if (pendingTarget && anchorModeOf(pendingTarget) === "pointer") {
+          pendingPointerY = event.clientY;
+          return;
+        }
+        const current = active();
+        if (!current || !tooltipEl || anchorModeOf(current.element) !== "pointer") return;
+        activePointerY = event.clientY;
+        const measured = placeFor(current.element, {
+          width: tooltipEl.offsetWidth,
+          height: tooltipEl.offsetHeight,
+        });
+        if (
+          measured.left !== current.left ||
+          measured.top !== current.top ||
+          measured.side !== current.side
+        ) {
+          setActive((prev) =>
+            prev?.element === current.element ? { ...prev, ...measured } : prev,
+          );
+        }
+      },
+      capture,
+    );
+
+    document.addEventListener(
+      "pointerout",
+      (event: PointerEvent) => {
+        if (event.pointerType === "touch") return;
+        const current = active()?.element ?? pendingTarget;
+        if (!current) return;
+        const related = event.relatedTarget;
+        if (related instanceof Node && current.contains(related)) return;
+        const next = tooltipTargetFrom(related);
+        if (next) scheduleShow(next, event.clientY);
+        else scheduleHide(true);
+      },
+      capture,
+    );
+
+    document.addEventListener("pointerdown", onImmediateDismiss, capture);
+
+    document.addEventListener(
+      "focusin",
+      (event: FocusEvent) => {
+        const target = tooltipTargetFrom(event.target);
+        if (!target) return;
+        // Show on keyboard focus-visible, not after a pointer click.
+        try {
+          if (!target.matches(":focus-visible")) return;
+        } catch {
+          return;
+        }
+        scheduleShow(target, undefined);
+      },
+      capture,
+    );
+
+    document.addEventListener(
+      "focusout",
+      () => {
+        if (active() || pendingTarget) hide(false);
+      },
+      capture,
+    );
+
+    document.addEventListener(
+      "keydown",
+      (event: KeyboardEvent) => {
+        if (event.key === "Escape") hide(false);
+      },
+      capture,
+    );
+
+    window.addEventListener(
+      "scroll",
+      (event: Event) => {
+        const current = active();
+        if (!current) {
+          if (pendingTarget) hide(false);
+          return;
+        }
+        const scrollTarget = event.target;
+        if (
+          scrollTarget instanceof Node &&
+          scrollTarget !== document &&
+          !scrollTarget.contains(current.element)
+        ) {
+          return;
+        }
+        const rect = current.element.getBoundingClientRect();
+        if (Math.abs(rect.top - shownAnchorTop) < 4 && Math.abs(rect.left - shownAnchorLeft) < 4) {
+          return;
+        }
+        hide(false);
+      },
+      capture,
+    );
+
+    window.addEventListener("resize", onImmediateDismiss, { signal: controller.signal });
+    window.addEventListener("blur", onImmediateDismiss, { signal: controller.signal });
+
+    return () => {
+      controller.abort();
+      clearPending();
+      clearExit();
+      setDescribedBy(null);
+    };
   });
 
   return (

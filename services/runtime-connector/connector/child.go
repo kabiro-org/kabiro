@@ -9,6 +9,14 @@ import (
 	"os"
 	"sync"
 	"time"
+	"kabiro.dev/services/runtime-connector/internal/commands"
+	"kabiro.dev/services/runtime-connector/internal/containerfiles"
+	"kabiro.dev/services/runtime-connector/internal/control"
+	"kabiro.dev/services/runtime-connector/internal/language"
+	"kabiro.dev/services/runtime-connector/internal/processes"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/sshserver"
+	"kabiro.dev/services/runtime-connector/internal/terminal"
 )
 
 var errActorForked = errors.New("native Actor identity changed")
@@ -16,91 +24,92 @@ var errActorForked = errors.New("native Actor identity changed")
 type childOptions struct {
 	preparation  *nativeProjectPreparation
 	readActorUID func() (string, error)
-	onFork       func(ctx context.Context, newUID string) (Assignment, string, error)
+	onFork       func(ctx context.Context, newUID string) (protocol.Assignment, string, error)
 }
 
 type childRuntime struct {
 	ctx            context.Context
 	mu             sync.RWMutex
-	assignment     Assignment
+	assignment     protocol.Assignment
 	epochCancel    context.CancelFunc
 	preparation    *nativeProjectPreparation
-	reloadMu       sync.Mutex
-	control        *controlConnection
+	reloadMu       sync.RWMutex
+	control        *control.Connection
 	httpClient     *http.Client
 	streams        map[string]*wsStream
 	httpCancels    map[string]context.CancelFunc
+	lazyStarting   map[string]*lazyStartWaiter
 	agentMutations map[string]bool
 	agentRequests  chan func()
 	agentUncertain bool
 	streamLock     sync.Mutex
 	controlLock    sync.RWMutex
-	processes      *processManager
-	terminals      *terminalManager
-	languages      *languageManager
-	ssh            *sshManager
-	commands       *commandManager
-	files          *containerFileManager
+	processes      *processes.Manager
+	terminals      *terminal.Manager
+	languages      *language.Manager
+	ssh            *sshserver.Manager
+	commands       *commands.Manager
+	files          *containerfiles.Manager
 }
 
-func (runtime *childRuntime) currentAssignment() Assignment {
+func (runtime *childRuntime) currentAssignment() protocol.Assignment {
 	runtime.mu.RLock()
 	assignment := runtime.assignment
 	runtime.mu.RUnlock()
 	return assignment
 }
 
-func (runtime *childRuntime) setAssignment(assignment Assignment) {
+func (runtime *childRuntime) setAssignment(assignment protocol.Assignment) {
 	runtime.mu.Lock()
 	runtime.assignment = assignment
 	runtime.mu.Unlock()
 }
 
-func (runtime *childRuntime) currentProcesses() *processManager {
+func (runtime *childRuntime) currentProcesses() *processes.Manager {
 	runtime.mu.RLock()
-	processes := runtime.processes
+	mgr := runtime.processes
 	runtime.mu.RUnlock()
-	return processes
+	return mgr
 }
 
-func (runtime *childRuntime) currentTerminals() *terminalManager {
+func (runtime *childRuntime) currentTerminals() *terminal.Manager {
 	runtime.mu.RLock()
-	terminals := runtime.terminals
+	mgr := runtime.terminals
 	runtime.mu.RUnlock()
-	return terminals
+	return mgr
 }
 
-func (runtime *childRuntime) currentLanguages() *languageManager {
+func (runtime *childRuntime) currentLanguages() *language.Manager {
 	runtime.mu.RLock()
-	languages := runtime.languages
+	mgr := runtime.languages
 	runtime.mu.RUnlock()
-	return languages
+	return mgr
 }
 
-func (runtime *childRuntime) currentSSH() *sshManager {
+func (runtime *childRuntime) currentSSH() *sshserver.Manager {
 	runtime.mu.RLock()
 	ssh := runtime.ssh
 	runtime.mu.RUnlock()
 	return ssh
 }
 
-func (runtime *childRuntime) currentCommands() *commandManager {
+func (runtime *childRuntime) currentCommands() *commands.Manager {
 	runtime.mu.RLock()
-	commands := runtime.commands
+	mgr := runtime.commands
 	runtime.mu.RUnlock()
-	return commands
+	return mgr
 }
 
-func (runtime *childRuntime) currentFiles() *containerFileManager {
+func (runtime *childRuntime) currentFiles() *containerfiles.Manager {
 	runtime.mu.RLock()
 	files := runtime.files
 	runtime.mu.RUnlock()
 	return files
 }
 
-func (runtime *childRuntime) helloMessage() Message {
+func (runtime *childRuntime) helloMessage() protocol.Message {
 	current := runtime.currentAssignment()
-	message := Message{
+	message := protocol.Message{
 		Type:       "hello",
 		Role:       "child",
 		AttemptID:  current.RuntimeAttemptID,
@@ -113,33 +122,32 @@ func (runtime *childRuntime) helloMessage() Message {
 		message.TerminalBusy = observation.TerminalBusy
 		message.TerminalRevision = observation.TerminalRevision
 	}
-	if commands := runtime.currentCommands(); commands != nil {
-		commandCount := commands.ActiveCount()
+	if cmds := runtime.currentCommands(); cmds != nil {
+		commandCount := cmds.ActiveCount()
 		message.CommandCount = &commandCount
 	}
 	return message
 }
 
-func RunChild(ctx context.Context, assignment Assignment, token string) error {
+func RunChild(ctx context.Context, assignment protocol.Assignment, token string) error {
 	return runChild(ctx, assignment, token, childOptions{})
 }
 
-func runChild(ctx context.Context, assignment Assignment, token string, opts childOptions) error {
+func runChild(ctx context.Context, assignment protocol.Assignment, token string, opts childOptions) error {
 	ctx, cancelChild := context.WithCancel(ctx)
 	defer cancelChild()
 	if token == "" {
 		return errors.New("Kabiro connector token is required")
 	}
-	resetStartupTimings()
-	var backoff reconnectBackoff
-	control := dialInitialControl(ctx, assignment, token, &backoff)
-	if control == nil {
+	var backoff control.Backoff
+	ctrl := dialInitialControl(ctx, assignment, token, &backoff)
+	if ctrl == nil {
 		return nil
 	}
 	fail := func(err error) error {
-		if control != nil {
-			_ = control.Write(Message{Type: "status", Phase: "failed", Error: err.Error()})
-			_ = control.Close()
+		if ctrl != nil {
+			_ = ctrl.Write(protocol.Message{Type: "status", Phase: "failed", Error: err.Error()})
+			_ = ctrl.Close()
 		}
 		return err
 	}
@@ -147,28 +155,22 @@ func runChild(ctx context.Context, assignment Assignment, token string, opts chi
 	if assignment.EnvironmentVersion != nil {
 		output = io.Discard
 	}
-	processes := newProcessManager(ctx, assignment, output)
-	defer processes.StopAll()
-	if !processes.Development() {
+	procs := processes.NewManager(ctx, assignment, output)
+	defer procs.StopAll()
+	if !procs.Development() {
 		// Development announces its independent Terminal immediately below.
 		// Non-development Apps can take time to become healthy; publish their
 		// real process state and output without claiming channel readiness.
-		processes.Connect(control)
-		defer processes.Connect(nil)
+		procs.Connect(ctrl)
+		defer procs.Connect(nil)
 	}
-	finishProcesses := startupPhase("process-start")
-	processErr := processes.StartAll()
-	finishProcesses()
-	if processErr != nil {
+	if processErr := procs.StartAll(); processErr != nil {
 		return fail(processErr)
 	}
-	finishReadiness := startupPhase("channel-readiness")
-	readinessErr := waitForChannels(ctx, assignment, processes)
-	finishReadiness()
-	if readinessErr != nil {
+	if readinessErr := waitForChannels(ctx, assignment, procs); readinessErr != nil {
 		return fail(readinessErr)
 	}
-	processes.Supervise()
+	procs.Supervise()
 	runtime := &childRuntime{
 		ctx:         ctx,
 		assignment:  assignment,
@@ -180,7 +182,7 @@ func runChild(ctx context.Context, assignment Assignment, token string, opts chi
 			},
 		},
 		streams:       make(map[string]*wsStream),
-		processes:     processes,
+		processes:     procs,
 		agentRequests: make(chan func(), 16),
 	}
 	agentDone := make(chan struct{})
@@ -193,8 +195,8 @@ func runChild(ctx context.Context, assignment Assignment, token string, opts chi
 	defer func() {
 		cancelChild()
 		runtime.setControl(nil)
-		if control != nil {
-			_ = control.Close()
+		if ctrl != nil {
+			_ = ctrl.Close()
 		}
 		<-agentDone
 		if watchDone != nil {
@@ -216,24 +218,24 @@ func runChild(ctx context.Context, assignment Assignment, token string, opts chi
 	activeUID := assignment.NativeActorUID()
 	reconcileFork := func(newUID string) error {
 		runtime.stopActiveManagers()
-		var forkBackoff reconnectBackoff
+		var forkBackoff control.Backoff
 		for {
 			nextAssignment, nextToken, forkErr := opts.onFork(ctx, newUID)
 			if forkErr == nil {
 				assignment = nextAssignment
 				token = nextToken
 				activeUID = newUID
-				processes.Reconfigure(assignment)
+				procs.Reconfigure(assignment)
 				if err := runtime.applyAssignmentManagers(ctx, assignment, &sweepDone); err != nil {
 					return err
 				}
-				if err := processes.StartAll(); err != nil {
+				if err := procs.StartAll(); err != nil {
 					return err
 				}
-				if err := waitForChannels(ctx, assignment, processes); err != nil {
+				if err := waitForChannels(ctx, assignment, procs); err != nil {
 					return err
 				}
-				processes.Supervise()
+				procs.Supervise()
 				backoff.Reset()
 				return nil
 			}
@@ -251,42 +253,42 @@ func runChild(ctx context.Context, assignment Assignment, token string, opts chi
 		if languages := runtime.currentLanguages(); languages != nil {
 			languages.Reconnect()
 		}
-		runtime.setControl(control)
-		if err := control.Write(runtime.helloMessage()); err != nil {
-			control.Close()
+		runtime.setControl(ctrl)
+		if err := ctrl.Write(runtime.helloMessage()); err != nil {
+			ctrl.Close()
 		} else {
-			processes.Connect(control)
-			if commands := runtime.currentCommands(); commands != nil {
-				commands.Reconnect()
+			procs.Connect(ctrl)
+			if cmds := runtime.currentCommands(); cmds != nil {
+				cmds.Reconnect()
 			}
 			readErrors := make(chan error, 1)
-			go func() { readErrors <- runtime.readLoop(ctx, control) }()
+			go func() { readErrors <- runtime.readLoop(ctx, ctrl) }()
 			select {
 			case <-ctx.Done():
-				processes.Connect(nil)
+				procs.Connect(nil)
 				runtime.setControl(nil)
 				runtime.disconnectStreams()
-				control.Close()
+				ctrl.Close()
 				return nil
-			case err := <-processes.Fatal():
-				processes.Connect(nil)
+			case err := <-procs.Fatal():
+				procs.Connect(nil)
 				runtime.setControl(nil)
 				runtime.disconnectStreams()
 				return fail(err)
 			case err := <-readErrors:
 				_ = err
-				processes.Connect(nil)
+				procs.Connect(nil)
 				runtime.setControl(nil)
 				runtime.disconnectStreams()
-				_ = control.Close()
+				_ = ctrl.Close()
 			}
 		}
 		select {
 		case <-ctx.Done():
 			return nil
-		case err := <-processes.Fatal():
+		case err := <-procs.Fatal():
 			return err
-		case <-time.After(250 * time.Millisecond):
+		case <-time.After(50 * time.Millisecond):
 		}
 		for {
 			if opts.readActorUID != nil && opts.onFork != nil {
@@ -300,11 +302,11 @@ func runChild(ctx context.Context, assignment Assignment, token string, opts chi
 				}
 			}
 			var err error
-			control, err = reconnectControlWithForkCheck(ctx, assignment, token, &backoff, processes.Fatal(), opts.readActorUID, activeUID)
+			ctrl, err = reconnectControlWithForkCheck(ctx, assignment, token, &backoff, procs.Fatal(), opts.readActorUID, activeUID)
 			if errors.Is(err, errActorForked) {
 				continue
 			}
-			if control == nil {
+			if ctrl == nil {
 				return err
 			}
 			break
@@ -327,8 +329,8 @@ func (runtime *childRuntime) watchTerminals(ctx context.Context) {
 	}
 }
 
-func initContainerFiles(ctx context.Context) (*containerFileManager, chan struct{}, error) {
-	files, err := newContainerFileManager("/")
+func initContainerFiles(ctx context.Context) (*containerfiles.Manager, chan struct{}, error) {
+	files, err := containerfiles.NewManager("/")
 	if err != nil {
 		return nil, nil, errors.New("container file access could not initialize")
 	}
@@ -354,23 +356,23 @@ func (runtime *childRuntime) stopActiveManagers() {
 	runtime.mu.Lock()
 	cancel := runtime.epochCancel
 	runtime.epochCancel = nil
-	processes := runtime.processes
+	procs := runtime.processes
 	terminals := runtime.terminals
-	commands := runtime.commands
+	cmds := runtime.commands
 	languages := runtime.languages
 	ssh := runtime.ssh
 	runtime.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	if processes != nil {
-		processes.StopAll()
+	if procs != nil {
+		procs.StopAll()
 	}
 	if terminals != nil {
 		terminals.CloseAll()
 	}
-	if commands != nil {
-		commands.Close()
+	if cmds != nil {
+		cmds.Close()
 	}
 	if languages != nil {
 		languages.CloseAll()
@@ -380,20 +382,20 @@ func (runtime *childRuntime) stopActiveManagers() {
 	}
 }
 
-func (runtime *childRuntime) applyAssignmentManagers(ctx context.Context, assignment Assignment, sweepDone *chan struct{}) error {
+func (runtime *childRuntime) applyAssignmentManagers(ctx context.Context, assignment protocol.Assignment, sweepDone *chan struct{}) error {
 	epochCtx, epochCancel := context.WithCancel(ctx)
-	epochSend := func(message Message) error {
+	epochSend := func(message protocol.Message) error {
 		if epochCtx.Err() != nil {
 			return epochCtx.Err()
 		}
 		return runtime.send(message)
 	}
-	commands := newCommandManager(epochCtx, assignment, epochSend)
-	terminals := newTerminalManager(epochCtx, assignment, epochSend)
-	languages := newLanguageManager(epochCtx, assignment, epochSend)
-	processes := runtime.currentProcesses()
-	var ssh *sshManager
-	if processes != nil && processes.Development() {
+	cmds := commands.NewManager(epochCtx, assignment, epochSend)
+	terminals := terminal.NewManager(epochCtx, assignment, epochSend)
+	languages := language.NewManager(epochCtx, assignment, epochSend)
+	procs := runtime.currentProcesses()
+	var ssh *sshserver.Manager
+	if procs != nil && procs.Development() {
 		if runtime.currentFiles() == nil {
 			files, done, err := initContainerFiles(ctx)
 			if err != nil {
@@ -408,7 +410,7 @@ func (runtime *childRuntime) applyAssignmentManagers(ctx context.Context, assign
 			}
 		}
 		var err error
-		ssh, err = newSSHManager(epochCtx, assignment, epochSend)
+		ssh, err = sshserver.NewManager(epochCtx, assignment, epochSend)
 		if err != nil {
 			epochCancel()
 			return errors.New("workspace SSH access could not initialize")
@@ -418,7 +420,7 @@ func (runtime *childRuntime) applyAssignmentManagers(ctx context.Context, assign
 	previousCancel := runtime.epochCancel
 	runtime.assignment = assignment
 	runtime.epochCancel = epochCancel
-	runtime.commands = commands
+	runtime.commands = cmds
 	runtime.terminals = terminals
 	runtime.languages = languages
 	runtime.ssh = ssh
@@ -438,7 +440,7 @@ func (runtime *childRuntime) closeResources() {
 	terminals := runtime.terminals
 	ssh := runtime.ssh
 	files := runtime.files
-	commands := runtime.commands
+	cmds := runtime.commands
 	runtime.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -455,17 +457,17 @@ func (runtime *childRuntime) closeResources() {
 	if files != nil {
 		files.Close()
 	}
-	if commands != nil {
-		commands.Close()
+	if cmds != nil {
+		cmds.Close()
 	}
 }
 
-func dialInitialControl(ctx context.Context, assignment Assignment, token string, backoff *reconnectBackoff) *controlConnection {
+func dialInitialControl(ctx context.Context, assignment protocol.Assignment, token string, backoff *control.Backoff) *control.Connection {
 	for {
-		control, err := dialControl(ctx, assignment, "child", token)
+		ctrl, err := control.Dial(ctx, assignment, "child", token)
 		if err == nil {
 			backoff.Reset()
-			return control
+			return ctrl
 		}
 		// Injection can finish while Kabiro is restarting. The admitted child
 		// must survive first-connect downtime just as it survives later disconnects.
@@ -477,32 +479,35 @@ func dialInitialControl(ctx context.Context, assignment Assignment, token string
 	}
 }
 
-func reconnectControlWithForkCheck(ctx context.Context, assignment Assignment, token string, backoff *reconnectBackoff, fatal <-chan error, readActorUID func() (string, error), activeUID string) (*controlConnection, error) {
+func reconnectControlWithForkCheck(ctx context.Context, assignment protocol.Assignment, token string, backoff *control.Backoff, fatal <-chan error, readActorUID func() (string, error), activeUID string) (*control.Connection, error) {
 	for {
 		if readActorUID != nil && activeUID != "" {
 			if uid, err := readActorUID(); err == nil && uid != "" && uid != activeUID {
 				return nil, errActorForked
 			}
 		}
-		control, err := dialControl(ctx, assignment, "child", token)
+		ctrl, err := control.Dial(ctx, assignment, "child", token)
 		if err == nil {
 			backoff.Reset()
-			return control, nil
+			return ctrl, nil
 		}
-		select {
-		case <-ctx.Done():
+		wake, fatalErr := sleepWithWakeDetection(ctx, backoff.Next(), fatal)
+		if fatalErr != nil {
+			return nil, fatalErr
+		}
+		if ctx.Err() != nil {
 			return nil, nil
-		case processErr := <-fatal:
-			return nil, processErr
-		case <-time.After(backoff.Next()):
+		}
+		if wake {
+			backoff.Reset()
 		}
 	}
 }
 
-func (runtime *childRuntime) readLoop(ctx context.Context, control *controlConnection) error {
+func (runtime *childRuntime) readLoop(ctx context.Context, ctrl *control.Connection) error {
 	for {
-		var message Message
-		if err := control.Read(&message); err != nil {
+		var message protocol.Message
+		if err := ctrl.Read(&message); err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
@@ -530,40 +535,40 @@ func (runtime *childRuntime) readLoop(ctx context.Context, control *controlConne
 		case "operation-request":
 			go runtime.handleOperation(message)
 		default:
-			if err := runtime.send(Message{Type: "stream-error", StreamID: message.StreamID, Error: "unsupported message"}); err != nil {
+			if err := runtime.send(protocol.Message{Type: "stream-error", StreamID: message.StreamID, Error: "unsupported message"}); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-func (runtime *childRuntime) setControl(control *controlConnection) {
+func (runtime *childRuntime) setControl(ctrl *control.Connection) {
 	runtime.controlLock.Lock()
-	runtime.control = control
+	runtime.control = ctrl
 	runtime.controlLock.Unlock()
 }
 
-func (runtime *childRuntime) currentControl() *controlConnection {
+func (runtime *childRuntime) currentControl() *control.Connection {
 	runtime.controlLock.RLock()
-	control := runtime.control
+	ctrl := runtime.control
 	runtime.controlLock.RUnlock()
-	return control
+	return ctrl
 }
 
-func (runtime *childRuntime) send(message Message) error {
+func (runtime *childRuntime) send(message protocol.Message) error {
 	if message.Type == "terminal-state" || message.Type == "command-state" {
-		if commands := runtime.currentCommands(); commands != nil {
-			count := commands.ActiveCount()
+		if cmds := runtime.currentCommands(); cmds != nil {
+			count := cmds.ActiveCount()
 			message.CommandCount = &count
 		}
 	}
-	control := runtime.currentControl()
-	if control == nil {
+	ctrl := runtime.currentControl()
+	if ctrl == nil {
 		return errors.New("Kabiro control connection is unavailable")
 	}
-	return control.Write(message)
+	return ctrl.Write(message)
 }
 
 func (runtime *childRuntime) sendError(streamID string, message string) {
-	_ = runtime.send(Message{Type: "stream-error", StreamID: streamID, Error: message})
+	_ = runtime.send(protocol.Message{Type: "stream-error", StreamID: streamID, Error: message})
 }

@@ -78,7 +78,7 @@ export function createOpenBaoKV(input: OpenBaoOptions = openBaoEnvironment()) {
     }
     return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
   }
-  async function request(path: string, method: "GET" | "POST" | "DELETE", body?: unknown) {
+  async function request(path: string, method: "GET" | "POST", body?: unknown) {
     if (!configured || !address) throw unavailable();
     try {
       const options = {
@@ -141,11 +141,6 @@ export function createOpenBaoKV(input: OpenBaoOptions = openBaoEnvironment()) {
     async put<T>(key: string, value: T, schema: z.ZodType<T>) {
       await request(path(key), "POST", { data: schema.parse(value) });
     },
-    async removeImport(key: string) {
-      if (!key.startsWith("imports/"))
-        throw new Error("Only temporary import credentials may be removed");
-      await request(path(key).replace(`/data/`, `/metadata/`), "DELETE");
-    },
     async renew() {
       if (configured) await request("/v1/auth/token/renew-self", "POST");
     },
@@ -158,7 +153,6 @@ export type TypedOpenBaoStore<T> = {
   create(key: string, value: T): Promise<void>;
   put(key: string, value: T): Promise<void>;
   renew(): Promise<void>;
-  removeImport(key: string): Promise<void>;
 };
 
 /** Shared typed wrapper over Kabiro's OpenBao KV store. */
@@ -175,6 +169,5 @@ export function createTypedOpenBaoStore<T>(
     create: (key, value) => store.create(check(key), value, schema),
     put: (key, value) => store.put(check(key), value, schema),
     renew: store.renew,
-    removeImport: store.removeImport,
   };
 }

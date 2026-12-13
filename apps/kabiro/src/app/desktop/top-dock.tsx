@@ -5,7 +5,7 @@ import { Button } from "../ui/button";
 import { Icon, type IconName } from "../ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import type { SplitPaneSlot } from "./desktop-space-state";
-import { type TopDockModel, useDesktopWorkspace } from "./kabiro-view-models";
+import { type DesktopContext, useDesktopWorkspace } from "./kabiro-view-models";
 import { loadDeveloperIDEWorkspace, loadRuntimeWorkspace } from "./runtime-navigation";
 import { DockProfileMenu, DockProjectMenu } from "./top-dock-menus";
 
@@ -73,7 +73,7 @@ function prefetchDockAppChunk(id: DockAppId | "inbox") {
   else if (id === "inbox") void import("../../planning/inbox/workspace").catch(() => {});
 }
 
-function createDockApps(getModel: () => TopDockModel): ReadonlyArray<DockAppItem> {
+function createDockApps(getDesktop: () => DesktopContext): ReadonlyArray<DockAppItem> {
   return [
     {
       id: "home",
@@ -81,9 +81,9 @@ function createDockApps(getModel: () => TopDockModel): ReadonlyArray<DockAppItem
       tooltip: () => t("desktop.homeBoard"),
       kbd: "G,H",
       icon: "home",
-      active: () => getModel().space() === "board",
+      active: () => getDesktop().core.windowState.desktopSpace() === "board",
       disabled: () => false,
-      onClick: () => getModel().openHome(),
+      onClick: () => getDesktop().commands.spaceActions.openHome(),
     },
     {
       id: "agents",
@@ -91,23 +91,24 @@ function createDockApps(getModel: () => TopDockModel): ReadonlyArray<DockAppItem
       tooltip: () => t("desktop.dockAgentsTooltip"),
       kbd: "G,A",
       icon: "agents",
-      active: () => getModel().space() === "agents",
-      disabled: () => !getModel().selectedProject(),
+      active: () => getDesktop().core.windowState.desktopSpace() === "agents",
+      disabled: () => !getDesktop().core.board.selectedProject(),
       drag: { kind: "agents" },
-      onClick: (beside) => getModel().openAgents(beside),
+      onClick: (beside) => getDesktop().derived.openAgentsSpace(beside),
     },
     {
       id: "system",
-      label: () => t("desktop.system"),
+      label: () => t("common.system"),
       tooltip: () => t("desktop.dockSystemTooltip"),
       kbd: "G,S",
       icon: "system",
-      active: () => getModel().space() === "system",
+      active: () => getDesktop().core.windowState.desktopSpace() === "system",
       disabled: () =>
-        !getModel().selectedProject() ||
-        (!getModel().canDevelopProject() && !getModel().canManageProject()),
+        !getDesktop().core.board.selectedProject() ||
+        (!getDesktop().core.permissions.canDevelopProject() &&
+          !getDesktop().core.permissions.canManageProject()),
       drag: { kind: "system" },
-      onClick: (beside) => getModel().openSystem(beside),
+      onClick: (beside) => getDesktop().derived.openSystemSpace(beside),
     },
     {
       id: "wiki",
@@ -115,10 +116,10 @@ function createDockApps(getModel: () => TopDockModel): ReadonlyArray<DockAppItem
       tooltip: () => t("desktop.dockWikiTooltip"),
       kbd: "G,W",
       icon: "knowledge",
-      active: () => getModel().space() === "wiki",
-      disabled: () => !getModel().selectedProject(),
+      active: () => getDesktop().core.windowState.desktopSpace() === "wiki",
+      disabled: () => !getDesktop().core.board.selectedProject(),
       drag: { kind: "wiki" },
-      onClick: (beside) => getModel().openWiki(beside),
+      onClick: (beside) => void getDesktop().commands.openWikiSpace(beside),
     },
     {
       id: "ide",
@@ -126,21 +127,25 @@ function createDockApps(getModel: () => TopDockModel): ReadonlyArray<DockAppItem
       tooltip: () => t("desktop.dockIdeTooltip"),
       kbd: "G,I",
       icon: "ide",
-      active: () => getModel().activeSlots().includes("ide"),
-      disabled: () => !getModel().selectedProject() || !getModel().canDevelopProject(),
+      active: () => getDesktop().derived.activeSlots().includes("ide"),
+      disabled: () =>
+        !getDesktop().core.board.selectedProject() ||
+        !getDesktop().core.permissions.canDevelopProject(),
       drag: { kind: "ide" },
-      onClick: (beside) => getModel().openIDE(beside),
+      onClick: (beside) => void getDesktop().commands.spaceActions.openPersonalIDE(beside),
     },
     {
       id: "preview",
-      label: () => t("desktop.preview"),
+      label: () => t("common.preview"),
       tooltip: () => t("desktop.dockPreviewTooltip"),
       kbd: "G,P",
       icon: "preview",
-      active: () => getModel().activeSlots().includes("preview"),
-      disabled: () => !getModel().selectedProject() || !getModel().hasLiveApp(),
+      active: () => getDesktop().derived.activeSlots().includes("preview"),
+      disabled: () =>
+        !getDesktop().core.board.selectedProject() ||
+        !getDesktop().commands.spaceActions.mainPreviewTarget(),
       drag: { kind: "preview" },
-      onClick: (beside) => getModel().openPreview(beside),
+      onClick: (beside) => void getDesktop().commands.spaceActions.openLiveApp(beside),
     },
   ];
 }
@@ -179,9 +184,9 @@ function createHoverLens() {
   return { hoverLens, moveHoverLens, hideHoverLens };
 }
 
-function DockOrchestratorButton(props: { model: TopDockModel }) {
-  const needsYouCount = () => props.model.needsYouCount();
-  const orchestratorActive = () => props.model.orchestratorActive();
+function DockOrchestratorButton(props: { desktop: DesktopContext }) {
+  const needsYouCount = () => props.desktop.derived.allNeedsYouItems().length;
+  const orchestratorActive = () => props.desktop.core.windowState.agentOpen();
   const orchestratorTip = () => {
     if (needsYouCount() > 0) return t("desktop.orchestratorWaiting", { count: needsYouCount() });
     return orchestratorActive() ? t("desktop.hideOrchestrator") : t("desktop.openOrchestrator");
@@ -204,17 +209,19 @@ function DockOrchestratorButton(props: { model: TopDockModel }) {
         data-tip={orchestratorTip()}
         data-tip-kbd="⌘J"
         data-tip-speed={needsYouCount() > 0 ? "quick" : "normal"}
-        disabled={!props.model.selectedProject()}
+        disabled={!props.desktop.core.board.selectedProject()}
         draggable="false"
         onPointerEnter={() => prefetchDockAppChunk("inbox")}
         onFocus={() => prefetchDockAppChunk("inbox")}
-        onClick={() => props.model.openOrchestrator(true)}
+        onClick={() =>
+          void props.desktop.commands.spaceActions.openOrchestrator(true, { toggle: true })
+        }
       >
         <Icon name={orchestratorActive() ? "agent-panel" : "agent"} />
         <Show
           when={needsYouCount() > 0}
           fallback={
-            <Show when={(props.model.runningBuildCount?.() ?? 0) > 0}>
+            <Show when={props.desktop.derived.runningBuildCount() > 0}>
               <span
                 class="dock-orchestrator-live absolute top-[7px] right-[7px] size-[7px] rounded-full bg-river shadow-[0_0_0_2px_var(--material-window)]"
                 aria-hidden="true"
@@ -234,10 +241,10 @@ function DockOrchestratorButton(props: { model: TopDockModel }) {
   );
 }
 
-function DockTicketPills(props: { model: TopDockModel; onPointerEnter: () => void }) {
+function DockTicketPills(props: { desktop: DesktopContext; onPointerEnter: () => void }) {
   const [ticketOverflowOpen, setTicketOverflowOpen] = createSignal(false);
   const visibleTicketPills = () => {
-    const all = props.model.openTicketPills();
+    const all = props.desktop.derived.openTicketPills();
     if (all.length <= 2) return all;
     const active = all.find((pill) => pill.active);
     const firstDraft = all.find((pill) => pill.kind === "draft" && pill.id !== active?.id);
@@ -254,17 +261,17 @@ function DockTicketPills(props: { model: TopDockModel; onPointerEnter: () => voi
   };
   const overflowTicketPills = () => {
     const shown = new Set(visibleTicketPills().map((pill) => pill.id));
-    return props.model.openTicketPills().filter((pill) => !shown.has(pill.id));
+    return props.desktop.derived.openTicketPills().filter((pill) => !shown.has(pill.id));
   };
   const pillDisplayLabel = (pill: OpenTicketPill) => {
     if (pill.kind !== "draft") return pill.ref || ticketReference(pill.ticketID);
     const trimmed = pill.title.trim();
-    if (trimmed && trimmed !== t("desktop.newTicket")) return trimmed;
+    if (trimmed && trimmed !== t("common.newTicket")) return trimmed;
     return pill.ref;
   };
 
   return (
-    <Show when={props.model.openTicketPills().length > 0}>
+    <Show when={props.desktop.derived.openTicketPills().length > 0}>
       <span
         class="dock-divider relative z-10 mx-1 h-5 w-px flex-none bg-line-default"
         aria-hidden="true"
@@ -296,7 +303,9 @@ function DockTicketPills(props: { model: TopDockModel; onPointerEnter: () => voi
                   }
                   data-tip={`${pill().ref} · ${pill().title}`}
                   aria-current={pill().active ? "page" : undefined}
-                  onClick={(event) => props.model.openTicketPill(pill().ticketID, event.altKey)}
+                  onClick={(event) =>
+                    props.desktop.derived.openTicketPill(pill().ticketID, event.altKey)
+                  }
                 >
                   <Show when={isDraft()} fallback={<Icon name="ticket" />}>
                     <span class="size-1.5 flex-none rounded-full bg-warning" aria-hidden="true" />
@@ -314,7 +323,7 @@ function DockTicketPills(props: { model: TopDockModel; onPointerEnter: () => voi
                   })}
                   onClick={(event) => {
                     event.stopPropagation();
-                    props.model.closeTicketPill(pill().ticketID);
+                    props.desktop.derived.closeTicketPill(pill().ticketID);
                   }}
                 >
                   <Icon name="close" />
@@ -348,7 +357,7 @@ function DockTicketPills(props: { model: TopDockModel; onPointerEnter: () => voi
                       class="flex min-w-0 flex-1 items-center gap-1.5 border-0 bg-transparent p-0 text-left text-xs text-ink shadow-none"
                       onClick={(event) => {
                         setTicketOverflowOpen(false);
-                        props.model.openTicketPill(pill().ticketID, event.altKey);
+                        props.desktop.derived.openTicketPill(pill().ticketID, event.altKey);
                       }}
                     >
                       <Show when={pill().kind === "draft"}>
@@ -375,7 +384,7 @@ function DockTicketPills(props: { model: TopDockModel; onPointerEnter: () => voi
                       })}
                       onClick={(event) => {
                         event.stopPropagation();
-                        props.model.closeTicketPill(pill().ticketID);
+                        props.desktop.derived.closeTicketPill(pill().ticketID);
                       }}
                     >
                       <Icon name="close" />
@@ -391,9 +400,9 @@ function DockTicketPills(props: { model: TopDockModel; onPointerEnter: () => voi
   );
 }
 
-function DockAppNav(props: { model: TopDockModel }) {
+function DockAppNav(props: { desktop: DesktopContext }) {
   const { hoverLens, moveHoverLens, hideHoverLens } = createHoverLens();
-  const dockApps = createDockApps(() => props.model);
+  const dockApps = createDockApps(() => props.desktop);
 
   return (
     <nav
@@ -442,26 +451,26 @@ function DockAppNav(props: { model: TopDockModel }) {
           )}
         </For>
 
-        <DockTicketPills model={props.model} onPointerEnter={hideHoverLens} />
+        <DockTicketPills desktop={props.desktop} onPointerEnter={hideHoverLens} />
       </div>
     </nav>
   );
 }
 
 export function TopDock(props: { onOpenShortcuts?: (() => void) | undefined }) {
-  const { topDockModel } = useDesktopWorkspace();
+  const desktop = useDesktopWorkspace();
   return (
     <header class="top-dock-bar relative z-[var(--layer-topbar)] grid h-[var(--top-dock-height,44px)] min-h-[var(--top-dock-height,44px)] flex-none grid-cols-[minmax(196px,1fr)_minmax(0,auto)_minmax(196px,1fr)] items-center gap-2 px-0.5 has-[.floating-menu]:z-[calc(var(--layer-modal)+1)] max-[1024px]:grid-cols-[auto_minmax(0,1fr)_auto] max-[640px]:h-10 max-[640px]:min-h-10 max-[640px]:gap-1">
       {/* Left: Personal Orchestrator sparkle icon only */}
-      <DockOrchestratorButton model={topDockModel} />
+      <DockOrchestratorButton desktop={desktop} />
 
       {/* Center: Floating Glass macOS-style App Dock + Active Ticket Pills */}
-      <DockAppNav model={topDockModel} />
+      <DockAppNav desktop={desktop} />
 
       {/* Right: Project Switcher + Calm Avatar menu */}
       <div class="top-dock-right relative flex min-w-0 items-center justify-self-end gap-1.5 max-[640px]:gap-1">
-        <DockProjectMenu model={topDockModel} />
-        <DockProfileMenu model={topDockModel} onOpenShortcuts={props.onOpenShortcuts} />
+        <DockProjectMenu desktop={desktop} />
+        <DockProfileMenu desktop={desktop} onOpenShortcuts={props.onOpenShortcuts} />
       </div>
     </header>
   );

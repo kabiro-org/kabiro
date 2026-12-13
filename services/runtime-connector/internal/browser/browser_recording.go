@@ -2,17 +2,37 @@ package browser
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
 
-const browserRecordingPath = "/tmp/kabiro-review.webm"
-const browserRecordingLimit = 96 << 20
-const browserRecordingChunk = 48 << 10
+const (
+	browserRecordingFile        = "kabiro-review.webm"
+	browserRecordingPath        = "/tmp/" + browserRecordingFile
+	browserRecordingIndexedFile = "kabiro-review-indexed.webm"
+	browserRecordingPosFile     = "kabiro-recording-position.txt"
+	browserRecordingProgFile    = "kabiro-recording-progress.txt"
+	browserRecordingLimit       = 96 << 20
+	browserRecordingChunk       = 48 << 10
+)
+
+var recordingProgressOutTimePattern = regexp.MustCompile(`(?m)^out_time_us=(\d+)`)
+
+func (runtime *browserRuntime) recordingDirectory() string {
+	if runtime.recordingDir != "" {
+		return runtime.recordingDir
+	}
+	return "/tmp"
+}
 
 type browserRecordingFinalization struct {
 	done chan struct{}
@@ -20,14 +40,15 @@ type browserRecordingFinalization struct {
 	err  error
 }
 
-// Recording tools operate on fixed paths inside the isolated Browser. This
-// function is process I/O, not an Actor lifecycle or runtime provider.
+// Recording media tools (ffmpeg/ffprobe) operate on fixed paths inside the
+// isolated Browser. This function is process I/O, not an Actor lifecycle or
+// runtime provider.
 type browserRecordingCommand func(context.Context, string, ...string) ([]byte, error)
 
 // Upstream queues copies of its last frame for an unchanged interval at Stop.
 // Keep draining while the actual encoder advances, but retain the short
 // no-progress bound and the same revocable runtime context.
-func stopBrowserRecording(runtime *browserRuntime, stallLimit time.Duration, command browserRecordingCommand) (json.RawMessage, error) {
+func stopBrowserRecording(runtime *browserRuntime, stallLimit time.Duration) (json.RawMessage, error) {
 	ctx, cancel := context.WithCancel(runtime.ctx)
 	defer cancel()
 	type reply struct {
@@ -43,6 +64,7 @@ func stopBrowserRecording(runtime *browserRuntime, stallLimit time.Duration, com
 	}()
 	lastProgress := time.Now()
 	lastPosition := int64(-1)
+	recordingDir := runtime.recordingDirectory()
 	ticker := time.NewTicker(min(time.Second, stallLimit/3))
 	defer ticker.Stop()
 	for {
@@ -54,9 +76,7 @@ func stopBrowserRecording(runtime *browserRuntime, stallLimit time.Duration, com
 			<-done
 			return nil, errors.New("recording browser authority ended")
 		case <-ticker.C:
-			probe, end := context.WithDeadline(ctx, lastProgress.Add(stallLimit))
-			position := readBrowserRecordingPosition(probe, command, true)
-			end()
+			position := readBrowserRecordingPosition(recordingDir, true)
 			if position != nil && *position > lastPosition {
 				lastPosition = *position
 				lastProgress = time.Now()
@@ -72,20 +92,50 @@ func stopBrowserRecording(runtime *browserRuntime, stallLimit time.Duration, com
 
 // Presentation positions exclude idle frames and encoder delay; output progress
 // is only a liveness signal while draining, never a scenario/feedback position.
-func readBrowserRecordingPosition(ctx context.Context, command browserRecordingCommand, encoder bool) *int64 {
-	script := `const fs=require('fs');try{const f=fs.openSync('/tmp/kabiro-recording-position.txt','r');const b=Buffer.alloc(32);const n=fs.readSync(f,b,0,b.length,0);fs.closeSync(f);process.stdout.write(b.subarray(0,n))}catch{}`
-	if encoder {
-		script = `const fs=require('fs');try{const f=fs.openSync('/tmp/kabiro-recording-progress.txt','r');const n=fs.fstatSync(f).size;const b=Buffer.alloc(Math.min(n,4096));fs.readSync(f,b,0,b.length,Math.max(0,n-b.length));fs.closeSync(f);const m=[...b.toString().matchAll(/(?:^|\n)out_time_us=(\d+)/g)].at(-1);if(m)process.stdout.write(String(Math.floor(Number(m[1])/1000)))}catch{}`
+func readBrowserRecordingPosition(dir string, encoder bool) *int64 {
+	if !encoder {
+		file, err := os.Open(filepath.Join(dir, browserRecordingPosFile))
+		if err != nil {
+			return nil
+		}
+		defer file.Close()
+		var buf [32]byte
+		n, err := file.Read(buf[:])
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil
+		}
+		value, err := strconv.ParseInt(strings.TrimSpace(string(buf[:n])), 10, 64)
+		if err != nil || value < 0 {
+			return nil
+		}
+		return &value
 	}
-	output, err := command(ctx, "/usr/local/bin/node", "-e", script)
+	file, err := os.Open(filepath.Join(dir, browserRecordingProgFile))
 	if err != nil {
 		return nil
 	}
-	value, err := strconv.ParseInt(strings.TrimSpace(string(output)), 10, 64)
-	if err != nil || value < 0 {
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || info.Size() <= 0 {
 		return nil
 	}
-	return &value
+	size := info.Size()
+	length := min(size, int64(4096))
+	buf := make([]byte, length)
+	n, err := file.ReadAt(buf, size-length)
+	if (err != nil && !errors.Is(err, io.EOF)) || n <= 0 {
+		return nil
+	}
+	matches := recordingProgressOutTimePattern.FindAllSubmatch(buf[:n], -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	micros, err := strconv.ParseInt(string(matches[len(matches)-1][1]), 10, 64)
+	if err != nil || micros < 0 {
+		return nil
+	}
+	ms := micros / 1000
+	return &ms
 }
 
 // Recording is internal to Kabiro, never an agent-selected file/tool. Calls
@@ -131,12 +181,15 @@ func runBrowserRecordingOperation(runtime *browserRuntime, scope browserRuntimeR
 	}
 	bounded, cancel := context.WithTimeout(runtime.ctx, 15*time.Second)
 	defer cancel()
+	recordingDir := runtime.recordingDirectory()
+	recordingPath := filepath.Join(recordingDir, browserRecordingFile)
+	indexedPath := filepath.Join(recordingDir, browserRecordingIndexedFile)
 	tool := func(name string, args map[string]any) error {
 		args["pageId"] = runtime.pageID
 		var raw json.RawMessage
 		var err error
 		if name == "screencast_stop" {
-			raw, err = stopBrowserRecording(runtime, 15*time.Second, command)
+			raw, err = stopBrowserRecording(runtime, 15*time.Second)
 		} else {
 			raw, err = runtime.rpc(bounded, "tools/call", map[string]any{"name": name, "arguments": args})
 		}
@@ -165,12 +218,12 @@ func runBrowserRecordingOperation(runtime *browserRuntime, scope browserRuntimeR
 	case "browser-recording-start":
 		if runtime.recordingStarted.IsZero() {
 			if desktopDisplayActive() {
-				recorder := newDesktopX11Recorder(desktopDisplay, browserRecordingPath)
+				recorder := newDesktopX11Recorder(desktopDisplay, recordingPath)
 				if err := recorder.Start(runtime.ctx); err != nil {
 					return "", err
 				}
 				runtime.desktopRecorder = recorder
-			} else if err := tool("screencast_start", map[string]any{"filePath": browserRecordingPath}); err != nil {
+			} else if err := tool("screencast_start", map[string]any{"filePath": recordingPath}); err != nil {
 				return "", err
 			}
 			runtime.recordingStarted = time.Now()
@@ -195,39 +248,37 @@ func runBrowserRecordingOperation(runtime *browserRuntime, scope browserRuntimeR
 		indexContext, endIndex := context.WithTimeout(runtime.ctx, 15*time.Second)
 		defer endIndex()
 		bounded = indexContext
-		rawSize, rawErr := command(bounded, "/usr/bin/stat", "-c", "%s", browserRecordingPath)
-		rawBytes, rawParsed := strconv.ParseInt(strings.TrimSpace(string(rawSize)), 10, 64)
-		if rawErr != nil || rawParsed != nil || rawBytes <= 0 || rawBytes > browserRecordingLimit {
+		rawInfo, rawErr := os.Stat(recordingPath)
+		if rawErr != nil || rawInfo.Size() <= 0 || rawInfo.Size() > browserRecordingLimit {
 			return "", errors.New("recording file exceeds its bound or is unavailable")
 		}
 		// Upstream streams WebM through a pipe. Finalize a seekable index by
 		// remuxing, without re-encoding or repeating any browser action.
 		if !runtime.recordingIndexed {
 			if _, err := command(bounded, "/usr/bin/ffmpeg",
-				"-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", browserRecordingPath,
-				"-map", "0:v:0", "-c:v", "copy", "-an", "/tmp/kabiro-review-indexed.webm"); err != nil {
+				"-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", recordingPath,
+				"-map", "0:v:0", "-c:v", "copy", "-an", indexedPath); err != nil {
 				return "", errors.New("recording index publication unavailable")
 			}
-			if _, err := command(bounded, "/bin/mv", "-f",
-				"/tmp/kabiro-review-indexed.webm", browserRecordingPath); err != nil {
+			if err := os.Rename(indexedPath, recordingPath); err != nil {
 				return "", errors.New("recording index publication unavailable")
 			}
 			runtime.recordingIndexed = true
 		}
-		output, err := command(bounded, "/usr/bin/stat", "-c", "%s", browserRecordingPath)
-		size, parsed := strconv.ParseInt(strings.TrimSpace(string(output)), 10, 64)
-		if err != nil || parsed != nil || size <= 0 || size > browserRecordingLimit {
+		info, err := os.Stat(recordingPath)
+		if err != nil || info.Size() <= 0 || info.Size() > browserRecordingLimit {
 			return "", errors.New("recording file exceeds its bound or is unavailable")
 		}
+		size := info.Size()
 		runtime.recordingBytes = size
 		duration, probeErr := command(bounded, "/usr/bin/ffprobe", "-v", "error",
-			"-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", browserRecordingPath)
+			"-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", recordingPath)
 		seconds, parsedDuration := strconv.ParseFloat(strings.TrimSpace(string(duration)), 64)
 		if probeErr != nil || parsedDuration != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 ||
 			seconds > runtime.recordingEnded.Sub(runtime.recordingStarted).Seconds()*2+2 {
 			return "", errors.New("recording duration/index unavailable")
 		}
-		position := readBrowserRecordingPosition(bounded, command, false)
+		position := readBrowserRecordingPosition(recordingDir, false)
 		if position == nil || math.Abs(seconds*1000-float64(*position)) > 100 {
 			return "", errors.New("recording presentation timeline unavailable")
 		}
@@ -244,15 +295,20 @@ func runBrowserRecordingOperation(runtime *browserRuntime, scope browserRuntimeR
 			runtime.recordingEnded.IsZero() || runtime.recordingBytes == 0 {
 			return "", errors.New("invalid recording chunk")
 		}
-		// Fixed executable, fixed owned path, bounded integer. No shell or
-		// generic runtime-file export is exposed.
-		output, err := command(bounded, "/usr/local/bin/node", "-e",
-			`const fs=require('fs');const b=Buffer.alloc(49152);const f=fs.openSync('/tmp/kabiro-review.webm','r');const n=fs.readSync(f,b,0,b.length,Number(process.argv[1]));fs.closeSync(f);process.stdout.write(b.subarray(0,n).toString('base64'))`,
-			strconv.FormatInt(args.Offset, 10))
+		file, err := os.Open(recordingPath)
 		if err != nil {
 			return "", err
 		}
-		data, _ := json.Marshal(map[string]any{"offset": args.Offset, "data": string(output)})
+		defer file.Close()
+		buf := make([]byte, browserRecordingChunk)
+		n, err := file.ReadAt(buf, args.Offset)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", err
+		}
+		data, _ := json.Marshal(map[string]any{
+			"offset": args.Offset,
+			"data":   base64.StdEncoding.EncodeToString(buf[:n]),
+		})
 		return string(data), nil
 	}
 	return "", errors.New("unsupported recording operation")

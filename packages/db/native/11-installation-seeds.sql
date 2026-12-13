@@ -2,5 +2,5 @@
 -- schema_migration registration belongs to the composer and its final source digest.
 
 INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
-  ('maintenance','disabled','{"singleton":true,"enabled":false,"requestedAt":null}'::jsonb),
+  ('maintenance','disabled','{"enabled":false,"requestedAt":null}'::jsonb),
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));

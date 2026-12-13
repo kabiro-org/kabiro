@@ -1,5 +1,6 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
+import type { Change, Ticket } from "../../coding/change/contracts";
 import type {
   PersonalCodingDirtyFile,
   PersonalCodingPendingForm,
@@ -7,7 +8,12 @@ import type {
   PersonalCodingSpace,
   PersonalCodingView,
 } from "../../coding/workspace/contracts";
-import { insertDictatedText, VoiceInputButton } from "../../integrations/voice/client";
+import {
+  PersonalCodingChangeReceipt,
+  type PersonalCodingFormAnswer,
+  PersonalCodingQueuedStrip,
+} from "../../coding/workspace/personal-coding-form-card";
+import { VoiceInputButton } from "../../integrations/voice/client";
 import {
   cancelPersonalCodingForm,
   diffPersonalCodingFile,
@@ -19,7 +25,7 @@ import {
   shipPersonalCoding,
   stopPersonalCoding,
   undoPersonalCoding,
-} from "../../platform/server-functions/personal-coding";
+} from "../../platform/server-functions/coding";
 import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
@@ -29,19 +35,18 @@ import { Icon } from "../ui/icon";
 import { Textarea } from "../ui/input";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
 import {
+  bindComposerRequestSync,
+  COMPOSER_INPUT_SHELL_BASE_CLASS,
   COMPOSER_PRIMARY_BUTTON_CLASS,
   COMPOSER_TEXTAREA_CLASS,
+  createKeyedPromptQueue,
+  dictateIntoTextarea,
 } from "./assistant-composer-shared";
 import { composerKeyDown, resizeComposer } from "./assistant-interaction";
-import { PersonalCodingThread } from "./assistant-thread";
-import { startPersonalWorkspaceWithRetry } from "./kabiro-desktop-persistence";
+import { PersonalCodingThread } from "./personal-coding-thread";
 import type { ComposerRequest } from "./kabiro-view-models";
-import {
-  PersonalCodingChangeReceipt,
-  type PersonalCodingFormAnswer,
-  PersonalCodingFormCard,
-  PersonalCodingQueuedStrip,
-} from "../../coding/workspace/personal-coding-form-card";
+import { RunningTasksFooter } from "./orchestrator-chrome";
+import { ChatObjectPicker } from "./orchestrator-objects";
 import { StudioFocusChip } from "./studio-focus-chip";
 import {
   type CodingComposerMode,
@@ -54,6 +59,7 @@ export type StudioQueuedPrompt = {
   text: string;
   mode: CodingComposerMode;
   focus?: StudioFocus | undefined;
+  delivery?: "steer" | "queue" | undefined;
 };
 
 export type PendingCodingSessionAction =
@@ -65,11 +71,17 @@ export interface PersonalCodingHeaderControls {
   readonly sessions: () => readonly PersonalCodingSessionSummary[];
   readonly activeSessionId: () => string | null | undefined;
   readonly activeSessionTitle: () => string | undefined;
+  readonly branch: () => string | null | undefined;
+  readonly activeToolLabel: () => string | undefined;
+  readonly dirtyFiles: () => readonly PersonalCodingDirtyFile[];
+  readonly sessionFailed: () => boolean;
+  readonly lastError: () => string;
   readonly isWorking: () => boolean;
   readonly isAvailable: () => boolean;
   readonly workspaceReady: () => boolean;
   readonly onSelectSession: (sessionId: string) => void;
   readonly onNewSession: () => void;
+  readonly onStop: () => void;
 }
 
 type PersonalCodingPanelProps = {
@@ -85,7 +97,13 @@ type PersonalCodingPanelProps = {
   composerRequest?: ComposerRequest | undefined;
   onConsumeComposerRequest?: ((nonce: number) => void) | undefined;
   onHeaderControls?: ((controls: PersonalCodingHeaderControls | undefined) => void) | undefined;
+  tickets?: readonly Ticket[] | undefined;
+  changes?: readonly Change[] | undefined;
+  runningCodingSessions?: readonly PersonalCodingSessionSummary[] | undefined;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
+  onOpenThread?: ((ticketID: string) => void) | undefined;
+  onOpenCodingSession?: ((space: PersonalCodingSpace, sessionId: string) => void) | undefined;
+  onWakeWorkspace?: (() => void) | undefined;
 };
 
 function errorText(cause: unknown): string {
@@ -104,15 +122,15 @@ type QueuedCodingPrompt = StudioQueuedPrompt & { readonly id: string };
 
 export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const space = (): PersonalCodingSpace => props.space ?? "ide";
-  const [resolvedWorkspaceID, setResolvedWorkspaceID] = createSignal<string | undefined>(undefined);
-  const effectiveWorkspaceID = createMemo(() => props.workspaceID ?? resolvedWorkspaceID());
+  const effectiveWorkspaceID = () => props.workspaceID;
   const [selectedSessionId, setSelectedSessionId] = createSignal<string | undefined>(undefined);
   const [mode, setMode] = createSignal<"build" | "plan">("build");
-  const [draft, setDraft] = createSignal("");
+  const [draftsByScope, setDraftsByScope] = createSignal<Record<string, string>>({});
+  const draftScopeKey = () => `${effectiveWorkspaceID() ?? "none"}:${space()}`;
+  const draft = () => draftsByScope()[draftScopeKey()] ?? "";
+  const setDraft = (value: string) =>
+    setDraftsByScope((previous) => ({ ...previous, [draftScopeKey()]: value }));
   const [busyAction, setBusyAction] = createSignal<BusyAction>("idle");
-  const [queuedBySpace, setQueuedBySpace] = createSignal<
-    Partial<Record<PersonalCodingSpace, QueuedCodingPrompt[]>>
-  >({});
   const [queueDrainPaused, setQueueDrainPaused] = createSignal(false);
   const [freshScopeKey, setFreshScopeKey] = createSignal<string | null>(null);
   const [actionError, setActionError] = createSignal("");
@@ -125,7 +143,6 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   } | null>(null);
 
   const [textareaElement, setTextareaElement] = createSignal<HTMLTextAreaElement | undefined>();
-  let threadRef: HTMLDivElement | undefined;
   let textareaRef: HTMLTextAreaElement | undefined;
   let autoWakeCount = 0;
 
@@ -137,7 +154,6 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   createChangeEffect(
     () => props.projectID,
     () => {
-      setResolvedWorkspaceID(undefined);
       autoWakeCount = 0;
     },
   );
@@ -244,6 +260,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
           mode: item.mode,
           ...sessionOptions(),
           ...(item.focus ? { studioFocus: item.focus } : {}),
+          ...(item.delivery ? { delivery: item.delivery } : {}),
         };
         applyFreshView(
           workspaceID,
@@ -375,7 +392,6 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const messages = () => view()?.messages ?? [];
   const dirtyFiles = () => view()?.dirtyFiles ?? [];
   const sessions = () => view()?.sessions ?? [];
-  const queuedPrompts = () => queuedBySpace()[space()] ?? [];
   const activeSessionTitle = createMemo(() => {
     const current = view();
     return (
@@ -385,23 +401,19 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     );
   });
 
-  const removeQueuedPrompt = (id: string) => {
-    const currentSpace = space();
-    setQueueDrainPaused(false);
-    setQueuedBySpace((prev) => ({
-      ...prev,
-      [currentSpace]: (prev[currentSpace] ?? []).filter((item) => item.id !== id),
-    }));
-  };
-
-  const enqueuePrompt = (item: StudioQueuedPrompt, prepend = false) => {
-    const currentSpace = space();
-    const entry: QueuedCodingPrompt = { ...item, id: crypto.randomUUID() };
-    setQueuedBySpace((prev) => {
-      const list = prev[currentSpace] ?? [];
-      return { ...prev, [currentSpace]: prepend ? [entry, ...list] : [...list, entry] };
-    });
-  };
+  const activeToolLabel = createMemo(() => {
+    const list = messages();
+    for (let i = list.length - 1; i >= 0; i--) {
+      const msg = list[i];
+      if (msg?.role !== "assistant" || msg.tools.length === 0) continue;
+      const running = [...msg.tools]
+        .reverse()
+        .find((tool) => tool.status === "running" || tool.status === "pending");
+      const target = running ?? msg.tools[msg.tools.length - 1];
+      if (target) return target.title || target.name;
+    }
+    return undefined;
+  });
 
   const canDispatchLive = createMemo(
     () =>
@@ -413,9 +425,44 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
       busyAction() === "idle",
   );
 
-  const dispatchOrQueue = (item: StudioQueuedPrompt, restoreToDraft = false) => {
+  const canSteerLive = createMemo(
+    () =>
+      isConnectionConfirmed() &&
+      isAvailable() &&
+      isWorking() &&
+      !pendingForm() &&
+      busyAction() === "idle",
+  );
+
+  const queueKey = () =>
+    `${effectiveWorkspaceID() ?? "none"}:${space()}:${selectedSessionId() ?? "default"}`;
+
+  const promptQueue = createKeyedPromptQueue<QueuedCodingPrompt>({
+    key: queueKey,
+    canDrain: () => canDispatchLive() && !queueDrainPaused(),
+    onDrain: (key, _items, restore) => {
+      const [next] = promptQueue.take(1, key);
+      if (!next) return;
+      setMode(next.mode);
+      void sendPromptNow(next, () => {
+        setQueueDrainPaused(true);
+        restore([next]);
+      });
+    },
+  });
+
+  const removeQueuedPrompt = (id: string) => {
     setQueueDrainPaused(false);
-    if (canDispatchLive() && queuedPrompts().length === 0) {
+    promptQueue.remove(id);
+  };
+
+  const dispatchOrQueue = (
+    item: StudioQueuedPrompt,
+    restoreToDraft = false,
+    forceQueue = false,
+  ) => {
+    setQueueDrainPaused(false);
+    if (!forceQueue && canDispatchLive() && promptQueue.items().length === 0) {
       return sendPromptNow(item, () => {
         if (restoreToDraft && !untrack(draft).trim()) {
           setDraft(item.text);
@@ -426,92 +473,32 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
           return;
         }
         setQueueDrainPaused(true);
-        enqueuePrompt(item, true);
+        promptQueue.enqueue({ ...item, id: crypto.randomUUID() }, true);
       });
     }
-    enqueuePrompt(item);
+    if (!forceQueue && canSteerLive()) {
+      return sendPromptNow({ ...item, delivery: "steer" }, () => {
+        setQueueDrainPaused(true);
+        promptQueue.enqueue({ ...item, id: crypto.randomUUID() }, true);
+      });
+    }
+    promptQueue.enqueue({ ...item, id: crypto.randomUUID() });
     return Promise.resolve(true);
   };
 
-  // Automatically start/wake the Personal Workspace whenever this panel is visible with no
-  // resolved workspace yet or with a paused/stopped workspace. Never auto-loop on failed attempts.
+  // Delegate stopped-workspace wake to the single authoritative studio workspace trigger (capped at 2 auto-wakes).
   createChangeEffect(
     () => {
-      const projectID = props.projectID;
-      if (!projectID) return undefined;
       const wsID = effectiveWorkspaceID();
       const current = view();
-      if (!wsID) return `${projectID}:resolve`;
-      if (current && !current.available && current.workspaceState === "stopped") {
-        return `${projectID}:wake:${wsID}`;
-      }
-      return undefined;
-    },
-    (key) => {
-      if (!key) return;
-      if (key.includes(":wake:") && autoWakeCount >= 2) return;
-      if (key.includes(":wake:")) autoWakeCount++;
-      const projectID = untrack(() => props.projectID);
-      if (!projectID) return;
-      const controller = new AbortController();
-      void startPersonalWorkspaceWithRetry(projectID, {
-        signal: controller.signal,
-        onWorkspaceID: (workspaceID) => {
-          if (!controller.signal.aborted && untrack(() => props.projectID) === projectID) {
-            setResolvedWorkspaceID(workspaceID);
-          }
-        },
-      }).then((workspaceID) => {
-        if (!controller.signal.aborted && workspaceID) {
-          void viewQuery.reload();
-        }
-      });
-      return () => controller.abort();
-    },
-  );
-
-  // Bounded 3s chained safety-net check while waking/connecting so a missed SSE event self-heals.
-  createChangeEffect(
-    () => {
-      const wsID = effectiveWorkspaceID();
-      return wsID && !isAvailable() && view()?.workspaceState !== "failed" ? wsID : undefined;
+      return wsID && current && !current.available && current.workspaceState === "stopped"
+        ? wsID
+        : undefined;
     },
     (wsID) => {
-      if (!wsID) return;
-      let canceled = false;
-      let attempts = 0;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const clearTimer = () => {
-        if (timer !== undefined) {
-          clearTimeout(timer);
-          timer = undefined;
-        }
-      };
-      const isHidden = () =>
-        typeof document !== "undefined" && document.visibilityState === "hidden";
-      const scheduleNext = () => {
-        if (canceled || attempts >= 60 || untrack(isAvailable) || isHidden()) return;
-        clearTimer();
-        timer = setTimeout(() => {
-          timer = undefined;
-          if (canceled || attempts >= 60 || untrack(isAvailable) || isHidden()) return;
-          attempts++;
-          void viewQuery.reload().finally(scheduleNext);
-        }, 3_000);
-      };
-      scheduleNext();
-      const onVisibilityChange = () => {
-        if (isHidden()) clearTimer();
-        else if (!canceled && !untrack(isAvailable)) void viewQuery.reload().finally(scheduleNext);
-      };
-      if (typeof document !== "undefined")
-        document.addEventListener("visibilitychange", onVisibilityChange);
-      return () => {
-        canceled = true;
-        clearTimer();
-        if (typeof document !== "undefined")
-          document.removeEventListener("visibilitychange", onVisibilityChange);
-      };
+      if (!wsID || autoWakeCount >= 2) return;
+      autoWakeCount += 1;
+      props.onWakeWorkspace?.();
     },
   );
 
@@ -540,50 +527,23 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
       void dispatchOrQueue(incoming);
     },
   );
-  createChangeEffect(
-    () => [space(), canDispatchLive(), queueDrainPaused(), queuedPrompts().length] as const,
-    ([currentSpace, ready, paused, count]) => {
-      if (!ready || paused || count === 0) return;
-      const [next, ...rest] = untrack(() => queuedBySpace()[currentSpace] ?? []);
-      if (!next) return;
-      setQueuedBySpace((prev) => ({ ...prev, [currentSpace]: rest }));
-      setMode(next.mode);
-      void sendPromptNow(next, () => {
-        setQueueDrainPaused(true);
-        setQueuedBySpace((prev) => {
-          const current = prev[currentSpace] ?? [];
-          if (current.some((item) => item.id === next.id)) return prev;
-          return { ...prev, [currentSpace]: [next, ...current] };
-        });
-      });
-    },
-  );
-  createChangeEffect(
-    () => [props.composerRequest, textareaElement()] as const,
-    ([request, textarea]) => {
-      if (!request || !textarea) return;
-      const nextText = request.text;
-      if (nextText && (request.replace || !untrack(draft).trim())) {
+
+  bindComposerRequestSync({
+    request: () => props.composerRequest,
+    consume: (nonce) => props.onConsumeComposerRequest?.(nonce),
+    textarea: textareaElement,
+    onApplyText: (nextText, request, textarea) => {
+      if (request.replace || !untrack(draft).trim()) {
         setDraft(nextText);
         queueMicrotask(() => {
           resizeComposer(textarea);
           if (request.replace) textarea.setSelectionRange(nextText.length, nextText.length);
         });
       }
-      if (request.focus && !textarea.disabled) textarea.focus({ preventScroll: true });
-      props.onConsumeComposerRequest?.(request.nonce);
     },
-  );
-  createEffect(
-    () => messages().length,
-    () => {
-      queueMicrotask(() => {
-        if (threadRef) threadRef.scrollTop = threadRef.scrollHeight;
-      });
-    },
-  );
+  });
 
-  async function submit(event?: Event) {
+  async function submit(event?: Event, forceQueue = false) {
     event?.preventDefault();
     const text = draft().trim();
     if (!text) return;
@@ -595,6 +555,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     await dispatchOrQueue(
       { text, mode: mode(), ...(props.focus ? { focus: props.focus } : {}) },
       true,
+      forceQueue,
     );
   }
 
@@ -603,6 +564,11 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     sessions,
     activeSessionId: () => view()?.sessionId,
     activeSessionTitle,
+    branch: () => view()?.branch,
+    activeToolLabel,
+    dirtyFiles,
+    sessionFailed: () => view()?.state === "failed",
+    lastError: error,
     isWorking,
     isAvailable,
     workspaceReady: () => Boolean(effectiveWorkspaceID()),
@@ -613,42 +579,44 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
       void viewQuery.reload();
     },
     onNewSession: () => void newSession(),
+    onStop: () => void stop(),
   });
   onCleanup(() => props.onHeaderControls?.(undefined));
 
   const showChangeReceipt = createMemo(
-    () => !isWorking() && !pendingForm() && dirtyFiles().length > 0 && messages().length > 0,
+    () => !isWorking() && !pendingForm() && dirtyFiles().length > 0,
   );
+  const composerError = () => (view()?.state === "failed" ? "" : error());
 
   return (
     <div class="chat-unified-shell flex flex-col flex-1 min-h-0 h-full overflow-hidden">
       <PersonalCodingThread
-        ref={(el) => {
-          threadRef = el;
-        }}
+        sessionKey={queueKey()}
         space={space()}
         messages={messages()}
-        queuedCount={queuedPrompts().length}
+        queuedCount={promptQueue.items().length}
         isAvailable={isAvailable()}
         shippedResult={shippedResult()}
         isWorking={isWorking()}
+        pendingForm={pendingForm()}
+        formSubmitting={busyAction() === "replying"}
+        onReplyForm={(form, answer) => void replyForm(form, answer)}
+        onCancelForm={(form, message) => void cancelForm(form, message)}
         onOpenTicket={props.onOpenTicket}
       />
 
       <PersonalCodingComposer
+        projectID={props.projectID}
         space={space()}
         mode={mode()}
         onSelectMode={setMode}
         draft={draft()}
-        error={error()}
+        error={composerError()}
         isAvailable={isAvailable()}
         isWorking={isWorking()}
-        pendingForm={pendingForm()}
-        formSubmitting={busyAction() === "replying"}
-        queuedPrompts={queuedPrompts()}
+        queuedPrompts={promptQueue.items()}
         queuePaused={queueDrainPaused()}
         showChangeReceipt={showChangeReceipt()}
-        branch={view()?.branch}
         focus={props.focus}
         onClearFocus={props.onClearFocus}
         dirtyFiles={dirtyFiles()}
@@ -658,15 +626,18 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
         diffLoading={diffLoading()}
         actionBusy={busyAction() !== "idle"}
         shipping={busyAction() === "shipping"}
+        tickets={props.tickets ?? []}
+        changes={props.changes ?? []}
+        runningCodingSessions={props.runningCodingSessions}
+        activeSessionId={view()?.sessionId}
         textareaRef={(el) => {
           textareaRef = el;
           setTextareaElement(el);
         }}
         onDraftInput={setDraft}
-        onSubmit={(e) => void submit(e)}
+        onSubmit={(e) => void submit(e, false)}
+        onQueueSubmit={() => void submit(undefined, true)}
         onStop={() => void stop()}
-        onReplyForm={(form, answer) => void replyForm(form, answer)}
-        onCancelForm={(form, message) => void cancelForm(form, message)}
         onRetryQueue={() => setQueueDrainPaused(false)}
         onRemoveQueued={removeQueuedPrompt}
         onToggleDiff={() => setDiffOpen((v) => !v)}
@@ -674,18 +645,12 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
         onDiscard={(path) => void discard(path)}
         onOpenFileDiff={(path) => void openFileDiff(path)}
         onShipToReview={() => void shipToReview()}
+        onOpenThread={props.onOpenThread}
+        onOpenCodingSession={props.onOpenCodingSession}
       />
     </div>
   );
 }
-
-const CODING_INPUT_SHELL_CLASS = [
-  "agent-input-shell pointer-events-auto flex flex-col shrink-0",
-  "border border-glass-border-strong rounded-md bg-chrome [background-image:var(--glass-sheen)] shadow-float [backdrop-filter:var(--backdrop-popover)]",
-  "transition-[border-color,background-color,box-shadow] duration-[var(--duration-fast)] ease-standard",
-  "has-[textarea:focus-visible]:outline-2 has-[textarea:focus-visible]:outline-focus has-[textarea:focus-visible]:outline-offset-0",
-  "has-[textarea:focus-visible]:border-line-accent has-[textarea:focus-visible]:bg-chrome-hover has-[textarea:focus-visible]:[box-shadow:var(--shadow-float),var(--shadow-selection-ring)]",
-].join(" ");
 
 const CODING_MODE_TRIGGER_CLASS = [
   "inline-flex h-7 min-h-7 flex-none cursor-pointer items-center gap-1 rounded-xs border border-transparent bg-transparent px-2 text-xs font-medium text-ink",
@@ -697,6 +662,7 @@ const CODING_MODE_TRIGGER_CLASS = [
 ].join(" ");
 
 function PersonalCodingComposer(props: {
+  projectID?: string | undefined;
   space: PersonalCodingSpace;
   mode: CodingComposerMode;
   onSelectMode: (mode: CodingComposerMode) => void;
@@ -704,12 +670,9 @@ function PersonalCodingComposer(props: {
   error: string;
   isAvailable: boolean;
   isWorking: boolean;
-  pendingForm: PersonalCodingPendingForm | null;
-  formSubmitting: boolean;
   queuedPrompts: readonly QueuedCodingPrompt[];
   queuePaused: boolean;
   showChangeReceipt: boolean;
-  branch: string | null | undefined;
   focus?: StudioFocus | undefined;
   onClearFocus?: (() => void) | undefined;
   dirtyFiles: readonly PersonalCodingDirtyFile[];
@@ -719,12 +682,15 @@ function PersonalCodingComposer(props: {
   diffLoading: boolean;
   actionBusy: boolean;
   shipping: boolean;
+  tickets: readonly Ticket[];
+  changes: readonly Change[];
+  runningCodingSessions?: readonly PersonalCodingSessionSummary[] | undefined;
+  activeSessionId?: string | null | undefined;
   textareaRef: (el: HTMLTextAreaElement) => void;
   onDraftInput: (value: string) => void;
   onSubmit: (event?: Event) => void;
+  onQueueSubmit: () => void;
   onStop: () => void;
-  onReplyForm: (form: PersonalCodingPendingForm, answer: PersonalCodingFormAnswer) => void;
-  onCancelForm: (form: PersonalCodingPendingForm, message?: string) => void;
   onRetryQueue: () => void;
   onRemoveQueued: (id: string) => void;
   onToggleDiff: () => void;
@@ -732,43 +698,19 @@ function PersonalCodingComposer(props: {
   onDiscard: (path?: string) => void;
   onOpenFileDiff: (path: string) => void;
   onShipToReview: () => void;
+  onOpenThread?: ((ticketID: string) => void) | undefined;
+  onOpenCodingSession?: ((space: PersonalCodingSpace, sessionId: string) => void) | undefined;
 }) {
   let composerElement: HTMLTextAreaElement | undefined;
-  const modeLabel = () =>
-    props.mode === "plan" ? t("desktop.codingModePlan") : t("desktop.codingModeBuild");
-
-  function handleTranscript(transcript: string) {
-    const clean = transcript.trim();
-    if (!clean) return;
-    if (composerElement) {
-      props.onDraftInput(insertDictatedText(composerElement, clean));
-      resizeComposer(composerElement);
-      return;
-    }
-    const existing = props.draft;
-    props.onDraftInput(
-      `${existing}${existing.length > 0 && !/[\s\n]$/.test(existing) ? " " : ""}${clean}`,
-    );
-  }
+  const modeLabel = () => (props.mode === "plan" ? t("desktop.codingModePlan") : t("common.build"));
 
   return (
-    <div class="flex flex-col gap-2 px-3.5 pb-3.5 pt-1">
+    <div class={`${COMPOSER_INPUT_SHELL_BASE_CLASS} overflow-hidden mt-0 mx-2.5 mb-2.5`}>
       <Show when={props.error}>
         {(msg) => (
-          <p class="m-0 px-3 py-2 rounded-[8px] border border-line-danger bg-danger-surface text-xs text-danger">
+          <p class="m-0 border-b border-line-danger bg-danger-surface px-3 py-1.5 text-xs text-danger">
             {msg()}
           </p>
-        )}
-      </Show>
-
-      <Show when={props.pendingForm}>
-        {(form) => (
-          <PersonalCodingFormCard
-            form={form()}
-            submitting={props.formSubmitting}
-            onReply={(answer) => props.onReplyForm(form(), answer)}
-            onCancel={(message) => props.onCancelForm(form(), message)}
-          />
         )}
       </Show>
 
@@ -799,15 +741,16 @@ function PersonalCodingComposer(props: {
         />
       </Show>
 
-      <form class={CODING_INPUT_SHELL_CLASS} onSubmit={(e) => props.onSubmit(e)}>
-        <Show when={props.focus}>
-          {(focus) => (
-            <div class="flex items-center gap-1.5 px-3 pt-2.5 pb-0">
-              <StudioFocusChip focus={focus()} onClear={props.onClearFocus} />
-            </div>
-          )}
-        </Show>
-        <div class="px-3 pt-2.5 pb-1">
+      <Show when={props.focus}>
+        {(focus) => (
+          <div class="flex items-center gap-1.5 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-window)_42%,transparent)] px-3 py-1.5">
+            <StudioFocusChip focus={focus()} onClear={props.onClearFocus} />
+          </div>
+        )}
+      </Show>
+
+      <form class="flex flex-col" onSubmit={(e) => props.onSubmit(e)}>
+        <div class="px-3 pt-2 pb-1">
           <Textarea
             ref={(el) => {
               composerElement = el;
@@ -818,7 +761,7 @@ function PersonalCodingComposer(props: {
             class={`${COMPOSER_TEXTAREA_CLASS} text-sm`}
             placeholder={
               props.isWorking
-                ? t("desktop.queueNextMessagePlaceholder")
+                ? t("desktop.steerPlaceholder")
                 : t(
                     props.mode === "plan"
                       ? "desktop.codingPlanPlaceholder"
@@ -837,11 +780,26 @@ function PersonalCodingComposer(props: {
                 props.onSelectMode(toggleCodingMode(props.mode));
                 return;
               }
+              if (
+                e.key === "Enter" &&
+                e.altKey &&
+                !e.shiftKey &&
+                !e.metaKey &&
+                !e.ctrlKey &&
+                !e.isComposing &&
+                e.keyCode !== 229 &&
+                props.isWorking
+              ) {
+                e.preventDefault();
+                props.onQueueSubmit();
+                return;
+              }
               composerKeyDown(e);
             }}
           />
+          <ChatObjectPicker tickets={props.tickets} />
         </div>
-        <div class="flex items-center justify-between gap-2 px-2.5 pb-2 pt-1 min-w-0">
+        <div class="flex items-center justify-between gap-2 px-2.5 pb-2 pt-0.5 min-w-0">
           <div class="flex items-center gap-1.5 min-w-0">
             <Menu>
               <MenuTrigger
@@ -872,11 +830,7 @@ function PersonalCodingComposer(props: {
                     >
                       <span class="flex min-w-0 flex-1 flex-col gap-0.5">
                         <span class="text-xs font-medium leading-tight text-ink">
-                          {t(
-                            option === "build"
-                              ? "desktop.codingModeBuild"
-                              : "desktop.codingModePlan",
-                          )}
+                          {t(option === "build" ? "common.build" : "desktop.codingModePlan")}
                         </span>
                         <span class="text-[11px] font-normal leading-tight text-ink-faint">
                           {t(
@@ -899,52 +853,72 @@ function PersonalCodingComposer(props: {
                 </For>
               </MenuContent>
             </Menu>
-            <Show
-              when={props.isAvailable}
-              fallback={
-                <span class="min-w-0 truncate font-mono text-[11px] text-ink-faint">
-                  {t("desktop.workspaceWaking")}
-                </span>
-              }
-            >
-              <Show when={props.branch}>
-                {(branch) => (
-                  <span class="inline-flex min-w-0 max-w-[160px] items-center truncate rounded-xs bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] px-1.5 py-0.5 font-mono text-[11px] leading-tight text-ink-muted">
-                    {branch()}
-                  </span>
-                )}
-              </Show>
+            <Show when={!props.isAvailable}>
+              <span class="min-w-0 truncate font-sans text-[11px] text-ink-faint">
+                {t("desktop.workspaceWaking")}
+              </span>
             </Show>
           </div>
           <div class="composer-actions flex flex-none items-center gap-1.5">
-            <VoiceInputButton compact onTranscript={handleTranscript} />
+            <VoiceInputButton
+              compact
+              onTranscript={(transcript) =>
+                dictateIntoTextarea(composerElement, transcript, {
+                  fallback: props.draft,
+                  onValue: props.onDraftInput,
+                })
+              }
+            />
             <Show when={props.isWorking}>
               <Button
                 variant="quiet"
                 size="xs"
-                class="h-8 min-h-8 flex-none px-2.5 [&_svg]:size-3"
+                class="h-7 min-h-7 max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11 flex-none rounded-pill px-2 text-ink-muted hover:border-line-danger hover:text-danger [&_svg]:size-3"
+                aria-label={t("common.stop")}
+                data-tip={t("common.stop")}
                 onClick={() => props.onStop()}
               >
                 <Icon name="stop" />
-                <span>{t("common.stop")}</span>
               </Button>
             </Show>
-            <Show when={!props.isWorking || props.draft.trim().length > 0}>
+            <Show when={props.isWorking && props.draft.trim().length > 0}>
               <button
-                type="submit"
-                class={COMPOSER_PRIMARY_BUTTON_CLASS}
-                disabled={!props.draft.trim()}
-                aria-label={t("common.send")}
-                data-tip={t("desktop.sendMessage")}
-                data-tip-kbd="Enter"
+                type="button"
+                class="inline-flex h-7 max-[760px]:min-h-11 pointer-coarse:min-h-11 items-center justify-center rounded-pill border border-line-subtle bg-transparent px-2 text-[11px] font-medium text-ink-muted cursor-pointer transition-colors hover:border-line-accent hover:bg-accent/60 hover:text-river-deep"
+                aria-label={t("desktop.queueMessageAria")}
+                data-tip={t("desktop.queueAfterTurnTip")}
+                data-tip-speed="quick"
+                onClick={() => props.onQueueSubmit()}
               >
-                <Icon name="send" />
-                <span class="sr-only">{t("common.send")}</span>
+                {t("desktop.queueShort")}
               </button>
             </Show>
+            <button
+              type="submit"
+              class={COMPOSER_PRIMARY_BUTTON_CLASS}
+              disabled={!props.draft.trim()}
+              aria-label={props.isWorking ? t("desktop.steerMessageAria") : t("common.send")}
+              data-tip={props.isWorking ? t("desktop.steerMessageTip") : t("desktop.sendMessage")}
+              data-tip-kbd="Enter"
+            >
+              <Icon name="send" />
+              <span class="sr-only">
+                {props.isWorking ? t("desktop.steerMessageAria") : t("common.send")}
+              </span>
+            </button>
           </div>
         </div>
       </form>
+      <RunningTasksFooter
+        projectID={props.projectID}
+        changes={props.changes}
+        tickets={props.tickets}
+        codingSessions={props.runningCodingSessions}
+        excludeCodingSessionId={props.activeSessionId ?? undefined}
+        variant="chat"
+        onOpenThread={(ticketID) => props.onOpenThread?.(ticketID)}
+        onOpenCodingSession={props.onOpenCodingSession}
+      />
     </div>
   );
 }

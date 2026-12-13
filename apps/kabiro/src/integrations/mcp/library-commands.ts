@@ -15,18 +15,13 @@ import {
   saveMCPChoice,
   saveMCPCover,
   saveMCPDefinition,
-} from "../../platform/server-functions/mcp";
+} from "../../platform/server-functions/integrations";
 import { serverCall } from "../../platform/server-functions/result";
-import { plainErrorMessage } from "../../shared/command-error";
+import { readableSettingsError, type SettingsAction } from "../../shared/settings-action";
 import {
   applyMCPConnectResult,
-  beginMCPLoad,
   clearMCPAuthorization,
-  finishMCPLoad,
-  finishMCPMutation,
   initialMCPDraftState,
-  isMCPBusy,
-  type MCPActivityState,
   type MCPDetailInteractionState,
   type MCPDraftState,
   type MCPEntry,
@@ -45,8 +40,9 @@ export function createMCPLibraryCommands(options: {
   scope: Accessor<MCPScope>;
   selected: Accessor<string | undefined>;
   entry: Accessor<MCPEntry | undefined>;
-  activity: Accessor<MCPActivityState>;
-  updateActivity: (updater: (current: MCPActivityState) => MCPActivityState) => void;
+  action: SettingsAction;
+  setRefreshing: (value: boolean) => void;
+  setReadError: (value: string) => void;
   draftState: Accessor<MCPDraftState>;
   detailState: Accessor<MCPDetailInteractionState>;
   setDraftState: (next: MCPDraftState) => void;
@@ -65,18 +61,18 @@ export function createMCPLibraryCommands(options: {
   }
 
   function setError(error: string) {
-    options.updateActivity((prev) => ({ ...prev, error }));
+    options.action.setError(error);
   }
 
   async function load(projectId: string | undefined, quiet = false) {
     const current = ++sequence;
-    options.updateActivity((prev) => beginMCPLoad(prev, quiet));
+    if (!quiet) options.setRefreshing(true);
     try {
       const result = await serverCall(
         projectId ? getMCPLibrary({ data: [projectId] }) : getMCPLibrary({ data: [] }),
       );
       if (current !== sequence) return;
-      options.updateActivity((prev) => ({ ...prev, readError: "" }));
+      options.setReadError("");
       const selectedId = options.selected();
       const previousEntry = options.view()?.entries.find((item) => item.id === selectedId);
       const nextEntry = result.entries.find((item) => item.id === selectedId);
@@ -91,44 +87,21 @@ export function createMCPLibraryCommands(options: {
       return result;
     } catch (cause) {
       if (current === sequence)
-        options.updateActivity((prev) => ({
-          ...prev,
-          readError:
-            cause instanceof Error
-              ? plainErrorMessage(cause.message)
-              : "Could not load connections.",
-        }));
+        options.setReadError(readableSettingsError(cause, "Could not load connections."));
     } finally {
-      if (current === sequence) options.updateActivity((prev) => finishMCPLoad(prev, quiet));
+      if (current === sequence && !quiet) options.setRefreshing(false);
     }
   }
 
-  async function mutate(action: () => Promise<unknown>, text: string) {
-    if (isMCPBusy(options.activity())) return false;
-    options.updateActivity((prev) => ({
-      kind: "mutating",
-      refreshing: false,
-      message: "",
-      error: "",
-      readError: prev.readError,
-    }));
-    try {
-      await action();
-      options.updateActivity((prev) => ({ ...prev, message: text }));
-      await load(options.projectId());
-      return true;
-    } catch (cause) {
-      options.updateActivity((prev) => ({
-        ...prev,
-        error:
-          cause instanceof Error
-            ? plainErrorMessage(cause.message)
-            : "The MCP action failed. Try again.",
-      }));
-      return false;
-    } finally {
-      options.updateActivity(finishMCPMutation);
-    }
+  async function mutate(run: () => Promise<unknown>, text: string) {
+    const outcome = await options.action.run(
+      async () => {
+        await run();
+        await load(options.projectId());
+      },
+      { notice: text },
+    );
+    return outcome.ok;
   }
 
   async function saveDraft(event: SubmitEvent) {

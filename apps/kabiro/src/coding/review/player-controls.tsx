@@ -118,7 +118,7 @@ export function ReviewPlayerControls(props: {
                     })}
                     title={t("workspace.playerFeedbackMarkerTitle", {
                       time: reviewTime(time().seconds, true),
-                      body: item.messages[0]?.body ?? t("workspace.reviewFeedbackHeading"),
+                      body: item.messages[0]?.body ?? t("common.feedback"),
                     })}
                     disabled={!props.ready}
                     onClick={() => props.onFeedback(item)}
@@ -208,8 +208,8 @@ export function ReviewPlayerControls(props: {
 
 function localizedScenarioStatusLabel(status: VisualReview["scenarios"][number]["status"]): string {
   if (status === "passed") return t("workspace.recordingScenarioStatusPassed");
-  if (status === "failed") return t("workspace.recordingScenarioStatusFailed");
-  if (status === "unverified") return t("workspace.recordingScenarioStatusUnverified");
+  if (status === "failed") return t("common.chatActivityFailed");
+  if (status === "unverified") return t("workspace.recordingCheckManually");
   return t("workspace.recordingScenarioStatusInProgress");
 }
 

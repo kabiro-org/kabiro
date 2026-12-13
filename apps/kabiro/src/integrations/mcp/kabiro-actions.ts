@@ -102,13 +102,6 @@ export type KabiroMCPInput = {
   observedTicket?(id: string): void;
 };
 
-export const idempotentWriteAnnotations = {
-  readOnlyHint: false,
-  destructiveHint: false,
-  idempotentHint: true,
-  openWorldHint: false,
-} as const;
-
 export function deterministicUUID(seed: string) {
   const hash = createHash("sha256").update(seed).digest("hex");
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
@@ -129,12 +122,6 @@ export function canCreateKabiroTicket(turn: AgentTurnRecord) {
     turn.command.ticketId === null &&
     !turn.command.intent
   );
-}
-
-export function jsonToolResult(value: unknown) {
-  return {
-    content: [{ type: "text" as const, text: JSON.stringify(value) }],
-  };
 }
 
 export async function loadProjectTicket(

@@ -333,7 +333,6 @@ test.each([
       id,
       revision: 1,
       digest: "b".repeat(64),
-      published: true,
       content: {
         ...requirementsInterviewSkill,
         references: [],
@@ -352,7 +351,6 @@ test.each([
           id: skillID ?? "",
           revision: 1,
           digest: "a".repeat(64),
-          published: true,
           content: requirementsInterviewSkill,
         },
         mkSk(reqID ?? "", "mandatory", "REQUIRED_GUIDANCE_ALREADY_LOADED"),
@@ -1032,7 +1030,7 @@ test.each([
   },
 );
 
-test("stream runtime fans out progress events across CachingPubSub subscribers", async () => {
+test("stream runtime fans out progress events across subscribers", async () => {
   const rt = createProjectStreamRuntime({ cleanupTimeoutMs: 5_000 });
   cleanups.push(() => rt.shutdown());
   const runId = crypto.randomUUID();

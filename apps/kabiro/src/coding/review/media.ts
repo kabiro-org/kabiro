@@ -211,17 +211,37 @@ export function createReviewMedia(
   database: ReturnType<typeof createDatabase>,
   objects: PrivateObjects = createPrivateObjects(),
 ) {
+  let cachedPrefix: string | null = null;
+  let pendingPrefix: Promise<string> | null = null;
+  async function storagePrefix(): Promise<string> {
+    if (cachedPrefix) return cachedPrefix;
+    if (!pendingPrefix) {
+      pendingPrefix = (async () => {
+        const [storage] = await database.db
+          .select({ key: installationSetting.key, payload: installationSetting.payload })
+          .from(installationSetting)
+          .where(eq(installationSetting.key, "attachment_storage"));
+        if (!storage) throw new Error("Installation storage identity is unavailable");
+        const storageId =
+          typeof storage.payload["id"] === "string" && storage.payload["id"].length > 0
+            ? storage.payload["id"]
+            : storage.key;
+        cachedPrefix = `kabiro-review/${storageId}/`;
+        return cachedPrefix;
+      })().finally(() => {
+        pendingPrefix = null;
+      });
+    }
+    return pendingPrefix;
+  }
   async function key(id: string) {
-    const [storage] = await database.db
-      .select({ key: installationSetting.key, payload: installationSetting.payload })
-      .from(installationSetting)
-      .where(eq(installationSetting.key, "attachment_storage"));
-    if (!storage) throw new Error("Installation storage identity is unavailable");
-    const storageId =
-      typeof storage.payload["id"] === "string" && storage.payload["id"].length > 0
-        ? storage.payload["id"]
-        : storage.key;
-    return `kabiro-review/${storageId}/${z.uuid().parse(id).toLowerCase()}`;
+    return `${await storagePrefix()}${z.uuid().parse(id).toLowerCase()}`;
+  }
+  async function markLateUploadForPurge(id: string) {
+    await database.db
+      .update(reviewMedia)
+      .set({ objectDeletedAt: null, deletedAt: expression`clock_timestamp()` })
+      .where(and(eq(reviewMedia.id, id), inArray(reviewMedia.state, ["deleted", "unavailable"])));
   }
   async function stage(id: string, data: Uint8Array) {
     const sha = createHash("sha256").update(data).digest("hex");
@@ -252,6 +272,7 @@ export function createReviewMedia(
       throw new CommandError("conflict", "Media publication changed its original content");
     await notifyChangeById(database.db, claimed.changeId);
     await objects.put(await key(id), data, recordingContentType(intent?.kind ?? "recording"));
+    await markLateUploadForPurge(id);
     return proof;
   }
   async function complete(
@@ -284,6 +305,74 @@ export function createReviewMedia(
     const proof = await stage(id, data);
     await database.client.begin((sql) => complete(proof, durationMs, sql));
   }
+  async function readAuthorizedMedia(changeID: string, userID: string, mediaID: string) {
+    await reviewChangeIn(database.client, changeID, userID, false);
+    const [media] = await database.db
+      .select({
+        kind: reviewMedia.kind,
+        bytes: expression<number>`${reviewMedia.byteLength}`,
+      })
+      .from(reviewMedia)
+      .where(completeMediaWhere(mediaID, changeID));
+    return media;
+  }
+  async function purgeDeletedObjects(): Promise<number> {
+    const db = database.db;
+    const deleted = await db
+      .select({
+        id: reviewMedia.id,
+        deletedAt: expression<string | null>`${reviewMedia.deletedAt}::text`,
+      })
+      .from(reviewMedia)
+      .where(
+        and(
+          inArray(reviewMedia.state, ["deleted", "unavailable"]),
+          isNull(reviewMedia.objectDeletedAt),
+        ),
+      )
+      .limit(64);
+    if (deleted.length === 0) return 0;
+    const prefix = await storagePrefix();
+    const purged: Array<{ id: string; deletedAt: string | null }> = [];
+    let purgeError: unknown;
+    let hasPurgeError = false;
+    for (let offset = 0; offset < deleted.length; offset += 8) {
+      const chunk = deleted.slice(offset, offset + 8);
+      const settled = await Promise.allSettled(
+        chunk.map(async (item) => {
+          await objects.remove(`${prefix}${z.uuid().parse(item.id).toLowerCase()}`);
+          return item;
+        }),
+      );
+      for (const outcome of settled) {
+        if (outcome.status === "fulfilled") {
+          purged.push(outcome.value);
+        } else if (!hasPurgeError) {
+          hasPurgeError = true;
+          purgeError = outcome.reason;
+        }
+      }
+    }
+    if (purged.length > 0) {
+      await db
+        .update(reviewMedia)
+        .set({ objectDeletedAt: expression`now()` })
+        .where(
+          or(
+            ...purged.map((item) =>
+              and(
+                eq(reviewMedia.id, item.id),
+                item.deletedAt === null
+                  ? isNull(reviewMedia.deletedAt)
+                  : expression`${reviewMedia.deletedAt} IS NOT DISTINCT FROM ${item.deletedAt}::timestamptz`,
+              ),
+            ),
+          ),
+        );
+    }
+    if (hasPurgeError) throw purgeError;
+    return purged.length;
+  }
   return {
     publish,
     stage,
@@ -309,6 +398,7 @@ export function createReviewMedia(
       const id = z.uuid().parse(uploadID).toLowerCase();
       const sha = createHash("sha256").update(data).digest("hex");
       let page: string | undefined;
+      let alreadyComplete = false;
       const previousSelect = {
         changeID: reviewMedia.changeId,
         author: reviewMedia.createdBy,
@@ -345,6 +435,7 @@ export function createReviewMedia(
           .where(eq(reviewMedia.id, id));
         if (previous) {
           page = assertMatchingPreviousStill({ previous, changeID, userID, sha, input });
+          alreadyComplete = previous.state === "complete";
           return;
         }
         const origin = await resolveStillOrigin(db, changeID, input, preloadedEvidence);
@@ -386,9 +477,13 @@ export function createReviewMedia(
             .where(eq(reviewMedia.id, id));
           if (!raced) throw new CommandError("conflict", "Frame upload identity changed input");
           page = assertMatchingPreviousStill({ previous: raced, changeID, userID, sha, input });
+          alreadyComplete = raced.state === "complete";
         }
       });
-      const proof = await stage(id, data);
+      if (alreadyComplete) return { id, ...(page ? { page } : {}) };
+      const proof = { id, sha, bytes: data.byteLength };
+      await objects.put(await key(id), data, recordingContentType("still"));
+      await markLateUploadForPurge(id);
       await database.client.begin(async (sql) => {
         await reviewChangeIn(sql, changeID, userID, true);
         await complete(proof, undefined, sql);
@@ -397,17 +492,7 @@ export function createReviewMedia(
     },
     async read(changeID: string, userID: string, id: string, range: string | null) {
       const mediaID = z.uuid().parse(id);
-      const media = await database.client.begin(async (sql) => {
-        await reviewChangeIn(sql, changeID, userID);
-        const [media] = await drizzleTransaction(sql)
-          .select({
-            kind: reviewMedia.kind,
-            bytes: expression<number>`${reviewMedia.byteLength}`,
-          })
-          .from(reviewMedia)
-          .where(completeMediaWhere(mediaID, changeID));
-        return media;
-      });
+      const media = await readAuthorizedMedia(changeID, userID, mediaID);
       if (!media) return new Response(null, { status: 404 });
       const headers = new Headers({
         "content-type": recordingContentType(media.kind),
@@ -452,15 +537,11 @@ export function createReviewMedia(
         throw new CommandError("unavailable", "Stored review media could not be verified.");
       }
       try {
-        await database.client.begin(async (sql) => {
-          await reviewChangeIn(sql, changeID, userID);
-          const [current] = await drizzleTransaction(sql)
-            .select({ id: reviewMedia.id })
-            .from(reviewMedia)
-            .where(completeMediaWhere(mediaID, changeID));
-          if (!current)
-            throw new CommandError("unavailable", "Review media is no longer available.");
-        });
+        const current = await readAuthorizedMedia(changeID, userID, mediaID);
+        if (!current) {
+          await response.body?.cancel();
+          return new Response(null, { status: 404 });
+        }
       } catch (cause) {
         await response.body?.cancel();
         throw cause;
@@ -540,6 +621,7 @@ export function createReviewMedia(
             unattachedStillPredicate(db),
           ),
         );
+      let unattachedDeleted = 0;
       for (const item of unattached)
         await database.client.begin(async (sql) => {
           // The same Change lock serializes attaching a frame and expiring an
@@ -561,7 +643,10 @@ export function createReviewMedia(
               ),
             )
             .returning({ id: reviewMedia.id });
-          if (deleted.length > 0) await notifyChangeById(sql, item.changeID);
+          if (deleted.length > 0) {
+            unattachedDeleted += deleted.length;
+            await notifyChangeById(sql, item.changeID);
+          }
         });
       // Interrupted publications are recovered as unavailable, never replayed.
       const interruptedRecordings = await db
@@ -569,6 +654,7 @@ export function createReviewMedia(
         .set({
           state: "unavailable",
           reason: "Recording interrupted. Review results are separate.",
+          deletedAt: expression`clock_timestamp()`,
         })
         .where(
           and(
@@ -591,21 +677,13 @@ export function createReviewMedia(
       for (const changeId of new Set(interruptedRecordings.map((row) => row.changeId))) {
         await notifyChangeById(db, changeId);
       }
-      const deleted = await db
-        .select({ id: reviewMedia.id })
-        .from(reviewMedia)
-        .where(inArray(reviewMedia.state, ["deleted", "unavailable"]));
-      const first = deleted[0];
-      if (first) {
-        const prefix = (await key(first.id)).slice(0, -first.id.length);
-        for (let offset = 0; offset < deleted.length; offset += 8) {
-          await Promise.all(
-            deleted
-              .slice(offset, offset + 8)
-              .map((item) => objects.remove(`${prefix}${z.uuid().parse(item.id).toLowerCase()}`)),
-          );
-        }
-      }
+      const purgedCount = await purgeDeletedObjects();
+      return (
+        expiredRecordings.length > 0 ||
+        unattachedDeleted > 0 ||
+        interruptedRecordings.length > 0 ||
+        purgedCount > 0
+      );
     },
   };
 }

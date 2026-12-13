@@ -99,8 +99,7 @@
     line-height: var(--leading-body);
   }
   @media (pointer: coarse) {
-    .skill-library :is(button.quiet-button, input:not([type="checkbox"])),
-    .skill-library .skill-action-menu > button {
+    .skill-library :is(button.quiet-button, input:not([type="checkbox"])) {
       min-height: var(--touch-target);
     }
   }
@@ -157,12 +156,6 @@
     background: transparent;
     text-decoration: underline;
     text-underline-offset: 3px;
-  }
-  .settings-content .settings-scope-description {
-    margin: 0.25rem 0 0;
-    padding-inline: var(--settings-canvas-inline);
-    font-size: var(--text-sm);
-    color: var(--color-ink-muted);
   }
   @media (pointer: coarse) {
     .settings-content .environment-settings button.environment-variable-name {
@@ -223,9 +216,6 @@
     .settings-content .skill-library-heading {
       padding-inline: 1rem;
       padding-top: 0.5rem;
-    }
-    .settings-content .settings-scope-description {
-      padding-inline: 1rem;
     }
   }
 

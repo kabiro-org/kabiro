@@ -92,7 +92,7 @@ func personalRepository(t *testing.T) (protocol.Assignment, string) {
 			return os.Lchown(p, 1000, 1000)
 		}))
 	}
-	return protocol.Assignment{WorkspaceFolder: root, PreserveWorkspace: true}, commitGit(t, root, "rev-parse", "HEAD")
+	return protocol.Assignment{WorkspaceFolder: root}, commitGit(t, root, "rev-parse", "HEAD")
 }
 
 func callPersonalGit(t *testing.T, a protocol.Assignment, in personalGitRequest) (string, error) {
@@ -158,9 +158,8 @@ func TestPersonalGitRejectsStaleDirtyDetachedAndUnsafeRequests(t *testing.T) {
 	if _, err := callPersonalGit(t, a, personalGitRequest{Action: "commit", Branch: "main", ExpectedHead: initial, Message: "Detached"}); err == nil {
 		t.Fatal("detached mutation was admitted")
 	}
-	a.PreserveWorkspace = false
-	if _, err := callPersonalGit(t, a, personalGitRequest{Action: "status", Branch: "main"}); err == nil {
-		t.Fatal("isolated execution was admitted")
+	if _, err := PersonalGit(context.Background(), a, protocol.Message{OperationID: "not-a-uuid", Data: `{"action":"status","branch":"main"}`}); err == nil {
+		t.Fatal("invalid operation identity was admitted")
 	}
 }
 

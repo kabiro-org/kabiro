@@ -1,4 +1,3 @@
-import { setTimeout as wait } from "node:timers/promises";
 import { and, asc, inArray, isNull } from "drizzle-orm";
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import type { DatabaseTransaction } from "#db/client";
@@ -124,7 +123,6 @@ export function createProjectAgentController(
       isDeveloperRestricted: () => boolean;
     }
   >();
-  const lifetime = new AbortController();
   let closed = false;
   let closing: Promise<void> | undefined;
 
@@ -150,7 +148,9 @@ export function createProjectAgentController(
   }
 
   const admissionDeps = { database, turns, modelSettings, modelConnections, skills };
-  const recovering = new Set<string>();
+  const recoveryDeadlines = new Map<string, number>();
+  let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+  let recoverySweep: Promise<void> | undefined;
 
   async function pollRecoverableTurnOnce(id: string): Promise<number | null> {
     const record = await turns.get(id);
@@ -171,31 +171,52 @@ export function createProjectAgentController(
     return Math.max(25, Math.min(30_000, expiry - Date.now() + 25));
   }
 
-  async function recoverTurn(id: string) {
-    if (recovering.has(id)) return;
-    recovering.add(id);
+  const clearRecoveryTimer = () => {
+    clearTimeout(recoveryTimer);
+    recoveryTimer = undefined;
+  };
+
+  function scheduleRecovery() {
+    clearRecoveryTimer();
+    if (closed || recoverySweep || !recoveryDeadlines.size) return;
+    const delay = Math.max(0, Math.min(...recoveryDeadlines.values()) - Date.now());
+    if (delay === 0) {
+      recoverySweep = track(runRecoverySweep().catch(reportFailure("Project agent turn recovery")));
+      return;
+    }
+    recoveryTimer = setTimeout(() => {
+      recoveryTimer = undefined;
+      scheduleRecovery();
+    }, delay);
+    recoveryTimer.unref();
+  }
+
+  // Single shared scheduler across all open turns: rechecks each turn at its
+  // lease boundary until terminal without per-turn watcher loops.
+  async function runRecoverySweep() {
     try {
-      // A live owner may outlast the first observation window. Recheck at its
-      // lease boundary until terminal, without stealing work or polling each second.
-      // SQL remains authoritative if clocks drift or another owner renews the lease.
       while (!closed) {
-        try {
-          const delayMs = await pollRecoverableTurnOnce(id);
-          if (delayMs === null) return;
-          await wait(delayMs, undefined, { signal: lifetime.signal });
-        } catch {
-          // A failed observation is not a terminal result. Keep observing the
-          // same identity at the existing lease cadence, never replay dispatch.
-          if (!closed) await wait(30_000, undefined, { signal: lifetime.signal }).catch(() => {});
-        }
+        const now = Date.now();
+        const due = [...recoveryDeadlines].filter(([, at]) => at <= now).map(([id]) => id);
+        if (!due.length) break;
+        await Promise.all(
+          due.map(async (id) => {
+            const delayMs = await pollRecoverableTurnOnce(id).catch(() => 30_000);
+            if (delayMs === null) recoveryDeadlines.delete(id);
+            else recoveryDeadlines.set(id, Date.now() + delayMs);
+          }),
+        );
       }
     } finally {
-      recovering.delete(id);
+      recoverySweep = undefined;
+      scheduleRecovery();
     }
   }
 
   const observeTurnRecovery = (id: string) => {
-    if (!closed) void track(recoverTurn(id)).catch(reportFailure("Project agent turn recovery"));
+    if (closed || recoveryDeadlines.has(id)) return;
+    recoveryDeadlines.set(id, Date.now());
+    scheduleRecovery();
   };
 
   const executionDeps = {
@@ -237,23 +258,21 @@ export function createProjectAgentController(
 
   async function view(current: ConversationRow | undefined, userID: string) {
     if (!current) return null;
-    let developer = await access.canDevelop(userID, current.projectId);
-    const [history, turn] = await Promise.all([
+    const developer = await access.canDevelop(userID, current.projectId);
+    const [history, turn, contexts, codingHistory] = await Promise.all([
       readConversationEntries(database, current.id, current.contextId),
       readTurnObservation(database, {
         conversationID: current.id,
         ...(current.contextId ? { contextID: current.contextId } : {}),
       }),
+      database.client.begin((tx) => contextsIn(tx, current.id)),
+      readArchivedCodingHistory(current, developer),
     ]);
-    let codingHistory = await readArchivedCodingHistory(current, developer);
-    await access.requireProject(userID, current.projectId);
-    developer = await access.canDevelop(userID, current.projectId);
-    if (!developer) codingHistory = null;
     return {
       ...current,
       contextId: current.contextId ?? null,
       activeCodingContextId: current.activeCodingContextId ?? null,
-      contexts: await database.client.begin((tx) => contextsIn(tx, current.id)),
+      contexts,
       codingHistory,
       isActiveCoding:
         current.mode === "build" &&
@@ -402,7 +421,8 @@ export function createProjectAgentController(
   return {
     shutdown() {
       closed = true;
-      lifetime.abort();
+      clearRecoveryTimer();
+      recoveryDeadlines.clear();
       for (const response of responses) response.abort();
       closing ??= (async () => {
         while (pending.size) await Promise.allSettled([...pending]);
@@ -538,7 +558,6 @@ export function createProjectAgentController(
       observer?.admitted(turn.id);
       await respond(turn, observer);
       if (!turn.command.conversationId) throw new Error("Project conversation required");
-      await access.requireProject(userID, projectID);
       return view(
         await readConversation(database, turn.command.conversationId, turn.command.contextId),
         userID,
@@ -599,7 +618,6 @@ export function createProjectAgentController(
       ) {
         return null;
       }
-      await access.requireProject(userID, projectID);
       return view(await readConversation(database, root.id, resolvedContextID), userID);
     },
     async stop(

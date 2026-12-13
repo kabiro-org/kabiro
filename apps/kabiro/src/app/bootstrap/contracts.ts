@@ -14,7 +14,6 @@ export type BootstrapAttachmentLimits = z.infer<typeof bootstrapAttachmentLimits
 export const bootstrapSchema = z.object({
   session: sessionSchema.nullable(),
   uiPreference: uiPreferenceSchema,
-  planningCacheScope: z.string().regex(/^[a-f0-9]{64}$/),
   forgeOrigins: z.object({ browser: z.url(), transport: z.url() }).optional(),
   modelRelayConfigured: z.boolean(),
   attachmentLimits: bootstrapAttachmentLimitsSchema.default({

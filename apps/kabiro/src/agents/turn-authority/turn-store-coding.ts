@@ -1,7 +1,16 @@
-import { and, eq, sql as expression } from "drizzle-orm";
+import { and, eq, sql as expression, gt, inArray, isNotNull, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, change, ticket, ticketConversation } from "#db/schema";
+import {
+  agentTurn,
+  type ChangeAgentState,
+  change,
+  runtimeAttempt,
+  ticket,
+  ticketConversation,
+} from "#db/schema";
 import type { AgentTurnRecord } from "#domain/agent-execution";
+import type { AgentTurnState } from "#domain/conversation";
 import { lockChangeIn } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import {
@@ -20,6 +29,93 @@ import {
   classifyTurnScope,
   type Database,
 } from "./turn-store-types";
+
+type TableRef<T extends Parameters<typeof alias>[0]> = T | ReturnType<typeof alias<T, string>>;
+
+export type ActiveBuildTurnOptions = {
+  turnID?: string;
+  changeID?: string;
+  attemptID?: string;
+  sessionID?: string;
+  promptID?: string;
+  ownerToken?: string;
+  turnStates?: readonly AgentTurnState[];
+  sessionStates: readonly ChangeAgentState[];
+  tables?: {
+    turn?: TableRef<typeof agentTurn>;
+    change?: TableRef<typeof change>;
+    attempt?: TableRef<typeof runtimeAttempt>;
+  };
+};
+
+export function activeBuildTurnPredicate(options: ActiveBuildTurnOptions): SQL | undefined {
+  const turn = options.tables?.turn ?? agentTurn;
+  const ch = options.tables?.change ?? change;
+  const attempt = options.tables?.attempt ?? runtimeAttempt;
+  return and(
+    eq(ch.id, turn.changeId),
+    eq(ch.sessionActiveTurnId, turn.id),
+    eq(ch.opencodeSessionId, turn.codingSessionId),
+    eq(ch.sessionRuntimeAttemptId, turn.codingRuntimeAttemptId),
+    eq(ch.runtimeAttemptId, turn.codingRuntimeAttemptId),
+    eq(attempt.id, turn.codingRuntimeAttemptId),
+    eq(attempt.state, "ready"),
+    isNotNull(turn.codingPromptId),
+    eq(ch.sessionStopPending, false),
+    inArray(ch.sessionState, [...options.sessionStates]),
+    options.turnID ? eq(turn.id, options.turnID) : undefined,
+    options.changeID ? eq(turn.changeId, options.changeID) : undefined,
+    options.attemptID ? eq(turn.codingRuntimeAttemptId, options.attemptID) : undefined,
+    options.sessionID ? eq(turn.codingSessionId, options.sessionID) : undefined,
+    options.promptID ? eq(turn.codingPromptId, options.promptID) : undefined,
+    options.ownerToken
+      ? and(
+          eq(turn.ownerToken, options.ownerToken),
+          gt(turn.ownerExpiresAt, expression`clock_timestamp()`),
+        )
+      : undefined,
+    options.turnStates ? inArray(turn.state, [...options.turnStates]) : undefined,
+  );
+}
+
+export async function assertActiveBuildTurnIn(
+  sql: DatabaseTransaction,
+  options: Omit<ActiveBuildTurnOptions, "tables"> & {
+    lock?: "share" | "no-key-update-attempt";
+    requireLiveLeaseWindow?: boolean;
+    errorMessage: string;
+  },
+) {
+  const queryStarted = performance.now();
+  const turn = alias(agentTurn, "turn");
+  const ch = alias(change, "change");
+  const attempt = alias(runtimeAttempt, "attempt");
+  const base = drizzleTransaction(sql)
+    .select({
+      id: turn.id,
+      projectID: turn.projectId,
+      userID: turn.createdBy,
+      attemptGeneration: attempt.generation,
+      leaseRemainingMS: expression<number>`EXTRACT(EPOCH FROM (${turn.ownerExpiresAt} - clock_timestamp()))::float8 * 1000`,
+    })
+    .from(turn)
+    .innerJoin(ch, eq(ch.id, turn.changeId))
+    .innerJoin(attempt, eq(attempt.id, turn.codingRuntimeAttemptId))
+    .where(activeBuildTurnPredicate({ ...options, tables: { turn, change: ch, attempt } }));
+  const [row] =
+    options.lock === "share"
+      ? await base.for("share", { of: [attempt, ch] })
+      : options.lock === "no-key-update-attempt"
+        ? await base.for("no key update", { of: attempt })
+        : await base;
+  if (
+    !row ||
+    (options.requireLiveLeaseWindow && performance.now() - queryStarted >= row.leaseRemainingMS)
+  ) {
+    throw new CommandError("conflict", options.errorMessage);
+  }
+  return row;
+}
 
 export async function lockTurnChangeIn(sql: DatabaseTransaction, id: string) {
   const [scope] = await drizzleTransaction(sql)
@@ -209,33 +305,26 @@ export async function offloadTurnMetaBlobs(database: Database, turnId: string): 
     }
   }
 
+  const patches: SQL[] = [];
   if (storedPromptText !== undefined) {
-    await database.db
-      .update(agentTurn)
-      .set({
-        meta: expression`jsonb_set(${agentTurn.meta}, '{codingPromptText}', to_jsonb(${storedPromptText}::text), true)`,
-      })
-      .where(eq(agentTurn.id, turnId));
+    patches.push(
+      expression`jsonb_build_object('codingPromptText', to_jsonb(${storedPromptText}::text))`,
+    );
   }
   if (patchedMcp !== undefined) {
-    await database.db
-      .update(agentTurn)
-      .set({
-        meta: expression`jsonb_set(${agentTurn.meta}, '{admittedMcp}', COALESCE(${agentTurn.meta}->'admittedMcp', '{}'::jsonb) || ${JSON.stringify(patchedMcp)}::jsonb, true)`,
-      })
-      .where(eq(agentTurn.id, turnId));
+    patches.push(
+      expression`jsonb_build_object('admittedMcp', COALESCE(${agentTurn.meta}->'admittedMcp', '{}'::jsonb) || ${JSON.stringify(patchedMcp)}::jsonb)`,
+    );
   }
   if (storedContexts !== undefined && originalContexts !== undefined) {
-    await database.db
-      .update(agentTurn)
-      .set({
-        meta: expression`jsonb_set(${agentTurn.meta}, '{attachmentContexts}', ${JSON.stringify(storedContexts)}::jsonb, true)`,
-      })
-      .where(
-        and(
-          eq(agentTurn.id, turnId),
-          expression`${agentTurn.meta}->'attachmentContexts' = ${JSON.stringify(originalContexts)}::jsonb`,
-        ),
-      );
+    patches.push(
+      expression`CASE WHEN ${agentTurn.meta}->'attachmentContexts' = ${JSON.stringify(originalContexts)}::jsonb THEN jsonb_build_object('attachmentContexts', ${JSON.stringify(storedContexts)}::jsonb) ELSE '{}'::jsonb END`,
+    );
   }
+  if (patches.length === 0) return;
+  const nextMeta = patches.reduce(
+    (acc, patch) => expression`${acc} || (${patch})`,
+    expression`${agentTurn.meta}`,
+  );
+  await database.db.update(agentTurn).set({ meta: nextMeta }).where(eq(agentTurn.id, turnId));
 }

@@ -3,14 +3,12 @@ import { type FetchLike, UnauthorizedError } from "@modelcontextprotocol/client"
 import { and, eq, sql as expression } from "drizzle-orm";
 import type { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { mcpSourceInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { libraryItem } from "#db/schema";
 import {
   libraryCoverInput,
   type MCPAssignment,
   mcpChoiceInput,
   mcpConnectInput,
-  mcpLibraryView,
   mcpReviewInput,
   mcpSaveInput,
 } from "#domain/skills-and-mcp";
@@ -18,7 +16,12 @@ import { storeJsonBlob } from "../../platform/storage/objects";
 import { CommandError, parseBoundedCommand } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
 import { mcpGrantInput } from "./commands";
-import { canonicalMCPJSON, mcpDigest } from "./controller-library";
+import {
+  canonicalMCPJSON,
+  mcpDigest,
+  mcpInvalidationReturning,
+  notifyMCPItemInvalidation,
+} from "./controller-library";
 import { createMCPLibrary } from "./library-service";
 import { createRemoteConnection, secureMCPFetch } from "./oauth-provider";
 import {
@@ -74,23 +77,8 @@ async function markConnectionReady(
         eq(libraryItem.credentialEpoch, epoch),
       ),
     )
-    .returning({
-      scope: libraryItem.scope,
-      projectId: libraryItem.projectId,
-      ownerId: libraryItem.ownerId,
-      projectGrants: libraryItem.projectGrants,
-    });
-  if (ready) {
-    await notifyInvalidation(
-      db,
-      mcpSourceInvalidationEvents({
-        scope: ready.scope,
-        projectId: ready.projectId,
-        ownerId: ready.ownerId,
-        grantedProjectIds: Object.keys(ready.projectGrants ?? {}),
-      }),
-    );
-  }
+    .returning(mcpInvalidationReturning);
+  await notifyMCPItemInvalidation(db, ready);
 }
 
 type ConnectInput = typeof mcpConnectInput._output;
@@ -151,23 +139,8 @@ async function admitConnection(
         connectionUpdatedAt: expression<Date>`now()`,
       })
       .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, id)))
-      .returning({
-        scope: libraryItem.scope,
-        projectId: libraryItem.projectId,
-        ownerId: libraryItem.ownerId,
-        projectGrants: libraryItem.projectGrants,
-      });
-    if (admitted) {
-      await notifyInvalidation(
-        sql,
-        mcpSourceInvalidationEvents({
-          scope: admitted.scope,
-          projectId: admitted.projectId,
-          ownerId: admitted.ownerId,
-          grantedProjectIds: Object.keys(admitted.projectGrants ?? {}),
-        }),
-      );
-    }
+      .returning(mcpInvalidationReturning);
+    await notifyMCPItemInvalidation(sql, admitted);
     return revision.content.authentication;
   });
   clearConnectionFlows(ctx, id);
@@ -400,14 +373,11 @@ export function createMCPConnections(
       const expected = assignment.tools.find((tool) => tool.name === name);
       if (!expected) throw new CommandError("forbidden", "This MCP tool was not admitted");
       signal.throwIfAborted();
-      const validate = async () => {
+      const checkAuthority = async () => {
+        await authorize();
         signal.throwIfAborted();
         await authorizeAssignment(assignment, projectId, userId);
         signal.throwIfAborted();
-      };
-      const checkAuthority = async () => {
-        await authorize();
-        await validate();
       };
       await checkAuthority();
       const client = await createRemoteConnection(
@@ -420,7 +390,6 @@ export function createMCPConnections(
       );
       try {
         await client.connect();
-        await checkAuthority();
         const result = await client.client.callTool(
           { name, arguments: args },
           {
@@ -457,10 +426,9 @@ export function createMCPService(
 ) {
   const library = connections.library;
   return {
-    async get(userID: string, projectID?: string) {
+    get(userID: string, projectID?: string) {
       // Project grants and private ownership stay in the existing controller.
-      // Validate the projection before native serialization, including SQL arrays.
-      return mcpLibraryView.parse(await library.view(userID, projectID));
+      return library.view(userID, projectID);
     },
     save(userID: string, input: z.input<typeof mcpSaveInput>) {
       return library.save(parseMCPCommand(input, mcpSaveInput), userID);

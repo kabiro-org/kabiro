@@ -27,9 +27,6 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   wikiIconKnowledge: "Buch",
   wikiIconHome: "Startseite",
   wikiIconTicket: "Dokument",
-  wikiIconIde: "Code",
-  wikiIconPreview: "Vorschau",
-  wikiIconSettings: "Einstellungen",
   wikiMovePage: "Seite verschieben",
   wikiParentPage: "Übergeordnete Seite",
   wikiRoot: "Wiki-Stammebene",
@@ -70,12 +67,10 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   wikiViewInGit: "In Git ansehen",
   wikiOpenProjectIde: "Projekt-IDE öffnen",
   wikiPageOptions: "Seitenoptionen",
-  wikiHistory: "Verlauf",
   wikiUpdateTooltip:
     "Aktualisiert das Projekt-Wiki aus dem aktuellen Quellstand. Gespeicherte Seiten und manuelle Bearbeitungen bleiben erhalten.",
   wikiUpdateProject: "Projekt-Wiki aktualisieren",
   wikiLoadingSources: "Quellen werden geladen…",
-  wikiSources: "Quellen",
   wikiNoLinkedSources: "Keine verknüpften Quellen.",
   wikiArchivePage: "Seite archivieren",
   wikiConflictNotice:
@@ -122,8 +117,6 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
     "Eine Wiki-Aktualisierung überschneidet sich mit manuellen Bearbeitungen. Diese Seite wurde nicht überschrieben. Prüfe ihren Text, bevor du es erneut versuchst.",
   wikiFailureStructuredFormat:
     "Das Wiki-Ergebnis entsprach nicht dem erforderlichen Format. Gespeicherte Seiten bleiben erhalten; wiederhole die Aktualisierung.",
-  wikiFailureTopicCoverage:
-    "Der Wiki-Plan deckte wichtige Themen für Lesende nicht ab. Gespeicherte Seiten bleiben erhalten; wiederhole die Aktualisierung.",
   wikiFailureTopicPlan:
     "Der Wiki-Themenplan enthält ungültige oder doppelte Themen oder Verweise. Gespeicherte Seiten bleiben erhalten; wiederhole die Aktualisierung.",
   wikiFailureTopicQuality:
@@ -159,7 +152,6 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   wikiSelectedRevision: "Ausgewählte Wiki-Revision",
   wikiRevisionActions: "Aktionen für Wiki-Revision",
   wikiViewSourceChange: "Quelländerung ansehen",
-  wikiRestoreVersion: "Diese Version wiederherstellen",
   wikiHumanEdit: "Manuelle Bearbeitung",
   wikiAiUpdate: "KI-Aktualisierung",
   wikiHistoricalPage: "Historische Seite",
@@ -170,10 +162,8 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   // Inbox mentions
   inboxMembersLoadFailed:
     "Projektmitglieder konnten nicht geladen werden. Tippe erneut @, um es noch einmal zu versuchen.",
-  inboxProjectMembers: "Projektmitglieder",
   inboxLoadingMembers: "Projektmitglieder werden geladen…",
   inboxMentionMember: "Projektmitglied erwähnen",
-  inboxRoleDeveloper: "Developer",
   inboxRoleContributor: "Produkt-Mitwirkende",
   inboxNoMatchingMembers: "Keine passenden Projektmitglieder.",
 
@@ -269,50 +259,28 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
 
   // Learning target labels & scopes
   learningTargetSkill: "Skill",
-  learningTargetKnowledge: "Wiki",
   learningTargetInput: "Projekt-Input",
-  learningTargetTests: "Tests",
   learningTargetCi: "Projekt-CI",
   learningTargetInstructions: "Repository-Anweisungen",
   learningTargetKabiroDefect: "Kabiro-Defekt",
-  learningFieldInstructions: "Anweisungen",
-  learningFieldDescription: "Beschreibung",
   learningFieldBody: "Seiteninhalt",
   learningScopeKabiroWide: "Kabiro-weit",
-  learningScopeKabiro: "Kabiro",
-  learningScopePersonal: "Persönlich",
-  learningScopeProject: "Projekt",
   learningScopeExact: "Exakt",
 
   // Learning verdicts & labels
   learningSupported: "Bestätigt",
   learningProblem: "Problem",
   learningInsufficientEvidence: "Unzureichende Belege",
-  learningUnknown: "Unbekannt",
   learningPlusUnknown: "+ unbekannt",
-  learningReviewStateRunning: "Läuft",
-  learningReviewStateCompleted: "Abgeschlossen",
-  learningReviewStateFailed: "Fehlgeschlagen",
   learningReviewStateUncertain: "Unbestätigt",
-  learningOutcomeCompleted: "Abgeschlossen",
-  learningOutcomeFailed: "Fehlgeschlagen",
-  learningOutcomeInterrupted: "Unterbrochen",
-  learningActivityResearch: "Recherche",
-  learningActivityRequirements: "Anforderungen",
-  learningActivityCoding: "Coding",
-  learningActivityWiki: "Wiki",
   learningActivitySetup: "Projekt-Setup",
-  learningActivityInput: "Projekt-Input",
   learningActivityProjectMessage: "Projekt-Chat",
   learningActivityProjectAnswer: "Projekt-Antwort",
   learningActivityChangeStart: "Build-Start",
   learningActivityChangePrompt: "Build-Auftrag",
   learningActivityChangeRepair: "Build-Korrektur",
   learningActivityChangeReview: "Änderungsprüfung",
-  learningEvidenceKindTask: "Aufgabe",
-  learningEvidenceKindOutcome: "Ergebnis",
   learningEvidenceKindArtifact: "Artefakt",
-  learningEvidenceKindFeedback: "Feedback",
   learningEvidenceKindConfiguration: "Konfiguration",
 
   // Learning dashboard
@@ -421,7 +389,6 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningFlowProposalCountOne: "{{ count }} Vorschlag",
   learningFlowProposalCountOther: "{{ count }} Vorschläge",
   learningFlowAdoptedChanges: "Übernommene Änderungen",
-  learningFlowActiveCount: "{{ count }} aktiv",
   learningFlowNoneActive: "Keine aktiv",
   learningFlowPaused: "Pausiert",
   learningFlowQueuedOf: "{{ count }} von {{ total }} vorgemerkt",
@@ -491,14 +458,12 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningAuthorityPrivateDetail:
     "Privates Lernen aus deiner Arbeit; nichts wird ohne deine Entscheidung geteilt.",
   learningAuthorityLoadingDetail: "Berechtigungen für den Lernbereich werden geladen…",
-  learningAuthorityViewOnly: "Nur Ansicht",
   learningAuthorityViewOnlyDetail:
     "Zum Ändern gemeinsamer Lerneinstellungen ist Projektmanager-Zugriff erforderlich.",
   learningAuthorityManagingProject: "Projekt verwalten",
   learningAuthorityManagingDetail: "Änderungen gelten für das gemeinsame Projekt-Lernen.",
   learningLoadFailed:
     "Der Status des Selbstlernens konnte nicht geladen werden. Prüfe deine Verbindung und aktualisiere die Ansicht.",
-  learningSaved: "Gespeichert",
   learningCommandUnconfirmed:
     "Der Befehl ist unbestätigt. Wiederhole dieselbe Aktion oder aktualisiere die Ansicht.",
   learningScopeTabsLabel: "Bereich für Selbstlernen",

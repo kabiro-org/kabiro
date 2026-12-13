@@ -1,7 +1,6 @@
-import { and, eq, isNotNull, sql as query } from "drizzle-orm";
+import { and, eq, sql as query } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
-  accountAccess,
   installationSetting,
   type ProjectExecutionPolicyRecord,
   project as projectTable,
@@ -15,9 +14,11 @@ import {
   executionPolicy,
   executionPolicyCommand,
   tighterExecutionPolicy,
+  type UsagePurpose,
+  type UsageSettingsView,
 } from "#domain/usage";
 import { CommandError } from "../../shared/command-error";
-import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
+import { projectAccessIn, requireActiveAccountIn } from "../access/authority";
 
 const EXECUTION_POLICY_SETTING_KEY = "execution_policy";
 
@@ -33,35 +34,12 @@ export type ComputeResources = { cpuMilli: number; memoryMiB: number };
 export type ComputeAllocation = ComputeResources & { sandboxes: number };
 type SQL = ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
 
-export async function computeAllocationIn(sql: SQL, projectID: string | null) {
-  const [allocation] = await sql<ComputeAllocation[]>`
-    WITH allocations AS (
-      SELECT coalesce((attempt.meta#>>'{bindingIntent,resources,cpuMilli}')::int,1500) AS cpu,
-        coalesce((attempt.meta#>>'{bindingIntent,resources,memoryMiB}')::int,1024) AS memory
-      FROM kabiro.runtime_attempt attempt
-      WHERE attempt.atespace IS NOT NULL AND attempt.deleted_at IS NULL
-        AND attempt.state <> 'paused'
-        AND NOT COALESCE((attempt.meta->>'createRejected')::boolean, false)
-        AND NOT COALESCE((attempt.state='failed' AND attempt.observation->>'state'='ACTOR_STATE_CRASHED'
-          AND NOT COALESCE((attempt.observation->>'hasWorkerAssignment')::boolean, false)),false)
-        AND (${projectID}::uuid IS NULL OR project_id=${projectID})
-      UNION ALL
-      SELECT coalesce((session.native->>'reservedCpuMilli')::int,(session.native->>'cpuMilli')::int) AS cpu,
-        coalesce((session.native->>'reservedMemoryMiB')::int,(session.native->>'memoryMiB')::int) AS memory
-      FROM kabiro.browser_session session
-      WHERE session.native IS NOT NULL
-        AND (session.native->>'actorDeletedAt') IS NULL
-        AND (${projectID}::uuid IS NULL OR session.project_id=${projectID})
-      UNION ALL
-      SELECT coalesce((attempt.preview_desktop->>'reservedCpuMilli')::int,(attempt.preview_desktop->>'cpuMilli')::int) AS cpu,
-        coalesce((attempt.preview_desktop->>'reservedMemoryMiB')::int,(attempt.preview_desktop->>'memoryMiB')::int) AS memory
-      FROM kabiro.runtime_attempt attempt
-      WHERE attempt.preview_desktop IS NOT NULL
-        AND (attempt.preview_desktop->>'actorDeletedAt') IS NULL
-        AND (${projectID}::uuid IS NULL OR attempt.project_id=${projectID})
-    ) SELECT count(*)::int AS sandboxes,coalesce(sum(cpu),0)::int AS "cpuMilli",coalesce(sum(memory),0)::int AS "memoryMiB" FROM allocations`;
-  if (!allocation) throw new Error("Compute allocation is unavailable");
-  return allocation;
+export async function computeAllocationIn(
+  sql: SQL,
+  projectID: string | null,
+): Promise<ComputeAllocation> {
+  const allocations = await computeScopedAllocationsIn(sql, projectID);
+  return projectID ? allocations.project : allocations.kabiro;
 }
 
 export async function computeScopedAllocationsIn(
@@ -164,6 +142,8 @@ async function queryCodingUsageIn(sql: SQL, projectID: string | null, timezone: 
       kabiroUnknown: boolean;
       projectCost: string;
       projectUnknown: boolean;
+      projectAgentCost: string;
+      projectAgentIncomplete: boolean;
       reset: Date;
     }>
   >`
@@ -172,21 +152,23 @@ async function queryCodingUsageIn(sql: SQL, projectID: string | null, timezone: 
         (date_trunc('month',now() AT TIME ZONE ${timezone})+interval '1 month') AT TIME ZONE ${timezone} AS ends
     ),
     rows AS (
-      SELECT operation.id, operation.project_id,
+      SELECT operation.id, operation.project_id, operation.purpose,
         operation.known_nano_usd,
         (operation.rate IS NULL
           OR operation.has_unknown
-          OR (operation.steps = 0 AND operation.settled_at IS NOT NULL)) AS is_unknown
+          OR (operation.steps = 0 AND operation.settled_at IS NOT NULL)) AS coding_unknown,
+        (operation.has_unknown OR operation.steps = 0) AS agent_incomplete
       FROM period
       LEFT JOIN kabiro.usage_operation operation
-        ON operation.purpose='coding'
-        AND operation.created_at>=period.starts
+        ON operation.created_at>=period.starts
         AND operation.created_at<period.ends
     )
-    SELECT coalesce(sum(known_nano_usd),0)::text AS "kabiroCost",
-      coalesce(bool_or(id IS NOT NULL AND is_unknown),false) AS "kabiroUnknown",
-      coalesce(sum(known_nano_usd) FILTER (WHERE project_id=${projectID}::uuid),0)::text AS "projectCost",
-      coalesce(bool_or(is_unknown) FILTER (WHERE id IS NOT NULL AND project_id=${projectID}::uuid),false) AS "projectUnknown",
+    SELECT coalesce(sum(known_nano_usd) FILTER (WHERE purpose='coding'),0)::text AS "kabiroCost",
+      coalesce(bool_or(coding_unknown) FILTER (WHERE id IS NOT NULL AND purpose='coding'),false) AS "kabiroUnknown",
+      coalesce(sum(known_nano_usd) FILTER (WHERE purpose='coding' AND project_id=${projectID}::uuid),0)::text AS "projectCost",
+      coalesce(bool_or(coding_unknown) FILTER (WHERE id IS NOT NULL AND purpose='coding' AND project_id=${projectID}::uuid),false) AS "projectUnknown",
+      coalesce(sum(known_nano_usd) FILTER (WHERE purpose<>'coding' AND (${projectID}::uuid IS NULL OR project_id=${projectID}::uuid)),0)::text AS "projectAgentCost",
+      coalesce(bool_or(agent_incomplete) FILTER (WHERE id IS NOT NULL AND purpose<>'coding' AND (${projectID}::uuid IS NULL OR project_id=${projectID}::uuid)),false) AS "projectAgentIncomplete",
       (SELECT ends FROM period) AS reset
     FROM rows`;
   return usage;
@@ -235,12 +217,7 @@ function buildCodingBudget(
   };
 }
 
-export async function codingBudgetIn(
-  sql: SQL,
-  projectID: string | null,
-  _continuation = false,
-  _options: { lock?: boolean } = {},
-) {
+export async function codingBudgetIn(sql: SQL, projectID: string | null) {
   const policy = await policyIn(sql, projectID);
   const usage = await queryCodingUsageIn(sql, projectID, policy.timezone);
   return buildCodingBudget(policy, usage, projectID);
@@ -304,98 +281,97 @@ async function persistExecutionPolicyIn(
 
 export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
   async function authorize(
-    sql: DatabaseTransaction,
+    sql: SQL,
     actorID: string,
     projectID: string | null,
     manage: boolean,
+    lock = false,
   ) {
-    await requireActiveAccountIn(sql, actorID);
-    const admin = await drizzleTransaction(sql)
-      .select({ userId: accountAccess.userId })
-      .from(accountAccess)
-      .where(and(eq(accountAccess.userId, actorID), isNotNull(accountAccess.administratorSince)))
-      .for("share");
-    if (!projectID && !admin.length)
-      throw new CommandError("forbidden", "Kabiro usage requires System management");
-    const manager = projectID ? await projectAuthorityIn(sql, actorID, projectID) : true;
-    if (manage && !manager) throw new CommandError("forbidden", "Project management is required");
-    return { systemManager: Boolean(admin.length), manager };
+    const { systemManager } = await requireActiveAccountIn(sql, actorID, lock);
+    if (!projectID) {
+      if (!systemManager)
+        throw new CommandError("forbidden", "Kabiro usage requires System management");
+      return { systemManager: true, manager: true };
+    }
+    const access = await projectAccessIn(sql, actorID, projectID, lock, { systemManager });
+    if (manage && !access.manage)
+      throw new CommandError("forbidden", "Project management is required");
+    return { systemManager, manager: access.manage };
+  }
+
+  async function readUsageView(
+    actorID: string,
+    projectID: string | null,
+    rights: { systemManager: boolean; manager: boolean },
+    policy: Awaited<ReturnType<typeof policyIn>>,
+  ): Promise<UsageSettingsView> {
+    const [usage, summary, allocation] = await Promise.all([
+      queryCodingUsageIn(database.client, projectID, policy.timezone),
+      database.client<
+        Array<{
+          provider: string;
+          model: string;
+          purpose: UsagePurpose;
+          knownNanoUSD: string;
+          incomplete: boolean;
+          steps: number;
+          input: string;
+          output: string;
+          cacheRead: string;
+          cacheWrite: string;
+        }>
+      >`
+        WITH period AS (
+          SELECT date_trunc('month',now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone} AS starts,
+            (date_trunc('month',now() AT TIME ZONE ${policy.timezone})+interval '1 month') AT TIME ZONE ${policy.timezone} AS ends
+        )
+        SELECT operation.provider,operation.model,operation.purpose,
+          coalesce(sum(operation.known_nano_usd),0)::text AS "knownNanoUSD",
+          coalesce(bool_or(operation.has_unknown OR operation.steps = 0),false) AS incomplete,
+          coalesce(sum(operation.steps),0)::int AS steps,
+          coalesce(sum(operation.input_tokens),0)::text AS input,
+          coalesce(sum(operation.output_tokens),0)::text AS output,
+          coalesce(sum(operation.cache_read_tokens),0)::text AS "cacheRead",
+          coalesce(sum(operation.cache_write_tokens),0)::text AS "cacheWrite"
+        FROM kabiro.usage_operation operation
+        CROSS JOIN period
+        WHERE operation.created_at>=period.starts
+          AND operation.created_at<period.ends
+          AND (${projectID}::uuid IS NULL OR operation.project_id=${projectID})
+          AND (${rights.manager} OR operation.user_id=${actorID})
+        GROUP BY operation.provider,operation.model,operation.purpose ORDER BY operation.purpose,operation.provider,operation.model`,
+      computeAllocationIn(database.client, projectID),
+    ]);
+    const budget = buildCodingBudget(policy, usage, projectID);
+    // Members may see inherited restrictions, never another Project's consumption.
+    return {
+      ...budget,
+      scopes: rights.systemManager
+        ? budget.scopes
+        : budget.scopes.filter((scope) => scope.scope === projectID),
+      canEdit: rights.manager,
+      summary,
+      detailScope: !projectID ? "kabiro" : rights.manager ? "project" : "own",
+      allocation,
+      projectAgentTotal: {
+        knownNanoUSD: usage?.projectAgentCost ?? "0",
+        incomplete: usage?.projectAgentIncomplete ?? false,
+      },
+    };
   }
 
   return {
-    async get(actorID: string, projectID: string | null) {
+    async get(actorID: string, projectID: string | null): Promise<UsageSettingsView> {
       const [rights, policy] = await Promise.all([
-        database.client.begin((sql) => authorize(sql, actorID, projectID, false)),
+        authorize(database.client, actorID, projectID, false, false),
         policyIn(database.client, projectID),
       ]);
-      const [usage, summary, [projectAgentTotal], allocation] = await Promise.all([
-        queryCodingUsageIn(database.client, projectID, policy.timezone),
-        database.client<
-          Array<{
-            provider: string;
-            model: string;
-            purpose: string;
-            knownNanoUSD: string;
-            incomplete: boolean;
-            steps: number;
-            input: string;
-            output: string;
-            cacheRead: string;
-            cacheWrite: string;
-          }>
-        >`
-          WITH period AS (
-            SELECT date_trunc('month',now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone} AS starts,
-              (date_trunc('month',now() AT TIME ZONE ${policy.timezone})+interval '1 month') AT TIME ZONE ${policy.timezone} AS ends
-          )
-          SELECT operation.provider,operation.model,operation.purpose,
-            coalesce(sum(operation.known_nano_usd),0)::text AS "knownNanoUSD",
-            coalesce(bool_or(operation.has_unknown OR operation.steps = 0),false) AS incomplete,
-            coalesce(sum(operation.steps),0)::int AS steps,
-            coalesce(sum(operation.input_tokens),0)::text AS input,
-            coalesce(sum(operation.output_tokens),0)::text AS output,
-            coalesce(sum(operation.cache_read_tokens),0)::text AS "cacheRead",
-            coalesce(sum(operation.cache_write_tokens),0)::text AS "cacheWrite"
-          FROM kabiro.usage_operation operation
-          CROSS JOIN period
-          WHERE operation.created_at>=period.starts
-            AND operation.created_at<period.ends
-            AND (${projectID}::uuid IS NULL OR operation.project_id=${projectID})
-            AND (${rights.manager} OR operation.user_id=${actorID})
-          GROUP BY operation.provider,operation.model,operation.purpose ORDER BY operation.purpose,operation.provider,operation.model`,
-        database.client<Array<{ knownNanoUSD: string; incomplete: boolean }>>`
-          WITH period AS (
-            SELECT date_trunc('month',now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone} AS starts,
-              (date_trunc('month',now() AT TIME ZONE ${policy.timezone})+interval '1 month') AT TIME ZONE ${policy.timezone} AS ends
-          )
-          SELECT coalesce(sum(operation.known_nano_usd),0)::text AS "knownNanoUSD",
-            coalesce(bool_or(operation.has_unknown OR operation.steps = 0),false) AS incomplete
-          FROM kabiro.usage_operation operation
-          CROSS JOIN period
-          WHERE operation.purpose<>'coding'
-            AND operation.created_at>=period.starts
-            AND operation.created_at<period.ends
-            AND (${projectID}::uuid IS NULL OR operation.project_id=${projectID})`,
-        computeAllocationIn(database.client, projectID),
-      ]);
-      const budget = buildCodingBudget(policy, usage, projectID);
-      // Members may see inherited restrictions, never another Project's consumption.
-      return {
-        ...budget,
-        scopes: rights.systemManager
-          ? budget.scopes
-          : budget.scopes.filter((scope) => scope.scope === projectID),
-        canEdit: rights.manager,
-        summary,
-        detailScope: !projectID ? "kabiro" : rights.manager ? "project" : "own",
-        allocation,
-        projectAgentTotal: projectAgentTotal ?? { knownNanoUSD: "0", incomplete: false },
-      };
+      return readUsageView(actorID, projectID, rights, policy);
     },
     async set(actorID: string, projectID: string | null, raw: unknown): Promise<unknown> {
       const input = executionPolicyCommand.parse(raw);
-      return database.client.begin(async (sql) => {
-        await authorize(sql, actorID, projectID, true);
+      const saved = await database.client.begin(async (sql) => {
+        const rights = await authorize(sql, actorID, projectID, true, true);
         const db = drizzleTransaction(sql);
         const current = await policyIn(sql, projectID);
         if (current.version !== input.version)
@@ -428,8 +404,9 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
           policy: input.policy,
           timezone: timezone ?? current.timezone,
         });
-        return policyIn(sql, projectID);
+        return { rights, policy: await policyIn(sql, projectID) };
       });
+      return readUsageView(actorID, projectID, saved.rights, saved.policy);
     },
   };
 }

@@ -31,6 +31,7 @@ import {
   type Database,
   type ExecuteTurn,
   type MonitorTurn,
+  markSessionFailed,
   type ReconcileStop,
   type RenewExecution,
   type RuntimeController,
@@ -139,13 +140,13 @@ function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
           eq(changeTable.sessionActiveTurnId, ctx.turnID),
           ne(changeTable.sessionState, "stopped"),
           eq(changeTable.opencodeSessionId, ctx.intent.sessionID),
+          eq(changeTable.sessionRuntimeAttemptId, ctx.attemptID),
           ...(terminal
             ? [
                 expression`(${changeTable.meta}->>'sessionActiveInboxId') = ${ctx.intent.promptID}::text`,
                 not(changeTable.sessionStopPending),
-                expression`${changeTable.sessionRuntimeAttemptId} = ${ctx.attemptID}::uuid`,
               ]
-            : [eq(changeTable.sessionRuntimeAttemptId, ctx.attemptID)]),
+            : []),
           liveRunningTurnExists(db, ctx.turnID, ctx.ownerToken),
         ),
       )
@@ -344,18 +345,7 @@ function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
       );
     if (!(await turns.validateExecution(turnID, ownerToken)))
       throw new CommandError("conflict", "Build authority changed before restoring execution");
-    const outcome = classifyAgentTurn(
-      messages.data.map((message) => ({
-        id: message.id,
-        type: message.type,
-        created: message.time.created,
-        ...(message.type === "assistant"
-          ? { completed: message.time.completed, finish: message.finish, error: message.error }
-          : {}),
-      })),
-      intent.promptID,
-      work.running,
-    );
+    const outcome = classifyAgentTurn(messages.data, intent.promptID, work.running);
     if (outcome.state === "pending" && !work.running)
       throw new Error(
         "Recorded OpenCode input is retained, but no running or completed outcome can be established; no inference was repeated",
@@ -418,27 +408,23 @@ function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
       if (!activity.isClosed() && owned?.ownerToken && "changeId" in owned.command) {
         const summary = bounded(readableError(cause), 2_000);
         if (await turns.settle(turnID, owned.ownerToken, "uncertain", summary)) {
-          await database.db
-            .update(changeTable)
-            .set({
-              sessionState: "failed",
-              meta: expression`${changeTable.meta} || jsonb_build_object('sessionLastError', ${summary}::text)`,
-              sessionUpdatedAt: expression`now()`,
-            })
-            .where(
-              and(
-                eq(changeTable.id, owned.command.changeId),
-                eq(changeTable.sessionActiveTurnId, turnID),
-                ne(changeTable.sessionState, "stopped"),
-                exists(
-                  database.db
-                    .select({ id: agentTurn.id })
-                    .from(agentTurn)
-                    .where(and(eq(agentTurn.id, turnID), eq(agentTurn.state, "uncertain"))),
-                ),
+          await markSessionFailed(
+            database,
+            owned.command.changeId,
+            summary,
+            and(
+              eq(changeTable.id, owned.command.changeId),
+              eq(changeTable.sessionActiveTurnId, turnID),
+              ne(changeTable.sessionState, "stopped"),
+              exists(
+                database.db
+                  .select({ id: agentTurn.id })
+                  .from(agentTurn)
+                  .where(and(eq(agentTurn.id, turnID), eq(agentTurn.state, "uncertain"))),
               ),
-            );
-          await notifyChangeById(database.db, owned.command.changeId);
+            ),
+            true,
+          );
         }
       }
     } finally {
@@ -577,22 +563,23 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
   const candidates = deps.candidates ?? createAgentCandidates(database, hub, activity.isClosed);
   const recoverExternal = createExternalTurnRecovery(deps);
 
-  const listTurnsByState = (
-    states: readonly ("pending" | "dispatching" | "running" | "uncertain")[],
-  ) =>
-    database.db
-      .select({ id: agentTurn.id })
-      .from(agentTurn)
-      .where(and(isNotNull(agentTurn.changeId), inArray(agentTurn.state, [...states])))
-      .orderBy(asc(agentTurn.createdAt));
-
   async function recover() {
     if (activity.isClosed()) return;
     activity.run(archives.savePending());
     await reconcileFailedSessionProjections(database);
-    for (const turn of await listTurnsByState(["dispatching", "running", "uncertain"]))
-      activity.run(recoverExternal(turn.id));
-    for (const turn of await listTurnsByState(["pending"])) activity.run(execute(turn.id));
+    const liveTurns = await database.db
+      .select({ id: agentTurn.id, state: agentTurn.state })
+      .from(agentTurn)
+      .where(
+        and(
+          isNotNull(agentTurn.changeId),
+          inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
+        ),
+      )
+      .orderBy(asc(agentTurn.createdAt));
+    for (const turn of liveTurns) {
+      activity.run(turn.state === "pending" ? execute(turn.id) : recoverExternal(turn.id));
+    }
     const uncommitted = await database.db
       .select({ id: agentTurn.id })
       .from(changeTable)
@@ -664,7 +651,6 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
 
   async function dispatchReadyPending(): Promise<boolean> {
     if (activity.isClosed()) return false;
-    activity.run(archives.savePending());
     const pending = await database.client<
       Array<{ id: string }>
     >`SELECT turn.id FROM kabiro.agent_turn turn

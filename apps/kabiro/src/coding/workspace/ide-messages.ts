@@ -91,98 +91,18 @@ export function selectedSourcePreparation(
   };
 }
 
-type EditorAttachment = { epoch: number; url: string };
-
-const SHARED_EDITOR_ATTACHMENT: EditorAttachment = {
-  epoch: 1,
-  url: "/api/developer-ide/access?embed=1&epoch=1",
-};
+export const SHARED_EDITOR_URL = "/api/developer-ide/access?embed=1";
 
 export type EditorPhase =
-  | {
-      kind: "idle";
-      attachment?: undefined;
-    }
-  | {
-      kind: "loading-frame";
-      attachment: EditorAttachment;
-      slow: boolean;
-      reconnecting: boolean;
-    }
+  | { kind: "idle" }
+  | { kind: "loading-frame"; slow: boolean; reconnecting: boolean }
   | {
       kind: "ready";
-      attachment: EditorAttachment;
       selectedWorkspaceID?: string | undefined;
       selectionStalled?: boolean | undefined;
     };
 
 const TERMINAL_STATES = new Set(["failed", "stopped"]);
-
-export function initialEditorPhase(): EditorPhase {
-  return { kind: "idle" };
-}
-
-export function attachEditorFrame(prev: EditorPhase): EditorPhase {
-  if (prev.attachment?.epoch === SHARED_EDITOR_ATTACHMENT.epoch) return prev;
-  return {
-    kind: "loading-frame",
-    attachment: SHARED_EDITOR_ATTACHMENT,
-    slow: false,
-    reconnecting: false,
-  };
-}
-
-export function markEditorReadyMessage(prev: EditorPhase): EditorPhase {
-  return prev.attachment
-    ? {
-        kind: "ready",
-        attachment: prev.attachment,
-        selectedWorkspaceID: prev.kind === "ready" ? prev.selectedWorkspaceID : undefined,
-      }
-    : prev;
-}
-
-export function markEditorWorkspaceSelected(
-  prev: EditorPhase,
-  workspaceID: string | undefined,
-): EditorPhase {
-  return prev.kind === "ready"
-    ? { ...prev, selectedWorkspaceID: workspaceID, selectionStalled: false }
-    : prev;
-}
-
-export function setEditorSelectionStalled(prev: EditorPhase, stalled: boolean): EditorPhase {
-  return prev.kind === "ready" && Boolean(prev.selectionStalled) !== stalled
-    ? { ...prev, selectionStalled: stalled }
-    : prev;
-}
-
-export function isEditorSelectionStalled(phase: EditorPhase): boolean {
-  return phase.kind === "ready" && Boolean(phase.selectionStalled);
-}
-
-export function restartEditorFrame(prev: EditorPhase): EditorPhase {
-  return prev.attachment
-    ? {
-        kind: "loading-frame",
-        attachment: prev.attachment,
-        slow: false,
-        reconnecting: false,
-      }
-    : prev;
-}
-
-export function setEditorFrameReconnecting(prev: EditorPhase, reconnecting: boolean): EditorPhase {
-  return prev.kind === "loading-frame" ? { ...prev, reconnecting } : prev;
-}
-
-export function setEditorSlowPhase(prev: EditorPhase, slow: boolean): EditorPhase {
-  return prev.kind === "loading-frame" && prev.slow !== slow ? { ...prev, slow } : prev;
-}
-
-export function editorSelectedWorkspace(phase: EditorPhase): string | undefined {
-  return phase.kind === "ready" ? phase.selectedWorkspaceID : undefined;
-}
 
 export function editorFrameOverlayMessage(phase: EditorPhase): string {
   if (phase.kind === "loading-frame" && phase.reconnecting)
@@ -247,60 +167,6 @@ export type SourcePhase =
       checks: number;
       checkMessage: string;
     };
-
-export function initialSourcePhase(): SourcePhase {
-  return { kind: "idle", checks: 0, checkMessage: "" };
-}
-
-export function resetSourceToIdle(prev: SourcePhase, resetChecks: boolean): SourcePhase {
-  return resetChecks
-    ? { kind: "idle", checks: 0, checkMessage: "" }
-    : { kind: "idle", checks: prev.checks, checkMessage: prev.checkMessage };
-}
-
-export function beginSourceObservation(
-  prev: SourcePhase,
-  workspaceID: string,
-  resetChecks: boolean,
-): SourcePhase {
-  return {
-    kind: "observing",
-    workspaceID,
-    reconnecting: false,
-    checks: resetChecks ? 0 : prev.checks,
-    checkMessage: resetChecks ? "" : prev.checkMessage,
-  };
-}
-
-export function setSourceReconnectingPhase(
-  prev: SourcePhase,
-  workspaceID: string,
-  reconnecting: boolean,
-): SourcePhase {
-  return prev.kind === "observing" && prev.workspaceID === workspaceID
-    ? { ...prev, reconnecting }
-    : prev;
-}
-
-export function beginSourceCheck(
-  prev: SourcePhase,
-  workspaceID: string,
-  check: number,
-): SourcePhase {
-  return {
-    kind: "checking",
-    workspaceID,
-    state: "state" in prev ? prev.state : undefined,
-    checks: check,
-    checkMessage: t("workspace.ideSourceCheckRunning", { check }),
-  };
-}
-
-export function finishSourceCheck(prev: SourcePhase): SourcePhase {
-  return prev.kind === "checking"
-    ? { kind: "idle", checks: prev.checks, checkMessage: prev.checkMessage }
-    : prev;
-}
 
 export function applySourceObserved(
   prev: SourcePhase,
@@ -405,44 +271,6 @@ export function applySourceChecked(
       checkMessage,
     },
   };
-}
-
-export function markSourceUnavailable(
-  prev: SourcePhase,
-  workspaceID: string | undefined,
-  error: string,
-  options?: { checks?: number; checkMessage?: string; preserveState?: boolean },
-): SourcePhase {
-  return {
-    kind: "unavailable",
-    ...(workspaceID !== undefined ? { workspaceID } : {}),
-    ...(options?.preserveState ? { state: "state" in prev ? prev.state : undefined } : {}),
-    error,
-    checks: options?.checks ?? prev.checks,
-    checkMessage: options?.checkMessage ?? prev.checkMessage,
-  };
-}
-
-export function beginStartingSelection(prev: SourcePhase): SourcePhase {
-  return { kind: "starting-selection", checks: prev.checks, checkMessage: prev.checkMessage };
-}
-
-export function finishStartingSelection(prev: SourcePhase): SourcePhase {
-  return prev.kind === "starting-selection"
-    ? { kind: "idle", checks: prev.checks, checkMessage: prev.checkMessage }
-    : prev;
-}
-
-export function sourceAvailableWorkspace(phase: SourcePhase): string | undefined {
-  return phase.kind === "available" ? phase.workspaceID : undefined;
-}
-
-export function sourceObservedState(phase: SourcePhase): WorkspaceSourceState | undefined {
-  return "state" in phase ? phase.state : undefined;
-}
-
-export function sourceErrorMessage(phase: SourcePhase): string {
-  return phase.kind === "unavailable" ? phase.error : "";
 }
 
 export function sourceWaitDetailMessage(state: WorkspaceSourceState | undefined): string {

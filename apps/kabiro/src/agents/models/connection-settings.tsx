@@ -19,11 +19,10 @@ import { SettingsCard, SettingsCardSkeleton } from "../../app/ui/settings-contro
 import { FreshAuthentication } from "../../platform/access/fresh-authentication";
 import {
   adoptDeploymentModelConnection,
-  getModelConnection,
   getModelConnections,
   saveModelConnection,
   selectModelRole,
-} from "../../platform/server-functions/models";
+} from "../../platform/server-functions/agents";
 import { serverCall } from "../../platform/server-functions/result";
 import { APIRequestError } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -45,6 +44,7 @@ import {
   type PendingAdoption,
   type PendingCheck,
   type ProbeActivity,
+  patchConnectionForm,
   type RoleDraftState,
   type RoleSelection,
   startEditingConnection,
@@ -52,22 +52,6 @@ import {
 } from "./connection-state";
 
 type ActiveFormState = Extract<ConnectionFormState, { kind: "editing" | "saving" }>;
-
-async function shouldUnlockFailedSave(
-  cause: unknown,
-  pending: ModelConnectionWrite,
-): Promise<boolean> {
-  if (cause instanceof APIRequestError && [400, 403].includes(cause.status)) return true;
-  if (!(cause instanceof APIRequestError && cause.status === 409)) return false;
-  // Only unlock a rejected form when a read proves this command owns
-  // neither a committed version nor the pending external write.
-  try {
-    const saved = await serverCall(getModelConnection({ data: [pending.connectionID] }));
-    return saved.version === pending.version && saved.pendingCommandID !== pending.commandID;
-  } catch (readError) {
-    return readError instanceof APIRequestError && readError.status === 404;
-  }
-}
 
 function formatProbeError(cause: unknown, aborted: boolean): string {
   if (aborted) return t("settingsCore.modelsCheckStoppedError");
@@ -263,7 +247,7 @@ function ModelConnectionCredentials(props: {
                     ? t("common.saving")
                     : form().pendingSave
                       ? t("settingsCore.modelsRetrySameSave")
-                      : t("settingsCore.modelsSaveConnection")}
+                      : t("common.saveConnection")}
                 </button>
               </footer>
             </form>
@@ -315,7 +299,7 @@ export function ModelConnectionSettings(props: {
   function patchEditingForm(
     patch: Partial<{ provider: ModelProvider; apiKey: string; endpoint: string }>,
   ) {
-    setForm((current) => (current.kind === "editing" ? { ...current, ...patch } : current));
+    setForm((current) => patchConnectionForm(current, patch));
   }
 
   let wasActive = untrack(() => props.active !== false);
@@ -387,8 +371,7 @@ export function ModelConnectionSettings(props: {
       updateForm({ kind: "viewing", saved: true });
     } catch (cause) {
       if (disposed) return;
-      const unlock = await shouldUnlockFailedSave(cause, write);
-      if (disposed) return;
+      const unlock = cause instanceof APIRequestError && [400, 403, 409].includes(cause.status);
       if (isFreshAuthRequiredError(cause)) {
         setFresh(false);
         setNeedsFreshAuth(true);
@@ -468,9 +451,7 @@ export function ModelConnectionSettings(props: {
               rows={3}
               hasFooter
               label={
-                props.settings
-                  ? t("settingsCore.modelsLoadingConnections")
-                  : t("settingsCore.modelsLoading")
+                props.settings ? t("common.loadingConnections") : t("settingsCore.modelsLoading")
               }
             />
           </Show>
@@ -547,9 +528,9 @@ export function ModelConnectionSettings(props: {
 }
 
 const reasoningLabelKeys: Record<PlanningReasoning, TranslationKey> = {
-  low: "settingsCore.modelsReasoningLow",
-  medium: "settingsCore.modelsReasoningMedium",
-  high: "settingsCore.modelsReasoningHigh",
+  low: "common.low",
+  medium: "common.medium",
+  high: "common.high",
   xhigh: "settingsCore.modelsReasoningXhigh",
   max: "settingsCore.modelsReasoningMax",
 };
@@ -570,9 +551,7 @@ function ModelRoleSettingsCard(props: {
   let lastReset = untrack(() => props.resetDrafts);
 
   const label = () =>
-    props.role === "build"
-      ? t("settingsCore.modelsRoleCoding")
-      : t("settingsCore.modelsRolePlanningKnowledge");
+    props.role === "build" ? t("common.coding") : t("settingsCore.modelsRolePlanningKnowledge");
   const active = () => props.data.roles.find((entry) => entry.role === props.role);
   const deployment = () =>
     props.data.deployment.find((entry) => entry.role === props.role && entry.configured);
@@ -696,7 +675,7 @@ function ModelRoleSettingsCard(props: {
               onChange={(value) => updateDraft({ connectionID: value, model: "", custom: false })}
             />
           </ModelField>
-          <ModelField for={`${props.role}-model`} label={t("settingsCore.modelsModelLabel")}>
+          <ModelField for={`${props.role}-model`} label={t("common.model")}>
             <ChoiceSelect
               id={`${props.role}-model`}
               class="w-full"

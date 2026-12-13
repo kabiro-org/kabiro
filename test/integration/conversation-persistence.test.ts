@@ -17,9 +17,8 @@ import {
   readConversation,
   readConversationEntries,
 } from "../../apps/kabiro/src/agents/conversations/store";
+import { seedProjectGraph, withOwnedResource } from "../fixtures/integration-helpers";
 import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
-
-const uid = () => crypto.randomUUID();
 
 let server: Awaited<ReturnType<typeof ownedPostgresServer>> | undefined;
 beforeAll(async () => {
@@ -48,67 +47,73 @@ async function withDatabase(
   }) => Promise<void>,
 ) {
   if (!server) throw new Error("Owned PostgreSQL server is required");
-  const target = await ownedTestDatabase(server.identity, uid());
-  const previousURL = process.env["DATABASE_URL"];
-  process.env["DATABASE_URL"] = target.url;
-  const database = createDatabase(3);
-  if (previousURL === undefined) delete process.env["DATABASE_URL"];
-  else process.env["DATABASE_URL"] = previousURL;
-  const userID = uid(),
-    otherID = uid(),
-    projectID = uid(),
-    ticketID = uid(),
-    changeID = uid(),
-    revisionID = uid();
-  try {
-    await database.client.begin(async (tx) => {
-      for (const id of [userID, otherID])
-        await tx`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${id},'Conversation fixture',${`${id}@conversation.test`},true)`;
-      await tx`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-        VALUES(${projectID},${`conversation-${projectID}`},'Conversation fixture','https://example.invalid/fixture.git','main','.kabiro/actor-template.json',${userID})`;
-      for (const id of [userID, otherID])
-        await tx`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${projectID},${id},'developer',${userID})`;
-      await tx`INSERT INTO kabiro.ticket(id,project_id,title,created_by) VALUES(${ticketID},${projectID},'Conversation fixture',${userID})`;
-      const content = canonicalRequirementContent({
-        summary: "Conversation persistence",
-        acceptanceCriteria: ["Retain exact history"],
-        nonGoals: [],
-      });
-      await tx`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
-        VALUES(${revisionID},${ticketID},'requirement',1,${content},${createHash("sha256").update(content).digest("hex")},${userID})`;
-      await tx`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revisionID},requirement_approved_by=${userID},requirement_approved_at=now() WHERE id=${ticketID}`;
-      await tx`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by)
-        VALUES(${changeID},${projectID},${ticketID},${revisionID},${`kabiro/change-${changeID.replaceAll("-", "").slice(0, 12)}`},${"a".repeat(40)},'starting',${userID})`;
-    });
-    const conversation = await database.client.begin((tx) =>
-      ensureConversationIn(tx, projectID, ticketID, userID),
-    );
-    expect(conversation.mode).toBe("build");
-    await run({
-      database,
-      userID,
-      otherID,
-      projectID,
-      ticketID,
-      changeID,
-      revisionID,
-      conversationID: conversation.id,
-      addResearch: (tx, id, title, extra = {}) =>
-        insertContextIn(tx, {
-          id,
+  const { identity } = server;
+  await withOwnedResource(
+    () => ownedTestDatabase(identity, crypto.randomUUID()),
+    async (target) => {
+      const previousURL = process.env["DATABASE_URL"];
+      process.env["DATABASE_URL"] = target.url;
+      const database = createDatabase(3);
+      if (previousURL === undefined) delete process.env["DATABASE_URL"];
+      else process.env["DATABASE_URL"] = previousURL;
+      const [otherID, changeID, revisionID] = [
+        crypto.randomUUID(),
+        crypto.randomUUID(),
+        crypto.randomUUID(),
+      ];
+      try {
+        const seeded = await database.client.begin(async (tx) => {
+          const graph = await seedProjectGraph(tx, {
+            userName: "Conversation fixture",
+            projectName: "Conversation fixture",
+            membership: { role: "developer", manageProject: false },
+            ticket: { title: "Conversation fixture" },
+          });
+          await tx`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${otherID},'Conversation fixture',${`${otherID}@conversation.test`},true)`;
+          await tx`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${graph.projectId},${otherID},'developer',${graph.userId})`;
+          const content = canonicalRequirementContent({
+            summary: "Conversation persistence",
+            acceptanceCriteria: ["Retain exact history"],
+            nonGoals: [],
+          });
+          await tx`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
+            VALUES(${revisionID},${graph.ticketId ?? ""},'requirement',1,${content},${createHash("sha256").update(content).digest("hex")},${graph.userId})`;
+          await tx`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revisionID},requirement_approved_by=${graph.userId},requirement_approved_at=now() WHERE id=${graph.ticketId ?? ""}`;
+          await tx`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by)
+            VALUES(${changeID},${graph.projectId},${graph.ticketId ?? ""},${revisionID},${`kabiro/change-${changeID.replaceAll("-", "").slice(0, 12)}`},${"a".repeat(40)},'starting',${graph.userId})`;
+          return graph;
+        });
+        const ticketID = seeded.ticketId ?? "";
+        const conversation = await database.client.begin((tx) =>
+          ensureConversationIn(tx, seeded.projectId, ticketID, seeded.userId),
+        );
+        expect(conversation.mode).toBe("build");
+        await run({
+          database,
+          userID: seeded.userId,
+          otherID,
+          projectID: seeded.projectId,
+          ticketID,
+          changeID,
+          revisionID,
           conversationID: conversation.id,
-          commandID: uid(),
-          createdBy: userID,
-          kind: "research",
-          mode: "plan",
-          title,
-          ...extra,
-        }),
-    });
-  } finally {
-    await database.client.end({ timeout: 2 });
-    await target.dispose();
-  }
+          addResearch: (tx, id, title, extra = {}) =>
+            insertContextIn(tx, {
+              id,
+              conversationID: conversation.id,
+              commandID: crypto.randomUUID(),
+              createdBy: seeded.userId,
+              kind: "research",
+              mode: "plan",
+              title,
+              ...extra,
+            }),
+        });
+      } finally {
+        await database.client.end({ timeout: 2 });
+      }
+    },
+  );
 }
 
 const message = (body: string, createdBy: string, contextId?: string) => ({
@@ -127,10 +132,10 @@ const message = (body: string, createdBy: string, contextId?: string) => ({
 test("PostgreSQL retains exact contexts, replay receipts, original history and API timestamp strings", async () => {
   await withDatabase(
     async ({ database, conversationID, userID, otherID, projectID, changeID, addResearch }) => {
-      const original = uid(),
-        coding = uid(),
-        research = uid(),
-        commandID = uid();
+      const original = crypto.randomUUID(),
+        coding = crypto.randomUUID(),
+        research = crypto.randomUUID(),
+        commandID = crypto.randomUUID();
       const archive = {
         session: { id: "exact-original-session" },
         transcript: { messages: ["Retained"] },
@@ -138,7 +143,7 @@ test("PostgreSQL retains exact contexts, replay receipts, original history and A
       const citations = [
         {
           source: "code" as const,
-          id: uid(),
+          id: crypto.randomUUID(),
           label: "Source",
           reference: 1,
           path: "README.md",
@@ -153,7 +158,7 @@ test("PostgreSQL retains exact contexts, replay receipts, original history and A
         await insertContextIn(tx, {
           id: original,
           conversationID,
-          commandID: uid(),
+          commandID: crypto.randomUUID(),
           createdBy: userID,
           kind: "coding",
           mode: "build",
@@ -216,10 +221,10 @@ test("PostgreSQL retains exact contexts, replay receipts, original history and A
         };
         expect(await contextCommandIn(tx, command)).toBe(coding);
         for (const invalid of [
-          { ...command, conversationID: uid() },
+          { ...command, conversationID: crypto.randomUUID() },
           { ...command, createdBy: otherID },
           { ...command, kind: "research" as const },
-          { ...command, changeID: uid() },
+          { ...command, changeID: crypto.randomUUID() },
           { ...command, previousContextID: null },
         ])
           await expect(contextCommandIn(tx, invalid)).rejects.toMatchObject({ code: "conflict" });
@@ -265,15 +270,15 @@ test("PostgreSQL retains exact contexts, replay receipts, original history and A
 test("PostgreSQL context titles prefer the earliest authored entry, then admitted input, then saved title", async () => {
   await withDatabase(
     async ({ database, conversationID, userID, projectID, ticketID, addResearch }) => {
-      const inputContext = uid(),
-        entryContext = uid(),
-        emptyContext = uid();
+      const inputContext = crypto.randomUUID(),
+        entryContext = crypto.randomUUID(),
+        emptyContext = crypto.randomUUID();
       await database.client.begin(async (tx) => {
         for (const id of [inputContext, entryContext, emptyContext])
           await addResearch(tx, id, "Saved fallback");
         for (const [index, text] of ["Earliest\n admitted input", "Later input"].entries())
           await tx`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,conversation_id,created_by,input,authority,state,meta,created_at)
-          VALUES(${uid()},${uid()},${projectID},${ticketID},${conversationID},${userID},
+          VALUES(${crypto.randomUUID()},${crypto.randomUUID()},${projectID},${ticketID},${conversationID},${userID},
             ${JSON.stringify({ kind: "project-message", contextId: inputContext, text })}::jsonb,
             '{"mode":"plan"}','completed',${JSON.stringify({ inputDigest: "a".repeat(64) })}::jsonb,${new Date(1000 + index).toISOString()})`;
         await appendConversationEntry(tx, conversationID, {
@@ -306,12 +311,12 @@ test("PostgreSQL context titles prefer the earliest authored entry, then admitte
 test("PostgreSQL JSON-null archives persist as JSON null rather than SQL NULL", async () => {
   await withDatabase(async ({ database, conversationID, userID, changeID }) => {
     for (const insertNull of [true, false]) {
-      const id = uid();
+      const id = crypto.randomUUID();
       await database.client.begin(async (tx) => {
         await insertContextIn(tx, {
           id,
           conversationID,
-          commandID: uid(),
+          commandID: crypto.randomUUID(),
           createdBy: userID,
           kind: "coding",
           mode: "build",
@@ -334,7 +339,7 @@ test("PostgreSQL JSON-null archives persist as JSON null rather than SQL NULL", 
 
 test("PostgreSQL shares the caller's commit, rollback and nested savepoint connection", async () => {
   await withDatabase(async ({ database, conversationID, userID, addResearch }) => {
-    const id = uid();
+    const id = crypto.randomUUID();
     await expect(
       database.client.begin(async (tx) => {
         await addResearch(tx, id, "Rolled back context");
@@ -373,7 +378,7 @@ test("PostgreSQL context and entry writers contend on one Conversation lock and 
       competing = Promise.withResolvers<number>(),
       release = Promise.withResolvers<void>();
     const first = database.client.begin(async (tx) => {
-      await addResearch(tx, uid(), "First context");
+      await addResearch(tx, crypto.randomUUID(), "First context");
       const [session] = await tx<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
       if (!session) throw new Error("First connection missing");
       entered.resolve(session.pid);
@@ -398,9 +403,9 @@ test("PostgreSQL context and entry writers contend on one Conversation lock and 
           message("Second writer", userID),
         );
         await insertContextIn(tx, {
-          id: uid(),
+          id: crypto.randomUUID(),
           conversationID,
-          commandID: uid(),
+          commandID: crypto.randomUUID(),
           createdBy: userID,
           kind: "coding",
           mode: "build",
@@ -472,12 +477,12 @@ test("PostgreSQL ensure preserves personal lookup, no-Change mode and explicit m
       id: conversationID,
     });
     expect((await ensure(undefined, userID)).id).toBe(personal.id);
-    const freshTicket = uid();
+    const freshTicket = crypto.randomUUID();
     await database.client`INSERT INTO kabiro.ticket(id,project_id,title,created_by) VALUES(${freshTicket},${projectID},'No Change',${userID})`;
     expect(await ensure(freshTicket, userID)).toMatchObject({ mode: "plan" });
     await database.client`DELETE FROM kabiro.project_membership WHERE project_id=${projectID} AND user_id=${otherID}`;
     await expect(ensure(ticketID, otherID)).rejects.toMatchObject({ code: "not-found" });
-    await expect(ensure(uid(), userID)).rejects.toMatchObject({ code: "not-found" });
+    await expect(ensure(crypto.randomUUID(), userID)).rejects.toMatchObject({ code: "not-found" });
   });
 });
 
@@ -489,9 +494,9 @@ test("PostgreSQL refuses new shared conversations while unversioned Coding turns
         await expect(
           database.client.begin(async (tx) => {
             await tx`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state,owner_token,owner_expires_at,meta)
-            VALUES(${uid()},${uid()},${projectID},${ticketID},${changeID},${userID},'{"kind":"change-prompt"}',
+            VALUES(${crypto.randomUUID()},${crypto.randomUUID()},${projectID},${ticketID},${changeID},${userID},'{"kind":"change-prompt"}',
               ${JSON.stringify({ mode: "build", requirementRevisionId: revisionID })}::jsonb,${state},
-              ${state === "uncertain" ? null : uid()},${state === "uncertain" ? null : new Date(Date.now() + 60_000).toISOString()},${JSON.stringify({ inputDigest: "a".repeat(64) })}::jsonb)`;
+              ${state === "uncertain" ? null : crypto.randomUUID()},${state === "uncertain" ? null : new Date(Date.now() + 60_000).toISOString()},${JSON.stringify({ inputDigest: "a".repeat(64) })}::jsonb)`;
             await expect(
               ensureConversationIn(tx, projectID, ticketID, userID),
             ).rejects.toMatchObject({ code: "conflict" });
@@ -511,15 +516,15 @@ test("PostgreSQL refuses new shared conversations while unversioned Coding turns
 
 test("PostgreSQL caps retained archived contexts to 10 while never dropping active or research contexts", async () => {
   await withDatabase(async ({ database, conversationID, userID, changeID, addResearch }) => {
-    const researchID = uid();
-    const codingIDs = Array.from({ length: 13 }, () => uid());
+    const researchID = crypto.randomUUID();
+    const codingIDs = Array.from({ length: 13 }, () => crypto.randomUUID());
     await database.client.begin(async (tx) => {
       await addResearch(tx, researchID, "Pinned research");
       for (const [index, id] of codingIDs.entries()) {
         await insertContextIn(tx, {
           id,
           conversationID,
-          commandID: uid(),
+          commandID: crypto.randomUUID(),
           createdBy: userID,
           kind: "coding",
           mode: "build",
@@ -532,7 +537,10 @@ test("PostgreSQL caps retained archived contexts to 10 while never dropping acti
         await activateCodingContextIn(tx, conversationID, id);
         if (index < codingIDs.length - 1) {
           await archiveContextIn(tx, conversationID, id, {
-            session: { opencode_session_id: `ses_${index + 1}`, active_turn_id: uid() },
+            session: {
+              opencode_session_id: `ses_${index + 1}`,
+              active_turn_id: crypto.randomUUID(),
+            },
             transcript: { messages: [`turn-${index + 1}`] },
           });
         }

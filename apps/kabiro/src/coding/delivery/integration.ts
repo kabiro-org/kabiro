@@ -1,29 +1,9 @@
 import { createHash } from "node:crypto";
-import {
-  and,
-  desc,
-  eq,
-  exists,
-  inArray,
-  isNotNull,
-  isNull,
-  ne,
-  notExists,
-  or,
-  sql as query,
-} from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, notExists, or, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyChangeById, notifyInvalidation } from "#db/invalidation";
-import {
-  agentTurn,
-  change,
-  project,
-  reviewFeedback,
-  runtimeAttempt,
-  ticket,
-  ticketRevision,
-} from "#db/schema";
+import { agentTurn, change, project, runtimeAttempt, ticket } from "#db/schema";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
 import type { createAgentController } from "../../agents/agent/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
@@ -31,7 +11,7 @@ import { hasActiveCodingTurnIn, lockChangeIn } from "../../platform/access/works
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError, plainErrorMessage } from "../../shared/command-error";
 import { type RuntimeHub, RuntimeParentOperationError } from "../runtime/api";
-import { currentPromotionSubquery } from "./controller-projection";
+import { currentPromotionSubquery, hasOpenReviewThread } from "./controller-projection";
 
 function deterministicIntegrationOperationId(
   changeID: string,
@@ -63,6 +43,40 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
         ne(promotionState, "succeeded"),
       ),
     );
+  async function isSlotHolderBlockedIn(
+    db: ReturnType<typeof drizzleTransaction>,
+    slotChangeID: string,
+  ): Promise<boolean> {
+    const [holder] = await db
+      .select({
+        state: change.state,
+        headSha: change.headSha,
+        deliveryWaitingSha: query<string | null>`${change.meta}->>'deliveryWaitingSha'`,
+        sessionState: change.sessionState,
+        sessionStopPending: change.sessionStopPending,
+        trashedAt: ticket.trashedAt,
+        hasReviewAuthority: query<boolean>`(${agentTurn.authority}->'review') IS NOT NULL`,
+      })
+      .from(change)
+      .innerJoin(ticket, eq(ticket.id, change.ticketId))
+      .leftJoin(agentTurn, eq(agentTurn.id, change.sessionActiveTurnId))
+      .where(eq(change.id, slotChangeID));
+    if (!holder) return false;
+    if (
+      ["cancelled", "cancelling", "failed", "delivered"].includes(holder.state) ||
+      holder.trashedAt !== null ||
+      (holder.headSha !== null && holder.deliveryWaitingSha === holder.headSha) ||
+      holder.sessionStopPending ||
+      (holder.sessionState !== null &&
+        ["failed", "stopped", "waiting"].includes(holder.sessionState)) ||
+      (holder.sessionState !== null &&
+        ["starting", "working"].includes(holder.sessionState) &&
+        !holder.hasReviewAuthority)
+    ) {
+      return true;
+    }
+    return hasOpenReviewThread(db, slotChangeID);
+  }
   return {
     async claim(projectID: string, changeID: string) {
       return database.client.begin(async (sql) => {
@@ -87,41 +101,12 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
           .orderBy(change.id)
           .limit(1);
         if (promotion && promotion.changeID !== changeID) return false;
-        if (slot.changeID && slot.changeID !== changeID) {
-          const [blocked] = await db
-            .select({ id: change.id })
-            .from(change)
-            .innerJoin(ticket, eq(ticket.id, change.ticketId))
-            .leftJoin(agentTurn, eq(agentTurn.id, change.sessionActiveTurnId))
-            .where(
-              and(
-                eq(change.id, slot.changeID),
-                or(
-                  inArray(change.state, ["cancelled", "cancelling", "failed", "delivered"]),
-                  isNotNull(ticket.trashedAt),
-                  eq(query<string | null>`${change.meta}->>'deliveryWaitingSha'`, change.headSha),
-                  eq(change.sessionStopPending, true),
-                  inArray(change.sessionState, ["failed", "stopped", "waiting"]),
-                  and(
-                    inArray(change.sessionState, ["starting", "working"]),
-                    query`${agentTurn.authority}->'review' IS NULL`,
-                  ),
-                  exists(
-                    db
-                      .select({ id: reviewFeedback.id })
-                      .from(reviewFeedback)
-                      .where(
-                        and(
-                          eq(reviewFeedback.changeId, change.id),
-                          eq(reviewFeedback.kind, "thread"),
-                          ne(reviewFeedback.state, "resolved"),
-                        ),
-                      ),
-                  ),
-                ),
-              ),
-            );
-          if (!blocked) return false;
+        if (
+          slot.changeID &&
+          slot.changeID !== changeID &&
+          !(await isSlotHolderBlockedIn(db, slot.changeID))
+        ) {
+          return false;
         }
         const claimedSlot = await db
           .update(project)
@@ -212,22 +197,18 @@ export function createChangeIntegration(
     await database.client.begin(async (sql) => {
       const locked = await lockChangeIn(sql, input.changeID);
       await projectAuthorityIn(sql, input.userID, locked.projectID);
-      const db = drizzleTransaction(sql);
-      const [valid] = await db
+      if (!locked.available || (await hasActiveCodingTurnIn(sql, input.changeID)))
+        throw new CommandError(
+          "conflict",
+          "Integration writing authority changed before dispatch.",
+        );
+      const [valid] = await drizzleTransaction(sql)
         .select({
-          id: change.id,
           repository: lockedProject.repositoryUrl,
           nativeIntent: query<unknown>`NULLIF(${currentAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
         })
         .from(change)
         .innerJoin(lockedProject, eq(lockedProject.id, change.projectId))
-        .innerJoin(
-          ticket,
-          and(
-            eq(ticket.id, change.ticketId),
-            eq(ticket.approvedRequirementRevisionId, change.approvedRequirementRevisionId),
-          ),
-        )
         .innerJoin(currentAttempt, eq(currentAttempt.id, change.runtimeAttemptId))
         .where(
           and(
@@ -235,42 +216,14 @@ export function createChangeIntegration(
             eq(lockedProject.deliveryQueueChangeId, change.id),
             eq(change.headSha, input.parentSHA),
             eq(change.state, "active"),
-            isNull(change.cancelRequestedAt),
-            isNull(ticket.trashedAt),
             eq(change.sessionState, "committed"),
-            eq(change.sessionStopPending, false),
             eq(currentAttempt.id, input.attemptID),
             eq(currentAttempt.state, "ready"),
             isNotNull(currentAttempt.atespace),
-            eq(
-              ticket.approvedRequirementRevisionId,
-              db
-                .select({ id: ticketRevision.id })
-                .from(ticketRevision)
-                .where(
-                  and(
-                    eq(ticketRevision.ticketId, ticket.id),
-                    eq(ticketRevision.kind, "requirement"),
-                  ),
-                )
-                .orderBy(desc(ticketRevision.ordinal))
-                .limit(1),
-            ),
-            notExists(
-              db
-                .select({ id: agentTurn.id })
-                .from(agentTurn)
-                .where(
-                  and(
-                    eq(agentTurn.changeId, change.id),
-                    inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
-                  ),
-                ),
-            ),
           ),
         )
         .for("share", { of: [currentAttempt, lockedProject] });
-      if (!valid || !locked.available)
+      if (!valid)
         throw new CommandError(
           "conflict",
           "Integration writing authority changed before dispatch.",

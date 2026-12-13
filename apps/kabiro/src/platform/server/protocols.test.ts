@@ -581,15 +581,19 @@ describe("internal and health protocols", () => {
     const attemptID = "e32ad434-607d-4aae-a5ad-e93c914125a3";
     const failing = createInternalProtocol({
       kabiroOrigin: "https://kabiro.test",
-      runtimeEnvironmentEndpoint: async () => {
+      runtimeEnvironmentByActorEndpoint: async () => {
         throw new CommandError("unavailable", "Owned runtime environment unavailable");
       },
     } as unknown as Parameters<typeof createInternalProtocol>[0]);
     const errRes = await failing(
-      new Request(`https://kabiro.test/internal/runtime-environment/${attemptID}`),
+      new Request("https://kabiro.test/internal/runtime-environment/by-actor"),
     );
     expect(errRes.status).toBe(503);
     expect(await errRes.json()).toMatchObject({ code: "unavailable" });
+    expect(
+      (await failing(new Request(`https://kabiro.test/internal/runtime-environment/${attemptID}`)))
+        .status,
+    ).toBe(404);
 
     let imageCalled = false;
     const protocol = createInternalProtocol({
@@ -650,9 +654,9 @@ describe("internal and health protocols", () => {
     expect(transactions).toBe(1);
     expect(grants).toHaveLength(1);
     expect(grants[0]?.text).toContain("provision_intent");
-    expect(grants[0]?.text).toContain("kabiro.runtime_attempt");
-    expect(grants[0]?.text).toContain("kabiro.project");
-    expect(grants[0]?.text).toContain("kabiro.development_workspace");
+    expect(grants[0]?.text).toMatch(/kabiro"?\."?runtime_attempt/);
+    expect(grants[0]?.text).toMatch(/kabiro"?\."?project/);
+    expect(grants[0]?.text).toMatch(/kabiro"?\."?development_workspace/);
     expect(grants[0]?.parameters).toContain(attemptID);
   });
 

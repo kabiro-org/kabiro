@@ -15,27 +15,33 @@ import {
   prepareContextArchive,
 } from "../conversations/api";
 
+type SqlExecutor = ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
+
+function sessionSnapshotJsonSql(sql: SqlExecutor) {
+  return sql`jsonb_build_object(
+    'change_id', session.id,
+    'runtime_attempt_id', session.session_runtime_attempt_id,
+    'opencode_session_id', session.opencode_session_id,
+    'state', session.session_state,
+    'active_inbox_id', session.meta->>'sessionActiveInboxId',
+    'last_error', session.meta->>'sessionLastError',
+    'created_by', session.session_created_by,
+    'created_at', session.meta->>'sessionCreatedAt',
+    'updated_at', session.session_updated_at,
+    'active_turn_id', session.session_active_turn_id,
+    'stop_pending', session.session_stop_pending,
+    'stop_dispatched', COALESCE((session.meta->>'sessionStopDispatched')::boolean, false),
+    'stop_id', session.meta->>'sessionStopId',
+    'stop_turn_id', session.meta->>'sessionStopTurnId',
+    'native_session_confirmed_at', session.meta->>'sessionNativeSessionConfirmedAt',
+    'implementation_session_id', session.meta->>'sessionImplementationSessionId',
+    'implementation_session_confirmed_at', session.meta->>'sessionImplementationSessionConfirmedAt'
+  )`;
+}
+
 function selectSessionSnapshot(sql: ReturnType<typeof createDatabase>["client"], changeID: string) {
   return sql<{ session: unknown }[]>`
-    SELECT jsonb_build_object(
-      'change_id', session.id,
-      'runtime_attempt_id', session.session_runtime_attempt_id,
-      'opencode_session_id', session.opencode_session_id,
-      'state', session.session_state,
-      'active_inbox_id', session.meta->>'sessionActiveInboxId',
-      'last_error', session.meta->>'sessionLastError',
-      'created_by', session.session_created_by,
-      'created_at', session.meta->>'sessionCreatedAt',
-      'updated_at', session.session_updated_at,
-      'active_turn_id', session.session_active_turn_id,
-      'stop_pending', session.session_stop_pending,
-      'stop_dispatched', COALESCE((session.meta->>'sessionStopDispatched')::boolean, false),
-      'stop_id', session.meta->>'sessionStopId',
-      'stop_turn_id', session.meta->>'sessionStopTurnId',
-      'native_session_confirmed_at', session.meta->>'sessionNativeSessionConfirmedAt',
-      'implementation_session_id', session.meta->>'sessionImplementationSessionId',
-      'implementation_session_confirmed_at', session.meta->>'sessionImplementationSessionConfirmedAt'
-    ) AS session
+    SELECT ${sessionSnapshotJsonSql(sql)} AS session
     FROM kabiro.change session
     WHERE session.id=${changeID}`;
 }
@@ -47,25 +53,7 @@ async function selectLockedSettledSessionIn(
   turnID: string | null,
 ) {
   const [settled] = await sql<{ session: unknown; nativeID: string | null }[]>`
-    SELECT jsonb_build_object(
-        'change_id', session.id,
-        'runtime_attempt_id', session.session_runtime_attempt_id,
-        'opencode_session_id', session.opencode_session_id,
-        'state', session.session_state,
-        'active_inbox_id', session.meta->>'sessionActiveInboxId',
-        'last_error', session.meta->>'sessionLastError',
-        'created_by', session.session_created_by,
-        'created_at', session.meta->>'sessionCreatedAt',
-        'updated_at', session.session_updated_at,
-        'active_turn_id', session.session_active_turn_id,
-        'stop_pending', session.session_stop_pending,
-        'stop_dispatched', COALESCE((session.meta->>'sessionStopDispatched')::boolean, false),
-        'stop_id', session.meta->>'sessionStopId',
-        'stop_turn_id', session.meta->>'sessionStopTurnId',
-        'native_session_confirmed_at', session.meta->>'sessionNativeSessionConfirmedAt',
-        'implementation_session_id', session.meta->>'sessionImplementationSessionId',
-        'implementation_session_confirmed_at', session.meta->>'sessionImplementationSessionConfirmedAt'
-      ) AS session,
+    SELECT ${sessionSnapshotJsonSql(sql)} AS session,
       COALESCE(session.meta->>'sessionImplementationSessionId',session.opencode_session_id) AS "nativeID"
     FROM kabiro.change session
     WHERE session.id=${changeID} AND session.session_state IN ('committed','stopped') AND NOT session.session_stop_pending

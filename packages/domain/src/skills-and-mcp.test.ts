@@ -15,75 +15,55 @@ const uid = () => crypto.randomUUID();
 const ok = (s: { safeParse(v: unknown): { success: boolean } }, v: unknown) =>
   s.safeParse(v).success;
 
-const mkEntry = (pub: boolean | boolean[] = true, scope: "system" | "personal" = "system") => ({
+const mkEntry = (scope: "system" | "personal" = "system") => ({
   id: uid(),
   scope,
   ownerId: scope === "personal" ? uid() : null,
   projectId: null,
   editable: scope === "personal",
-  revisions: (Array.isArray(pub) ? pub : [pub]).map((published, i) => ({
+  current: {
     id: uid(),
-    revision: i + 1,
+    revision: 1,
     content: requirementsInterviewSkill,
     digest: "a".repeat(64),
-    published,
-  })),
+  },
 });
 
-const mkC = (
-  libraryId: string,
-  revisionId: string,
-  o: Partial<SL.LibraryChoice> = {},
-): SL.LibraryChoice => ({
+const mkC = (libraryId: string, o: Partial<SL.LibraryChoice> = {}): SL.LibraryChoice => ({
   libraryId,
-  revisionId,
   role: "planning",
   scope: "system",
   state: "enable",
-  version: 1,
   ...o,
 });
 
 test("skill library, skills schema, starters, import preview, native invocation, MCPs, and covers", () => {
-  const [id, rev, next, sec] = [uid(), uid(), uid(), uid()];
-  const ch: SL.LibraryChoice[] = [mkC(id, rev)];
-  expect(SL.resolveLibraryChoice(ch, id, "planning")?.revisionId).toBe(rev);
-  ch.push(mkC(id, rev, { scope: "personal", state: "disable" }));
+  const [id, sec] = [uid(), uid()];
+  const ch: SL.LibraryChoice[] = [mkC(id)];
+  expect(SL.resolveLibraryChoice(ch, id, "planning")?.state).toBe("enable");
+  ch.push(mkC(id, { scope: "personal", state: "disable" }));
   expect(SL.resolveLibraryChoice(ch, id, "planning")?.state).toBe("disable");
-  ch[1] = { ...fixtureValue(ch[1], "c1"), state: "inherit", version: 2 };
-  ch[0] = { ...fixtureValue(ch[0], "c0"), revisionId: next };
-  expect(SL.resolveLibraryChoice(ch, id, "planning")?.revisionId).toBe(next);
-  ch[0] = { ...ch[0], state: "required" };
-  ch[1] = { ...ch[1], state: "enable", revisionId: rev };
-  expect(SL.resolveLibraryChoice(ch, id, "planning")?.revisionId).toBe(next);
-  ch.push(mkC(sec, rev));
+  ch[1] = { ...fixtureValue(ch[1], "c1"), state: "inherit" };
+  expect(SL.resolveLibraryChoice(ch, id, "planning")?.state).toBe("enable");
+  ch[0] = { ...fixtureValue(ch[0], "c0"), state: "required" };
+  ch[1] = { ...ch[1], state: "disable" };
+  expect(SL.resolveLibraryChoice(ch, id, "planning")?.state).toBe("required");
+  ch.push(mkC(sec));
   expect(SL.resolveLibraryChoice(ch, sec, "planning")?.state).toBe("enable");
 
-  const unpub = mkEntry([false, true]);
-  const uc = [mkC(unpub.id, fixtureValue(unpub.revisions[0], "r0").id)];
-  expect(() => SL.librarySkillAssignments([unpub], uc, "planning")).toThrow("unavailable");
-  expect(SL.librarySkillsAvailable([unpub], uc, "planning")).toBe(false);
-  uc[0] = { ...fixtureValue(uc[0], "uc0"), state: "disable" };
-  expect([
-    SL.librarySkillAssignments([unpub], uc, "planning"),
-    SL.librarySkillsAvailable([unpub], uc, "planning"),
-  ]).toEqual([[], true]);
-
-  const many = Array.from({ length: 17 }, () => mkEntry(true));
-  const mc = many.map((e) =>
-    mkC(e.id, fixtureValue(e.revisions[0], "r").id, { state: "required" }),
-  );
+  const many = Array.from({ length: 17 }, () => mkEntry());
+  const mc = many.map((e) => mkC(e.id, { state: "required" }));
   expect(() => SL.librarySkillAssignments(many, mc, "planning")).toThrow("At most 16");
   const [e0, c0] = [fixtureValue(many[0], "e0"), fixtureValue(mc[0], "c0")];
   expect([
     SL.librarySkillsAvailable(many, mc, "planning"),
     SL.librarySkillsAvailable(many.slice(0, 16), mc, "planning"),
     SL.librarySkillsAvailable([e0], [{ ...c0, role: "build" }], "build"),
-    SL.librarySkillsAvailable([e0], [{ ...c0, revisionId: uid() }], "planning"),
-  ]).toEqual([false, true, false, false]);
+    SL.librarySkillAssignments([e0], [c0], "planning"),
+  ]).toEqual([false, true, false, [{ revisionId: e0.current.id, required: true }]]);
 
-  const priv = mkEntry(false, "personal");
-  const pc = mkC(priv.id, fixtureValue(priv.revisions[0], "r").id, { scope: "personal" });
+  const priv = mkEntry("personal");
+  const pc = mkC(priv.id, { scope: "personal" });
   const sh = { ...priv, scope: "system" as const, ownerId: null };
   const sd = { ...pc, scope: "system" as const, state: "disable" as const };
   expect([
@@ -92,20 +72,15 @@ test("skill library, skills schema, starters, import preview, native invocation,
     SL.librarySkillAssignments([priv], [pc], "planning", false),
     SL.librarySkillAssignments([priv], [{ ...pc, scope: "project" }], "planning", false),
     SL.librarySkillAssignments([sh], [sd, pc], "planning", false),
-  ]).toEqual([false, true, [], [], []]);
+  ]).toEqual([true, true, [], [], []]);
 
   const sha = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
   const parsed = SK.skillContentInput.parse(requirementsInterviewSkill);
   expect(sha(parsed)).toBe(sha(requirementsInterviewSkill));
-  const txt = SK.skillInstructionText([
-    { id: uid(), revision: 1, content: parsed, digest: "a".repeat(64), published: true },
-  ]);
   expect([
-    txt.includes(parsed.instructions),
-    txt.includes(parsed.references[0]?.body ?? "x"),
     parsed.origin?.commit.length,
     parsed.origin?.licenceText.includes("Matt Pocock"),
-  ]).toEqual([true, true, 40, true]);
+  ]).toEqual([40, true]);
   expect(
     ok(SK.skillContentInput, {
       key: "corp",
@@ -184,7 +159,6 @@ test("skill library, skills schema, starters, import preview, native invocation,
     revision: 1,
     content: { ...requirementsInterviewSkill, manualOnly: true },
     digest: "a".repeat(64),
-    published: true,
   };
   expect(
     Buffer.from(fixtureValue(N.nativeSkillManifest([rv]).files[0], "f0").body, "base64").toString(),

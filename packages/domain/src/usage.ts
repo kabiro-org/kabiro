@@ -1,5 +1,5 @@
-import { decimalInt, isoTimestamp, nonEmpty, nonNegInt, safeNonNegInt } from "./schema-primitives";
 import { z } from "zod";
+import { isoTimestamp, nonEmpty, nonNegInt, safeNonNegInt } from "./schema-primitives";
 
 const nullableCount = safeNonNegInt.nullable();
 
@@ -119,7 +119,7 @@ const computeTier = z.enum(["small", "medium", "large"]);
 
 export type ComputeTier = z.infer<typeof computeTier>;
 
-export type ComputeWorkloadKind = "workspace" | "browser" | "preview";
+type ComputeWorkloadKind = "workspace" | "browser" | "preview";
 
 export type ComputeSize = { readonly cpuMilli: number; readonly memoryMiB: number };
 
@@ -322,51 +322,41 @@ export function codingDecision(input: {
   };
 }
 
-const decision = z.object({
-  allowed: z.boolean(),
-  warning: z.boolean(),
-  reason: z.string().nullable(),
-  scope: z.uuid().nullable(),
-  knownNanoUSD: decimalInt,
-  incomplete: z.boolean(),
-  reset: isoTimestamp.nullable(),
-});
+type UsageScopeDecision = {
+  allowed: boolean;
+  warning: boolean;
+  reason: string | null;
+  scope: string | null;
+  knownNanoUSD: string;
+  incomplete: boolean;
+  reset: string | null;
+};
 
-const usageSummary = z.object({
-  provider: z.string(),
-  model: z.string(),
-  purpose: usagePurpose,
-  knownNanoUSD: decimalInt,
-  incomplete: z.boolean(),
-  steps: nonNegInt,
-  input: decimalInt,
-  output: decimalInt,
-  cacheRead: decimalInt,
-  cacheWrite: decimalInt,
-});
+type UsageSummaryRow = {
+  provider: string;
+  model: string;
+  purpose: UsagePurpose;
+  knownNanoUSD: string;
+  incomplete: boolean;
+  steps: number;
+  input: string;
+  output: string;
+  cacheRead: string;
+  cacheWrite: string;
+};
 
-const effectiveExecutionPolicySchema = executionPolicy.extend({
-  egressHosts: z
-    .array(egressHost)
-    .max(128)
-    .transform((hosts) => [...new Set(hosts)])
-    .default([]),
-});
-
-export const usageSettingsView = z.object({
-  projectAgentTotal: z.object({ knownNanoUSD: decimalInt, incomplete: z.boolean() }),
-  kabiro: executionPolicy,
-  project: executionPolicy.nullable(),
-  effective: effectiveExecutionPolicySchema,
-  timezone: z.string(),
-  version: nonNegInt,
-  canEdit: z.boolean(),
-  allowed: z.boolean(),
-  reason: z.string().nullable(),
-  scopes: z.array(decision),
-  summary: z.array(usageSummary),
-  detailScope: z.enum(["kabiro", "project", "own"]),
-  allocation: z.object({ sandboxes: nonNegInt, cpuMilli: nonNegInt, memoryMiB: nonNegInt }),
-});
-
-export type UsageSettingsView = z.infer<typeof usageSettingsView>;
+export type UsageSettingsView = {
+  projectAgentTotal: { knownNanoUSD: string; incomplete: boolean };
+  kabiro: ExecutionPolicy;
+  project: ExecutionPolicy | null;
+  effective: ExecutionPolicy;
+  timezone: string;
+  version: number;
+  canEdit: boolean;
+  allowed: boolean;
+  reason: string | null;
+  scopes: UsageScopeDecision[];
+  summary: UsageSummaryRow[];
+  detailScope: "kabiro" | "project" | "own";
+  allocation: { sandboxes: number; cpuMilli: number; memoryMiB: number };
+};

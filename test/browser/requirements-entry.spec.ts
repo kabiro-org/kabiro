@@ -2,7 +2,6 @@ import { mkdir } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
 import { createDatabase } from "#db/client";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
-import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { test as browserTest, openProjectMenu } from "../fixtures/browser-test";
 import {
   browserBootstrap,
@@ -11,6 +10,11 @@ import {
 } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+import {
+  mockUnavailableWorkspaceRuntime,
+  seedBrowserProject,
+  signInAs,
+} from "./support/browser-seed";
 
 const observer = process.env["KABIRO_REQUIREMENTS_MODEL_OBSERVER"];
 const captures = ".kabiro/test-results/explicit-requirements";
@@ -30,10 +34,15 @@ test.beforeEach(async ({ page, requirementsRole }) => {
   await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
   const { session } = await browserBootstrap(page);
   database = createDatabase(2);
-  projectID = crypto.randomUUID();
-  slug = `explicit-requirements-${projectID.slice(0, 8)}`;
-  await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-    VALUES(${projectID},${slug},'Explicit Requirements','https://example.invalid/owned/requirements.git','main','.kabiro/actor-template.json',${session.user.id})`;
+  ({ projectId: projectID, projectSlug: slug } = await seedBrowserProject(
+    database.client,
+    session.user.id,
+    {
+      name: "Explicit Requirements",
+      slugPrefix: "explicit-requirements",
+      repositoryUrl: "https://example.invalid/owned/requirements.git",
+    },
+  ));
   let memberID = session.user.id;
   if (requirementsRole === "product-contributor") {
     // Installation administrators can develop regardless of Project membership.
@@ -51,25 +60,12 @@ test.beforeEach(async ({ page, requirementsRole }) => {
       headers: { origin: new URL(page.url()).origin },
     });
     expect(signedOut.ok()).toBe(true);
-    await page.goto("/");
-    await page.getByLabel("Email", { exact: true }).fill(email);
-    await page.getByLabel("Password", { exact: true }).fill(password);
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
+    await signInAs(page, { email, password, waitFor: "dock" });
     expect((await browserBootstrap(page)).session.systemManager).toBe(false);
   }
   await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
     VALUES(${projectID},${memberID},${requirementsRole},false,${session.user.id})`;
-  await mockKabiroFunctions(page, {
-    workspaces: {
-      ensurePersonalSource: async () => {
-        throw new CommandError("unavailable", "This planning fixture starts no runtime");
-      },
-      ensureEditor: async () => {
-        throw new CommandError("unavailable", "This planning fixture starts no runtime");
-      },
-    },
-  });
+  await mockUnavailableWorkspaceRuntime(page, "This planning fixture starts no runtime");
   await mkdir(captures, { recursive: true });
   await openProjectMenu(page);
   await page.getByRole("button").filter({ hasText: slug }).click();

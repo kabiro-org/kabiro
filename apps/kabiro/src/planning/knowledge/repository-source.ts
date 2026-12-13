@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
-import { project as projectTable } from "#db/schema";
+import { type ProjectSetupReadinessEntry, project as projectTable } from "#db/schema";
 import type { WikiPageSnapshot } from "#domain/knowledge";
 import type { createForgejoClient } from "#forge/forge";
 import { createAccessController } from "../../platform/access/api";
@@ -17,28 +17,72 @@ import { kabiroForgeSource } from "./forge-source";
 
 type RepositoryFile = { path: string; sha: string; size: number };
 
+export function createBoundedAsyncCache<T>(options: {
+  maxEntries: number;
+  maxTotalBytes?: number;
+  measureBytes?: (value: T) => number;
+}) {
+  const entries = new Map<string, { promise: Promise<T>; bytes: number }>();
+  let totalBytes = 0;
+
+  function evictOldest() {
+    while (
+      entries.size > options.maxEntries ||
+      (options.maxTotalBytes !== undefined && totalBytes > options.maxTotalBytes)
+    ) {
+      const oldest = entries.entries().next().value;
+      if (!oldest) break;
+      totalBytes -= oldest[1].bytes;
+      entries.delete(oldest[0]);
+    }
+  }
+
+  return {
+    get(
+      key: string,
+      load: () => Promise<T>,
+      maxEntry?: { bytes: number; error: string },
+    ): Promise<T> {
+      const cached = entries.get(key);
+      if (cached) return cached.promise;
+      const entry = { promise: Promise.resolve() as Promise<T>, bytes: 0 };
+      entry.promise = load()
+        .then((value) => {
+          const bytes = options.measureBytes ? options.measureBytes(value) : 0;
+          if (maxEntry && bytes > maxEntry.bytes) throw new Error(maxEntry.error);
+          if (entries.get(key) === entry) {
+            entry.bytes = bytes;
+            totalBytes += bytes;
+            evictOldest();
+          }
+          return value;
+        })
+        .catch((cause: unknown) => {
+          if (entries.get(key) === entry) {
+            totalBytes -= entry.bytes;
+            entries.delete(key);
+          }
+          throw cause;
+        });
+      entries.set(key, entry);
+      if (entries.size > options.maxEntries) evictOldest();
+      return entry.promise;
+    },
+  };
+}
+
 /** Read-only source caches. Keys include repository identity; failed reads are never retained. */
 export function createRepositoryKnowledgeCache() {
-  const inventories = new Map<string, Promise<RepositoryFile[]>>();
-  const contents = new Map<string, { value: Promise<string>; bytes: number }>();
-  let contentBytes = 0;
-  const maximumBytes = 16 * 1024 * 1024;
+  const inventories = createBoundedAsyncCache<RepositoryFile[]>({ maxEntries: 32 });
+  const contents = createBoundedAsyncCache<string>({
+    maxEntries: 512,
+    maxTotalBytes: 16 * 1024 * 1024,
+    measureBytes: (text) => new TextEncoder().encode(text).byteLength,
+  });
 
   return {
     inventory(repository: string, commit: string, load: () => Promise<RepositoryFile[]>) {
-      const key = `${repository}:${commit}`;
-      const cached = inventories.get(key);
-      if (cached) return cached;
-      const value = load().catch((cause: unknown) => {
-        if (inventories.get(key) === value) inventories.delete(key);
-        throw cause;
-      });
-      inventories.set(key, value);
-      while (inventories.size > 32) {
-        const oldest = inventories.keys().next().value;
-        if (oldest !== undefined) inventories.delete(oldest);
-      }
-      return value;
+      return inventories.get(`${repository}:${commit}`, load);
     },
     content(
       repository: string,
@@ -48,38 +92,10 @@ export function createRepositoryKnowledgeCache() {
     ) {
       // A paginated source read cannot make a stricter document read inherit
       // its larger admission limit, including concurrent reads of the same blob.
-      const key = `${repository}:${blob}:${maximumFileBytes}`;
-      const cached = contents.get(key);
-      if (cached) return cached.value;
-      const entry = { value: Promise.resolve(""), bytes: 0 };
-      function remove() {
-        if (contents.get(key) !== entry) return;
-        contentBytes -= entry.bytes;
-        contents.delete(key);
-      }
-      entry.value = load()
-        .then((text) => {
-          const bytes = new TextEncoder().encode(text).byteLength;
-          if (bytes > maximumFileBytes)
-            throw new Error("Repository document exceeds the readable size limit");
-          if (contents.get(key) === entry) {
-            entry.bytes = bytes;
-            contentBytes += bytes;
-            while (contentBytes > maximumBytes || contents.size > 512) {
-              const oldest = contents.entries().next().value;
-              if (!oldest) break;
-              contentBytes -= oldest[1].bytes;
-              contents.delete(oldest[0]);
-            }
-          }
-          return text;
-        })
-        .catch((cause: unknown) => {
-          remove();
-          throw cause;
-        });
-      contents.set(key, entry);
-      return entry.value;
+      return contents.get(`${repository}:${blob}:${maximumFileBytes}`, load, {
+        bytes: maximumFileBytes,
+        error: "Repository document exceeds the readable size limit",
+      });
     },
   };
 }
@@ -287,6 +303,29 @@ export async function readProjectKnowledgeState(
   return parseKnowledgeState(row?.knowledgeState);
 }
 
+export function settleWikiSetupReadiness(
+  setupReadiness: Record<string, ProjectSetupReadinessEntry> | null | undefined,
+  generations: readonly KnowledgeGenerationRecord[],
+  now: string,
+): Record<string, ProjectSetupReadinessEntry> | null {
+  const wiki = setupReadiness?.["wiki"];
+  if (wiki?.state !== "running") return null;
+  const opID = typeof wiki.result?.["operationId"] === "string" ? wiki.result["operationId"] : null;
+  if (!opID) return null;
+  const gen = generations.find((entry) => entry.id === opID);
+  if (!gen || (gen.state !== "succeeded" && gen.state !== "failed")) return null;
+  return {
+    ...setupReadiness,
+    wiki: {
+      ...wiki,
+      state: gen.state === "succeeded" ? "ready" : "failed",
+      error: gen.state === "failed" ? "Wiki generation needs retry." : null,
+      completedAt: now,
+      updatedAt: now,
+    },
+  };
+}
+
 export async function mutateProjectKnowledgeState<T>(
   database: KnowledgeDatabase,
   projectID: string,
@@ -297,18 +336,38 @@ export async function mutateProjectKnowledgeState<T>(
 ): Promise<T | undefined> {
   const run = async (db: KnowledgeDb): Promise<T | undefined> => {
     const [row] = await db
-      .select({ knowledgeState: projectTable.knowledgeState })
+      .select({
+        knowledgeState: projectTable.knowledgeState,
+        setupReadiness: projectTable.setupReadiness,
+      })
       .from(projectTable)
       .where(eq(projectTable.id, projectID))
       .for(options?.lock ?? "no key update");
     if (!row) return undefined;
     const outcome = mutate(parseKnowledgeState(row.knowledgeState));
     if ("skip" in outcome) return outcome.result;
+    const pruned = pruneKnowledgeState(outcome.state);
+    const settledReadiness = settleWikiSetupReadiness(
+      row.setupReadiness,
+      pruned.generations,
+      new Date().toISOString(),
+    );
     await db
       .update(projectTable)
-      .set({ knowledgeState: pruneKnowledgeState(outcome.state) })
+      .set({
+        knowledgeState: pruned,
+        ...(settledReadiness ? { setupReadiness: settledReadiness } : {}),
+      })
       .where(eq(projectTable.id, projectID));
-    await notifyInvalidation(db, { projectId: projectID, scope: "knowledge" });
+    await notifyInvalidation(
+      db,
+      settledReadiness
+        ? [
+            { projectId: projectID, scope: "knowledge" },
+            { projectId: projectID, scope: "lifecycle" },
+          ]
+        : { projectId: projectID, scope: "knowledge" },
+    );
     return outcome.result;
   };
   return options?.tx

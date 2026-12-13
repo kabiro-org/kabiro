@@ -11,7 +11,12 @@ import {
   reviewNeedsBrowser,
 } from "#domain/review";
 import { createForgejoClient } from "#forge/forge";
-import { type BlobRef, readJsonBlob, storeJsonBlob } from "../../platform/storage/objects";
+import {
+  type BlobRef,
+  objectStorageConfigured,
+  readJsonBlob,
+  storeJsonBlob,
+} from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import {
   actualAppObservation,
@@ -248,12 +253,50 @@ function computeReviewUiRequired(
   );
 }
 
+function appendReviewEvidence(
+  currentEvidence: Array<Record<string, unknown>>,
+  observation: Record<string, unknown>,
+  scenarioId: string | null,
+): Array<Record<string, unknown>> | null {
+  if (currentEvidence.some((item) => item["id"] === observation["id"])) return null;
+  if (currentEvidence.length >= 256) {
+    throw new CommandError("conflict", "Review evidence limit reached");
+  }
+  const attributed = {
+    ...observation,
+    ...(scenarioId ? { scenarioId } : {}),
+  };
+  return [...currentEvidence, attributed];
+}
+
+function validatePrimaryReviewEvidence(
+  decodedEvidence: Array<Record<string, unknown>>,
+  result: CandidateReviewResult,
+  uiRequired: boolean,
+) {
+  if (result.verdict === "incomplete") return;
+  if (!decodedEvidence.some(isCandidateSourceObservation)) {
+    throw new CommandError("conflict", "Review needs observed source evidence");
+  }
+  if (result.ui === "checked" && !decodedEvidence.some((item) => item["screenshotSHA256"])) {
+    throw new CommandError("conflict", "App review needs an exact-candidate screenshot");
+  }
+  if (
+    result.verdict === "passed" &&
+    uiRequired &&
+    (result.ui !== "checked" || !decodedEvidence.some(actualAppObservation))
+  ) {
+    throw new CommandError("conflict", "User-facing changes need actual App review");
+  }
+}
+
 async function settlePrimaryReviewIn(
   sql: DatabaseTransaction,
   current: ReviewScope,
   decodedEvidence: Array<Record<string, unknown>>,
   result: CandidateReviewResult,
   uiRequired: boolean,
+  storedEvidence?: Array<Record<string, unknown>>,
 ) {
   const db = drizzleTransaction(sql);
   if (current.result) {
@@ -263,24 +306,13 @@ async function settlePrimaryReviewIn(
     }
     return;
   }
-  if (result.verdict !== "incomplete") {
-    if (!decodedEvidence.some(isCandidateSourceObservation)) {
-      throw new CommandError("conflict", "Review needs observed source evidence");
-    }
-    if (result.ui === "checked" && !decodedEvidence.some((item) => item["screenshotSHA256"])) {
-      throw new CommandError("conflict", "App review needs an exact-candidate screenshot");
-    }
-    if (
-      result.verdict === "passed" &&
-      uiRequired &&
-      (result.ui !== "checked" || !decodedEvidence.some(actualAppObservation))
-    ) {
-      throw new CommandError("conflict", "User-facing changes need actual App review");
-    }
-  }
+  validatePrimaryReviewEvidence(decodedEvidence, result, uiRequired);
   const [saved] = await db
     .update(candidateReview)
-    .set({ result })
+    .set({
+      result,
+      ...(storedEvidence !== undefined ? { evidence: storedEvidence } : {}),
+    })
     .where(and(eq(candidateReview.id, current.id), isNull(candidateReview.result)))
     .returning({ changeId: candidateReview.changeId });
   if (saved) await notifyChangeById(db, saved.changeId);
@@ -355,40 +387,60 @@ export function createCandidateReviewController(
   }
 
   async function record(turnID: string, ownerToken: string, observation: Record<string, unknown>) {
+    // Keep review evidence durable inline in PostgreSQL JSONB during the active
+    // turn (0 S3 uploads per tool call, survives restart/recovery, no lost updates),
+    // and compact/offload to S3 once inside review_report.
     for (let attempt = 0; attempt < 8; attempt++) {
-      const snapshot = await authorized(turnID, ownerToken, async (sql, scope) => {
+      const outcome = await authorized(turnID, ownerToken, async (sql, scope) => {
         if (scope.result) throw new CommandError("conflict", "Review report is already recorded");
-        const scenario = await readActiveReviewScenarioIn(drizzleTransaction(sql), scope.id);
-        return {
-          rawEvidence: scope.evidence,
-          rawSerialized: JSON.stringify(scope.evidence),
-          expectedScenarioId: scenario?.id ?? null,
-        };
+        const db = drizzleTransaction(sql);
+        const scenario = await readActiveReviewScenarioIn(db, scope.id);
+        if (scope.evidence != null && !Array.isArray(scope.evidence)) {
+          return {
+            done: false as const,
+            rawEvidence: scope.evidence,
+            rawSerialized: JSON.stringify(scope.evidence),
+            expectedScenarioId: scenario?.id ?? null,
+          };
+        }
+        const currentEvidence = Array.isArray(scope.evidence)
+          ? (scope.evidence as Array<Record<string, unknown>>)
+          : [];
+        const nextEvidence = appendReviewEvidence(
+          currentEvidence,
+          observation,
+          scenario?.id ?? null,
+        );
+        if (nextEvidence) {
+          await db
+            .update(candidateReview)
+            .set({ evidence: nextEvidence })
+            .where(eq(candidateReview.id, scope.id));
+        }
+        return { done: true as const };
       });
-      // Decode and store S3 evidence outside PostgreSQL row locks.
-      const currentEvidence = await readCandidateReviewEvidence(snapshot.rawEvidence);
-      if (currentEvidence.some((item) => item["id"] === observation["id"])) return;
-      if (currentEvidence.length >= 256) {
-        throw new CommandError("conflict", "Review evidence limit reached");
-      }
-      const attributed = {
-        ...observation,
-        ...(snapshot.expectedScenarioId ? { scenarioId: snapshot.expectedScenarioId } : {}),
-      };
-      const storedEvidence = await storeCandidateReviewEvidence([...currentEvidence, attributed]);
+      if (outcome.done) return;
+      // Legacy/offloaded evidence on an active review: decode outside the lock
+      // and persist the updated list inline in PostgreSQL with CAS protection.
+      const nextEvidence = appendReviewEvidence(
+        await readCandidateReviewEvidence(outcome.rawEvidence),
+        observation,
+        outcome.expectedScenarioId,
+      );
+      if (!nextEvidence) return;
       const committed = await authorized(turnID, ownerToken, async (sql, scope) => {
         if (scope.result) throw new CommandError("conflict", "Review report is already recorded");
         const db = drizzleTransaction(sql);
         const scenario = await readActiveReviewScenarioIn(db, scope.id);
         if (
-          JSON.stringify(scope.evidence) !== snapshot.rawSerialized ||
-          (scenario?.id ?? null) !== snapshot.expectedScenarioId
+          JSON.stringify(scope.evidence) !== outcome.rawSerialized ||
+          (scenario?.id ?? null) !== outcome.expectedScenarioId
         ) {
           return false;
         }
         await db
           .update(candidateReview)
-          .set({ evidence: storedEvidence })
+          .set({ evidence: nextEvidence })
           .where(eq(candidateReview.id, scope.id));
         return true;
       });
@@ -417,6 +469,91 @@ export function createCandidateReviewController(
           return { retry: true as const, raw: current.evidence, serialized: currentSerialized };
         }
         await use(sql, current, decodedEvidence);
+        return { retry: false as const };
+      });
+      if (!outcome.retry) return;
+      expectedRaw = outcome.raw;
+      expectedSerialized = outcome.serialized;
+    }
+    throw new CommandError("conflict", "Review evidence changed concurrently");
+  }
+
+  async function completeScenarioResult(
+    turnID: string,
+    ownerToken: string,
+    args: Extract<ReviewCall, { name: "review_scenario_result" }>["arguments"],
+  ) {
+    const fallback = await authorized(turnID, ownerToken, async (sql, current) => {
+      if (current.result) {
+        throw new CommandError("conflict", "Review report is already recorded");
+      }
+      if (current.evidence == null || Array.isArray(current.evidence)) {
+        const inlineEvidence = Array.isArray(current.evidence)
+          ? (current.evidence as Array<Record<string, unknown>>)
+          : [];
+        await completeReviewScenarioIn(sql, current, inlineEvidence, args);
+        return null;
+      }
+      return { evidence: current.evidence };
+    });
+    if (!fallback) return;
+    await authorizedWithEvidence(
+      turnID,
+      ownerToken,
+      fallback.evidence,
+      async (sql, current, decodedEvidence) => {
+        if (current.result) {
+          throw new CommandError("conflict", "Review report is already recorded");
+        }
+        await completeReviewScenarioIn(sql, current, decodedEvidence, args);
+      },
+    );
+  }
+
+  async function submitReviewReport(
+    turnID: string,
+    ownerToken: string,
+    scope: ReviewScope,
+    inventory: Awaited<ReturnType<typeof sourceReader.inventories>>,
+    result: CandidateReviewResult,
+  ) {
+    if (
+      result.criteria.length !== scope.criteria ||
+      result.criteria.some((item) => item.criterion > scope.criteria)
+    ) {
+      throw new CommandError(
+        "conflict",
+        "Review must cover every approved acceptance criterion exactly once",
+      );
+    }
+    const before = scope.previousSHA
+      ? (await sourceReader.revisionFiles(scope, inventory, "previous")).files
+      : inventory.base;
+    const uiRequired = computeReviewUiRequired(scope, before, inventory.candidate);
+    let expectedRaw = scope.evidence;
+    let expectedSerialized = JSON.stringify(expectedRaw);
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const decodedEvidence = await readCandidateReviewEvidence(expectedRaw);
+      if (!scope.result) {
+        validatePrimaryReviewEvidence(decodedEvidence, result, uiRequired);
+      }
+      const storedEvidence =
+        !scope.result && objectStorageConfigured() && Array.isArray(expectedRaw)
+          ? await storeCandidateReviewEvidence(decodedEvidence)
+          : undefined;
+      const outcome = await authorized(turnID, ownerToken, async (sql, current) => {
+        const currentSerialized = JSON.stringify(current.evidence);
+        if (currentSerialized !== expectedSerialized) {
+          return { retry: true as const, raw: current.evidence, serialized: currentSerialized };
+        }
+        await settlePrimaryReviewIn(
+          sql,
+          current,
+          decodedEvidence,
+          result,
+          uiRequired,
+          storedEvidence,
+        );
         return { retry: false as const };
       });
       if (!outcome.retry) return;
@@ -482,10 +619,6 @@ export function createCandidateReviewController(
       requestID: string | number,
     ): Promise<BuildBrowserResult> {
       const call = candidateReviewCallInput.parse(raw);
-      const scope = await authorized(turnID, ownerToken, async (_sql, current) => current);
-      if (scope.result && call.name !== "review_report") {
-        throw new CommandError("conflict", "Review report is already recorded");
-      }
       if (call.name === "review_scenario") {
         await authorized(turnID, ownerToken, async (sql, current) => {
           if (current.result) {
@@ -498,45 +631,18 @@ export function createCandidateReviewController(
         );
       }
       if (call.name === "review_scenario_result") {
-        await authorizedWithEvidence(
-          turnID,
-          ownerToken,
-          scope.evidence,
-          async (sql, current, decodedEvidence) => {
-            if (current.result) {
-              throw new CommandError("conflict", "Review report is already recorded");
-            }
-            await completeReviewScenarioIn(sql, current, decodedEvidence, call.arguments);
-          },
-        );
+        await completeScenarioResult(turnID, ownerToken, call.arguments);
         return formatReviewTextResult(
           "Case recorded. Continue with the actual observations; do not replay App actions.",
         );
       }
+      const scope = await authorized(turnID, ownerToken, async (_sql, current) => current);
+      if (scope.result && call.name !== "review_report") {
+        throw new CommandError("conflict", "Review report is already recorded");
+      }
       const inventory = await sourceReader.inventories(scope);
       if (call.name === "review_report") {
-        const result = call.arguments;
-        if (
-          result.criteria.length !== scope.criteria ||
-          result.criteria.some((item) => item.criterion > scope.criteria)
-        ) {
-          throw new CommandError(
-            "conflict",
-            "Review must cover every approved acceptance criterion exactly once",
-          );
-        }
-        const before = scope.previousSHA
-          ? (await sourceReader.revisionFiles(scope, inventory, "previous")).files
-          : inventory.base;
-        const uiRequired = computeReviewUiRequired(scope, before, inventory.candidate);
-        await authorizedWithEvidence(
-          turnID,
-          ownerToken,
-          scope.evidence,
-          async (sql, current, decodedEvidence) => {
-            await settlePrimaryReviewIn(sql, current, decodedEvidence, result, uiRequired);
-          },
-        );
+        await submitReviewReport(turnID, ownerToken, scope, inventory, call.arguments);
         return formatReviewTextResult(
           "Review report recorded. End with a brief ordinary summary. Kabiro still requires native settlement, exact checks and human Delivery approval.",
         );

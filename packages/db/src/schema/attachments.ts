@@ -5,6 +5,7 @@ import {
   check,
   foreignKey,
   index,
+  integer,
   jsonb,
   type PgTableExtraConfigValue,
   primaryKey,
@@ -32,6 +33,7 @@ export const attachment = kabiroSchema.table(
       .$type<"uploading" | "ready" | "failed" | "deleting" | "deleted">()
       .notNull(),
     textContent: text("text_content").default("").notNull(),
+    textCharacters: integer("text_characters"),
     objects: jsonb("objects")
       .$type<{ key: string; sha256: string; bytes: number; mediaType: string; name: string }[]>()
       .default([])
@@ -49,6 +51,9 @@ export const attachment = kabiroSchema.table(
       table.projectId.asc().nullsLast(),
       table.state.asc().nullsLast(),
     ),
+    index("attachment_sweep_idx")
+      .on(table.createdAt, table.id)
+      .where(sql`${table.state} <> 'deleted'::text`),
     foreignKey({
       columns: [table.ownerId],
       foreignColumns: [authUser.id],
@@ -61,10 +66,6 @@ export const attachment = kabiroSchema.table(
     }),
     check("attachment_byte_length_check", sql`${table.byteLength} > 0`),
     check("attachment_check", sql`${table.reservedBytes} >= ${table.byteLength}`),
-    check(
-      "attachment_state_check",
-      sql`${table.state} = ANY (ARRAY['uploading'::text, 'ready'::text, 'failed'::text, 'deleting'::text, 'deleted'::text])`,
-    ),
   ],
 );
 
@@ -94,9 +95,5 @@ export const attachmentReference = kabiroSchema.table(
       columns: [table.attachmentId, table.kind, table.referenceId],
       name: "attachment_reference_pkey",
     }),
-    check(
-      "attachment_reference_kind_check",
-      sql`${table.kind} = ANY (ARRAY['ticket'::text, 'requirement'::text, 'knowledge'::text, 'conversation'::text, 'feedback'::text, 'turn'::text])`,
-    ),
   ],
 );

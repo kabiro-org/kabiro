@@ -39,7 +39,7 @@ RUN cpu=x64; if [ "$TARGETARCH" = arm64 ]; then cpu=arm64; fi; bun install --fro
        -o -name '*.md' -o -name 'LICENSE*' -o -name 'README*' -o -name 'CHANGELOG*' \
        -o -name '*.dylib' -o -name '*.dll' -o -name '*.exe' \
      \) -delete
-COPY deploy/opencode-server/server.mjs deploy/opencode-server/retained-events.mjs deploy/opencode-server/install-skills.mjs ./
+COPY deploy/opencode-server/server.mjs deploy/opencode-server/install-skills.mjs ./
 COPY deploy/opencode-server/config ./config
 RUN chmod -R a+rX,go-w,ug-s,o-t /opt/kabiro/opencode/server \
   && chmod 0555 config && chmod 0444 config/opencode.json config/AGENTS.md

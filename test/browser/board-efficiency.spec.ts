@@ -1,48 +1,49 @@
 import { mkdir } from "node:fs/promises";
 import { expect, type Page, type Request } from "@playwright/test";
-import { createDatabase } from "#db/client";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { openProjectMenu, test } from "../fixtures/browser-test";
-import { browserBootstrap, mockKabiroFunctions } from "../fixtures/server-functions";
-import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+import { mockKabiroFunctions } from "../fixtures/server-functions";
+import { createBrowserSession } from "./support/browser-seed";
 
 const evidence = ".kabiro/test-results/board-efficiency";
 test.setTimeout(120_000);
-let database: ReturnType<typeof createDatabase>;
+let session: Awaited<ReturnType<typeof createBrowserSession>>;
 let projectID = "";
 let editorStarts = 0;
 
 test.beforeEach(async ({ page }) => {
   await mkdir(evidence, { recursive: true });
   editorStarts = 0;
-  await signIn(page);
+  session = await createBrowserSession(page);
   await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
-  const { session } = await browserBootstrap(page);
-  database = createDatabase(1);
-  projectID = crypto.randomUUID();
   await mockKabiroFunctions(page, {
     workspaces: {
       ensurePersonalSource: async () => {
-        throw new CommandError("unavailable", "Owned efficiency proof has no runtime");
-      },
-      ensureEditor: async () => {
         editorStarts++;
         throw new CommandError("unavailable", "Owned efficiency proof has no runtime");
       },
     },
   });
-  await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-    VALUES(${projectID},${`efficiency-${projectID}`},'Efficient board',
-      'https://example.invalid/efficiency.git','main','.kabiro/actor-template.json',${session.user.id})`;
-  await database.client`INSERT INTO kabiro.ticket(id,project_id,title,description,state,created_by)
-    VALUES(${crypto.randomUUID()},${projectID},'Explore the onboarding flow','A first Idea.','inbox',${session.user.id}),
-      (${crypto.randomUUID()},${projectID},'Make navigation easier to scan','Fewer, clearer stops.','ready',${session.user.id}),
-      (${crypto.randomUUID()},${projectID},'Retain my requirements','A settled checklist.','ready',${session.user.id})`;
+  projectID = crypto.randomUUID();
+  await session.addProject({
+    id: projectID,
+    slug: `efficiency-${projectID}`,
+    name: "Efficient board",
+    repositoryUrl: "https://example.invalid/efficiency.git",
+    tickets: [
+      { title: "Explore the onboarding flow", description: "A first Idea.", state: "inbox" },
+      {
+        title: "Make navigation easier to scan",
+        description: "Fewer, clearer stops.",
+        state: "ready",
+      },
+      { title: "Retain my requirements", description: "A settled checklist.", state: "ready" },
+    ],
+  });
 });
 
 test.afterEach(async () => {
-  if (projectID) await deleteKabiroProject(projectID, database);
-  await database?.client.end();
+  await session?.dispose();
   projectID = "";
 });
 

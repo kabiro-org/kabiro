@@ -39,3 +39,46 @@ export async function authorizedKabiroOrigin(
   cachedOriginByKey.set(key, promise);
   return promise;
 }
+
+export function listenKabiroParentMessages(
+  onMessage: (data: unknown, origin: string) => void,
+  options?: { readonly bufferEarly?: boolean },
+): () => void {
+  let kabiroOrigin: string | undefined;
+  let pending: Array<{ origin: string; data: unknown }> = [];
+  let disposed = false;
+
+  void authorizedKabiroOrigin(window.location.href, document.referrer)
+    .then((origin) => {
+      if (disposed || !origin) return;
+      kabiroOrigin = origin;
+      const queued = pending;
+      pending = [];
+      for (const item of queued) {
+        if (item.origin === origin) onMessage(item.data, origin);
+      }
+    })
+    .catch(() => {
+      pending = [];
+    });
+
+  const listener = (event: MessageEvent<unknown>) => {
+    if (window.parent === window || event.source !== window.parent) return;
+    if (!kabiroOrigin) {
+      if (options?.bufferEarly) {
+        if (pending.length >= 16) pending.shift();
+        pending.push({ origin: event.origin, data: event.data });
+      }
+      return;
+    }
+    if (event.origin !== kabiroOrigin) return;
+    onMessage(event.data, kabiroOrigin);
+  };
+
+  window.addEventListener("message", listener);
+  return () => {
+    disposed = true;
+    pending = [];
+    window.removeEventListener("message", listener);
+  };
+}

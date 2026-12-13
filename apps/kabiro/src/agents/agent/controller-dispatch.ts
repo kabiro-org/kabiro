@@ -8,6 +8,7 @@ import { nativeLifecycleWindowMS } from "#domain/runtime";
 import { personalGitStatus } from "#domain/workspace";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { CommandError } from "../../shared/command-error";
+import { assertActiveBuildTurnIn } from "../turn-authority/api";
 import {
   type AgentActivity,
   type AgentAdmission,
@@ -20,6 +21,7 @@ import {
   type Database,
   type ExecuteTurn,
   type MonitorTurn,
+  markSessionFailed,
   type RenewExecution,
   type RuntimeController,
   readCurrentChange,
@@ -199,7 +201,8 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     if (apps.length !== advertised.length || apps.some((app) => !advertised.includes(app)))
       throw new CommandError("unavailable", "Review declared Apps are not connected");
     if (!apps.length) return;
-    if (!runtime.processAction)
+    const processAction = runtime.processAction;
+    if (!processAction)
       throw new CommandError("unavailable", "Review App preparation is not configured");
     const beforeSend = async (send: () => void) => {
       if (
@@ -207,23 +210,15 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
           activity.signal.throwIfAborted();
           if (apps.some((app) => !hub.hasAppChannel(attemptID, app)))
             throw new CommandError("unavailable", "Review declared Apps are not connected");
-          const [matched] = await sql`
-            SELECT turn.id FROM kabiro.agent_turn turn
-            JOIN kabiro.change change ON change.id=turn.change_id
-            JOIN kabiro.runtime_attempt attempt ON attempt.id=turn.coding_runtime_attempt_id
-            WHERE turn.id=${turnID} AND turn.coding_prompt_id IS NOT NULL
-              AND turn.coding_session_id=${intent.sessionID}
-              AND turn.coding_runtime_attempt_id=${attemptID} AND change.runtime_attempt_id=${attemptID}
-              AND change.session_runtime_attempt_id=${attemptID} AND change.session_active_turn_id=${turnID}
-              AND change.opencode_session_id=${intent.sessionID} AND change.session_state='starting'
-              AND NOT change.session_stop_pending AND attempt.state='ready'
-              AND turn.owner_token=${ownerToken} AND turn.owner_expires_at>clock_timestamp()
-            FOR SHARE OF attempt,change`;
-          if (!matched)
-            throw new CommandError(
-              "conflict",
-              "Review Runtime Attempt changed before App preparation",
-            );
+          await assertActiveBuildTurnIn(sql, {
+            turnID,
+            attemptID,
+            sessionID: intent.sessionID,
+            ownerToken,
+            sessionStates: ["starting"],
+            lock: "share",
+            errorMessage: "Review Runtime Attempt changed before App preparation",
+          });
           send();
         }))
       )
@@ -252,12 +247,15 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     // Refresh before creating the independent Session. An unknown effect
     // leaves no Session for recovery to resume and is never replayed.
     const signal = AbortSignal.any([activity.signal, AbortSignal.timeout(nativeLifecycleWindowMS)]);
-    for (const app of apps)
-      await runtime.processAction(attemptID, app, "restart", {
-        beforeSend,
-        waitForReady: true,
-        signal,
-      });
+    await Promise.all(
+      apps.map((app) =>
+        processAction(attemptID, app, "restart", {
+          beforeSend,
+          waitForReady: true,
+          signal,
+        }),
+      ),
+    );
     await confirmCheckout();
     if (!(await turns.validateExecution(turnID, ownerToken)))
       throw new CommandError("conflict", "Review authority changed during App preparation");
@@ -372,20 +370,16 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     const lastError = dispatched
       ? `Execution outcome uncertain. Stop or resolve this turn before new Build work. ${summary}`
       : summary;
-    await database.db
-      .update(changeTable)
-      .set({
-        sessionState: "failed",
-        meta: expression`${changeTable.meta} || jsonb_build_object('sessionLastError', ${lastError}::text)`,
-        sessionUpdatedAt: expression`now()`,
-      })
-      .where(
-        and(
-          eq(changeTable.sessionActiveTurnId, turnID),
-          inArray(changeTable.sessionState, ["starting", "working"]),
-        ),
-      );
-    await notifyChangeById(database.db, owned.command.changeId);
+    await markSessionFailed(
+      database,
+      owned.command.changeId,
+      lastError,
+      and(
+        eq(changeTable.sessionActiveTurnId, turnID),
+        inArray(changeTable.sessionState, ["starting", "working"]),
+      ),
+      true,
+    );
   }
 
   async function ensureRuntimeAttemptStarted(
@@ -538,16 +532,18 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     await confirmNativeSession(database, changeID, turnID, attemptID, intent.sessionID);
     if (!(await turns.validateExecution(turnID, ownerToken)))
       throw new CommandError("conflict", "Build authority changed before prompt submission");
-    await ensureOpenCodeMessageBoundary(client, intent.sessionID);
-    await usageJournal.prepare(turnID, client, intent.sessionID);
-    await syncOpenCodeTurnGuidance(client, intent, Boolean(reviewAuthority));
-    await connectTurnBrowserAndSources({
-      browser,
-      client,
-      turnID,
-      ownerToken,
-      isReview: Boolean(reviewAuthority),
-    });
+    await Promise.all([
+      ensureOpenCodeMessageBoundary(client, intent.sessionID),
+      usageJournal.prepare(turnID, client, intent.sessionID),
+      syncOpenCodeTurnGuidance(client, intent, Boolean(reviewAuthority)),
+      connectTurnBrowserAndSources({
+        browser,
+        client,
+        turnID,
+        ownerToken,
+        isReview: Boolean(reviewAuthority),
+      }),
+    ]);
     markPromptSubmitted();
     const inbox = await promptRecordedOpenCodeInput(client, intent, true);
     if (inbox.id !== intent.promptID) throw new Error("OpenCode returned another prompt identity");

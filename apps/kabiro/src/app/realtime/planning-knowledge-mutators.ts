@@ -1,5 +1,4 @@
 import { type Accessor, type StoreSetter, snapshot, untrack } from "solid-js";
-import type { z } from "zod";
 import { movePageOrder } from "#domain/knowledge";
 import {
   knowledgePageIconInput,
@@ -9,12 +8,11 @@ import {
 } from "../../planning/board/contracts";
 import {
   collectPageOrderSnapshots,
-  isUnauthenticated,
   type KnowledgeIconValue,
   type PageOrderSnapshot,
   type PlanningMutators,
   type PlanningTransport,
-  rejectedHandle,
+  runOptimisticMutation,
 } from "./planning-types";
 
 export interface PlanningKnowledgeMutatorDeps {
@@ -26,7 +24,7 @@ export interface PlanningKnowledgeMutatorDeps {
   readonly setPageStore: StoreSetter<{ page: PlanningKnowledgePage | undefined }>;
   readonly activeOutlineProjectId: Accessor<string | null>;
   readonly pageCache: Map<string, PlanningKnowledgePage>;
-  readonly pendingKnowledgeRefresh: Set<string>;
+  readonly requestKnowledgeRefresh: (projectId: string) => void;
   readonly persistCurrentOutlineSnapshot: (projectId: string) => void;
   readonly beginKnowledgeMutation: (projectId: string) => void;
   readonly finishKnowledgeMutation: (projectId: string) => void;
@@ -44,7 +42,7 @@ export function createPlanningKnowledgeMutators(
     setPageStore,
     activeOutlineProjectId,
     pageCache,
-    pendingKnowledgeRefresh,
+    requestKnowledgeRefresh,
     persistCurrentOutlineSnapshot,
     beginKnowledgeMutation,
     finishKnowledgeMutation,
@@ -127,7 +125,7 @@ export function createPlanningKnowledgeMutators(
         }
       });
     }
-    pendingKnowledgeRefresh.add(projectId);
+    requestKnowledgeRefresh(projectId);
   }
 
   function confirmKnowledgeIconResult(
@@ -187,114 +185,82 @@ export function createPlanningKnowledgeMutators(
 
   return {
     move(rawInput) {
-      let args: z.output<typeof moveKnowledgePageInput>;
-      try {
-        args = moveKnowledgePageInput.parse(rawInput);
-      } catch (cause) {
-        return rejectedHandle(cause);
-      }
-      let changedSnapshots: PageOrderSnapshot[] = [];
-
-      if (untrack(activeOutlineProjectId) === args.projectId) {
-        const currentPages = untrack(() => snapshot(outlineStore.pages));
-        let order: string[];
-        try {
-          order = movePageOrder(currentPages, args.pageId, args.parentId, args.beforeId);
-        } catch (cause) {
-          return rejectedHandle(cause);
-        }
-        changedSnapshots = collectPageOrderSnapshots(currentPages, order, args.parentId);
-        applyKnowledgeMovePatch(order, args.parentId, changedSnapshots);
-      }
-
-      beginKnowledgeMutation(args.projectId);
-      const server = (async () => {
-        try {
-          const result = await transport().moveKnowledgePage(args);
-          confirmKnowledgeMoveResult(args.projectId, result);
-          return result;
-        } catch (cause) {
-          if (isUnauthenticated(cause)) onUnauthorized();
-          else rollbackKnowledgeMovePatch(args.projectId, changedSnapshots);
-          throw cause;
-        } finally {
-          finishKnowledgeMutation(args.projectId);
-        }
-      })();
-      return { client: Promise.resolve(), server };
+      return runOptimisticMutation({
+        schema: moveKnowledgePageInput,
+        input: rawInput,
+        onUnauthorized,
+        begin: (args) => beginKnowledgeMutation(args.projectId),
+        finish: (args) => finishKnowledgeMutation(args.projectId),
+        optimistic(args) {
+          if (untrack(activeOutlineProjectId) !== args.projectId) return [];
+          const currentPages = untrack(() => snapshot(outlineStore.pages));
+          const order = movePageOrder(currentPages, args.pageId, args.parentId, args.beforeId);
+          const changedSnapshots = collectPageOrderSnapshots(currentPages, order, args.parentId);
+          applyKnowledgeMovePatch(order, args.parentId, changedSnapshots);
+          return changedSnapshots;
+        },
+        execute: (args) => transport().moveKnowledgePage(args),
+        commit: (args, result) => confirmKnowledgeMoveResult(args.projectId, result),
+        rollback: (args, changedSnapshots) =>
+          rollbackKnowledgeMovePatch(args.projectId, changedSnapshots),
+      });
     },
 
     setIcon(rawInput) {
-      let args: z.output<typeof knowledgePageIconInput>;
-      try {
-        args = knowledgePageIconInput.parse(rawInput);
-      } catch (cause) {
-        return rejectedHandle(cause);
-      }
-      const nextVersion = args.expectedVersion + 1;
-      let previousOutline: { icon: KnowledgeIconValue; version: number } | undefined;
-      let previousOpen: { icon: KnowledgeIconValue; version: number } | undefined;
+      return runOptimisticMutation({
+        schema: knowledgePageIconInput,
+        input: rawInput,
+        onUnauthorized,
+        begin: (args) => beginKnowledgeMutation(args.projectId),
+        finish: (args) => finishKnowledgeMutation(args.projectId),
+        optimistic(args) {
+          const nextVersion = args.expectedVersion + 1;
+          let previousOutline: { icon: KnowledgeIconValue; version: number } | undefined;
+          let previousOpen: { icon: KnowledgeIconValue; version: number } | undefined;
 
-      if (untrack(activeOutlineProjectId) === args.projectId) {
-        const outlineRow = untrack(() =>
-          outlineStore.pages.find((item) => item.id === args.pageId),
-        );
-        if (outlineRow && outlineRow.icon !== args.icon) {
-          previousOutline = {
-            icon: outlineRow.icon,
-            version: outlineRow.version,
-          };
-          setOutlineStore((draft) => {
-            const row = draft.pages.find((item) => item.id === args.pageId);
-            if (row) {
-              row.icon = args.icon;
-              row.version = nextVersion;
-            }
-          });
-        }
-      }
-      const currentPage = untrack(() => pageStore.page);
-      if (
-        currentPage &&
-        currentPage.projectId === args.projectId &&
-        currentPage.id === args.pageId &&
-        currentPage.icon !== args.icon
-      ) {
-        previousOpen = {
-          icon: currentPage.icon,
-          version: currentPage.version,
-        };
-        setPageStore((draft) => {
-          if (draft.page && draft.page.id === args.pageId) {
-            draft.page.icon = args.icon;
-            draft.page.version = nextVersion;
-          }
-        });
-      }
-
-      beginKnowledgeMutation(args.projectId);
-      const server = (async () => {
-        try {
-          const result = await transport().setKnowledgePageIcon(args);
-          confirmKnowledgeIconResult(args.projectId, args.pageId, result);
-          return result;
-        } catch (cause) {
-          if (isUnauthenticated(cause)) onUnauthorized();
-          else {
-            rollbackKnowledgeIconPatch(
-              args.projectId,
-              args.pageId,
-              nextVersion,
-              previousOutline,
-              previousOpen,
+          if (untrack(activeOutlineProjectId) === args.projectId) {
+            const outlineRow = untrack(() =>
+              outlineStore.pages.find((item) => item.id === args.pageId),
             );
+            if (outlineRow && outlineRow.icon !== args.icon) {
+              previousOutline = { icon: outlineRow.icon, version: outlineRow.version };
+              setOutlineStore((draft) => {
+                const row = draft.pages.find((item) => item.id === args.pageId);
+                if (row) {
+                  row.icon = args.icon;
+                  row.version = nextVersion;
+                }
+              });
+            }
           }
-          throw cause;
-        } finally {
-          finishKnowledgeMutation(args.projectId);
-        }
-      })();
-      return { client: Promise.resolve(), server };
+          const currentPage = untrack(() => pageStore.page);
+          if (
+            currentPage &&
+            currentPage.projectId === args.projectId &&
+            currentPage.id === args.pageId &&
+            currentPage.icon !== args.icon
+          ) {
+            previousOpen = { icon: currentPage.icon, version: currentPage.version };
+            setPageStore((draft) => {
+              if (draft.page && draft.page.id === args.pageId) {
+                draft.page.icon = args.icon;
+                draft.page.version = nextVersion;
+              }
+            });
+          }
+          return { nextVersion, previousOutline, previousOpen };
+        },
+        execute: (args) => transport().setKnowledgePageIcon(args),
+        commit: (args, result) => confirmKnowledgeIconResult(args.projectId, args.pageId, result),
+        rollback: (args, { nextVersion, previousOutline, previousOpen }) =>
+          rollbackKnowledgeIconPatch(
+            args.projectId,
+            args.pageId,
+            nextVersion,
+            previousOutline,
+            previousOpen,
+          ),
+      });
     },
   };
 }

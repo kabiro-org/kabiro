@@ -12,8 +12,10 @@ export const safePosInt = z.int().positive().max(Number.MAX_SAFE_INTEGER);
 export const sha1Hex = z.string().regex(/^[a-f0-9]{40}$/);
 export const sha256Hex = z.string().regex(/^[a-f0-9]{64}$/);
 export const gitCommitSha = z.string().regex(/^[0-9a-f]{40}$|^[0-9a-f]{64}$/);
-export const decimalInt = z.string().regex(/^\d+$/);
 export const isoTimestamp = z.iso.datetime();
+
+export const UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+export const UUID_RE = new RegExp(`^${UUID_PATTERN}$`, "i");
 
 export const IGNORED_REPO_PATH =
   /(?:^|\/)(?:node_modules|dist|build|\.git|\.next|\.astro|coverage)(?:\/|$)/i;

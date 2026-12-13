@@ -3,12 +3,12 @@ import { z } from "zod";
 import type { ForgeRepository } from "./contracts";
 import {
   basicAuth,
-  collectPages,
-  createAllow404Request,
+  createAllow404Http,
   createForgeTransport,
   permissionSchema,
   RESTRICTED_ACCOUNT_PATCH,
   readBoundedResponseBytes,
+  repositoryPath,
 } from "./forge-http";
 
 const userSchema = z.looseObject({
@@ -83,35 +83,28 @@ export function createForgejoReleases(options: {
     timeoutMs: 15_000,
     ...(options.fetch ? { fetch: options.fetch } : {}),
   });
-  const request = createAllow404Request(
-    transport,
-    (status) => `Forgejo publication operation failed (${status})`,
-  );
-  const repoPath = (repo: ForgeRepository) => `repos/${seg(repo.owner)}/${seg(repo.name)}`;
-  const adminReq = (route: string, method = "GET", body?: unknown) => {
+  const {
+    allow404: request,
+    reqJson,
+    pages,
+  } = createAllow404Http(transport, {
+    formatError: (status) => `Forgejo publication operation failed (${status})`,
+    overflowMessage: "Forgejo publication inventory exceeds its bound",
+    unavailableMessage: "Forgejo publication inventory is unavailable",
+    extractItems: (data) =>
+      Array.isArray(data)
+        ? data
+        : ((data as { workflow_runs?: unknown } | null)?.workflow_runs ?? []),
+  });
+  const adminAuth = () => {
     if (!options.adminToken)
       throw new Error("Forgejo machine access administration is unavailable");
-    return request(route, method, body, `Bearer ${options.adminToken}`);
+    return `Bearer ${options.adminToken}`;
   };
-  const adminJson = async <T>(
-    route: string,
-    schema: z.ZodType<T>,
-    method = "GET",
-    body?: unknown,
-  ) => schema.parse(await (await adminReq(route, method, body)).json());
-
-  const pages = (route: string) =>
-    collectPages({
-      overflowMessage: "Forgejo publication inventory exceeds its bound",
-      async fetchPage(page) {
-        const res = await request(
-          `${route}${route.includes("?") ? "&" : "?"}limit=50&page=${page}`,
-        );
-        if (!res.ok) throw new Error("Forgejo publication inventory is unavailable");
-        const data = await res.json();
-        return z.array(z.unknown()).parse(Array.isArray(data) ? data : (data?.workflow_runs ?? []));
-      },
-    });
+  const adminReq = (route: string, method = "GET", body?: unknown) =>
+    request(route, method, body, adminAuth());
+  const adminJson = <T>(route: string, schema: z.ZodType<T>, method = "GET", body?: unknown) =>
+    reqJson(route, schema, method, body, adminAuth());
 
   async function verifyReleaseMatch(
     repo: ForgeRepository,
@@ -121,7 +114,7 @@ export function createForgejoReleases(options: {
     opts: { requireTagOk?: boolean; mismatchMessage: string },
   ) {
     const value = releaseRecordSchema.parse(rawRelease);
-    const tagRes = await request(`${repoPath(repo)}/tags/${tag}`);
+    const tagRes = await request(`${repositoryPath(repo)}/tags/${tag}`);
     if (opts.requireTagOk && !tagRes.ok) throw new Error("Release tag readback is unavailable");
     const actual = tagCommitSchema.parse(await tagRes.json());
     if (
@@ -138,7 +131,7 @@ export function createForgejoReleases(options: {
     configuredAccess: Boolean(options.adminToken),
     async dispatch(repo: ForgeRepository, sha: string, id: string, version: string, owner: string) {
       const res = await request(
-        `${repoPath(repo)}/actions/workflows/kabiro-release.yml/dispatches`,
+        `${repositoryPath(repo)}/actions/workflows/kabiro-release.yml/dispatches`,
         "POST",
         {
           ref: sha,
@@ -152,9 +145,9 @@ export function createForgejoReleases(options: {
         .parse(await res.json());
     },
     runs: async (repo: ForgeRepository, sha: string) =>
-      (await pages(`${repoPath(repo)}/actions/runs?head_sha=${sha}`)).map(readRun),
+      (await pages(`${repositoryPath(repo)}/actions/runs?head_sha=${sha}`)).map(readRun),
     async run(repo: ForgeRepository, id: number) {
-      const res = await request(`${repoPath(repo)}/actions/runs/${id}`);
+      const res = await request(`${repositoryPath(repo)}/actions/runs/${id}`);
       return res.ok ? readRun(await res.json()) : null;
     },
     async jobs(repo: ForgeRepository, label: string) {
@@ -162,7 +155,7 @@ export function createForgejoReleases(options: {
       const labels =
         label && label !== "kabiro-publication" ? `kabiro-publication,${label}` : label;
       const res = await request(
-        `${repoPath(repo)}/actions/runners/jobs${labels ? `?labels=${seg(labels)}` : ""}`,
+        `${repositoryPath(repo)}/actions/runners/jobs${labels ? `?labels=${seg(labels)}` : ""}`,
       );
       if (!res.ok) throw new Error("Publication jobs are unavailable");
       return (
@@ -179,7 +172,7 @@ export function createForgejoReleases(options: {
       if (!current?.task_id) return false;
       const running = z
         .array(taskSchema)
-        .parse(await pages(`${repoPath(repo)}/actions/tasks?status=running`))
+        .parse(await pages(`${repositoryPath(repo)}/actions/tasks?status=running`))
         .find((v) => v.id === current.task_id);
       return Boolean(
         running &&
@@ -261,7 +254,7 @@ export function createForgejoReleases(options: {
         throw new Error("Private package membership was not confirmed");
     },
     async gitGrant(repo: ForgeRepository, username: string) {
-      const collab = `${repoPath(repo)}/collaborators/${seg(username)}`;
+      const collab = `${repositoryPath(repo)}/collaborators/${seg(username)}`;
       await adminReq(collab, "PUT", { permission: "read" });
       if ((await adminJson(`${collab}/permission`, permissionSchema)).permission !== "read")
         throw new Error("Read-only repository grant was not confirmed");
@@ -288,7 +281,7 @@ export function createForgejoReleases(options: {
     },
     async revokeMachine(repo: ForgeRepository, owner: string, username: string) {
       // Remove current ACLs, not only the PAT. Existing OCI bearers must lose owner access too.
-      const collab = `${repoPath(repo)}/collaborators/${seg(username)}`;
+      const collab = `${repositoryPath(repo)}/collaborators/${seg(username)}`;
       const member = `orgs/${seg(owner)}/members/${seg(username)}`;
       await adminReq(collab, "DELETE");
       await adminReq(member, "DELETE");
@@ -303,7 +296,7 @@ export function createForgejoReleases(options: {
       });
     },
     async protectReleaseTags(repo: ForgeRepository) {
-      const res = await request(`${repoPath(repo)}/tag_protections`);
+      const res = await request(`${repositoryPath(repo)}/tag_protections`);
       if (!res.ok) throw new Error("Release tag protection is unavailable");
       const rule = z
         .array(
@@ -322,7 +315,7 @@ export function createForgejoReleases(options: {
       )
         throw new Error("Release tag protection differs from Kabiro ownership");
       if (!rule) {
-        const created = await request(`${repoPath(repo)}/tag_protections`, "POST", {
+        const created = await request(`${repositoryPath(repo)}/tag_protections`, "POST", {
           name_pattern: "v*",
           whitelist_usernames: [repo.owner],
           whitelist_teams: [],
@@ -333,15 +326,15 @@ export function createForgejoReleases(options: {
     async ensureRelease(repo: ForgeRepository, version: string, sha: string, notes: string) {
       const tag = `v${version}`;
       await this.protectReleaseTags(repo);
-      const existingTag = await request(`${repoPath(repo)}/tags/${tag}`);
+      const existingTag = await request(`${repositoryPath(repo)}/tags/${tag}`);
       if (existingTag.ok && tagCommitSchema.parse(await existingTag.json()).commit.sha !== sha)
         throw new Error("Existing version identifies another source commit");
-      const existing = await request(`${repoPath(repo)}/releases/tags/${tag}`);
+      const existing = await request(`${repositoryPath(repo)}/releases/tags/${tag}`);
       if (existing.ok)
         return verifyReleaseMatch(repo, tag, { version, sha, notes }, await existing.json(), {
           mismatchMessage: "Existing release differs from immutable intent",
         });
-      const res = await request(`${repoPath(repo)}/releases`, "POST", {
+      const res = await request(`${repositoryPath(repo)}/releases`, "POST", {
         tag_name: tag,
         target_commitish: sha,
         name: version,

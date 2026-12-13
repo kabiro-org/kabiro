@@ -100,31 +100,25 @@ export function createTicketTrashController(
   }
 
   async function confirmAttemptsStopped(ticketID: string) {
-    for (let observation = 0; observation < 60 && !closed; observation += 1) {
-      const [work] = await unstoppedAttempts(ticketID).limit(1);
-      if (!work) {
-        const [cleared] = await database.db
-          .update(ticket)
-          .set({ trashStopPending: false, trashError: null })
-          .where(and(eq(ticket.id, ticketID), isNotNull(ticket.trashedAt)))
-          .returning({ projectId: ticket.projectId });
-        if (cleared) {
-          await notifyInvalidation(
-            database.db,
-            ticketInvalidationEvents({
-              projectId: cleared.projectId,
-              ticketId: ticketID,
-              planning: true,
-              conversation: true,
-            }),
-          );
-        }
-        return;
-      }
-      await Bun.sleep(1_000);
+    if (closed) return;
+    const [work] = await unstoppedAttempts(ticketID).limit(1);
+    if (work) throw new Error("Workspace stop is not confirmed. Retry stopping before restoring.");
+    const [cleared] = await database.db
+      .update(ticket)
+      .set({ trashStopPending: false, trashError: null })
+      .where(and(eq(ticket.id, ticketID), isNotNull(ticket.trashedAt)))
+      .returning({ projectId: ticket.projectId });
+    if (cleared) {
+      await notifyInvalidation(
+        database.db,
+        ticketInvalidationEvents({
+          projectId: cleared.projectId,
+          ticketId: ticketID,
+          planning: true,
+          conversation: true,
+        }),
+      );
     }
-    if (!closed)
-      throw new Error("Workspace stop is not confirmed. Retry stopping before restoring.");
   }
 
   async function reconcile(ticketID: string) {

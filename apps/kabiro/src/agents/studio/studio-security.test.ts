@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
 import type { createDatabase } from "#db/client";
 import { CommandError } from "../../shared/command-error";
+import { type EvalImportParseResult, parseEvalImportText } from "./agent-detail-helpers";
 import {
   type AgentVoiceLiveSocketData,
   createAgentVoiceLiveHandler,
@@ -20,13 +21,17 @@ import {
   parseWorkspaceVoiceStdout,
   type WorkspaceAgentExecutionResult,
 } from "./agent-workspace-exec";
-import { type EvalImportParseResult, parseEvalImportText } from "./agent-detail-helpers";
 import type { createProjectAgentsController } from "./controller";
 import {
   requireContributorOrHigherAuthority,
   requireDeveloperOrManagerAuthority,
 } from "./controller-runs";
-import { type AgentRow, executeAgentTurn, type ProjectAgentsContext } from "./controller-views";
+import {
+  type AgentRow,
+  executeAgentTurn,
+  type ProjectAgentsContext,
+  resolveCompatibleModelId,
+} from "./controller-views";
 import { createProjectAgentRoutes } from "./routes";
 
 mock.module("@solidjs/web/jsx-dev-runtime", () => ({
@@ -779,6 +784,48 @@ describe("Agents Studio security hardening", () => {
           expect(res?.headers.get("cache-control")).toBe("no-store");
           expect(res?.headers.get("x-content-type-options")).toBe("nosniff");
         }
+      },
+    );
+    test.each([
+      [
+        "strips matching provider prefix",
+        "openai/gpt-4.1-mini",
+        "openai",
+        "gpt-4.1",
+        "gpt-4.1-mini",
+      ],
+      [
+        "falls back when preferred mismatches provider",
+        "claude-3-7-sonnet",
+        "openai",
+        "gpt-4.1",
+        "gpt-4.1",
+      ],
+      [
+        "accepts bare model matching provider",
+        "gemini-2.5-flash",
+        "google",
+        "gemini-2.5-pro",
+        "gemini-2.5-flash",
+      ],
+      [
+        "returns null when neither matches provider",
+        "claude-3-7-sonnet",
+        "openai",
+        "google/gemini-2.5-pro",
+        null,
+      ],
+      [
+        "allows custom unprefixed model IDs",
+        "custom-local-model",
+        "openai",
+        "gpt-4.1",
+        "custom-local-model",
+      ],
+    ] as const)(
+      "resolveCompatibleModelId: %s",
+      (_label, preferred, provider, fallback, expected) => {
+        expect(resolveCompatibleModelId(preferred, provider, fallback)).toBe(expected);
       },
     );
   });

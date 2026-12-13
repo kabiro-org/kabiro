@@ -7,7 +7,7 @@ See [deploy/substrate/README.md](../../substrate/README.md#qualification-scope) 
 ## Prerequisites
 
 - **Kubernetes cluster** with Linux `arm64` or `amd64` control-plane nodes and a dynamic RWO `StorageClass` supporting POSIX permissions (set `storageClass` if no default exists).
-- **Official Substrate v1.0.1** installed on a dedicated **gVisor** runtime worker pool matching your target worker architecture (`linux/arm64` or `linux/amd64`), plus durable snapshot storage — see [deploy/substrate/README.md](../../substrate/README.md) and [deploy/substrate/worker-pool.yaml](../../substrate/worker-pool.yaml).
+- **Official Substrate v1.0.1** installed out of the box on a dedicated runtime worker pool matching your target worker architecture (`linux/amd64` or `linux/arm64`), plus durable snapshot storage — **recommended: `microvm` (`ateworker-microvm`)** on KVM + local NVMe nodes ([deploy/substrate/worker-pool.yaml](../../substrate/worker-pool.yaml); use `gvisor` on local Kind / non-KVM nodes). See [deploy/substrate/README.md](../../substrate/README.md).
 - **Projected identities & Router trust**:
   - Cluster support for `PodCertificateRequest` and `ClusterTrustBundle` APIs (on **Azure AKS**, use **Kubernetes >= 1.37**, where both APIs are enabled by default; on self-managed clusters running 1.35/1.36, enable the feature gates).
   - Allow Kabiro Pod's exact SPIFFE identity (`spiffe://cluster.local/ns/<ns>/sa/<sa>`) on the native Router ([commissioning steps](../../substrate/README.md#commission-kabiro-router-identity)).
@@ -59,8 +59,8 @@ With `tls.mode: acme`, Traefik issues and renews public Let's Encrypt wildcard c
 ### Azure AKS checklist
 
 1. Provision AKS with **Kubernetes >= 1.37** (GA/LTS with native `PodCertificateRequest` and `ClusterTrustBundle`) and Azure CNI Powered by Cilium (for `NetworkPolicy` enforcement).
-2. Create two Linux node pools: a system/control pool for Kabiro + data services, and a dedicated **gVisor** runtime worker pool (`kabiro.dev/role=runtime:NoSchedule`, `deploy/substrate/worker-pool.yaml`).
-3. Install Substrate v1.0.1 (`kubectl-ate install`, gVisor profile) and commission Kabiro's SPIFFE identity on `atenet-router`.
+2. Create two Linux node pools: a system/control pool for Kabiro + data services, and a dedicated **microVM** runtime worker pool on KVM-enabled VMs with local NVMe (e.g. `Standard_D8ds_v5` or `Standard_D16ds_v5`, tainted `kabiro.dev/role=runtime:NoSchedule`, local NVMe mounted at `/var/lib/ate/snapshots`, `deploy/substrate/worker-pool.yaml`).
+3. Install Vanilla Substrate v1.0.1 (`kubectl-ate install`), apply `deploy/substrate/worker-pool.yaml`, and commission Kabiro's SPIFFE identity on `atenet-router`.
 4. Install Kabiro with `domain`, `tls.mode: acme`, and `edge.serviceType: LoadBalancer`, then point `<domain>`, `git.<domain>`, and `*.runtime.<domain>` at `kubectl -n kabiro get svc kabiro-edge`.
 
 ### Key Helm values
@@ -128,6 +128,6 @@ Each run holds a nonblocking lock at `/backup/.lock` and captures all five compo
 
 ## Operating Kabiro
 
-- **Workspace persistence**: After first Source admission, the native Actor owns canonical files. Pause uses synchronous durable Suspend (`MEMORY` preferred, `ROOTFS` cold fallback); Resume wakes the original Actor without copying Source or starting AI inference.
+- **Workspace persistence**: After first Source admission, the native Actor owns canonical files. Pause calls `SuspendActor` (`DURABILITY_MODE_ASYNCHRONOUS` for fast pauses/idle-preempt, `DURABILITY_MODE_SYNCHRONOUS` when publishing a shared project base tag, `MEMORY` preferred, `ROOTFS` cold fallback); Resume wakes the original Actor without copying Source or starting AI inference.
 - **Coding Stop & Delivery**: Stopping active Coding confirms cancellation across the session tree before snapshotting. Verification and independent review bind to the exact commit before human Delivery approval or eligible explicit delegation.
 - **Uninstall**: `helm uninstall` retains PVCs and Secrets by design so project source and credentials are never silently destroyed.

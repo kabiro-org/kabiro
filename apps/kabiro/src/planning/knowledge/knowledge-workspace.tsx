@@ -486,8 +486,6 @@ export function KnowledgeWorkspace(props: {
             }}
             selectedPageID={props.selectedPage?.id}
             selectedDocumentPath={props.openDocument?.path}
-            search={false}
-            snippet={() => undefined}
             onSelectPage={(id) => {
               props.onSelectPage(id);
               navigation.close(true);

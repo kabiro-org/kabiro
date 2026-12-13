@@ -317,7 +317,7 @@ export function AgentStudioEvalsPane(props: {
                         done: importProgress()?.done ?? 0,
                         total: importProgress()?.total ?? 0,
                       })
-                    : t("desktop.agentsEvalsImportSubmit")}
+                    : t("common.import")}
                 </Button>
               </div>
             </form>
@@ -560,7 +560,7 @@ export function AgentStudioChatPane(props: {
   );
 
   return (
-    <div class="relative flex min-h-0 flex-1 flex-col">
+    <div class="relative flex min-h-0 flex-1 flex-col bg-[color-mix(in_srgb,var(--color-paper-cool)_54%,transparent)]">
       <Show when={wb().liveVoiceSession()} keyed>
         {(session) => (
           <AgentVoiceOrb
@@ -586,7 +586,7 @@ export function AgentStudioChatPane(props: {
               class="cursor-pointer border-0 bg-transparent font-medium text-river-deep underline"
               onClick={() => props.onOpenSettings?.()}
             >
-              {t("desktop.agentsOpenSettings")}
+              {t("desktop.shortcutOpenSettings")}
             </button>
           </Show>
         </div>
@@ -645,17 +645,17 @@ export function AgentStudioChatPane(props: {
             </div>
           }
         >
-          <div class="mx-auto grid max-w-2xl gap-3.5">
+          <div class="mx-auto grid max-w-2xl gap-2.5">
             <For each={wb().turns()}>
               {(turn) => (
                 <div
-                  class={`grid gap-1.5 ${turn.role === "user" ? "justify-items-end" : "justify-items-start"}`}
+                  class={`grid gap-1 ${turn.role === "user" ? "justify-items-end" : "justify-items-start"}`}
                 >
                   <div
-                    class={`max-w-[92%] rounded-lg px-3.5 py-2.5 text-sm leading-relaxed ${
+                    class={`max-w-[90%] px-3 py-2 text-sm leading-relaxed ${
                       turn.role === "user"
-                        ? "bg-accent text-ink"
-                        : "border border-line-subtle bg-window text-ink"
+                        ? "rounded-[14px_14px_4px_14px] border border-line-default bg-[color-mix(in_srgb,var(--color-ink)_7%,var(--material-card))] text-ink"
+                        : "rounded-[14px_14px_14px_4px] border border-line-subtle bg-window/90 text-ink"
                     }`}
                   >
                     <Show
@@ -827,7 +827,7 @@ export function AgentStudioChatPane(props: {
                   onClick={() => void wb().startLiveVoice()}
                 >
                   <span class="size-2 rounded-full bg-river-deep" aria-hidden="true" />
-                  <span>{t("desktop.agentsVoiceLiveStart")}</span>
+                  <span>{t("desktop.agentsVoiceLiveBadge")}</span>
                 </button>
               </Show>
               <VoiceInputButton
@@ -853,15 +853,13 @@ export function AgentStudioChatPane(props: {
                 type="submit"
                 class={COMPOSER_PRIMARY_BUTTON_CLASS}
                 disabled={wb().sending() || !wb().chatInput().trim()}
-                aria-label={
-                  wb().sending() ? t("desktop.agentsChatSending") : t("desktop.agentsChatSend")
-                }
+                aria-label={wb().sending() ? t("desktop.agentsChatSending") : t("common.send")}
                 data-tip={t("desktop.sendMessage")}
                 data-tip-kbd="Enter"
               >
                 <Icon name="send" />
                 <span class="sr-only">
-                  {wb().sending() ? t("desktop.agentsChatSending") : t("desktop.agentsChatSend")}
+                  {wb().sending() ? t("desktop.agentsChatSending") : t("common.send")}
                 </span>
               </button>
             </div>

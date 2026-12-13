@@ -1,26 +1,22 @@
 import { expect, test } from "bun:test";
 import type {
-  getPlanningKnowledgeOutline,
-  getPlanningKnowledgePage,
-  movePlanningKnowledgePage,
-  setPlanningKnowledgePageIcon,
-} from "../../platform/server-functions/knowledge";
-import type {
-  getPlanningProjects,
-  setProjectBackground,
-} from "../../platform/server-functions/projects";
-import type {
   addPlanningTicketDependency,
   assignPlanningTicketEpic,
   createPlanningEpic,
   createPlanningTicket,
   findPlanningTickets,
   getPlanningBoard,
+  getPlanningKnowledgeOutline,
+  getPlanningKnowledgePage,
+  getPlanningProjects,
   getPlanningTrash,
+  movePlanningKnowledgePage,
   movePlanningTicket,
   removePlanningTicketDependency,
+  setPlanningKnowledgePageIcon,
+  setProjectBackground,
   updatePlanningEpic,
-} from "../../platform/server-functions/tickets";
+} from "../../platform/server-functions/planning";
 import { createPlanningService, moveKnowledgePage, setKnowledgePageIcon } from "./api";
 import {
   assignTicketEpicInput,
@@ -29,25 +25,18 @@ import {
   knowledgePageIconInput,
   moveKnowledgePageInput,
   moveTicketInput,
+  type PlanningFindTicketsSnapshot,
+  type PlanningKnowledgeOutlineSnapshot,
+  type PlanningKnowledgePage,
+  type PlanningProjectBoardSnapshot,
+  type PlanningProjectsSnapshot,
+  type PlanningTrashSnapshot,
   parseTicketSearchTokens,
   planningBoardQueryInput,
-  planningDependencySchema,
-  planningEpicSchema,
   planningFindTicketsQueryInput,
-  planningFindTicketsSnapshotSchema,
   planningKnowledgeOutlineQueryInput,
-  planningKnowledgeOutlineSnapshotSchema,
-  planningKnowledgePageOutlineSchema,
   planningKnowledgePageQueryInput,
-  planningKnowledgePageSchema,
-  planningKnowledgeRevisionSchema,
-  planningMembershipSchema,
-  planningProjectBoardSnapshotSchema,
-  planningProjectSchema,
-  planningProjectsSnapshotSchema,
-  planningTicketSchema,
   planningTrashQueryInput,
-  planningTrashSnapshotSchema,
   projectBackgroundInput,
   ticketDependencyInput,
   updateEpicInput,
@@ -291,7 +280,7 @@ test.each([
   expect(run).toThrow(expectedMessage);
 });
 
-test("query inputs and snapshot schemas validate epoch-ms planning payloads", () => {
+test("query inputs validate planning query payloads and snapshots match contract shapes", () => {
   const now = Date.now();
   expect(planningBoardQueryInput.parse({ projectId: PROJECT_ID })).toEqual({
     projectId: PROJECT_ID,
@@ -352,80 +341,72 @@ test("query inputs and snapshot schemas validate epoch-ms planning payloads", ()
     icon: "knowledge" as const,
   };
 
-  const sampleProject = planningProjectSchema.parse({
-    id: PROJECT_ID,
-    slug: "demo",
-    name: "Demo",
-    repositoryUrl: "https://forge.test/kabiro/demo.git",
-    defaultBranch: "main",
-    actorTemplatePath: ".kabiro/actor-template.json",
-    createdAt: now,
-    updatedAt: now,
-    desktopBackgroundKey: "seaport-at-sunrise",
-  });
-  const sampleMembership = planningMembershipSchema.parse({
-    projectId: PROJECT_ID,
-    userId: USER_ID,
-    role: "developer",
-    manageProject: true,
-  });
-  const sampleEpic = planningEpicSchema.parse({
-    id: OTHER_ID,
-    projectId: PROJECT_ID,
-    parentId: null,
-    title: "Release",
-    description: "",
-    version: 1,
-    createdBy: USER_ID,
-    createdAt: now,
-    updatedAt: now,
-  });
-  const sampleDependency = planningDependencySchema.parse({
-    projectId: PROJECT_ID,
-    ticketId: TICKET_ID,
-    prerequisiteId: OTHER_ID,
-    createdBy: USER_ID,
-    createdAt: now,
-  });
-  const parsedTicket = planningTicketSchema.parse(sampleTicket);
-  const parsedOutline = planningKnowledgePageOutlineSchema.parse(sampleOutline);
-  const sampleRevision = planningKnowledgeRevisionSchema.parse({
-    id: OTHER_ID,
-    pageId: TICKET_ID,
-    ordinal: 1,
-    title: "Guide",
-    body: "Wiki content",
-    createdAt: now,
-  });
+  const projectsSnapshot: PlanningProjectsSnapshot = {
+    projects: [
+      {
+        id: PROJECT_ID,
+        slug: "demo",
+        name: "Demo",
+        repositoryUrl: "https://forge.test/kabiro/demo.git",
+        defaultBranch: "main",
+        actorTemplatePath: ".kabiro/actor-template.json",
+        createdAt: now,
+        updatedAt: now,
+        desktopBackgroundKey: "seaport-at-sunrise",
+      },
+    ],
+    memberships: [
+      { projectId: PROJECT_ID, userId: USER_ID, role: "developer", manageProject: true },
+    ],
+  };
+  const boardSnapshot: PlanningProjectBoardSnapshot = {
+    activeTickets: [sampleTicket],
+    historyTickets: [],
+    prerequisiteTickets: [],
+    epics: [
+      {
+        id: OTHER_ID,
+        projectId: PROJECT_ID,
+        parentId: null,
+        title: "Release",
+        description: "",
+        version: 1,
+        createdBy: USER_ID,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    dependencies: [
+      {
+        projectId: PROJECT_ID,
+        ticketId: TICKET_ID,
+        prerequisiteId: OTHER_ID,
+        createdBy: USER_ID,
+        createdAt: now,
+      },
+    ],
+  };
+  const trashSnapshot: PlanningTrashSnapshot = { tickets: [] };
+  const findSnapshot: PlanningFindTicketsSnapshot = { tickets: [sampleTicket] };
+  const outlineSnapshot: PlanningKnowledgeOutlineSnapshot = { pages: [sampleOutline] };
+  const page: PlanningKnowledgePage = {
+    ...sampleOutline,
+    currentRevision: {
+      id: OTHER_ID,
+      pageId: TICKET_ID,
+      ordinal: 1,
+      title: "Guide",
+      body: "Wiki content",
+      createdAt: now,
+    },
+  };
 
-  expect(
-    planningProjectsSnapshotSchema.parse({
-      projects: [sampleProject],
-      memberships: [sampleMembership],
-    }).projects,
-  ).toHaveLength(1);
-  expect(
-    planningProjectBoardSnapshotSchema.parse({
-      activeTickets: [parsedTicket],
-      historyTickets: [],
-      prerequisiteTickets: [],
-      epics: [sampleEpic],
-      dependencies: [sampleDependency],
-    }).activeTickets,
-  ).toHaveLength(1);
-  expect(planningTrashSnapshotSchema.parse({ tickets: [] }).tickets).toEqual([]);
-  expect(planningFindTicketsSnapshotSchema.parse({ tickets: [parsedTicket] }).tickets).toHaveLength(
-    1,
-  );
-  expect(
-    planningKnowledgeOutlineSnapshotSchema.parse({ pages: [parsedOutline] }).pages[0],
-  ).not.toHaveProperty("body");
-  expect(
-    planningKnowledgePageSchema.parse({
-      ...parsedOutline,
-      currentRevision: sampleRevision,
-    }).currentRevision?.body,
-  ).toBe("Wiki content");
+  expect(projectsSnapshot.projects).toHaveLength(1);
+  expect(boardSnapshot.activeTickets).toHaveLength(1);
+  expect(trashSnapshot.tickets).toEqual([]);
+  expect(findSnapshot.tickets).toHaveLength(1);
+  expect(outlineSnapshot.pages[0]).not.toHaveProperty("body");
+  expect(page.currentRevision?.body).toBe("Wiki content");
 });
 
 test("planning board api and server functions expose all expected entrypoints", () => {

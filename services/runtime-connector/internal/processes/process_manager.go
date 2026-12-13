@@ -102,7 +102,12 @@ func (writer managedProcessWriter) Write(data []byte) (int, error) {
 
 func (manager *Manager) StartAll() error {
 	manager.mutex.Lock()
-	names := append([]string(nil), manager.order...)
+	names := make([]string, 0, len(manager.order))
+	for _, name := range manager.order {
+		if process := manager.processes[name]; process != nil && process.spec.ShouldAutoStart() {
+			names = append(names, name)
+		}
+	}
 	manager.mutex.Unlock()
 	for _, name := range names {
 		if err := manager.Start(name); err != nil {
@@ -112,6 +117,27 @@ func (manager *Manager) StartAll() error {
 		}
 	}
 	return nil
+}
+
+// EnsureRunning starts a configured process if it is not already starting or
+// running. Concurrent calls are idempotent and thread-safe.
+func (manager *Manager) EnsureRunning(name string) error {
+	manager.mutex.Lock()
+	process := manager.processes[name]
+	if process == nil {
+		manager.mutex.Unlock()
+		return errors.New("declared process does not exist")
+	}
+	if process.command != nil || process.state == "starting" || process.state == "running" {
+		manager.mutex.Unlock()
+		return nil
+	}
+	manager.mutex.Unlock()
+	err := manager.startProcess(name, explicitProcessStart, 0)
+	if errors.Is(err, errProcessAlreadyActive) {
+		return nil
+	}
+	return err
 }
 
 func (manager *Manager) StartupFailure(assignment protocol.Assignment) error {
@@ -192,6 +218,8 @@ const (
 	scheduledProcessRestart
 )
 
+var errProcessAlreadyActive = errors.New("process is already active")
+
 func (manager *Manager) Start(name string) error {
 	return manager.startProcess(name, explicitProcessStart, 0)
 }
@@ -210,7 +238,11 @@ func (manager *Manager) startProcess(name string, kind processStartKind, failedG
 		manager.mutex.Unlock()
 		return nil
 	}
-	if process.command != nil || process.state == "starting" || process.state == "running" || process.state == "stopping" {
+	if process.command != nil || process.state == "starting" || process.state == "running" {
+		manager.mutex.Unlock()
+		return errProcessAlreadyActive
+	}
+	if process.state == "stopping" {
 		manager.mutex.Unlock()
 		return errors.New("process is already active")
 	}

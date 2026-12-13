@@ -14,6 +14,7 @@ import { attachmentText, readAttachmentContent } from "../../planning/attachment
 import { TextareaAttachments } from "../../planning/attachments/ui";
 import { markdownHTML } from "../../planning/editor/client";
 import {
+  BUBBLE_TIME_CLASS,
   conversationCitationRefs,
   delegateCitationClick,
   formatChatClock,
@@ -21,12 +22,13 @@ import {
   MARKDOWN_BODY_CLASS,
   MessageCopy,
   USER_BUBBLE_BASE,
+  USER_BUBBLE_SURFACE,
   USER_MARKDOWN_BODY_CLASS,
 } from "./conversation-message-parts";
 import { interviewOptions } from "./conversation-proposal-diff";
 
 const INTERVIEW_OPTIONS_CLASS =
-  "interview-options grid min-w-0 m-0 p-0 border-0 gap-1.5 [&>label]:grid [&>label]:grid-cols-[auto_minmax(0,1fr)] [&>label]:items-start [&>label]:gap-2 [&>label]:py-1.5 [&>label]:px-2 [&>label]:border [&>label]:border-line-subtle [&>label]:rounded-xs [&>label]:bg-input [&>label]:cursor-pointer [&>label]:font-[inherit] [&>label]:tracking-normal [&>label]:normal-case max-[760px]:[&>label]:min-w-11 max-[760px]:[&>label]:min-h-11 pointer-coarse:[&>label]:min-w-11 pointer-coarse:[&>label]:min-h-11 [&_input]:size-[0.9rem] [&_input]:mt-0.5 [&_input]:mb-0 [&_input]:mx-0 [&_input]:p-0 [&_input]:accent-river-deep [&>label>span]:grid [&>label>span]:gap-1 [&>label>span]:text-sm [&_strong]:text-sm [&_strong]:font-medium [&_small]:text-ink-muted [&_small]:font-sans [&_small]:text-xs [&_small]:font-normal [&_small]:leading-[1.45] [&_small]:tracking-normal [&_small]:normal-case";
+  "interview-options grid min-w-0 -mx-3 mt-1 mb-0 p-0 border-0 border-t border-line-subtle/80 divide-y divide-line-subtle/75 gap-0 [&>label]:grid [&>label]:grid-cols-[auto_minmax(0,1fr)] [&>label]:items-start [&>label]:gap-2 [&>label]:py-2 [&>label]:px-3 [&>label]:border-0 [&>label]:rounded-none [&>label]:bg-transparent [&>label]:cursor-pointer [&>label]:transition-colors [&>label]:duration-[var(--duration-fast)] [&>label:hover]:bg-river-soft/45 [&>label]:font-[inherit] [&>label]:tracking-normal [&>label]:normal-case max-[760px]:[&>label]:min-w-11 max-[760px]:[&>label]:min-h-11 pointer-coarse:[&>label]:min-w-11 pointer-coarse:[&>label]:min-h-11 [&_input]:size-[0.9rem] [&_input]:mt-0.5 [&_input]:mb-0 [&_input]:mx-0 [&_input]:p-0 [&_input]:accent-river-deep [&>label>span]:grid [&>label>span]:gap-0.5 [&>label>span]:text-sm [&_strong]:text-sm [&_strong]:font-medium [&_small]:text-ink-muted [&_small]:font-sans [&_small]:text-xs [&_small]:font-normal [&_small]:leading-[1.4] [&_small]:tracking-normal [&_small]:normal-case";
 
 const PRIMARY_SUBMIT_CLASS =
   "agent-control primary ms-auto inline-flex h-8 items-center justify-center gap-1.5 px-2 border border-transparent rounded-xs text-ink-inverse bg-river-deep text-sm max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11";
@@ -112,31 +114,36 @@ function QuickSingleSelectChoices(props: {
   onQuickAnswer: (answer: { selectedOptionIds: string[]; customText: string }) => void;
 }) {
   return (
-    <div class="interview-quick-choices flex flex-col gap-1.5 mt-1">
+    <div class="interview-quick-choices -mx-3 -mb-2 mt-1 border-t border-line-subtle/80">
       <fieldset
-        class="interview-choice-chips flex flex-col gap-1 m-0 p-0 border-0"
+        class="interview-choice-chips flex flex-col divide-y divide-line-subtle/75 m-0 p-0 border-0"
         aria-label={t("common.chatAnswerOptionsAria")}
       >
         <For each={props.options}>
           {(option) => (
             <button
               type="button"
-              class="interview-choice-chip flex flex-col gap-0.5 w-full py-2 px-2.5 border border-[color-mix(in_srgb,var(--line-subtle)_85%,transparent)] rounded-sm bg-[color-mix(in_srgb,var(--material-window)_72%,transparent)] text-ink text-left cursor-pointer transition-[border-color,background-color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:border-line-accent hover:not-disabled:bg-river-soft"
+              class="interview-choice-chip flex items-center justify-between gap-2 w-full py-2 px-3 max-[760px]:min-h-11 pointer-coarse:min-h-11 border-0 rounded-none bg-transparent text-ink text-left cursor-pointer transition-colors duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-river-soft/55 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus last:rounded-b-[14px]"
               disabled={props.pending}
               onClick={() =>
                 props.onQuickAnswer({ selectedOptionIds: [option.id], customText: "" })
               }
             >
-              <strong class="text-sm font-medium">
-                <InlineCodeText text={option.label} />
-              </strong>
-              <Show when={option.description}>
-                {(description) => (
-                  <small class="text-xs text-ink-muted font-normal normal-case tracking-normal leading-[1.45]">
-                    <InlineCodeText text={description()} />
-                  </small>
-                )}
-              </Show>
+              <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+                <strong class="text-sm font-medium text-ink">
+                  <InlineCodeText text={option.label} />
+                </strong>
+                <Show when={option.description}>
+                  {(description) => (
+                    <small class="text-xs text-ink-muted font-normal normal-case tracking-normal leading-[1.4]">
+                      <InlineCodeText text={description()} />
+                    </small>
+                  )}
+                </Show>
+              </span>
+              <span class="flex-none text-xs text-river-deep/70" aria-hidden="true">
+                →
+              </span>
             </button>
           )}
         </For>
@@ -457,13 +464,14 @@ function AnsweredQuestionCard(props: {
 }) {
   const entry = props.entry;
   const normalizedAnswer = () => (props.answerSummary ?? "").toLowerCase();
+  const clock = () => formatChatClock(entry.createdAt);
   return (
     <>
       <article
-        class="agent-message assistant conversation-question is-answered group/msg relative min-w-0 shrink-0 grid gap-2 box-border w-fit max-w-[84%] self-start mt-2 first:mt-0 py-3 px-3.5 border border-glass-border rounded-[var(--radius-lg)_var(--radius-lg)_var(--radius-lg)_var(--radius-xs)] bg-[color-mix(in_srgb,var(--material-card)_74%,transparent)] [background-image:var(--glass-sheen)] text-ink shadow-control animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none [&>p]:m-0 [&>p]:text-ink-muted [&>p]:text-sm [&>p]:leading-[var(--leading-body)] [&>strong]:text-md [&>strong]:font-medium [&>strong]:leading-[var(--leading-body)]"
+        class="agent-message assistant conversation-question is-answered group/msg relative min-w-0 shrink-0 grid gap-1.5 box-border w-fit max-w-[90%] self-start mt-2.5 first:mt-0 py-2 px-3 border border-[color-mix(in_srgb,var(--line-subtle)_85%,var(--glass-border))] rounded-[16px_16px_16px_4px] bg-[color-mix(in_srgb,var(--material-card)_70%,transparent)] text-ink animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none [&>p]:m-0 [&>p]:text-ink-muted [&>p]:text-sm [&>p]:leading-[var(--leading-body)] [&>strong]:text-sm [&>strong]:font-semibold [&>strong]:leading-[1.45]"
         id={`conversation-entry-${entry.id}`}
         tabindex="-1"
-        title={formatChatClock(entry.createdAt) || undefined}
+        title={clock() || undefined}
       >
         <QuestionPromptContent
           body={entry.body}
@@ -499,17 +507,20 @@ function AnsweredQuestionCard(props: {
             </For>
           </ul>
         </Show>
+        <Show when={clock()}>{(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}</Show>
         <MessageCopy text={questionCopyText(entry)} scope={entry.id} />
       </article>
       <Show when={props.answerSummary}>
         {(summary) => (
           <article
-            class={`${USER_BUBBLE_BASE} is-poll-answer mt-1`}
+            class={`${USER_BUBBLE_BASE} is-poll-answer mt-1.5`}
             id={`conversation-entry-${entry.id}-answer`}
             tabindex="-1"
           >
             <small class="sr-only">{t("common.chatYourAnswer")}</small>
-            <div class={USER_MARKDOWN_BODY_CLASS} innerHTML={markdownHTML(summary())} />
+            <div class={USER_BUBBLE_SURFACE}>
+              <div class={USER_MARKDOWN_BODY_CLASS} innerHTML={markdownHTML(summary())} />
+            </div>
             <MessageCopy text={summary()} scope={`${entry.id}:answer`} user />
           </article>
         )}
@@ -565,7 +576,7 @@ export function ConversationQuestionCard(props: {
       }
     >
       <article
-        class="agent-message assistant conversation-question group/msg relative min-w-0 shrink-0 grid gap-2 box-border w-[86%] max-w-[86%] self-start mt-2 first:mt-0 py-3 px-3.5 border border-glass-border rounded-[var(--radius-lg)_var(--radius-lg)_var(--radius-lg)_var(--radius-xs)] bg-card [background-image:var(--glass-sheen)] text-ink shadow-control animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none"
+        class="agent-message assistant conversation-question group/msg relative min-w-0 shrink-0 grid gap-1.5 box-border w-[90%] max-w-[90%] self-start mt-2.5 first:mt-0 py-2 px-3 border border-[color-mix(in_srgb,var(--line-accent)_75%,var(--line-subtle))] rounded-[16px_16px_16px_4px] bg-[color-mix(in_srgb,var(--material-card)_86%,transparent)] text-ink animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none"
         id={`conversation-entry-${entry.id}`}
         tabindex="-1"
         title={formatChatClock(entry.createdAt) || undefined}

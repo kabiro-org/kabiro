@@ -1,17 +1,31 @@
 import {
   and,
+  desc,
   eq,
+  exists,
   sql as expression,
   gt,
   inArray,
   isNotNull,
   isNull,
   notExists,
+  or,
   type SQL,
 } from "drizzle-orm";
 import { type AnyPgColumn, alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, change, developmentWorkspace, runtimeAttempt } from "#db/schema";
+import {
+  agentTurn,
+  candidateReview,
+  change,
+  developmentWorkspace,
+  project,
+  type RuntimeAttemptState,
+  runtimeAttempt,
+  type SubstrateProvisionResources,
+  ticket,
+  verification,
+} from "#db/schema";
 import { runtimeIdentity } from "#domain/runtime";
 import { createAgentTurnStore } from "../../agents/agent/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
@@ -58,7 +72,6 @@ type SubstrateIsolatedScope = {
 };
 
 const attemptAlias = alias(runtimeAttempt, "a");
-const namedAttemptAlias = alias(runtimeAttempt, "attempt");
 
 export const substrateStagingOwner = (projectID: string) =>
   runtimeIdentity(`staging:${projectID}`, 1).attemptID;
@@ -74,6 +87,120 @@ export function latestWorkspaceAttemptWhere(
   workspace: AnyPgColumn | SQL | string = table.workspaceId,
 ): SQL {
   return expression`NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer WHERE newer.workspace_id=${workspace} AND newer.generation>${table.generation} AND newer.state <> 'provisioning')`;
+}
+
+/** True when the Change has an in-flight agent turn. */
+export function activeAgentTurnExistsSQL(changeIdExpr: SQL): SQL {
+  return expression`EXISTS(SELECT 1 FROM kabiro.agent_turn active WHERE active.change_id=${changeIdExpr} AND active.state IN ('pending','dispatching','running','uncertain'))`;
+}
+
+/** True when any Change coding session is actively starting, working, or awaiting stop on this attempt. */
+export function activeChangeSessionExistsSQL(attemptIdExpr: SQL): SQL {
+  return expression`EXISTS(SELECT 1 FROM kabiro.change session WHERE session.session_runtime_attempt_id=${attemptIdExpr} AND (session.session_stop_pending OR session.session_state IN ('starting','working')))`;
+}
+
+const attemptWorkspaceJoin = () =>
+  and(
+    eq(developmentWorkspace.id, runtimeAttempt.workspaceId),
+    eq(developmentWorkspace.projectId, runtimeAttempt.projectId),
+    expression`${developmentWorkspace.changeId} IS NOT DISTINCT FROM ${runtimeAttempt.changeId}`,
+  );
+
+const liveWorkspaceAttemptWhere = (
+  states: readonly RuntimeAttemptState[],
+  workspace: AnyPgColumn | SQL | string = runtimeAttempt.workspaceId,
+) =>
+  and(
+    inArray(runtimeAttempt.state, [...states]),
+    liveNativeActorWhere(runtimeAttempt),
+    latestWorkspaceAttemptWhere(runtimeAttempt, workspace),
+  );
+
+const untrashedTicketJoin = (requireMatchingApproval = true) =>
+  and(
+    eq(ticket.id, change.ticketId),
+    isNull(ticket.trashedAt),
+    ...(requireMatchingApproval
+      ? [eq(ticket.approvedRequirementRevisionId, change.approvedRequirementRevisionId)]
+      : []),
+  );
+
+const activeChangeWhere = (projectID: string) =>
+  and(
+    eq(change.projectId, projectID),
+    eq(change.state, "active"),
+    isNull(change.cancelRequestedAt),
+    eq(change.sessionStopPending, false),
+  );
+
+export const stagingPromotionExistsWhere = (predicate: SQL) =>
+  expression`EXISTS (SELECT 1 FROM jsonb_array_elements(${change.stagingPromotions}) AS el WHERE ${predicate})`;
+
+const CONFIRMED_STATES = new Set([
+  "provisioning",
+  "create-intended",
+  "starting",
+  "ready",
+  "paused",
+  "resuming",
+]);
+
+function hasConfirmedProvisionResources(res: SubstrateProvisionResources | null | undefined) {
+  return (["atespace", "policy", "template"] as const).every(
+    (k) => res?.[k]?.value != null && res[k]?.rejected !== true,
+  );
+}
+
+async function assertConfirmedProvisioningIn(
+  sql: DatabaseTransaction,
+  kind: "verification" | "staging" | "publication",
+  projectID: string,
+  ownerID: string,
+  attemptID: string,
+  userID: string,
+  scope: {
+    revision: string;
+    jobHandle: string | null;
+    repository?: string;
+    promotionID?: string | null;
+  },
+) {
+  const isVerification = kind === "verification";
+  const [attempt] = await drizzleTransaction(sql)
+    .select()
+    .from(runtimeAttempt)
+    .where(eq(runtimeAttempt.id, attemptID));
+  const intent = attempt?.provisionIntent as Record<string, unknown> | null | undefined;
+  const cfgProject = (intent?.["configuration"] as { projectID?: unknown } | undefined)?.projectID;
+  const baseOk =
+    Boolean(attempt && intent) &&
+    attempt?.projectId === projectID &&
+    attempt.isolatedKind === kind &&
+    attempt.workspaceId === null &&
+    attempt.revision === scope.revision &&
+    CONFIRMED_STATES.has(attempt.state) &&
+    hasConfirmedProvisionResources(attempt.provisionResources) &&
+    intent?.["revision"] === scope.revision &&
+    (intent?.["jobHandle"] ?? null) === scope.jobHandle &&
+    (kind === "staging" || attempt.createdBy === userID);
+  const ownerOk =
+    baseOk &&
+    attempt &&
+    intent &&
+    (isVerification
+      ? attempt.verificationId === ownerID && cfgProject === projectID
+      : attempt.isolatedOwnerId === ownerID &&
+        attempt.changeId === null &&
+        attempt.verificationId === null &&
+        intent["createdBy"] === attempt.createdBy &&
+        (intent["promotionID"] ?? null) === (scope.promotionID ?? null) &&
+        typeof scope.repository === "string" &&
+        intent["repository"] === scope.repository);
+  if (!ownerOk)
+    throw new CommandError(
+      "forbidden",
+      `Confirmed native ${isVerification ? "Verification" : "isolated"} provisioning is required`,
+    );
 }
 
 export async function ensureLatestIsolatedAttemptIn(
@@ -111,72 +238,82 @@ export async function hasUnsettledBootstrapIn(
 ) {
   if (deployment !== "fresh-workspaces" || !workspaceID) return false;
   const db = drizzleTransaction(sql);
-  const queryAttempt = (extra: SQL[]) =>
-    db
-      .select({ state: runtimeAttempt.state })
-      .from(runtimeAttempt)
-      .innerJoin(
-        developmentWorkspace,
-        and(
-          eq(developmentWorkspace.id, runtimeAttempt.workspaceId),
-          eq(developmentWorkspace.projectId, runtimeAttempt.projectId),
+  const pausedStates: RuntimeAttemptState[] = ["failed", "pausing", "paused"];
+  const [unsettled] = await db
+    .select({ id: runtimeAttempt.id })
+    .from(runtimeAttempt)
+    .innerJoin(developmentWorkspace, attemptWorkspaceJoin())
+    .where(
+      and(
+        eq(runtimeAttempt.id, attemptID),
+        eq(developmentWorkspace.id, workspaceID),
+        eq(developmentWorkspace.kind, "personal"),
+        isNull(runtimeAttempt.changeId),
+        isNull(runtimeAttempt.readyAt),
+        or(
+          and(isNotNull(runtimeAttempt.failure), inArray(runtimeAttempt.state, pausedStates)),
+          and(
+            isNotNull(runtimeAttempt.actorUid),
+            inArray(
+              runtimeAttempt.state,
+              pausedOnly ? pausedStates : ["starting", ...pausedStates],
+            ),
+            notExists(
+              db
+                .select({ id: agentTurn.codingRuntimeAttemptId })
+                .from(agentTurn)
+                .where(eq(agentTurn.codingRuntimeAttemptId, runtimeAttempt.id)),
+            ),
+          ),
         ),
-      )
-      .where(
-        and(
-          eq(runtimeAttempt.id, attemptID),
-          eq(developmentWorkspace.id, workspaceID),
-          eq(developmentWorkspace.kind, "personal"),
-          isNull(runtimeAttempt.changeId),
-          isNull(developmentWorkspace.changeId),
-          isNull(runtimeAttempt.readyAt),
-          ...extra,
-        ),
-      );
-  const [retained] = await queryAttempt([
-    isNotNull(runtimeAttempt.actorUid),
-    inArray(runtimeAttempt.state, ["starting", "failed", "pausing", "paused"]),
-    notExists(
-      db
-        .select({ attemptID: agentTurn.codingRuntimeAttemptId })
-        .from(agentTurn)
-        .where(eq(agentTurn.codingRuntimeAttemptId, runtimeAttempt.id)),
-    ),
-  ]);
-  if (retained && (!pausedOnly || ["failed", "pausing", "paused"].includes(retained.state)))
-    return true;
-  const [unsettled] = await queryAttempt([
-    isNotNull(runtimeAttempt.failure),
-    inArray(runtimeAttempt.state, ["failed", "pausing", "paused"]),
-  ]);
+      ),
+    );
   return Boolean(unsettled);
 }
 
 export async function substrateTicketSourcePauseIn(sql: DatabaseTransaction, attemptID: string) {
-  const [pause] = await drizzleTransaction(sql).execute<{ userID: string; projectID: string }>(
-    expression`
-      SELECT original.created_by AS "userID",a.project_id AS "projectID"
-      FROM kabiro.runtime_attempt a
-      JOIN kabiro.development_workspace w ON w.id=a.workspace_id AND w.project_id=a.project_id
-        AND w.kind='ticket' AND w.change_id=a.change_id
-      JOIN kabiro.change c ON c.id=w.change_id AND c.runtime_attempt_id=a.id
-        AND c.project_id=a.project_id AND c.state IN ('starting','active','failed')
-        AND c.cancel_requested_at IS NULL AND c.session_runtime_attempt_id=a.id
-        AND NOT c.session_stop_pending AND c.session_state IN ('failed','waiting','committed','stopped')
-      JOIN kabiro.ticket ticket ON ticket.id=c.ticket_id AND ticket.id=w.ticket_id
-        AND ticket.trashed_at IS NULL AND ticket.approved_requirement_revision_id=c.approved_requirement_revision_id
-      JOIN kabiro.agent_turn original ON original.id=c.session_active_turn_id AND original.change_id=c.id
-        AND original.project_id=a.project_id AND original.ticket_id=ticket.id
-        AND original.created_by=a.created_by AND original.authority->>'mode'='build'
-        AND original.authority->>'requirementRevisionId'=ticket.approved_requirement_revision_id::text
-        AND original.state IN ('failed','completed','stopped') AND original.coding_prompt_id IS NOT NULL
-        AND original.coding_runtime_attempt_id=a.id AND original.coding_session_id=c.opencode_session_id
-      WHERE a.id=${attemptID} AND a.state='pausing' AND ${liveNativeActorWhere(attemptAlias)}
-        AND a.observation->>'state'='ACTOR_STATE_RUNNING'
-        AND ${latestWorkspaceAttemptWhere(attemptAlias, expression`w.id`)}
-        AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn active WHERE active.change_id=c.id
-          AND active.state IN ('pending','dispatching','running','uncertain'))`,
-  );
+  const [pause] = await drizzleTransaction(sql)
+    .select({ userID: agentTurn.createdBy, projectID: runtimeAttempt.projectId })
+    .from(runtimeAttempt)
+    .innerJoin(
+      developmentWorkspace,
+      and(attemptWorkspaceJoin(), eq(developmentWorkspace.kind, "ticket")),
+    )
+    .innerJoin(
+      change,
+      and(
+        eq(change.id, developmentWorkspace.changeId),
+        eq(change.runtimeAttemptId, runtimeAttempt.id),
+        eq(change.sessionRuntimeAttemptId, runtimeAttempt.id),
+        inArray(change.state, ["starting", "active", "failed"]),
+        isNull(change.cancelRequestedAt),
+        eq(change.sessionStopPending, false),
+        inArray(change.sessionState, ["failed", "waiting", "committed", "stopped"]),
+      ),
+    )
+    .innerJoin(ticket, and(untrashedTicketJoin(), eq(ticket.id, developmentWorkspace.ticketId)))
+    .innerJoin(
+      agentTurn,
+      and(
+        eq(agentTurn.id, change.sessionActiveTurnId),
+        eq(agentTurn.changeId, change.id),
+        eq(agentTurn.createdBy, runtimeAttempt.createdBy),
+        eq(agentTurn.codingRuntimeAttemptId, runtimeAttempt.id),
+        eq(agentTurn.codingSessionId, change.opencodeSessionId),
+        isNotNull(agentTurn.codingPromptId),
+        inArray(agentTurn.state, ["failed", "completed", "stopped"]),
+        expression`${agentTurn.authority}->>'mode' = 'build'`,
+        expression`${agentTurn.authority}->>'requirementRevisionId' = ${ticket.approvedRequirementRevisionId}::text`,
+      ),
+    )
+    .where(
+      and(
+        eq(runtimeAttempt.id, attemptID),
+        liveWorkspaceAttemptWhere(["pausing"], developmentWorkspace.id),
+        expression`${runtimeAttempt.observation}->>'state' = 'ACTOR_STATE_RUNNING'`,
+        expression`NOT ${activeAgentTurnExistsSQL(expression`${change.id}`)}`,
+      ),
+    );
   if (pause) await projectAuthorityIn(sql, pause.userID, pause.projectID);
   return pause ?? null;
 }
@@ -212,27 +349,50 @@ export async function substrateRetainedSourceIn(
   workspaceID: string,
   attemptID: string,
 ) {
-  const [source] = await drizzleTransaction(sql).execute<{ projectID: string }>(expression`
-    SELECT a.project_id AS "projectID"
-    FROM kabiro.runtime_attempt a
-    JOIN kabiro.development_workspace w ON w.id=a.workspace_id AND w.project_id=a.project_id
-      AND w.change_id IS NOT DISTINCT FROM a.change_id AND w.kind IN ('personal','ticket')
-    WHERE w.id=${workspaceID} AND a.id=${attemptID} AND a.provision_intent IS NOT NULL
-      AND ${liveNativeActorWhere(attemptAlias)}
-      AND a.meta#>>'{checkpoint,actorUID}'=a.actor_uid::text
-      AND a.meta#>>'{checkpoint,durableSnapshot,state}'='SNAPSHOT_STORAGE_STATE_COMPLETED'
-      AND a.state IN ('paused','resuming','starting','ready') AND a.ready_at IS NOT NULL
-      AND (w.kind='personal' OR EXISTS(
-        SELECT 1 FROM kabiro.change c JOIN kabiro.ticket ticket ON ticket.id=c.ticket_id
-        WHERE c.id=w.change_id AND c.runtime_attempt_id=a.id AND c.project_id=a.project_id
-          AND ticket.id=w.ticket_id AND ticket.trashed_at IS NULL
-          AND (c.cancel_requested_at IS NULL OR c.state='delivered')))
-      AND ${latestWorkspaceAttemptWhere(attemptAlias, expression`w.id`)}
-      AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn active WHERE active.change_id=a.change_id
-        AND active.state IN ('pending','dispatching','running','uncertain'))
-      AND NOT EXISTS(SELECT 1 FROM kabiro.change session
-        WHERE session.session_runtime_attempt_id=a.id
-          AND (session.session_stop_pending OR session.session_state IN ('starting','working')))`);
+  const db = drizzleTransaction(sql);
+  const [source] = await db
+    .select({ projectID: runtimeAttempt.projectId })
+    .from(runtimeAttempt)
+    .innerJoin(
+      developmentWorkspace,
+      and(attemptWorkspaceJoin(), inArray(developmentWorkspace.kind, ["personal", "ticket"])),
+    )
+    .where(
+      and(
+        eq(developmentWorkspace.id, workspaceID),
+        eq(runtimeAttempt.id, attemptID),
+        isNotNull(runtimeAttempt.provisionIntent),
+        isNotNull(runtimeAttempt.readyAt),
+        liveWorkspaceAttemptWhere(
+          ["paused", "resuming", "starting", "ready"],
+          developmentWorkspace.id,
+        ),
+        expression`${runtimeAttempt.meta}#>>'{checkpoint,actorUID}' = ${runtimeAttempt.actorUid}::text`,
+        expression`${runtimeAttempt.meta}#>>'{checkpoint,durableSnapshot,state}' IN ('SNAPSHOT_STORAGE_STATE_PENDING','SNAPSHOT_STORAGE_STATE_COMPLETED')`,
+        or(
+          eq(developmentWorkspace.kind, "personal"),
+          exists(
+            db
+              .select({ id: change.id })
+              .from(change)
+              .innerJoin(
+                ticket,
+                and(untrashedTicketJoin(false), eq(ticket.id, developmentWorkspace.ticketId)),
+              )
+              .where(
+                and(
+                  eq(change.id, developmentWorkspace.changeId),
+                  eq(change.runtimeAttemptId, runtimeAttempt.id),
+                  eq(change.projectId, runtimeAttempt.projectId),
+                  or(isNull(change.cancelRequestedAt), eq(change.state, "delivered")),
+                ),
+              ),
+          ),
+        ),
+        expression`NOT ${activeAgentTurnExistsSQL(expression`${runtimeAttempt.changeId}`)}`,
+        expression`NOT ${activeChangeSessionExistsSQL(expression`${runtimeAttempt.id}`)}`,
+      ),
+    );
   return source ?? null;
 }
 
@@ -277,11 +437,21 @@ export async function substrateWorkspaceGrantIn(
     await workspaceAuthorityIn(sql, workspaceID, userID, true);
     return workspace;
   }
-  const [activeTurn] = await sql<{ id: string; createdBy: string; ownerToken: string | null }[]>`
-    SELECT t.id,t.created_by AS "createdBy",t.owner_token AS "ownerToken"
-    FROM kabiro.agent_turn t
-    WHERE t.change_id=${workspace.changeID} AND t.state IN ('pending','dispatching','running')
-    ORDER BY t.created_at DESC LIMIT 1`;
+  const [activeTurn] = await db
+    .select({
+      id: agentTurn.id,
+      createdBy: agentTurn.createdBy,
+      ownerToken: agentTurn.ownerToken,
+    })
+    .from(agentTurn)
+    .where(
+      and(
+        eq(agentTurn.changeId, workspace.changeID),
+        inArray(agentTurn.state, ["pending", "dispatching", "running"]),
+      ),
+    )
+    .orderBy(desc(agentTurn.createdAt))
+    .limit(1);
   if (activeTurn) {
     await projectAuthorityIn(sql, userID, workspace.projectID);
     if (
@@ -297,20 +467,28 @@ export async function substrateWorkspaceGrantIn(
       throw new CommandError("forbidden", "Ticket execution requires its current admitted turn");
     return workspace;
   }
-  const [integration] = await db.execute<{ id: string }>(expression`
-    SELECT c.id FROM kabiro.change c
-    JOIN kabiro.ticket ticket ON ticket.id=c.ticket_id AND ticket.trashed_at IS NULL
-      AND ticket.approved_requirement_revision_id=c.approved_requirement_revision_id
-    JOIN kabiro.runtime_attempt attempt ON attempt.id=c.runtime_attempt_id
-    JOIN kabiro.project project ON project.id=c.project_id AND project.delivery_queue_change_id=c.id
-    WHERE c.id=${workspace.changeID} AND c.project_id=${workspace.projectID}
-      AND c.state='active' AND c.cancel_requested_at IS NULL AND c.created_by=${userID}
-      AND c.head_sha IS NOT NULL AND attempt.workspace_id=${workspaceID}
-      AND attempt.state IN ('starting','ready','paused','resuming') AND ${liveNativeActorWhere(namedAttemptAlias)}
-      AND c.session_runtime_attempt_id=attempt.id AND c.session_state='committed' AND NOT c.session_stop_pending
-      AND ticket.approved_requirement_revision_id=(SELECT id FROM kabiro.ticket_revision
-        WHERE ticket_id=ticket.id AND kind='requirement' ORDER BY ordinal DESC LIMIT 1)
-      AND ${latestWorkspaceAttemptWhere(namedAttemptAlias, workspaceID)}`);
+  const [integration] = await db
+    .select({ id: change.id })
+    .from(change)
+    .innerJoin(ticket, untrashedTicketJoin())
+    .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, change.runtimeAttemptId))
+    .innerJoin(
+      project,
+      and(eq(project.id, change.projectId), eq(project.deliveryQueueChangeId, change.id)),
+    )
+    .where(
+      and(
+        eq(change.id, workspace.changeID),
+        activeChangeWhere(workspace.projectID),
+        eq(change.createdBy, userID),
+        isNotNull(change.headSha),
+        eq(change.sessionRuntimeAttemptId, runtimeAttempt.id),
+        eq(change.sessionState, "committed"),
+        eq(runtimeAttempt.workspaceId, workspaceID),
+        liveWorkspaceAttemptWhere(["starting", "ready", "paused", "resuming"], workspaceID),
+        expression`${ticket.approvedRequirementRevisionId} = (SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${ticket.id} AND kind='requirement' ORDER BY ordinal DESC LIMIT 1)`,
+      ),
+    );
   if (integration) {
     await projectAuthorityIn(sql, userID, workspace.projectID);
     return workspace;
@@ -369,6 +547,107 @@ export const substrateVerificationPrincipalIn = (sql: DatabaseTransaction, attem
     "Current native Verification principal is unavailable",
   );
 
+async function lockChangeWithProjectIn(sql: DatabaseTransaction, where: SQL | undefined) {
+  const [row] = await drizzleTransaction(sql)
+    .select({
+      change,
+      repository: project.repositoryUrl,
+      actorTemplatePath: project.actorTemplatePath,
+      stagingPreview: project.stagingPreview,
+    })
+    .from(change)
+    .innerJoin(ticket, untrashedTicketJoin(false))
+    .innerJoin(project, eq(project.id, change.projectId))
+    .where(where)
+    .for("update", { of: [change, ticket] });
+  return row ?? null;
+}
+
+async function authorizeStagingPromotionIn(
+  sql: DatabaseTransaction,
+  projectID: string,
+  owner: SubstrateIsolatedOwner,
+  attemptID: string,
+): Promise<SubstrateIsolatedScope> {
+  const db = drizzleTransaction(sql);
+  const promotionID = owner.promotionID;
+  const conflict = () =>
+    new CommandError("conflict", "Current approved exact-commit native promotion is required");
+  if (!promotionID) throw conflict();
+  const row = await lockChangeWithProjectIn(
+    sql,
+    and(
+      eq(change.projectId, projectID),
+      stagingPromotionExistsWhere(expression`el->>'id' = ${promotionID}`),
+    ),
+  );
+  const c = row?.change;
+  const promotion = c?.stagingPromotions.find((el) => el.id === promotionID);
+  const merge = (
+    c?.meta as
+      | { merge?: { state?: string; approvalId?: string; commitSha?: string; mergeSha?: string } }
+      | undefined
+  )?.merge;
+  if (
+    !row ||
+    !c ||
+    !promotion ||
+    !merge?.commitSha ||
+    merge.state !== "succeeded" ||
+    merge.commitSha !== promotion.commitSha ||
+    merge.mergeSha !== merge.commitSha ||
+    c.stagingPromotions.some((newer) => Number(newer.ordinal) > Number(promotion.ordinal))
+  )
+    throw conflict();
+  const stateValid =
+    ((promotion.state === "pending" || promotion.state === "starting") &&
+      c.state === "delivering" &&
+      c.cancelRequestedAt === null) ||
+    (promotion.state === "succeeded" &&
+      c.state === "delivered" &&
+      row.stagingPreview?.runtimeAttemptId === attemptID &&
+      row.stagingPreview?.revision === promotion.commitSha);
+  const ownerValid =
+    (owner.isolatedID === promotionID && promotion.replacementRuntimeAttemptId === null) ||
+    promotion.replacementRuntimeAttemptId === attemptID;
+  const approval = c.deliveryApprovals.find(
+    (el) => el.id === merge.approvalId && el.commitSha === merge.commitSha,
+  );
+  if (!stateValid || !ownerValid || !approval?.verificationId || !approval.candidateReviewId)
+    throw conflict();
+  const [verified] = await db
+    .select({ id: verification.id })
+    .from(verification)
+    .innerJoin(
+      candidateReview,
+      and(
+        expression`${candidateReview.id}::text = ${approval.candidateReviewId}`,
+        eq(candidateReview.verificationId, verification.id),
+        eq(candidateReview.changeId, c.id),
+        eq(candidateReview.commitSha, merge.commitSha),
+        eq(candidateReview.state, "passed"),
+      ),
+    )
+    .where(
+      and(
+        expression`${verification.id}::text = ${approval.verificationId}`,
+        eq(verification.changeId, c.id),
+        eq(verification.commitSha, merge.commitSha),
+        eq(verification.state, "succeeded"),
+      ),
+    );
+  if (!verified) throw conflict();
+  return {
+    revision: promotion.commitSha,
+    repository: row.repository,
+    actorTemplatePath: row.actorTemplatePath,
+    runnerUUID: null,
+    runnerToken: null,
+    jobHandle: null,
+    version: null,
+  };
+}
+
 export async function substrateIsolatedAuthorityIn(
   sql: DatabaseTransaction,
   projectID: string,
@@ -385,8 +664,9 @@ export async function substrateIsolatedAuthorityIn(
         release.attempt->>'runnerToken' AS "runnerToken",release.attempt->>'jobHandle' AS "jobHandle",release.version
       FROM kabiro.project_release release
       JOIN kabiro.project project ON project.id=release.project_id
-      WHERE release.attempt IS NOT NULL
-        AND release.attempt->>'id'=${owner.isolatedID} AND release.project_id=${projectID}
+      WHERE (release.id=${owner.isolatedID} OR release.attempt->>'id'=${owner.isolatedID})
+        AND release.attempt IS NOT NULL
+        AND release.project_id=${projectID}
         AND release.created_by=${userID} AND release.state='running' AND release.attempt->>'state'='running'
         AND (release.attempt->>'dispatchIntendedAt') IS NOT NULL AND (release.attempt->>'runId') IS NOT NULL
         AND (release.attempt->>'runnerUuid') IS NOT NULL AND (release.attempt->>'runnerToken') IS NOT NULL
@@ -398,38 +678,7 @@ export async function substrateIsolatedAuthorityIn(
     return scope;
   }
   await projectAuthorityIn(sql, userID, projectID);
-  if (owner.promotionID) {
-    const exactOwner = owner.isolatedID === owner.promotionID;
-    const [scope] = await sql<SubstrateIsolatedScope[]>`
-      SELECT promotion->>'commitSha' AS revision,project.repository_url AS repository,
-        project.actor_template_path AS "actorTemplatePath",NULL::text AS "runnerUUID",
-        NULL::text AS "runnerToken",NULL::text AS "jobHandle",NULL::text AS version
-      FROM kabiro.change change
-      JOIN LATERAL jsonb_array_elements(change.staging_promotions) AS promotion ON promotion->>'id'=${owner.promotionID}
-      JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id JOIN kabiro.project project ON project.id=change.project_id
-      JOIN LATERAL jsonb_array_elements(change.delivery_approvals) AS approval
-        ON approval->>'id'=change.meta->'merge'->>'approvalId' AND approval->>'commitSha'=change.meta->'merge'->>'commitSha'
-      JOIN kabiro.verification verification ON verification.id::text=approval->>'verificationId'
-        AND verification.change_id=change.id AND verification.commit_sha=change.meta->'merge'->>'commitSha' AND verification.state='succeeded'
-      JOIN kabiro.candidate_review review ON review.id::text=approval->>'candidateReviewId' AND review.verification_id=verification.id
-        AND review.change_id=change.id AND review.commit_sha=change.meta->'merge'->>'commitSha' AND review.state='passed'
-      WHERE change.project_id=${projectID} AND change.meta->'merge'->>'commitSha'=promotion->>'commitSha'
-        AND change.meta->'merge'->>'state'='succeeded' AND change.meta->'merge'->>'mergeSha'=change.meta->'merge'->>'commitSha'
-        AND ticket.trashed_at IS NULL
-        AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(change.staging_promotions) AS newer WHERE (newer->>'ordinal')::integer>(promotion->>'ordinal')::integer)
-        AND ((promotion->>'state' IN ('pending','starting') AND change.state='delivering' AND change.cancel_requested_at IS NULL)
-          OR (promotion->>'state'='succeeded' AND change.state='delivered'
-            AND (project.staging_preview->>'runtimeAttemptId')=${attemptID} AND project.staging_preview->>'revision'=promotion->>'commitSha'))
-        AND ((${exactOwner} AND (promotion->>'replacementRuntimeAttemptId') IS NULL)
-          OR promotion->>'replacementRuntimeAttemptId'=${attemptID})
-      FOR UPDATE OF change,ticket`;
-    if (!scope)
-      throw new CommandError(
-        "conflict",
-        "Current approved exact-commit native promotion is required",
-      );
-    return scope;
-  }
+  if (owner.promotionID) return authorizeStagingPromotionIn(sql, projectID, owner, attemptID);
   if (owner.isolatedID !== substrateStagingOwner(projectID))
     throw new CommandError("conflict", "Initial Staging execution identity is invalid");
   const [scope] = await sql<SubstrateIsolatedScope[]>`
@@ -440,8 +689,7 @@ export async function substrateIsolatedAuthorityIn(
       AND ((project.staging_preview->>'runtimeAttemptId') IS NULL
         OR (project.staging_preview->>'runtimeAttemptId')=${attemptID}
         OR EXISTS(SELECT 1 FROM kabiro.runtime_attempt predecessor
-          WHERE predecessor.id=(project.staging_preview->>'runtimeAttemptId')::uuid
-            AND predecessor.state='stopped'))
+          WHERE predecessor.id=(project.staging_preview->>'runtimeAttemptId')::uuid AND predecessor.state='stopped'))
     FOR UPDATE OF project`;
   if (!scope)
     throw new CommandError("conflict", "Current native Staging Preview intent is required");
@@ -456,29 +704,18 @@ export async function substrateIsolatedGrantIn(
   userID: string,
 ) {
   const scope = await substrateIsolatedAuthorityIn(sql, projectID, owner, userID, attemptID);
-  const requireCreator = owner.isolatedKind !== "staging";
-  const [confirmed] = await sql`
-    SELECT attempt.id FROM kabiro.runtime_attempt attempt
-    WHERE attempt.id=${attemptID} AND attempt.project_id=${projectID}
-      AND attempt.isolated_owner_id=${owner.isolatedID} AND attempt.isolated_kind=${owner.isolatedKind}
-      AND attempt.workspace_id IS NULL AND attempt.change_id IS NULL AND attempt.verification_id IS NULL
-      AND attempt.provision_intent IS NOT NULL
-      AND attempt.provision_intent->>'createdBy'=attempt.created_by::text
-      AND (NOT ${requireCreator} OR attempt.created_by=${userID})
-      AND (attempt.provision_intent->>'promotionID') IS NOT DISTINCT FROM ${owner.promotionID}
-      AND attempt.provision_intent->>'revision'=${scope.revision}
-      AND attempt.provision_intent->>'repository'=${scope.repository}
-      AND (attempt.provision_intent->>'jobHandle') IS NOT DISTINCT FROM ${scope.jobHandle}
-      AND jsonb_typeof(attempt.provision_resources->'atespace'->'value')='object'
-      AND jsonb_typeof(attempt.provision_resources->'policy'->'value')='object'
-      AND jsonb_typeof(attempt.provision_resources->'template'->'value')='object'
-      AND NOT COALESCE((attempt.provision_resources#>>'{atespace,rejected}')::boolean,false)
-      AND NOT COALESCE((attempt.provision_resources#>>'{policy,rejected}')::boolean,false)
-      AND NOT COALESCE((attempt.provision_resources#>>'{template,rejected}')::boolean,false)
-      AND attempt.revision=${scope.revision}
-      AND attempt.state IN ('provisioning','create-intended','starting','ready','paused','resuming')`;
-  if (!confirmed)
-    throw new CommandError("forbidden", "Confirmed native isolated provisioning is required");
+  await assertConfirmedProvisioningIn(
+    sql,
+    owner.isolatedKind,
+    projectID,
+    owner.isolatedID,
+    attemptID,
+    userID,
+    {
+      ...scope,
+      promotionID: owner.promotionID,
+    },
+  );
   return { projectID, changeID: null, revision: scope.revision };
 }
 
@@ -490,41 +727,61 @@ export async function substrateVerificationAuthorityIn(
   attemptID?: string,
 ) {
   await projectAuthorityIn(sql, userID, projectID);
-  const [locked] = await sql<{ id: string }[]>`
-    SELECT change.id FROM kabiro.change change
-    JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id
-    WHERE change.id=(SELECT change_id FROM kabiro.verification WHERE id=${verificationID})
-      AND change.project_id=${projectID}
-    FOR UPDATE OF change,ticket`;
-  if (!locked)
-    throw new CommandError("conflict", "Current exact native Verification authority is required");
-  const [scope] = await sql<
-    {
-      revision: string;
-      repository: string;
-      actorTemplatePath: string;
-      runnerUUID: string;
-      runnerToken: string;
-      jobHandle: string;
-      attemptID: string | null;
-    }[]
-  >`SELECT verification.commit_sha AS revision,project.repository_url AS repository,
-      project.actor_template_path AS "actorTemplatePath",verification.meta->>'runnerUuid' AS "runnerUUID",
-      verification.meta->>'runnerToken' AS "runnerToken",verification.meta->>'runnerJobHandle' AS "jobHandle",
-      verification.runtime_attempt_id AS "attemptID"
-    FROM kabiro.verification verification JOIN kabiro.change change ON change.id=verification.change_id
-    JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id JOIN kabiro.project project ON project.id=change.project_id
-    WHERE verification.id=${verificationID} AND change.id=${locked.id} AND change.project_id=${projectID}
-      AND verification.created_by=${userID} AND verification.state IN ('pending','runner-starting','running')
-      AND verification.action_run_id IS NOT NULL AND (verification.meta->>'runnerUuid') IS NOT NULL
-      AND (verification.meta->>'runnerToken') IS NOT NULL AND (verification.meta->>'runnerJobHandle') IS NOT NULL
-      AND change.state='active' AND change.cancel_requested_at IS NULL AND ticket.trashed_at IS NULL
-      AND (verification.runtime_attempt_id IS NULL OR verification.runtime_attempt_id=${attemptID ?? null})
-      AND change.session_state IS DISTINCT FROM 'stopped' AND NOT change.session_stop_pending
-    FOR UPDATE OF verification`;
-  if (!scope)
-    throw new CommandError("conflict", "Current exact native Verification authority is required");
-  return scope;
+  const db = drizzleTransaction(sql);
+  const conflict = () =>
+    new CommandError("conflict", "Current exact native Verification authority is required");
+  const locked = await lockChangeWithProjectIn(
+    sql,
+    and(
+      eq(
+        change.id,
+        db
+          .select({ changeId: verification.changeId })
+          .from(verification)
+          .where(eq(verification.id, verificationID)),
+      ),
+      activeChangeWhere(projectID),
+      expression`${change.sessionState} IS DISTINCT FROM 'stopped'`,
+    ),
+  );
+  if (!locked) throw conflict();
+  const [row] = await db
+    .select({
+      revision: verification.commitSha,
+      attemptID: verification.runtimeAttemptId,
+      meta: verification.meta,
+    })
+    .from(verification)
+    .where(
+      and(
+        eq(verification.id, verificationID),
+        eq(verification.changeId, locked.change.id),
+        eq(verification.createdBy, userID),
+        inArray(verification.state, ["pending", "runner-starting", "running"]),
+        isNotNull(verification.actionRunId),
+        attemptID
+          ? or(isNull(verification.runtimeAttemptId), eq(verification.runtimeAttemptId, attemptID))
+          : isNull(verification.runtimeAttemptId),
+      ),
+    )
+    .for("update");
+  const { runnerUuid: runnerUUID, runnerToken, runnerJobHandle: jobHandle } = row?.meta ?? {};
+  if (
+    !row ||
+    typeof runnerUUID !== "string" ||
+    typeof runnerToken !== "string" ||
+    typeof jobHandle !== "string"
+  )
+    throw conflict();
+  return {
+    revision: row.revision,
+    repository: locked.repository,
+    actorTemplatePath: locked.actorTemplatePath,
+    runnerUUID,
+    runnerToken,
+    jobHandle,
+    attemptID: row.attemptID,
+  };
 }
 
 export async function substrateVerificationGrantIn(
@@ -541,25 +798,83 @@ export async function substrateVerificationGrantIn(
     userID,
     attemptID,
   );
-  const [confirmed] = await sql`
-    SELECT attempt.verification_id FROM kabiro.runtime_attempt attempt
-    WHERE attempt.id=${attemptID} AND attempt.project_id=${projectID}
-      AND attempt.isolated_kind='verification' AND attempt.verification_id=${verificationID}
-      AND attempt.workspace_id IS NULL AND attempt.provision_intent IS NOT NULL
-      AND attempt.provision_intent#>>'{configuration,projectID}'=${projectID}
-      AND attempt.provision_intent->>'revision'=${scope.revision}
-      AND attempt.provision_intent->>'jobHandle'=${scope.jobHandle}
-      AND jsonb_typeof(attempt.provision_resources->'atespace'->'value')='object'
-      AND jsonb_typeof(attempt.provision_resources->'policy'->'value')='object'
-      AND jsonb_typeof(attempt.provision_resources->'template'->'value')='object'
-      AND NOT COALESCE((attempt.provision_resources#>>'{atespace,rejected}')::boolean,false)
-      AND NOT COALESCE((attempt.provision_resources#>>'{policy,rejected}')::boolean,false)
-      AND NOT COALESCE((attempt.provision_resources#>>'{template,rejected}')::boolean,false)
-      AND attempt.revision=${scope.revision} AND attempt.created_by=${userID}
-      AND attempt.state IN ('provisioning','create-intended','starting','ready','paused','resuming')`;
-  if (!confirmed)
-    throw new CommandError("forbidden", "Confirmed native Verification provisioning is required");
+  await assertConfirmedProvisioningIn(
+    sql,
+    "verification",
+    projectID,
+    verificationID,
+    attemptID,
+    userID,
+    scope,
+  );
   return { projectID, changeID: null, revision: scope.revision };
+}
+
+async function authorizeDeliveringPromotionSourceIn(
+  sql: DatabaseTransaction,
+  projectID: string,
+  attemptID: string,
+): Promise<boolean> {
+  const [delivering] = await drizzleTransaction(sql)
+    .select({ stagingPromotions: change.stagingPromotions })
+    .from(change)
+    .where(
+      and(
+        eq(change.projectId, projectID),
+        eq(change.state, "delivering"),
+        isNull(change.cancelRequestedAt),
+        stagingPromotionExistsWhere(
+          expression`el->>'state' IN ('pending','starting') AND el->>'previousRuntimeAttemptId' = ${attemptID}`,
+        ),
+      ),
+    )
+    .limit(1);
+  const promotion = delivering?.stagingPromotions.find(
+    (el) =>
+      (el.state === "pending" || el.state === "starting") &&
+      el.previousRuntimeAttemptId === attemptID,
+  );
+  if (!promotion?.createdBy) return false;
+  await substrateIsolatedAuthorityIn(
+    sql,
+    projectID,
+    { isolatedKind: "staging", isolatedID: promotion.id, promotionID: promotion.id },
+    promotion.createdBy,
+    attemptID,
+  );
+  return true;
+}
+
+async function authorizeIsolatedSourceIn(
+  sql: DatabaseTransaction,
+  a: typeof runtimeAttempt.$inferSelect,
+  intent: Record<string, unknown>,
+  repoMatches: boolean,
+  initialSourceReady: boolean,
+  attemptID: string,
+): Promise<boolean> {
+  if (a.isolatedKind !== "staging" && a.isolatedKind !== "publication") return false;
+  if (!a.isolatedOwnerId) return false;
+  if (["create-intended", "starting"].includes(a.state) && initialSourceReady) {
+    await substrateIsolatedGrantIn(
+      sql,
+      a.projectId,
+      {
+        isolatedKind: a.isolatedKind,
+        isolatedID: a.isolatedOwnerId,
+        promotionID: typeof intent["promotionID"] === "string" ? intent["promotionID"] : null,
+      },
+      attemptID,
+      a.createdBy,
+    );
+    return true;
+  }
+  return (
+    a.isolatedKind === "staging" &&
+    ["starting", "ready"].includes(a.state) &&
+    repoMatches &&
+    authorizeDeliveringPromotionSourceIn(sql, a.projectId, attemptID)
+  );
 }
 
 /** Unified source repository authorization for workspace, verification, publication, and staging attempts. */
@@ -568,216 +883,60 @@ export async function authorizeRuntimeSourceIn(
   sql: DatabaseTransaction,
   attemptID: string,
 ): Promise<string> {
-  const [scope] = await drizzleTransaction(sql).execute<{
-    projectID: string;
-    workspaceID: string | null;
-    verificationID: string | null;
-    isolatedKind: "staging" | "publication" | "verification" | null;
-    isolatedOwnerID: string | null;
-    promotionID: string | null;
-    state: string;
-    readyAt: Date | null;
-    createdBy: string;
-    sourceOnlyStart: boolean;
-    repository: string;
-    intentRepository: string | null;
-    intentRevision: string | null;
-    intentBranch: string | null;
-    workspaceBranch: string | null;
-    revision: string;
-  }>(expression`
-    SELECT a.project_id AS "projectID", a.workspace_id AS "workspaceID",
-      a.verification_id AS "verificationID", a.isolated_kind AS "isolatedKind",
-      a.isolated_owner_id AS "isolatedOwnerID", a.provision_intent->>'promotionID' AS "promotionID",
-      a.state, a.ready_at AS "readyAt", a.created_by AS "createdBy",
-      COALESCE((a.meta->>'sourceOnlyStart')::boolean, false) AS "sourceOnlyStart",
-      p.repository_url AS repository,
-      COALESCE(a.provision_intent->>'repositoryURL', a.provision_intent->>'repository') AS "intentRepository",
-      a.provision_intent->>'revision' AS "intentRevision",
-      a.provision_intent->>'branch' AS "intentBranch",
-      w.source_branch AS "workspaceBranch", a.revision
-    FROM kabiro.runtime_attempt a
-    JOIN kabiro.project p ON p.id=a.project_id
-    LEFT JOIN kabiro.development_workspace w
-      ON w.id=a.workspace_id AND w.kind IN ('personal','ticket')
-        AND w.project_id=a.project_id AND w.change_id IS NOT DISTINCT FROM a.change_id
-    WHERE a.id=${attemptID} AND a.provision_intent IS NOT NULL
-      AND ${liveNativeActorWhere(attemptAlias)}
-      AND ${latestWorkspaceAttemptWhere(attemptAlias, expression`a.workspace_id`)}`);
-  if (!scope) throw new CommandError("forbidden", "Current native Source grant required");
+  const [row] = await drizzleTransaction(sql)
+    .select({
+      attempt: runtimeAttempt,
+      repository: project.repositoryUrl,
+      workspaceBranch: developmentWorkspace.sourceBranch,
+    })
+    .from(runtimeAttempt)
+    .innerJoin(project, eq(project.id, runtimeAttempt.projectId))
+    .leftJoin(
+      developmentWorkspace,
+      and(attemptWorkspaceJoin(), inArray(developmentWorkspace.kind, ["personal", "ticket"])),
+    )
+    .where(
+      and(
+        eq(runtimeAttempt.id, attemptID),
+        isNotNull(runtimeAttempt.provisionIntent),
+        liveNativeActorWhere(runtimeAttempt),
+        latestWorkspaceAttemptWhere(runtimeAttempt),
+      ),
+    );
+  if (!row) throw new CommandError("forbidden", "Current native Source grant required");
+  const a = row.attempt;
+  const intent = a.provisionIntent as Record<string, unknown>;
+  const repoMatches = (intent["repositoryURL"] ?? intent["repository"]) === row.repository;
+  const initialSourceReady = a.readyAt === null && repoMatches && intent["revision"] === a.revision;
 
-  if (scope.workspaceID) {
+  if (a.workspaceId) {
     if (
-      !scope.workspaceBranch ||
-      scope.state !== "starting" ||
-      scope.readyAt !== null ||
-      scope.intentRepository !== scope.repository ||
-      scope.intentRevision !== scope.revision ||
-      scope.intentBranch !== scope.workspaceBranch
+      a.state !== "starting" ||
+      !initialSourceReady ||
+      !row.workspaceBranch ||
+      intent["branch"] !== row.workspaceBranch
     )
       throw new CommandError("forbidden", "Current native Workspace Source grant required");
-    const userID = scope.sourceOnlyStart
-      ? scope.createdBy
+    const sourceOnlyStart = (a.meta as { sourceOnlyStart?: boolean }).sourceOnlyStart === true;
+    const userID = sourceOnlyStart
+      ? a.createdBy
       : await substrateRuntimePrincipalIn(sql, attemptID);
-    await substrateWorkspaceGrantIn(
-      database,
-      sql,
-      scope.workspaceID,
-      userID,
-      true,
-      scope.sourceOnlyStart,
-    );
-    return scope.repository;
+    await substrateWorkspaceGrantIn(database, sql, a.workspaceId, userID, true, sourceOnlyStart);
+    return row.repository;
   }
 
-  if (scope.isolatedKind === "verification" && scope.verificationID) {
-    if (
-      !["create-intended", "starting"].includes(scope.state) ||
-      scope.readyAt !== null ||
-      scope.intentRepository !== scope.repository ||
-      scope.intentRevision !== scope.revision
-    )
+  if (a.isolatedKind === "verification" && a.verificationId) {
+    if (!["create-intended", "starting"].includes(a.state) || !initialSourceReady)
       throw new CommandError("forbidden", "Current native Verification Source grant required");
-    await substrateVerificationGrantIn(
-      sql,
-      scope.projectID,
-      scope.verificationID,
-      attemptID,
-      scope.createdBy,
-    );
-    return scope.repository;
+    await substrateVerificationGrantIn(sql, a.projectId, a.verificationId, attemptID, a.createdBy);
+    return row.repository;
   }
 
-  if (
-    (scope.isolatedKind === "staging" || scope.isolatedKind === "publication") &&
-    scope.isolatedOwnerID
-  ) {
-    if (
-      ["create-intended", "starting"].includes(scope.state) &&
-      scope.readyAt === null &&
-      scope.intentRepository === scope.repository &&
-      scope.intentRevision === scope.revision
-    ) {
-      await substrateIsolatedGrantIn(
-        sql,
-        scope.projectID,
-        {
-          isolatedKind: scope.isolatedKind,
-          isolatedID: scope.isolatedOwnerID,
-          promotionID: scope.promotionID,
-        },
-        attemptID,
-        scope.createdBy,
-      );
-      return scope.repository;
-    }
-    if (
-      scope.isolatedKind === "staging" &&
-      ["starting", "ready"].includes(scope.state) &&
-      scope.intentRepository === scope.repository
-    ) {
-      const [promotion] = await sql<{ id: string; createdBy: string }[]>`
-        SELECT el->>'id' AS id, el->>'createdBy' AS "createdBy"
-        FROM kabiro.change c
-        JOIN LATERAL jsonb_array_elements(c.staging_promotions) AS el
-          ON el->>'state' IN ('pending','starting') AND el->>'previousRuntimeAttemptId'=${attemptID}
-        WHERE c.project_id=${scope.projectID} AND c.state='delivering' AND c.cancel_requested_at IS NULL
-        LIMIT 1`;
-      if (promotion) {
-        await substrateIsolatedAuthorityIn(
-          sql,
-          scope.projectID,
-          { isolatedKind: "staging", isolatedID: promotion.id, promotionID: promotion.id },
-          promotion.createdBy,
-          attemptID,
-        );
-        return scope.repository;
-      }
-    }
+  if ((a.isolatedKind === "staging" || a.isolatedKind === "publication") && a.isolatedOwnerId) {
+    if (await authorizeIsolatedSourceIn(sql, a, intent, repoMatches, initialSourceReady, attemptID))
+      return row.repository;
     throw new CommandError("forbidden", "Current native isolated Source grant required");
   }
 
   throw new CommandError("forbidden", "Current native Source grant required");
-}
-
-export async function nativeProjectEntryIn(
-  sql: DatabaseTransaction,
-  attemptID: string,
-): Promise<{ projectTemplate: unknown; actorUID: string; workspaceID: string | null }> {
-  const denied = () =>
-    new CommandError("forbidden", "Current native Project entry grant is unavailable");
-  const attempt = alias(runtimeAttempt, "attempt");
-  const [binding] = await drizzleTransaction(sql)
-    .select({
-      projectID: attempt.projectId,
-      generation: expression<number>`${attempt.generation}::float8`,
-      actorUID: expression<string>`${attempt.actorUid}`,
-      workspaceID: attempt.workspaceId,
-      isolatedKind: attempt.isolatedKind,
-      isolatedOwnerID: attempt.isolatedOwnerId,
-      verificationID: attempt.verificationId,
-      projectTemplate: expression<unknown>`${attempt.provisionIntent}->'projectTemplate'`,
-      promotionID: expression<string | null>`${attempt.provisionIntent}->>'promotionID'`,
-    })
-    .from(attempt)
-    .where(
-      and(
-        eq(attempt.id, attemptID),
-        inArray(attempt.state, ["starting", "ready"]),
-        liveNativeActorWhere(attempt),
-        isNotNull(attempt.provisionIntent),
-        latestWorkspaceAttemptWhere(attempt),
-      ),
-    );
-  if (!binding) throw denied();
-  const entry = {
-    projectTemplate: binding.projectTemplate,
-    actorUID: binding.actorUID,
-    workspaceID: binding.workspaceID,
-  };
-  if (binding.workspaceID) return entry;
-  if (binding.isolatedKind === "verification" && binding.verificationID) {
-    await ensureLatestIsolatedAttemptIn(
-      sql,
-      { kind: "verification", ownerID: binding.verificationID, generation: binding.generation },
-      "Current native Project entry grant is unavailable",
-    );
-    const principal = await substrateVerificationPrincipalIn(sql, attemptID);
-    await substrateVerificationGrantIn(
-      sql,
-      binding.projectID,
-      binding.verificationID,
-      attemptID,
-      principal,
-    );
-    return entry;
-  }
-  if (
-    (binding.isolatedKind === "staging" || binding.isolatedKind === "publication") &&
-    binding.isolatedOwnerID
-  ) {
-    await ensureLatestIsolatedAttemptIn(
-      sql,
-      {
-        kind: binding.isolatedKind,
-        ownerID: binding.isolatedOwnerID,
-        generation: binding.generation,
-      },
-      "Current native Project entry grant is unavailable",
-    );
-    const principal = await substrateIsolatedPrincipalIn(sql, attemptID);
-    await substrateIsolatedGrantIn(
-      sql,
-      binding.projectID,
-      {
-        isolatedKind: binding.isolatedKind,
-        isolatedID: binding.isolatedOwnerID,
-        promotionID: binding.promotionID,
-      },
-      attemptID,
-      principal,
-    );
-    return entry;
-  }
-  throw denied();
 }

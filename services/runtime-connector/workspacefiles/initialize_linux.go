@@ -24,6 +24,7 @@ type Initialization struct {
 	RepositoryURL string `json:"repositoryUrl"`
 	OriginURL     string `json:"originUrl"`
 	Branch        string `json:"branch,omitempty"`
+	Shallow       bool   `json:"shallow,omitempty"`
 }
 
 var sourceRevision = regexp.MustCompile(`^[a-f0-9]{40}([a-f0-9]{24})?$`)
@@ -34,6 +35,7 @@ type initializationIdentity struct {
 	Revision    string `json:"revision"`
 	OriginURL   string `json:"originUrl"`
 	Branch      string `json:"branch,omitempty"`
+	Shallow     bool   `json:"shallow,omitempty"`
 }
 
 func sourceRepositoryURL(value string) bool {
@@ -262,7 +264,7 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 	} else if !os.IsNotExist(err) {
 		return errors.New("source initialization staging is unavailable")
 	}
-	identity := initializationIdentity{input.WorkspaceID, input.ProjectID, input.Revision, input.OriginURL, input.Branch}
+	identity := initializationIdentity{input.WorkspaceID, input.ProjectID, input.Revision, input.OriginURL, input.Branch, input.Shallow}
 	if err := os.Mkdir(staging, 0700); err == nil {
 		encoded, _ := json.Marshal(identity)
 		if err := os.WriteFile(filepath.Join(staging, "identity.json"), encoded, 0600); err != nil {
@@ -319,6 +321,9 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 			return nil
 		}
 		cloneArgs := []string{"clone", "--no-checkout", "--no-hardlinks", "--single-branch"}
+		if input.Shallow {
+			cloneArgs = append(cloneArgs, "--depth", "1")
+		}
 		if input.Branch != "" {
 			cloneArgs = append(cloneArgs, "--branch", input.Branch)
 		}

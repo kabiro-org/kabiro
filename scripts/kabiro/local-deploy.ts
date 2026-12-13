@@ -1,12 +1,15 @@
-import { resolve } from "node:path";
+import {
+  localBaseURL as baseURL,
+  release as deployment,
+  kenv,
+  namespace,
+  run as runLocal,
+  runStreaming,
+} from "./local-kube";
 
-const kubeconfig = process.env["KUBECONFIG"] ?? resolve(".kabiro/local-cluster.kubeconfig");
-const namespace = process.env["KABIRO_LOCAL_NAMESPACE"] ?? "kabiro-local";
-const deployment = process.env["KABIRO_LOCAL_DEPLOYMENT"] ?? "kabiro";
 const platform =
   process.env["KABIRO_LOCAL_PLATFORM"] ??
   (process.arch === "arm64" ? "linux/arm64" : "linux/amd64");
-const baseURL = process.env["KABIRO_LOCAL_URL"] ?? "https://kabiro.local";
 const skipPrecompress = process.env["KABIRO_SKIP_PRECOMPRESS"] ?? "1";
 
 function stripTagOrDigest(image: string) {
@@ -21,39 +24,10 @@ function elapsedSeconds(since: number) {
   return `${((Date.now() - since) / 1000).toFixed(1)}s`;
 }
 
-async function run(command: string[], env: Record<string, string | undefined> = process.env) {
-  const proc = Bun.spawn(command, {
-    env,
-    stdin: "inherit",
-    stdout: "pipe",
-    stderr: "inherit",
-  });
-  const stdout = await new Response(proc.stdout).text();
-  const code = await proc.exited;
-  if (code !== 0) {
-    throw new Error(`Command failed (${code}): ${command.join(" ")}`);
-  }
-  return stdout.trim();
-}
-
-async function runStreaming(
-  command: string[],
-  env: Record<string, string | undefined> = process.env,
-) {
-  const proc = Bun.spawn(command, {
-    env,
-    stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-  const code = await proc.exited;
-  if (code !== 0) {
-    throw new Error(`Command failed (${code}): ${command.join(" ")}`);
-  }
-}
+const run = async (command: string[], env: Record<string, string | undefined> = process.env) =>
+  (await runLocal(command, { env })).stdout;
 
 const totalStart = Date.now();
-const kenv = { ...process.env, KUBECONFIG: kubeconfig };
 
 let imageBase = process.env["KABIRO_LOCAL_IMAGE"]
   ? stripTagOrDigest(process.env["KABIRO_LOCAL_IMAGE"])

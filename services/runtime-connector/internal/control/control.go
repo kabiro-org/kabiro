@@ -64,7 +64,11 @@ func Dial(ctx context.Context, assignment protocol.Assignment, role string, toke
 		Proxy:            http.ProxyFromEnvironment,
 		TLSClientConfig:  tlsConfig,
 	}
-	connection, response, err := dialer.DialContext(ctx, assignment.ControlURL, headers)
+	dialCtx, cancelDial := context.WithCancel(ctx)
+	defer cancelDial()
+	stopDialWatch := watchWallClockJump(dialCtx, nil, 100*time.Millisecond, 2*time.Second, cancelDial)
+	connection, response, err := dialer.DialContext(dialCtx, assignment.ControlURL, headers)
+	stopDialWatch()
 	if response != nil && response.Body != nil {
 		defer response.Body.Close()
 	}
@@ -83,7 +87,39 @@ func Dial(ctx context.Context, assignment protocol.Assignment, role string, toke
 	}
 	conn.ArmReadDeadline(procutil.ControlReadTimeout)
 	go conn.KeepAlive(ctx, procutil.ControlPingInterval)
+	watchWallClockJump(ctx, conn.done, time.Second, 2*time.Second, func() { _ = conn.Close() })
 	return conn, nil
+}
+
+// watchWallClockJump invokes onJump when the wall clock leaps forward by more
+// than threshold between ticks (e.g. after gVisor / Substrate Memory-Restore),
+// aborting stale pre-suspend TCP handshakes or half-open sockets immediately.
+func watchWallClockJump(ctx context.Context, done <-chan struct{}, interval, threshold time.Duration, onJump func()) func() {
+	stop := make(chan struct{})
+	var once sync.Once
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		prev := time.Now().Round(0)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-done:
+				return
+			case <-stop:
+				return
+			case <-ticker.C:
+				now := time.Now().Round(0)
+				if now.Sub(prev) > threshold {
+					onJump()
+					return
+				}
+				prev = now
+			}
+		}
+	}()
+	return func() { once.Do(func() { close(stop) }) }
 }
 
 // Both Parent and Child use Dial, including reconnects. Reopen the

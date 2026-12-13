@@ -2,7 +2,6 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { start } from "@opencode/server/process";
 import { Effect } from "effect";
-import { migrateRetainedEvents } from "./retained-events.mjs";
 
 // The published server has no compile-time libc marker. Select its native watcher explicitly.
 if (process.platform === "linux") {
@@ -22,7 +21,6 @@ if (process.platform === "linux") {
 }
 
 // The upstream CLI does not expose events.persist. Use the unchanged published server.
-migrateRetainedEvents(process.env.OPENCODE_DB);
 await Effect.runPromise(
   Effect.scoped(
     Effect.gen(function* () {

@@ -1,5 +1,5 @@
+import { z } from "zod";
 import {
-  decimalInt,
   fnv1a32,
   isoTimestamp,
   nonEmpty,
@@ -8,7 +8,6 @@ import {
   sha256Hex,
   trimmed,
 } from "./schema-primitives";
-import { z } from "zod";
 
 export const learningRubric = "work-review/v1";
 
@@ -92,7 +91,9 @@ export const learningProposal = z.object({
   edit: learningEdit.nullable().optional(),
 });
 
-const learningVerdictCase = z.object({
+type LearningProposal = z.infer<typeof learningProposal>;
+
+export const learningVerdictCase = z.object({
   caseId: trimmed(400),
   fulfillment: z.enum(["supported", "problem", "unknown"]),
   rework: z.enum(["avoidable", "necessary", "unknown"]),
@@ -100,6 +101,8 @@ const learningVerdictCase = z.object({
   explanation: trimmed(1_200),
   evidenceIds: z.array(trimmed(400)).max(16),
 });
+
+type LearningVerdictCase = z.infer<typeof learningVerdictCase>;
 
 export const learningResult = z.object({
   cases: z.array(learningVerdictCase).min(1).max(8),
@@ -251,106 +254,91 @@ export const learningRollbackCommand = z.strictObject({
   expectedRevisionId: z.uuid(),
 });
 
-const learningDay = z.object({
-  date: z.string(),
-  operations: nonNegInt,
-  completed: nonNegInt,
-  failed: nonNegInt,
-  unknown: nonNegInt,
-  knownNanoUSD: decimalInt,
-  incomplete: z.boolean(),
-  elapsedSeconds: z.number().nonnegative().nullable(),
-  observed: nonNegInt,
-  selected: nonNegInt,
-  reviewed: nonNegInt,
-  supported: nonNegInt,
-  problems: nonNegInt,
-  avoidable: nonNegInt,
-  reworkKnown: nonNegInt,
-});
+export type LearningDay = {
+  date: string;
+  operations: number;
+  completed: number;
+  failed: number;
+  unknown: number;
+  knownNanoUSD: string;
+  incomplete: boolean;
+  elapsedSeconds: number | null;
+  observed: number;
+  selected: number;
+  reviewed: number;
+  supported: number;
+  problems: number;
+  avoidable: number;
+  reworkKnown: number;
+};
 
-export type LearningDay = z.infer<typeof learningDay>;
+type LearningScope = z.infer<typeof learningScope>;
 
-export const learningView = z.object({
-  projectId: z.uuid().nullable(),
-  scope: learningScope,
-  detailScope: z.enum(["kabiro", "project", "own"]),
-  enabled: z.boolean(),
-  parentEnabled: z.boolean(),
-  canManage: z.boolean(),
-  version: nonNegInt,
-  waiting: nonNegInt.default(0),
-  waitingSince: isoTimestamp.nullable().default(null),
-  waitingDeveloperOnly: z.boolean().default(false),
-  reviewRunning: z.boolean().default(false),
-  reviewRequestedAt: isoTimestamp.nullable().default(null),
-  days: z.array(learningDay),
-  reviews: z.array(
-    z.object({
-      id: z.uuid(),
-      kind: z.literal("work"),
-      state: z.string(),
-      modelId: z.string(),
-      rubric: z.string(),
-      reason: z.string().nullable(),
-      createdAt: isoTimestamp,
-      completedAt: isoTimestamp.nullable(),
-      result: learningResult.nullable(),
-      cases: z.array(learningCase),
-    }),
-  ),
-  proposals: z.array(
-    z.object({
-      id: z.uuid(),
-      reviewId: z.uuid(),
-      content: learningProposal,
-      state: z.enum(["proposed", "dismissed", "ticket-created", "applied"]),
-      ticketId: z.uuid().nullable(),
-      private: z.boolean(),
-      editDigest: z.string().nullable().optional(),
-      canApply: z.boolean().optional(),
-      applyBlockedReason: z.string().nullable().optional(),
-      targetScope: targetScopeEnum.nullable().optional(),
-      requiresPrivateRelease: z.boolean().optional(),
-      targetLabel: z.string().nullable().optional(),
-    }),
-  ),
-  applications: z
-    .array(
-      z.object({
-        id: z.uuid(),
-        proposalId: z.uuid(),
-        target: learningTarget,
-        title: z.string(),
-        edit: learningEdit,
-        appliedRevisionId: z.uuid(),
-        appliedVersion: posInt,
-        state: z.enum(["applied", "reverted"]),
-        canRevert: z.boolean().optional(),
-        createdAt: isoTimestamp,
-        revertedAt: isoTimestamp.nullable(),
-        targetLabel: z.string().nullable().optional(),
-        targetScope: targetScopeEnum.nullable().optional(),
-        subsequent: z
-          .object({
-            sampled: nonNegInt,
-            reviewed: nonNegInt,
-            problems: nonNegInt,
-            cases: z
-              .array(
-                z.object({
-                  source: learningCase,
-                  reviewId: z.uuid().nullable(),
-                  verdict: learningVerdictCase.nullable(),
-                }),
-              )
-              .max(3)
-              .default([]),
-          })
-          .default({ sampled: 0, reviewed: 0, problems: 0, cases: [] }),
-      }),
-    )
-    .default([]),
-});
+type LearningTargetScope = z.infer<typeof targetScopeEnum>;
 
-export type LearningView = z.infer<typeof learningView>;
+export type LearningView = {
+  projectId: string | null;
+  scope: LearningScope;
+  detailScope: "kabiro" | "project" | "own";
+  enabled: boolean;
+  parentEnabled: boolean;
+  canManage: boolean;
+  version: number;
+  waiting: number;
+  waitingSince: string | null;
+  waitingDeveloperOnly: boolean;
+  reviewRunning: boolean;
+  reviewRequestedAt: string | null;
+  days: LearningDay[];
+  reviews: Array<{
+    id: string;
+    kind: "work";
+    state: string;
+    modelId: string;
+    rubric: string;
+    reason: string | null;
+    createdAt: string;
+    completedAt: string | null;
+    result: LearningResult | null;
+    cases: LearningCase[];
+  }>;
+  proposals: Array<{
+    id: string;
+    reviewId: string;
+    content: LearningProposal;
+    state: "proposed" | "dismissed" | "ticket-created" | "applied";
+    ticketId: string | null;
+    private: boolean;
+    editDigest?: string | null;
+    canApply?: boolean;
+    applyBlockedReason?: string | null;
+    targetScope?: LearningTargetScope | null;
+    requiresPrivateRelease?: boolean;
+    targetLabel?: string | null;
+  }>;
+  applications: Array<{
+    id: string;
+    proposalId: string;
+    target: LearningTarget;
+    title: string;
+    edit: LearningEdit;
+    appliedRevisionId: string;
+    appliedVersion: number;
+    state: "applied" | "reverted";
+    canRevert?: boolean;
+    createdAt: string;
+    revertedAt: string | null;
+    targetLabel?: string | null;
+    targetScope?: LearningTargetScope | null;
+    subsequent: {
+      sampled: number;
+      reviewed: number;
+      problems: number;
+      cases: Array<{
+        source: LearningCase;
+        reviewId: string | null;
+        verdict: LearningVerdictCase | null;
+      }>;
+    };
+  }>;
+};

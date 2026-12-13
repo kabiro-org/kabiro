@@ -25,7 +25,7 @@ import { CommandError } from "../../shared/command-error";
 import type { AgentTurnRecord } from "../agent/turn-record";
 import type { ConversationEntry } from "../conversations/api";
 import type { LearningSourceArtifact } from "../learning/api";
-import { readResearch, searchResearch } from "./research-service";
+import { createGuardedToolReader, readResearch, searchResearch } from "./research-service";
 import type { ProjectKnowledgeTools, ProjectTurnExecutionDeps } from "./turn-admission";
 
 const inspectSystemInput = z.object({}).strict();
@@ -48,14 +48,7 @@ function projectStudioTools(
     signal: AbortSignal;
   },
 ): MCPSourceTool[] {
-  const guarded = async <T>(read: () => Promise<T>) => {
-    scope.signal.throwIfAborted();
-    await scope.authorize();
-    const result = await read();
-    scope.signal.throwIfAborted();
-    await scope.authorize();
-    return { content: JSON.stringify(result).slice(0, 6_000), isError: false };
-  };
+  const guarded = createGuardedToolReader(scope, 6_000);
 
   return [
     {
@@ -280,16 +273,22 @@ async function recordLoadedSkills(
   token: string,
   revisionIDs: string[],
 ) {
-  const owned = await deps.turns.validateExecution(ownerID, token, async (tx) => {
-    for (const revisionID of revisionIDs) {
-      await drizzleTransaction(tx)
-        .update(agentTurn)
-        .set({
-          meta: expression`CASE WHEN COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb) ? ${revisionID} THEN ${agentTurn.meta} ELSE jsonb_set(${agentTurn.meta}, '{loadedSkillRevisionIds}', COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb) || to_jsonb(${revisionID}::text), true) END`,
-        })
-        .where(eq(agentTurn.id, ownerID));
-    }
-  });
+  const uniqueIDs = [...new Set(revisionIDs)];
+  const owned = await deps.turns.validateExecution(
+    ownerID,
+    token,
+    uniqueIDs.length
+      ? async (tx) => {
+          const existing = expression`COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb)`;
+          await drizzleTransaction(tx)
+            .update(agentTurn)
+            .set({
+              meta: expression`jsonb_set(${agentTurn.meta}, '{loadedSkillRevisionIds}', ${existing} || COALESCE((SELECT jsonb_agg(to_jsonb(id) ORDER BY ord) FROM jsonb_array_elements_text(${JSON.stringify(uniqueIDs)}::jsonb) WITH ORDINALITY AS incoming(id, ord) WHERE NOT (${existing} ? incoming.id)), '[]'::jsonb), true)`,
+            })
+            .where(eq(agentTurn.id, ownerID));
+        }
+      : undefined,
+  );
   if (!owned) throw new CommandError("conflict", "The Agent no longer owns this Skill load");
 }
 
@@ -343,6 +342,7 @@ export async function assembleTurnTools(
   authorizeExecution: () => Promise<void>,
   state: TurnObservationState,
   technicalPlanning?: TechnicalPlanningBase,
+  canDevelop?: boolean,
 ) {
   const { database, access } = deps;
   const attachmentTools = createAttachmentTools(database);
@@ -372,32 +372,43 @@ export async function assembleTurnTools(
         body: result.body,
         truncated: result.truncated || (offset ?? 0) > 0,
       });
-    await attachmentTools.discover(
-      owner.id,
-      token,
-      (result.attachments ?? []).map((attachmentId) => attachmentURL(attachmentId)).join("\n"),
-    );
+    if (result.attachments?.length) {
+      await attachmentTools.discover(
+        owner.id,
+        token,
+        result.attachments.map((attachmentId) => attachmentURL(attachmentId)).join("\n"),
+      );
+    }
     return result;
   };
 
-  const kabiroMCP = await connectKabiroMCP({
-    database,
-    turn: owner,
-    ownerToken: token,
-    signal,
-    authorize: authorizeExecution,
-    canDevelop: () => access.canDevelop(command.createdBy, command.projectId),
-    requireDevelopment: () => access.requireDevelopment(command.createdBy, command.projectId),
-    ...(deps.coordinator ? { coordinator: deps.coordinator } : {}),
-    created: (id) => state.projectSources.add(`ticket:${id}`),
-    observedTicket: (id) => state.projectSources.add(`ticket:${id}`),
-    search: ({ query, source }) => observedSearch(query, source),
-    read: ({ source, id, offset, expectedVersion }) =>
-      observedRead(source, id, offset, expectedVersion),
-  });
-
+  let kabiroMCP: Awaited<ReturnType<typeof connectKabiroMCP>> | undefined;
   try {
-    const canInspectStudio = await access.canDevelop(command.createdBy, command.projectId);
+    const [mcpClient, canInspectStudio, attachmentContext, mcpTools] = await Promise.all([
+      connectKabiroMCP({
+        database,
+        turn: owner,
+        ownerToken: token,
+        signal,
+        authorize: authorizeExecution,
+        canDevelop: () => access.canDevelop(command.createdBy, command.projectId),
+        requireDevelopment: () => access.requireDevelopment(command.createdBy, command.projectId),
+        ...(deps.coordinator ? { coordinator: deps.coordinator } : {}),
+        created: (id) => state.projectSources.add(`ticket:${id}`),
+        observedTicket: (id) => state.projectSources.add(`ticket:${id}`),
+        search: ({ query, source }) => observedSearch(query, source),
+        read: ({ source, id, offset, expectedVersion }) =>
+          observedRead(source, id, offset, expectedVersion),
+      }).then((client) => {
+        kabiroMCP = client;
+        return client;
+      }),
+      canDevelop !== undefined
+        ? Promise.resolve(canDevelop)
+        : access.canDevelop(command.createdBy, command.projectId),
+      database.client.begin((tx) => attachmentContextIn(tx, owner.id)),
+      resolveMcpTools(deps, owner.id, token, command, signal),
+    ]);
     const canReadCode = deps.knowledge !== undefined && canInspectStudio;
     const studioTools = canInspectStudio
       ? projectStudioTools(database, {
@@ -409,13 +420,9 @@ export async function assembleTurnTools(
           signal,
         })
       : [];
-    const attachmentContext = await database.client.begin((tx) =>
-      attachmentContextIn(tx, owner.id),
-    );
-    const mcpTools = await resolveMcpTools(deps, owner.id, token, command, signal);
 
     return {
-      kabiroTools: [...kabiroMCP.tools, ...studioTools],
+      kabiroTools: [...mcpClient.tools, ...studioTools],
       attachmentContext,
       attachmentRead: async (call: z.infer<typeof attachmentToolCallInput>) => {
         const result = await attachmentTools.call(owner.id, token, call);
@@ -434,10 +441,10 @@ export async function assembleTurnTools(
           ? { code: buildCodeResearch(deps, deps.knowledge, command, technicalPlanning, state) }
           : {}),
       },
-      close: () => kabiroMCP.close(),
+      close: () => mcpClient.close(),
     };
   } catch (cause) {
-    await kabiroMCP.close();
+    await kabiroMCP?.close();
     throw cause;
   }
 }

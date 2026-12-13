@@ -1,13 +1,11 @@
 package protocol
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -25,17 +23,15 @@ var (
 )
 
 type Assignment struct {
-	Version               int    `json:"version"`
-	RuntimeAttemptID      string `json:"runtimeAttemptId"`
-	Generation            uint64 `json:"generation"`
-	WorkspaceFolder       string `json:"workspaceFolder"`
-	RemoteWorkspaceFolder string `json:"remoteWorkspaceFolder"`
+	Version          int    `json:"version"`
+	RuntimeAttemptID string `json:"runtimeAttemptId"`
+	Generation       uint64 `json:"generation"`
+	WorkspaceFolder  string `json:"workspaceFolder"`
 	// Observed native Work checkout root, which may contain the selected
 	// Workspace folder.
 	CheckoutFolder     string            `json:"checkoutFolder,omitempty"`
 	RepositoryURL      string            `json:"repositoryUrl"`
 	RepositoryIdentity string            `json:"repositoryIdentity"`
-	PreserveWorkspace  bool              `json:"preserveWorkspace"`
 	Revision           string            `json:"revision"`
 	ActorTemplatePath  string            `json:"actorTemplatePath"`
 	ControlURL         string            `json:"controlUrl"`
@@ -75,27 +71,15 @@ type Channel struct {
 }
 
 type Process struct {
-	Name    string            `json:"name"`
-	Label   string            `json:"label,omitempty"`
-	Command []string          `json:"command"`
-	Env     map[string]string `json:"env,omitempty"`
+	Name      string            `json:"name"`
+	Label     string            `json:"label,omitempty"`
+	Command   []string          `json:"command"`
+	Env       map[string]string `json:"env,omitempty"`
+	AutoStart *bool             `json:"autoStart,omitempty"`
 }
 
-func ReadAssignment(path string) (Assignment, error) {
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return Assignment{}, fmt.Errorf("read assignment: %w", err)
-	}
-	var assignment Assignment
-	decoder := json.NewDecoder(strings.NewReader(string(content)))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&assignment); err != nil {
-		return Assignment{}, fmt.Errorf("decode assignment: %w", err)
-	}
-	if err := assignment.Validate(); err != nil {
-		return Assignment{}, err
-	}
-	return assignment, nil
+func (process Process) ShouldAutoStart() bool {
+	return process.AutoStart == nil || *process.AutoStart
 }
 
 func (assignment Assignment) Validate() error {
@@ -110,9 +94,6 @@ func (assignment Assignment) Validate() error {
 	}
 	if !filepath.IsAbs(assignment.WorkspaceFolder) || filepath.Clean(assignment.WorkspaceFolder) != assignment.WorkspaceFolder {
 		return errors.New("workspace folder must be a clean absolute path")
-	}
-	if !filepath.IsAbs(assignment.RemoteWorkspaceFolder) || filepath.Clean(assignment.RemoteWorkspaceFolder) != assignment.RemoteWorkspaceFolder {
-		return errors.New("remote workspace folder must be a clean absolute path")
 	}
 	if assignment.CheckoutFolder != "" {
 		relative, err := filepath.Rel(assignment.CheckoutFolder, assignment.WorkspaceFolder)
@@ -232,4 +213,13 @@ func (assignment Assignment) Channel(name string) (Channel, bool) {
 		}
 	}
 	return Channel{}, false
+}
+
+func (assignment Assignment) Process(name string) (Process, bool) {
+	for _, process := range assignment.Processes {
+		if process.Name == name {
+			return process, true
+		}
+	}
+	return Process{}, false
 }

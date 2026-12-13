@@ -1,15 +1,22 @@
-import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, exists, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { conversationEntry, epic, knowledgePage, ticket } from "#db/schema";
+import {
+  attachment,
+  attachmentReference,
+  conversationEntry,
+  epic,
+  knowledgePage,
+  ticket,
+} from "#db/schema";
 import { type ProjectAgentOutput, sourceCitationInput } from "#domain/conversation";
 import type { TechnicalPlanningBase, technicalPlanningBaseInput } from "#domain/requirement";
-import { readableAttachmentIn } from "../../planning/attachments/api";
 import {
   prepareTechnicalDesignRenders,
   saveTechnicalDesignIn,
 } from "../../planning/technical-design/api";
 import { renderArchitectureDiagrams } from "../../planning/technical-design/diagrams";
+import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type { AgentTurnRecord } from "../agent/turn-record";
 import {
@@ -330,58 +337,96 @@ async function validateCitations(
   const idsFor = (source: "knowledge" | "ticket" | "epic") =>
     parsed.filter((value) => value.source === source).map((value) => value.id);
 
-  const rows = await database.db
-    .select({ source: sql<string>`'knowledge'::text`, id: knowledgePage.id })
-    .from(knowledgePage)
-    .where(
-      and(
-        eq(knowledgePage.projectId, projectID),
-        eq(knowledgePage.state, "active"),
-        inArray(knowledgePage.id, idsFor("knowledge")),
-      ),
-    )
-    .unionAll(
-      database.db
-        .select({ source: sql<string>`'ticket'::text`, id: ticket.id })
-        .from(ticket)
-        .where(
-          and(
-            eq(ticket.projectId, projectID),
-            isNull(ticket.trashedAt),
-            ne(ticket.state, "cancelled"),
-            isNull(ticket.convertedToEpicId),
-            inArray(ticket.id, idsFor("ticket")),
-          ),
-        ),
-    )
-    .unionAll(
-      database.db
-        .select({ source: sql<string>`'epic'::text`, id: epic.id })
-        .from(epic)
-        .where(and(eq(epic.projectId, projectID), inArray(epic.id, idsFor("epic")))),
-    );
+  const knowledgeIDs = idsFor("knowledge");
+  const ticketIDs = idsFor("ticket");
+  const epicIDs = idsFor("epic");
+  const rows =
+    knowledgeIDs.length || ticketIDs.length || epicIDs.length
+      ? await database.db
+          .select({ source: sql<string>`'knowledge'::text`, id: knowledgePage.id })
+          .from(knowledgePage)
+          .where(
+            and(
+              eq(knowledgePage.projectId, projectID),
+              eq(knowledgePage.state, "active"),
+              inArray(knowledgePage.id, knowledgeIDs),
+            ),
+          )
+          .unionAll(
+            database.db
+              .select({ source: sql<string>`'ticket'::text`, id: ticket.id })
+              .from(ticket)
+              .where(
+                and(
+                  eq(ticket.projectId, projectID),
+                  isNull(ticket.trashedAt),
+                  ne(ticket.state, "cancelled"),
+                  isNull(ticket.convertedToEpicId),
+                  inArray(ticket.id, ticketIDs),
+                ),
+              ),
+          )
+          .unionAll(
+            database.db
+              .select({ source: sql<string>`'epic'::text`, id: epic.id })
+              .from(epic)
+              .where(and(eq(epic.projectId, projectID), inArray(epic.id, epicIDs))),
+          )
+      : [];
 
   const allowed = new Set(
     rows.map((row) => `${row.source}:${row.id}`).filter((key) => projectSources.has(key)),
   );
 
+  const attachmentCitationIDs = [
+    ...new Set(
+      parsed
+        .filter(
+          (citation) =>
+            citation.source === "attachment" && projectSources.has(`attachment:${citation.id}`),
+        )
+        .map((citation) => citation.id),
+    ),
+  ];
+  if (attachmentCitationIDs.length) {
+    const readyAttachments = await database.client.begin(async (tx) => {
+      await projectAuthorityIn(tx, userID, projectID);
+      const db = drizzleTransaction(tx);
+      return db
+        .select({ id: attachment.id })
+        .from(attachment)
+        .where(
+          and(
+            eq(attachment.projectId, projectID),
+            eq(attachment.state, "ready"),
+            inArray(attachment.id, attachmentCitationIDs),
+            or(
+              eq(attachment.ownerId, userID),
+              exists(
+                db
+                  .select({ attachmentId: attachmentReference.attachmentId })
+                  .from(attachmentReference)
+                  .where(
+                    and(
+                      eq(attachmentReference.attachmentId, attachment.id),
+                      eq(attachmentReference.shared, true),
+                    ),
+                  ),
+              ),
+            ),
+          ),
+        );
+    });
+    for (const asset of readyAttachments) allowed.add(`attachment:${asset.id}`);
+  }
+
   for (const citation of parsed) {
-    if (citation.source === "attachment") {
-      if (!projectSources.has(`attachment:${citation.id}`)) continue;
-      const asset = await database.client.begin((tx) =>
-        readableAttachmentIn(tx, userID, citation.id),
-      );
-      if (asset.projectId === projectID && asset.state === "ready")
-        allowed.add(`attachment:${asset.id}`);
-      continue;
-    }
-    if (citation.source === "code" && citation.id === projectID) {
-      if (!knowledge || !readCodeSources.has(`${citation.commitSha}:${citation.path}`)) continue;
-      await knowledge.code(
-        projectID,
-        { commitSha: citation.commitSha, path: citation.path, startLine: 1, lineCount: 1 },
-        userID,
-      );
+    if (
+      citation.source === "code" &&
+      citation.id === projectID &&
+      knowledge &&
+      readCodeSources.has(`${citation.commitSha}:${citation.path}`)
+    ) {
       allowed.add(citationKey(citation));
     }
   }

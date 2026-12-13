@@ -1,5 +1,4 @@
 import { Agent } from "@mastra/core/agent";
-import { createScorer } from "@mastra/core/evals";
 import { z } from "zod";
 import {
   type LearningCase,
@@ -136,64 +135,42 @@ export function createWorkReviewOutput(cases: LearningCase[]) {
 }
 
 export async function reviewWorkWithModel(input: WorkReviewInput): Promise<LearningResult> {
-  const scorer = createScorer<WorkReviewInput, LearningResult>({
-    id: "kabiro-work-review-scorer",
-    name: "Kabiro Work Review",
-    description:
-      "Grades completed work cases on fulfillment, rework, and verification to propose human-reviewable improvements.",
-  })
-    .analyze(async ({ run }) => {
-      if (!run.input) throw new Error("Work review scorer requires input");
-      const { cases, modelId, connection, authorize } = run.input;
-      const output = createWorkReviewOutput(cases);
-      const signal = AbortSignal.any([run.input.signal, AbortSignal.timeout(90_000)]);
-      const usage = createMastraUsage(run.input.usage, connection.provider ?? "openai", signal);
-      const agent = new Agent({
-        id: "kabiro-work-review",
-        name: "Work review",
-        model: await nativeModel(connection, modelId),
-        durable: false,
-        ...nativeAgentPolicy,
-        instructions: workReviewInstructions,
+  const { cases, modelId, connection, authorize } = input;
+  const output = createWorkReviewOutput(cases);
+  const signal = AbortSignal.any([input.signal, AbortSignal.timeout(90_000)]);
+  const usage = createMastraUsage(input.usage, connection.provider ?? "openai", signal);
+  const agent = new Agent({
+    id: "kabiro-work-review",
+    name: "Work review",
+    model: await nativeModel(connection, modelId),
+    durable: false,
+    ...nativeAgentPolicy,
+    instructions: workReviewInstructions,
+  });
+  const mastra = getKabiroMastraRuntime().createHost({ agents: { judge: agent } });
+  await usage.begin();
+  let failed = true;
+  try {
+    const providerOptions = modelProviderOptions(connection, modelId);
+    const response = await mastra
+      .getAgent("judge")
+      .generate(JSON.stringify({ cases: output.cases }), {
+        abortSignal: signal,
+        maxSteps: 1,
+        prepareStep: nativeStepGuard({ signal, authorize, maxInputBytes: 192 * 1024 }),
+        modelSettings: { maxRetries: 0, maxOutputTokens: 6_000 },
+        ...(providerOptions ? { providerOptions } : {}),
+        structuredOutput: { schema: output.schema, jsonPromptInjection: "auto" },
+        onStepFinish: (step) => usage.onStepFinish(step),
       });
-      const mastra = getKabiroMastraRuntime().createHost({ agents: { judge: agent } });
-      await authorize();
-      await usage.begin();
-      let failed = true;
-      try {
-        const providerOptions = modelProviderOptions(connection, modelId);
-        const response = await mastra
-          .getAgent("judge")
-          .generate(JSON.stringify({ cases: output.cases }), {
-            abortSignal: signal,
-            maxSteps: 1,
-            prepareStep: nativeStepGuard({ signal, authorize, maxInputBytes: 192 * 1024 }),
-            modelSettings: { maxRetries: 0, maxOutputTokens: 6_000 },
-            ...(providerOptions ? { providerOptions } : {}),
-            structuredOutput: { schema: output.schema, jsonPromptInjection: "auto" },
-            onStepFinish: (step) => usage.onStepFinish(step),
-          });
-        signal.throwIfAborted();
-        if (response.error) throw response.error;
-        const result = output.parse(response.object);
-        await authorize();
-        failed = false;
-        return result;
-      } finally {
-        await usage.finish(failed);
-      }
-    })
-    .generateScore(({ results }) => {
-      const graded = results.analyzeStepResult.cases;
-      return graded.length
-        ? graded.filter((item) => item.fulfillment === "supported").length / graded.length
-        : 1;
-    });
-  getKabiroMastraRuntime().createHost({ scorers: { workReview: scorer } });
-  const runResult = await scorer.run({ input, output: undefined as unknown as LearningResult });
-  if (!runResult.analyzeStepResult)
-    throw new Error("Work review scorer did not produce a structured verdict");
-  return runResult.analyzeStepResult;
+    signal.throwIfAborted();
+    if (response.error) throw response.error;
+    const result = output.parse(response.object);
+    failed = false;
+    return result;
+  } finally {
+    await usage.finish(failed);
+  }
 }
 
 export async function reviewWork(

@@ -9,7 +9,6 @@ import {
   substrateInstallationConfiguration,
 } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { nativeStarterImages } from "../../apps/kabiro/src/platform/setup/starter";
-import pins from "../../deploy/substrate/pins.json";
 import { requirePublishedRuntimeArtifacts } from "../../scripts/kabiro/artifacts";
 import {
   requireNativeForgeOrigin,
@@ -66,9 +65,9 @@ export function nativeInstallationFixture(): SubstrateInstallationConfiguration 
     kabiroCAFile: "/run/kabiro/substrate-configuration/kabiro-ca.pem",
     workloadImage: `registry.example/kabiro-runtime@sha256:${"a".repeat(64)}`,
     resources: { cpuMilli: 2000, memoryMiB: 4096 },
-    profile: pins.gvisor.version as SubstrateInstallationConfiguration["profile"],
+    profile: "microvm-default",
     runtime: {
-      sandboxClass: "gvisor",
+      sandboxClass: "microvm",
       version: {
         schemaVersion: "v1",
         attributes: [
@@ -78,7 +77,7 @@ export function nativeInstallationFixture(): SubstrateInstallationConfiguration 
       },
     },
     workerSelector: {
-      "kabiro.runtime/profile": pins.gvisor.version,
+      "kabiro.runtime/profile": "microvm-default",
       "kabiro.dev/deployment": "native-proof",
     },
     egressHosts: ["git.example"],

@@ -11,8 +11,6 @@ export const voiceDe: MatchingTranslations<typeof voiceEn> = {
   titleCluster: "Mit Server-Spracherkennung diktieren",
   titleBrowser: "Mit Browser-Spracheingabe diktieren",
   cancelTitle: "Abbrechen (Esc)",
-  doneTitle: "Fertig",
-  connecting: "Verbindet…",
   transcribing: "Transkribiert…",
   slashLabel: "Per Sprache diktieren",
   contextHintDefault: "Softwareentwicklung, Tickets, Code, UI, API, QA",

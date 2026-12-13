@@ -19,7 +19,6 @@ import {
   type SkillLibraryView,
   type SkillRevision,
   skillChoiceInput,
-  skillChoiceView,
   skillContentInput,
   skillLibrarySaveInput,
   skillRevisionInput,
@@ -43,25 +42,6 @@ import { repositorySkillImportInput, skillImportInput } from "./commands";
 import { starterSkills } from "./starters";
 
 const NIL_UUID = "00000000-0000-0000-0000-000000000000";
-const MAX_LIBRARY_REVISIONS = 10;
-
-function appendLibraryRevision(
-  existing: readonly LibraryRevisionRecord[],
-  nextRevision: LibraryRevisionRecord,
-  choices: Readonly<Record<string, LibraryChoiceRecord>>,
-  connectionRevisionId?: string | null,
-): LibraryRevisionRecord[] {
-  const combined = [...existing, nextRevision];
-  if (combined.length <= MAX_LIBRARY_REVISIONS) return combined;
-  const pinnedIds = new Set<string>();
-  for (const choice of Object.values(choices)) {
-    if (choice.revisionId && choice.state !== "inherit") pinnedIds.add(choice.revisionId);
-  }
-  if (connectionRevisionId) pinnedIds.add(connectionRevisionId);
-  const sorted = [...combined].sort((a, b) => a.revision - b.revision);
-  const latestIds = new Set(sorted.slice(-MAX_LIBRARY_REVISIONS).map((rev) => rev.id));
-  return sorted.filter((rev) => latestIds.has(rev.id) || pinnedIds.has(rev.id));
-}
 
 type SkillLibraryRecord = {
   id: string;
@@ -79,11 +59,10 @@ type SkillCapabilities = {
 };
 
 export const skillRevisionColumns = {
-  id: expression<string>`rev.value->>'id'`,
-  revision: expression<number>`(rev.value->>'revision')::int`,
-  content: expression<unknown>`rev.value->'content'`,
-  digest: expression<string>`rev.value->>'contentDigest'`,
-  published: expression<boolean>`COALESCE((rev.value->>'published')::boolean, true)`,
+  id: expression<string>`${libraryItem.revisions}->0->>'id'`,
+  revision: expression<number>`(${libraryItem.revisions}->0->>'revision')::int`,
+  content: expression<unknown>`${libraryItem.revisions}->0->'content'`,
+  digest: expression<string>`${libraryItem.revisions}->0->>'contentDigest'`,
 };
 
 export function hashSkillContent(content: SkillContent) {
@@ -138,7 +117,6 @@ export async function parseSkillRevisionRow(
     revision: number;
     content: unknown;
     digest: string;
-    published: boolean;
   },
   options?: { objects?: PrivateObjects },
 ): Promise<SkillRevision> {
@@ -203,7 +181,7 @@ async function listSkillLibrariesIn(sql: DatabaseTransaction) {
 function sharedTurnSkillExists(
   db: ReturnType<typeof drizzleTransaction>,
   projectId: string | undefined,
-  revisionIdExpr = expression`rev.value->>'id'`,
+  revisionIdExpr = expression`${libraryItem.revisions}->0->>'id'`,
 ) {
   return exists(
     db
@@ -227,11 +205,10 @@ async function writeSkillRevisionIn(
   content: SkillContent,
   userId: string,
   storedContent: Record<string, unknown> = content,
-  copiedFrom?: string,
 ) {
   const digest = hashSkillContent(content);
   const db = drizzleTransaction(sql);
-  const existing = library.revisions.find((rev) => rev.id === revisionId);
+  const existing = library.revisions[0]?.id === revisionId ? library.revisions[0] : undefined;
   if (existing) {
     if (
       existing.contentDigest !== digest ||
@@ -261,19 +238,14 @@ async function writeSkillRevisionIn(
     revision: expected + 1,
     content: storedContent,
     contentDigest: digest,
-    published: true,
-    publishedUpdatedBy: userId,
-    publishedUpdatedAt: now,
-    ...(copiedFrom ? { copiedFrom } : {}),
     createdBy: userId,
     createdAt: now,
   };
-  const nextRevisions = appendLibraryRevision(library.revisions, nextRevision, library.choices);
   const [updated] = await db
     .update(libraryItem)
     .set({
       latestRevision: expected + 1,
-      revisions: nextRevisions,
+      revisions: [nextRevision],
     })
     .where(
       and(
@@ -349,9 +321,6 @@ async function seedStarterSkillsIn(
       revision: 1,
       content: storedContent,
       contentDigest: hashSkillContent(parsedContent),
-      published: true,
-      publishedUpdatedBy: authorId,
-      publishedUpdatedAt: now,
       createdBy: authorId,
       createdAt: now,
     };
@@ -364,8 +333,8 @@ async function seedStarterSkillsIn(
           userId: NIL_UUID,
           role,
           state: "enable",
-          revisionId: starter.revisionId,
-          version: 1,
+          revisionId: null,
+          version: 0,
           createdBy: authorId,
           createdAt: now,
           updatedAt: now,
@@ -405,50 +374,28 @@ async function viewSkillLibraryIn(
     "skill",
     visible.map((item) => item.id),
   );
-  const db = drizzleTransaction(sql);
   const targetContextId = projectId ?? NIL_UUID;
   const choices = visible.flatMap((library) =>
     Object.values(library.choices)
       .filter(
         (choice) =>
-          choice.revisionId !== null &&
-          (choice.scope === "system" ||
-            (choice.contextId === targetContextId &&
-              (choice.scope === "project" ||
-                (choice.scope === "personal" && choice.userId === userId)))),
+          choice.scope === "system" ||
+          (choice.contextId === targetContextId &&
+            (choice.scope === "project" ||
+              (choice.scope === "personal" && choice.userId === userId))),
       )
-      .map((choice) =>
-        skillChoiceView.parse({
-          libraryId: library.id,
-          scope: choice.scope,
-          role: choice.role,
-          state: choice.state,
-          revisionId: choice.revisionId,
-          version: choice.version,
-        }),
-      ),
+      .map((choice) => ({
+        libraryId: library.id,
+        scope: choice.scope,
+        role: choice.role,
+        state: choice.state,
+      })),
   );
-  const sharedVersionRows = await db
-    .selectDistinct(skillRevisionColumns)
-    .from(libraryItem)
-    .innerJoin(
-      expression`LATERAL jsonb_array_elements(${libraryItem.revisions}) rev(value)`,
-      expression`true`,
-    )
-    .where(
-      and(
-        eq(libraryItem.kind, "skill"),
-        eq(libraryItem.scope, "personal"),
-        ne(libraryItem.ownerId, userId),
-        sharedTurnSkillExists(db, projectId),
-      ),
-    )
-    .limit(100);
-  const [sharedVersions, entries] = await Promise.all([
-    Promise.all(sharedVersionRows.map((row) => parseSkillRevisionRow(row))),
-    Promise.all(
+  const entries = (
+    await Promise.all(
       visible.map(async (library) => {
-        const sortedRevisions = [...library.revisions].sort((a, b) => b.revision - a.revision);
+        const latest = library.revisions[0];
+        if (!latest) return null;
         return {
           id: library.id,
           scope: library.scope,
@@ -459,24 +406,18 @@ async function viewSkillLibraryIn(
             library.ownerId === userId ||
             (library.scope === "system" && access.canManageSystem) ||
             (library.scope === "project" && access.canManageProject),
-          revisions: await Promise.all(
-            sortedRevisions.map((rev) =>
-              parseSkillRevisionRow({
-                id: rev.id,
-                revision: rev.revision,
-                content: rev.content,
-                digest: rev.contentDigest,
-                published: rev.published ?? true,
-              }),
-            ),
-          ),
+          current: await parseSkillRevisionRow({
+            id: latest.id,
+            revision: latest.revision,
+            content: latest.content,
+            digest: latest.contentDigest,
+          }),
         };
       }),
-    ),
-  ]);
+    )
+  ).filter((entry): entry is NonNullable<typeof entry> => entry !== null);
   return {
     ...access,
-    sharedVersions,
     choices,
     entries,
   };
@@ -493,15 +434,10 @@ async function inspectSkillRevisionIn(
   const [row] = await db
     .select(skillRevisionColumns)
     .from(libraryItem)
-    .innerJoin(
-      expression`LATERAL jsonb_array_elements(${libraryItem.revisions}) rev(value)`,
-      expression`true`,
-    )
     .where(
       and(
         eq(libraryItem.kind, "skill"),
-        expression`${libraryItem.revisions} @> ${JSON.stringify([{ id: revisionId }])}::jsonb`,
-        expression`rev.value->>'id' = ${revisionId}`,
+        expression`${libraryItem.revisions}->0->>'id' = ${revisionId}`,
         or(
           eq(libraryItem.scope, "system"),
           eq(libraryItem.ownerId, userId),
@@ -634,10 +570,8 @@ async function chooseSkillIn(sql: DatabaseTransaction, value: unknown, userId: s
   const required = resolveLibraryChoice(parents, entry.id, input.role);
   if (required?.state === "required")
     throw new CommandError("conflict", "This skill is required by an inherited rule");
-  const revisionId = input.revisionId ?? entry.revisions[0]?.id;
-  const revision = entry.revisions.find((item) => item.id === revisionId);
-  if (!revision?.published || !revision.content.roles.includes(input.role))
-    throw new CommandError("conflict", "Select an available version for this role");
+  if (!entry.current.content.roles.includes(input.role))
+    throw new CommandError("conflict", "Select an available role for this skill");
   const context = input.scope === "system" ? NIL_UUID : (input.projectId ?? NIL_UUID);
   const owner = input.scope === "personal" ? userId : NIL_UUID;
   const key = libraryChoiceKey(input.scope, context, owner, input.role);
@@ -648,13 +582,17 @@ async function chooseSkillIn(sql: DatabaseTransaction, value: unknown, userId: s
     .where(and(eq(libraryItem.kind, "skill"), eq(libraryItem.id, entry.id)))
     .for("update");
   if (!locked) throw new CommandError("not-found", "Skill is unavailable at this scope");
+  if (input.state === "inherit") {
+    await db
+      .update(libraryItem)
+      .set({
+        choices: expression`${libraryItem.choices} - ${key}::text`,
+      })
+      .where(and(eq(libraryItem.kind, "skill"), eq(libraryItem.id, entry.id)));
+    return { saved: true };
+  }
   const choicesMap = (locked.choices ?? {}) as Record<string, LibraryChoiceRecord>;
   const current = choicesMap[key];
-  if ((current?.version ?? 0) !== input.expectedVersion)
-    throw new CommandError("conflict", "Skill choices changed elsewhere. Reload before saving.");
-  // Omit redundant default "inherit" entries when no prior versioned choice exists;
-  // keep existing versioned choices so optimistic expectedVersion checks stay monotonic.
-  if (!current && input.state === "inherit") return { saved: true };
   const now = new Date().toISOString();
   const nextChoice: LibraryChoiceRecord = {
     scope: input.scope,
@@ -662,8 +600,8 @@ async function chooseSkillIn(sql: DatabaseTransaction, value: unknown, userId: s
     userId: owner,
     role: input.role,
     state: input.state,
-    revisionId: revision.id,
-    version: (current?.version ?? 0) + 1,
+    revisionId: null,
+    version: 0,
     createdBy: current?.createdBy ?? userId,
     createdAt: current?.createdAt ?? now,
     updatedAt: now,

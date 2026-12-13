@@ -15,14 +15,10 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   ideReconnectingShort: "Verbindung wird wiederhergestellt…",
 
   // Local Coding Agent (MCP)
-  localAgentMenuAction: "Lokalen Agent verbinden",
   localAgentTitle: "Lokalen Agent verbinden",
   localAgentPromptLabel: "Prompt für deinen Coding-Agent",
   localAgentCopyPrompt: "Prompt kopieren",
-  localAgentPromptCopied: "Kopiert",
   localAgentMcpUrlLabel: "MCP-Server-URL",
-  localAgentCopyUrl: "URL kopieren",
-  localAgentCopied: "Kopiert",
   localAgentMcpHint:
     "Füge diese URL in den MCP-Einstellungen deines Coding-Agents hinzu und melde dich per Kabiro-OAuth an. Keine CLI nötig.",
   localAgentSshLabel: "Remote-SSH",
@@ -50,7 +46,6 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
     "Der Assistent konnte diese Antwort nicht abschließen. Sende eine neue Nachricht für einen neuen Versuch.",
 
   // Runtime Preview Workspace
-  runtimeOpeningPreview: "Vorschau wird geöffnet…",
   runtimeNoPreview: "Für dieses Projekt ist noch keine Vorschau geöffnet.",
   runtimeReconnecting: "Verbindung unterbrochen. Verbindung zum Workspace wird wiederhergestellt…",
   runtimeMainPreviewFailed: "Die Live-App-Vorschau konnte nicht gestartet werden.",
@@ -121,7 +116,6 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   guideBadgeAutoReviewStopped: "Auto-Review gestoppt",
   guideBadgeChangesRequested: "Änderungen angefordert",
   guideBadgeCiPassedManualCheck: "CI bestanden · Manuell prüfen",
-  guideBadgeAutoReviewIncomplete: "Auto-Review unvollständig",
   guideBadgeRunningAutoReview: "Auto-Review läuft…",
   guideBadgeCiPassed: "CI bestanden",
   guideBadgeCiFailed: "CI fehlgeschlagen",
@@ -135,15 +129,12 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   guideCoreFilesCount: "{{ count }} Kern",
   guideTestAndGeneratedCount: "{{ count }} Test & generiert",
   guideOpenCiLogsTip: "CI-Logs öffnen",
-  guideViewCiLogs: "CI-Logs ansehen",
   guideOpenPullRequestTip: "Pull Request in Git öffnen",
   guidePullRequest: "Pull Request",
   guidePullRequestNumber: "PR #{{ number }}",
-  guideAcceptanceCriteria: "Akzeptanzkriterien",
   guideEvidence: "Details",
   guideFindingsHeading: "Hinweise ({{ count }})",
   guideFilterFindingsAria: "Hinweise filtern",
-  guideFilterAll: "Alle",
   guideFilterBlocking: "Blockierend ({{ count }})",
   guideFilterAdvisory: "Hinweis ({{ count }})",
   guideFilterCore: "Kerndateien",
@@ -167,7 +158,6 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
 
   // Review Feedback Item
   feedbackStatusReadyToRecheck: "Bereit zur Nachprüfung",
-  feedbackStatusResolved: "Erledigt",
   feedbackStatusRevisionRunning: "Wird überarbeitet",
   feedbackStatusRevisionSent: "Zur Überarbeitung gesendet",
   feedbackStatusRevisionRetry: "Erneut anfordern",
@@ -212,26 +202,13 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   reviewStageFullscreen: "Vollbild",
   reviewStageExit: "Beenden",
   reviewInlineGeneralPlaceholder: "Allgemeines Feedback schreiben… (Enter zum Senden)",
-  reviewRequestingRevisionOne: "Änderungen werden angefordert ({{ count }})…",
-  reviewRequestingRevisionOther: "Änderungen werden angefordert ({{ count }})…",
-  reviewRequestRevisionOne: "Änderungen anfordern ({{ count }})",
-  reviewRequestRevisionOther: "Änderungen anfordern ({{ count }})",
-  reviewReviseThreadsTitleOne:
-    "{{ count }} offenen Thread zur Überarbeitung senden. Allgemeine Notizen und Threads in Nachprüfung werden nicht mitgesendet.",
-  reviewReviseThreadsTitleOther:
-    "{{ count }} offene Threads zur Überarbeitung senden. Allgemeine Notizen und Threads in Nachprüfung werden nicht mitgesendet.",
-  reviewFeedbackHeading: "Feedback",
   reviewCommentOnPreviewHeading: "Vorschau kommentieren",
-  reviewHeading: "Review",
   reviewNoOpenThreads: "Keine offenen Threads",
   reviewOpenThreadsBlockOne: "{{ count }} offener Thread blockiert die Veröffentlichung",
   reviewOpenThreadsBlockOther: "{{ count }} offene Threads blockieren die Veröffentlichung",
   reviewOpenLivePreview: "Live-Vorschau öffnen",
-  reviewAddFeedback: "Feedback geben",
   reviewReloadBeforeFeedback: "Lade das Review neu, bevor du Feedback gibst.",
   reviewWaitBeforeFeedback: "Warte kurz, bis das Review geladen ist.",
-  reviewRetryCorrection: "Änderungsanfrage erneut senden",
-  reviewRetrySave: "Erneut speichern",
   reviewFeedbackUnavailable: "Dieses Feedback ist nicht mehr verfügbar.",
   reviewNoFeedbackYet:
     "Noch kein Feedback. Schreibe eine allgemeine Notiz oder kommentiere direkt in der Aufnahme oder Live-Vorschau.",
@@ -240,16 +217,8 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
     "Review konnte nicht geladen werden. Lade es neu, um es noch einmal zu versuchen.",
   reviewReadOnly: "Dieses Review ist schreibgeschützt.",
   reviewSectionAria: "Visuelles Review",
-  reviewEarlierSaveUnconfirmed:
-    "Eine frühere Speicherung wurde nicht bestätigt. Prüfe das aktuelle Review und versuche genau diese Anfrage erneut. Es startet keine Arbeit automatisch.",
-  reviewSavedRequestCorrupt:
-    "Eine gespeicherte Review-Anfrage konnte nicht wiederhergestellt werden. Prüfe den Verlauf, bevor du eine neue Änderung anforderst.",
   reviewSaveFailedRetry:
     "Review konnte nicht gespeichert werden. Versuche denselben Vorgang erneut.",
-  reviewOtherViewUnconfirmed:
-    "In einer anderen Review-Ansicht gibt es eine unbestätigte Anfrage. Prüfe und wiederhole sie dort, bevor du neues Feedback speicherst.",
-  reviewCheckUnconfirmedFirst:
-    "Prüfe zuerst die unbestätigte Anfrage. Nur ihr gezielter erneuter Versuch kann sie absenden.",
   reviewFeedbackSavedNotice: "Gespeichert. Es wurde noch keine Agent-Arbeit gestartet.",
   reviewRevisionRequestedNotice:
     "Änderungen angefordert. Die Threads bleiben für deine Nachprüfung offen.",
@@ -288,8 +257,6 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   recordingClickToPin: "Klicke auf eine beliebige Stelle im Bild, um einen Kommentar anzuheften",
   recordingChaptersAria: "QA-Kapitel",
   recordingScenarioStatusPassed: "Bestanden",
-  recordingScenarioStatusFailed: "Fehlgeschlagen",
-  recordingScenarioStatusUnverified: "Manuell prüfen",
   recordingScenarioStatusInProgress: "In Bearbeitung",
   recordingCheckManually: "Manuell prüfen",
   recordingFailedPrefix: "Fehlgeschlagen:",

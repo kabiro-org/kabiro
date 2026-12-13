@@ -38,7 +38,13 @@ import {
   hasProjectDevelopmentAuthorityIn,
   monitoringAuthorityIn,
 } from "./authority";
-import { MonitoringDiagnosisError } from "./diagnosis";
+
+class MonitoringDiagnosisError extends Error {
+  constructor() {
+    super("Diagnosis did not establish the monitoring incident and exact application source");
+    this.name = "MonitoringDiagnosisError";
+  }
+}
 
 export type Database = ReturnType<typeof createDatabase>;
 export type TransactionDb = ReturnType<typeof drizzleTransaction>;
@@ -185,7 +191,7 @@ function createIncidentLease(
       .finally(() => {
         renewal = undefined;
       });
-  }, 15_000);
+  }, 45_000);
   renewalTimer.unref();
   return {
     authorize,
@@ -207,6 +213,7 @@ type DiagnosisDeps = {
 };
 
 type AdmittedDiagnosis = {
+  authority: Awaited<ReturnType<typeof monitoringAuthorityIn>>;
   modelId: string;
   reference: Awaited<ReturnType<ReturnType<typeof createModelConnections>["reference"]>>;
   skillAssignment: z.infer<typeof inputSkillAssignment>;
@@ -396,7 +403,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
           { projectId: incident.projectId, scope: "system" },
           { projectId: incident.projectId, scope: "inputs" },
         ]);
-        return { modelId, reference, skillAssignment };
+        return { authority, modelId, reference, skillAssignment };
       });
     } catch (cause) {
       if (cause instanceof CommandError) {
@@ -407,25 +414,6 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
       }
       throw cause;
     }
-  }
-
-  async function recordObservation(
-    incidentId: string,
-    token: string,
-    value: { kind: string; digest: string; path?: string; commitSha?: string },
-  ) {
-    await database.client.begin(async (sql) => {
-      const db = drizzleTransaction(sql);
-      await monitoringAuthorityIn(database, sql, incidentId);
-      if (!/^[a-f0-9]{64}$/.test(value.digest))
-        throw new CommandError("conflict", "Invalid monitoring evidence digest");
-      await requireOwnedDiagnosingIncidentIn(
-        db,
-        incidentId,
-        token,
-        "Monitoring observation lost execution ownership",
-      );
-    });
   }
 
   async function persistOutcome(incident: Incident, token: string, result: InputClarification) {
@@ -504,7 +492,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
     if (!admitted) return;
     const lease = createIncidentLease(database, incident.id, token, controller);
     try {
-      const authority = await lease.authorize();
+      const { authority } = admitted;
       const connection = admitted.reference
         ? await deps.connections.resolve(
             admitted.reference.connectionID,
@@ -536,8 +524,9 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
             provider: connection.provider ?? "openai",
             model: admitted.modelId,
           }),
-          observe: (value: { kind: string; digest: string; path?: string; commitSha?: string }) =>
-            recordObservation(incident.id, token, value),
+          observe: async () => {
+            await lease.authorize();
+          },
         }),
       );
       await lease.authorize();

@@ -1,5 +1,6 @@
 import { type SQL, sql } from "drizzle-orm";
 import type postgres from "postgres";
+import { drizzleTransaction } from "./client";
 
 export const INVALIDATION_CHANNEL = "kabiro_read_invalidation";
 export const SYSTEM_PROJECT_ID = "00000000-0000-0000-0000-000000000000";
@@ -54,6 +55,12 @@ function serializeEvent(event: InvalidationEvent): string | null {
   });
 }
 
+function executeTarget(target: InvalidationTarget, query: SQL) {
+  return typeof target === "function"
+    ? drizzleTransaction(target as postgres.Sql).execute(query)
+    : target.execute(query);
+}
+
 /**
  * Emit deduplicated, transaction-scoped `pg_notify('kabiro_read_invalidation', ...)`
  * notifications. PostgreSQL buffers NOTIFY in memory and delivers only on COMMIT
@@ -71,13 +78,9 @@ export async function notifyInvalidation(
     if (serialized) unique.add(serialized);
   }
   if (unique.size === 0) return;
-  const payloads = [...unique];
-  if (typeof target === "function") {
-    await target`SELECT pg_notify(${INVALIDATION_CHANNEL}, p) FROM unnest(${payloads}::text[]) AS p`;
-    return;
-  }
-  const items = payloads.map((payload) => sql`${payload}`);
-  await target.execute(
+  const items = [...unique].map((payload) => sql`${payload}`);
+  await executeTarget(
+    target,
     sql`SELECT pg_notify(${INVALIDATION_CHANNEL}, p) FROM unnest(ARRAY[${sql.join(items, sql`, `)}]::text[]) AS p`,
   );
 }
@@ -94,8 +97,10 @@ export async function notifyUserInboxInvalidation(
   if (!userId) return;
   const includeAuth = options?.includeAuth === true;
   const audiences = options?.includeShared ? [userId, "shared"] : [userId];
-  if (typeof target === "function") {
-    await target`
+  const audienceItems = audiences.map((audience) => sql`${audience}`);
+  await executeTarget(
+    target,
+    sql`
       SELECT pg_notify(${INVALIDATION_CHANNEL}, payload)
       FROM (
         SELECT json_build_object('kind', 'auth', 'userId', ${userId}::uuid)::text AS payload
@@ -103,7 +108,7 @@ export async function notifyUserInboxInvalidation(
         UNION ALL
         SELECT json_build_object('projectId', p.id, 'scope', 'inbox', 'resourceId', p.id, 'audience', a)::text
         FROM kabiro.project p
-        CROSS JOIN unnest(${audiences}::text[]) AS a
+        CROSS JOIN unnest(ARRAY[${sql.join(audienceItems, sql`, `)}]::text[]) AS a
         WHERE EXISTS (
           SELECT 1 FROM kabiro.project_membership m
           WHERE m.project_id = p.id AND m.user_id = ${userId}::uuid
@@ -112,28 +117,8 @@ export async function notifyUserInboxInvalidation(
           WHERE aa.user_id = ${userId}::uuid AND aa.administrator_since IS NOT NULL
         )
       ) AS notifications
-    `;
-    return;
-  }
-  const audienceItems = audiences.map((audience) => sql`${audience}`);
-  await target.execute(sql`
-    SELECT pg_notify(${INVALIDATION_CHANNEL}, payload)
-    FROM (
-      SELECT json_build_object('kind', 'auth', 'userId', ${userId}::uuid)::text AS payload
-      WHERE ${includeAuth}::boolean
-      UNION ALL
-      SELECT json_build_object('projectId', p.id, 'scope', 'inbox', 'resourceId', p.id, 'audience', a)::text
-      FROM kabiro.project p
-      CROSS JOIN unnest(ARRAY[${sql.join(audienceItems, sql`, `)}]::text[]) AS a
-      WHERE EXISTS (
-        SELECT 1 FROM kabiro.project_membership m
-        WHERE m.project_id = p.id AND m.user_id = ${userId}::uuid
-      ) OR EXISTS (
-        SELECT 1 FROM kabiro.account_access aa
-        WHERE aa.user_id = ${userId}::uuid AND aa.administrator_since IS NOT NULL
-      )
-    ) AS notifications
-  `);
+    `,
+  );
 }
 
 /**
@@ -146,8 +131,9 @@ export async function notifyPersonalWorkspaceInvalidation(
 ): Promise<void> {
   if ("workspaceId" in selector) {
     if (!selector.workspaceId) return;
-    if (typeof target === "function") {
-      await target`
+    await executeTarget(
+      target,
+      sql`
         SELECT pg_notify(
           ${INVALIDATION_CHANNEL},
           json_build_object('projectId', w.project_id, 'scope', 'personal-coding', 'resourceId', w.id, 'audience', w.owner_user_id::text)::text
@@ -156,24 +142,14 @@ export async function notifyPersonalWorkspaceInvalidation(
         WHERE w.id = ${selector.workspaceId}::uuid
           AND w.kind = 'personal'
           AND w.owner_user_id IS NOT NULL
-      `;
-      return;
-    }
-    await target.execute(sql`
-      SELECT pg_notify(
-        ${INVALIDATION_CHANNEL},
-        json_build_object('projectId', w.project_id, 'scope', 'personal-coding', 'resourceId', w.id, 'audience', w.owner_user_id::text)::text
-      )
-      FROM kabiro.development_workspace w
-      WHERE w.id = ${selector.workspaceId}::uuid
-        AND w.kind = 'personal'
-        AND w.owner_user_id IS NOT NULL
-    `);
+      `,
+    );
     return;
   }
   if (!selector.attemptId) return;
-  if (typeof target === "function") {
-    await target`
+  await executeTarget(
+    target,
+    sql`
       SELECT pg_notify(
         ${INVALIDATION_CHANNEL},
         json_build_object('projectId', w.project_id, 'scope', 'personal-coding', 'resourceId', w.id, 'audience', w.owner_user_id::text)::text
@@ -183,20 +159,8 @@ export async function notifyPersonalWorkspaceInvalidation(
       WHERE a.id = ${selector.attemptId}::uuid
         AND w.kind = 'personal'
         AND w.owner_user_id IS NOT NULL
-    `;
-    return;
-  }
-  await target.execute(sql`
-    SELECT pg_notify(
-      ${INVALIDATION_CHANNEL},
-      json_build_object('projectId', w.project_id, 'scope', 'personal-coding', 'resourceId', w.id, 'audience', w.owner_user_id::text)::text
-    )
-    FROM kabiro.runtime_attempt a
-    JOIN kabiro.development_workspace w ON w.id = a.workspace_id
-    WHERE a.id = ${selector.attemptId}::uuid
-      AND w.kind = 'personal'
-      AND w.owner_user_id IS NOT NULL
-  `);
+    `,
+  );
 }
 
 /**
@@ -212,8 +176,9 @@ export async function notifyChangeById(
   if (!changeId) return;
   const audience = options?.audience ?? "shared";
   const includeReleases = options?.releases === true;
-  if (typeof target === "function") {
-    await target`
+  await executeTarget(
+    target,
+    sql`
       SELECT pg_notify(${INVALIDATION_CHANNEL}, payload)
       FROM kabiro.change c
       CROSS JOIN LATERAL (
@@ -225,22 +190,8 @@ export async function notifyChangeById(
           (CASE WHEN ${includeReleases}::boolean THEN json_build_object('projectId', c.project_id, 'scope', 'releases', 'resourceId', c.project_id, 'audience', 'shared')::text END)
       ) AS v(payload)
       WHERE c.id = ${changeId}::uuid AND v.payload IS NOT NULL
-    `;
-    return;
-  }
-  await target.execute(sql`
-    SELECT pg_notify(${INVALIDATION_CHANNEL}, payload)
-    FROM kabiro.change c
-    CROSS JOIN LATERAL (
-      VALUES
-        (json_build_object('projectId', c.project_id, 'scope', 'inbox', 'resourceId', c.project_id, 'audience', ${audience}::text)::text),
-        (json_build_object('projectId', c.project_id, 'scope', 'lifecycle', 'resourceId', c.project_id, 'audience', 'shared')::text),
-        (json_build_object('projectId', c.project_id, 'scope', 'review', 'resourceId', c.id, 'audience', ${audience}::text)::text),
-        (CASE WHEN c.ticket_id IS NOT NULL THEN json_build_object('projectId', c.project_id, 'scope', 'ticket', 'resourceId', c.ticket_id, 'audience', ${audience}::text)::text END),
-        (CASE WHEN ${includeReleases}::boolean THEN json_build_object('projectId', c.project_id, 'scope', 'releases', 'resourceId', c.project_id, 'audience', 'shared')::text END)
-    ) AS v(payload)
-    WHERE c.id = ${changeId}::uuid AND v.payload IS NOT NULL
-  `);
+    `,
+  );
 }
 
 /**
@@ -253,24 +204,9 @@ export async function notifyRuntimeAttemptById(
   attemptId: string,
 ): Promise<void> {
   if (!attemptId) return;
-  const query = sql`
-    SELECT pg_notify(${INVALIDATION_CHANNEL}, payload)
-    FROM kabiro.runtime_attempt a
-    LEFT JOIN kabiro.change c ON c.id = a.change_id
-    LEFT JOIN kabiro.development_workspace w
-      ON w.id = a.workspace_id AND w.kind = 'personal' AND w.owner_user_id IS NOT NULL
-    CROSS JOIN LATERAL (
-      VALUES
-        (json_build_object('projectId', COALESCE(c.project_id, a.project_id), 'scope', 'inbox', 'resourceId', COALESCE(c.project_id, a.project_id), 'audience', 'shared')::text),
-        (json_build_object('projectId', COALESCE(c.project_id, a.project_id), 'scope', 'lifecycle', 'resourceId', COALESCE(c.project_id, a.project_id), 'audience', 'shared')::text),
-        (CASE WHEN c.ticket_id IS NOT NULL THEN json_build_object('projectId', COALESCE(c.project_id, a.project_id), 'scope', 'ticket', 'resourceId', c.ticket_id, 'audience', 'shared')::text END),
-        (CASE WHEN a.change_id IS NOT NULL THEN json_build_object('projectId', COALESCE(c.project_id, a.project_id), 'scope', 'review', 'resourceId', a.change_id, 'audience', 'shared')::text END),
-        (CASE WHEN w.id IS NOT NULL THEN json_build_object('projectId', w.project_id, 'scope', 'personal-coding', 'resourceId', w.id, 'audience', w.owner_user_id::text)::text END)
-    ) AS v(payload)
-    WHERE a.id = ${attemptId}::uuid AND v.payload IS NOT NULL
-  `;
-  if (typeof target === "function") {
-    await target`
+  await executeTarget(
+    target,
+    sql`
       SELECT pg_notify(${INVALIDATION_CHANNEL}, payload)
       FROM kabiro.runtime_attempt a
       LEFT JOIN kabiro.change c ON c.id = a.change_id
@@ -285,10 +221,8 @@ export async function notifyRuntimeAttemptById(
           (CASE WHEN w.id IS NOT NULL THEN json_build_object('projectId', w.project_id, 'scope', 'personal-coding', 'resourceId', w.id, 'audience', w.owner_user_id::text)::text END)
       ) AS v(payload)
       WHERE a.id = ${attemptId}::uuid AND v.payload IS NOT NULL
-    `;
-    return;
-  }
-  await target.execute(query);
+    `,
+  );
 }
 
 export function membershipInvalidationEvents(

@@ -1,13 +1,13 @@
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { t } from "../i18n/client";
 import { notify } from "../ui/toast";
-import type { PlanningQueryCompleteness, PlanningQueryError } from "./planning-state";
+import type { PlanningQueryError } from "./planning-state";
 import { useKabiroReadConnection, useKabiroReadStatus } from "./reads";
 
 const SYNC_TOAST_ID = "kabiro:sync-status";
 
 type QueryStatus = {
-  completeness(): PlanningQueryCompleteness;
+  loading(): boolean;
   error(): PlanningQueryError | undefined;
   retry(): void;
 };
@@ -51,7 +51,8 @@ export function PlanningSyncStatus(props: {
       };
     },
   );
-  // Automatically heal query/read state whenever the SSE stream returns to connected.
+  // Automatically heal non-SSE query errors whenever the SSE stream returns to connected.
+  // KabiroReadProvider's resyncAll already heals every SSE observer on reconnect.
   let wasConnected = false;
   createEffect(
     () => connection.state()?.name,
@@ -64,8 +65,6 @@ export function PlanningSyncStatus(props: {
         for (const query of props.queries) {
           if (query.error()) query.retry();
         }
-        reads?.retry();
-        void props.onRetry().catch(() => {});
       } else if (state && state !== "connecting") {
         wasConnected = true;
       }
@@ -75,8 +74,7 @@ export function PlanningSyncStatus(props: {
     const state = connection.state()?.name;
     if (connection.hiddenTabDisconnect()) return "";
     if (state === "connecting" || state === "disconnected") return t("settingsOps.syncConnecting");
-    if (props.queries.some((query) => query.completeness() === "unknown"))
-      return t("settingsOps.syncLoadingWork");
+    if (props.queries.some((query) => query.loading())) return t("settingsOps.syncLoadingWork");
     return "";
   };
   const hasError = () => {

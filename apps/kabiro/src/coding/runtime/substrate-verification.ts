@@ -154,7 +154,6 @@ export function createSubstrateVerification(
           Provision
         >(database.client, {
           label: "Verification",
-          dbError: "Native Verification database differs from its configuration",
           config,
           ownerID: verificationID,
           userID,

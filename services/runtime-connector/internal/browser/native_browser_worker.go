@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,8 +48,8 @@ func runNativeBrowserCommand(ctx context.Context, executable string, arguments .
 	}
 	command.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=/tmp", "CI=1"}
 	command.Dir = "/tmp"
-	var output BoundedOutput
-	command.Stdout, command.Stderr = &output, io.Discard
+	output := NewBoundedOutput()
+	command.Stdout, command.Stderr = output, io.Discard
 	if command.Run() != nil {
 		return nil, errors.New("native Browser file operation was not confirmed")
 	}
@@ -269,7 +268,7 @@ func (worker *nativeBrowserWorker) call(scope browserRuntimeRequest) (string, er
 	}
 	var position *int64
 	if scope.Call.Name != "browser_http_observations" && !runtime.recordingStarted.IsZero() && runtime.recordingEnded.IsZero() {
-		position = readBrowserRecordingPosition(bounded, worker.command, false)
+		position = readBrowserRecordingPosition(runtime.recordingDirectory(), false)
 	}
 	var raw json.RawMessage
 	if dispatch.Name == "kabiro_http_observations" {
@@ -406,19 +405,7 @@ func (worker *nativeBrowserWorker) ensurePreviewDesktop(ctx context.Context) err
 	}
 	runtime.mu.Unlock()
 
-	deadline := time.Now().Add(4 * time.Second)
-	for time.Now().Before(deadline) {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		conn, err := net.DialTimeout("tcp", defaultVNCAddress, 100*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			return nil
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	return errors.New("virtual desktop VNC did not become ready in time")
+	return waitForXvncReady(ctx, 4*time.Second)
 }
 
 func (worker *nativeBrowserWorker) close() error {

@@ -13,6 +13,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 import { emergencyAdministratorID } from "#auth/policy";
+import { hasActivePolicySession } from "#auth/session-access";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   accountAccess,
@@ -202,23 +203,11 @@ export function createRuntimeAccess(
       return ssoSessions.length > 0;
     }
     if (!grant.sessionID) return false;
-    const sessions = await db
-      .select({ id: authSession.id })
-      .from(authSession)
-      .where(
-        and(
-          eq(authSession.id, grant.sessionID),
-          eq(authSession.userId, grant.userID),
-          gt(authSession.expiresAt, expression`now()`),
-          ne(authSession.loginMethod, "identity-test"),
-          ...(restricted ? [ne(authSession.loginMethod, "password")] : []),
-          or(
-            ne(authSession.loginMethod, "sso"),
-            gt(authSession.authenticatedAt, expression`now()-interval '24 hours'`),
-          ),
-        ),
-      );
-    return sessions.length > 0;
+    return hasActivePolicySession(database.db, {
+      userId: grant.userID,
+      sessionId: grant.sessionID,
+      policy: currentPolicy,
+    });
   }
   async function valid(grant: Grant) {
     if (grant.expires <= now()) return false;
@@ -347,12 +336,18 @@ export function createRuntimeAccess(
         if (grant.userID === userID && ids.has(grant.attemptID)) revoke(token);
       }
     },
-    async sweep() {
+    async sweep(): Promise<boolean> {
+      if (grants.size === 0) return false;
       validationEpoch++;
       validatedUntil.clear();
+      let revoked = false;
       for (const [token, grant] of grants) {
-        if (!(await valid(grant))) revoke(token);
+        if (!(await valid(grant))) {
+          revoke(token);
+          revoked = true;
+        }
       }
+      return revoked;
     },
   };
 }

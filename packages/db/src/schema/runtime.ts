@@ -58,14 +58,9 @@ export type BuildBrowserNativeState = {
   reservedCpuMilli?: number;
   reservedMemoryMiB?: number;
   intent: Record<string, unknown>;
-  templateAttemptedAt: string | null;
   templateUid: string | null;
-  templateVersion: string | null;
-  actorAttemptedAt: string | null;
   actorUid: string | null;
-  resumeAttemptedAt: string | null;
   resumeConfirmedAt: string | null;
-  connectAttemptedAt: string | null;
   actorDeletedAt: string | null;
   templateDeletedAt: string | null;
   oomCrashed?: boolean;
@@ -74,14 +69,13 @@ export type BuildBrowserNativeState = {
 
 export type RuntimeAttemptMeta = {
   parentConnectorTokenHash?: string | null;
-  createIntendedAt?: string | null;
   actorName?: string | null;
   bindingIntent?: Record<string, unknown> | null;
   createAttemptedAt?: string | null;
   createRejected?: boolean;
   checkpoint?: Record<string, unknown> | null;
   environmentIntent?: Record<string, unknown> | null;
-  computeWaitReason?: string | null;
+  computeWaitReason?: RuntimeComputeWaitReason | null;
 };
 
 export type SubstrateProvisionResourceState = {
@@ -161,11 +155,18 @@ export const runtimeAttempt = kabiroSchema.table(
     uniqueIndex("runtime_attempt_isolated_owner_generation_uidx")
       .on(table.isolatedOwnerId, table.isolatedKind, table.generation)
       .where(sql`${table.isolatedOwnerId} IS NOT NULL`),
-    uniqueIndex("runtime_attempt_atespace_uidx")
-      .on(table.atespace)
-      .where(sql`${table.atespace} LIKE 'fa-%'`),
     index("runtime_attempt_state_updated_at_idx").on(table.state, table.updatedAt),
     index("runtime_attempt_project_created_at_idx").on(table.projectId, table.createdAt),
+    index("runtime_attempt_active_alloc_idx")
+      .on(table.projectId)
+      .where(
+        sql`${table.atespace} IS NOT NULL AND ${table.deletedAt} IS NULL AND ${table.state} <> 'paused'::text`,
+      ),
+    index("runtime_attempt_preview_desktop_open_idx")
+      .on(table.projectId)
+      .where(
+        sql`${table.previewDesktop} IS NOT NULL AND ((${table.previewDesktop}->>'actorDeletedAt') IS NULL OR (${table.previewDesktop}->>'templateDeletedAt') IS NULL)`,
+      ),
     foreignKey({
       columns: [table.changeId, table.projectId],
       foreignColumns: [change.id, change.projectId],
@@ -199,14 +200,6 @@ export const runtimeAttempt = kabiroSchema.table(
     unique("runtime_attempt_id_change_id_key").on(table.id, table.changeId),
     unique("runtime_attempt_verification_identity_unique").on(table.id, table.verificationId),
     unique("runtime_attempt_actor_uid_key").on(table.actorUid),
-    check(
-      "runtime_attempt_state_check",
-      sql`${table.state} IN ('provisioning', 'create-intended', 'starting', 'ready', 'stopping', 'stopped', 'failed', 'pausing', 'paused', 'resuming')`,
-    ),
-    check(
-      "runtime_attempt_isolated_kind_check",
-      sql`(${table.isolatedKind} IS NULL) OR (${table.isolatedKind} IN ('staging', 'verification', 'publication'))`,
-    ),
     check(
       "runtime_attempt_native_owner",
       sql`(
@@ -271,10 +264,11 @@ export const browserSession = kabiroSchema.table(
     index("browser_session_open_native_idx")
       .on(table.projectId)
       .where(sql`${table.native} IS NOT NULL AND (${table.native}->>'actorDeletedAt') IS NULL`),
-    check(
-      "browser_session_state_check",
-      sql`${table.state} = ANY (ARRAY['intended'::text, 'active'::text, 'closing'::text, 'closed'::text])`,
-    ),
+    index("browser_session_cleanup_intended_idx")
+      .on(table.updatedAt)
+      .where(
+        sql`${table.state} <> 'closed'::text AND (${table.meta}->>'cleanupIntendedAt') IS NOT NULL`,
+      ),
     check("browser_session_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
   ],
 );

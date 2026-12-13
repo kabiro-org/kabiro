@@ -1,17 +1,24 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import type { ServerWebSocket } from "bun";
 import { sql as expression } from "drizzle-orm";
 import { createDatabase, type DatabaseTransaction } from "#db/client";
 import { agentTurn, libraryItem } from "#db/schema";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
+import {
+  createChangeAgentTransport,
+  createStopTransport,
+} from "../../apps/kabiro/src/agents/agent/transport";
 import { readTurnObservation } from "../../apps/kabiro/src/agents/agent/turn-observation";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createModelConnections } from "../../apps/kabiro/src/agents/models/connections";
 import type { StoredModelConnection } from "../../apps/kabiro/src/agents/models/secrets";
+import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import { lockChangeIn } from "../../apps/kabiro/src/platform/access/workspace";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
+import { withOwnedResource } from "../fixtures/integration-helpers";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { ownedPostgresServer } from "../fixtures/postgres-server";
 
@@ -19,25 +26,21 @@ type OwnedFixture = Awaited<ReturnType<typeof fixture>>;
 type HubRequest = OwnedFixture["hub"]["request"];
 type AdmitInput = Parameters<ReturnType<typeof createChangeAdmission>["admit"]>[2];
 
-const uid = () => crypto.randomUUID();
 const commitSteps = ["git-prepare-commit", "git-push"];
 
-async function withOwned<T>(
+const withOwned = <T>(
   fn: (owned: OwnedFixture) => Promise<T>,
   canonical?: string,
   database?: ReturnType<typeof createDatabase>,
-) {
-  const owned = await fixture(canonical, undefined, database);
-  try {
-    return await fn(owned);
-  } finally {
-    await owned.dispose();
-  }
-}
+) => withOwnedResource(() => fixture(canonical, undefined, database), fn);
 
 function ownedTest(name: string, fn: (owned: OwnedFixture) => Promise<void>, timeout?: number) {
   test(name, () => withOwned(fn), timeout);
 }
+
+const clearChangeSession = (owned: OwnedFixture) =>
+  owned.database
+    .client`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_created_by=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_stop_pending=false,meta=meta - ARRAY['sessionActiveInboxId','sessionLastError','sessionCreatedAt','sessionStopDispatched','sessionStopId','sessionStopTurnId','sessionNativeSessionConfirmedAt','sessionImplementationSessionId','sessionImplementationSessionConfirmedAt'] WHERE id=${owned.changeID}`;
 
 function interceptHub(
   owned: OwnedFixture,
@@ -67,7 +70,7 @@ const waitCommitted = (owned: OwnedFixture, ctl = owned.controller(), n = 100, r
   until(async () => (await ctl.get(owned.changeID, undefined, refresh)).state === "committed", n);
 
 async function buildConversation(owned: OwnedFixture) {
-  const id = uid();
+  const id = crypto.randomUUID();
   await owned.database
     .client`INSERT INTO kabiro.ticket_conversation(id, project_id, ticket_id, mode, created_by)
     VALUES (${id}, ${owned.projectID}, ${owned.ticketID}, 'build', ${owned.userID})`;
@@ -87,7 +90,7 @@ async function newerRequirements(sql: DatabaseTransaction, owned: OwnedFixture) 
     nonGoals: [],
   });
   await sql`INSERT INTO kabiro.ticket_revision(id, ticket_id, kind, ordinal, canonical_content, content_digest, created_by)
-    SELECT ${uid()}, ticket_id, 'requirement', ordinal + 1, ${canonical},
+    SELECT ${crypto.randomUUID()}, ticket_id, 'requirement', ordinal + 1, ${canonical},
       ${createHash("sha256").update(canonical).digest("hex")}, created_by
       FROM kabiro.ticket_revision WHERE id = ${owned.revisionID} AND kind = 'requirement'`;
 }
@@ -139,11 +142,15 @@ async function admitAndClaim(owned: OwnedFixture, input: AdmitInput, leaseMs?: n
   return { turn, store, owner, ownerToken: owner.ownerToken };
 }
 
-const sendPrompt = (owned: OwnedFixture, text: string, cmd = uid(), ctl = owned.controller()) =>
-  ctl.prompt(owned.changeID, text, owned.userID, cmd);
+const sendPrompt = (
+  owned: OwnedFixture,
+  text: string,
+  cmd = crypto.randomUUID(),
+  ctl = owned.controller(),
+) => ctl.prompt(owned.changeID, text, owned.userID, cmd);
 
 async function promptAndRelease(owned: OwnedFixture, text: string, ctl = owned.controller()) {
-  const cmd = uid();
+  const cmd = crypto.randomUUID();
   await sendPrompt(owned, text, cmd, ctl);
   await owned.requested;
   owned.release();
@@ -161,9 +168,18 @@ ownedTest(
   async (owned) => {
     const sql = owned.database.client;
     const conversationID = await buildConversation(owned);
-    const [contextID, connectionID, otherConnectionID] = [uid(), uid(), uid()];
-    const skills = [uid(), uid()] as const;
-    const [originalID, currentID, researchID, ownerToken] = [uid(), uid(), uid(), uid()];
+    const [contextID, connectionID, otherConnectionID] = [
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+    ];
+    const skills = [crypto.randomUUID(), crypto.randomUUID()] as const;
+    const [originalID, currentID, researchID, ownerToken] = [
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+    ];
     const authority = {
       mode: "build" as const,
       modelId: buildModelID,
@@ -197,7 +213,7 @@ ownedTest(
       [otherConnectionID, "anthropic"],
     ] as const) {
       await models.save(manager.id, {
-        commandID: uid(),
+        commandID: crypto.randomUUID(),
         connectionID: id,
         version: 0,
         provider,
@@ -207,7 +223,7 @@ ownedTest(
     }
     await owned.database.db.insert(libraryItem).values(
       skills.map((id, i) => ({
-        id: uid(),
+        id: crypto.randomUUID(),
         kind: "skill" as const,
         storageKey: `owned-projection-${i}-${id}`,
         scope: "personal" as const,
@@ -248,7 +264,7 @@ ownedTest(
     ];
     await owned.database.db.insert(agentTurn).values(
       turnSpecs.map(({ id, contextId, changeId, kind, authority: turnAuthority }) => {
-        const commandId = uid();
+        const commandId = crypto.randomUUID();
         const isOrig = id === originalID;
         return {
           id,
@@ -294,7 +310,7 @@ ownedTest(
     ]);
     const contextRecord = {
       id: contextID,
-      commandId: uid(),
+      commandId: crypto.randomUUID(),
       kind: "coding",
       mode: "build",
       ordinal: 1,
@@ -317,7 +333,7 @@ ownedTest(
     expect((await readObs({ changeID: owned.changeID, turnID: originalID }))?.id).toBe(originalID);
     expect((await readObs({ conversationID }))?.id).toBe(researchID);
     expect(await readObs({ conversationID, contextID })).toBeUndefined();
-    expect(await readObs({ changeID: uid(), turnID: originalID })).toBeUndefined();
+    expect(await readObs({ changeID: crypto.randomUUID(), turnID: originalID })).toBeUndefined();
     expect(JSON.stringify([original, current])).not.toContain("private-");
     expect(owned.requests()).toBe(0);
   },
@@ -327,7 +343,7 @@ ownedTest(
 ownedTest(
   "Build admission rolls back its typed dispatch intent on the caller's transaction",
   async (owned) => {
-    const commandID = uid();
+    const commandID = crypto.randomUUID();
     const sql = owned.database.client;
     await expect(
       sql.begin(async (tx) => {
@@ -385,7 +401,7 @@ ownedTest(
 ownedTest(
   "Stop during OpenCode readiness admits no Session or prompt",
   async (owned) => {
-    const commandID = uid();
+    const commandID = crypto.randomUUID();
     const reached = Promise.withResolvers<void>();
     interceptHub(owned, (url, _input, next) => {
       if (url.pathname === "/api/info") {
@@ -410,17 +426,17 @@ ownedTest(
   "explicit Build retry recovers a failed pre-Session runtime without rewriting its old turn",
   async (owned) => {
     const sql = owned.database.client;
-    await sql`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_created_by=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_stop_pending=false,meta=meta - ARRAY['sessionActiveInboxId','sessionLastError','sessionCreatedAt','sessionStopDispatched','sessionStopId','sessionStopTurnId','sessionNativeSessionConfirmedAt','sessionImplementationSessionId','sessionImplementationSessionConfirmedAt'] WHERE id=${owned.changeID}`;
+    await clearChangeSession(owned);
     const {
       turn: first,
       store: turns,
       ownerToken,
-    } = await admitAndClaim(owned, { kind: "change-start", commandId: uid() });
+    } = await admitAndClaim(owned, { kind: "change-start", commandId: crypto.randomUUID() });
     expect(await turns.failPending(first.id, ownerToken, "Canonical source deadline")).toBe(true);
     await sql`UPDATE kabiro.runtime_attempt SET state='failed' WHERE id=${owned.attemptID}`;
     await sql`UPDATE kabiro.change SET state='failed',failure='Runtime preparation failed' WHERE id=${owned.changeID}`;
     const old = await turns.get(first.id);
-    const retryCommand = { kind: "change-start" as const, commandId: uid() };
+    const retryCommand = { kind: "change-start" as const, commandId: crypto.randomUUID() };
     const retry = await admit(owned, retryCommand);
     expect(retry.turn.id).not.toBe(first.id);
     expect(retry.turn.state).toBe("pending");
@@ -437,7 +453,7 @@ ownedTest(
   "a reserved native Session is not presented as resumable before acknowledged creation",
   async (owned) => {
     const sql = owned.database.client;
-    const firstCommand = uid();
+    const firstCommand = crypto.randomUUID();
     let recovering = false;
     let nativeCreates = 0;
     let nativeSession: { id: string; location: { directory: string }; model: unknown } | undefined;
@@ -469,7 +485,7 @@ ownedTest(
       }
       return null;
     });
-    await sql`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_created_by=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_stop_pending=false,meta=meta - ARRAY['sessionActiveInboxId','sessionLastError','sessionCreatedAt','sessionStopDispatched','sessionStopId','sessionStopTurnId','sessionNativeSessionConfirmedAt','sessionImplementationSessionId','sessionImplementationSessionConfirmedAt'] WHERE id=${owned.changeID}`;
+    await clearChangeSession(owned);
     await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${owned.attemptID}`;
     await ctl.start(owned.changeID, owned.userID, firstCommand);
     await until(async () =>
@@ -491,7 +507,7 @@ ownedTest(
     const previous = await owned.turn(firstCommand);
     await sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${owned.attemptID}`;
     recovering = true;
-    const retryCommand = uid();
+    const retryCommand = crypto.randomUUID();
     const retry = await ctl.start(owned.changeID, owned.userID, retryCommand);
     await until(
       async () =>
@@ -526,7 +542,7 @@ ownedTest(
         async (pid, release, writer) => {
           admission = admit(owned, {
             kind: "change-prompt",
-            commandId: uid(),
+            commandId: crypto.randomUUID(),
             text: "Require the latest approval after waiting",
           });
           await waitForBlocker(owned, pid);
@@ -789,7 +805,7 @@ test.each([
     const conv = withConv ? await buildConversation(owned) : null;
     const { turn, store, ownerToken } = await admitAndClaim(owned, {
       kind: "change-prompt",
-      commandId: uid(),
+      commandId: crypto.randomUUID(),
       text,
     });
     await mutate(owned, conv);
@@ -800,7 +816,7 @@ test.each([
 );
 
 ownedTest("a Build mode round trip cannot publish a late outcome or commit", async (owned) => {
-  const cmd = uid();
+  const cmd = crypto.randomUUID();
   const conv = await buildConversation(owned);
   owned.finish();
   await sendPrompt(owned, "Fence the late result", cmd);
@@ -863,7 +879,7 @@ ownedTest(
     const { turn } = await store.admit(
       {
         kind: "change-prompt",
-        commandId: uid(),
+        commandId: crypto.randomUUID(),
         projectId: owned.projectID,
         ticketId: owned.ticketID,
         changeId: owned.changeID,
@@ -890,7 +906,7 @@ ownedTest(
   "controller shutdown joins held work without settling its lost outcome",
   async (owned) => {
     const ctl = owned.controller();
-    const cmd = uid();
+    const cmd = crypto.randomUUID();
     let joined = false;
     let shutdown: Promise<void> | undefined;
     try {
@@ -958,7 +974,7 @@ ownedTest(
       owned,
       {
         kind: "change-prompt",
-        commandId: uid(),
+        commandId: crypto.randomUUID(),
         text: "Retain one lock order while preparing Coding",
       },
       60_000,
@@ -996,7 +1012,7 @@ ownedTest(
   async (owned) => {
     const { turn } = await admit(owned, {
       kind: "change-prompt",
-      commandId: uid(),
+      commandId: crypto.randomUUID(),
       text: "Require live ownership after waiting",
     });
     const store = createAgentTurnStore(owned.database);
@@ -1064,12 +1080,15 @@ describe("pending preparation authority", () => {
         const sql = owned.database.client;
         let starts = 0;
         const conv = await buildConversation(owned);
-        const { turn } = await admit(owned, { kind: "change-start", commandId: uid() });
+        const { turn } = await admit(owned, {
+          kind: "change-start",
+          commandId: crypto.randomUUID(),
+        });
         if (boundary === "mode round trip") await modeRoundTrip(owned, conv);
         else if (boundary === "new Requirements") {
           await sql`INSERT INTO kabiro.ticket_revision(
             id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
-            SELECT ${uid()},ticket_id,'requirement',ordinal+1,canonical_content,content_digest,created_by
+            SELECT ${crypto.randomUUID()},ticket_id,'requirement',ordinal+1,canonical_content,content_digest,created_by
             FROM kabiro.ticket_revision WHERE id=${owned.revisionID} AND kind='requirement'`;
         } else {
           await sql`DELETE FROM kabiro.project_membership
@@ -1109,11 +1128,11 @@ describe("pending preparation authority", () => {
         ownerToken,
       } = await admitAndClaim(owned, {
         kind: "change-start",
-        commandId: uid(),
+        commandId: crypto.randomUUID(),
       });
       await modeRoundTrip(owned, conv);
       await owned.database.client`UPDATE kabiro.change
-        SET session_state='stopped',session_stop_pending=true,meta=meta || jsonb_build_object('sessionStopId', ${uid()}::text, 'sessionStopTurnId', ${turn.id}::text)
+        SET session_state='stopped',session_stop_pending=true,meta=meta || jsonb_build_object('sessionStopId', ${crypto.randomUUID()}::text, 'sessionStopTurnId', ${turn.id}::text)
         WHERE id=${owned.changeID}`;
       expect(
         await turns.failRevokedPendingPreparation(turn.id, ownerToken, "Must not win Stop"),
@@ -1133,7 +1152,7 @@ describe("pending preparation authority", () => {
 ownedTest(
   "Build rechecks authority after Session lookup and before prompt submission",
   async (owned) => {
-    const cmd = uid();
+    const cmd = crypto.randomUUID();
     const conv = await buildConversation(owned);
     interceptHub(owned, async (url, _input, next) => {
       const res = await next();
@@ -1148,7 +1167,7 @@ ownedTest(
 );
 
 ownedTest("a late old prompt response cannot interrupt a newer running Turn", async (owned) => {
-  const [firstID, secondID] = [uid(), uid()];
+  const [firstID, secondID] = [crypto.randomUUID(), crypto.randomUUID()];
   const releaseFirst = Promise.withResolvers<void>();
   const firstReturned = Promise.withResolvers<void>();
   let promptCalls = 0;
@@ -1185,7 +1204,7 @@ ownedTest("a late old prompt response cannot interrupt a newer running Turn", as
 });
 
 ownedTest("lost accepted prompts are not blindly submitted again", async (owned) => {
-  const cmd = uid();
+  const cmd = crypto.randomUUID();
   const first = sendPrompt(owned, "Same intended input", cmd);
   await owned.requested;
   owned.release();
@@ -1202,7 +1221,7 @@ ownedTest("lost accepted prompts are not blindly submitted again", async (owned)
   await expect(
     Promise.resolve(owned.database.client`INSERT INTO kabiro.agent_turn(
       id, command_id, project_id, ticket_id, conversation_id, change_id, created_by, input, authority, meta
-    ) SELECT ${uid()}, ${uid()}, project_id, ticket_id, conversation_id, change_id,
+    ) SELECT ${crypto.randomUUID()}, ${crypto.randomUUID()}, project_id, ticket_id, conversation_id, change_id,
       created_by, input, authority, meta FROM kabiro.agent_turn WHERE id = ${original.id}`),
   ).rejects.toMatchObject({
     code: "23505",
@@ -1255,7 +1274,7 @@ ownedTest(
 ownedTest(
   "Start admission precedes runtime startup and Stop fences a late startup response",
   async (owned) => {
-    const cmd = uid();
+    const cmd = crypto.randomUUID();
     const starting = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     let starts = 0;
@@ -1268,8 +1287,7 @@ ownedTest(
     try {
       await owned.database
         .client`UPDATE kabiro.runtime_attempt SET state = 'starting' WHERE id = ${owned.attemptID}`;
-      await owned.database
-        .client`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_created_by=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_stop_pending=false,meta=meta - ARRAY['sessionActiveInboxId','sessionLastError','sessionCreatedAt','sessionStopDispatched','sessionStopId','sessionStopTurnId','sessionNativeSessionConfirmedAt','sessionImplementationSessionId','sessionImplementationSessionConfirmedAt'] WHERE id = ${owned.changeID}`;
+      await clearChangeSession(owned);
       const accepted = await ctl.start(owned.changeID, owned.userID, cmd);
       await starting.promise;
       expect(accepted).toMatchObject({ state: "starting", turn: { commandId: cmd } });
@@ -1292,7 +1310,7 @@ ownedTest(
 ownedTest("automatic repair cannot resume a persisted Stop", async (owned) => {
   await owned.controller().stop(owned.changeID);
   await expect(
-    owned.controller().prompt(owned.changeID, "Repair", owned.userID, uid(), true),
+    owned.controller().prompt(owned.changeID, "Repair", owned.userID, crypto.randomUUID(), true),
   ).rejects.toThrow("Automatic repair is paused");
   expect(owned.requests()).toBe(0);
   expect(
@@ -1304,7 +1322,7 @@ ownedTest("automatic repair cannot resume a persisted Stop", async (owned) => {
 ownedTest(
   "recorded pending input recovers through another controller without a duplicate prompt",
   async (owned) => {
-    const cmd = uid();
+    const cmd = crypto.randomUUID();
     const admission = createChangeAdmission(owned.database, buildModelID);
     const admitted = await admission.admit(owned.changeID, owned.userID, {
       kind: "change-prompt",
@@ -1334,7 +1352,7 @@ ownedTest(
 );
 
 ownedTest("Stop fences a late accepted prompt and its running state", async (owned) => {
-  const cmd = uid();
+  const cmd = crypto.randomUUID();
   owned.acceptResponse();
   await sendPrompt(owned, "Stop this admitted work", cmd);
   await owned.requested;
@@ -1353,7 +1371,7 @@ ownedTest("Stop fences a late accepted prompt and its running state", async (own
 ownedTest(
   "a running owner waits for Connector reconnect and retains Stop",
   async (owned) => {
-    const cmd = uid();
+    const cmd = crypto.randomUUID();
     owned.acceptResponse();
     await sendPrompt(owned, "Observe reconnect", cmd);
     await owned.requested;
@@ -1378,7 +1396,11 @@ test("bootstrap intent retains the full valid Requirement content rather than tr
     nonGoals: Array.from({ length: 100 }, (_, i) => `${i}:${"\u0001".repeat(1_996)}`),
   });
   return withOwned(async (owned) => {
-    const admitted = await admit(owned, { kind: "change-start", commandId: uid() }, "owned-model");
+    const admitted = await admit(
+      owned,
+      { kind: "change-start", commandId: crypto.randomUUID() },
+      "owned-model",
+    );
     const [record] = await owned.database.client<Array<{ text: string; bootstrap: boolean }>>`
       SELECT meta->>'codingPromptText' AS text, (meta->>'codingBootstrap')::boolean AS bootstrap FROM kabiro.agent_turn WHERE id = ${admitted.turn.id} AND coding_prompt_id IS NOT NULL`;
     expect(record?.text.length).toBeGreaterThan(2_000_000);
@@ -1393,7 +1415,7 @@ ownedTest(
   async (owned) => {
     const { turn, store, ownerToken } = await admitAndClaim(owned, {
       kind: "change-start",
-      commandId: uid(),
+      commandId: crypto.randomUUID(),
     });
     await store.beginDispatch(turn.id, ownerToken);
     await owned.database
@@ -1404,7 +1426,7 @@ ownedTest(
     expect(await owned.turn(turn.commandId)).toMatchObject({ state: "uncertain" });
     expect(owned.requests()).toBe(0);
     await expect(
-      owned.controller().start(owned.changeID, owned.userID, uid()),
+      owned.controller().start(owned.changeID, owned.userID, crypto.randomUUID()),
     ).rejects.toMatchObject({
       code: "conflict",
     });
@@ -1524,7 +1546,7 @@ ownedTest("Stop fences recovery while read-only reconnect is waiting", async (ow
 });
 
 ownedTest("competing controller commands persist only the accepted Build input", async (owned) => {
-  const cmd = uid();
+  const cmd = crypto.randomUUID();
   const first = sendPrompt(owned, "Accepted Build input", cmd);
   await owned.requested;
   await expect(sendPrompt(owned, "Rejected Build input")).rejects.toMatchObject({
@@ -1542,7 +1564,7 @@ test.each(["unchanged", "Stop", "mode version", "generation", "invalid admission
   (boundary) =>
     withOwned(async (owned) => {
       const sql = owned.database.client;
-      const cmd = uid();
+      const cmd = crypto.randomUUID();
       let observations = 0;
       let wakes = 0;
       const conv = boundary === "mode version" ? await buildConversation(owned) : null;
@@ -1646,3 +1668,276 @@ test.each(["unchanged", "Stop", "mode version", "generation", "invalid admission
       expect(owned.commitCalls).toEqual(boundary === "unchanged" ? commitSteps : []);
     }),
 );
+
+describe("change agent transport forwarding", () => {
+  const promptReq = (body: BodyInit = "{}") =>
+    new Request("http://opencode.runtime/api/session/owned/prompt", { method: "POST", body });
+  const interruptReq = () =>
+    new Request("http://opencode.runtime/api/session/owned/interrupt", { method: "POST" });
+
+  async function forwarding(databaseConnections?: number) {
+    const owned = await fixture();
+    const database = databaseConnections ? owned.connect(databaseConnections) : owned.database;
+    const sql = database.client;
+    const { turn } = await createChangeAdmission(database, buildModelID).admit(
+      owned.changeID,
+      owned.userID,
+      { kind: "change-prompt", commandId: crypto.randomUUID(), text: "Owned forwarding proof" },
+    );
+    const store = createAgentTurnStore(database);
+    const claimed = await store.claimPending(turn.id);
+    if (!claimed?.ownerToken) throw new Error("Owned forwarding claim required");
+    await store.beginDispatch(turn.id, claimed.ownerToken);
+    await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id = ${owned.attemptID} WHERE id = ${turn.id}`;
+    await sql`UPDATE kabiro.change SET session_state = 'starting', session_active_turn_id = ${turn.id} WHERE id = ${owned.changeID}`;
+    const frames: Array<{ type: string; streamId: string; method: string }> = [];
+    const hub = new RuntimeHub(async () => {});
+    const send204 = (streamId: string) => {
+      hub.message(child, JSON.stringify({ type: "http-response", streamId, status: 204 }));
+      hub.message(child, JSON.stringify({ type: "stream-end", streamId }));
+    };
+    const child = {
+      data: { kind: "connector", role: "child", attemptID: owned.attemptID, generation: 1 },
+      close() {},
+      send(raw: string) {
+        const frame = JSON.parse(raw) as (typeof frames)[number];
+        frames.push(frame);
+        if (databaseConnections !== 1 && frame.type === "http-request")
+          queueMicrotask(() => send204(frame.streamId));
+        return 1;
+      },
+    } as unknown as ServerWebSocket<RuntimeSocketData>;
+    hub.open(child);
+    return {
+      owned,
+      database,
+      sql,
+      turn,
+      ownerToken: claimed.ownerToken,
+      hub,
+      frames,
+      transport: createChangeAgentTransport(
+        database,
+        hub,
+        owned.attemptID,
+        turn.id,
+        claimed.ownerToken,
+      ),
+      respond() {
+        const frame = frames.find((f) => f.type === "http-request");
+        if (!frame) throw new Error("Owned HTTP frame required");
+        send204(frame.streamId);
+      },
+      async waitFrame() {
+        await until(async () => frames.length > 0, 50);
+        expect(frames[0]?.type).toBe("http-request");
+      },
+      async dispose() {
+        hub.revoke(owned.attemptID);
+        if (database !== owned.database) await database.client.end();
+        await owned.dispose();
+      },
+    };
+  }
+
+  async function stopTransport(scope: Awaited<ReturnType<typeof forwarding>>) {
+    await createChangeAgentStop(scope.database, scope.owned.hub).persist(scope.owned.changeID);
+    const [current] = await scope.sql<Array<{ stopID: string }>>`
+      UPDATE kabiro.change SET meta = meta || jsonb_build_object('sessionStopDispatched', true)
+      WHERE id = ${scope.owned.changeID} RETURNING meta->>'sessionStopId' AS "stopID"`;
+    if (!current) throw new Error("Owned dispatched Stop required");
+    return createStopTransport(scope.database, scope.hub, {
+      changeID: scope.owned.changeID,
+      stopID: current.stopID,
+      attemptID: scope.owned.attemptID,
+      sessionID: scope.owned.sessionID,
+    });
+  }
+
+  test("Stop rejects a prompt whose body finishes buffering after revocation", () =>
+    withOwnedResource(forwarding, async (scope) => {
+      const body = Promise.withResolvers<void>();
+      const request = promptReq(
+        new ReadableStream({
+          async start(controller) {
+            await body.promise;
+            controller.enqueue(new TextEncoder().encode("{}"));
+            controller.close();
+          },
+        }),
+      );
+      const result = scope.transport(request, "/api/session/owned/prompt").then(
+        () => "sent",
+        () => "rejected",
+      );
+      try {
+        await createChangeAgentStop(scope.database, scope.owned.hub).persist(scope.owned.changeID);
+        body.resolve();
+        expect(await result).toBe("rejected");
+        expect(scope.frames.some((f) => f.type === "http-request")).toBe(false);
+        expect((await scope.owned.turn(scope.turn.commandId))?.state).toBe("stopped");
+      } finally {
+        body.resolve();
+        await result;
+      }
+    }));
+
+  test("a forwarded prompt releases the only SQL connection before upstream admission responds", () =>
+    withOwnedResource(
+      () => forwarding(1),
+      async (scope) => {
+        const response = scope.transport(promptReq(), "/api/session/owned/prompt");
+        try {
+          await scope.waitFrame();
+          const stopping = createChangeAgentStop(scope.database, scope.owned.hub).persist(
+            scope.owned.changeID,
+          );
+          expect(
+            await Promise.race([
+              stopping.then(() => "persisted"),
+              Bun.sleep(500).then(() => "hung"),
+            ]),
+          ).toBe("persisted");
+          scope.respond();
+          expect((await response).status).toBe(204);
+          await stopping;
+        } finally {
+          scope.respond();
+          await response.catch(() => undefined);
+        }
+      },
+    ));
+
+  test("a forwarded Stop releases the only SQL connection before its response", () =>
+    withOwnedResource(
+      () => forwarding(1),
+      async (scope) => {
+        let response: Promise<Response> | undefined;
+        try {
+          const transport = await stopTransport(scope);
+          response = transport(interruptReq(), "/api/session/owned/interrupt");
+          await scope.waitFrame();
+          expect(
+            await Promise.race([
+              scope.sql`SELECT 1`.then(() => "released"),
+              Bun.sleep(500).then(() => "hung"),
+            ]),
+          ).toBe("released");
+          scope.respond();
+          expect((await response).status).toBe(204);
+        } finally {
+          if (scope.frames.length) scope.respond();
+          await response?.catch(() => undefined);
+        }
+      },
+    ));
+
+  test.each([
+    "Stop identity",
+    "confirmation",
+    "Session",
+    "current runtime",
+    "runtime state",
+  ] as const)("Stop frame dispatch rejects changed %s", (boundary) =>
+    withOwnedResource(forwarding, async (scope) => {
+      const transport = await stopTransport(scope);
+      const { sql, owned } = scope;
+      if (boundary === "Stop identity")
+        await sql`UPDATE kabiro.change SET meta = meta || jsonb_build_object('sessionStopId', ${crypto.randomUUID()}::text) WHERE id = ${owned.changeID}`;
+      if (boundary === "confirmation")
+        await sql`UPDATE kabiro.change SET session_stop_pending = false, meta = meta || jsonb_build_object('sessionStopDispatched', false) WHERE id = ${owned.changeID}`;
+      if (boundary === "Session")
+        await sql`UPDATE kabiro.change SET opencode_session_id = 'ses_other' WHERE id = ${owned.changeID}`;
+      if (boundary === "current runtime")
+        await sql`UPDATE kabiro.change SET runtime_attempt_id = NULL WHERE id = ${owned.changeID}`;
+      if (boundary === "runtime state")
+        await sql`UPDATE kabiro.runtime_attempt SET state = 'starting' WHERE id = ${owned.attemptID}`;
+      await expect(transport(interruptReq(), "/api/session/owned/interrupt")).rejects.toThrow(
+        "Stop authority changed before dispatch",
+      );
+      expect(scope.frames.some((f) => f.type === "http-request")).toBe(false);
+    }),
+  );
+
+  test.each(["before", "after"] as const)(
+    "a lease expiring %s the final runtime query cannot forward a frame",
+    (phase) =>
+      withOwnedResource(forwarding, async (scope) => {
+        const [entered, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+        const database = {
+          ...scope.database,
+          client: new Proxy(scope.sql, {
+            get(target, property, receiver) {
+              if (property !== "begin") return Reflect.get(target, property, receiver);
+              return (callback: (sql: DatabaseTransaction) => Promise<unknown>) =>
+                target.begin((tx) =>
+                  callback(
+                    new Proxy(tx, {
+                      apply(fn, self, args) {
+                        const parts = args[0] as TemplateStringsArray;
+                        if (!parts.join("").includes("SELECT turn.id AS id"))
+                          return Reflect.apply(fn, self, args);
+                        return (async () => {
+                          const res =
+                            phase === "after" ? await Reflect.apply(fn, self, args) : undefined;
+                          entered.resolve();
+                          await release.promise;
+                          return phase === "after" ? res : Reflect.apply(fn, self, args);
+                        })();
+                      },
+                    }),
+                  ),
+                );
+            },
+          }),
+        };
+        let result: Promise<string> | undefined;
+        try {
+          await scope.sql`UPDATE kabiro.agent_turn SET owner_expires_at = clock_timestamp() + interval '500 milliseconds' WHERE id = ${scope.turn.id}`;
+          result = createChangeAgentTransport(
+            database,
+            scope.hub,
+            scope.owned.attemptID,
+            scope.turn.id,
+            scope.ownerToken,
+          )(promptReq(), "/api/session/owned/prompt").then(
+            () => "sent",
+            () => "rejected",
+          );
+          await entered.promise;
+          await until(
+            async () =>
+              (
+                await scope.sql<Array<{ expired: boolean }>>`
+                  SELECT owner_expires_at <= clock_timestamp() AS expired FROM kabiro.agent_turn WHERE id = ${scope.turn.id}`
+              )[0]?.expired === true,
+            200,
+          );
+          release.resolve();
+          expect(await result).toBe("rejected");
+          expect(scope.frames.some((f) => f.type === "http-request")).toBe(false);
+        } finally {
+          release.resolve();
+          await result;
+        }
+      }),
+  );
+
+  test.each(["lease", "runtime", "turn"] as const)(
+    "rejects stale %s at the frame-send boundary",
+    (boundary) =>
+      withOwnedResource(forwarding, async (scope) => {
+        const { sql, owned, turn } = scope;
+        if (boundary === "lease")
+          await sql`UPDATE kabiro.agent_turn SET owner_expires_at = clock_timestamp() - interval '1 second' WHERE id = ${turn.id}`;
+        if (boundary === "runtime")
+          await sql`UPDATE kabiro.change SET runtime_attempt_id = NULL WHERE id = ${owned.changeID}`;
+        if (boundary === "turn")
+          await sql`UPDATE kabiro.change SET session_active_turn_id = NULL WHERE id = ${owned.changeID}`;
+        await expect(scope.transport(promptReq(), "/api/session/owned/prompt")).rejects.toThrow(
+          "authority changed",
+        );
+        expect(scope.frames.some((f) => f.type === "http-request")).toBe(false);
+      }),
+  );
+});

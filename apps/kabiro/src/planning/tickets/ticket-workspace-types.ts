@@ -1,5 +1,4 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal } from "solid-js";
 import type { DeliveryBlock, TicketBoardInput } from "#domain/interface";
 import {
   type RequirementContent,
@@ -160,17 +159,6 @@ export type TicketWorkspaceProps = {
   canDevelop: boolean;
   userID?: string;
 };
-
-export type DraftBlock = {
-  id: string;
-  value(): string;
-  setValue(value: string): void;
-};
-
-export function createDraftBlock(value: string): DraftBlock {
-  const [blockValue, setBlockValue] = createSignal(value);
-  return { id: crypto.randomUUID(), value: blockValue, setValue: setBlockValue };
-}
 
 export function canEditTicketSpecification(ticket: TicketView): boolean {
   return !ticket.trashedAt && !ticket.convertedToEpicId && ticket.state !== "cancelled";

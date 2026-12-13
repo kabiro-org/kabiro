@@ -28,8 +28,8 @@ func must(t testing.TB, err error) {
 func validAssignment() protocol.Assignment {
 	return protocol.Assignment{
 		Version: protocol.AssignmentVersion, RuntimeAttemptID: "runtime-test", Generation: 1,
-		WorkspaceFolder: "/workspace/outer", RemoteWorkspaceFolder: "/workspace/project",
-		RepositoryURL: "file:///kabiro/source/project.bundle", RepositoryIdentity: "20e65e28-8bad-4c05-a063-3b629808d549",
+		WorkspaceFolder: "/workspace/outer",
+		RepositoryURL:   "file:///kabiro/source/project.bundle", RepositoryIdentity: "20e65e28-8bad-4c05-a063-3b629808d549",
 		Revision: "main", ActorTemplatePath: ".kabiro/actor-template.json",
 		ControlURL: "wss://kabiro.example.test/runtime/connect",
 		Channels:   []protocol.Channel{{Name: "app", Kind: "app", Target: "http://127.0.0.1:4300", HealthPath: "/health"}},
@@ -645,5 +645,59 @@ func TestProcessFailureDiagnosticMasksCredentialsAndBoundsLength(t *testing.T) {
 	detail := ProcessFailureDiagnostic(raw, protocol.Assignment{RuntimeEnvironment: map[string]string{"API_TOKEN": secret}})
 	if strings.Contains(detail, secret) || len(detail) > 1024 {
 		t.Fatalf("diagnostic leaked secret or exceeded bound: len=%d %s", len(detail), detail)
+	}
+}
+
+func TestAutoStartFalseSkippedOnStartAllAndEnsureRunningIsIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	lazyMarker := filepath.Join(dir, "lazy-starts")
+	falseVal := false
+	a := validAssignment()
+	a.WorkspaceFolder = dir
+	a.Processes = []protocol.Process{
+		{Name: "app", Command: []string{"sh", "-c", "sleep 30"}},
+		{Name: "app-lazy", Command: []string{"sh", "-c", "echo start >> " + lazyMarker + "; sleep 30"}, AutoStart: &falseVal},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr := NewManager(ctx, a, io.Discard)
+	defer mgr.StopAll()
+
+	must(t, mgr.StartAll())
+	appState, _, _ := mgr.State("app")
+	lazyState, _, _ := mgr.State("app-lazy")
+	if appState != "running" || lazyState != "stopped" {
+		t.Fatalf("StartAll did not respect autoStart: app=%s app-lazy=%s", appState, lazyState)
+	}
+	if starts(lazyMarker) != 0 {
+		t.Fatalf("lazy process started during StartAll: starts=%d", starts(lazyMarker))
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- mgr.EnsureRunning("app-lazy")
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		must(t, err)
+	}
+	lazyState, _, _ = mgr.State("app-lazy")
+	if lazyState != "running" {
+		t.Fatalf("EnsureRunning did not start lazy process: state=%s", lazyState)
+	}
+	for deadline := time.Now().Add(3 * time.Second); starts(lazyMarker) < 1 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := starts(lazyMarker); got != 1 {
+		t.Fatalf("EnsureRunning was not idempotent: starts=%d", got)
+	}
+	if mgr.EnsureRunning("undeclared") == nil {
+		t.Fatal("EnsureRunning accepted an undeclared process")
 	}
 }

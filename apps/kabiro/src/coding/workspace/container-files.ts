@@ -11,6 +11,7 @@ import {
 } from "#domain/workspace";
 import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
+import { createKeyedQueue } from "../../shared/singleflight";
 import type { createRuntimeController, RuntimeHub } from "../runtime/api";
 import { createWorkspaceComputeAccess } from "./compute-access";
 
@@ -89,7 +90,7 @@ export function createWorkspaceContainerFiles(
 ) {
   let closing = false;
   const transfers = new Map<string, TransferRecord>();
-  const queues = new Map<string, Promise<unknown>>();
+  const queue = createKeyedQueue();
   const ready = createWorkspaceComputeAccess(database, hub, runtime, () => closing);
 
   const authorize = (userID: string, workspaceID: string, write = false) =>
@@ -107,17 +108,6 @@ export function createWorkspaceContainerFiles(
     });
     if (!response) throw new CommandError("unavailable", "Container file outcome is unconfirmed");
     return JSON.parse(response) as unknown;
-  }
-
-  function serialize<T>(id: string, run: () => Promise<T>): Promise<T> {
-    const prev = queues.get(id) ?? Promise.resolve();
-    const next = prev.catch(() => {}).then(run);
-    const clear = () => {
-      if (queues.get(id) === tail) queues.delete(id);
-    };
-    const tail = next.then(clear, clear);
-    queues.set(id, tail);
-    return next;
   }
 
   async function loadTransfer(userID: string, id: string, active = true): Promise<TransferRecord> {
@@ -206,7 +196,7 @@ export function createWorkspaceContainerFiles(
     async begin(userID: string, value: WorkspaceTransferInput) {
       const input = workspaceTransferInput.parse(value);
       const attemptID = await ready(input.workspaceID, userID, input.direction === "upload");
-      return serialize(input.requestID, async () => {
+      return queue.run(input.requestID, async () => {
         const now = Date.now();
         pruneTransfers(now);
         if (transfers.has(input.requestID)) {
@@ -240,7 +230,7 @@ export function createWorkspaceContainerFiles(
 
     async status(userID: string, id: string) {
       const parsedID = z.uuid().parse(id);
-      return serialize(parsedID, async () => {
+      return queue.run(parsedID, async () => {
         const row = await loadTransfer(userID, parsedID, false);
         if (row.state === "active" && row.expiresAt > Date.now() && hub.connected(row.attemptID)) {
           try {
@@ -263,7 +253,7 @@ export function createWorkspaceContainerFiles(
       if (content.byteLength > CHUNK_BYTES)
         throw new CommandError("invalid", "Upload chunk exceeds 256 KiB");
       const parsedID = z.uuid().parse(id);
-      return serialize(parsedID, async () => {
+      return queue.run(parsedID, async () => {
         const row = await loadTransfer(userID, parsedID);
         if (row.direction !== "upload" || row.state !== "active")
           throw new CommandError("conflict", "Upload is not active");
@@ -284,7 +274,7 @@ export function createWorkspaceContainerFiles(
       offsetSchema.parse(offset);
       z.number().int().positive().max(CHUNK_BYTES).parse(limit);
       const parsedID = z.uuid().parse(id);
-      return serialize(parsedID, async () => {
+      return queue.run(parsedID, async () => {
         const row = await loadTransfer(userID, parsedID);
         if (row.direction !== "download" || row.state !== "active")
           throw new CommandError("conflict", "Download is not active");
@@ -305,7 +295,7 @@ export function createWorkspaceContainerFiles(
 
     async commit(userID: string, id: string) {
       const parsedID = z.uuid().parse(id);
-      return serialize(parsedID, async () => {
+      return queue.run(parsedID, async () => {
         const row = await loadTransfer(userID, parsedID);
         if (row.direction !== "upload") throw new CommandError("conflict", "Only uploads commit");
         if (row.state === "committed") return formatView(row);
@@ -321,7 +311,7 @@ export function createWorkspaceContainerFiles(
 
     async release(userID: string, id: string) {
       const parsedID = z.uuid().parse(id);
-      return serialize(parsedID, async () => {
+      return queue.run(parsedID, async () => {
         const row = await loadTransfer(userID, parsedID, false);
         if (row.state === "released") return formatView(row);
         await send(row.attemptID, "file-release", { id: parsedID });

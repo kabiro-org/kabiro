@@ -1,5 +1,5 @@
-import { nonEmpty, trimmed } from "./schema-primitives";
 import { z } from "zod";
+import { nonEmpty, trimmed } from "./schema-primitives";
 
 const appID = z
   .string()
@@ -44,6 +44,7 @@ export const systemContract = z
           command,
           port: z.int().min(1_024).max(65_535),
           healthPath,
+          autoStart: z.boolean().optional(),
         }),
       )
       .min(1)

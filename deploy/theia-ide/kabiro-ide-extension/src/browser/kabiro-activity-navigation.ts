@@ -10,10 +10,10 @@ import { MonacoEditor } from "@theia/monaco/lib/browser/monaco-editor";
 import { WorkspaceService } from "@theia/workspace/lib/browser/workspace-service";
 import {
   type ActivityNavigationMessage,
+  AgentFollowGate,
   activityNavigationMessage,
 } from "./kabiro-activity-message";
-import { AgentFollowGate } from "./kabiro-agent-follow";
-import { authorizedKabiroOrigin } from "./kabiro-parent-context";
+import { listenKabiroParentMessages } from "./kabiro-parent-context";
 import { workspaceResource, workspaceScheme } from "./kabiro-workspace-files";
 import type { KabiroWorkspaceSelection } from "./kabiro-workspace-selection";
 import { kabiroWriteContext } from "./kabiro-write-context";
@@ -23,7 +23,7 @@ const FOLLOW_COALESCE_MS = 500;
 
 @injectable()
 export class KabiroActivityNavigation implements FrontendApplicationContribution, ResourceResolver {
-  #origin: string | undefined;
+  #unbindParentMessages: (() => void) | undefined;
   readonly #snapshots = new Map<string, string>();
   readonly #gate = new AgentFollowGate<ActivityNavigationMessage>(
     () => performance.now(),
@@ -46,12 +46,9 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
   ) {}
   onStart() {
     this.#disposed = false;
-    window.addEventListener("message", this.#receive);
-    void authorizedKabiroOrigin(window.location.href, document.referrer)
-      .then((origin) => {
-        this.#origin = origin;
-      })
-      .catch(() => {});
+    this.#unbindParentMessages = listenKabiroParentMessages((data, origin) =>
+      this.#receive(data, origin),
+    );
   }
   onDidInitializeLayout() {
     this.#disposed = false;
@@ -207,15 +204,8 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
       // The editor was already closed.
     }
   }
-  readonly #receive = (event: MessageEvent<unknown>) => {
-    if (
-      !this.#origin ||
-      event.origin !== this.#origin ||
-      event.source !== window.parent ||
-      window.parent === window
-    )
-      return;
-    const target = activityNavigationMessage(event.data);
+  #receive(data: unknown, origin: string) {
+    const target = activityNavigationMessage(data);
     if (!target) return;
     if (target.kind === "follow") {
       if (
@@ -230,7 +220,7 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
       // Kabiro only needs to know the target arrived. It never waits on the editor to follow.
       window.parent.postMessage(
         { type: "kabiro:activity-opened", id: target.id, workspaceID: target.workspaceID },
-        this.#origin,
+        origin,
       );
       return;
     }
@@ -241,11 +231,9 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
       `${workspaceScheme}://${target.workspaceID}/`
     )
       return;
-    void this.open(target);
-  };
-  async open(target: ActivityNavigationMessage) {
-    const origin = this.#origin;
-    if (!origin) return;
+    void this.open(target, origin);
+  }
+  async open(target: ActivityNavigationMessage, origin: string) {
     try {
       let resource = new URI(`${workspaceScheme}://${target.workspaceID}/`).resolve(target.path);
       workspaceResource(resource);
@@ -301,7 +289,7 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
   }
   onStop() {
     this.#disposed = true;
-    window.removeEventListener("message", this.#receive);
+    this.#unbindParentMessages?.();
     for (const type of ["keydown", "wheel", "pointerdown", "touchmove"])
       document.removeEventListener(type, this.#interaction, { capture: true });
     this.#clearFollowTimer();

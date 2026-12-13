@@ -63,6 +63,7 @@ export interface AgentStudioDetailProps {
   canPublishToRepo: boolean;
   replayPrompt?: { id: string; text: string } | undefined;
   orchestratorOpen?: boolean | undefined;
+  codingChatOpen?: boolean | undefined;
   personalWorkspaceID?: string | undefined;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
   onCloseWindow?: (() => void) | undefined;
@@ -84,7 +85,6 @@ export interface AgentStudioDetailProps {
   onOpenPreview?: (() => void) | undefined;
   onOpenSettings?: ((category?: "environment") => void) | undefined;
   onOpenIDE?: ((target?: { path: string; line?: number }) => void) | undefined;
-  onRequestCapability?: ((input: { title: string; description: string }) => void) | undefined;
 }
 
 type DetailTab = "configure" | "chat" | "evals";
@@ -138,7 +138,7 @@ function AgentDetailHeader(props: {
   }> => [
     { id: "configure", label: () => t("desktop.agentsTabConfigure") },
     { id: "chat", label: () => t("desktop.agentsTabChat") },
-    { id: "evals", label: () => t("desktop.agentsTabEvals"), count: () => props.evalCount },
+    { id: "evals", label: () => t("common.tests"), count: () => props.evalCount },
   ];
 
   return (
@@ -160,19 +160,19 @@ function AgentDetailHeader(props: {
             <Icon name="arrow-left" />
           </button>
           <span class="flex-none">
-            <AgentOrb seed={slugifyAgentName(draft().name() || "new-agent")} size={18} />
+            <AgentOrb seed={slugifyAgentName(draft().state.name || "new-agent")} size={18} />
           </span>
           <Show
             when={dp().switcherOptions.length > 1 && dp().activeOptionKey !== "__new__"}
             fallback={
               <h1 class="m-0 truncate font-sans text-[13px] font-semibold text-ink">
-                {draft().name() || t("desktop.agentsUntitled")}
+                {draft().state.name || t("desktop.agentsUntitled")}
               </h1>
             }
           >
-            <h1 class="sr-only">{draft().name() || t("desktop.agentsUntitled")}</h1>
+            <h1 class="sr-only">{draft().state.name || t("desktop.agentsUntitled")}</h1>
             <ChoiceSelect
-              aria-label={t("desktop.agentsNavAgents")}
+              aria-label={t("desktop.agents")}
               class="min-h-7 max-w-[180px] min-w-0 py-0.5 text-xs font-semibold"
               value={dp().activeOptionKey}
               options={dp().switcherOptions.map((opt) => ({ value: opt.key, label: opt.name }))}
@@ -191,13 +191,11 @@ function AgentDetailHeader(props: {
                 props.isPublished ? "bg-[var(--color-success)]" : "bg-ink-faint"
               }`}
             />
-            <span>
-              {props.isPublished ? t("desktop.agentsStatusLive") : t("desktop.agentsStatusDraft")}
-            </span>
+            <span>{props.isPublished ? t("desktop.agentsStatusLive") : t("common.draft")}</span>
           </span>
-          <Show when={draft().saveState() !== "idle"}>
+          <Show when={draft().state.saveState !== "idle"}>
             <span class="hidden flex-none text-[11px] text-ink-faint sm:inline">
-              {draft().saveState() === "saving"
+              {draft().state.saveState === "saving"
                 ? t("desktop.agentsSaving")
                 : t("desktop.agentsSaved")}
             </span>
@@ -253,8 +251,9 @@ function AgentDetailHeader(props: {
           <AgentSessionAction
             projectID={dp().projectID}
             active={dp().active}
+            chatOpen={dp().codingChatOpen}
             personalWorkspaceID={dp().personalWorkspaceID}
-            agentName={draft().name()}
+            agentName={draft().state.name}
             hasMastraInRepo={hasMastraInRepo()}
             canPublishToRepo={dp().canPublishToRepo}
             hasDraftChanges={!props.isPublished || props.hasRepoDrift}
@@ -281,47 +280,7 @@ function AgentDetailHeader(props: {
               align="end"
               class="z-50 grid w-64 gap-0.5 rounded-xl border border-line-subtle bg-card p-1.5 shadow-float"
             >
-              <Show when={dp().canPublishToRepo}>
-                <button
-                  type="button"
-                  class="flex w-full cursor-pointer items-start gap-2.5 rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-ink transition-colors hover:bg-code [&_svg]:mt-0.5 [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    void draft().persistNow(true);
-                  }}
-                >
-                  <Icon name="history" />
-                  <span class="grid min-w-0 gap-0.5">
-                    <span class="font-medium leading-tight text-ink">
-                      {t("desktop.agentsSaveMilestone")}
-                    </span>
-                    <span class="text-[11px] leading-snug text-ink-muted">
-                      {t("desktop.agentsSaveMilestoneHint")}
-                    </span>
-                  </span>
-                </button>
-              </Show>
-              <Show when={(dp().agent?.revisions?.length ?? 0) > 0}>
-                <button
-                  type="button"
-                  class={`${HEADER_MENU_ITEM} justify-between`}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    props.onSelectTab("configure");
-                    draft().setHistoryOpen((v) => !v);
-                  }}
-                >
-                  <span class="flex items-center gap-2.5">
-                    <Icon name="file" />
-                    <span>{t("desktop.agentsVersionHistory")}</span>
-                  </span>
-                  <span class="font-mono text-[10.5px] text-ink-faint">
-                    v{dp().agent?.revisions?.at(-1)?.version ?? 1}
-                  </span>
-                </button>
-              </Show>
-              <hr class="my-1 border-0 border-t border-line-subtle" />
-              <Show when={draft().lastPrUrl()}>
+              <Show when={draft().state.lastPrUrl}>
                 {(url) => (
                   <a
                     href={url()}
@@ -355,8 +314,8 @@ function AgentDetailHeader(props: {
                 onClick={() => {
                   setMenuOpen(false);
                   dp().onIntegrateWithAI({
-                    title: `${draft().name() || "Agent"}`,
-                    prompt: `Help me evolve agent "${draft().name()}" (slug: \`${dp().agent?.slug ?? slugifyAgentName(draft().name())}\`) in \`${dp().repoAgent?.mastraRoot || dp().mastraRoots[0] || "src/mastra"}\`. Ask what code, tools, or workflow behavior I want to add.`,
+                    title: `${draft().state.name || "Agent"}`,
+                    prompt: `Help me evolve agent "${draft().state.name}" (slug: \`${dp().agent?.slug ?? slugifyAgentName(draft().state.name)}\`) in \`${dp().repoAgent?.mastraRoot || dp().mastraRoots[0] || "src/mastra"}\`. Ask what code, tools, or workflow behavior I want to add.`,
                   });
                 }}
               >
@@ -409,7 +368,7 @@ function AgentDetailHeader(props: {
         </div>
       </header>
 
-      <Show when={draft().error()}>
+      <Show when={draft().state.error}>
         {(msg) => (
           <div
             class="border-b border-[color-mix(in_srgb,var(--color-danger)_30%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-5 py-2 text-xs text-ink"
@@ -419,10 +378,12 @@ function AgentDetailHeader(props: {
           </div>
         )}
       </Show>
-      <Show when={draft().lastBranch() && !draft().error()}>
+      <Show when={draft().state.lastBranch && !draft().state.error}>
         <div class="flex items-center justify-between gap-2 border-b border-line-subtle bg-[color-mix(in_srgb,var(--color-success)_10%,transparent)] px-5 py-1.5 text-xs text-ink">
-          <span>{t("desktop.agentsPublishedSuccess", { branch: draft().lastBranch() ?? "" })}</span>
-          <Show when={draft().lastPrUrl()}>
+          <span>
+            {t("desktop.agentsPublishedSuccess", { branch: draft().state.lastBranch ?? "" })}
+          </span>
+          <Show when={draft().state.lastPrUrl}>
             {(url) => (
               <a
                 href={url()}
@@ -490,7 +451,7 @@ function PlaygroundSandboxBar(props: {
           ·
         </span>
         <span class="flex-none text-[11px] font-medium text-ink-muted">
-          {props.isPublished ? t("desktop.agentsStatusLive") : t("desktop.agentsStatusDraft")}
+          {props.isPublished ? t("desktop.agentsStatusLive") : t("common.draft")}
         </span>
       </div>
 
@@ -605,8 +566,8 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
     if (!repo) return false;
     return isAgentSyncedWithRepo(
       {
-        description: draft.description(),
-        instructions: draft.instructions(),
+        description: draft.state.description,
+        instructions: draft.state.instructions,
         skills: draft.skills(),
         knowledgeDocs: knowledgeDocs(),
         capabilities: draft.capabilities(),
@@ -622,18 +583,18 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
   const [integrateMode, setIntegrateMode] = createSignal<"auto" | "folder">("auto");
   const [integrateFolder, setIntegrateFolder] = createSignal(props.repoTargetFolders[0] ?? "");
 
-  const agentSlug = createMemo(() => props.agent?.slug ?? slugifyAgentName(draft.name()));
+  const agentSlug = createMemo(() => props.agent?.slug ?? slugifyAgentName(draft.state.name));
   const activeModelLabel = createMemo(
-    () => draft.modelId() || props.defaultModelId || t("desktop.agentsFieldModelFallback"),
+    () => draft.state.modelId || props.defaultModelId || t("common.projectDefault"),
   );
   const activeMastraRoot = () =>
     props.repoAgent?.mastraRoot ||
-    draft.selectedMastraRoot() ||
+    draft.state.selectedMastraRoot ||
     props.mastraRoots[0] ||
     "src/mastra";
 
   const modelMismatch = createMemo(() => {
-    const selected = (draft.modelId() || "").trim();
+    const selected = (draft.state.modelId || "").trim();
     if (!selected || props.availableModels.length === 0) return undefined;
     const normalized = selected.includes("/")
       ? selected.slice(selected.indexOf("/") + 1)
@@ -647,7 +608,7 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
   });
 
   function handoffGenerateEvals() {
-    const name = draft.name() || t("desktop.agentsUntitled");
+    const name = draft.state.name || t("desktop.agentsUntitled");
     const slug = agentSlug();
     const root = activeMastraRoot();
     props.onIntegrateWithAI({
@@ -705,7 +666,7 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
                         class="flex-none cursor-pointer border-0 bg-transparent font-medium text-river-deep underline"
                         onClick={() => props.onOpenSettings?.()}
                       >
-                        {t("desktop.agentsOpenSettings")}
+                        {t("desktop.shortcutOpenSettings")}
                       </button>
                     </Show>
                   </div>
@@ -715,7 +676,6 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
                   draft={draft}
                   isBrandNew={!props.agent && !props.repoAgent}
                   readOnly={!props.canPublishToRepo}
-                  revisions={props.agent?.revisions ?? []}
                 />
                 <AgentRepoInventorySection
                   detail={props}
@@ -732,13 +692,13 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
               <PlaygroundSandboxBar
                 detail={props}
                 wb={wb}
-                agentName={draft.name() || t("desktop.agentsUntitled")}
+                agentName={draft.state.name || t("desktop.agentsUntitled")}
                 activeModelLabel={activeModelLabel()}
                 isPublished={isPublished()}
               />
               <AgentStudioChatPane
-                agentName={draft.name() || t("desktop.agentsUntitled")}
-                hasModel={Boolean(props.defaultModelId || draft.modelId())}
+                agentName={draft.state.name || t("desktop.agentsUntitled")}
+                hasModel={Boolean(props.defaultModelId || draft.state.modelId)}
                 modelMismatch={modelMismatch()}
                 starterEvals={agentEvals()}
                 wb={wb}
@@ -770,10 +730,10 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
           setIntegrateOpen(false);
           props.onIntegrateWithAI(
             buildIntegratePrompt({
-              name: draft.name(),
-              description: draft.description(),
-              instructions: draft.instructions(),
-              modelId: draft.modelId(),
+              name: draft.state.name,
+              description: draft.state.description,
+              instructions: draft.state.instructions,
+              modelId: draft.state.modelId,
               defaultModelId: props.defaultModelId,
               integrateMode: integrateMode(),
               integrateFolder: integrateFolder(),

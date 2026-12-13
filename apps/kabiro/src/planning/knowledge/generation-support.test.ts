@@ -17,7 +17,6 @@ import {
   WikiHumanEditConflict,
   WikiSourceEvidenceError,
   WikiStructuredResultError,
-  WikiTopicCoverageError,
   WikiTopicPlanError,
   WikiTopicQualityError,
   wikiGenerationFailureMessage,
@@ -25,18 +24,16 @@ import {
 import { createWikiMetrics, wikiInstructions, wikiWriterTask } from "./generation-prompts";
 import {
   documentedReaderAreas,
-  factTokens,
   pageExcerpt,
   promptSources,
   sourceExcerpt,
   stripSourcesFooter,
   unlinkUnavailableGuides,
   wikiLinkIssues,
-  wordingOnlyChange,
 } from "./generation-support";
 import { searchSnippet } from "./page-operations";
 
-test("metrics, page tidying, wikiLinkIssues, documentedReaderAreas, and wordingOnlyChange", () => {
+test("metrics, page tidying, wikiLinkIssues, and documentedReaderAreas", () => {
   let now = 0;
   const metrics = createWikiMetrics(() => now);
   const run = metrics.begin("investigator");
@@ -107,22 +104,6 @@ test("metrics, page tidying, wikiLinkIssues, documentedReaderAreas, and wordingO
     "Usage",
     "Verification",
   ]);
-
-  const cur = "Run `npm test` in src/app.ts. It takes 5 minutes. See [Setup](#wiki/setup).";
-  const base = { current: cur, cited: ["src/app.ts"], changedPaths: ["other.ts"] };
-  const reword =
-    "To verify, run `npm test` in src/app.ts; about 5 minutes. See [Setup](#wiki/setup).";
-  expect(wordingOnlyChange({ ...base, draft: reword })).toBe(true);
-  for (const draft of [
-    "Run `npm test` in src/app.ts. 7 minutes.",
-    `${cur} Also run \`npm run lint\`.`,
-    `${cur} ${"More words. ".repeat(10)}`,
-  ])
-    expect(wordingOnlyChange({ ...base, draft })).toBe(false);
-  expect(wordingOnlyChange({ ...base, draft: cur, changedPaths: ["src/app.ts"] })).toBe(false);
-  expect([...factTokens("Call `openSession()` with MAX_RETRIES at https://x.test/a")]).toEqual(
-    expect.arrayContaining(["opensession()", "max_retries", "https://x.test/a"]),
-  );
 });
 
 test("excerpts, snippets, language detection, and generation progress format cleanly", async () => {
@@ -294,7 +275,6 @@ test("structured failure classification, rejected result parsing, and safe diagn
       new WikiTopicPlanError("Repeated topic slug: private-topic. Keep unique."),
       "invalid or repeated topics or references",
     ],
-    [new WikiTopicCoverageError(["private prose"]), "essential reader guidance"],
     [new WikiTopicQualityError("private-slug", ["private prose"]), "source and quality checks"],
     [new WikiSourceEvidenceError(["private/path"]), "source it had not inspected"],
     [new WikiHumanEditConflict(), "not overwritten"],

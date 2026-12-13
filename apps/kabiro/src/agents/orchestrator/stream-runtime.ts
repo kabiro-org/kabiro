@@ -1,4 +1,3 @@
-import { Agent } from "@mastra/core/agent";
 import { z } from "zod";
 import { type ProjectAgentProgress, projectAgentProgressInput } from "#domain/conversation";
 import {
@@ -15,6 +14,7 @@ const streamedProjectAnswer = z.object({
 const PROJECT_ANSWER_STREAM_MAX_CHARS = 12_000;
 const FLUSH_INTERVAL_MS = 40;
 const AUTHORIZE_INTERVAL_MS = 2_500;
+const DEFAULT_CLEANUP_TIMEOUT_MS = 30_000;
 
 export async function consumeProjectAnswerStream(
   objectStream: AsyncIterable<unknown>,
@@ -53,57 +53,109 @@ export async function consumeProjectAnswerStream(
   await publish();
 }
 
+type RunStreamState = {
+  opened: boolean;
+  done: boolean;
+  latestText: string | undefined;
+  waiters: Set<() => void>;
+  timer: ReturnType<typeof setTimeout> | undefined;
+};
+
+function notifyWaiters(entry: RunStreamState) {
+  const pending = [...entry.waiters];
+  entry.waiters.clear();
+  for (const wake of pending) wake();
+}
+
+function waitForRunUpdate(entry: RunStreamState, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      entry.waiters.delete(done);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    entry.waiters.add(done);
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
 export type ProjectStreamRuntime = ReturnType<typeof createProjectStreamRuntime>;
 
 /**
- * Project Agent resumable stream facade backed by Kabiro's shared Mastra runtime.
+ * In-process subscriber and event buffer per `runId` for Project Agent answer
+ * streaming, late-observer replay, and progress fan-out.
  */
 export function createProjectStreamRuntime(options?: {
   cleanupTimeoutMs?: number;
   runtime?: KabiroMastraRuntime;
 }) {
+  const cleanupTimeoutMs = options?.cleanupTimeoutMs ?? DEFAULT_CLEANUP_TIMEOUT_MS;
   const ownsRuntime = Boolean(options?.cleanupTimeoutMs !== undefined && !options?.runtime);
   const runtime =
-    options?.runtime ??
-    (ownsRuntime
-      ? createMastraRuntime({
-          connectionString: null,
-          ...(options?.cleanupTimeoutMs !== undefined
-            ? { cleanupTimeoutMs: options.cleanupTimeoutMs }
-            : {}),
-        })
-      : getKabiroMastraRuntime());
-  const durable = runtime.durableStream;
-  const observerAgent = new Agent({
-    id: "kabiro-project-agent",
-    name: "Kabiro Project Agent",
-    instructions: "",
-    model: "openai/gpt-4o-mini",
-    durable,
-  });
-  const mastra = runtime.createHost({ agents: { project: observerAgent } });
+    options?.runtime ?? (ownsRuntime ? createMastraRuntime() : getKabiroMastraRuntime());
+  const runs = new Map<string, RunStreamState>();
+  const progressListeners = new Map<string, Set<(progress: ProjectAgentProgress) => void>>();
 
-  const progressTopic = (runId: string) => `project-turn-progress:${runId}`;
+  const getOrCreateRun = (runId: string): RunStreamState => {
+    let entry = runs.get(runId);
+    if (!entry) {
+      entry = {
+        opened: false,
+        done: false,
+        latestText: undefined,
+        waiters: new Set(),
+        timer: undefined,
+      };
+      runs.set(runId, entry);
+    }
+    return entry;
+  };
 
   return {
     runtime,
-    durable,
+    openRun(runId: string) {
+      const entry = getOrCreateRun(runId);
+      if (entry.timer) {
+        clearTimeout(entry.timer);
+        entry.timer = undefined;
+      }
+      entry.opened = true;
+      entry.done = false;
+      return {
+        pushText(text: string) {
+          if (entry.done || entry.latestText === text) return;
+          entry.latestText = text;
+          notifyWaiters(entry);
+        },
+        finish() {
+          if (entry.done) return;
+          entry.done = true;
+          notifyWaiters(entry);
+          entry.timer = setTimeout(() => {
+            if (runs.get(runId) === entry) runs.delete(runId);
+          }, cleanupTimeoutMs);
+          entry.timer.unref();
+        },
+      };
+    },
     async publishProgress(runId: string, progress: ProjectAgentProgress) {
-      await runtime.pubsub.publish(progressTopic(runId), {
-        type: "project-turn-progress",
-        runId,
-        data: progress,
-      });
+      const parsed = projectAgentProgressInput.safeParse(progress);
+      if (!parsed.success) return;
+      const listeners = progressListeners.get(runId);
+      if (!listeners) return;
+      for (const listener of [...listeners]) listener(parsed.data);
     },
     async subscribeProgress(runId: string, onProgress: (progress: ProjectAgentProgress) => void) {
-      const topic = progressTopic(runId);
-      const handler = async (event: { data?: unknown }) => {
-        const parsed = projectAgentProgressInput.safeParse(event.data);
-        if (parsed.success) onProgress(parsed.data);
-      };
-      await runtime.pubsub.subscribe(topic, handler);
+      let listeners = progressListeners.get(runId);
+      if (!listeners) {
+        listeners = new Set();
+        progressListeners.set(runId, listeners);
+      }
+      listeners.add(onProgress);
       return async () => {
-        await runtime.pubsub.unsubscribe(topic, handler).catch(() => {});
+        listeners.delete(onProgress);
+        if (listeners.size === 0) progressListeners.delete(runId);
       };
     },
     async observeAnswerText(
@@ -115,21 +167,39 @@ export function createProjectStreamRuntime(options?: {
       },
     ) {
       if (input.signal.aborted) return;
-      const observed = await mastra.getAgent("project").observe(runId);
-      const detach = () => observed.detach();
-      input.signal.addEventListener("abort", detach, { once: true });
-      if (input.signal.aborted) {
-        detach();
-        return;
-      }
+      const entry = getOrCreateRun(runId);
+      let delivered: string | undefined;
+      let authorizedAt = Number.NEGATIVE_INFINITY;
       try {
-        await consumeProjectAnswerStream(observed.output.objectStream, input);
+        while (!input.signal.aborted) {
+          if (entry.latestText !== undefined && entry.latestText !== delivered) {
+            const text = entry.latestText;
+            if (performance.now() - authorizedAt >= AUTHORIZE_INTERVAL_MS) {
+              await input.authorize?.();
+              authorizedAt = performance.now();
+            }
+            if (input.signal.aborted) return;
+            await input.onText(text);
+            delivered = text;
+            continue;
+          }
+          if (entry.done) return;
+          await waitForRunUpdate(entry, input.signal);
+        }
       } finally {
-        input.signal.removeEventListener("abort", detach);
-        detach();
+        if (!entry.opened && !entry.done && entry.waiters.size === 0 && runs.get(runId) === entry) {
+          runs.delete(runId);
+        }
       }
     },
     async shutdown() {
+      for (const entry of runs.values()) {
+        if (entry.timer) clearTimeout(entry.timer);
+        entry.done = true;
+        notifyWaiters(entry);
+      }
+      runs.clear();
+      progressListeners.clear();
       if (ownsRuntime) await runtime.shutdown();
     },
   };

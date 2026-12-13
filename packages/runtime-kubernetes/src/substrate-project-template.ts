@@ -134,8 +134,7 @@ function validateContainerVolumeMounts(
         "Source and work directories must not be shared with native services; run source-based Apps in work",
       );
     if (!volumeNames.includes(mount.name)) issue(mountPath, "Mount names an undeclared volume");
-    if (mountNames.has(mount.name))
-      issue(mountPath, "Mount a durable directory once per container");
+    if (mountNames.has(mount.name)) issue(mountPath, "Mount a volume once per container");
     if (paths.some((path) => pathsOverlap(path, mount.mountPath)))
       issue(mountPath, "Native volume mounts must not overlap");
     mountNames.add(mount.name);
@@ -175,13 +174,15 @@ function validateContainer(
   }
 }
 
+const projectVolume = z.union([
+  z.strictObject({ name, durableDir: z.strictObject({}) }),
+  z.strictObject({ name, image: z.strictObject({ reference: image }) }),
+]);
+
 const substrateProjectTemplate = z
   .strictObject({
     containers: z.array(container).min(1).max(8),
-    volumes: z
-      .array(z.strictObject({ name, durableDir: z.strictObject({}) }))
-      .min(1)
-      .max(8),
+    volumes: z.array(projectVolume).min(1).max(8),
     snapshotConfig: z
       .strictObject({
         preferredFidelity: z.enum(["SNAPSHOT_FIDELITY_MEMORY", "SNAPSHOT_FIDELITY_ROOTFS"]),
@@ -202,15 +203,20 @@ const substrateProjectTemplate = z
       issue(["volumes"], "Volume names must be unique");
     if (!containerNames.includes("work"))
       issue(["containers"], "One native work container is required");
-    if (!volumeNames.includes("source"))
+    const sourceVolume = value.volumes.find((volume) => volume.name === "source");
+    if (!sourceVolume || !("durableDir" in sourceVolume))
       issue(["volumes"], "One source durable directory is required");
 
     const mounted = new Set<string>();
     const ports = new Set<number>();
+    const durableVolumeNames = new Set(
+      value.volumes.filter((volume) => "durableDir" in volume).map((volume) => volume.name),
+    );
     const workVolumes = new Set(
       value.containers
         .find((item) => item.name === "work")
-        ?.volumeMounts?.map((mount) => mount.name),
+        ?.volumeMounts?.map((mount) => mount.name)
+        .filter((volumeName) => durableVolumeNames.has(volumeName)),
     );
     for (const [index, item] of value.containers.entries()) {
       validateContainer(item, index, volumeNames, workVolumes, mounted, ports, issue);
@@ -219,7 +225,7 @@ const substrateProjectTemplate = z
       if (reservedNames.has(volume.name))
         issue(["volumes", index, "name"], "Volume name is reserved by Kabiro");
       if (!mounted.has(volume.name))
-        issue(["volumes", index], "Every declared durable directory must be mounted");
+        issue(["volumes", index], "Every declared volume must be mounted");
     }
   });
 

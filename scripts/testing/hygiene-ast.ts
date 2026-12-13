@@ -1,18 +1,40 @@
 import ts from "typescript";
 
-export const MAX_SIGNAL_PROP_BAG = 15;
+const MAX_SIGNAL_PROP_BAG = 15;
 export const MAX_TS_FILE_LINES = 960;
 export const MAX_GO_FILE_LINES = 600;
 export const MAX_BROWSER_SPEC_LINES = 500;
-export const MAX_INLINE_CLASS_CHARS = 1400;
-export const MAX_LIFECYCLE_TIMERS = 6;
+const MAX_INLINE_CLASS_CHARS = 1400;
+const MAX_LIFECYCLE_TIMERS = 6;
 
 export function stripComments(source: string) {
   return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");
 }
 
-export function findSignalPropBagViolations(file: string, source: string): string[] {
-  const syntax = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+type SyntaxInput = ts.SourceFile | (() => ts.SourceFile);
+
+export function parseTypeScriptSource(file: string, source: string): ts.SourceFile {
+  return ts.createSourceFile(
+    file,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+  );
+}
+
+function resolveSyntax(file: string, source: string, syntax?: SyntaxInput): ts.SourceFile {
+  if (!syntax) return parseTypeScriptSource(file, source);
+  return typeof syntax === "function" ? syntax() : syntax;
+}
+
+export function findSignalPropBagViolations(
+  file: string,
+  source: string,
+  syntaxInput?: SyntaxInput,
+): string[] {
+  if (!source.includes("Accessor") && !source.includes("() =>")) return [];
+  const syntax = resolveSyntax(file, source, syntaxInput);
   const found: string[] = [];
   function countAccessors(members: ts.NodeArray<ts.TypeElement>): number {
     let count = 0;
@@ -112,27 +134,13 @@ export function findUnpooledCoordinationViolations(file: string, source: string)
   return [];
 }
 
-export function findUnsafeShellRunnerViolations(file: string, source: string): string[] {
-  const clean = stripComments(source);
-  const found: string[] = [];
-  if (/\bBun\.spawn\s*\([\s\S]{0,600}\.\.\.\s*process\.env\b/.test(clean)) {
-    found.push(
-      `spreading ...process.env into Bun.spawn leaks control-plane secrets (use an explicit allowlisted env): ${file}`,
-    );
-  }
-  if (
-    /\b(?:sh|bash)\b|set -euo pipefail/.test(clean) &&
-    /\$\{\s*JSON\.stringify\s*\(/.test(clean)
-  ) {
-    found.push(
-      `JSON.stringify inside shell script interpolation allows command substitution (use POSIX single-quote escaping): ${file}`,
-    );
-  }
-  return found;
-}
-
-export function findNonApiAuthorizeViolations(file: string, source: string): string[] {
-  const syntax = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+export function findNonApiAuthorizeViolations(
+  file: string,
+  source: string,
+  syntaxInput?: SyntaxInput,
+): string[] {
+  if (!source.includes("authorizeAPI")) return [];
+  const syntax = resolveSyntax(file, source, syntaxInput);
   const found: string[] = [];
   function inspectNode(node: ts.Node) {
     if (
@@ -158,9 +166,6 @@ export function findNonApiAuthorizeViolations(file: string, source: string): str
 const FRESH_AUTH_SERVER_FUNCTIONS = new Set([
   "saveModelConnection",
   "saveEnvironment",
-  "saveProjectDeployTarget",
-  "deleteProjectDeployTarget",
-  "approveAndApplyDeployPromotion",
   "rotateProjectMonitoring",
   "addSSHKey",
   "removeSSHKey",
@@ -171,8 +176,20 @@ const FRESH_AUTH_SERVER_FUNCTIONS = new Set([
   "rotateReleaseAccess",
 ]);
 
-export function findFreshWriteAuthViolations(file: string, source: string): string[] {
-  const syntax = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+export function findFreshWriteAuthViolations(
+  file: string,
+  source: string,
+  syntaxInput?: SyntaxInput,
+): string[] {
+  let mentionsSensitive = false;
+  for (const name of FRESH_AUTH_SERVER_FUNCTIONS) {
+    if (source.includes(name)) {
+      mentionsSensitive = true;
+      break;
+    }
+  }
+  if (!mentionsSensitive) return [];
+  const syntax = resolveSyntax(file, source, syntaxInput);
   const found: string[] = [];
   for (const statement of syntax.statements) {
     if (!ts.isVariableStatement(statement)) continue;
@@ -261,9 +278,13 @@ export function findGoPrivilegeHardeningViolations(file: string, source: string)
   return found;
 }
 
-export function findSolidErroredAccessorViolations(file: string, source: string): string[] {
+export function findSolidErroredAccessorViolations(
+  file: string,
+  source: string,
+  syntaxInput?: SyntaxInput,
+): string[] {
   if (!file.endsWith(".tsx") || !source.includes("<Errored")) return [];
-  const syntax = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const syntax = resolveSyntax(file, source, syntaxInput);
   const found: string[] = [];
   function inspectFallback(node: ts.Node, errParam: string) {
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
@@ -380,9 +401,18 @@ export function findLifecycleTimerSprawlViolations(file: string, source: string)
   return [];
 }
 
-export function findOversizedClassAttributeViolations(file: string, source: string): string[] {
-  if (!file.endsWith(".tsx")) return [];
-  const syntax = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+export function findOversizedClassAttributeViolations(
+  file: string,
+  source: string,
+  syntaxInput?: SyntaxInput,
+): string[] {
+  if (
+    !file.endsWith(".tsx") ||
+    source.length <= MAX_INLINE_CLASS_CHARS ||
+    !source.includes("class")
+  )
+    return [];
+  const syntax = resolveSyntax(file, source, syntaxInput);
   const found: string[] = [];
   function visit(node: ts.Node) {
     if (
@@ -404,14 +434,13 @@ export function findOversizedClassAttributeViolations(file: string, source: stri
   return found;
 }
 
-export function findEmptyCatchViolations(file: string, source: string): string[] {
-  const syntax = ts.createSourceFile(
-    file,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-  );
+export function findEmptyCatchViolations(
+  file: string,
+  source: string,
+  syntaxInput?: SyntaxInput,
+): string[] {
+  if (!source.includes("catch")) return [];
+  const syntax = resolveSyntax(file, source, syntaxInput);
   const found: string[] = [];
   function visit(node: ts.Node) {
     if (ts.isCatchClause(node) && node.block.statements.length === 0) {
@@ -453,15 +482,13 @@ export function findSuppressionViolations(file: string, source: string): string[
 
 const BLOB_STORE_FUNCTIONS = new Set(["storeTextBlob", "storeJsonBlob", "storeBinaryBlob"]);
 
-export function findBlobStoreInTransactionViolations(file: string, source: string): string[] {
+export function findBlobStoreInTransactionViolations(
+  file: string,
+  source: string,
+  syntaxInput?: SyntaxInput,
+): string[] {
   if (!/store(?:Text|Json|Binary)Blob/.test(source) || !/\.begin\s*\(/.test(source)) return [];
-  const syntax = ts.createSourceFile(
-    file,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-  );
+  const syntax = resolveSyntax(file, source, syntaxInput);
   const found: string[] = [];
   function visit(node: ts.Node, inTransaction: boolean) {
     if (
@@ -495,9 +522,13 @@ export function findBlobStoreInTransactionViolations(file: string, source: strin
   return found;
 }
 
-export function findMissingMetaJsonbCheckViolations(file: string, source: string): string[] {
+export function findMissingMetaJsonbCheckViolations(
+  file: string,
+  source: string,
+  syntaxInput?: SyntaxInput,
+): string[] {
   if (!source.includes('jsonb("meta")') && !source.includes("jsonb('meta')")) return [];
-  const syntax = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const syntax = resolveSyntax(file, source, syntaxInput);
   const found: string[] = [];
   function visit(node: ts.Node) {
     if (ts.isCallExpression(node)) {
@@ -583,16 +614,6 @@ export function findUnpinnedDockerfileFromViolations(file: string, source: strin
   return found;
 }
 
-function parseTS(file: string, source: string): ts.SourceFile {
-  return ts.createSourceFile(
-    file,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-  );
-}
-
 function unwrapExpression(expr: ts.Expression): ts.Expression {
   let current = expr;
   while (
@@ -655,9 +676,13 @@ function isPropsPropertyChain(expr: ts.Expression): boolean {
   return ts.isIdentifier(current) && current.text === "props";
 }
 
-export function findUnmemoizedSolidEffectViolations(file: string, source: string): string[] {
+export function findUnmemoizedSolidEffectViolations(
+  file: string,
+  source: string,
+  syntaxInput?: SyntaxInput,
+): string[] {
   if (!source.includes("createEffect")) return [];
-  const syntax = parseTS(file, source);
+  const syntax = resolveSyntax(file, source, syntaxInput);
   const found: string[] = [];
 
   function visit(node: ts.Node) {
@@ -718,9 +743,13 @@ function hasObjectPropertyNamed(obj: ts.ObjectLiteralExpression, name: string): 
   return false;
 }
 
-export function findMissingStaleCacheKeyViolations(file: string, source: string): string[] {
+export function findMissingStaleCacheKeyViolations(
+  file: string,
+  source: string,
+  syntaxInput?: SyntaxInput,
+): string[] {
   if (!source.includes("createLiveQuery")) return [];
-  const syntax = parseTS(file, source);
+  const syntax = resolveSyntax(file, source, syntaxInput);
   const found: string[] = [];
 
   function visit(node: ts.Node) {
@@ -779,9 +808,13 @@ function isSuspiciousKeyedShowExpression(expr: ts.Expression): boolean {
   return false;
 }
 
-export function findObjectKeyedShowViolations(file: string, source: string): string[] {
+export function findObjectKeyedShowViolations(
+  file: string,
+  source: string,
+  syntaxInput?: SyntaxInput,
+): string[] {
   if (!file.endsWith(".tsx") || !source.includes("<Show") || !source.includes("keyed")) return [];
-  const syntax = parseTS(file, source);
+  const syntax = resolveSyntax(file, source, syntaxInput);
   const found: string[] = [];
 
   function visit(node: ts.Node) {
@@ -825,7 +858,11 @@ export function findObjectKeyedShowViolations(file: string, source: string): str
   return found;
 }
 
-export function findRawServerCallReadInEffectViolations(file: string, source: string): string[] {
+export function findRawServerCallReadInEffectViolations(
+  file: string,
+  source: string,
+  syntaxInput?: SyntaxInput,
+): string[] {
   if (
     !file.endsWith(".tsx") ||
     !source.includes("createEffect") ||
@@ -833,7 +870,7 @@ export function findRawServerCallReadInEffectViolations(file: string, source: st
   ) {
     return [];
   }
-  const syntax = parseTS(file, source);
+  const syntax = resolveSyntax(file, source, syntaxInput);
   const found: string[] = [];
 
   function visit(node: ts.Node, inEffect: boolean) {

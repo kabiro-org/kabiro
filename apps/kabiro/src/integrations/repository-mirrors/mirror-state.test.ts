@@ -156,11 +156,7 @@ describe("repository mirror state machine", () => {
 
     const view = await controller.sync(actor, projectID, crypto.randomUUID());
     expect(syncs).toBe(1);
-    expect(view.pending).toBeNull();
     expect(view.mirrors).toHaveLength(1);
-
-    const acked = await controller.acknowledge(actor, projectID, crypto.randomUUID());
-    expect(acked.pending).toBeNull();
 
     await expect(
       controller.remove(actor, projectID, {

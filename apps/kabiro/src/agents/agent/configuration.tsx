@@ -5,9 +5,8 @@ import { librarySkillsAvailable, type SkillLibraryView } from "#domain/skills-an
 import { t } from "../../app/i18n/client";
 import { createLiveQuery } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
-import { getProjectModels } from "../../platform/server-functions/models";
+import { getProjectModels, getSkillLibrary } from "../../platform/server-functions/agents";
 import { serverCall } from "../../platform/server-functions/result";
-import { getSkillLibrary } from "../../platform/server-functions/skills";
 
 function resolveTurnNotice(
   turn: Pick<TurnObservation, "id" | "state" | "summary">,

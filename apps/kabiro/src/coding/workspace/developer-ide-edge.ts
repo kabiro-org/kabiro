@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import type { ServerWebSocket } from "bun";
-import { and, desc, eq, sql as expression, gt, inArray, like, lte, ne, or } from "drizzle-orm";
+import { and, eq, sql as expression, gt, like, lte } from "drizzle-orm";
 import { z } from "zod";
-import { emergencyAdministratorID } from "#auth/policy";
+import { hasActivePolicySession } from "#auth/session-access";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { authSession, authVerification } from "#db/schema";
+import { authVerification } from "#db/schema";
 import type { RuntimeIdentityPolicyReader } from "../../platform/access/runtime";
 import { logFailure } from "../../platform/server/failure-log";
 import { json, kabiroRequestURL } from "../../platform/server/http";
@@ -17,24 +17,24 @@ import {
 import type { createDeveloperIDEController } from "./developer-ide-controller";
 import { developerIDEOrigin } from "./developer-ide-origin";
 import type { createDeveloperIDERuntime } from "./developer-ide-runtime";
-import { boundedSourceBody, type createWorkspaceSourceController } from "./source-controller";
+import { boundedSourceBody, trackStreamingResponse } from "./source-cache";
+import type { createWorkspaceSourceController } from "./source-controller";
 
 export interface DeveloperIDEGrant {
   readonly userID: string;
   readonly sessionID: string;
-  readonly epoch: number;
   readonly expires: number;
   readonly embedded: boolean;
 }
-export const developerIDEPath = (userID: string, epoch: number) => `/editor/${userID}/${epoch}/`;
+export const developerIDEPath = (userID: string, epoch = 1) => `/editor/${userID}/${epoch}/`;
 
 const DEFAULT_VALIDATION_CACHE_TTL_MS = 10_000;
+const EXPIRED_GRANT_CLEANUP_INTERVAL_MS = 10 * 60_000;
 const STATIC_ASSET_PATH =
   /\.(?:m?js|cjs|css|map|wasm|woff2?|ttf|otf|eot|svg|png|jpe?g|gif|ico|webp|avif)$/i;
 const storedGrantSchema = z.object({
   userID: z.string(),
   sessionID: z.string(),
-  epoch: z.number().int().positive(),
   expires: z.number().int(),
   embedded: z.boolean(),
   kind: z.enum(["exchange", "access"]),
@@ -66,18 +66,26 @@ function createDeveloperIDEAccess(
     prefix(userID) + createHash("sha256").update(token).digest("hex");
   const grants = new Map<string, DeveloperIDEGrant>();
   const validatedUntil = new Map<string, number>();
+  const validatedEndpoints = new Map<string, string>();
   let validationEpoch = 0;
+  let lastExpiredCleanupAt = now();
 
-  function markValidated(token: string, grant: DeveloperIDEGrant) {
+  function markValidated(token: string, grant: DeveloperIDEGrant, endpoint: string) {
     const currentTime = now();
     const until = Math.min(currentTime + validationCacheTTLMS, grant.expires);
-    if (validationCacheTTLMS > 0 && until > currentTime) validatedUntil.set(token, until);
-    else validatedUntil.delete(token);
+    if (validationCacheTTLMS > 0 && until > currentTime) {
+      validatedUntil.set(token, until);
+      validatedEndpoints.set(token, endpoint);
+    } else {
+      validatedUntil.delete(token);
+      validatedEndpoints.delete(token);
+    }
   }
   function forget(token: string) {
     validationEpoch++;
     grants.delete(token);
     validatedUntil.delete(token);
+    validatedEndpoints.delete(token);
     onRevoke(token);
   }
   function decode(value: string): StoredGrant | undefined {
@@ -109,86 +117,135 @@ function createDeveloperIDEAccess(
       .where(eq(authVerification.identifier, identifier(token, userID)));
   }
   async function save(token: string, grant: StoredGrant) {
-    const evicted = await database.client.begin(async (sql) => {
+    await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
-      const owned = like(authVerification.identifier, `${prefix(grant.userID)}%`);
       await db
         .delete(authVerification)
-        .where(and(owned, lte(authVerification.expiresAt, expression`now()`)));
-      const evicted = await db
-        .delete(authVerification)
         .where(
-          inArray(
-            authVerification.id,
-            db
-              .select({ id: authVerification.id })
-              .from(authVerification)
-              .where(owned)
-              .orderBy(desc(authVerification.createdAt), desc(authVerification.id))
-              .offset(31),
+          and(
+            like(authVerification.identifier, `${prefix(grant.userID)}%`),
+            lte(authVerification.expiresAt, expression`now()`),
           ),
-        )
-        .returning({ identifier: authVerification.identifier });
+        );
       await db.insert(authVerification).values({
         id: crypto.randomUUID(),
         identifier: identifier(token, grant.userID),
         value: JSON.stringify(grant),
         expiresAt: new Date(grant.expires),
       });
-      return evicted;
     });
-    for (const [current, cached] of grants)
-      if (evicted.some((row) => row.identifier === identifier(current, cached.userID)))
-        forget(current);
   }
-  async function valid(grant: DeveloperIDEGrant) {
+  async function hasValidSession(grant: DeveloperIDEGrant): Promise<boolean> {
     if (grant.expires <= now()) return false;
     const currentPolicy = await options?.policy?.();
-    if (currentPolicy?.emergencyOnly && grant.userID !== emergencyAdministratorID) return false;
-    const sessions = await database.db
-      .select({ id: authSession.id })
-      .from(authSession)
-      .where(
-        and(
-          eq(authSession.id, grant.sessionID),
-          eq(authSession.userId, grant.userID),
-          gt(authSession.expiresAt, expression`now()`),
-          ne(authSession.loginMethod, "identity-test"),
-          ...(currentPolicy?.companySignIn && grant.userID !== emergencyAdministratorID
-            ? [ne(authSession.loginMethod, "password")]
-            : []),
-          or(
-            ne(authSession.loginMethod, "sso"),
-            gt(authSession.authenticatedAt, expression`now()-interval '24 hours'`),
-          ),
-        ),
-      );
-    if (!sessions.length) return false;
+    return hasActivePolicySession(database.db, {
+      userId: grant.userID,
+      sessionId: grant.sessionID,
+      policy: currentPolicy,
+    });
+  }
+  async function validEndpoint(grant: DeveloperIDEGrant): Promise<string | null> {
+    if (!(await hasValidSession(grant))) return null;
     try {
-      const current = await editors.get(grant.userID);
-      return current.epoch === grant.epoch && current.state === "ready";
+      const view = await editors.get(grant.userID);
+      return view.state === "ready" ? (view.endpoint ?? null) : null;
     } catch (cause) {
-      if (cause instanceof CommandError) return false;
+      if (cause instanceof CommandError) return null;
       throw cause;
     }
   }
-  const grantMatches = (grant: DeveloperIDEGrant, url: URL, userID: string, epoch: number) =>
-    grant.userID === userID &&
-    grant.epoch === epoch &&
-    url.origin === developerIDEOrigin(kabiroOrigin, grant.userID, grant.epoch);
+  const grantMatches = (grant: DeveloperIDEGrant, url: URL, userID: string) =>
+    grant.userID === userID && url.origin === developerIDEOrigin(kabiroOrigin, grant.userID);
+
+  function readCachedAuthorization(token: string, request: Request, url: URL, userID: string) {
+    if (!isCacheableAssetRequest(request, url)) return undefined;
+    const cached = grants.get(token);
+    const validUntil = validatedUntil.get(token);
+    const currentTime = now();
+    if (
+      !cached ||
+      validUntil === undefined ||
+      validUntil <= currentTime ||
+      cached.expires <= currentTime
+    ) {
+      return undefined;
+    }
+    if (!grantMatches(cached, url, userID)) {
+      forget(token);
+      return null;
+    }
+    const endpoint = validatedEndpoints.get(token);
+    return { token, grant: cached, ...(endpoint ? { endpoint } : {}) };
+  }
+
+  async function sweepActiveGrants(userID?: string): Promise<boolean> {
+    if (grants.size === 0) return false;
+    validationEpoch++;
+    let worked = false;
+    for (const [token, grant] of grants) {
+      if (!userID || grant.userID === userID) {
+        validatedUntil.delete(token);
+        validatedEndpoints.delete(token);
+      }
+    }
+    for (const [token, grant] of [...grants]) {
+      if (userID && grant.userID !== userID) continue;
+      worked = true;
+      if (!(await load(token, grant.userID, "access")) || (await validEndpoint(grant)) === null) {
+        await revoke(token, grant.userID);
+      }
+    }
+    return worked;
+  }
+
+  async function sweepExpiredVerifications(force: boolean): Promise<boolean> {
+    const currentTime = now();
+    if (!force && currentTime - lastExpiredCleanupAt < EXPIRED_GRANT_CLEANUP_INTERVAL_MS) {
+      return false;
+    }
+    lastExpiredCleanupAt = currentTime;
+    const expired = await database.db
+      .delete(authVerification)
+      .where(
+        and(
+          like(authVerification.identifier, "kabiro-editor:%"),
+          lte(authVerification.expiresAt, expression`now()`),
+        ),
+      )
+      .returning({ id: authVerification.id });
+    return expired.length > 0;
+  }
+
+  async function sweepUserVerifications(userID: string): Promise<boolean> {
+    const rows = await database.db
+      .select({ id: authVerification.id, value: authVerification.value })
+      .from(authVerification)
+      .where(like(authVerification.identifier, `${prefix(userID)}%`));
+    for (const row of rows) {
+      const grant = decode(row.value);
+      if (!grant || (await validEndpoint(grant)) === null) {
+        await database.db.delete(authVerification).where(eq(authVerification.id, row.id));
+      }
+    }
+    return rows.length > 0;
+  }
 
   return {
-    async issue(grant: DeveloperIDEGrant) {
-      if (!(await valid(grant))) throw new CommandError("forbidden", "Editor access required");
+    async issue(grant: DeveloperIDEGrant, issueOptions?: { editorVerified?: boolean }) {
+      const ok = issueOptions?.editorVerified
+        ? await hasValidSession(grant)
+        : (await validEndpoint(grant)) !== null;
+      if (!ok) throw new CommandError("forbidden", "Editor access required");
       const token = crypto.randomUUID();
       await save(token, { ...grant, kind: "exchange" });
       return token;
     },
-    async redeem(url: URL, userID: string, epoch: number) {
+    async redeem(url: URL, userID: string) {
       const token = url.searchParams.get("kabiro-grant");
       const grant = token ? await load(token, userID, "exchange") : undefined;
-      if (!token || !grant || !grantMatches(grant, url, userID, epoch)) return undefined;
-      if (!(await valid(grant))) {
+      if (!token || !grant || !grantMatches(grant, url, userID)) return undefined;
+      const endpoint = await validEndpoint(grant);
+      if (!endpoint) {
         await revoke(token, userID);
         return undefined;
       }
@@ -205,7 +262,7 @@ function createDeveloperIDEAccess(
       const accessToken = crypto.randomUUID();
       await save(accessToken, { ...grant, kind: "access" });
       grants.set(accessToken, grant);
-      markValidated(accessToken, grant);
+      markValidated(accessToken, grant, endpoint);
       url.searchParams.delete("kabiro-grant");
       return new Response(null, {
         status: 302,
@@ -213,47 +270,34 @@ function createDeveloperIDEAccess(
           location: url.href,
           "referrer-policy": "no-referrer",
           "cache-control": "no-store",
-          "set-cookie": `kabiro_editor_access=${accessToken}; Path=${developerIDEPath(userID, epoch)}; HttpOnly; ${grant.embedded ? "SameSite=None; Secure; Partitioned" : `SameSite=Lax${url.protocol === "https:" ? "; Secure" : ""}`}; Max-Age=28800`,
+          "set-cookie": `kabiro_editor_access=${accessToken}; Path=${developerIDEPath(userID)}; HttpOnly; ${grant.embedded ? "SameSite=None; Secure; Partitioned" : `SameSite=Lax${url.protocol === "https:" ? "; Secure" : ""}`}; Max-Age=28800`,
         },
       });
     },
-    async authorize(request: Request, userID: string, epoch: number) {
+    async authorize(request: Request, userID: string) {
       const token = request.headers
         .get("cookie")
         ?.split(";")
         .map((value) => value.trim().split("="))
         .find(([name]) => name === "kabiro_editor_access")?.[1];
+      if (!token) return undefined;
       const url = kabiroRequestURL(request, kabiroOrigin);
-      if (token && isCacheableAssetRequest(request, url)) {
-        const cached = grants.get(token);
-        const validUntil = validatedUntil.get(token);
-        const currentTime = now();
-        if (
-          cached &&
-          validUntil !== undefined &&
-          validUntil > currentTime &&
-          cached.expires > currentTime
-        ) {
-          if (!grantMatches(cached, url, userID, epoch)) {
-            forget(token);
-            return undefined;
-          }
-          return { token, grant: cached };
-        }
-      }
+      const cached = readCachedAuthorization(token, request, url, userID);
+      if (cached !== undefined) return cached ?? undefined;
       const epochBefore = validationEpoch;
-      const grant = token ? await load(token, userID, "access") : undefined;
-      if (!token || !grant || !grantMatches(grant, url, userID, epoch)) {
-        if (token) forget(token);
+      const grant = await load(token, userID, "access");
+      if (!grant || !grantMatches(grant, url, userID)) {
+        forget(token);
         return undefined;
       }
-      if (!(await valid(grant))) {
+      const endpoint = await validEndpoint(grant);
+      if (!endpoint) {
         await revoke(token, userID);
         return undefined;
       }
       grants.set(token, grant);
-      if (validationEpoch === epochBefore) markValidated(token, grant);
-      return { token, grant };
+      if (validationEpoch === epochBefore) markValidated(token, grant, endpoint);
+      return { token, grant, endpoint };
     },
     has(token: string) {
       const grant = grants.get(token);
@@ -266,34 +310,11 @@ function createDeveloperIDEAccess(
         .delete(authVerification)
         .where(like(authVerification.identifier, `${prefix(userID)}%`));
     },
-    async sweep(userID?: string) {
-      validationEpoch++;
-      for (const [token, grant] of grants)
-        if (!userID || grant.userID === userID) validatedUntil.delete(token);
-      for (const [token, grant] of grants)
-        if (
-          (!userID || grant.userID === userID) &&
-          (!(await load(token, grant.userID, "access")) || !(await valid(grant)))
-        )
-          await revoke(token, grant.userID);
-      await database.db
-        .delete(authVerification)
-        .where(
-          and(
-            like(authVerification.identifier, "kabiro-editor:%"),
-            lte(authVerification.expiresAt, expression`now()`),
-          ),
-        );
-      if (!userID) return;
-      const rows = await database.db
-        .select({ id: authVerification.id, value: authVerification.value })
-        .from(authVerification)
-        .where(like(authVerification.identifier, `${prefix(userID)}%`));
-      for (const row of rows) {
-        const grant = decode(row.value);
-        if (!grant || !(await valid(grant)))
-          await database.db.delete(authVerification).where(eq(authVerification.id, row.id));
-      }
+    async sweep(userID?: string): Promise<boolean> {
+      const grantsWorked = await sweepActiveGrants(userID);
+      const expiredWorked = await sweepExpiredVerifications(Boolean(userID));
+      const userWorked = userID ? await sweepUserVerifications(userID) : false;
+      return grantsWorked || expiredWorked || userWorked;
     },
   };
 }
@@ -302,7 +323,6 @@ export interface DeveloperEditorSocketData {
   readonly kind: "developer-editor";
   readonly token: string;
   readonly userID: string;
-  readonly epoch: number;
   readonly backendURL: string;
   readonly connectionToken?: string;
 }
@@ -317,8 +337,7 @@ interface Connection {
   readonly deadline: ReturnType<typeof setTimeout>;
 }
 
-const editorRoute =
-  /^\/editor\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\/([1-9][0-9]*)(\/.*)$/;
+const editorRoute = /^\/editor\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\/1(\/.*)$/;
 const sourceContextRoute = /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/source\/context$/;
 const sourceActionRoute =
   /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/source\/(stat|list|read|write|mkdir|rename|delete|search|events)$/;
@@ -328,9 +347,8 @@ function parseEditorRoute(request: Request, kabiroOrigin: string) {
   const url = kabiroRequestURL(request, kabiroOrigin);
   const matched = url.pathname.match(editorRoute);
   const userID = matched?.[1];
-  const epoch = Number(matched?.[2]);
-  const suffix = matched?.[3];
-  return userID && suffix && Number.isSafeInteger(epoch) ? { url, userID, epoch, suffix } : null;
+  const suffix = matched?.[2];
+  return userID && suffix ? { url, userID, suffix } : null;
 }
 
 function reconnectingEditorDocument() {
@@ -349,46 +367,11 @@ function reconnectingEditorDocument() {
   );
 }
 
-function trackStreamingResponse(
-  response: Response,
-  controller: AbortController,
-  finish: () => void,
-) {
-  if (!response.body) {
-    finish();
-    return response;
-  }
-  const reader = response.body.getReader();
-  return new Response(
-    new ReadableStream<Uint8Array>({
-      async pull(target) {
-        try {
-          const chunk = await reader.read();
-          if (chunk.done) {
-            target.close();
-            finish();
-          } else target.enqueue(chunk.value);
-        } catch {
-          target.error(new Error("Editor connection closed"));
-          finish();
-        }
-      },
-      async cancel() {
-        controller.abort();
-        await reader.cancel().catch(() => {});
-        finish();
-      },
-    }),
-    { status: response.status, statusText: response.statusText, headers: response.headers },
-  );
-}
-
 function buildUpstreamProxyResponse(
   upstream: Response,
   target: URL,
   origin: string,
   userID: string,
-  epoch: number,
   application: boolean,
   method: string,
   suffix: string,
@@ -420,7 +403,7 @@ function buildUpstreamProxyResponse(
     if (redirected.origin !== origin) throw new Error("Editor attempted an external redirect");
     outgoing.set(
       "location",
-      `${developerIDEPath(userID, epoch).slice(0, -1)}${redirected.pathname}${redirected.search}`,
+      `${developerIDEPath(userID).slice(0, -1)}${redirected.pathname}${redirected.search}`,
     );
   }
   const response = new Response(upstream.body, { status: upstream.status, headers: outgoing });
@@ -431,7 +414,7 @@ function buildUpstreamProxyResponse(
   ) {
     const scoped = scopeTheiaConnectionCookie(
       new Response(null, { headers: upstream.headers }),
-      developerIDEPath(userID, epoch),
+      developerIDEPath(userID),
     ).headers.get("set-cookie");
     if (scoped) response.headers.set("set-cookie", scoped);
   }
@@ -442,9 +425,9 @@ async function proxyEditorUpstream(input: {
   request: Request;
   url: URL;
   editors: ReturnType<typeof createDeveloperIDEController>;
+  endpoint?: string | undefined;
   kabiroOrigin: string;
   userID: string;
-  epoch: number;
   suffix: string;
   signal: AbortSignal;
   initialDocument: boolean;
@@ -475,7 +458,7 @@ async function proxyEditorUpstream(input: {
       ...(application ? { decompress: false } : {}),
     });
 
-  const origin = await input.editors.connection(input.userID, input.epoch);
+  const origin = input.endpoint ?? (await input.editors.connection(input.userID));
   const target = new URL(`${input.suffix}${input.url.search}`, origin);
   if (target.origin !== origin)
     return { kind: "direct", response: json({ error: "Editor path is invalid" }, 400) };
@@ -498,7 +481,6 @@ async function proxyEditorUpstream(input: {
       target,
       origin,
       input.userID,
-      input.epoch,
       application,
       input.request.method,
       input.suffix,
@@ -537,7 +519,6 @@ export function createDeveloperIDEEdge(
     request: Request;
     url: URL;
     userID: string;
-    epoch: number;
     suffix: string;
     authorized: NonNullable<Awaited<ReturnType<typeof access.authorize>>>;
     signal: AbortSignal;
@@ -566,7 +547,12 @@ export function createDeveloperIDEEdge(
         kind: "track" as const,
         response: json({ error: "Editor operation is unavailable" }, 404),
       };
-    return proxyEditorUpstream({ ...input, editors, kabiroOrigin });
+    return proxyEditorUpstream({
+      ...input,
+      endpoint: input.authorized.endpoint,
+      editors,
+      kabiroOrigin,
+    });
   }
 
   async function handleImmediateRoute(
@@ -574,7 +560,7 @@ export function createDeveloperIDEEdge(
     request: Request,
   ): Promise<Response | null> {
     if (parsed.suffix === "/__kabiro/context" && request.method === "GET")
-      return json({ kabiroOrigin, userID: parsed.userID, epoch: parsed.epoch });
+      return json({ kabiroOrigin, userID: parsed.userID });
     const sourceCtx = parsed.suffix.match(sourceContextRoute);
     if (!sourceCtx?.[1]) return null;
     if (request.method !== "GET") return new Response(null, { status: 405 });
@@ -591,19 +577,19 @@ export function createDeveloperIDEEdge(
       workspaceID?: string,
       theme?: "light" | "dark",
     ) {
-      const current = await editors.get(userID);
+      const editor = await editors.get(userID);
+      if (editor.state !== "ready") throw new CommandError("forbidden", "Editor access required");
       if (workspaceID) await sources.get(workspaceID, userID);
-      const token = await access.issue({
-        userID,
-        sessionID,
-        epoch: current.epoch,
-        expires: Date.now() + 8 * 60 * 60 * 1000,
-        embedded,
-      });
-      const url = new URL(
-        developerIDEPath(userID, current.epoch),
-        developerIDEOrigin(kabiroOrigin, userID, current.epoch),
+      const token = await access.issue(
+        {
+          userID,
+          sessionID,
+          expires: Date.now() + 8 * 60 * 60 * 1000,
+          embedded,
+        },
+        { editorVerified: true },
       );
+      const url = new URL(developerIDEPath(userID), developerIDEOrigin(kabiroOrigin, userID));
       url.searchParams.set("kabiro-grant", token);
       if (workspaceID) url.searchParams.set("workspace", workspaceID);
       if (theme) url.searchParams.set("theme", theme);
@@ -613,40 +599,39 @@ export function createDeveloperIDEEdge(
       const parsed = parseEditorRoute(request, kabiroOrigin);
       if (!parsed || request.headers.get("origin") !== parsed.url.origin)
         return json({ error: "Editor origin is invalid" }, 403);
-      const { url, userID, epoch, suffix } = parsed;
-      const authorized = await access.authorize(request, userID, epoch);
+      const { url, userID, suffix } = parsed;
+      const authorized = await access.authorize(request, userID);
       if (!authorized) return json({ error: "Editor access required" }, 401);
       if (suffix !== "/socket.io/") return json({ error: "Editor socket is unavailable" }, 404);
-      const target = new URL(`${suffix}${url.search}`, await editors.connection(userID, epoch));
+      const origin = authorized.endpoint ?? (await editors.connection(userID));
+      const target = new URL(`${suffix}${url.search}`, origin);
       target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
       const connectionToken = theiaConnectionToken(request.headers);
       return {
         kind: "developer-editor",
         token: authorized.token,
         userID,
-        epoch,
         backendURL: target.href,
         ...(connectionToken ? { connectionToken } : {}),
       };
     },
     async executionSocketData(request: Request) {
-      const url = kabiroRequestURL(request, kabiroOrigin);
-      const match = url.pathname.match(editorRoute);
-      if (!match?.[1] || !match[3] || request.headers.get("origin") !== url.origin)
+      const parsed = parseEditorRoute(request, kabiroOrigin);
+      if (!parsed || request.headers.get("origin") !== parsed.url.origin)
         return json({ error: "Editor origin is invalid" }, 403);
-      const authorized = await access.authorize(request, match[1], Number(match[2]));
+      const authorized = await access.authorize(request, parsed.userID);
       if (!authorized) return json({ error: "Editor access required" }, 401);
       return (
-        (await runtime.socketData(match[3], authorized)) ??
+        (await runtime.socketData(parsed.suffix, authorized)) ??
         json({ error: "Interactive path is invalid" }, 404)
       );
     },
     async route(request: Request) {
       const parsed = parseEditorRoute(request, kabiroOrigin);
       if (!parsed) return json({ error: "Editor path is invalid" }, 404);
-      const redeemed = await access.redeem(parsed.url, parsed.userID, parsed.epoch);
+      const redeemed = await access.redeem(parsed.url, parsed.userID);
       if (redeemed) return redeemed;
-      const authorized = await access.authorize(request, parsed.userID, parsed.epoch);
+      const authorized = await access.authorize(request, parsed.userID);
       if (!authorized) return json({ error: "Editor access required" }, 401);
       if (
         request.method !== "GET" &&
@@ -674,7 +659,6 @@ export function createDeveloperIDEEdge(
           request,
           url: parsed.url,
           userID: parsed.userID,
-          epoch: parsed.epoch,
           suffix: parsed.suffix,
           authorized,
           signal: controller.signal,
@@ -688,6 +672,7 @@ export function createDeveloperIDEEdge(
           scopeRuntimeEmbedding(result.response, kabiroOrigin),
           controller,
           finish,
+          { errorMessage: "Editor connection closed" },
         );
       } catch (cause) {
         const aborted = controller.signal.aborted;
@@ -774,9 +759,10 @@ export function createDeveloperIDEEdge(
       connection.backend.close();
     },
     revokeUser: access.revokeUser,
-    async sweep(userID?: string) {
-      await access.sweep(userID);
+    async sweep(userID?: string): Promise<boolean> {
+      const accessWorked = await access.sweep(userID);
       runtime.sweep();
+      return accessWorked || sockets.size > 0 || requests.size > 0;
     },
   };
 }

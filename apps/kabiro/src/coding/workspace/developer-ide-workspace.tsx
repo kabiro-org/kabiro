@@ -3,12 +3,12 @@ import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import { resolvedTheme } from "../../app/ui/theme";
 import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
-import { serverCall } from "../../platform/server-functions/result";
 import {
   ensurePersonalSource,
   ensureWorkspaceSource,
   getWorkspaceSource,
-} from "../../platform/server-functions/workspaces";
+} from "../../platform/server-functions/coding";
+import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceSourceView } from "./contracts";
 import { developerIDEOrigin } from "./developer-ide-origin";
@@ -21,10 +21,6 @@ import {
   type ActivityNavigationRequest,
   applySourceChecked,
   applySourceObserved,
-  attachEditorFrame,
-  beginSourceCheck,
-  beginSourceObservation,
-  beginStartingSelection,
   bindEditorWindowMessages,
   createDeveloperIDESession,
   type DeveloperIDESession,
@@ -32,36 +28,33 @@ import {
   developmentPreviewMessage,
   type EditorPhase,
   editorFrameOverlayMessage,
-  editorSelectedWorkspace,
-  finishSourceCheck,
-  finishStartingSelection,
   type IDEThemePalette,
-  initialEditorPhase,
-  initialSourcePhase,
-  isEditorSelectionStalled,
-  markEditorReadyMessage,
-  markEditorWorkspaceSelected,
-  markSourceUnavailable,
   postActivityNavigation,
   postServiceLogsFocus,
   postThemePreference,
   postWorkspaceSelection,
-  resetSourceToIdle,
-  restartEditorFrame,
+  SHARED_EDITOR_URL,
   type SourcePhase,
   scheduleFrameReload,
   selectedSourcePreparation,
-  setEditorFrameReconnecting,
-  setEditorSelectionStalled,
-  setEditorSlowPhase,
-  setSourceReconnectingPhase,
   sourceAccessMessage,
-  sourceAvailableWorkspace,
-  sourceErrorMessage,
-  sourceObservedState,
   sourceWaitDetailMessage,
   tolerant,
 } from "./ide-messages";
+
+const unavailableSource = (
+  prev: SourcePhase,
+  workspaceID: string | undefined,
+  error: string,
+  options?: { checks?: number; checkMessage?: string; preserveState?: boolean },
+): SourcePhase => ({
+  kind: "unavailable",
+  ...(workspaceID !== undefined ? { workspaceID } : {}),
+  ...(options?.preserveState ? { state: "state" in prev ? prev.state : undefined } : {}),
+  error,
+  checks: options?.checks ?? prev.checks,
+  checkMessage: options?.checkMessage ?? prev.checkMessage,
+});
 
 function createDeveloperIDEActions(options: {
   session: DeveloperIDESession;
@@ -85,7 +78,13 @@ function createDeveloperIDEActions(options: {
     options.session.abort("sourceObservation");
     const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(150_000)]);
     const check = options.getSourcePhase().checks + 1;
-    options.setSourcePhase((prev) => beginSourceCheck(prev, workspaceID, check));
+    options.setSourcePhase((prev) => ({
+      kind: "checking",
+      workspaceID,
+      state: "state" in prev ? prev.state : undefined,
+      checks: check,
+      checkMessage: t("workspace.ideSourceCheckRunning", { check }),
+    }));
     try {
       const source = await options.ensureSource(signal, workspaceID);
       signal.throwIfAborted();
@@ -100,7 +99,7 @@ function createDeveloperIDEActions(options: {
     } catch (cause) {
       if (!cancel.signal.aborted) {
         options.setSourcePhase((prev) =>
-          markSourceUnavailable(
+          unavailableSource(
             prev,
             workspaceID,
             signal.aborted
@@ -117,7 +116,11 @@ function createDeveloperIDEActions(options: {
       }
     } finally {
       if (options.session.clearIfCurrent("sourceRecovery", cancel))
-        options.setSourcePhase(finishSourceCheck);
+        options.setSourcePhase((prev) =>
+          prev.kind === "checking"
+            ? { kind: "idle", checks: prev.checks, checkMessage: prev.checkMessage }
+            : prev,
+        );
     }
   }
 
@@ -125,7 +128,11 @@ function createDeveloperIDEActions(options: {
     const { onStartSelection: start, projectID, allowed, workspaceID } = options.props;
     if (!allowed || workspaceID || !start || options.getSourcePhase().kind === "starting-selection")
       return;
-    options.setSourcePhase(beginStartingSelection);
+    options.setSourcePhase((prev) => ({
+      kind: "starting-selection",
+      checks: prev.checks,
+      checkMessage: prev.checkMessage,
+    }));
     try {
       await start();
     } catch (cause) {
@@ -135,7 +142,7 @@ function createDeveloperIDEActions(options: {
         !options.props.workspaceID
       )
         options.setSourcePhase((prev) =>
-          markSourceUnavailable(
+          unavailableSource(
             prev,
             undefined,
             cause instanceof Error
@@ -144,7 +151,11 @@ function createDeveloperIDEActions(options: {
           ),
         );
     } finally {
-      options.setSourcePhase(finishStartingSelection);
+      options.setSourcePhase((prev) =>
+        prev.kind === "starting-selection"
+          ? { kind: "idle", checks: prev.checks, checkMessage: prev.checkMessage }
+          : prev,
+      );
     }
   }
 
@@ -163,14 +174,28 @@ function syncSourceObservation(options: {
   const scopeChanged = session.syncSourceScope(workspaceID, allowed);
   if (scopeChanged) session.abort("sourceRecovery");
   if (!workspaceID || !allowed) {
-    setSourcePhase((prev) => resetSourceToIdle(prev, scopeChanged));
+    setSourcePhase((prev) =>
+      scopeChanged
+        ? { kind: "idle", checks: 0, checkMessage: "" }
+        : { kind: "idle", checks: prev.checks, checkMessage: prev.checkMessage },
+    );
     return;
   }
-  setSourcePhase((prev) => beginSourceObservation(prev, workspaceID, scopeChanged));
+  setSourcePhase((prev) => ({
+    kind: "observing",
+    workspaceID,
+    reconnecting: false,
+    checks: scopeChanged ? 0 : prev.checks,
+    checkMessage: scopeChanged ? "" : prev.checkMessage,
+  }));
   const cancel = session.start("sourceObservation");
   const signal = cancel.signal;
-  const onReconnecting = (value: boolean) =>
-    setSourcePhase((prev) => setSourceReconnectingPhase(prev, workspaceID, value));
+  const onReconnecting = (reconnecting: boolean) =>
+    setSourcePhase((prev) =>
+      prev.kind === "observing" && prev.workspaceID === workspaceID
+        ? { ...prev, reconnecting }
+        : prev,
+    );
   void (async () => {
     while (!signal.aborted) {
       const source: WorkspaceSourceView = await tolerant(
@@ -194,7 +219,7 @@ function syncSourceObservation(options: {
   })().catch((cause: unknown) => {
     if (!signal.aborted)
       setSourcePhase((prev) =>
-        markSourceUnavailable(
+        unavailableSource(
           prev,
           workspaceID,
           cause instanceof Error
@@ -225,8 +250,12 @@ export function DeveloperIDEWorkspace(props: {
   onActiveFile?: ((workspaceID: string, path: string | undefined) => void) | undefined;
   onSubmitTicket?: ((workspaceID: string) => void) | undefined;
 }) {
-  const [editorPhase, setEditorPhase] = createSignal<EditorPhase>(initialEditorPhase());
-  const [sourcePhase, setSourcePhase] = createSignal<SourcePhase>(initialSourcePhase());
+  const [editorPhase, setEditorPhase] = createSignal<EditorPhase>({ kind: "idle" });
+  const [sourcePhase, setSourcePhase] = createSignal<SourcePhase>({
+    kind: "idle",
+    checks: 0,
+    checkMessage: "",
+  });
   const [frameReloadCount, setFrameReloadCount] = createSignal(0);
   const [sourceRetry, setSourceRetry] = createSignal(0);
   const [sourceAutoExhausted, setSourceAutoExhausted] = createSignal(false);
@@ -279,26 +308,35 @@ export function DeveloperIDEWorkspace(props: {
     },
   );
 
-  const attachment = () => editorPhase().attachment;
+  const attached = () => editorPhase().kind !== "idle";
   const ready = () => editorPhase().kind === "ready";
-  const selected = () => editorSelectedWorkspace(editorPhase());
-  const availableSource = () => sourceAvailableWorkspace(sourcePhase());
-  const sourceState = () => sourceObservedState(sourcePhase());
-  const fileError = () =>
-    availableSource() === props.workspaceID && props.workspaceID
+  const selected = () => {
+    const phase = editorPhase();
+    return phase.kind === "ready" ? phase.selectedWorkspaceID : undefined;
+  };
+  const availableSource = () => {
+    const phase = sourcePhase();
+    return phase.kind === "available" ? phase.workspaceID : undefined;
+  };
+  const sourceState = () => {
+    const phase = sourcePhase();
+    return "state" in phase ? phase.state : undefined;
+  };
+  const fileError = () => {
+    const phase = sourcePhase();
+    return availableSource() === props.workspaceID && props.workspaceID
       ? ""
-      : sourceAccessMessage(sourceErrorMessage(sourcePhase()) || props.preparationFailure || "");
+      : sourceAccessMessage(
+          (phase.kind === "unavailable" ? phase.error : "") || props.preparationFailure || "",
+        );
+  };
   const preparingFiles = () =>
     !fileError() && ready() && (!props.workspaceID || selected() !== props.workspaceID);
   const filesWaited = createWaitElapsed(() =>
     preparingFiles() ? `${props.workspaceID ?? "selection"}:${sourceState() ?? ""}` : undefined,
   );
-  const editorOrigin = () => {
-    const current = attachment();
-    return current
-      ? developerIDEOrigin(window.location.origin, props.userID, current.epoch)
-      : undefined;
-  };
+  const editorOrigin = () =>
+    attached() ? developerIDEOrigin(window.location.origin, props.userID) : undefined;
   const sourceRecovering = () => sourcePhase().kind === "checking";
   const startingSelection = () => sourcePhase().kind === "starting-selection";
 
@@ -327,19 +365,15 @@ export function DeveloperIDEWorkspace(props: {
   });
 
   createEffect(
-    () => {
-      const phase = editorPhase();
-      return phase.kind === "loading-frame"
-        ? `${phase.attachment.epoch}:${frameReloadCount()}`
-        : undefined;
-    },
+    () => (editorPhase().kind === "loading-frame" ? frameReloadCount() : undefined),
     (loadingKey) => {
-      if (!loadingKey) return;
-      setEditorPhase((prev) => setEditorSlowPhase(prev, false));
-      const timer = setTimeout(
-        () => setEditorPhase((prev) => setEditorSlowPhase(prev, true)),
-        30_000,
-      );
+      if (loadingKey === undefined) return;
+      const setSlow = (slow: boolean) =>
+        setEditorPhase((prev) =>
+          prev.kind === "loading-frame" && prev.slow !== slow ? { ...prev, slow } : prev,
+        );
+      setSlow(false);
+      const timer = setTimeout(() => setSlow(true), 30_000);
       return () => clearTimeout(timer);
     },
   );
@@ -353,10 +387,12 @@ export function DeveloperIDEWorkspace(props: {
     ([projectID, allowed]) => {
       if (!projectID || !allowed) {
         session.abort("frameReload");
-        setEditorPhase(initialEditorPhase);
+        setEditorPhase({ kind: "idle" });
         return;
       }
-      setEditorPhase(attachEditorFrame);
+      setEditorPhase((prev) =>
+        prev.kind === "idle" ? { kind: "loading-frame", slow: false, reconnecting: false } : prev,
+      );
     },
   );
 
@@ -384,7 +420,13 @@ export function DeveloperIDEWorkspace(props: {
         editorOrigin(),
       ] as const,
     ([workspaceID, allowed, sourceID, selectedID, editorReady, origin]) => {
-      setEditorPhase((prev) => setEditorSelectionStalled(prev, false));
+      const setStalled = (stalled: boolean) =>
+        setEditorPhase((prev) =>
+          prev.kind === "ready" && Boolean(prev.selectionStalled) !== stalled
+            ? { ...prev, selectionStalled: stalled }
+            : prev,
+        );
+      setStalled(false);
       if (workspaceID && selectedID === workspaceID) {
         return;
       }
@@ -409,7 +451,7 @@ export function DeveloperIDEWorkspace(props: {
         // final selection attempt and surface the explicit Retry button so the user is never trapped.
         onStalled: () => {
           sendSelection();
-          setEditorPhase((prev) => setEditorSelectionStalled(prev, true));
+          setStalled(true);
         },
       });
     },
@@ -479,8 +521,21 @@ export function DeveloperIDEWorkspace(props: {
     selectedWorkspaceID: selected,
     session,
     parsePreview: (raw) => developmentPreviewMessage(raw),
-    onReady: () => setEditorPhase(markEditorReadyMessage),
-    onWorkspaceSelected: (id) => setEditorPhase((prev) => markEditorWorkspaceSelected(prev, id)),
+    onReady: () =>
+      setEditorPhase((prev) =>
+        prev.kind === "idle"
+          ? prev
+          : {
+              kind: "ready",
+              selectedWorkspaceID: prev.kind === "ready" ? prev.selectedWorkspaceID : undefined,
+            },
+      ),
+    onWorkspaceSelected: (id) =>
+      setEditorPhase((prev) =>
+        prev.kind === "ready"
+          ? { ...prev, selectedWorkspaceID: id, selectionStalled: false }
+          : prev,
+      ),
   });
   onCleanup(() => {
     unbindMessages();
@@ -489,11 +544,10 @@ export function DeveloperIDEWorkspace(props: {
   });
 
   const reloadFrame = () => {
-    const currentAttachment = attachment();
-    if (!ready() && frame && currentAttachment) {
+    if (!ready() && frame && attached()) {
       const next = ++frameReloadNonce;
       setFrameReloadCount(next);
-      frame.src = buildFrameURL(currentAttachment.url, next);
+      frame.src = buildFrameURL(SHARED_EDITOR_URL, next);
     }
   };
 
@@ -501,7 +555,10 @@ export function DeveloperIDEWorkspace(props: {
     const phase = editorPhase();
     return phase.kind === "loading-frame" && phase.slow;
   };
-  const isSelectionStalled = () => isEditorSelectionStalled(editorPhase());
+  const isSelectionStalled = () => {
+    const phase = editorPhase();
+    return phase.kind === "ready" && Boolean(phase.selectionStalled);
+  };
   // Keep the clean Kabiro overlay until both Theia is ready and the requested workspace root has
   // resolved so users never see Theia's blank .theia-preload spinner.
   const ideOverlayActive = () =>
@@ -521,7 +578,9 @@ export function DeveloperIDEWorkspace(props: {
 
   const retryEditorManually = () => {
     session.abort("frameReload");
-    setEditorPhase(restartEditorFrame);
+    setEditorPhase((prev) =>
+      prev.kind === "idle" ? prev : { kind: "loading-frame", slow: false, reconnecting: false },
+    );
     reloadFrame();
   };
 
@@ -585,64 +644,63 @@ export function DeveloperIDEWorkspace(props: {
       ref={container}
       class="runtime-workspace-tab flex min-w-0 min-h-0 col-span-full [&[hidden]]:hidden [&>.runtime-workspace]:relative [&>.runtime-workspace]:flex-1"
       aria-hidden={!props.active ? "true" : undefined}
-      hidden={!props.active && !attachment()}
+      hidden={!props.active && !attached()}
       inert={!props.active || !props.allowed}
     >
       <div class="runtime-workspace relative flex-1">
         <Show
-          when={attachment()}
+          when={attached()}
           fallback={
             <div class="empty-workspace" role="status">
               <p>{t("workspace.idePreparingEditor")}</p>
             </div>
           }
         >
-          {(current) => (
-            <div
-              class="runtime-frame relative flex flex-1 min-w-0 min-h-0"
-              inert={!ready()}
-              aria-busy={!ready() ? "true" : "false"}
-            >
-              <iframe
-                class="w-full min-w-0 h-full min-h-0 flex-1 border-0 bg-transparent [&[inert]]:invisible"
-                title={t("workspace.ideTitle")}
-                ref={frame}
-                src={buildFrameURL(current().url)}
-                data-editor-epoch={current().epoch}
-                data-workspace-id={selected()}
-                onError={() =>
-                  scheduleFrameReload({
-                    session,
-                    timers: browserTimers,
-                    onReconnecting: (value) =>
-                      setEditorPhase((prev) => setEditorFrameReconnecting(prev, value)),
-                    reloadFrame,
-                  })
-                }
-              />
-              <Show when={ideOverlayMounted()}>
-                <div
-                  class="runtime-frame-state empty-workspace absolute inset-0 bg-document-popover text-ink-muted p-6"
-                  data-settled={!ideOverlayActive() ? "true" : undefined}
-                  aria-hidden={!ideOverlayActive() ? "true" : undefined}
-                  role="status"
-                >
-                  <p>
-                    {!ready()
-                      ? editorFrameOverlayMessage(editorPhase())
-                      : isSelectionStalled()
-                        ? t("workspace.ideEditorStillOpening")
-                        : t("workspace.ideOpeningYourWorkspace")}
-                  </p>
-                  <Show when={isEditorSlow() || isSelectionStalled()}>
-                    <button type="button" class="quiet-button" onClick={retryEditorManually}>
-                      {t("common.retry")}
-                    </button>
-                  </Show>
-                </div>
-              </Show>
-            </div>
-          )}
+          <div
+            class="runtime-frame relative flex flex-1 min-w-0 min-h-0"
+            inert={!ready()}
+            aria-busy={!ready() ? "true" : "false"}
+          >
+            <iframe
+              class="w-full min-w-0 h-full min-h-0 flex-1 border-0 bg-transparent [&[inert]]:invisible"
+              title={t("workspace.ideTitle")}
+              ref={frame}
+              src={buildFrameURL(SHARED_EDITOR_URL)}
+              data-workspace-id={selected()}
+              onError={() =>
+                scheduleFrameReload({
+                  session,
+                  timers: browserTimers,
+                  onReconnecting: (reconnecting) =>
+                    setEditorPhase((prev) =>
+                      prev.kind === "loading-frame" ? { ...prev, reconnecting } : prev,
+                    ),
+                  reloadFrame,
+                })
+              }
+            />
+            <Show when={ideOverlayMounted()}>
+              <div
+                class="runtime-frame-state empty-workspace absolute inset-0 bg-document-popover text-ink-muted p-6"
+                data-settled={!ideOverlayActive() ? "true" : undefined}
+                aria-hidden={!ideOverlayActive() ? "true" : undefined}
+                role="status"
+              >
+                <p>
+                  {!ready()
+                    ? editorFrameOverlayMessage(editorPhase())
+                    : isSelectionStalled()
+                      ? t("workspace.ideEditorStillOpening")
+                      : t("workspace.ideOpeningYourWorkspace")}
+                </p>
+                <Show when={isEditorSlow() || isSelectionStalled()}>
+                  <button type="button" class="quiet-button" onClick={retryEditorManually}>
+                    {t("common.retry")}
+                  </button>
+                </Show>
+              </div>
+            </Show>
+          </div>
         </Show>
         <Show when={preparingFiles()}>
           <div

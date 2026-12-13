@@ -164,7 +164,7 @@ export async function inputAssignmentsIn(
       ids.map((id) => monitoringAssignmentIn(database, sql, id, projectId, userId, preloadedTools)),
     );
   const library = createMCPLibrary(database);
-  const view = await library.viewIn(sql, userId, projectId, { decodeTools: false });
+  const view = await library.viewIn(sql, userId, projectId);
   const assignments: MCPAssignment[] = [];
   for (const entry of view.entries) {
     if (entry.scope === "personal") continue;

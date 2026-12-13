@@ -1,17 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { monitoringSourceAvailable } from "#domain/monitoring";
-import type { MCPAssignment, MCPLibraryView } from "#domain/skills-and-mcp";
+import type { MCPLibraryView } from "#domain/skills-and-mcp";
 import { fixtureValue } from "../../../../../test/fixtures/value";
-import { mcpSourceAlias } from "../mcp/sources";
 import type { createMonitoringController } from "./controller";
-import { diagnoseMonitoringIncident } from "./diagnosis";
-import {
-  deriveDeployOtelToken,
-  mergeObservedOtelTopology,
-  parseOtlpTraces,
-  redactOtelText,
-} from "./otel";
+import { mergeObservedOtelTopology, parseOtlpTraces, redactOtelText } from "./otel";
 import { monitoringSignals } from "./payload";
 import {
   createMonitoringRateLimiter,
@@ -254,12 +247,6 @@ describe("OpenTelemetry OTLP/HTTP JSON intake", () => {
 
     const merged = mergeObservedOtelTopology(topo.serviceTelemetry, topo.serviceTelemetry);
     expect(merged.services.find((s) => s.name === "web-api")?.runs).toBe(2);
-
-    expect(
-      deriveDeployOtelToken({ signingKey: "sec", projectId: "p1", hookId: "h1", hookVersion: 1 }),
-    ).not.toBe(
-      deriveDeployOtelToken({ signingKey: "sec", projectId: "p1", hookId: "h1", hookVersion: 2 }),
-    );
   });
 });
 
@@ -415,222 +402,6 @@ describe("monitoringSignals payload parsing and redaction", () => {
   });
 });
 
-describe("monitoring diagnosis", () => {
-  test.each(["grounded", "ungrounded", "missing", "exhausted"] as const)(
-    "gates native tools and rejects ungrounded fixes: %s",
-    async (scenario) => {
-      const grounded = scenario === "grounded";
-      const missing = scenario === "missing";
-      const exhausted = scenario === "exhausted";
-      const noFix = missing || exhausted;
-      const connectionId = crypto.randomUUID();
-      const commit = "a".repeat(40);
-      const source = mcpSourceAlias(connectionId, "read_issue");
-      const assignment: MCPAssignment = {
-        connectionId,
-        credentialEpoch: crypto.randomUUID(),
-        revisionId: crypto.randomUUID(),
-        policyVersion: 1,
-        required: true,
-        tools: [
-          {
-            name: "read_issue",
-            description: "Read an issue",
-            inputSchema: {
-              type: "object",
-              properties: { id: { type: "string" } },
-              required: ["id"],
-            },
-            digest: "b".repeat(64),
-            readOnlyHint: true,
-          },
-        ],
-      };
-      let requests = 0;
-      let sourceReads = 0;
-      let usageBegins = 0;
-      let usageSettles = 0;
-      const observations: unknown[] = [];
-      const provider = Bun.serve({
-        hostname: "127.0.0.1",
-        port: 0,
-        async fetch(request) {
-          const body = await request.json();
-          const offered = body.tools ?? [];
-          const discovery = offered.find(
-            (t: { function: { name: string } }) => t.function.name === "find_application_code",
-          );
-          if (discovery) {
-            expect(discovery.function.description).toContain("filename search, not semantic");
-            expect(discovery.function.parameters.properties.query.description).toContain(
-              "Literal file path or filename fragment only",
-            );
-          }
-          const names = offered.map((t: { function: { name: string } }) => t.function.name);
-          if (requests === 0) {
-            expect(names).toEqual([source]);
-            expect(body.tool_choice).toBe("required");
-          } else if ((missing && requests >= 3) || (exhausted && requests >= 5)) {
-            expect(names).toEqual([]);
-            expect(body.tools).toBeUndefined();
-          } else if (requests === 1 || noFix) {
-            expect(names).toContain("find_application_code");
-            expect(names).not.toContain("read_application_code");
-          } else {
-            expect(names).toContain("read_application_code");
-          }
-          requests++;
-          expect(JSON.stringify(body.messages)).not.toContain("provider-reusable-token");
-          const next =
-            exhausted && requests <= 5
-              ? { name: source, args: { id: "42" } }
-              : grounded || missing
-                ? [
-                    { name: source, args: { id: "42" } },
-                    { name: "find_application_code", args: { query: "invoice" } },
-                    missing
-                      ? { name: "find_application_code", args: { query: "" } }
-                      : {
-                          name: "read_application_code",
-                          args: {
-                            commitSha: commit,
-                            path: "src/invoice.ts",
-                            startLine: 1,
-                            lineCount: 80,
-                          },
-                        },
-                  ][requests - 1]
-                : undefined;
-          return Response.json({
-            id: `owned-diagnosis-${requests}`,
-            object: "chat.completion",
-            created: 1,
-            model: "owned-monitoring",
-            choices: [
-              {
-                index: 0,
-                finish_reason: next ? "tool_calls" : "stop",
-                message: next
-                  ? {
-                      role: "assistant",
-                      content: null,
-                      tool_calls: [
-                        {
-                          id: `owned-call-${requests}`,
-                          type: "function",
-                          function: { name: next.name, arguments: JSON.stringify(next.args) },
-                        },
-                      ],
-                    }
-                  : {
-                      role: "assistant",
-                      content: JSON.stringify({
-                        diagnosis: {
-                          outcome: noFix ? "insufficient-context" : "fix",
-                          title: "Handle an absent invoice",
-                          explanation:
-                            "The monitored stack and inspected code dereference an absent invoice.",
-                          requirements: noFix
-                            ? null
-                            : {
-                                summary:
-                                  "Return the existing not-found result for an absent invoice.",
-                                acceptanceCriteria: [
-                                  "Absent invoices return not found without throwing.",
-                                  "Existing invoices keep their current result.",
-                                ],
-                                nonGoals: [],
-                              },
-                          code: noFix ? [] : [{ commitSha: commit, path: "src/invoice.ts" }],
-                        },
-                      }),
-                    },
-              },
-            ],
-            usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
-          });
-        },
-      });
-      try {
-        const result = diagnoseMonitoringIncident({
-          title: "Invoice error",
-          reference: "https://source.example/issues/42",
-          context: "invoice is null",
-          projectId: crypto.randomUUID(),
-          userId: crypto.randomUUID(),
-          modelId: "owned-monitoring",
-          assignment,
-          connection: {
-            baseURL: `http://127.0.0.1:${provider.port}/v1`,
-            apiKey: "owned-model-fixture",
-          },
-          mcp: {
-            call: async (selected, _project, _user, name, args) => {
-              expect(selected).toEqual(assignment);
-              expect(name).toBe("read_issue");
-              expect(args).toEqual({ id: "42" });
-              sourceReads++;
-              return {
-                content: "Owned issue 42: invoice is null at src/invoice.ts:1",
-                isError: false,
-              };
-            },
-          },
-          code: {
-            codePaths: async () => ({
-              commitSha: commit,
-              paths: missing ? [] : ["src/invoice.ts", "scripts/deploy.ts"],
-              truncated: false,
-            }),
-            code: async (_project, value) => ({
-              ...(value as {
-                commitSha: string;
-                path: string;
-                startLine: number;
-                lineCount: number;
-              }),
-              body: "1: return invoice.id;",
-              truncated: false,
-              url: `https://forge.example/src/${commit}/src/invoice.ts`,
-            }),
-          },
-          signal: AbortSignal.timeout(5_000),
-          authorize: async () => {},
-          usage: {
-            begin: async () => void usageBegins++,
-            record: async () => {},
-            settle: async () => void usageSettles++,
-          },
-          observe: async (value) => void observations.push(value),
-        });
-        if (grounded) {
-          expect((await result).requirements?.nonGoals).toContain(
-            "Do not weaken, skip or remove checks or regression coverage.",
-          );
-          expect({ requests, sourceReads, obs: observations.length }).toEqual({
-            requests: 4,
-            sourceReads: 1,
-            obs: 2,
-          });
-        } else if (noFix) {
-          expect((await result).outcome).toBe("insufficient-context");
-          expect({ requests, sourceReads, obs: observations.length }).toEqual({
-            requests: exhausted ? 6 : 4,
-            sourceReads: exhausted ? 5 : 1,
-            obs: exhausted ? 5 : 1,
-          });
-        } else {
-          await expect(result).rejects.toThrow("did not establish");
-          expect({ requests, sourceReads }).toEqual({ requests: 1, sourceReads: 0 });
-        }
-        expect({ usageBegins, usageSettles }).toEqual({ usageBegins: 1, usageSettles: 1 });
-      } finally {
-        await provider.stop(true);
-      }
-    },
-  );
-});
-
 describe("monitoring sources, routes, candidate diff, and settings notice", () => {
   test("monitoringSourceAvailable enforces reviewed Project/system grants and connected revision roles", () => {
     const base = {
@@ -716,7 +487,7 @@ describe("monitoring sources, routes, candidate diff, and settings notice", () =
     ).toBe(true);
   });
 
-  test("routes accept external webhook + deploy Bearer OTLP, reject browser Origin and settings paths", async () => {
+  test("routes accept external webhook + hook-secret OTLP, reject browser Origin and settings paths", async () => {
     const id = crypto.randomUUID();
     const key = "a".repeat(43);
     const received: unknown[][] = [];
@@ -763,12 +534,9 @@ describe("monitoring sources, routes, candidate diff, and settings notice", () =
       await routes.intake(new Request(`https://kabiro.test/api/projects/${id}/inputs`)),
     ).toBeUndefined();
 
-    const bearer = "deploy-otel-token-1234567890abcdef";
     const otelCalls: unknown[][] = [];
     const otelRoutes = createMonitoringRoutes({
-      authenticate: async () => false,
-      authenticateDeployOtel: async (hook: string, token: string) =>
-        hook === id && token === bearer,
+      authenticate: async (hook: string, secret: string) => hook === id && secret === key,
       receiveOtel: async (...args: unknown[]) => {
         otelCalls.push(args);
         return { limited: false, tracesAccepted: 2, incidentsAccepted: 0 };
@@ -777,16 +545,15 @@ describe("monitoring sources, routes, candidate diff, and settings notice", () =
     expect(
       (
         await otelRoutes.intake(
-          new Request(`https://kabiro.test/hooks/monitoring/${id}/v1/traces`, {
+          new Request(`https://kabiro.test/hooks/monitoring/${id}/${key}/v1/traces`, {
             method: "POST",
-            headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` },
+            headers: { "content-type": "application/json" },
             body: JSON.stringify({ resourceSpans: [] }),
           }),
         )
       )?.status,
     ).toBe(200);
     expect(otelCalls).toHaveLength(1);
-    expect(otelCalls[0]?.[4]).toBe("deploy-bearer");
     expect(
       (
         await otelRoutes.intake(
@@ -794,13 +561,54 @@ describe("monitoring sources, routes, candidate diff, and settings notice", () =
             method: "POST",
             headers: {
               "content-type": "application/json",
-              authorization: "Bearer wrong-token-1234567890abcdef",
+              authorization: "Bearer deploy-otel-token-1234567890abcdef",
             },
             body: JSON.stringify({ resourceSpans: [] }),
           }),
         )
       )?.status,
     ).toBe(404);
+
+    // Pre-authenticated hook preview from authenticate() is forwarded once to receive()/receiveOtel().
+    const preview = { projectId: crypto.randomUUID(), captureOtelPayloads: true } as const;
+    const forwardedAlert: unknown[][] = [];
+    const forwardedOtel: unknown[][] = [];
+    const singleAuthRoutes = createMonitoringRoutes({
+      authenticate: async (hook: string, secret: string) =>
+        hook === id && secret === key ? preview : null,
+      receive: async (...args: unknown[]) => {
+        forwardedAlert.push(args);
+        return { limited: false, accepted: 1, duplicates: 0, ignored: 0 };
+      },
+      receiveOtel: async (...args: unknown[]) => {
+        forwardedOtel.push(args);
+        return { limited: false, tracesAccepted: 1, incidentsAccepted: 0 };
+      },
+    } as unknown as ReturnType<typeof createMonitoringController>);
+    expect(
+      (
+        await singleAuthRoutes.intake(
+          new Request(`https://kabiro.test/hooks/inputs/${id}/${key}`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body,
+          }),
+        )
+      )?.status,
+    ).toBe(202);
+    expect(forwardedAlert[0]?.[4]).toEqual(preview);
+    expect(
+      (
+        await singleAuthRoutes.intake(
+          new Request(`https://kabiro.test/hooks/monitoring/${id}/${key}/v1/traces`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ resourceSpans: [] }),
+          }),
+        )
+      )?.status,
+    ).toBe(200);
+    expect(forwardedOtel[0]?.[4]).toEqual(preview);
   });
 
   test("monitoringSaveNotice formats disclaimers and createMonitoringDraft initializes defaults", () => {

@@ -1,32 +1,32 @@
-# Reference multi-node Substrate v1.0.1 WorkerPool for production clusters.
+# Recommended production multi-node Substrate v1.0.1 WorkerPool (Cloud Hypervisor microVM).
 #
-# Recommended 2-pool cluster topology:
-#   1. Control/System node pool: runs Kabiro, Postgres, Forgejo, OpenBao,
-#      Garage, Voice, and ate-system (no untrusted project code).
-#   2. Runtime worker node pool: dedicated autoscaled nodes (e.g. 8-16 vCPU,
-#      32-64 GiB RAM) tainted with `kabiro.dev/role=runtime:NoSchedule` and
-#      labeled `kabiro.dev/role=runtime`.
+# Uses Vanilla Substrate out of the box (official ateworker-microvm image, cluster-default
+# microvm SandboxConfig) — userfaultfd demand-paged memory restore (~1-3s warm resume even
+# on multi-GB monorepos) + virtio-fs rootfs (3-5x faster pnpm/npm/git/build I/O).
+#
+# Recommended 2-pool cluster topology (e.g. Azure AKS >= 1.37):
+#   1. Control/System node pool: Kabiro, Postgres, Forgejo, OpenBao, Garage, Voice, ate-system.
+#   2. Runtime worker node pool: KVM-enabled nodes with local NVMe temp disk (e.g. Azure AKS
+#      Standard_D8ds_v5 / D16ds_v5), tainted `kabiro.dev/role=runtime:NoSchedule`, labeled
+#      `kabiro.dev/role=runtime`, with local NVMe mounted at `/var/lib/ate/snapshots`.
+#
+# Local Kind / non-KVM note: switch `sandboxClasses[0].name` to `gvisor` and `workerImage`
+# to `ghcr.io/agent-substrate/substrate/ateworker-gvisor@sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a`.
 #
 # Actors from different Projects safely share this multi-replica WorkerPool —
-# never dedicate a Node or WorkerPool per Project. Adjust `replicas` (or scale
-# with HPA/Karpenter), set `kubernetes.io/arch` to match your runtime nodes
-# (`amd64` or `arm64`), and size `spec.template.resources` (`requests == limits`)
-# above half a runtime node's allocatable memory so one worker Pod schedules per node.
+# never dedicate a Node or WorkerPool per Project.
 apiVersion: ate.dev/v1
 kind: WorkerPool
 metadata:
   name: kabiro-workers
   namespace: ate-system
   labels:
-    kabiro.runtime/profile: nightly-20261109-975fb172241c
     kabiro.dev/pool: shared
 spec:
   replicas: 2
-  workerImage: ghcr.io/agent-substrate/substrate/ateworker-gvisor@sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a
+  workerImage: ghcr.io/agent-substrate/substrate/ateworker-microvm@sha256:c424bf0ca945bf0b4328d40b2709030f56195e90d7a7599a92b74423769111ab
   sandboxClasses:
-    - name: gvisor
-      configRef:
-        name: nightly-20261109-975fb172241c
+    - name: microvm
   template:
     nodeSelector:
       kubernetes.io/os: linux

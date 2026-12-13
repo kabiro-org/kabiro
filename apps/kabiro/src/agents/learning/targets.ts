@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, eq, isNotNull, sql as typedSQL } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql as typedSQL } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { accountAccess, knowledgePage, libraryItem, monitoringHook } from "#db/schema";
@@ -9,7 +9,7 @@ import {
   type LearningTarget,
   learningEdit,
 } from "#domain/learning";
-import { type LibraryChoice, skillContentInput } from "#domain/skills-and-mcp";
+import { skillContentInput } from "#domain/skills-and-mcp";
 import { manageMonitoringIn } from "../../integrations/monitoring/authority";
 import { editInputInstructionsIn } from "../../integrations/monitoring/instructions";
 import {
@@ -22,20 +22,148 @@ import { CommandError } from "../../shared/command-error";
 import { createSkillController, decodeSkillContentFromStorage } from "../skills/api";
 
 type Database = ReturnType<typeof createDatabase>;
-export const learningActivation = z.object({
-  role: z.enum(["planning", "build"]),
-  scope: z.enum(["personal", "project", "system"]),
-  state: z.enum(["enable", "required"]),
-  beforeVersion: z.number().int().nonnegative(),
-  afterVersion: z.number().int().positive(),
-});
-export type LearningActivation = z.infer<typeof learningActivation>;
 type Scope = { scope: "personal" | "project" | "system"; ownerId: string | null; label: string };
+export type TargetAuthorizationResult =
+  | { ok: true; scope: "personal" | "project" | "system"; label: string }
+  | { ok: false; reason: string };
+
+export const learningTargetKey = (target: Pick<LearningTarget, "kind" | "id" | "revisionId">) =>
+  `${target.kind}:${target.id}:${target.revisionId}`;
 
 export const learningEditDigest = (value: LearningEdit) =>
   createHash("sha256")
     .update(JSON.stringify(learningEdit.parse(value)))
     .digest("hex");
+
+type BatchTargetLookup = {
+  skillsById: Map<
+    string,
+    {
+      id: string;
+      scope: string;
+      ownerId: string | null;
+      projectId: string | null;
+      label: string;
+    }
+  >;
+  knowledgeById: Map<string, { id: string; title: string }>;
+  hooksById: Map<string, { id: string; name: string }>;
+};
+
+async function loadBatchTargetsIn(
+  db: ReturnType<typeof drizzleTransaction>,
+  uniqueTargets: Iterable<LearningTarget>,
+  projectId: string,
+): Promise<BatchTargetLookup> {
+  const list = [...uniqueTargets];
+  const skillIds = [...new Set(list.filter((t) => t.kind === "skill").map((t) => t.id))];
+  const knowledgeIds = [...new Set(list.filter((t) => t.kind === "knowledge").map((t) => t.id))];
+  const inputIds = [...new Set(list.filter((t) => t.kind === "input").map((t) => t.id))];
+
+  const [skillRows, knowledgeRows, hookRows] = await Promise.all([
+    skillIds.length
+      ? db
+          .select({
+            id: libraryItem.id,
+            scope: libraryItem.scope,
+            ownerId: libraryItem.ownerId,
+            projectId: libraryItem.projectId,
+            label: typedSQL<string>`${libraryItem.revisions}->0->'content'->>'name'`,
+          })
+          .from(libraryItem)
+          .where(
+            and(
+              eq(libraryItem.kind, "skill"),
+              inArray(libraryItem.id, skillIds),
+              typedSQL`${libraryItem.revisions}->0 IS NOT NULL`,
+            ),
+          )
+      : Promise.resolve([]),
+    knowledgeIds.length
+      ? db
+          .select({ id: knowledgePage.id, title: knowledgePage.title })
+          .from(knowledgePage)
+          .where(
+            and(
+              inArray(knowledgePage.id, knowledgeIds),
+              eq(knowledgePage.projectId, projectId),
+              eq(knowledgePage.state, "active"),
+            ),
+          )
+      : Promise.resolve([]),
+    inputIds.length
+      ? db
+          .select({ id: monitoringHook.id, name: monitoringHook.name })
+          .from(monitoringHook)
+          .where(and(inArray(monitoringHook.id, inputIds), eq(monitoringHook.projectId, projectId)))
+      : Promise.resolve([]),
+  ]);
+
+  return {
+    skillsById: new Map(skillRows.map((row) => [row.id, row])),
+    knowledgeById: new Map(knowledgeRows.map((row) => [row.id, row])),
+    hooksById: new Map(hookRows.map((row) => [row.id, row])),
+  };
+}
+
+function createCachedRoleCheck(check: () => Promise<string | null>) {
+  let cached: string | null | undefined;
+  return async (): Promise<string | null> => {
+    if (cached !== undefined) return cached;
+    try {
+      cached = await check();
+    } catch (cause) {
+      if (!(cause instanceof CommandError)) throw cause;
+      cached = cause.message;
+    }
+    return cached;
+  };
+}
+
+type BatchRoleChecks = {
+  systemSkill(): Promise<string | null>;
+  projectManager(): Promise<string | null>;
+  monitoring(): Promise<string | null>;
+};
+
+async function evaluateBatchTarget(
+  target: LearningTarget,
+  lookup: BatchTargetLookup,
+  roles: BatchRoleChecks,
+  userId: string,
+  projectId: string,
+): Promise<TargetAuthorizationResult> {
+  if (target.kind === "knowledge") {
+    const page = lookup.knowledgeById.get(target.id);
+    return page
+      ? { ok: true, scope: "project", label: page.title }
+      : { ok: false, reason: "Improvement target not found" };
+  }
+  if (target.kind === "input") {
+    const hook = lookup.hooksById.get(target.id);
+    if (!hook) return { ok: false, reason: "Improvement target not found" };
+    const reason = await roles.monitoring();
+    return reason ? { ok: false, reason } : { ok: true, scope: "project", label: hook.name };
+  }
+  const entry = lookup.skillsById.get(target.id);
+  const hidden =
+    !entry ||
+    (entry.scope === "personal" && entry.ownerId !== userId) ||
+    (entry.scope === "project" && entry.projectId !== projectId);
+  if (hidden) return { ok: false, reason: "Improvement target not found" };
+  if (entry.scope === "system") {
+    const reason = await roles.systemSkill();
+    if (reason) return { ok: false, reason };
+  } else if (entry.scope === "project") {
+    const reason = await roles.projectManager();
+    if (reason) return { ok: false, reason };
+  }
+  return {
+    ok: true,
+    scope: z.enum(["personal", "project", "system"]).parse(entry.scope),
+    label: entry.label,
+  };
+}
 
 export function createLearningTargets(database: Database) {
   const skills = createSkillController(database);
@@ -54,14 +182,16 @@ export function createLearningTargets(database: Database) {
           scope: libraryItem.scope,
           ownerId: libraryItem.ownerId,
           projectId: libraryItem.projectId,
-          label: typedSQL<string>`rev.value->'content'->>'name'`,
+          label: typedSQL<string>`${libraryItem.revisions}->0->'content'->>'name'`,
         })
         .from(libraryItem)
-        .innerJoin(
-          typedSQL`LATERAL jsonb_array_elements(${libraryItem.revisions}) rev(value)`,
-          typedSQL`rev.value->>'id' = ${target.revisionId}`,
-        )
-        .where(and(eq(libraryItem.kind, "skill"), eq(libraryItem.id, target.id)));
+        .where(
+          and(
+            eq(libraryItem.kind, "skill"),
+            eq(libraryItem.id, target.id),
+            typedSQL`${libraryItem.revisions}->0 IS NOT NULL`,
+          ),
+        );
       if (
         !entry ||
         (entry.scope === "personal" && entry.ownerId !== userId) ||
@@ -110,6 +240,59 @@ export function createLearningTargets(database: Database) {
     return { scope: "project", ownerId: null, label: hook.name };
   }
 
+  async function authorizeMany(
+    sql: DatabaseTransaction,
+    targetList: readonly LearningTarget[],
+    userId: string,
+    projectId: string,
+  ): Promise<Map<string, TargetAuthorizationResult>> {
+    const results = new Map<string, TargetAuthorizationResult>();
+    if (!targetList.length) return results;
+
+    const unique = new Map<string, LearningTarget>();
+    for (const target of targetList) {
+      const key = learningTargetKey(target);
+      if (!unique.has(key)) unique.set(key, target);
+    }
+
+    try {
+      await projectAuthorityIn(sql, userId, projectId);
+    } catch (cause) {
+      if (!(cause instanceof CommandError)) throw cause;
+      for (const key of unique.keys()) results.set(key, { ok: false, reason: cause.message });
+      return results;
+    }
+
+    const db = drizzleTransaction(sql);
+    const lookup = await loadBatchTargetsIn(db, unique.values(), projectId);
+    const roles: BatchRoleChecks = {
+      systemSkill: createCachedRoleCheck(async () => {
+        await requireActiveAccountIn(sql, userId);
+        const [admin] = await db
+          .select({ userId: accountAccess.userId })
+          .from(accountAccess)
+          .where(and(eq(accountAccess.userId, userId), isNotNull(accountAccess.administratorSince)))
+          .for("share");
+        return admin
+          ? null
+          : "Kabiro administrator access is required to change this inherited Skill.";
+      }),
+      projectManager: createCachedRoleCheck(async () => {
+        await projectAuthorityIn(sql, userId, projectId, true);
+        return null;
+      }),
+      monitoring: createCachedRoleCheck(async () => {
+        await manageMonitoringIn(sql, userId, projectId);
+        return null;
+      }),
+    };
+
+    for (const [key, target] of unique) {
+      results.set(key, await evaluateBatchTarget(target, lookup, roles, userId, projectId));
+    }
+    return results;
+  }
+
   async function current(
     sql: DatabaseTransaction,
     target: LearningTarget,
@@ -120,25 +303,13 @@ export function createLearningTargets(database: Database) {
     const scope = await authorize(sql, target, userId, projectId);
     if (target.kind === "skill") {
       const view = await skills.getLibraryIn(sql, userId, projectId);
-      const rev = view.entries.find((i) => i.id === target.id)?.revisions[0];
-      if (!rev?.published || rev.id !== target.revisionId || rev.revision !== target.version)
+      const rev = view.entries.find((i) => i.id === target.id)?.current;
+      if (!rev || rev.id !== target.revisionId || rev.revision !== target.version)
         throw new CommandError(
           "conflict",
           "This Skill has a newer or unavailable revision. No guidance was overwritten.",
         );
-      const choices = view.choices.filter(
-        (c) =>
-          c.libraryId === target.id &&
-          c.scope === scope.scope &&
-          c.revisionId === target.revisionId &&
-          (c.state === "enable" || c.state === "required"),
-      );
-      if (!choices.length)
-        throw new CommandError(
-          "conflict",
-          "No owning-scope activation uses this Skill revision. Adopt its version explicitly in Skills.",
-        );
-      return { scope, text: rev.content[target.field], content: rev.content, choices, title: null };
+      return { scope, text: rev.content[target.field], content: rev.content, title: null };
     }
     if (target.kind === "knowledge") {
       const [page] = await db
@@ -160,7 +331,6 @@ export function createLearningTargets(database: Database) {
         scope,
         text: page.body,
         content: null,
-        choices: [] as LibraryChoice[],
         title: page.title,
       };
     }
@@ -186,7 +356,6 @@ export function createLearningTargets(database: Database) {
       scope,
       text: hook.instructions,
       content: null,
-      choices: [] as LibraryChoice[],
       title: null,
     };
   }
@@ -220,33 +389,11 @@ export function createLearningTargets(database: Database) {
         },
         input.userId,
       );
-      for (const c of loaded.choices)
-        await skills.chooseLibraryIn(
-          sql,
-          {
-            libraryId: target.id,
-            scope: c.scope,
-            projectId: input.projectId,
-            role: c.role,
-            state: c.state,
-            revisionId: input.revisionId,
-            expectedVersion: c.version,
-          },
-          input.userId,
-          input.projectId,
-        );
       return {
         revisionId: input.revisionId,
         version: target.version + 1,
-        activation: loaded.choices.map((c) =>
-          learningActivation.parse({
-            role: c.role,
-            scope: c.scope,
-            state: c.state,
-            beforeVersion: c.version,
-            afterVersion: c.version + 1,
-          }),
-        ),
+        previousPolicyId: target.revisionId,
+        previousInstructions: loaded.text,
       };
     }
     if (target.kind === "knowledge") {
@@ -266,10 +413,9 @@ export function createLearningTargets(database: Database) {
       return {
         revisionId: input.revisionId,
         version: saved.version,
-        activation: [] as LearningActivation[],
       };
     }
-    const saved = await editInputInstructionsIn(database, sql, {
+    return editInputInstructionsIn(database, sql, {
       hookId: target.id,
       policyId: target.revisionId,
       version: target.version,
@@ -277,7 +423,6 @@ export function createLearningTargets(database: Database) {
       revisionId: input.revisionId,
       userId: input.userId,
     });
-    return { ...saved, activation: [] as LearningActivation[] };
   }
 
   async function originalText(
@@ -286,13 +431,13 @@ export function createLearningTargets(database: Database) {
     previous: { policyId: string | null; instructions: string | null },
   ) {
     if (target.kind === "skill") {
+      if (previous.instructions !== null && previous.policyId === target.revisionId)
+        return previous.instructions;
       const [item] = await db
         .select({ revisions: libraryItem.revisions })
         .from(libraryItem)
         .where(and(eq(libraryItem.kind, "skill"), eq(libraryItem.id, target.id)));
-      const before = (Array.isArray(item?.revisions) ? item.revisions : []).find(
-        (entry) => entry.id === target.revisionId,
-      );
+      const before = item?.revisions[0]?.id === target.revisionId ? item.revisions[0] : undefined;
       if (!before)
         throw new CommandError("not-found", "The original Skill revision is unavailable");
       return (await decodeSkillContentFromStorage(before.content))[target.field];
@@ -314,6 +459,7 @@ export function createLearningTargets(database: Database) {
 
   return {
     authorize,
+    authorizeMany,
     current,
     async apply(
       sql: DatabaseTransaction,
@@ -339,7 +485,6 @@ export function createLearningTargets(database: Database) {
         target: LearningTarget;
         appliedRevisionId: string;
         appliedVersion: number;
-        activation: LearningActivation[];
         previousPolicyId: string | null;
         previousInstructions: string | null;
         userId: string;
@@ -355,24 +500,6 @@ export function createLearningTargets(database: Database) {
         version: input.appliedVersion,
       };
       const loaded = await current(sql, target, input.userId, input.projectId);
-      if (
-        target.kind === "skill" &&
-        (loaded.choices.length !== input.activation.length ||
-          input.activation.some(
-            (old) =>
-              !loaded.choices.some(
-                (c) =>
-                  c.scope === old.scope &&
-                  c.role === old.role &&
-                  c.state === old.state &&
-                  c.version === old.afterVersion,
-              ),
-          ))
-      )
-        throw new CommandError(
-          "conflict",
-          "Skill choices changed after this improvement. Keep the newer choices.",
-        );
       const text =
         input.preloadedOriginalText ??
         (await originalText(drizzleTransaction(sql), input.target, {

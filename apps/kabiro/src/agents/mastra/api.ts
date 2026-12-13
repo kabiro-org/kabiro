@@ -1,9 +1,6 @@
 export {
-  pruneMastraStorage,
-  shutdownMastraRuntime,
-} from "./lifecycle";
-export {
   createMastraRuntime,
   getKabiroMastraRuntime,
   type KabiroMastraRuntime,
+  shutdownMastraRuntime,
 } from "./runtime";

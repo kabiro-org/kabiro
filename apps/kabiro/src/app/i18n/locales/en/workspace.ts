@@ -12,14 +12,10 @@ export const workspaceEn = {
   ideReconnectingShort: "Reconnecting…",
 
   // Local Coding Agent (MCP)
-  localAgentMenuAction: "Connect local agent",
   localAgentTitle: "Connect local agent",
   localAgentPromptLabel: "Prompt for your coding agent",
   localAgentCopyPrompt: "Copy prompt",
-  localAgentPromptCopied: "Copied",
   localAgentMcpUrlLabel: "MCP server URL",
-  localAgentCopyUrl: "Copy URL",
-  localAgentCopied: "Copied",
   localAgentMcpHint:
     "Add this URL in your coding agent's MCP settings and sign in with Kabiro OAuth. No CLI required.",
   localAgentSshLabel: "Remote SSH",
@@ -46,7 +42,6 @@ export const workspaceEn = {
     "The assistant couldn't finish this response. Send a new message to try again.",
 
   // Runtime Preview Workspace
-  runtimeOpeningPreview: "Opening preview…",
   runtimeNoPreview: "No preview is open for this project yet.",
   runtimeReconnecting: "Connection interrupted. Reconnecting to the same Workspace…",
   runtimeMainPreviewFailed: "Main Preview failed to start.",
@@ -116,7 +111,6 @@ export const workspaceEn = {
   guideBadgeAutoReviewStopped: "Auto-review stopped",
   guideBadgeChangesRequested: "Changes requested",
   guideBadgeCiPassedManualCheck: "CI passed · Manual check",
-  guideBadgeAutoReviewIncomplete: "Auto-review incomplete",
   guideBadgeRunningAutoReview: "Running auto-review…",
   guideBadgeCiPassed: "CI passed",
   guideBadgeCiFailed: "CI failed",
@@ -130,15 +124,12 @@ export const workspaceEn = {
   guideCoreFilesCount: "{{ count }} core",
   guideTestAndGeneratedCount: "{{ count }} test & generated",
   guideOpenCiLogsTip: "Open CI logs",
-  guideViewCiLogs: "View CI logs",
   guideOpenPullRequestTip: "Open pull request in Git",
   guidePullRequest: "Pull Request",
   guidePullRequestNumber: "PR #{{ number }}",
-  guideAcceptanceCriteria: "Acceptance criteria",
   guideEvidence: "Evidence",
   guideFindingsHeading: "Findings ({{ count }})",
   guideFilterFindingsAria: "Filter findings",
-  guideFilterAll: "All",
   guideFilterBlocking: "Blocking ({{ count }})",
   guideFilterAdvisory: "Advisory ({{ count }})",
   guideFilterCore: "Core files",
@@ -162,7 +153,6 @@ export const workspaceEn = {
 
   // Review Feedback Item
   feedbackStatusReadyToRecheck: "Ready to recheck",
-  feedbackStatusResolved: "Resolved",
   feedbackStatusRevisionRunning: "Revision in progress",
   feedbackStatusRevisionSent: "Revision sent",
   feedbackStatusRevisionRetry: "Revision needs retry",
@@ -205,26 +195,13 @@ export const workspaceEn = {
   reviewStageFullscreen: "Fullscreen",
   reviewStageExit: "Exit",
   reviewInlineGeneralPlaceholder: "Add general feedback… (Enter to post)",
-  reviewRequestingRevisionOne: "Requesting changes ({{ count }})…",
-  reviewRequestingRevisionOther: "Requesting changes ({{ count }})…",
-  reviewRequestRevisionOne: "Request changes ({{ count }})",
-  reviewRequestRevisionOther: "Request changes ({{ count }})",
-  reviewReviseThreadsTitleOne:
-    "Send {{ count }} open thread back for changes. General notes and threads awaiting a recheck aren't included.",
-  reviewReviseThreadsTitleOther:
-    "Send {{ count }} open threads back for changes. General notes and threads awaiting a recheck aren't included.",
-  reviewFeedbackHeading: "Feedback",
   reviewCommentOnPreviewHeading: "Comment on preview",
-  reviewHeading: "Review",
   reviewNoOpenThreads: "No open threads",
   reviewOpenThreadsBlockOne: "{{ count }} open thread blocks publishing",
   reviewOpenThreadsBlockOther: "{{ count }} open threads block publishing",
   reviewOpenLivePreview: "Open live preview",
-  reviewAddFeedback: "Add feedback",
   reviewReloadBeforeFeedback: "Reload review before adding feedback.",
   reviewWaitBeforeFeedback: "Wait for review to load before adding feedback.",
-  reviewRetryCorrection: "Retry correction request",
-  reviewRetrySave: "Retry save",
   reviewFeedbackUnavailable: "This feedback is no longer available.",
   reviewNoFeedbackYet:
     "No feedback yet. Add general feedback or comment on the QA recording or Live Preview.",
@@ -232,15 +209,7 @@ export const workspaceEn = {
   reviewLoadFailed: "Review could not load. Reload review to retry.",
   reviewReadOnly: "This review is read-only.",
   reviewSectionAria: "Visual review",
-  reviewEarlierSaveUnconfirmed:
-    "An earlier save is unconfirmed. Check the latest review, then retry the same saved request. No work starts automatically.",
-  reviewSavedRequestCorrupt:
-    "A saved review request could not be restored. Check the coding history before sending a new correction.",
   reviewSaveFailedRetry: "Review could not save. Retry the same command.",
-  reviewOtherViewUnconfirmed:
-    "Another review view has an unconfirmed request. Check and retry it there before saving new feedback.",
-  reviewCheckUnconfirmedFirst:
-    "Check the unconfirmed request first. Only its explicit retry can send that saved request.",
   reviewFeedbackSavedNotice: "Saved. No agent work has started.",
   reviewRevisionRequestedNotice: "Revision requested. Threads stay open for your recheck.",
   reviewSavedRefreshFailed:
@@ -275,8 +244,6 @@ export const workspaceEn = {
   recordingClickToPin: "Click anywhere on the frame to pin a comment",
   recordingChaptersAria: "QA chapters",
   recordingScenarioStatusPassed: "Passed",
-  recordingScenarioStatusFailed: "Failed",
-  recordingScenarioStatusUnverified: "Check manually",
   recordingScenarioStatusInProgress: "In progress",
   recordingCheckManually: "Check manually",
   recordingFailedPrefix: "Failed:",

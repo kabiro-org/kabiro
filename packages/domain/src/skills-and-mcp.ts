@@ -74,12 +74,10 @@ export const skillRoleInput = z.enum(["planning", "build"]);
 
 export type SkillRole = z.infer<typeof skillRoleInput>;
 
-export const skillInvocationViewInput = z.object({
-  skills: z
-    .array(z.object({ id: z.uuid(), key: z.string(), name: z.string(), description: z.string() }))
-    .max(16),
-  conflicts: z.array(z.string()).max(16),
-});
+export type SkillInvocationView = {
+  skills: Array<{ id: string; key: string; name: string; description: string }>;
+  conflicts: string[];
+};
 
 export const skillRevisionIDsInput = z
   .array(z.uuid())
@@ -178,22 +176,9 @@ export const skillRevisionInput = z.object({
   revision: posInt,
   content: skillContentInput,
   digest: sha256Hex,
-  published: z.boolean(),
 });
 
 export type SkillRevision = z.infer<typeof skillRevisionInput>;
-
-export function skillInstructionText(revisions: SkillRevision[]) {
-  return revisions
-    .map((revision) =>
-      [
-        `Approved Skill: ${revision.content.name}, revision ${revision.revision}, identity ${revision.id}.`,
-        revision.content.instructions,
-        ...revision.content.references.map((ref) => `Reference ${ref.path}:\n${ref.body}`),
-      ].join("\n\n"),
-    )
-    .join("\n\n");
-}
 
 export const skillScopeInput = z.enum(["system", "project", "personal"]);
 
@@ -225,45 +210,33 @@ export const skillChoiceInput = z.strictObject({
   projectId: z.uuid().optional(),
   role: skillRoleInput,
   state: choiceState,
-  revisionId: z.uuid().optional(),
-  expectedVersion: nonNegInt,
 });
 
-export const skillChoiceView = z.object({
-  libraryId: z.uuid(),
-  scope: skillScopeInput,
-  role: skillRoleInput,
-  state: choiceState,
-  revisionId: z.uuid(),
-  version: z.number(),
-});
+export type LibraryChoice = {
+  libraryId: string;
+  scope: SkillScope;
+  role: SkillRole;
+  state: z.infer<typeof choiceState>;
+};
 
-export type LibraryChoice = z.infer<typeof skillChoiceView>;
+export type SkillLibraryEntry = {
+  id: string;
+  scope: SkillScope;
+  ownerId: string | null;
+  projectId: string | null;
+  current: SkillRevision;
+  editable: boolean;
+  cover?: LibraryCover | null;
+};
 
-const libraryEntryInput = z.object({
-  id: z.uuid(),
-  scope: skillScopeInput,
-  ownerId: z.uuid().nullable(),
-  projectId: z.uuid().nullable(),
-  revisions: z.array(skillRevisionInput),
-  editable: z.boolean(),
-  cover: libraryCoverState.nullable().optional(),
-});
-
-export type SkillLibraryEntry = z.infer<typeof libraryEntryInput>;
-
-export const skillLibraryView = z.object({
-  sharedVersions: z.array(skillRevisionInput),
-  entries: z.array(libraryEntryInput),
-  choices: z.array(skillChoiceView),
-  canManageProject: z.boolean(),
-  canManageSystem: z.boolean(),
-});
-
-export type SkillLibraryView = z.infer<typeof skillLibraryView>;
+export type SkillLibraryView = {
+  entries: SkillLibraryEntry[];
+  choices: LibraryChoice[];
+  canManageProject: boolean;
+  canManageSystem: boolean;
+};
 
 // A choice only affects this library identity. Untouched identities continue to inherit.
-// The revision is exact; a newer publication never changes an existing choice.
 export const resolveLibraryChoice = (
   choices: LibraryChoice[],
   libraryId: string,
@@ -281,10 +254,9 @@ export function librarySkillAssignments(
     if (!personal && entry.scope === "personal") return [];
     const choice = resolveLibraryChoice(choices, entry.id, role, personal);
     if (!choice || choice.state === "disable") return [];
-    const revision = entry.revisions.find((item) => item.id === choice.revisionId);
-    if (!revision?.published || !revision.content.roles.includes(role))
+    if (!entry.current.content.roles.includes(role))
       throw new Error("An enabled skill version is unavailable");
-    return [{ revisionId: revision.id, required: choice.state === "required" }];
+    return [{ revisionId: entry.current.id, required: choice.state === "required" }];
   });
   if (assignments.length > 16) throw new Error("At most 16 skills can be enabled per role");
   return assignments;
@@ -303,10 +275,6 @@ export function librarySkillsAvailable(
     return false;
   }
 }
-
-const mcpScope = z.enum(["personal", "project", "system"]);
-
-const mcpRole = z.enum(["planning", "build"]);
 
 // Public unicast only. The server pins the checked address on the actual TLS request.
 export function publicMCPAddress(value: string): boolean {
@@ -385,7 +353,7 @@ export const mcpDefinition = z.strictObject({
   provider: z.enum(["custom", "sentry", "datadog"]),
   authentication: z.enum(["oauth", "bearer", "none"]),
   roles: z
-    .array(mcpRole)
+    .array(skillRoleInput)
     .min(1)
     .max(2)
     .refine((roles) => new Set(roles).size === roles.length),
@@ -415,7 +383,7 @@ export const mcpSaveInput = z.strictObject({
   libraryId: z.uuid(),
   revisionId: z.uuid(),
   expectedRevision: nonNegInt,
-  scope: mcpScope,
+  scope: skillScopeInput,
   projectId: z.uuid().optional(),
   content: mcpSaveContent,
 });
@@ -423,10 +391,10 @@ export const mcpSaveInput = z.strictObject({
 export const mcpChoiceInput = z.strictObject({
   libraryId: z.uuid(),
   revisionId: z.uuid(),
-  scope: mcpScope,
+  scope: skillScopeInput,
   projectId: z.uuid().optional(),
-  role: mcpRole,
-  state: z.enum(["inherit", "enable", "disable", "required"]),
+  role: skillRoleInput,
+  state: choiceState,
   expectedVersion: nonNegInt,
 });
 
@@ -451,7 +419,7 @@ export const mcpLibraryView = z.object({
   entries: z.array(
     z.object({
       id: z.uuid(),
-      scope: mcpScope,
+      scope: skillScopeInput,
       ownerId: z.uuid().nullable(),
       projectId: z.uuid().nullable(),
       editable: z.boolean(),
@@ -488,7 +456,7 @@ export type MCPChoice = z.infer<typeof mcpChoice>;
 
 export type MCPLibraryView = z.infer<typeof mcpLibraryView>;
 
-export type MCPRole = z.infer<typeof mcpRole>;
+export type MCPRole = SkillRole;
 
 export type MCPAssignment = {
   connectionId: string;

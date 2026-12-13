@@ -12,7 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"kabiro.dev/services/runtime-connector/connector"
+	"kabiro.dev/services/runtime-connector/internal/browser"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
 )
 
 const (
@@ -71,13 +72,13 @@ func runNativeBrowser(args []string) int {
 		fmt.Fprintln(os.Stderr, "native Browser accepts only its fixed Kabiro bootstrap")
 		return 1
 	}
-	if connector.ProtectProcess() != nil {
+	if procutil.ProtectProcess() != nil {
 		fmt.Fprintln(os.Stderr, "native Browser control process could not be protected")
 		return 1
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	if err := connector.RunNativeBrowserGateway(ctx); err != nil {
+	if err := browser.RunNativeBrowserGateway(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -90,15 +91,15 @@ func runBrowserWorker(args []string) int {
 		fmt.Fprintln(os.Stderr, "browser worker accepts no command arguments")
 		return 1
 	}
-	if err := connector.ProtectProcess(); err != nil {
+	if err := procutil.ProtectProcess(); err != nil {
 		fmt.Fprintln(os.Stderr, "protect browser worker process failed")
 		return 1
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	run := connector.RunBrowserWorker
+	run := browser.RunBrowserWorker
 	if preview {
-		run = connector.RunPreviewDesktopWorker
+		run = browser.RunPreviewDesktopWorker
 	}
 	if err := run(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, err)

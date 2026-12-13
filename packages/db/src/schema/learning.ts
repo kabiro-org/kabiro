@@ -1,7 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
   boolean,
-  check,
   foreignKey,
   index,
   integer,
@@ -22,7 +21,6 @@ export type LearningApplicationRecord = {
   proposalId: string;
   target: unknown;
   editDigest: string;
-  activation: unknown[];
   appliedRevisionId: string;
   appliedVersion: number;
   appliedBy: string;
@@ -82,10 +80,6 @@ export const learningCase = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "learning_case_reviewer_id_fkey",
     }),
-    check(
-      "learning_case_outcome_check",
-      sql`${table.outcome} = ANY (ARRAY['completed'::text, 'failed'::text, 'interrupted'::text, 'unknown'::text])`,
-    ),
   ],
 );
 
@@ -124,10 +118,6 @@ export const learningProposal = kabiroSchema.table(
     }),
     unique("learning_proposal_review_id_ordinal_key").on(table.reviewId, table.ordinal),
     unique("learning_proposal_decision_id_key").on(table.decisionId),
-    check(
-      "learning_proposal_state_check",
-      sql`${table.state} = ANY (ARRAY['proposed'::text, 'dismissed'::text, 'ticket-created'::text, 'applied'::text])`,
-    ),
   ],
 );
 
@@ -172,9 +162,5 @@ export const learningReview = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "learning_review_reviewer_id_fkey",
     }),
-    check(
-      "learning_review_state_check",
-      sql`${table.state} = ANY (ARRAY['running'::text, 'completed'::text, 'failed'::text, 'uncertain'::text])`,
-    ),
   ],
 );

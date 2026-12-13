@@ -63,7 +63,7 @@ export function MirrorTargetCard(props: {
             disabled={props.busy}
             onClick={props.onConfirmRemove}
           >
-            {t("settingsOps.mirrorConfirmRemoveBtn")}
+            {t("common.confirmRemoval")}
           </button>
         </div>
       </Show>
@@ -74,7 +74,6 @@ export function MirrorTargetCard(props: {
 export function MirrorAddForm(props: {
   draft: MirrorDraftState;
   busy: boolean;
-  pending: boolean;
   canCancel: boolean;
   targetRef(element: HTMLInputElement): void;
   onChange(patch: Partial<MirrorDraftState>): void;
@@ -151,7 +150,7 @@ export function MirrorAddForm(props: {
         <button
           type="submit"
           class="primary-button"
-          disabled={props.busy || props.pending || !props.draft.token || !props.draft.confirmed}
+          disabled={props.busy || !props.draft.token || !props.draft.confirmed}
         >
           {t("settingsOps.mirrorAddBtn")}
         </button>

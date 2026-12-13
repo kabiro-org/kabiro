@@ -5,7 +5,7 @@ import { createLiveQuery } from "../../app/realtime/reads";
 import { ChoiceSelect } from "../../app/ui/select";
 import { SettingsCard, SettingsCardSkeleton } from "../../app/ui/settings-controls";
 import { FreshAuthentication } from "../../platform/access/fresh-authentication";
-import { getRepositoryMirrorProjects } from "../../platform/server-functions/repository-mirrors";
+import { getRepositoryMirrorProjects } from "../../platform/server-functions/integrations";
 import { serverCall } from "../../platform/server-functions/result";
 import type { ProjectsLoadState } from "./mirror-state";
 import { ProjectMirrors } from "./project-mirrors";
@@ -57,7 +57,7 @@ export function RepositoryMirrorSettings(props: {
   return (
     <section
       class="repository-mirrors grid content-start gap-4 min-w-0 text-sm leading-[var(--leading-body)] max-[760px]:px-4 [&_p]:m-0 [&_p]:[overflow-wrap:anywhere] [&_[role='alert']]:text-danger [&>button]:justify-self-start [&_h3]:m-0 [&_h3]:text-md [&_h3]:font-semibold [&_h3]:tracking-[-0.01em] [&_dl]:m-0 [&_dl]:grid [&_dl]:grid-cols-[max-content_minmax(0,1fr)] [&_dl]:gap-x-4 [&_dl]:gap-y-2 [&_dd]:m-0 [&_dd]:[overflow-wrap:anywhere]"
-      aria-label={t("settingsOps.mirrorSectionAria")}
+      aria-label={t("common.repositoryMirrors")}
     >
       <FreshAuthentication active={props.active} />
       <Show when={loadError()}>
@@ -80,7 +80,7 @@ export function RepositoryMirrorSettings(props: {
       >
         {(state) => (
           <SettingsCard
-            title={t("settingsOps.mirrorSectionAria")}
+            title={t("common.repositoryMirrors")}
             description={t("settingsOps.mirrorIntro1")}
           >
             <div class="grid gap-4">
@@ -90,9 +90,9 @@ export function RepositoryMirrorSettings(props: {
                 fallback={<p>{t("settingsOps.mirrorNoProjects")}</p>}
               >
                 <div class="control-field">
-                  <span class="text-sm font-medium">{t("settingsOps.scopeProject")}</span>
+                  <span class="text-sm font-medium">{t("common.project")}</span>
                   <ChoiceSelect
-                    aria-label={t("settingsOps.scopeProject")}
+                    aria-label={t("common.project")}
                     value={state().selectedID}
                     options={state().projects.map((item) => ({
                       value: item.id,

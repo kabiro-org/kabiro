@@ -1,15 +1,11 @@
 import { For, Match, Show, Switch } from "solid-js";
-import type { ProjectAgentEvalSummary } from "#domain/project-agents";
-import { type TranslationKey, t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Feedback, SaveFeedback } from "../../app/ui/feedback";
 import { Icon } from "../../app/ui/icon";
 import { localizeTicketActionLabel, TicketActionBar } from "../../app/ui/ticket-action-bar";
 import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { type ReviewActions, ReviewThreadStatus } from "../../coding/review/panel";
-import { getProjectAgentEvalSummary } from "../../platform/server-functions/project-agents";
-import { serverCall } from "../../platform/server-functions/result";
 import { sourceReviewURL } from "../../shared/source-review";
 import { DocumentEditor, DocumentTitle } from "../editor/markdown-editor";
 import { formatLocalizedBoardStatus } from "./ticket-board-cards";
@@ -32,25 +28,12 @@ import type { TicketWorkspaceActionsController } from "./ticket-workspace-action
 import { resolveTicketWorkflowSteps, type TicketDraftController } from "./ticket-workspace-draft";
 import type { RequirementRevisionView, TicketWorkspaceProps } from "./ticket-workspace-types";
 
-const TECHNICAL_BADGE_KEYS: Readonly<Record<string, TranslationKey>> = {
-  "Editing technical design": "tickets.badgeEditingDesign",
-  "Technical design pending": "tickets.badgeDesignPending",
-  "Technical design out of date": "tickets.badgeDesignStale",
-  "Developer review required": "tickets.badgeDevReviewRequired",
-  "Technical planning in progress": "tickets.badgeTechPlanningInProgress",
-};
-
 const PROGRESS_BANNER_CLASS =
   "ticket-progress mt-3 mb-0 min-w-0 rounded-e-sm border-0 border-s-2 border-s-river bg-metadata px-3 py-2 text-sm leading-[var(--leading-body)] text-ink-muted [overflow-wrap:anywhere] data-[actionable=true]:border-s-river-deep data-[actionable=true]:text-ink";
 const META_ACCENT_PILL_CLASS =
   "ticket-meta-accent inline-flex min-h-[28px] items-center whitespace-nowrap rounded-pill border border-line-accent bg-accent px-2 py-1 text-xs font-medium leading-[var(--leading-label)] text-river-deep";
 const RELATED_LINK_CLASS =
   "ticket-related-link m-0 block min-h-0 bg-transparent text-left text-xs text-ink-muted hover:bg-transparent hover:underline";
-
-function localizeTechnicalBadge(value: string): string {
-  const key = TECHNICAL_BADGE_KEYS[value];
-  return key ? t(key) : value;
-}
 
 export function TicketDocumentHeader(props: {
   workspace: TicketWorkspaceProps;
@@ -109,15 +92,6 @@ export function TicketDocumentHeader(props: {
       implementationPreparing: props.actions.implementationPreparing(),
       openThreads: openThreads(),
     });
-  const agentEvalSummary = createLiveQuery<ProjectAgentEvalSummary>({
-    scope: () => (props.workspace.change ? props.workspace.projectID : undefined),
-    staleCacheKey: (id) => `agent-eval-summary:${id}`,
-    readSource: (projectId) => ({ projectId, scope: "agents", resourceId: projectId }),
-    fetch: (projectID, signal) =>
-      serverCall(getProjectAgentEvalSummary({ data: [projectID], ...(signal ? { signal } : {}) })),
-    fallbackError: "",
-  });
-
   const checksFlags = () =>
     resolveTicketChecksFlags({
       workspace: props.workspace,
@@ -375,15 +349,12 @@ export function TicketDocumentHeader(props: {
                 <Show
                   when={
                     props.workspace.change &&
-                    (!props.workspace.userID ||
-                      hasSuppressedTicketCheckAlert(props.workspace.delivery, checksFlags()))
+                    hasSuppressedTicketCheckAlert(props.workspace.delivery, checksFlags())
                   }
                 >
                   <TicketChecks
                     details={props.workspace.delivery}
-                    agentEvals={agentEvalSummary.data()}
                     fallback={formatLocalizedBoardStatus(props.actions.effectiveStatus())}
-                    alertsOnly={Boolean(props.workspace.userID)}
                     {...checksFlags()}
                   />
                 </Show>
@@ -393,7 +364,7 @@ export function TicketDocumentHeader(props: {
                 <Show when={!props.workspace.change && visibleTechnicalBadge()}>
                   {(badge) => (
                     <span class={META_ACCENT_PILL_CLASS} role={badge().live ? "status" : undefined}>
-                      {localizeTechnicalBadge(badge().label)}
+                      {t(badge().labelKey)}
                     </span>
                   )}
                 </Show>
@@ -476,7 +447,7 @@ export function TicketDocumentHeader(props: {
       </div>
       <Show when={activityNotice().kind === "compute-wait" && !buildStatus()}>
         <p class="agent-activity-notice m-0 py-1.5 px-0 text-xs text-ink-muted" role="status">
-          {t("tickets.computeWaitNotice")}
+          {t("tickets.buildActivityComputeWait")}
         </p>
       </Show>
       <Show when={props.workspace.current.origin}>

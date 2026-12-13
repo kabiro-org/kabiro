@@ -1,4 +1,5 @@
 import { createStickToBottom } from "@ui-sdk/core";
+
 export { resizeComposer } from "../ui/client";
 
 export function composerKeyDown(event: KeyboardEvent) {
@@ -17,13 +18,31 @@ export function composerKeyDown(event: KeyboardEvent) {
     element.form?.requestSubmit(submitter);
 }
 
-export function followConversation(element: HTMLDivElement) {
-  const stick = createStickToBottom({ threshold: 24, initial: true });
+export function followConversation(
+  element: HTMLDivElement,
+  options?: { onAtBottomChange?: ((atBottom: boolean) => void) | undefined },
+) {
+  const stick = createStickToBottom({
+    threshold: 24,
+    initial: true,
+    ...(options?.onAtBottomChange
+      ? {
+          onChange: (state) => {
+            options.onAtBottomChange?.(state.following || state.atBottom);
+          },
+        }
+      : {}),
+  });
   const disconnect = stick.connect(element);
   stick.scrollToBottom({ behavior: "instant" });
   return {
     reset() {
+      options?.onAtBottomChange?.(true);
       stick.scrollToBottom({ behavior: "instant" });
+    },
+    scrollToBottom(behavior: ScrollBehavior = "smooth") {
+      options?.onAtBottomChange?.(true);
+      stick.scrollToBottom({ behavior });
     },
     dispose() {
       disconnect();

@@ -1,7 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { notifyInvalidation } from "#db/invalidation";
 import { project as projectTable } from "#db/schema";
 import { getKabiroMastraRuntime } from "../../agents/mastra/api";
 import { nativeAgentPolicy, nativeStepGuard } from "../../agents/models/execution-policy";
@@ -12,7 +11,8 @@ import { kabiroForgeSource } from "../../planning/knowledge/forge-source";
 import { createWikiSourceUpdates } from "../../planning/knowledge/source-updates";
 import { createProjectIn } from "../../planning/projects/creation";
 import { createProjectService } from "../../planning/projects/service";
-import { createImportSecrets, createProjectSetupController } from "../setup/controller";
+import { validateRepositoryActorTemplate } from "../setup/configuration";
+import { createProjectSetupController } from "../setup/controller";
 import { createSetupInspection } from "../setup/inspection";
 import { inspectConfiguration, type SetupInspectionModelRuntime } from "../setup/inspection-agent";
 import { createSetupReadiness } from "../setup/readiness";
@@ -107,7 +107,7 @@ export async function wireProjectLifecycle({
     environments: environmentController,
     signingKey: runtimeSecret,
     access: accessController,
-    requiredVariables: async (projectID) => {
+    validateActorTemplate: async (projectID) => {
       const [project] = await database.db
         .select({ slug: projectTable.slug, configuration: projectTable.actorTemplatePath })
         .from(projectTable)
@@ -115,8 +115,7 @@ export async function wireProjectLifecycle({
       if (!project) throw new Error("Project not found");
       const repository = { owner: forgeOwner, name: project.slug };
       const head = await forgeClient.getDefaultBranch(repository);
-      const { readRequiredEnvironmentVariables } = await import("../setup/configuration");
-      return readRequiredEnvironmentVariables(project.configuration, (path) =>
+      await validateRepositoryActorTemplate(project.configuration, (path) =>
         forgeClient.getFile(repository, path, head.headSha),
       );
     },
@@ -178,43 +177,7 @@ export async function wireProjectLifecycle({
     model: resolvePlanningModelRefIn,
     connection: async (reference) => resolvePlanningConnection(reference),
     generate: (input) => inspectConfiguration({ ...input, runtime: setupInspectionRuntime }),
-    ready: async (projectID, userID) => {
-      const now = new Date().toISOString();
-      const freshEntry = {
-        id: crypto.randomUUID(),
-        state: "ready",
-        payload: { task: "configuration", commandId: crypto.randomUUID() },
-        result: null,
-        error: null,
-        createdBy: userID,
-        createdAt: now,
-        updatedAt: now,
-        completedAt: now,
-      };
-      await database.db
-        .update(projectTable)
-        .set({
-          setupReadiness: sql`jsonb_set(
-            ${projectTable.setupReadiness},
-            '{configuration}',
-            CASE
-              WHEN (${projectTable.setupReadiness}->'configuration') IS NOT NULL
-              THEN (${projectTable.setupReadiness}->'configuration') || jsonb_build_object(
-                'state', 'ready',
-                'error', NULL,
-                'completedAt', COALESCE(${projectTable.setupReadiness}->'configuration'->>'completedAt', now()::text),
-                'updatedAt', now()::text
-              )
-              ELSE ${JSON.stringify(freshEntry)}::jsonb
-            END
-          )`,
-        })
-        .where(eq(projectTable.id, projectID));
-      await notifyInvalidation(database.db, { projectId: projectID, scope: "lifecycle" });
-      void setupReadiness
-        .start(projectID, userID, false)
-        .catch(reportFailure("Confirmed Project preparation needs attention"));
-    },
+    ready: (projectID, userID) => setupReadiness.markConfigurationReady(projectID, userID),
   });
 
   hooks.registerProjectRegistered(async (projectID, userID, recovering) => {
@@ -227,8 +190,6 @@ export async function wireProjectLifecycle({
     forge: forgeClient,
     forgeOwner,
     forgeOrigin: forgeTransportOrigin,
-    secrets: createImportSecrets(),
-    signingKey: runtimeSecret,
     importOrigins: config.gitImportOrigins,
     access: accessController,
     createProjectIn,

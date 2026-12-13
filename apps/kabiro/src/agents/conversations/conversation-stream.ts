@@ -28,13 +28,17 @@ function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> 
   });
 }
 
-// Consume one admitted command. Only read-only observations may reconnect.
-export async function streamConversation(
-  open: (signal: AbortSignal) => Promise<ReadableStream<ConversationStreamEvent>>,
-  options: { signal?: AbortSignal | undefined; idleTimeoutMs?: number | undefined },
-  observe: (event: ConversationStreamEvent) => void,
-) {
-  const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+export async function readEventStream<T, R = void>(options: {
+  open: (signal: AbortSignal) => Promise<ReadableStream<T>>;
+  signal?: AbortSignal | undefined;
+  idleTimeoutMs?: number | undefined;
+  idleTimeoutMessage?: string | undefined;
+  disconnectMessage: string;
+  parse: (value: unknown) => { success: true; data: T } | { success: false };
+  onInvalidFrame: () => R;
+  onEvent: (event: T) => { stop: true; result: R } | undefined;
+}): Promise<R> {
+  const { idleTimeoutMs } = options;
   const detach = new AbortController();
   const idle = new AbortController();
   const signal = AbortSignal.any([
@@ -43,35 +47,31 @@ export async function streamConversation(
     ...(options.signal ? [options.signal] : []),
   ]);
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
-  const clearIdleTimer = () => {
-    if (idleTimer !== undefined) {
-      clearTimeout(idleTimer);
-      idleTimer = undefined;
-    }
-  };
   const resetIdleTimer = () => {
-    clearIdleTimer();
-    if (signal.aborted || !Number.isFinite(idleTimeoutMs) || idleTimeoutMs <= 0) return;
-    idleTimer = setTimeout(() => {
-      idleTimer = undefined;
-      idle.abort(
-        new Error(
-          "The response stream timed out waiting for updates. Your saved message will not be sent again.",
-        ),
-      );
-    }, idleTimeoutMs);
+    clearTimeout(idleTimer);
+    idleTimer = undefined;
+    if (
+      signal.aborted ||
+      idleTimeoutMs === undefined ||
+      !Number.isFinite(idleTimeoutMs) ||
+      idleTimeoutMs <= 0
+    )
+      return;
+    idleTimer = setTimeout(
+      () => idle.abort(new Error(options.idleTimeoutMessage ?? "The event stream timed out.")),
+      idleTimeoutMs,
+    );
   };
-  let reader: ReadableStreamDefaultReader<ConversationStreamEvent> | undefined;
+  let reader: ReadableStreamDefaultReader<T> | undefined;
   const cancel = () => {
     void reader?.cancel(signal.reason).catch(() => {});
   };
-  const answersByTurn = new Map<string, string>();
   try {
     resetIdleTimer();
-    const opened = open(signal);
+    const opened = options.open(signal);
     const stream = await raceWithAbort(opened, signal).catch((cause) => {
       void opened.then(
-        (lateStream) => lateStream.cancel(cause).catch(() => {}),
+        (late) => late.cancel(cause).catch(() => {}),
         () => {},
       );
       throw cause;
@@ -82,42 +82,70 @@ export async function streamConversation(
       signal.throwIfAborted();
       const chunk = await raceWithAbort(reader.read(), signal);
       signal.throwIfAborted();
-      if (chunk.done)
-        throw new Error(
-          "The response stream disconnected. Your saved message will not be sent again.",
-        );
-      const parsed = conversationStreamEventSchema.safeParse(chunk.value);
-      if (!parsed.success)
-        throw new Error(
-          "Kabiro returned an invalid response stream. Your saved message will not be sent again.",
-        );
+      if (chunk.done) throw new Error(options.disconnectMessage);
+      const parsed = options.parse(chunk.value);
+      if (!parsed.success) return options.onInvalidFrame();
       resetIdleTimer();
-      const event = parsed.data;
-      if (event.type === "heartbeat") continue;
-      if (event.type === "error") throw new Error(event.error);
-      if (event.type === "answer") {
-        answersByTurn.set(event.turnId, event.text);
-        observe(event);
-        continue;
-      }
-      if (event.type === "answer-delta") {
-        const text = (answersByTurn.get(event.turnId) ?? "") + event.delta;
-        answersByTurn.set(event.turnId, text);
-        observe({ type: "answer", turnId: event.turnId, text });
-        continue;
-      }
-      observe(event);
-      if (event.type === "complete") return event.conversation;
+      const next = options.onEvent(parsed.data);
+      if (next?.stop) return next.result;
     }
   } finally {
     // A decoded nested stream has its own queue. Close this invocation's
     // multiplexed wire too, without interrupting the admitted controller work.
-    clearIdleTimer();
+    clearTimeout(idleTimer);
     signal.removeEventListener("abort", cancel);
     detach.abort();
     await reader?.cancel().catch(() => {});
     reader?.releaseLock();
   }
+}
+
+function accumulateAnswer(
+  answersByTurn: Map<string, string>,
+  event: Extract<ConversationStreamEvent, { type: "answer" | "answer-delta" }>,
+): string {
+  const text =
+    event.type === "answer" ? event.text : (answersByTurn.get(event.turnId) ?? "") + event.delta;
+  answersByTurn.set(event.turnId, text);
+  return text;
+}
+
+// Consume one admitted command. Only read-only observations may reconnect.
+export function streamConversation(
+  open: (signal: AbortSignal) => Promise<ReadableStream<ConversationStreamEvent>>,
+  options: { signal?: AbortSignal | undefined; idleTimeoutMs?: number | undefined },
+  observe: (event: ConversationStreamEvent) => void,
+): Promise<ConversationView> {
+  const answersByTurn = new Map<string, string>();
+  return readEventStream<ConversationStreamEvent, ConversationView>({
+    open,
+    signal: options.signal,
+    idleTimeoutMs: options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS,
+    idleTimeoutMessage:
+      "The response stream timed out waiting for updates. Your saved message will not be sent again.",
+    disconnectMessage:
+      "The response stream disconnected. Your saved message will not be sent again.",
+    parse: (value) => conversationStreamEventSchema.safeParse(value),
+    onInvalidFrame() {
+      throw new Error(
+        "Kabiro returned an invalid response stream. Your saved message will not be sent again.",
+      );
+    },
+    onEvent(event) {
+      if (event.type === "heartbeat") return undefined;
+      if (event.type === "error") throw new Error(event.error);
+      if (event.type === "answer" || event.type === "answer-delta") {
+        observe({
+          type: "answer",
+          turnId: event.turnId,
+          text: accumulateAnswer(answersByTurn, event),
+        });
+        return undefined;
+      }
+      observe(event);
+      return event.type === "complete" ? { stop: true, result: event.conversation } : undefined;
+    },
+  });
 }
 
 export interface ConversationObservation {
@@ -129,24 +157,13 @@ export interface ConversationObservation {
   onError?(message: string): void;
 }
 
-function onlineEventTarget(): EventTarget | undefined {
-  if (typeof window === "undefined") return undefined;
-  if (typeof window.addEventListener !== "function") return undefined;
-  if (typeof window.removeEventListener !== "function") return undefined;
-  return window;
-}
-
-function computeReconnectDelay(baseDelayMs: number, attempt: number): number {
-  if (baseDelayMs <= 0) return 0;
-  const maxDelayMs = Math.max(baseDelayMs, MAX_RECONNECT_DELAY_MS);
-  const exponential = Math.min(baseDelayMs * 2 ** Math.min(attempt, 30), maxDelayMs);
-  return Math.round(exponential * (0.75 + Math.random() * 0.25));
-}
-
 function waitForReconnect(signal: AbortSignal, delayMs: number): Promise<void> {
   if (signal.aborted) return Promise.resolve();
   return new Promise<void>((resolve) => {
-    const onlineTarget = onlineEventTarget();
+    const onlineTarget =
+      typeof window !== "undefined" && typeof window.addEventListener === "function"
+        ? window
+        : undefined;
     const finish = () => {
       clearTimeout(timer);
       signal.removeEventListener("abort", finish);
@@ -159,83 +176,42 @@ function waitForReconnect(signal: AbortSignal, delayMs: number): Promise<void> {
   });
 }
 
-function dispatchObservationEvent(
-  options: ConversationObservation,
-  answersByTurn: Map<string, string>,
-  event: ConversationStreamEvent,
-): boolean {
-  if (event.type === "heartbeat") return false;
-  if (event.type === "progress") {
-    options.onProgress?.(event.turnId, event.progress);
-    return false;
-  }
-  if (event.type === "answer") {
-    answersByTurn.set(event.turnId, event.text);
-    options.onAnswer(event.turnId, event.text);
-    return false;
-  }
-  if (event.type === "answer-delta") {
-    const text = (answersByTurn.get(event.turnId) ?? "") + event.delta;
-    answersByTurn.set(event.turnId, text);
-    options.onAnswer(event.turnId, text);
-    return false;
-  }
-  if (event.type === "complete") {
-    options.onComplete(event.conversation);
-    return true;
-  }
-  if (event.type === "error") {
-    options.onError?.(event.error);
-    return true;
-  }
-  return false;
-}
-
-async function observeSingleConnection(
-  options: ConversationObservation,
-  signal: AbortSignal,
-  open: (signal: AbortSignal) => Promise<ReadableStream<ConversationStreamEvent>>,
-): Promise<{ terminal: boolean; receivedValidFrame: boolean }> {
-  const connection = new AbortController();
-  const current = AbortSignal.any([signal, connection.signal]);
-  let reader: ReadableStreamDefaultReader<ConversationStreamEvent> | undefined;
-  const cancel = () => {
-    void reader?.cancel(current.reason).catch(() => {});
-  };
-  const answersByTurn = new Map<string, string>();
-  let terminal = false;
-  let receivedValidFrame = false;
-  try {
-    reader = (await open(current)).getReader();
-    current.addEventListener("abort", cancel, { once: true });
-    while (!current.aborted) {
-      const chunk = await reader.read();
-      if (current.aborted) break;
-      if (chunk.done) throw new Error("Conversation observation disconnected");
-      const parsed = conversationStreamEventSchema.safeParse(chunk.value);
-      if (!parsed.success) {
-        terminal = true;
-        options.onError?.("Kabiro returned an invalid response stream.");
-        break;
-      }
-      receivedValidFrame = true;
-      if (dispatchObservationEvent(options, answersByTurn, parsed.data)) {
-        terminal = true;
-        break;
-      }
+export function observeReconnectingStream(
+  options: {
+    signal: AbortSignal;
+    reconnectDelayMs?: number | undefined;
+    maxReconnectDelayMs?: number | undefined;
+    random?: (() => number) | undefined;
+    jitterFloor?: number | undefined;
+  },
+  connect: (signal: AbortSignal) => Promise<{ terminal: boolean; receivedValidFrame: boolean }>,
+): () => void {
+  const lifetime = new AbortController();
+  const signal = AbortSignal.any([lifetime.signal, options.signal]);
+  const close = () => lifetime.abort();
+  if (signal.aborted) return close;
+  const baseDelayMs = Math.max(0, options.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS);
+  const maxDelayMs = Math.max(baseDelayMs, options.maxReconnectDelayMs ?? MAX_RECONNECT_DELAY_MS);
+  const random = options.random ?? Math.random;
+  const jitterFloor = options.jitterFloor ?? 0.75;
+  void (async () => {
+    let attempt = 0;
+    while (!signal.aborted) {
+      const { terminal, receivedValidFrame } = await connect(signal);
+      if (terminal || signal.aborted) break;
+      if (receivedValidFrame) attempt = 0;
+      const delayMs =
+        baseDelayMs <= 0
+          ? 0
+          : Math.round(
+              Math.min(baseDelayMs * 2 ** Math.min(attempt, 30), maxDelayMs) *
+                (jitterFloor + Math.min(1, Math.max(0, random())) * (1 - jitterFloor)),
+            );
+      attempt++;
+      await waitForReconnect(signal, delayMs);
     }
-  } catch (cause) {
-    if (cause instanceof CommandError) {
-      terminal = true;
-      options.onError?.(cause.message);
-    }
-  } finally {
-    current.removeEventListener("abort", cancel);
-    connection.abort();
-    await reader?.cancel().catch(() => {});
-    reader?.releaseLock();
-  }
-  return { terminal, receivedValidFrame };
+  })();
+  return close;
 }
 
 // Read-only turn observation may reconnect after a transient drop because it
@@ -244,21 +220,44 @@ export function observeConversationStream(
   options: ConversationObservation,
   open: (signal: AbortSignal) => Promise<ReadableStream<ConversationStreamEvent>>,
 ) {
-  const lifetime = new AbortController();
-  const signal = AbortSignal.any([lifetime.signal, options.signal]);
-  const close = () => lifetime.abort();
-  const baseDelayMs = options.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS;
-  if (signal.aborted) return close;
-  void (async () => {
-    let attempt = 0;
-    while (!signal.aborted) {
-      const { terminal, receivedValidFrame } = await observeSingleConnection(options, signal, open);
-      if (terminal || signal.aborted) break;
-      if (receivedValidFrame) attempt = 0;
-      const delayMs = computeReconnectDelay(baseDelayMs, attempt);
-      attempt++;
-      await waitForReconnect(signal, delayMs);
+  return observeReconnectingStream(options, async (signal) => {
+    const answersByTurn = new Map<string, string>();
+    let terminal = false;
+    let receivedValidFrame = false;
+    try {
+      await readEventStream<ConversationStreamEvent, void>({
+        open,
+        signal,
+        disconnectMessage: "Conversation observation disconnected",
+        parse: (value) => conversationStreamEventSchema.safeParse(value),
+        onInvalidFrame() {
+          terminal = true;
+          options.onError?.("Kabiro returned an invalid response stream.");
+        },
+        onEvent(event) {
+          receivedValidFrame = true;
+          if (event.type === "heartbeat") return undefined;
+          if (event.type === "progress") {
+            options.onProgress?.(event.turnId, event.progress);
+            return undefined;
+          }
+          if (event.type === "answer" || event.type === "answer-delta") {
+            options.onAnswer(event.turnId, accumulateAnswer(answersByTurn, event));
+            return undefined;
+          }
+          if (event.type === "complete") options.onComplete(event.conversation);
+          else if (event.type === "error") options.onError?.(event.error);
+          else return undefined;
+          terminal = true;
+          return { stop: true, result: undefined };
+        },
+      });
+    } catch (cause) {
+      if (!signal.aborted && cause instanceof CommandError) {
+        terminal = true;
+        options.onError?.(cause.message);
+      }
     }
-  })();
-  return close;
+    return { terminal, receivedValidFrame };
+  });
 }

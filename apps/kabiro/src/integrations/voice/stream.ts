@@ -122,18 +122,19 @@ function parseJSONRecord(raw: unknown): Record<string, unknown> | undefined {
   }
 }
 
+type StreamPhase =
+  | { readonly kind: "connecting" }
+  | { readonly kind: "streaming"; hasUncommittedAudio: boolean }
+  | { readonly kind: "committing"; explicitCommitPending: boolean }
+  | { readonly kind: "closed" };
+
+type TimerSlot = "maxDuration" | "idle" | "commit";
+
 interface StreamSession {
-  closed: boolean;
-  released: boolean;
-  upstreamReady: boolean;
-  hasUncommittedAudio: boolean;
-  committing: boolean;
-  explicitCommitPending: boolean;
+  phase: StreamPhase;
   inFlightTranscriptions: number;
   upstream: VoiceStreamUpstreamSocket | undefined;
-  maxDurationTimer: ReturnType<typeof setTimeout> | undefined;
-  idleTimer: ReturnType<typeof setTimeout> | undefined;
-  commitTimer: ReturnType<typeof setTimeout> | undefined;
+  setTimer: (slot: TimerSlot, fn: () => void, ms: number) => void;
   resetIdleTimer: () => void;
   cleanup: (closeUpstream?: boolean, closeBrowser?: { code: number; reason: string }) => void;
 }
@@ -183,7 +184,7 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
     reason: string,
     closeUpstream = false,
   ) {
-    if (!session.upstreamReady) {
+    if (session.phase.kind === "connecting") {
       sendError(
         socket,
         "voice.service_unreachable",
@@ -217,7 +218,7 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
     socket: ServerWebSocket<VoiceStreamSocketData>,
     session: StreamSession,
   ) {
-    if (session.committing && session.inFlightTranscriptions === 0) {
+    if (session.phase.kind === "committing" && session.inFlightTranscriptions === 0) {
       safeSend(socket, { type: "done" });
       session.cleanup(true, { code: 1000, reason: "Done" });
     }
@@ -231,13 +232,13 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
     const { message: errorMessage, code: errorCode } = extractUpstreamError(msg);
     if (UNSUPPORTED_SESSION_FIELD_PATTERN.test(errorMessage)) return;
     if (EMPTY_BUFFER_ERROR_PATTERN.test(`${errorCode} ${errorMessage}`)) {
-      session.explicitCommitPending = false;
+      if (session.phase.kind === "committing") session.phase.explicitCommitPending = false;
       session.inFlightTranscriptions = Math.max(0, session.inFlightTranscriptions - 1);
       finishIfCommitDrained(socket, session);
       return;
     }
     sendError(socket, "voice.invalid_audio", errorMessage);
-    if (session.committing) {
+    if (session.phase.kind === "committing") {
       session.cleanup(true, { code: 1011, reason: "Upstream error" });
     }
   }
@@ -255,9 +256,13 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
         safeSend(socket, { type: "speech_stopped" });
         return;
       case "input_audio_buffer.committed":
-        session.hasUncommittedAudio = false;
-        if (session.explicitCommitPending) session.explicitCommitPending = false;
-        else session.inFlightTranscriptions += 1;
+        if (session.phase.kind === "streaming") {
+          session.phase.hasUncommittedAudio = false;
+          session.inFlightTranscriptions += 1;
+        } else if (session.phase.kind === "committing") {
+          if (session.phase.explicitCommitPending) session.phase.explicitCommitPending = false;
+          else session.inFlightTranscriptions += 1;
+        }
         return;
       case "conversation.item.input_audio_transcription.delta": {
         const itemId = typeof msg["item_id"] === "string" ? msg["item_id"] : "";
@@ -282,23 +287,29 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
   }
 
   function armCommitTimer(socket: ServerWebSocket<VoiceStreamSocketData>, session: StreamSession) {
-    session.commitTimer = setTimeout(() => {
-      if (session.closed) return;
-      safeSend(socket, { type: "done" });
-      session.cleanup(true, { code: 1000, reason: "Commit timeout" });
-    }, commitTimeoutMS);
+    session.setTimer(
+      "commit",
+      () => {
+        if (session.phase.kind === "closed") return;
+        safeSend(socket, { type: "done" });
+        session.cleanup(true, { code: 1000, reason: "Commit timeout" });
+      },
+      commitTimeoutMS,
+    );
   }
 
   function handleCommitRequest(
     socket: ServerWebSocket<VoiceStreamSocketData>,
     session: StreamSession,
   ) {
-    if (session.committing) return;
-    session.committing = true;
+    if (session.phase.kind === "committing" || session.phase.kind === "closed") return;
 
-    if (session.hasUncommittedAudio && session.upstreamReady && session.upstream) {
-      session.hasUncommittedAudio = false;
-      session.explicitCommitPending = true;
+    if (
+      session.phase.kind === "streaming" &&
+      session.phase.hasUncommittedAudio &&
+      session.upstream
+    ) {
+      session.phase = { kind: "committing", explicitCommitPending: true };
       session.inFlightTranscriptions += 1;
       try {
         session.upstream.send(JSON.stringify({ type: "input_audio_buffer.commit" }));
@@ -311,11 +322,17 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
       return;
     }
 
-    if (session.inFlightTranscriptions > 0 && session.upstreamReady && session.upstream) {
+    if (
+      session.phase.kind === "streaming" &&
+      session.inFlightTranscriptions > 0 &&
+      session.upstream
+    ) {
+      session.phase = { kind: "committing", explicitCommitPending: false };
       armCommitTimer(socket, session);
       return;
     }
 
+    session.phase = { kind: "committing", explicitCommitPending: false };
     safeSend(socket, { type: "done" });
     session.cleanup(true, { code: 1000, reason: "Done" });
   }
@@ -325,7 +342,7 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
     session: StreamSession,
     data: Uint8Array | ArrayBuffer | Buffer,
   ) {
-    if (session.committing) return;
+    if (session.phase.kind === "committing" || session.phase.kind === "closed") return;
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
     if (bytes.byteLength === 0) return;
     if (bytes.byteLength > VOICE_STREAM_MAX_FRAME_BYTES) {
@@ -333,11 +350,11 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
       session.cleanup(true, { code: 1009, reason: "Frame too large" });
       return;
     }
-    if (!session.upstreamReady || !session.upstream) return;
+    if (session.phase.kind !== "streaming" || !session.upstream) return;
     const audio = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
     try {
       session.upstream.send(JSON.stringify({ type: "input_audio_buffer.append", audio }));
-      session.hasUncommittedAudio = true;
+      session.phase.hasUncommittedAudio = true;
     } catch {
       sendError(socket, "voice.stream_disconnected", "Live voice stream disconnected.");
       session.cleanup(true, { code: 1011, reason: "Upstream send failed" });
@@ -367,40 +384,32 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
 
     activeStreams += 1;
 
+    const timers: Partial<Record<TimerSlot, ReturnType<typeof setTimeout>>> = {};
+    const setTimer = (slot: TimerSlot, fn: () => void, ms: number) => {
+      if (timers[slot] !== undefined) clearTimeout(timers[slot]);
+      timers[slot] = setTimeout(fn, ms);
+    };
+    const clearTimers = () => {
+      for (const slot of Object.keys(timers) as TimerSlot[]) {
+        clearTimeout(timers[slot]);
+        delete timers[slot];
+      }
+    };
+
     const session: StreamSession = {
-      closed: false,
-      released: false,
-      upstreamReady: false,
-      hasUncommittedAudio: false,
-      committing: false,
-      explicitCommitPending: false,
+      phase: { kind: "connecting" },
       inFlightTranscriptions: 0,
       upstream: undefined,
-      maxDurationTimer: undefined,
-      idleTimer: undefined,
-      commitTimer: undefined,
+      setTimer,
       resetIdleTimer: () => {},
       cleanup: () => {},
     };
 
     const cleanup = (closeUpstream = true, closeBrowser?: { code: number; reason: string }) => {
-      if (session.maxDurationTimer !== undefined) {
-        clearTimeout(session.maxDurationTimer);
-        session.maxDurationTimer = undefined;
-      }
-      if (session.idleTimer !== undefined) {
-        clearTimeout(session.idleTimer);
-        session.idleTimer = undefined;
-      }
-      if (session.commitTimer !== undefined) {
-        clearTimeout(session.commitTimer);
-        session.commitTimer = undefined;
-      }
-      if (!session.released) {
-        session.released = true;
-        activeStreams = Math.max(0, activeStreams - 1);
-      }
-      session.closed = true;
+      if (session.phase.kind === "closed") return;
+      session.phase = { kind: "closed" };
+      clearTimers();
+      activeStreams = Math.max(0, activeStreams - 1);
       activeSockets.delete(socket);
       sessions.delete(socket);
       const upstream = session.upstream;
@@ -418,13 +427,16 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
     };
 
     const resetIdleTimer = () => {
-      if (session.closed) return;
-      if (session.idleTimer !== undefined) clearTimeout(session.idleTimer);
-      session.idleTimer = setTimeout(() => {
-        if (session.closed) return;
-        sendError(socket, "voice.stream_disconnected", "Live voice stream disconnected.");
-        cleanup(true, { code: 1000, reason: "Idle timeout" });
-      }, idleTimeoutMS);
+      if (session.phase.kind === "closed") return;
+      setTimer(
+        "idle",
+        () => {
+          if (session.phase.kind === "closed") return;
+          sendError(socket, "voice.stream_disconnected", "Live voice stream disconnected.");
+          cleanup(true, { code: 1000, reason: "Idle timeout" });
+        },
+        idleTimeoutMS,
+      );
     };
 
     session.cleanup = cleanup;
@@ -432,11 +444,15 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
     activeSockets.add(socket);
     sessions.set(socket, session);
 
-    session.maxDurationTimer = setTimeout(() => {
-      if (session.closed) return;
-      sendError(socket, "voice.stream_timeout", "Voice stream reached the maximum duration.");
-      cleanup(true, { code: 1000, reason: "Max duration reached" });
-    }, maxSeconds * 1000);
+    setTimer(
+      "maxDuration",
+      () => {
+        if (session.phase.kind === "closed") return;
+        sendError(socket, "voice.stream_timeout", "Voice stream reached the maximum duration.");
+        cleanup(true, { code: 1000, reason: "Max duration reached" });
+      },
+      maxSeconds * 1000,
+    );
 
     resetIdleTimer();
 
@@ -458,7 +474,7 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
     session.upstream = upstream;
 
     upstream.addEventListener("open", () => {
-      if (session.closed) {
+      if (session.phase.kind === "closed") {
         try {
           upstream.close(1000, "closed");
         } catch {
@@ -500,13 +516,13 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
         return;
       }
 
-      session.upstreamReady = true;
+      session.phase = { kind: "streaming", hasUncommittedAudio: false };
       resetIdleTimer();
       safeSend(socket, { type: "ready" });
     });
 
     upstream.addEventListener("message", (event) => {
-      if (session.closed) return;
+      if (session.phase.kind === "closed") return;
       const msg = parseJSONRecord(event.data);
       if (!msg || typeof msg["type"] !== "string") return;
       resetIdleTimer();
@@ -514,13 +530,13 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
     });
 
     upstream.addEventListener("error", () => {
-      if (session.closed) return;
+      if (session.phase.kind === "closed") return;
       failUpstream(socket, session, "Upstream error");
     });
 
     upstream.addEventListener("close", () => {
-      if (session.closed) return;
-      if (session.committing) {
+      if (session.phase.kind === "closed") return;
+      if (session.phase.kind === "committing") {
         safeSend(socket, { type: "done" });
         cleanup(false, { code: 1000, reason: "Done" });
         return;
@@ -534,7 +550,7 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
     data: string | Uint8Array | ArrayBuffer | Buffer,
   ) {
     const session = sessions.get(socket);
-    if (!session || session.closed) return;
+    if (!session || session.phase.kind === "closed") return;
     session.resetIdleTimer();
 
     if (typeof data === "string") {

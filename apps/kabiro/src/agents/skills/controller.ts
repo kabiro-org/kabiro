@@ -7,15 +7,14 @@ import { agentTurnAuthorityInput } from "#domain/agent-execution";
 import {
   type libraryCoverInput,
   librarySkillAssignments,
+  type SkillInvocationView,
   type SkillRevision,
   type SkillRole,
   skillChoiceInput,
-  skillInvocationViewInput,
   type skillLibrarySaveInput,
-  skillLibraryView,
 } from "#domain/skills-and-mcp";
 import type { createAccessController } from "../../platform/access/api";
-import { projectAuthorityIn, requireSystemManagerIn } from "../../platform/access/authority";
+import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type { repositorySkillImportInput, skillImportInput } from "./commands";
 import {
@@ -97,41 +96,6 @@ export function createSkillController(database: ReturnType<typeof createDatabase
     async chooseLibrary(value: unknown, userID: string, projectID?: string) {
       return library.choose(choice(value, projectID), userID);
     },
-    async setPublication(revisionID: string, published: boolean, userID: string) {
-      return database.client.begin(async (sql) => {
-        await requireSystemManagerIn(sql, userID);
-        const db = drizzleTransaction(sql);
-        const [item] = await db
-          .select({ id: libraryItem.id, revisions: libraryItem.revisions })
-          .from(libraryItem)
-          .where(
-            and(
-              eq(libraryItem.kind, "skill"),
-              expression`${libraryItem.revisions} @> ${JSON.stringify([{ id: revisionID }])}::jsonb`,
-            ),
-          )
-          .for("update");
-        if (!item) throw new CommandError("not-found", "Skill revision not found");
-        const now = new Date().toISOString();
-        let found = false;
-        const nextRevisions = (item.revisions ?? []).map((rev) => {
-          if (rev.id !== revisionID) return rev;
-          found = true;
-          return {
-            ...rev,
-            published,
-            publishedUpdatedBy: userID,
-            publishedUpdatedAt: now,
-          };
-        });
-        if (!found) throw new CommandError("not-found", "Skill revision not found");
-        await db
-          .update(libraryItem)
-          .set({ revisions: nextRevisions })
-          .where(eq(libraryItem.id, item.id));
-        return { revisionId: revisionID, published };
-      });
-    },
     async resolveAssignment(
       role: SkillRole,
       sql: DatabaseTransaction,
@@ -170,13 +134,7 @@ export function createSkillController(database: ReturnType<typeof createDatabase
       const rows = await drizzleTransaction(transaction ?? database.client)
         .select(skillRevisionColumns)
         .from(libraryItem)
-        .innerJoin(
-          expression`LATERAL jsonb_array_elements(${libraryItem.revisions}) rev(value)`,
-          expression`true`,
-        )
-        .where(
-          and(eq(libraryItem.kind, "skill"), inArray(expression<string>`rev.value->>'id'`, ids)),
-        );
+        .where(and(eq(libraryItem.kind, "skill"), inArray(skillRevisionColumns.id, ids)));
       const revisions = await Promise.all(rows.map((row) => parseSkillRevisionRow(row)));
       return ids.map((id) => {
         const revision = revisions.find((revision) => revision.id === id);
@@ -298,10 +256,7 @@ export function observedNativeSkillIds(
 
 export function createSkillService(
   skills: ReturnType<typeof createSkillController>,
-  access: Pick<
-    ReturnType<typeof createAccessController>,
-    "requireProject" | "requireSystemManager"
-  >,
+  access: Pick<ReturnType<typeof createAccessController>, "requireProject">,
 ) {
   async function project(userID: string, projectID?: string) {
     if (projectID) await access.requireProject(userID, projectID);
@@ -318,14 +273,17 @@ export function createSkillService(
     }
   }
   return {
-    async library(userID: string, projectID?: string) {
-      return skillLibraryView.parse(await skills.getLibrary(userID, projectID));
+    library(userID: string, projectID?: string) {
+      return skills.getLibrary(userID, projectID);
     },
-    async invocations(userID: string, projectID: string, role: SkillRole, changeID?: string) {
+    async invocations(
+      userID: string,
+      projectID: string,
+      role: SkillRole,
+      changeID?: string,
+    ): Promise<SkillInvocationView> {
       await project(userID, projectID);
-      return skillInvocationViewInput.parse(
-        await skills.invocations(projectID, userID, role, changeID),
-      );
+      return skills.invocations(projectID, userID, role, changeID);
     },
     previewImport(userID: string, input: z.output<typeof skillImportInput>) {
       return preview(userID, input, false);
@@ -342,15 +300,8 @@ export function createSkillService(
     choose(userID: string, input: z.output<typeof skillChoiceInput>) {
       return skills.chooseLibrary(input, userID, input.projectId);
     },
-    revision(userID: string, id: string, projectID?: string) {
-      return skills.library.inspect(id, userID, projectID);
-    },
     sourceUpdate(userID: string, id: string, projectID?: string) {
       return skills.library.checkSource(id, userID, projectID);
-    },
-    async setPublication(userID: string, id: string, published: boolean) {
-      await access.requireSystemManager(userID);
-      return skills.setPublication(id, published, userID);
     },
   };
 }

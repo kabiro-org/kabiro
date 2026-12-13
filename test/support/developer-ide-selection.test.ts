@@ -1,15 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
-import { authorizedKabiroOrigin } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-parent-context";
-import {
-  Disposable,
-  DisposableCollection,
-} from "../../deploy/theia-ide/node_modules/@theia/core/lib/common/disposable";
-import { Emitter } from "../../deploy/theia-ide/node_modules/@theia/core/lib/common/event";
-import { Deferred } from "../../deploy/theia-ide/node_modules/@theia/core/lib/common/promise-util";
-import URI from "../../deploy/theia-ide/node_modules/@theia/core/lib/common/uri";
-import Ajv from "../../deploy/theia-ide/node_modules/@theia/core/shared/ajv/index.cjs";
 import {
   workspaceResource,
   workspaceScheme,
@@ -18,6 +9,18 @@ import {
   requestedWorkspace,
   selectedWorkspaceLocation,
 } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-location";
+import {
+  authorizedKabiroOrigin,
+  listenKabiroParentMessages,
+} from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-parent-context";
+import {
+  Disposable,
+  DisposableCollection,
+} from "../../deploy/theia-ide/node_modules/@theia/core/lib/common/disposable";
+import { Emitter } from "../../deploy/theia-ide/node_modules/@theia/core/lib/common/event";
+import { Deferred } from "../../deploy/theia-ide/node_modules/@theia/core/lib/common/promise-util";
+import URI from "../../deploy/theia-ide/node_modules/@theia/core/lib/common/uri";
+import Ajv from "../../deploy/theia-ide/node_modules/@theia/core/shared/ajv/index.cjs";
 import { FileStat } from "../../deploy/theia-ide/node_modules/@theia/filesystem/lib/common/files";
 import type { WorkspaceNode } from "../../deploy/theia-ide/node_modules/@theia/navigator/lib/browser/navigator-tree";
 
@@ -72,7 +75,7 @@ const startupSelection = sourceModule<
   "@theia/core/lib/common/promise-util": { Deferred },
   "@theia/core/lib/common/uri": URI,
   "@theia/workspace/lib/browser/workspace-service": pinnedWorkspace,
-  "./kabiro-parent-context": { authorizedKabiroOrigin },
+  "./kabiro-parent-context": { authorizedKabiroOrigin, listenKabiroParentMessages },
   "./kabiro-runtime-context": { kabiroRuntimeContext: { select() {} } },
   "./kabiro-workspace-files": { workspaceScheme, workspaceResource },
   "./kabiro-workspace-location": { requestedWorkspace, selectedWorkspaceLocation },
@@ -331,11 +334,8 @@ mock.module(
 const { KabiroWorkspaceSelection } = await import(
   "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-selection"
 );
-const { KabiroWorkspaceNavigator } = await import(
+const { KabiroWorkspaceNavigator, KabiroWorkspaceTree } = await import(
   "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-navigator"
-);
-const { KabiroWorkspaceTree } = await import(
-  "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-tree"
 );
 
 test("Explorer installation consumes the selected root snapshot without reading it twice", async () => {

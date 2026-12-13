@@ -34,15 +34,15 @@ export const endpointHost = (endpoint: string | undefined) =>
   endpoint ? new URL(endpoint).host : "";
 
 export function localizedMCPRole(role: MCPRole) {
-  return role === "planning" ? t("settingsOps.rolePlanning") : t("settingsOps.roleBuild");
+  return role === "planning" ? t("common.planning") : t("common.build");
 }
 
 export function localizedMCPScope(scope: MCPScope) {
   return scope === "personal"
-    ? t("settingsOps.scopePersonal")
+    ? t("common.personal")
     : scope === "project"
-      ? t("settingsOps.scopeProject")
-      : t("settingsOps.scopeKabiro");
+      ? t("common.project")
+      : t("common.brandName");
 }
 
 export function localizedMCPState(state: string | undefined) {
@@ -125,11 +125,6 @@ export function createMCPNavigation(setupID: Accessor<string | undefined>) {
   };
 }
 
-export type MCPActivityState =
-  | { kind: "idle"; message: string; error: string; readError: string }
-  | { kind: "loading"; message: string; error: string; readError: string }
-  | { kind: "mutating"; refreshing: boolean; message: string; error: string; readError: string };
-
 export type PendingMCPSave = {
   basis: string;
   input: z.input<typeof mcpSaveInput>;
@@ -152,13 +147,6 @@ export type MCPDetailInteractionState =
       allowed: string[];
     };
 
-export const initialMCPActivity = (): MCPActivityState => ({
-  kind: "idle",
-  message: "",
-  error: "",
-  readError: "",
-});
-
 export const initialMCPDraftState = (): MCPDraftState => ({ kind: "empty" });
 
 export const initialMCPDetailInteraction = (): MCPDetailInteractionState => ({
@@ -166,50 +154,6 @@ export const initialMCPDetailInteraction = (): MCPDetailInteractionState => ({
   token: "",
   allowed: [],
 });
-
-export function isMCPBusy(activity: MCPActivityState) {
-  return activity.kind === "mutating";
-}
-
-export function isMCPLoading(activity: MCPActivityState) {
-  return activity.kind === "loading" || (activity.kind === "mutating" && activity.refreshing);
-}
-
-export function mcpStatusText(activity: MCPActivityState) {
-  return isMCPLoading(activity) ? "Loading connections…" : activity.message;
-}
-
-export function beginMCPLoad(activity: MCPActivityState, quiet: boolean): MCPActivityState {
-  if (quiet) return activity;
-  if (activity.kind === "mutating") return { ...activity, refreshing: true };
-  return {
-    kind: "loading",
-    message: activity.message,
-    error: activity.error,
-    readError: activity.readError,
-  };
-}
-
-export function finishMCPLoad(activity: MCPActivityState, quiet: boolean): MCPActivityState {
-  if (quiet) return activity;
-  if (activity.kind === "mutating") return { ...activity, refreshing: false };
-  return {
-    kind: "idle",
-    message: activity.message,
-    error: activity.error,
-    readError: activity.readError,
-  };
-}
-
-export function finishMCPMutation(activity: MCPActivityState): MCPActivityState {
-  if (activity.kind !== "mutating") return activity;
-  return {
-    kind: "idle",
-    message: activity.message,
-    error: activity.error,
-    readError: activity.readError,
-  };
-}
 
 export function activeMCPDraft(state: MCPDraftState): MCPDraft | undefined {
   return state.kind === "draft" ? state.draft : undefined;

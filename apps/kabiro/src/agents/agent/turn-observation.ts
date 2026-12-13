@@ -91,28 +91,20 @@ export async function readTurnObservation(database: Database, target: Target) {
   if (!row) return undefined;
   const authority = agentTurnAuthorityInput.parse(row.authority);
   const loadedSkills = new Set(row.loadedSkillRevisionIds);
+  const skillId = sql<string>`${libraryItem.revisions}->0->>'id'`;
   const skills = authority.skillRevisionIds.length
     ? (
         await db
           .select({
-            id: sql<string>`rev.value->>'id'`,
-            name: sql<string>`rev.value->'content'->>'name'`,
-            revision: sql<number>`(rev.value->>'revision')::int`,
-            digest: sql<string>`rev.value->>'contentDigest'`,
+            id: skillId,
+            name: sql<string>`${libraryItem.revisions}->0->'content'->>'name'`,
+            revision: sql<number>`(${libraryItem.revisions}->0->>'revision')::int`,
+            digest: sql<string>`${libraryItem.revisions}->0->>'contentDigest'`,
           })
           .from(libraryItem)
-          .innerJoin(
-            sql`LATERAL jsonb_array_elements(${libraryItem.revisions}) rev(value)`,
-            sql`true`,
-          )
-          .where(
-            and(
-              eq(libraryItem.kind, "skill"),
-              inArray(sql<string>`rev.value->>'id'`, authority.skillRevisionIds),
-            ),
-          )
+          .where(and(eq(libraryItem.kind, "skill"), inArray(skillId, authority.skillRevisionIds)))
           .orderBy(
-            sql`array_position(${sql.param(authority.skillRevisionIds)}::uuid[],(rev.value->>'id')::uuid)`,
+            sql`array_position(${sql.param(authority.skillRevisionIds)}::uuid[], (${skillId})::uuid)`,
           )
       ).map((skill) => ({ ...skill, loaded: loadedSkills.has(skill.id) }))
     : [];

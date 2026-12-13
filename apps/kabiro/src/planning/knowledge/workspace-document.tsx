@@ -63,13 +63,13 @@ function PageSourcesSection(props: {
         <MenuItemIcon>
           <Icon name="link" />
         </MenuItemIcon>
-        {props.loading ? t("knowledge.wikiLoadingSources") : t("knowledge.wikiSources")}
+        {props.loading ? t("knowledge.wikiLoadingSources") : t("common.chatSources")}
       </MenuItem>
       <Show when={props.sources}>
         {(items) => (
           <fieldset
             class="knowledge-menu-sources m-0 grid max-h-64 min-w-0 gap-2 overflow-auto border-0 p-2 text-xs"
-            aria-label={t("knowledge.wikiSources")}
+            aria-label={t("common.chatSources")}
           >
             <For each={items()}>
               {(citation) => (
@@ -92,7 +92,7 @@ function PageSourcesSection(props: {
       <Show when={props.error}>
         <fieldset
           class="knowledge-menu-sources m-0 grid max-h-64 min-w-0 gap-2 overflow-auto border-0 p-2 text-xs"
-          aria-label={t("knowledge.wikiSources")}
+          aria-label={t("common.chatSources")}
         >
           <p role="alert">{props.error}</p>
         </fieldset>
@@ -342,7 +342,7 @@ export function WorkspaceDocument(props: {
                     <MenuItemIcon>
                       <Icon name="history" />
                     </MenuItemIcon>
-                    {t("knowledge.wikiHistory")}
+                    {t("common.history")}
                   </MenuItem>
                   <MenuItem
                     value="generate"

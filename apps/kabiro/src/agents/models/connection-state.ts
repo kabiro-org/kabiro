@@ -7,7 +7,7 @@ import type {
   PlanningReasoning,
 } from "#domain/models";
 import { type TranslationKey, t } from "../../app/i18n/client";
-import type { getModelConnections } from "../../platform/server-functions/models";
+import type { getModelConnections } from "../../platform/server-functions/agents";
 import { plainErrorMessage } from "../../shared/command-error";
 
 const FRESH_AUTH_ERROR = "Sign in again before changing protected settings";
@@ -145,7 +145,15 @@ export function startEditingConnection(target?: ModelConnectionView): Connection
 }
 
 export function isConnectionFormLocked(form: ConnectionFormState): boolean {
-  return form.kind === "saving" || (form.kind === "editing" && Boolean(form.pendingSave));
+  return form.kind === "saving";
+}
+
+export function patchConnectionForm(
+  form: ConnectionFormState,
+  patch: Partial<{ provider: ModelProvider; apiKey: string; endpoint: string }>,
+): ConnectionFormState {
+  if (form.kind !== "editing") return form;
+  return { ...form, ...patch, pendingSave: undefined };
 }
 
 export function nextPendingAdoption(
@@ -246,8 +254,6 @@ export function describeRoleAccessStatus(input: {
 }): string {
   if (input.checking) return t("settingsCore.modelsStatusChecking");
   const check = input.active?.check;
-  if (check?.state === "probing") return t("settingsCore.modelsStatusProbing");
-  if (check?.state === "uncertain") return t("settingsCore.modelsStatusUncertain");
   if (check?.result && check.result.status !== "ready")
     return t("settingsCore.modelsStatusFailed", {
       explanation: modelProbeExplanation(check.result.status, input.endpoint),
@@ -255,5 +261,5 @@ export function describeRoleAccessStatus(input: {
   if (check?.result?.status === "ready") return t("settingsCore.modelsStatusChecked");
   return input.active?.active || input.deploymentConfigured
     ? t("settingsCore.modelsStatusNotChecked")
-    : t("settingsCore.modelsStatusNotConfigured");
+    : t("common.notConfigured");
 }

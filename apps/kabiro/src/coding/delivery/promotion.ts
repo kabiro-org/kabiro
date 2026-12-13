@@ -25,6 +25,36 @@ import type { RuntimeAttemptView } from "../runtime/types";
 import { bounded, currentPromotionSubquery } from "./controller-projection";
 
 export const MAX_STAGING_PROMOTIONS = 5;
+const DELIVERY_PROMOTION_KIND = "delivery.promotion";
+
+export const promotionActiveKey = (projectID: string) => `${DELIVERY_PROMOTION_KIND}:${projectID}`;
+export const promotionIdempotencyKey = (changeID: string, ordinal: number) =>
+  `${DELIVERY_PROMOTION_KIND}:${changeID}:${ordinal}`;
+
+export async function hasPromotionConflictIn(
+  db: ReturnType<typeof drizzleTransaction>,
+  projectID: string,
+  changeID: string,
+  ordinal: number,
+): Promise<boolean> {
+  const activeKey = promotionActiveKey(projectID);
+  const idempotencyKey = promotionIdempotencyKey(changeID, ordinal);
+  const [conflict] = await db
+    .select({ id: changeModel.id })
+    .from(changeModel)
+    .where(
+      and(
+        eq(changeModel.projectId, projectID),
+        query`EXISTS (
+          SELECT 1 FROM jsonb_array_elements(${changeModel.stagingPromotions}) AS el
+          WHERE el->>'activeKey' = ${activeKey}
+             OR (${changeModel.id} = ${changeID} AND ((el->>'ordinal')::integer = ${ordinal} OR el->>'idempotencyKey' = ${idempotencyKey}))
+        )`,
+      ),
+    )
+    .limit(1);
+  return Boolean(conflict);
+}
 
 export function appendStagingPromotion(
   existing: readonly StagingPromotionRecord[],
@@ -79,6 +109,7 @@ export async function retryPromotion(
     .innerJoin(ticket, and(eq(ticket.id, changeModel.ticketId), isNull(ticket.trashedAt)))
     .where(eq(changeModel.id, changeID));
   if (!target) throw new CommandError("not-found", "Change not found");
+  await database.client.begin((tx) => projectDevelopmentAuthorityIn(tx, userID, target.projectID));
   const headSHA = await defaultHead(target.repositoryURL);
 
   return database.client.begin(async (sql) => {
@@ -162,24 +193,8 @@ export async function retryPromotion(
     if (headSHA !== previous.commitSHA)
       throw new CommandError("conflict", "The default branch changed after this merge.");
 
-    const activeKey = `delivery.promotion:${change.projectID}`;
     const nextOrdinal = previous.ordinal + 1;
-    const idempotencyKey = `delivery.promotion:${changeID}:${nextOrdinal}`;
-    const [activeConflict] = await db
-      .select({ id: changeModel.id })
-      .from(changeModel)
-      .where(
-        and(
-          eq(changeModel.projectId, change.projectID),
-          query`EXISTS (
-            SELECT 1 FROM jsonb_array_elements(${changeModel.stagingPromotions}) AS el
-            WHERE el->>'activeKey' = ${activeKey}
-               OR (${changeModel.id} = ${changeID} AND ((el->>'ordinal')::integer = ${nextOrdinal} OR el->>'idempotencyKey' = ${idempotencyKey}))
-          )`,
-        ),
-      )
-      .limit(1);
-    if (activeConflict)
+    if (await hasPromotionConflictIn(db, change.projectID, changeID, nextOrdinal))
       throw new CommandError("conflict", "Another Main Preview promotion is already active.");
 
     const now = new Date().toISOString();
@@ -193,8 +208,8 @@ export async function retryPromotion(
       retryCommandId: commandID,
       state: "pending",
       lastError: null,
-      activeKey,
-      idempotencyKey,
+      activeKey: promotionActiveKey(change.projectID),
+      idempotencyKey: promotionIdempotencyKey(changeID, nextOrdinal),
       createdBy: userID,
       requestedAt: now,
       updatedAt: now,

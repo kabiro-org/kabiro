@@ -13,9 +13,10 @@ import {
   notInArray,
   or,
   sql as query,
+  type SQLWrapper,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import type { createDatabase, drizzleTransaction } from "#db/client";
+import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   candidateReview,
@@ -28,6 +29,7 @@ import {
 } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
 import { submittedCandidate } from "../../agents/agent/api";
+import { projectAccessIn } from "../../platform/access/authority";
 import type { RuntimeAttemptView } from "../runtime/types";
 import type { createChangeIntegration, createDeliveryCoordination } from "./integration";
 import type { createDeliveryVerification } from "./verification";
@@ -65,22 +67,10 @@ export function currentPromotionSubquery(db: PromotionQueryDB, aliasName = "prom
       ),
       state: query<string>`${latestEl.el}->>'state'`.as(`${aliasName}_state`),
       lastError: query<string | null>`${latestEl.el}->>'lastError'`.as(`${aliasName}_last_error`),
-      requestedAt: query<Date>`(${latestEl.el}->>'requestedAt')::timestamptz`.as(
-        `${aliasName}_requested_at`,
-      ),
-      updatedAt: query<Date>`(${latestEl.el}->>'updatedAt')::timestamptz`.as(
-        `${aliasName}_updated_at`,
-      ),
       completedAt: query<Date | null>`(${latestEl.el}->>'completedAt')::timestamptz`.as(
         `${aliasName}_completed_at`,
       ),
       ordinal: query<number>`(${latestEl.el}->>'ordinal')::integer`.as(`${aliasName}_ordinal`),
-      supersedesId: query<string | null>`(${latestEl.el}->>'supersedesId')::uuid`.as(
-        `${aliasName}_supersedes_id`,
-      ),
-      retryCommandId: query<string | null>`(${latestEl.el}->>'retryCommandId')::uuid`.as(
-        `${aliasName}_retry_command_id`,
-      ),
       createdBy: query<string | null>`(${latestEl.el}->>'createdBy')::uuid`.as(
         `${aliasName}_created_by`,
       ),
@@ -89,6 +79,25 @@ export function currentPromotionSubquery(db: PromotionQueryDB, aliasName = "prom
     .innerJoinLateral(latestEl, query`true`)
     .where(query`jsonb_array_length(${promoChange.stagingPromotions}) > 0`)
     .as(aliasName);
+}
+
+export function latestDeliveryApprovalAt(
+  changeRef: Pick<typeof changeTable, "deliveryApprovals" | "meta">,
+  verificationId: SQLWrapper,
+  verificationCommitSha: SQLWrapper,
+) {
+  return query<Date | null>`(
+    SELECT (el->>'approvedAt')::timestamptz
+    FROM jsonb_array_elements(${changeRef.deliveryApprovals}) AS el
+    WHERE el->>'verificationId' = ${verificationId}::text
+      AND (
+        CASE WHEN ${changeRef.meta}->'merge'->>'commitSha' = ${verificationCommitSha}
+          THEN ${changeRef.meta}->'merge'->>'approvalId' END IS NULL
+        OR el->>'id' = ${changeRef.meta}->'merge'->>'approvalId'
+      )
+    ORDER BY (el->>'approvedAt')::timestamptz DESC, (el->>'id')::uuid DESC
+    LIMIT 1
+  )`;
 }
 
 export type Database = ReturnType<typeof createDatabase>;
@@ -242,6 +251,32 @@ export async function hasOpenReviewThread(db: DrizzleDB, changeID: string) {
 
 export async function listReconcilableChanges(db: DrizzleDB) {
   const promotion = currentPromotionSubquery(db);
+  const activeVerificationCleanupExists = exists(
+    db
+      .select({ id: verificationTable.id })
+      .from(verificationTable)
+      .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, verificationTable.runtimeAttemptId))
+      .where(
+        and(
+          eq(verificationTable.changeId, changeTable.id),
+          or(
+            query`(${verificationTable.meta}->>'runnerId') IS NOT NULL`,
+            notInArray(runtimeAttempt.state, ["stopped", "failed"]),
+          ),
+        ),
+      ),
+  );
+  const holdsDeliverySlotExists = exists(
+    db
+      .select({ id: project.id })
+      .from(project)
+      .where(
+        and(
+          eq(project.id, changeTable.projectId),
+          eq(project.deliveryQueueChangeId, changeTable.id),
+        ),
+      ),
+  );
   return db
     .selectDistinct({
       id: changeTable.id,
@@ -249,161 +284,325 @@ export async function listReconcilableChanges(db: DrizzleDB) {
       createdAt: query<string>`${changeTable.createdAt}`,
     })
     .from(changeTable)
+    .innerJoin(ticket, eq(ticket.id, changeTable.ticketId))
     .leftJoin(promotion, eq(promotion.changeId, changeTable.id))
     .where(
-      and(
-        isNotNull(changeTable.headSha),
-        or(
+      or(
+        holdsDeliverySlotExists,
+        activeVerificationCleanupExists,
+        and(
+          isNotNull(changeTable.headSha),
+          ne(changeTable.state, "failed"),
           ne(changeTable.state, "cancelled"),
-          exists(
-            db
-              .select({ id: verificationTable.id })
-              .from(verificationTable)
-              .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, verificationTable.runtimeAttemptId))
-              .where(
-                and(
-                  eq(verificationTable.changeId, changeTable.id),
-                  or(
-                    query`(${verificationTable.meta}->>'runnerId') IS NOT NULL`,
-                    notInArray(runtimeAttempt.state, ["stopped", "failed"]),
-                  ),
-                ),
-              ),
+          isNull(ticket.trashedAt),
+          or(
+            ne(changeTable.state, "active"),
+            query`COALESCE(${changeTable.meta}->>'deliveryWaitingSha', '') <> ${changeTable.headSha}`,
           ),
-        ),
-        or(
-          ne(changeTable.state, "delivered"),
-          isNotNull(promotion.lastError),
-          and(eq(promotion.state, "succeeded"), isNull(promotion.completedAt)),
+          or(
+            ne(changeTable.state, "delivered"),
+            and(
+              isNotNull(promotion.id),
+              ne(promotion.state, "failed"),
+              or(isNull(promotion.completedAt), isNotNull(promotion.lastError)),
+            ),
+          ),
         ),
       ),
     )
     .orderBy(asc(changeTable.createdAt), asc(changeTable.id));
 }
 
+type VerificationDiagnosisMeta = {
+  kind?: string;
+  runtimeAttemptId?: string;
+  jobs?: unknown[];
+} | null;
+
+async function loadDeliveryViewRow(db: DrizzleDB, changeID: string) {
+  const latestTurn = db
+    .select({ id: agentTurn.id, input: agentTurn.input, state: agentTurn.state })
+    .from(agentTurn)
+    .where(eq(agentTurn.changeId, changeTable.id))
+    .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
+    .limit(1)
+    .as("latest_turn");
+  const verified = db
+    .select({
+      id: verificationTable.id,
+      commitSha: verificationTable.commitSha,
+      state: verificationTable.state,
+      summary: verificationTable.summary,
+      actionRunId: verificationTable.actionRunId,
+      actionRunUrl: verificationTable.actionRunUrl,
+      completedAt: verificationTable.completedAt,
+      runtimeAttemptId: verificationTable.runtimeAttemptId,
+      createdBy: verificationTable.createdBy,
+      meta: verificationTable.meta,
+    })
+    .from(verificationTable)
+    .where(
+      and(
+        eq(verificationTable.changeId, changeTable.id),
+        eq(verificationTable.commitSha, changeTable.headSha),
+      ),
+    )
+    .orderBy(desc(verificationTable.createdAt))
+    .limit(1)
+    .as("verification");
+  const latestReview = db
+    .select({
+      id: candidateReview.id,
+      state: candidateReview.state,
+      turnId: candidateReview.turnId,
+      result: candidateReview.result,
+    })
+    .from(candidateReview)
+    .where(eq(candidateReview.verificationId, verified.id))
+    .orderBy(desc(candidateReview.ordinal))
+    .limit(1)
+    .as("review");
+  const verificationRuntime = alias(runtimeAttempt, "verification_runtime");
+  const reviewTurn = alias(agentTurn, "review_turn");
+  const promotion = currentPromotionSubquery(db);
+  const replacement = alias(runtimeAttempt, "replacement");
+
+  const [row] = await db
+    .select({
+      projectId: changeTable.projectId,
+      changeState: changeTable.state,
+      cancelRequestedAt: changeTable.cancelRequestedAt,
+      sessionState: changeTable.sessionState,
+      sessionStopPending: changeTable.sessionStopPending,
+      changeMeta: changeTable.meta,
+      ticketId: ticket.id,
+      ticketState: ticket.state,
+      ticketTrashedAt: ticket.trashedAt,
+      latestTurnId: latestTurn.id,
+      latestTurnInput: latestTurn.input,
+      latestTurnState: latestTurn.state,
+      verificationId: verified.id,
+      verificationCommitSha: verified.commitSha,
+      verificationState: verified.state,
+      verificationSummary: verified.summary,
+      verificationActionRunId: verified.actionRunId,
+      actionRunUrl: verified.actionRunUrl,
+      verificationCompletedAt: verified.completedAt,
+      verificationCreatedBy: verified.createdBy,
+      verificationMeta: verified.meta,
+      vrId: verificationRuntime.id,
+      vrVerificationId: verificationRuntime.verificationId,
+      vrState: verificationRuntime.state,
+      vrFailure: verificationRuntime.failure,
+      vrReadyAt: verificationRuntime.readyAt,
+      vrMeta: verificationRuntime.meta,
+      reviewId: latestReview.id,
+      reviewState: latestReview.state,
+      reviewTurnId: latestReview.turnId,
+      reviewResult: latestReview.result,
+      reviewTurnState: reviewTurn.state,
+      reviewTurnOutcomeSummary: reviewTurn.outcomeSummary,
+      openReviewThreads: query<number>`(
+        SELECT count(*)::int FROM kabiro.review_feedback
+        WHERE change_id = ${changeTable.id} AND kind = 'thread' AND state <> 'resolved'
+      )`,
+      approvedAt: latestDeliveryApprovalAt(changeTable, verified.id, verified.commitSha),
+      promotionId: promotion.id,
+      promotionState: promotion.state,
+      promotionLastError: promotion.lastError,
+      promotionCompletedAt: promotion.completedAt,
+      replacementRuntimeAttemptId: promotion.replacementRuntimeAttemptId,
+      replacementRuntimeState: replacement.state,
+      replacementFailure: replacement.failure,
+    })
+    .from(changeTable)
+    .leftJoin(ticket, eq(ticket.id, changeTable.ticketId))
+    .leftJoinLateral(latestTurn, query`true`)
+    .leftJoinLateral(verified, query`true`)
+    .leftJoin(verificationRuntime, eq(verificationRuntime.id, verified.runtimeAttemptId))
+    .leftJoinLateral(latestReview, query`true`)
+    .leftJoin(reviewTurn, eq(reviewTurn.id, latestReview.turnId))
+    .leftJoin(promotion, eq(promotion.changeId, changeTable.id))
+    .leftJoin(replacement, eq(replacement.id, promotion.replacementRuntimeAttemptId))
+    .where(eq(changeTable.id, changeID));
+  return row;
+}
+
+type DeliveryViewQueryRow = NonNullable<Awaited<ReturnType<typeof loadDeliveryViewRow>>>;
+
+function evaluateDeliveryCandidates(
+  row: DeliveryViewQueryRow,
+  vMeta: Record<string, unknown> | null,
+  diagnosis: VerificationDiagnosisMeta,
+  vrMeta: Record<string, unknown> | null,
+) {
+  const activeUncancelled =
+    row.changeState === "active" &&
+    row.cancelRequestedAt === null &&
+    row.ticketId !== null &&
+    row.ticketTrashedAt === null;
+  const sessionCommitted = row.sessionState === "committed" && !row.sessionStopPending;
+  return {
+    checksStopCandidate:
+      activeUncancelled &&
+      row.sessionState === "stopped" &&
+      !row.sessionStopPending &&
+      row.verificationState !== null &&
+      row.verificationState !== "cancelled",
+    checksRetryCandidate:
+      activeUncancelled &&
+      row.verificationState === "failed" &&
+      (row.sessionState === null || sessionCommitted) &&
+      vMeta?.["runnerId"] == null &&
+      row.verificationActionRunId !== null &&
+      row.verificationCompletedAt !== null &&
+      vMeta?.["repairPromptedAt"] == null &&
+      row.vrState === "stopped" &&
+      row.vrVerificationId === row.verificationId &&
+      diagnosis?.kind === "execution-failed" &&
+      diagnosis.runtimeAttemptId === row.vrId &&
+      Array.isArray(diagnosis.jobs) &&
+      diagnosis.jobs.length === 0 &&
+      row.openReviewThreads === 0,
+    computeWaitCandidate:
+      activeUncancelled &&
+      sessionCommitted &&
+      row.ticketState !== "cancelled" &&
+      row.verificationCreatedBy !== null &&
+      vrMeta?.["computeWaitReason"] === "compute-capacity" &&
+      row.vrVerificationId === row.verificationId &&
+      row.vrState === "starting" &&
+      !row.vrFailure &&
+      row.vrReadyAt === null &&
+      (row.verificationState === "pending" || row.verificationState === "runner-starting"),
+  };
+}
+
+function projectVerificationFields(
+  row: DeliveryViewQueryRow,
+  diagnosis: VerificationDiagnosisMeta,
+) {
+  const failedRuntime =
+    row.vrId !== null &&
+    row.verificationState !== null &&
+    ["pending", "runner-starting", "running"].includes(row.verificationState) &&
+    (row.vrState === "failed" || (row.vrState === "stopped" && row.vrFailure !== null));
+  const preparing =
+    (row.verificationState === "pending" || row.verificationState === "runner-starting") &&
+    (row.vrState === "create-intended" || row.vrState === "starting");
+  return {
+    verificationState: failedRuntime ? "failed" : row.verificationState,
+    verificationSummary: failedRuntime
+      ? (row.vrFailure?.slice(0, 1_000) ?? "Verification compute failed before checks completed.")
+      : row.verificationSummary,
+    verificationPreparationFailure:
+      preparing && row.vrFailure ? row.vrFailure.slice(0, 1_000) : null,
+    verificationFailureKind: failedRuntime
+      ? "execution-failed"
+      : row.verificationState === "failed"
+        ? (diagnosis?.kind ?? null)
+        : null,
+  };
+}
+
+function projectReviewFields(row: DeliveryViewQueryRow) {
+  const reviewResult = (row.reviewResult ?? null) as {
+    summary?: string | null;
+    ui?: string | null;
+    criteria?: unknown;
+    findings?: unknown;
+  } | null;
+  const reviewStateInterrupted =
+    (row.reviewState === "pending" || row.reviewState === "running") &&
+    row.reviewTurnState !== null &&
+    ["failed", "stopped", "uncertain"].includes(row.reviewTurnState);
+  return {
+    reviewId: row.reviewId,
+    reviewState: reviewStateInterrupted ? row.reviewTurnState : row.reviewState,
+    reviewCurrent: Boolean(row.reviewTurnId && row.reviewTurnId === row.latestTurnId),
+    reviewSummary: reviewResult?.summary ?? row.reviewTurnOutcomeSummary ?? null,
+    reviewUi: reviewResult?.ui ?? null,
+    reviewCriteria: reviewResult?.criteria ?? null,
+    reviewFindings: reviewResult?.findings ?? null,
+  };
+}
+
+function projectPromotionAndMergeFields(row: DeliveryViewQueryRow, meta: Record<string, unknown>) {
+  const pr = (meta["pullRequest"] ?? null) as {
+    number?: number | string | null;
+    url?: string | null;
+    state?: string | null;
+  } | null;
+  const merge = (meta["merge"] ?? null) as {
+    commitSha?: string | null;
+    state?: string | null;
+    mergeSha?: string | null;
+  } | null;
+  const mergeMatches = Boolean(
+    row.verificationCommitSha && merge?.commitSha === row.verificationCommitSha,
+  );
+  const cleanupPending =
+    row.promotionState === "succeeded" &&
+    row.promotionCompletedAt === null &&
+    row.promotionLastError === null;
+  return {
+    pullRequestNumber: pr?.number ?? null,
+    pullRequestUrl: pr?.url ?? null,
+    pullRequestState: pr?.state ?? null,
+    mergeState: mergeMatches ? (merge?.state ?? null) : null,
+    mergedCommitSha: mergeMatches ? (merge?.mergeSha ?? null) : null,
+    promotionId: row.promotionId,
+    promotionState: row.promotionState,
+    cleanupError: cleanupPending ? "Delivery cleanup pending" : row.promotionLastError,
+    cleanupPending,
+    replacementRuntimeAttemptId: row.replacementRuntimeAttemptId,
+    replacementRuntimeState: row.replacementRuntimeState,
+    promotionFailure: row.replacementFailure ? row.replacementFailure.slice(0, 2_000) : null,
+  };
+}
+
 export async function getDeliveryView(database: Database, changeID: string) {
-  const rows = await database.client<Array<Record<string, unknown>>>`
-    SELECT (change.meta->'pullRequest'->>'number')::bigint AS "pullRequestNumber",
-      verification.id AS "verificationId",
-      CASE WHEN change.session_state='stopped' AND NOT change.session_stop_pending
-        AND change.cancel_requested_at IS NULL
-        AND ${submittedCandidate(database.client)}
-        AND EXISTS(SELECT 1 FROM kabiro.ticket WHERE id=change.ticket_id AND trashed_at IS NULL)
-        AND verification.state<>'cancelled' AND change.state='active'
-        THEN (change.meta->>'sessionStopId')::uuid END AS "checksStopId",
-      CASE WHEN verification.state='failed' AND change.state='active'
-        AND change.cancel_requested_at IS NULL
-        AND (change.session_state IS NULL OR (change.session_state='committed' AND NOT change.session_stop_pending))
-        AND (verification.meta->>'runnerId') IS NULL AND verification.action_run_id IS NOT NULL
-        AND verification.completed_at IS NOT NULL AND (verification.meta->>'repairPromptedAt') IS NULL
-        AND verification_runtime.state='stopped' AND verification_runtime.verification_id=verification.id
-        AND verification.meta->'diagnosis'->>'kind'='execution-failed'
-        AND verification.meta->'diagnosis'->>'runtimeAttemptId'=verification_runtime.id::text
-        AND verification.meta->'diagnosis'->'jobs'='[]'::jsonb
-        AND ${submittedCandidate(database.client)}
-        AND NOT EXISTS(SELECT 1 FROM kabiro.review_feedback WHERE change_id=change.id
-          AND kind='thread' AND state<>'resolved')
-        AND EXISTS(SELECT 1 FROM kabiro.ticket WHERE id=change.ticket_id AND trashed_at IS NULL)
-        THEN verification_runtime.id END AS "checksRetryAttemptId",
-      review.id AS "reviewId",
-      change.meta->'pullRequest'->>'url' AS "pullRequestUrl",
-      change.meta->'pullRequest'->>'state' AS "pullRequestState",
-      verification.commit_sha AS "verificationCommitSha",
-      CASE WHEN failed_verification.id IS NOT NULL THEN 'failed'
-        ELSE verification.state::text END AS "verificationState",
-      CASE WHEN failed_verification.id IS NOT NULL THEN
-        COALESCE(left(failed_verification.failure,1000),'Verification compute failed before checks completed.')
-        ELSE verification.summary END AS "verificationSummary",
-      CASE WHEN verification.state IN ('pending','runner-starting')
-        AND verification_runtime.state IN ('create-intended','starting')
-        THEN left(nullif(verification_runtime.failure,''),1000) END AS "verificationPreparationFailure",
-      (verification_runtime.meta->>'computeWaitReason'='compute-capacity'
-        AND verification_runtime.verification_id=verification.id
-        AND verification_runtime.state='starting' AND nullif(verification_runtime.failure,'') IS NULL
-        AND verification_runtime.ready_at IS NULL
-        AND verification.state IN ('pending','runner-starting')
-        AND change.state='active' AND change.cancel_requested_at IS NULL
-        AND change.session_state='committed' AND NOT change.session_stop_pending
-        AND EXISTS(SELECT 1 FROM auth."user" principal
-          JOIN kabiro.account_access access ON access.user_id=principal.id
-          WHERE principal.id=verification.created_by
-            AND access.disabled_at IS NULL AND access.directory_disabled_at IS NULL
-            AND (EXISTS(SELECT 1 FROM kabiro.project_membership membership
-              WHERE membership.project_id=change.project_id AND membership.user_id=principal.id)
-              OR access.administrator_since IS NOT NULL))
-        AND EXISTS(SELECT 1 FROM kabiro.ticket WHERE id=change.ticket_id
-          AND state<>'cancelled' AND trashed_at IS NULL)) IS TRUE AS "verificationComputeWait",
-      CASE WHEN failed_verification.id IS NOT NULL THEN 'execution-failed'
-        WHEN verification.state='failed' THEN verification.meta->'diagnosis'->>'kind' END AS "verificationFailureKind",
-      CASE WHEN latest_turn.input->>'kind'='change-repair' THEN latest_turn.state::text END AS "correctionState",
-      verification.action_run_url AS "actionRunUrl",
-      CASE WHEN review.state IN ('pending','running') AND review_turn.state IN ('failed','stopped','uncertain')
-        THEN review_turn.state::text ELSE review.state END AS "reviewState",
-      (review.turn_id IS NOT NULL AND review.turn_id=(SELECT id FROM kabiro.agent_turn
-        WHERE change_id=change.id ORDER BY created_at DESC,id DESC LIMIT 1)) AS "reviewCurrent",
-      COALESCE(review.result->>'summary',review_turn.outcome_summary) AS "reviewSummary",
-      review.result->>'ui' AS "reviewUi",
-      review.result->'criteria' AS "reviewCriteria",
-      review.result->'findings' AS "reviewFindings",
-      (SELECT count(*)::int FROM kabiro.review_feedback
-        WHERE change_id=change.id AND kind='thread' AND state<>'resolved') AS "openReviewThreads",
-      approval.approved_at AS "approvedAt",
-      CASE WHEN change.meta->'merge'->>'commitSha'=verification.commit_sha
-        THEN change.meta->'merge'->>'state' END AS "mergeState",
-      CASE WHEN change.meta->'merge'->>'commitSha'=verification.commit_sha
-        THEN change.meta->'merge'->>'mergeSha' END AS "mergedCommitSha",
-      promotion.id AS "promotionId",promotion.state AS "promotionState",
-      CASE WHEN promotion.state='succeeded' AND promotion.completed_at IS NULL AND promotion.last_error IS NULL
-        THEN 'Delivery cleanup pending'
-        ELSE promotion.last_error END AS "cleanupError",
-      (promotion.state='succeeded' AND promotion.completed_at IS NULL AND promotion.last_error IS NULL) AS "cleanupPending",
-      promotion.replacement_runtime_attempt_id AS "replacementRuntimeAttemptId",
-      replacement.state AS "replacementRuntimeState",
-      left(replacement.failure,2000) AS "promotionFailure"
-    FROM kabiro.change change
-    LEFT JOIN LATERAL (
-      SELECT input,state FROM kabiro.agent_turn WHERE change_id=change.id
-      ORDER BY created_at DESC,id DESC LIMIT 1
-    ) latest_turn ON true
-    LEFT JOIN LATERAL (
-      SELECT * FROM kabiro.verification WHERE change_id = change.id
-        AND commit_sha = change.head_sha
-      ORDER BY created_at DESC LIMIT 1
-    ) verification ON true
-    LEFT JOIN kabiro.runtime_attempt verification_runtime ON verification_runtime.id=verification.runtime_attempt_id
-    LEFT JOIN kabiro.runtime_attempt failed_verification ON failed_verification.id=verification.runtime_attempt_id
-      AND verification.state IN ('pending','runner-starting','running')
-      AND (failed_verification.state = 'failed'
-        OR (failed_verification.state='stopped' AND failed_verification.failure IS NOT NULL))
-    LEFT JOIN LATERAL (
-      SELECT * FROM kabiro.candidate_review WHERE verification_id=verification.id ORDER BY ordinal DESC LIMIT 1
-    ) review ON true
-    LEFT JOIN kabiro.agent_turn review_turn ON review_turn.id=review.turn_id
-    LEFT JOIN LATERAL (
-      SELECT
-        (el->>'approvedAt')::timestamptz AS approved_at
-      FROM jsonb_array_elements(change.delivery_approvals) AS el
-      WHERE el->>'verificationId' = verification.id::text
-        AND (
-          CASE WHEN change.meta->'merge'->>'commitSha' = verification.commit_sha
-            THEN change.meta->'merge'->>'approvalId' END IS NULL
-          OR el->>'id' = change.meta->'merge'->>'approvalId'
-        )
-      ORDER BY (el->>'approvedAt')::timestamptz DESC, (el->>'id')::uuid DESC LIMIT 1
-    ) approval ON true
-    LEFT JOIN LATERAL (
-      SELECT
-        (el->>'id')::uuid AS id,
-        el->>'state' AS state,
-        el->>'lastError' AS last_error,
-        (el->>'completedAt')::timestamptz AS completed_at,
-        (el->>'replacementRuntimeAttemptId')::uuid AS replacement_runtime_attempt_id
-      FROM jsonb_array_elements(change.staging_promotions) AS el
-      ORDER BY (el->>'ordinal')::integer DESC LIMIT 1
-    ) promotion ON true
-    LEFT JOIN kabiro.runtime_attempt replacement
-      ON replacement.id = promotion.replacement_runtime_attempt_id
-    WHERE change.id = ${changeID}
-  `;
-  return rows[0] ?? null;
+  const db = drizzleTransaction(database.client);
+  const row = await loadDeliveryViewRow(db, changeID);
+  if (!row) return null;
+
+  const meta = (row.changeMeta ?? {}) as Record<string, unknown>;
+  const vMeta = (row.verificationMeta ?? null) as Record<string, unknown> | null;
+  const diagnosis = (vMeta?.["diagnosis"] ?? null) as VerificationDiagnosisMeta;
+  const vrMeta = (row.vrMeta ?? null) as Record<string, unknown> | null;
+  const { checksStopCandidate, checksRetryCandidate, computeWaitCandidate } =
+    evaluateDeliveryCandidates(row, vMeta, diagnosis, vrMeta);
+
+  const [submitted, verificationComputeWait] = await Promise.all([
+    checksStopCandidate || checksRetryCandidate
+      ? database.client<Array<{ submitted: boolean }>>`
+          SELECT (${submittedCandidate(database.client)}) AS submitted
+          FROM kabiro.change change WHERE change.id = ${changeID}
+        `.then((rows) => rows[0]?.submitted === true)
+      : Promise.resolve(false),
+    computeWaitCandidate && row.verificationCreatedBy
+      ? projectAccessIn(database.client, row.verificationCreatedBy, row.projectId)
+          .then(() => true)
+          .catch(() => false)
+      : Promise.resolve(false),
+  ]);
+
+  return {
+    verificationId: row.verificationId,
+    checksStopId:
+      checksStopCandidate && submitted ? ((meta["sessionStopId"] as string | null) ?? null) : null,
+    checksRetryAttemptId: checksRetryCandidate && submitted ? row.vrId : null,
+    verificationCommitSha: row.verificationCommitSha,
+    ...projectVerificationFields(row, diagnosis),
+    verificationComputeWait,
+    correctionState:
+      (row.latestTurnInput as { kind?: string } | null)?.kind === "change-repair"
+        ? row.latestTurnState
+        : null,
+    actionRunUrl: row.actionRunUrl,
+    ...projectReviewFields(row),
+    openReviewThreads: row.openReviewThreads,
+    approvedAt: row.approvedAt,
+    ...projectPromotionAndMergeFields(row, meta),
+  };
 }

@@ -42,26 +42,6 @@ test("personal backgrounds save every catalog choice and reject unknown keys in 
       await preferences.set(userID, key);
       expect(await preferences.get(userID)).toEqual({ desktopBackgroundKey: key });
     }
-    for (const invalid of ["custom-theme", "https://example.invalid/artwork.jpg"]) {
-      await expect(
-        Promise.resolve().then(
-          () => database.client`UPDATE kabiro.project
-            SET desktop_background_key=${invalid} WHERE id=${projectID}`,
-        ),
-      ).rejects.toMatchObject({
-        code: "23514",
-        constraint_name: "project_desktop_background_key_check",
-      });
-      await expect(
-        Promise.resolve().then(
-          () => database.client`UPDATE kabiro.account_access
-            SET desktop_background_key=${invalid} WHERE user_id=${userID}`,
-        ),
-      ).rejects.toMatchObject({
-        code: "23514",
-        constraint_name: "account_access_desktop_background_key_check",
-      });
-    }
   } finally {
     await database.client.end({ timeout: 2 });
     await server.dispose();
@@ -83,15 +63,6 @@ test("Runtime Attempt ownership keeps all thirty-two surviving NULL/value combin
         AND conname IN ('runtime_attempt_native_owner','runtime_attempt_owner_shape_check',
           'runtime_attempt_verification_shape_check') ORDER BY conname`;
     expect([...checks]).toEqual([{ name: "runtime_attempt_native_owner" }]);
-    const kindChecks = await client<{ name: string; definition: string }[]>`
-      SELECT conname AS name, pg_get_constraintdef(oid) AS definition FROM pg_constraint
-      WHERE conrelid='kabiro.runtime_attempt'::regclass AND contype='c'
-        AND conname='runtime_attempt_isolated_kind_check'`;
-    expect([...kindChecks]).toHaveLength(1);
-    expect(kindChecks[0]?.definition).toContain("staging");
-    expect(kindChecks[0]?.definition).toContain("verification");
-    expect(kindChecks[0]?.definition).toContain("publication");
-    expect(kindChecks[0]?.definition).not.toContain("prebuild");
     await expect(
       client`INSERT INTO runtime_attempt_owner_cases
         (id,project_id,workspace_id,change_id,isolated_kind,verification_id,generation,revision,
@@ -101,6 +72,7 @@ test("Runtime Attempt ownership keeps all thirty-two surviving NULL/value combin
           jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text))`,
     ).rejects.toMatchObject({
       code: "23514",
+      constraint_name: "runtime_attempt_native_owner",
     });
     for (const workspace of [null, crypto.randomUUID()])
       for (const change of [null, crypto.randomUUID()])
@@ -609,51 +581,6 @@ test("fresh concurrent initialization and repeated startup preserve the native s
     expect(
       await sql`SELECT key FROM kabiro.installation_setting WHERE key='attachment_storage'`,
     ).toHaveLength(1);
-    for (const table of [
-      "kabirobox_worker",
-      "kabirobox_worker_admission",
-      "kabirobox_runtime",
-      "kabirobox_lifecycle_operation",
-      "execution_slot",
-      "workspace_source",
-      "runtime_artifact_intent",
-      "verification_compute_placement",
-      "project_image_preparation",
-      "substrate_prebuild",
-      "project_setup_draft",
-      "release_access_grant",
-      "delivery_approval",
-      "staging_promotion",
-      "build_browser_session",
-      "library_revision",
-      "library_choice",
-      "audit_event",
-      "substrate_provision",
-      "requirement_revision",
-    ])
-      expect([...(await sql`SELECT to_regclass(${`kabiro.${table}`}) AS relation`)]).toEqual([
-        { relation: null },
-      ]);
-    expect(
-      await sql`
-      SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='kabiro'
-        AND (column_name LIKE '%kabirobox%' OR column_name='preservation'
-          OR (table_name IN ('runtime_attempt','development_workspace')
-          AND column_name IN ('kubernetes_namespace','namespace_uid','pod_uid','claim_uid',
-            'volume_name','cleanup_job_name','cleanup_job_uid')))`,
-    ).toHaveLength(0);
-    const functions = await sql<{ definition: string }[]>`
-      WITH scoped AS MATERIALIZED (
-        SELECT p.oid FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-        WHERE n.nspname='kabiro' AND p.prokind='f')
-      SELECT pg_get_functiondef(oid) AS definition FROM scoped`;
-    expect(
-      functions.filter(({ definition }) =>
-        /kabirobox|execution_slot|workspace_source|runtime_artifact_intent|verification_compute_placement|protect_execution_template_initial_health|project_image_preparation|substrate_prebuild|image_build_is_public|\bprebuild\b/i.test(
-          definition,
-        ),
-      ),
-    ).toHaveLength(0);
 
     await sql.begin(async (tx) => {
       await tx`INSERT INTO auth."user"(id,name,email)
@@ -796,5 +723,550 @@ test("unknown history, missing registration and mismatched fingerprints refuse s
     }
   } finally {
     await server.dispose();
+  }
+}, 60_000);
+
+async function expectSavepointRejected(
+  transaction: postgres.TransactionSql,
+  operation: (savepoint: postgres.TransactionSql) => Promise<void>,
+  code: string,
+  message: string,
+) {
+  try {
+    await transaction.savepoint(operation);
+  } catch (cause) {
+    if (cause instanceof Error && "code" in cause && cause.code === code) return;
+    throw cause;
+  }
+  throw new Error(message);
+}
+
+test("PostgreSQL enforces relational constraints, unique active scopes, JSONB checks, cascades and concurrent Ticket CAS", async () => {
+  const owned = await ownedPostgresServer();
+  const previousURL = process.env["DATABASE_URL"];
+  let database: ReturnType<typeof createDatabase>;
+  try {
+    process.env["DATABASE_URL"] = owned.identity.url;
+    database = createDatabase(2);
+  } catch (cause) {
+    await owned.dispose();
+    throw cause;
+  } finally {
+    if (previousURL === undefined) delete process.env["DATABASE_URL"];
+    else process.env["DATABASE_URL"] = previousURL;
+  }
+  const { client } = database;
+  const suffix = crypto.randomUUID().slice(0, 8);
+  const userID = crypto.randomUUID();
+  const otherUserID = crypto.randomUUID();
+  const projectID = crypto.randomUUID();
+  const personalWorkspaceID = crypto.randomUUID();
+  const otherPersonalWorkspaceID = crypto.randomUUID();
+  const firstAttempt = crypto.randomUUID();
+  const secondAttempt = crypto.randomUUID();
+  const otherPersonalAttempt = crypto.randomUUID();
+
+  try {
+    await client`INSERT INTO auth."user"(id, name, email, email_verified)
+      VALUES (${userID}, 'Owned database probe', ${`probe-${suffix}@kabiro.invalid`}, true)`;
+    await expect(
+      client.begin(async (transaction) => {
+        await transaction`
+          INSERT INTO auth."user"(id, name, email, email_verified)
+          VALUES (${otherUserID}, 'Other Developer', ${`other-${suffix}@kabiro.local`}, true)
+        `;
+        await transaction`
+          INSERT INTO kabiro.project(
+            id, slug, name, repository_url, default_branch, actor_template_path, created_by
+          ) VALUES (
+            ${projectID}, ${`integration-${suffix}`}, 'Integration Project',
+            'https://example.invalid/project.git', 'main', '.kabiro/actor-template.json', ${userID}
+          )
+        `;
+        await transaction`
+          UPDATE kabiro.account_access
+          SET desktop_background_key = 'the-harvesters', updated_at = now()
+          WHERE user_id = ${userID}
+        `;
+        await transaction`
+          UPDATE kabiro.account_access
+          SET desktop_background_key = 'vesuvius-from-portici', updated_at = now()
+          WHERE user_id = ${otherUserID}
+        `;
+        await transaction`
+          UPDATE kabiro.account_access
+          SET desktop_background_key = 'seaport-at-sunrise', updated_at = now()
+          WHERE user_id = ${userID}
+        `;
+        const preferences = await transaction<
+          Array<{ userID: string; desktopBackgroundKey: string }>
+        >`
+          SELECT user_id AS "userID", desktop_background_key AS "desktopBackgroundKey"
+          FROM kabiro.account_access
+          WHERE user_id IN (${userID}, ${otherUserID})
+          ORDER BY user_id
+        `;
+        expect(
+          preferences.find((preference) => preference.userID === otherUserID)?.desktopBackgroundKey,
+        ).toBe("vesuvius-from-portici");
+
+        await transaction`
+          INSERT INTO kabiro.development_workspace(
+            id, project_id, kind, owner_user_id, source_branch, source_revision, created_by
+          ) VALUES
+            (
+              ${personalWorkspaceID}, ${projectID}, 'personal', ${userID}, 'main', ${"9".repeat(40)}, ${userID}
+            ),
+            (
+              ${otherPersonalWorkspaceID}, ${projectID}, 'personal', ${otherUserID}, 'main',
+              ${"9".repeat(40)}, ${otherUserID}
+            )
+        `;
+        await expectSavepointRejected(
+          transaction,
+          async (savepoint) => {
+            await savepoint`
+              INSERT INTO kabiro.development_workspace(
+                id, project_id, kind, owner_user_id, source_branch, source_revision, created_by
+              ) VALUES (
+                ${crypto.randomUUID()}, ${projectID}, 'personal', ${userID}, 'main',
+                ${"9".repeat(40)}, ${userID}
+              )
+            `;
+          },
+          "23505",
+          "PostgreSQL allowed two Personal Development Workspaces for one developer and Project",
+        );
+        await transaction`
+          INSERT INTO kabiro.runtime_attempt(
+            id, project_id, workspace_id, generation, revision, state, created_by, atespace, meta
+          ) VALUES (
+            ${firstAttempt}, ${projectID}, ${personalWorkspaceID}, 1, ${"9".repeat(40)}, 'create-intended',
+            ${userID}, ${`fa-${firstAttempt.replaceAll("-", "")}`},
+            jsonb_build_object(
+              'parentConnectorTokenHash', ${"a".repeat(64)}::text,
+              'createIntendedAt', now()::text,
+              'actorName', ${`runtime-${firstAttempt.replaceAll("-", "")}`}::text,
+              'bindingIntent', '{}'::jsonb
+            )
+          )
+        `;
+        await transaction`
+          UPDATE kabiro.runtime_attempt SET state = 'stopping' WHERE id = ${firstAttempt}
+        `;
+        await expectSavepointRejected(
+          transaction,
+          async (savepoint) => {
+            await savepoint`
+              INSERT INTO kabiro.runtime_attempt(
+                id, project_id, workspace_id, generation, revision, state, created_by, meta
+              ) VALUES (
+                ${secondAttempt}, ${projectID}, ${personalWorkspaceID}, 2, ${"9".repeat(40)}, 'starting',
+                ${userID},
+                jsonb_build_object(
+                  'parentConnectorTokenHash', ${"b".repeat(64)}::text,
+                  'createIntendedAt', now()::text
+                )
+              )
+            `;
+          },
+          "23505",
+          "PostgreSQL allowed two active Runtime Attempts for one Workspace",
+        );
+        await transaction`
+          INSERT INTO kabiro.runtime_attempt(
+            id, project_id, workspace_id, generation, revision, state, created_by, atespace, meta
+          ) VALUES (
+            ${otherPersonalAttempt}, ${projectID}, ${otherPersonalWorkspaceID}, 1,
+            ${"9".repeat(40)}, 'create-intended', ${otherUserID},
+            ${`fa-${otherPersonalAttempt.replaceAll("-", "")}`},
+            jsonb_build_object(
+              'parentConnectorTokenHash', ${"7".repeat(64)}::text,
+              'createIntendedAt', now()::text,
+              'actorName', ${`runtime-${otherPersonalAttempt.replaceAll("-", "")}`}::text,
+              'bindingIntent', '{}'::jsonb
+            )
+          )
+        `;
+
+        const secondProjectID = crypto.randomUUID();
+        const ticketID = crypto.randomUUID();
+        const otherTicketID = crypto.randomUUID();
+        const revisionID = crypto.randomUUID();
+        const otherRevisionID = crypto.randomUUID();
+        const mismatchedRevisionID = crypto.randomUUID();
+        const changeID = crypto.randomUUID();
+        const ticketWorkspaceID = crypto.randomUUID();
+        const changeAttemptID = crypto.randomUUID();
+        const canonicalContent = JSON.stringify({ summary: "PostgreSQL integration requirement" });
+        const otherCanonicalContent = JSON.stringify({ summary: "Other requirement" });
+        const mismatchedCanonicalContent = JSON.stringify({ summary: "Mismatched requirement" });
+        const contentDigest = createHash("sha256").update(canonicalContent).digest("hex");
+        const otherContentDigest = createHash("sha256").update(otherCanonicalContent).digest("hex");
+        const mismatchedContentDigest = createHash("sha256")
+          .update(mismatchedCanonicalContent)
+          .digest("hex");
+        const baseSHA = "e".repeat(40);
+        const branchName = `kabiro/change-${suffix.padEnd(12, "0")}`;
+
+        await transaction`
+          INSERT INTO kabiro.project(
+            id, slug, name, repository_url, default_branch, actor_template_path, created_by
+          ) VALUES (
+            ${secondProjectID}, ${`integration-other-${suffix}`}, 'Other Integration Project',
+            'https://example.invalid/other.git', 'main', '.kabiro/actor-template.json', ${userID}
+          )
+        `;
+        await transaction`
+          INSERT INTO kabiro.ticket(id, project_id, title, created_by)
+          VALUES
+            (${ticketID}, ${projectID}, 'Integration Ticket', ${userID}),
+            (${otherTicketID}, ${secondProjectID}, 'Other Integration Ticket', ${userID})
+        `;
+        await transaction`
+          INSERT INTO kabiro.ticket_revision(
+            id, ticket_id, kind, ordinal, canonical_content, content_digest, created_by
+          ) VALUES
+            (${revisionID}, ${ticketID}, 'requirement', 1, ${canonicalContent}, ${contentDigest}, ${userID}),
+            (${otherRevisionID}, ${otherTicketID}, 'requirement', 1, ${otherCanonicalContent}, ${otherContentDigest}, ${userID}),
+            (${mismatchedRevisionID}, ${otherTicketID}, 'requirement', 2, ${mismatchedCanonicalContent}, ${mismatchedContentDigest}, ${userID})
+        `;
+        await transaction`
+          UPDATE kabiro.ticket
+          SET approved_requirement_revision_id = ${otherRevisionID},
+              requirement_approved_by = ${userID},
+              requirement_approved_at = now()
+          WHERE id = ${otherTicketID}
+        `;
+        await expectSavepointRejected(
+          transaction,
+          async (savepoint) => {
+            await savepoint`
+              UPDATE kabiro.ticket
+              SET approved_requirement_revision_id = ${mismatchedRevisionID},
+                  requirement_approved_by = ${userID},
+                  requirement_approved_at = now()
+              WHERE id = ${ticketID}
+            `;
+          },
+          "23503",
+          "PostgreSQL allowed Approval and Requirement Revision from different Tickets",
+        );
+        await transaction`
+          UPDATE kabiro.ticket
+          SET approved_requirement_revision_id = ${revisionID},
+              requirement_approved_by = ${userID},
+              requirement_approved_at = now()
+          WHERE id = ${ticketID}
+        `;
+        await expectSavepointRejected(
+          transaction,
+          async (savepoint) => {
+            await savepoint`
+              INSERT INTO kabiro.change(
+                id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha,
+                state, created_by
+              ) VALUES (
+                ${crypto.randomUUID()}, ${secondProjectID}, ${ticketID}, ${revisionID},
+                'kabiro/change-111111111111', ${baseSHA}, 'starting', ${userID}
+              )
+            `;
+          },
+          "23503",
+          "PostgreSQL allowed Change and Ticket from different Projects",
+        );
+        await expectSavepointRejected(
+          transaction,
+          async (savepoint) => {
+            await savepoint`
+              INSERT INTO kabiro.change(
+                id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha,
+                state, created_by
+              ) VALUES (
+                ${crypto.randomUUID()}, ${projectID}, ${ticketID}, ${otherRevisionID},
+                'kabiro/change-222222222222', ${baseSHA}, 'starting', ${userID}
+              )
+            `;
+          },
+          "23503",
+          "PostgreSQL allowed Change and Approval from different Tickets",
+        );
+        await transaction`
+          INSERT INTO kabiro.change(
+            id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha,
+            state, created_by
+          ) VALUES (
+            ${changeID}, ${projectID}, ${ticketID}, ${revisionID}, ${branchName}, ${baseSHA},
+            'starting', ${userID}
+          )
+        `;
+        await transaction`
+          INSERT INTO kabiro.development_workspace(
+            id, project_id, kind, ticket_id, change_id, source_branch, source_revision, created_by
+          ) VALUES (
+            ${ticketWorkspaceID}, ${projectID}, 'ticket', ${ticketID}, ${changeID}, ${branchName},
+            ${baseSHA}, ${userID}
+          )
+        `;
+        await expectSavepointRejected(
+          transaction,
+          async (savepoint) => {
+            await savepoint`
+              INSERT INTO kabiro.development_workspace(
+                id, project_id, kind, ticket_id, change_id, source_branch, source_revision, created_by
+              ) VALUES (
+                ${crypto.randomUUID()}, ${projectID}, 'ticket', ${ticketID}, ${changeID},
+                ${branchName}, ${baseSHA}, ${userID}
+              )
+            `;
+          },
+          "23505",
+          "PostgreSQL allowed two Ticket Workspaces for one Ticket",
+        );
+        await expectSavepointRejected(
+          transaction,
+          async (savepoint) => {
+            await savepoint`
+              INSERT INTO kabiro.change(
+                id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha,
+                state, created_by
+              ) VALUES (
+                ${crypto.randomUUID()}, ${projectID}, ${ticketID}, ${revisionID},
+                'kabiro/change-333333333333', ${baseSHA}, 'starting', ${userID}
+              )
+            `;
+          },
+          "23505",
+          "PostgreSQL allowed a second active Change for one Ticket",
+        );
+        await expectSavepointRejected(
+          transaction,
+          async (savepoint) => {
+            await savepoint`
+              INSERT INTO kabiro.runtime_attempt(
+                id, project_id, change_id, workspace_id, generation, revision, state, created_by, meta
+              ) VALUES (
+                ${crypto.randomUUID()}, ${secondProjectID}, ${changeID}, ${ticketWorkspaceID}, 1,
+                ${baseSHA}, 'create-intended', ${userID},
+                jsonb_build_object(
+                  'parentConnectorTokenHash', ${"1".repeat(64)}::text,
+                  'createIntendedAt', now()::text
+                )
+              )
+            `;
+          },
+          "23503",
+          "PostgreSQL allowed a Change Runtime Attempt in another Project",
+        );
+        await transaction`
+          INSERT INTO kabiro.runtime_attempt(
+            id, project_id, change_id, workspace_id, generation, revision, state, created_by, atespace, meta
+          ) VALUES (
+            ${changeAttemptID}, ${projectID}, ${changeID}, ${ticketWorkspaceID}, 1, ${baseSHA},
+            'create-intended', ${userID}, ${`fa-${changeAttemptID.replaceAll("-", "")}`},
+            jsonb_build_object(
+              'parentConnectorTokenHash', ${"3".repeat(64)}::text,
+              'createIntendedAt', now()::text,
+              'actorName', ${`runtime-${changeAttemptID.replaceAll("-", "")}`}::text,
+              'bindingIntent', '{}'::jsonb
+            )
+          )
+        `;
+        await expectSavepointRejected(
+          transaction,
+          async (savepoint) => {
+            await savepoint`
+              INSERT INTO kabiro.runtime_attempt(
+                id, project_id, change_id, workspace_id, generation, revision, state, created_by, meta
+              ) VALUES (
+                ${crypto.randomUUID()}, ${projectID}, ${changeID}, ${ticketWorkspaceID}, 2, ${baseSHA},
+                'starting', ${userID},
+                jsonb_build_object(
+                  'parentConnectorTokenHash', ${"5".repeat(64)}::text,
+                  'createIntendedAt', now()::text
+                )
+              )
+            `;
+          },
+          "23505",
+          "PostgreSQL allowed two active Runtime Attempts for one Change",
+        );
+
+        const candidateSHA = "d".repeat(40);
+        const verificationID = crypto.randomUUID();
+        await transaction`
+          INSERT INTO kabiro.verification(
+            id, change_id, commit_sha, pull_request_number, action_run_id, action_run_url,
+            state, summary, completed_at, created_by
+          ) VALUES (
+            ${verificationID}, ${changeID}, ${candidateSHA}, 1, 9,
+            'https://example.invalid/actions/9', 'succeeded',
+            'passed', now(), ${userID}
+          )
+        `;
+        await expectSavepointRejected(
+          transaction,
+          async (savepoint) => {
+            await savepoint`
+              UPDATE kabiro.change SET delivery_approvals = '{}'::jsonb WHERE id = ${changeID}
+            `;
+          },
+          "23514",
+          "PostgreSQL allowed non-array JSONB in change.delivery_approvals",
+        );
+        const deliveryApprovalID = crypto.randomUUID();
+        await transaction`
+          UPDATE kabiro.change
+          SET delivery_approvals = ${JSON.stringify([
+            {
+              id: deliveryApprovalID,
+              verificationId: verificationID,
+              commitSha: candidateSHA,
+              approvedBy: userID,
+              approvedAt: new Date().toISOString(),
+              candidateReviewId: null,
+            },
+          ])}::jsonb
+          WHERE id = ${changeID}
+        `;
+
+        const generationID = crypto.randomUUID();
+        const pageID = crypto.randomUUID();
+        const knowledgeRevisionID = crypto.randomUUID();
+        const sourceCommitSHA = "a".repeat(40);
+        const citationsList = [{ path: "README.md", commitSha: sourceCommitSHA }];
+        const citations = JSON.stringify(citationsList);
+        const revisions = JSON.stringify([
+          {
+            id: knowledgeRevisionID,
+            ordinal: 1,
+            kind: "generated",
+            title: "Overview",
+            body: "# Overview",
+            sourceCommitSha: sourceCommitSHA,
+            citations: citationsList,
+            generationId: generationID,
+            createdBy: userID,
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+        await transaction`
+          INSERT INTO kabiro.knowledge_page(
+            id, project_id, slug, title, current_revision_id, current_body, generated_body,
+            source_commit_sha, citations, revisions, created_by
+          ) VALUES (
+            ${pageID}, ${projectID}, 'overview', 'Overview', ${knowledgeRevisionID}, '# Overview', '# Overview',
+            ${sourceCommitSHA}, ${citations}::jsonb, ${revisions}::jsonb, ${userID}
+          )
+        `;
+
+        const conversationProjectID = crypto.randomUUID();
+        const conversationID = crypto.randomUUID();
+        const conversationEntryID = crypto.randomUUID();
+        await transaction`
+          INSERT INTO kabiro.project(
+            id, slug, name, repository_url, default_branch, actor_template_path, created_by
+          ) VALUES (
+            ${conversationProjectID}, ${`integration-conversation-${suffix}`},
+            'Conversation Project', 'https://example.invalid/conversation.git', 'main',
+            '.kabiro/actor-template.json', ${userID}
+          )
+        `;
+        await transaction`
+          INSERT INTO kabiro.ticket_conversation(id, project_id, created_by)
+          VALUES (${conversationID}, ${conversationProjectID}, ${userID})
+        `;
+        await transaction`
+          INSERT INTO kabiro.conversation_entry(
+            id, conversation_id, ordinal, kind, actor, mode, body, created_by
+          ) VALUES (
+            ${conversationEntryID}, ${conversationID}, 1, 'user-message', 'user', 'plan',
+            'Immutable conversation entry', ${userID}
+          )
+        `;
+        await transaction`DELETE FROM kabiro.project WHERE id = ${conversationProjectID}`;
+        const deletedEntries = await transaction<Array<{ count: number }>>`
+          SELECT count(*)::integer AS count FROM kabiro.conversation_entry
+          WHERE id = ${conversationEntryID}
+        `;
+        expect(deletedEntries[0]?.count).toBe(0);
+        await transaction`SET CONSTRAINTS ALL IMMEDIATE`;
+        throw new Error("ROLLBACK_INTEGRATION_PROBE");
+      }),
+    ).rejects.toThrow("ROLLBACK_INTEGRATION_PROBE");
+
+    const concurrencyProjectID = crypto.randomUUID();
+    const concurrencyTicketID = crypto.randomUUID();
+    try {
+      await client`
+        INSERT INTO kabiro.project(
+          id, slug, name, repository_url, default_branch, actor_template_path, created_by
+        ) VALUES (
+          ${concurrencyProjectID}, ${`integration-cas-${suffix}`}, 'Concurrency Project',
+          'https://example.invalid/concurrency.git', 'main', '.kabiro/actor-template.json',
+          ${userID}
+        )
+      `;
+      await client`
+        INSERT INTO kabiro.ticket(id, project_id, title, created_by)
+        VALUES (${concurrencyTicketID}, ${concurrencyProjectID}, 'Concurrent Ticket', ${userID})
+      `;
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const firstUpdate = client.begin(async (sql) => {
+        const [session] = await sql<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+        const changed = await sql`
+          UPDATE kabiro.ticket SET description = 'first', version = version + 1
+          WHERE id = ${concurrencyTicketID} AND project_id = ${concurrencyProjectID} AND version = 1
+          RETURNING id
+        `;
+        entered.resolve();
+        await release.promise;
+        return { changed, pid: session?.pid };
+      });
+      await entered.promise;
+      const secondEntered = Promise.withResolvers<number>();
+      const secondUpdate = client.begin(async (sql) => {
+        const [session] = await sql<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+        if (!session) throw new Error("The competing SQL session did not identify itself");
+        secondEntered.resolve(session.pid);
+        return sql`
+          UPDATE kabiro.ticket SET description = 'second', version = version + 1
+          WHERE id = ${concurrencyTicketID} AND project_id = ${concurrencyProjectID} AND version = 1
+          RETURNING id
+        `;
+      });
+      const secondPID = await secondEntered.promise;
+      const observer = database.coordination();
+      try {
+        const deadline = Date.now() + 3_000;
+        let contended = false;
+        while (Date.now() < deadline) {
+          const [activity] = await observer<{ waiting: boolean }[]>`
+            SELECT wait_event_type='Lock' AS waiting FROM pg_stat_activity WHERE pid=${secondPID}`;
+          if (activity?.waiting) {
+            contended = true;
+            break;
+          }
+          await Bun.sleep(10);
+        }
+        expect(contended).toBe(true);
+      } finally {
+        release.resolve();
+        await observer.end();
+      }
+      const [first, second] = await Promise.all([firstUpdate, secondUpdate]);
+      expect(first.pid).not.toBe(secondPID);
+      expect(first.changed.length + second.length).toBe(1);
+    } finally {
+      await client`DELETE FROM kabiro.ticket WHERE id = ${concurrencyTicketID}`;
+      await client`DELETE FROM kabiro.project WHERE id = ${concurrencyProjectID}`;
+    }
+  } finally {
+    try {
+      await client.end({ timeout: 2 });
+    } finally {
+      await owned.dispose();
+    }
   }
 }, 60_000);

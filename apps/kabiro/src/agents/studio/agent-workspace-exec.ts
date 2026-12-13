@@ -36,6 +36,57 @@ const RESULT_MARKER = "__KABIRO_AGENT_RUN_RESULT__:";
 const RUN_TIMEOUT_MS = 35_000;
 const TERMINAL_STATES = new Set(["exited", "failed", "cancelled", "interrupted", "uncertain"]);
 
+const MASTRA_AGENT_LOADER_SNIPPET = `
+const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+async function loadMastraAgent(mastraRoot, slug, isCandidate) {
+  const candidates = ["index.ts", "index.js", "index.mjs"].map((f) =>
+    resolve(process.cwd(), mastraRoot, f),
+  );
+  let mod = null;
+  let importError = null;
+  for (const path of candidates) {
+    if (!existsSync(path)) continue;
+    try {
+      mod = await import(path);
+      importError = null;
+      break;
+    } catch (err) {
+      importError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  if (!mod) return { mod: null, host: null, agent: null, importError };
+  const host = mod.mastra ?? mod.default;
+  let agent = null;
+  const target = norm(slug);
+  if (host && typeof host.getAgent === "function") {
+    try {
+      agent = host.getAgent(slug);
+    } catch {
+      /* Fallback to scanning host.getAgents() below when slug lookup throws */
+    }
+    if (!agent && typeof host.getAgents === "function") {
+      for (const [k, v] of Object.entries(host.getAgents() || {})) {
+        if (norm(k) === target || norm(v?.id) === target || norm(v?.name) === target) {
+          agent = v;
+          break;
+        }
+      }
+    }
+  }
+  if (!agent) {
+    for (const [k, v] of Object.entries(mod)) {
+      if (v && typeof v === "object" && isCandidate(v)) {
+        if (norm(k).includes(target) || norm(v.id) === target || norm(v.name) === target) {
+          agent = v;
+          break;
+        }
+      }
+    }
+  }
+  return { mod, host, agent, importError: null };
+}
+`.trim();
+
 /**
  * Inline Bun runner executed inside an already-awake project Workspace.
  * Reads target agent & messages strictly from env vars (zero shell interpolation).
@@ -49,65 +100,21 @@ const slug = (process.env.KABIRO_AGENT_SLUG || "").toLowerCase();
 const message = process.env.KABIRO_AGENT_MESSAGE || "";
 const history = JSON.parse(process.env.KABIRO_AGENT_HISTORY || "[]");
 const scorerIds = JSON.parse(process.env.KABIRO_AGENT_SCORERS || "[]");
-const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+${MASTRA_AGENT_LOADER_SNIPPET}
 const startedAt = Date.now();
 try {
-  const candidates = [
-    resolve(process.cwd(), mastraRoot, "index.ts"),
-    resolve(process.cwd(), mastraRoot, "index.js"),
-    resolve(process.cwd(), mastraRoot, "index.mjs"),
-  ];
-  let mod = null;
-  let importError = null;
-  for (const path of candidates) {
-    if (!existsSync(path)) continue;
-    try {
-      mod = await import(path);
-      importError = null;
-      break;
-    } catch (err) {
-      importError = err instanceof Error ? err.message : String(err);
-    }
-  }
+  const { mod, host, agent, importError } = await loadMastraAgent(
+    mastraRoot,
+    slug,
+    (v) => typeof v.generate === "function",
+  );
   if (!mod) {
-    if (importError) {
-      console.log(marker + JSON.stringify({
-        found: false,
-        reason: "compile-error",
-        error: String(importError).slice(0, 1500),
-      }));
-    } else {
-      console.log(marker + JSON.stringify({ found: false, reason: "not-found" }));
-    }
+    console.log(marker + JSON.stringify(
+      importError
+        ? { found: false, reason: "compile-error", error: String(importError).slice(0, 1500) }
+        : { found: false, reason: "not-found" },
+    ));
     process.exit(0);
-  }
-  const host = mod.mastra ?? mod.default;
-  let agent = null;
-  if (host && typeof host.getAgent === "function") {
-    try {
-      agent = host.getAgent(slug);
-    } catch {
-      /* Fallback to scanning host.getAgents() below when slug lookup throws */
-    }
-    if (!agent && typeof host.getAgents === "function") {
-      const all = host.getAgents() || {};
-      for (const [k, v] of Object.entries(all)) {
-        if (norm(k) === norm(slug) || norm(v?.id) === norm(slug) || norm(v?.name) === norm(slug)) {
-          agent = v;
-          break;
-        }
-      }
-    }
-  }
-  if (!agent) {
-    for (const [k, v] of Object.entries(mod)) {
-      if (v && typeof v === "object" && typeof v.generate === "function") {
-        if (norm(k).includes(norm(slug)) || norm(v.id) === norm(slug) || norm(v.name) === norm(slug)) {
-          agent = v;
-          break;
-        }
-      }
-    }
   }
   if (!agent || typeof agent.generate !== "function") {
     console.log(marker + JSON.stringify({ found: false, reason: "not-found" }));
@@ -526,6 +533,7 @@ const ALLOWED_AUDIO_MEDIA_TYPES = new Set(["audio/mpeg", "audio/wav", "audio/ogg
  * workspace ports or provider keys to the browser.
  */
 const WORKSPACE_VOICE_SPEAK_HARNESS = `
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 const marker = "${VOICE_RESULT_MARKER}";
 const mastraRoot = process.env.KABIRO_AGENT_MASTRA_ROOT || "src/mastra";
@@ -533,7 +541,7 @@ const slug = (process.env.KABIRO_AGENT_SLUG || "").toLowerCase();
 const text = (process.env.KABIRO_VOICE_TEXT || "").slice(0, 1500);
 const speaker = (process.env.KABIRO_VOICE_SPEAKER || "").trim();
 const maxBytes = ${MAX_SYNTHESIZED_AUDIO_BYTES};
-const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+${MASTRA_AGENT_LOADER_SNIPPET}
 function detectMediaType(buf) {
   if (buf.length >= 12 && buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 && buf[8] === 0x57 && buf[9] === 0x41 && buf[10] === 0x56 && buf[11] === 0x45) return "audio/wav";
   if (buf.length >= 4 && buf[0] === 0x4f && buf[1] === 0x67 && buf[2] === 0x67 && buf[3] === 0x53) return "audio/ogg";
@@ -572,33 +580,11 @@ async function collectBytes(out) {
   return merged;
 }
 try {
-  const candidates = [
-    resolve(process.cwd(), mastraRoot, "index.ts"),
-    resolve(process.cwd(), mastraRoot, "index.js"),
-    resolve(process.cwd(), mastraRoot, "index.mjs"),
-  ];
-  let mod = null;
-  for (const path of candidates) {
-    try { mod = await import(path); break; } catch {}
-  }
-  if (!mod) { console.log(marker + JSON.stringify({ ok: false })); process.exit(0); }
-  const host = mod.mastra ?? mod.default;
-  let agent = null;
-  if (host && typeof host.getAgent === "function") {
-    try { agent = host.getAgent(slug); } catch {}
-    if (!agent && typeof host.getAgents === "function") {
-      for (const [k, v] of Object.entries(host.getAgents() || {})) {
-        if (norm(k) === norm(slug) || norm(v?.id) === norm(slug) || norm(v?.name) === norm(slug)) { agent = v; break; }
-      }
-    }
-  }
-  if (!agent) {
-    for (const [k, v] of Object.entries(mod)) {
-      if (v && typeof v === "object" && v.voice && typeof v.voice.speak === "function") {
-        if (norm(k).includes(norm(slug)) || norm(v.id) === norm(slug) || norm(v.name) === norm(slug)) { agent = v; break; }
-      }
-    }
-  }
+  const { agent } = await loadMastraAgent(
+    mastraRoot,
+    slug,
+    (v) => Boolean(v.voice && typeof v.voice.speak === "function"),
+  );
   if (!agent?.voice || typeof agent.voice.speak !== "function") {
     console.log(marker + JSON.stringify({ ok: false }));
     process.exit(0);

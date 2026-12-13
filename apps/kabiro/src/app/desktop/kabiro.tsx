@@ -7,7 +7,7 @@ import { createProjectPlanning } from "../../planning/projects/planning";
 import { isActiveTurnState } from "../../planning/tickets/client";
 import type { Session } from "../../platform/access/contracts";
 import type { UserProfileSnapshot } from "../../platform/access/profile-settings";
-import { getModelAvailability } from "../../platform/server-functions/bootstrap";
+import { getModelAvailability } from "../../platform/server-functions/platform";
 import { serverCall } from "../../platform/server-functions/result";
 import { createProjectSetupInteraction } from "../../platform/setup/panel";
 import type { Bootstrap } from "../bootstrap/contracts";
@@ -25,7 +25,7 @@ import {
   createKabiroStudioState,
 } from "./kabiro-desktop-persistence";
 import { KabiroDesktopShell } from "./kabiro-desktop-shell";
-import { createKabiroViewModels, DesktopWorkspaceProvider } from "./kabiro-view-models";
+import { createDesktopContext, DesktopWorkspaceProvider } from "./kabiro-view-models";
 import {
   createDesktopCommandState,
   createDesktopLifecycleGuard,
@@ -36,16 +36,13 @@ import {
   createKabiroProjectPermissions,
   createKabiroWorkspaceControllers,
   createKabiroWorkspaceSignals,
+  type DesktopCore,
 } from "./kabiro-workspace-state";
 
 export function AuthenticatedKabiro(props: Bootstrap & { session: Session }) {
   return (
-    <KabiroReadProvider>
-      <PlanningProvider
-        userId={props.session.user.id}
-        cacheScope={props.planningCacheScope}
-        systemManager={props.session.systemManager}
-      >
+    <KabiroReadProvider userId={props.session.user.id}>
+      <PlanningProvider userId={props.session.user.id}>
         <KabiroWorkspace
           session={props.session}
           uiPreference={props.uiPreference}
@@ -66,9 +63,9 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     untrack(() => props.modelRelayConfigured),
   );
   const planningStore = usePlanning();
-  const state = createKabiroWorkspaceSignals();
-  const planning = createProjectPlanning(state.selectedProjectID);
-  const workspaces = createWorkspaceState(state.selectedProjectID);
+  const signals = createKabiroWorkspaceSignals();
+  const planning = createProjectPlanning(signals.selectedProjectID);
+  const workspaces = createWorkspaceState(signals.selectedProjectID);
 
   const [userProfile, setUserProfile] = createSignal<UserProfileSnapshot>({
     id: userID,
@@ -77,18 +74,17 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     image: initialSession.user.image ?? null,
   });
   const contextKey = () =>
-    `${state.selectedProjectID() ?? "none"}:${state.selectedTicketID() ?? "none"}`;
+    `${signals.selectedProjectID() ?? "none"}:${signals.selectedTicketID() ?? "none"}`;
   const { error, setError, pendingContexts, mutate } = createDesktopCommandState(contextKey);
   const pending = () => (pendingContexts()[contextKey()] ?? 0) > 0;
   const personalDraftKey = () =>
-    `ticket-draft:${props.session.user.id}:${state.selectedProjectID()}`;
+    `ticket-draft:${props.session.user.id}:${signals.selectedProjectID()}`;
 
-  const { canManageProject, canDevelopProject, canManageSettingsProject } =
-    createKabiroProjectPermissions(
-      () => props.session.systemManager,
-      planning.memberships,
-      state.selectedProjectID,
-    );
+  const permissions = createKabiroProjectPermissions(
+    () => props.session.systemManager,
+    planning.memberships,
+    signals.selectedProjectID,
+  );
 
   const lifecycle = createDesktopLifecycleGuard();
   onCleanup(() => lifecycle.dispose());
@@ -100,19 +96,19 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
   }
 
   const trashTickets = planningStore.useTrash(() => {
-    const projectId = state.selectedProjectID();
+    const projectId = signals.selectedProjectID();
     return projectId && workspaces.tabs().some((tab) => tab.view === "trash")
       ? { projectId, limit: planning.trashLimit() + 1 }
       : null;
   });
 
   const board = createBoardProjection({
-    changes: state.changes,
+    changes: signals.changes,
     dependencies: planning.dependencies,
-    attempts: state.attempts,
+    attempts: signals.attempts,
     projects: planning.projects,
-    selectedProjectID: state.selectedProjectID,
-    projectSearchQuery: state.projectSearchQuery,
+    selectedProjectID: signals.selectedProjectID,
+    projectSearchQuery: signals.projectSearchQuery,
     tickets: planning.tickets,
     ticketLimit: planning.ticketLimit,
     history: planning.history,
@@ -120,9 +116,9 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     prerequisiteTickets: planning.prerequisiteTickets,
     foundTickets: planning.foundTickets,
     trashTickets,
-    detail: state.detail,
+    detail: signals.detail,
     epics: planning.epics,
-    boardHistoryOpen: state.boardHistoryOpen,
+    boardHistoryOpen: signals.boardHistoryOpen,
   });
 
   const browserRepository = () =>
@@ -130,39 +126,40 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
 
   const windowState = createKabiroWindowState({
     currentWorkspaceState: workspaces.current,
-    selectedProjectID: state.selectedProjectID,
+    selectedProjectID: signals.selectedProjectID,
     selectedProject: board.selectedProject,
     setProjectMenuOpen: planning.setProjectMenuOpen,
-    canManageProject,
+    canManageProject: permissions.canManageProject,
     defaultBackgroundKey: () => props.uiPreference.desktopBackgroundKey,
     planningStore,
     setError,
   });
 
   const studio = createKabiroStudioState({
-    selectedProjectID: state.selectedProjectID,
-    canDevelopProject,
+    selectedProjectID: signals.selectedProjectID,
+    canDevelopProject: permissions.canDevelopProject,
+    chatTarget: signals.chatTarget,
     windowState,
   });
 
   const conversationSelection = createConversationSelection(
     userID,
-    state.selectedProjectID,
-    state.assistantTicketID,
-    state.assistantSpace,
+    signals.selectedProjectID,
+    signals.assistantTicketID,
+    signals.assistantSpace,
   );
   const assistantContextLoading = () =>
-    Boolean(state.selectedProjectID() && !conversationSelection.isReady());
+    Boolean(signals.selectedProjectID() && !conversationSelection.isReady());
 
   const conversationState = createConversationState({
-    projectID: state.selectedProjectID,
-    ticketID: state.assistantTicketID,
-    space: state.assistantSpace,
+    projectID: signals.selectedProjectID,
+    ticketID: signals.assistantTicketID,
+    space: signals.assistantSpace,
     selection: conversationSelection,
     onEntry(entry) {
       const parsed = epicProposalInput.safeParse(entry.payload["epicProposal"]);
-      if (parsed.success && !state.epicProposals()[entry.id])
-        state.setEpicProposals((current) => ({ ...current, [entry.id]: parsed.data }));
+      if (parsed.success && !signals.epicProposals()[entry.id])
+        signals.setEpicProposals((current) => ({ ...current, [entry.id]: parsed.data }));
     },
   });
   const assistantPending = () =>
@@ -170,54 +167,53 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     isActiveTurnState(conversationState.current()?.turn?.state);
 
   const projectSetup = initialSession.systemManager
-    ? createProjectSetupInteraction(userID, () => {})
+    ? createProjectSetupInteraction(userID)
     : undefined;
   const setupVisible = () => projectSetup?.visible() === true;
 
-  const agentState = createKabiroAgentState({
-    initialUserID: userID,
-    sessionUserID: () => props.session.user.id,
-    selectedProjectID: state.selectedProjectID,
-    selectedTicketID: state.selectedTicketID,
-    assistantTicketID: state.assistantTicketID,
-    selectedConversation: conversationSelection.selected,
-    assistantKey: conversationSelection.key,
-    canDevelopProject,
-    runtime: {
-      detail: state.detail,
-      selectedChange: () => presentation.threadChange() ?? presentation.selectedChange(),
-      selectedProject: board.selectedProject,
-      ticketList: board.ticketList,
-      changes: state.changes,
-      attempts: state.attempts,
-      appPreviews: state.appPreviews,
-      lifecycleProjectID: state.lifecycleProjectID,
-    },
-    stagingRuntimeFor: board.stagingRuntimeFor,
-    implementationPreparation: state.implementationPreparation,
-    setImplementationPreparation: state.setImplementationPreparation,
-    setCorrectionTarget: state.setCorrectionTarget,
+  const core: DesktopCore = {
+    userID,
+    systemManager: initialSession.systemManager,
+    navigation,
+    planningStore,
+    planning,
+    workspaces,
+    signals,
+    permissions,
+    board,
+    windowState,
+    studio,
+    conversationSelection,
+    conversationState,
+    projectSetup,
+    setupVisible,
+    lifecycle,
+    error,
     setError,
-    activeWorkspaceTab: windowState.activeWorkspaceTab,
-    workspaceView: windowState.workspaceView,
-    ideNavigation: state.ideNavigation,
-    setIDENavigation: state.setIDENavigation,
-    clarificationOrigins: state.clarificationOrigins,
-    setAgentOpen: windowState.setAgentOpen,
+    pending,
+    mutate,
+    assistantContextLoading,
+    assistantPending,
+  };
+
+  const agentState = createKabiroAgentState({
+    core,
+    sessionUserID: () => props.session.user.id,
+    selectedChange: () => presentation.threadChange() ?? presentation.selectedChange(),
   });
 
   const presentation = createAssistantPresentation({
-    selectedTicketID: state.selectedTicketID,
+    selectedTicketID: signals.selectedTicketID,
     changeFor: board.changeFor,
     observedAgentChangeID: agentState.observedAgentChangeID,
-    implementationPreparation: state.implementationPreparation,
-    selectedProjectID: state.selectedProjectID,
-    assistantTicketID: state.assistantTicketID,
-    detail: state.detail,
-    canDevelopProject,
+    implementationPreparation: signals.implementationPreparation,
+    selectedProjectID: signals.selectedProjectID,
+    assistantTicketID: signals.assistantTicketID,
+    detail: signals.detail,
+    canDevelopProject: permissions.canDevelopProject,
     conversation: conversationState.current,
-    correctionTarget: state.correctionTarget,
-    pendingInterviewAnswer: state.pendingInterviewAnswer,
+    correctionTarget: signals.correctionTarget,
+    pendingInterviewAnswer: signals.pendingInterviewAnswer,
     assistantKey: conversationSelection.key,
     assistantPending,
     agentOpen: windowState.agentOpen,
@@ -228,145 +224,44 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     agentCommandIds: agentState.agentCommandIds,
   });
 
-  const controllerSignals = { ...state, setError };
-
-  const controllers = createKabiroWorkspaceControllers({
-    userID,
-    systemManager: initialSession.systemManager,
-    navigation,
-    planning,
-    workspaces,
-    board,
-    windowState,
-    agentState,
-    presentation,
-    conversationSelection,
-    conversationState,
-    projectSetup,
-    setupVisible,
-    canDevelopProject,
-    mutate,
-    lifecycle,
-    signals: controllerSignals,
-  });
+  const controllers = createKabiroWorkspaceControllers(core, agentState, presentation);
 
   const commands = createKabiroWorkspaceCommands({
-    userID,
-    planningStore,
-    planning,
-    workspaces,
-    board,
-    windowState,
-    studio,
+    core,
     agentState,
     presentation,
-    ...controllers,
-    conversationSelection,
-    conversationState,
-    lifecycle,
-    signals: controllerSignals,
-    error,
-    setError,
-    mutate,
-    canDevelopProject,
-    assistantContextLoading,
-    assistantPending,
-    clarificationOrigins: state.clarificationOrigins,
-    personalDrafts: state.personalDrafts,
+    controllers,
     personalDraftKey,
-    ticketDrafts: state.ticketDrafts,
   });
 
-  const viewModels = createKabiroViewModels({
+  const desktop = createDesktopContext({
     bootstrap: props,
     userProfile,
-    onProfileSaved: (updated) => setUserProfile(updated),
-    completedReceipts: state.completedReceipts,
+    onProfileSaved: setUserProfile,
     recordCompletedReceipt: (receipt) =>
-      state.setCompletedReceipts((existing) => appendCompletedReceipt(existing, receipt)),
-    navigation,
-    planningStore,
-    planning,
-    workspaces,
-    board,
-    windowState,
-    agentState,
-    presentation,
-    ...controllers,
-    ...commands,
-    conversationSelection,
-    conversationState,
-    projectSetup,
-    selectedProjectID: state.selectedProjectID,
-    selectedTicketID: state.selectedTicketID,
-    assistantTicketID: state.assistantTicketID,
-    chatTarget: state.chatTarget,
-    studio,
-    assistantContextLoading,
-    assistantPending,
-    runtimeState: {
-      epicProposals: state.epicProposals,
-      detail: state.detail,
-      delivery: state.delivery,
-      changes: state.changes,
-      attempts: state.attempts,
-      appPreviews: state.appPreviews,
-      modelRelayConfigured,
-    },
+      signals.setCompletedReceipts((existing) => appendCompletedReceipt(existing, receipt)),
+    trashTickets,
+    modelRelayConfigured,
     refreshModelAvailability,
     browserRepository,
-    canDevelopProject,
-    canManageProject,
-    canManageSettingsProject,
-    pending,
-    mutate,
-    setError,
-    personalDrafts: state.personalDrafts,
-    ticketDrafts: state.ticketDrafts,
-    trashTickets,
-    projectSearchQuery: state.projectSearchQuery,
-    setProjectSearchQuery: state.setProjectSearchQuery,
-    boardHistoryOpen: state.boardHistoryOpen,
-    setBoardHistoryOpen: state.setBoardHistoryOpen,
-    ideNavigation: state.ideNavigation,
-    setIDENavigation: state.setIDENavigation,
+    core,
+    agentState,
+    presentation,
+    controllers,
+    commands,
   });
 
   bindKabiroDesktopPersistence({
     userID,
-    selectedProjectID: state.selectedProjectID,
-    chatTarget: state.chatTarget,
-    setChatTarget: state.setChatTarget,
-    completedReceipts: state.completedReceipts,
-    setCompletedReceipts: state.setCompletedReceipts,
+    signals,
     windowState,
     reads: controllers.reads,
     lifecycle,
   });
 
   return (
-    <DesktopWorkspaceProvider value={viewModels}>
-      <KabiroDesktopShell
-        selectedProjectID={state.selectedProjectID}
-        assistantTicketID={state.assistantTicketID}
-        attachmentScopeKey={() =>
-          `${contextKey()}:${conversationSelection.key()}:${controllers.knowledge.selectedPageID() ?? ""}:${windowState.activeWorkspaceTab()?.id ?? ""}`
-        }
-        windowState={windowState}
-        navigation={navigation}
-        urlSync={controllers.urlSync}
-        planning={planning}
-        workspaces={workspaces}
-        knowledge={controllers.knowledge}
-        trashTickets={trashTickets}
-        error={error}
-        syncError={state.syncError}
-        refreshServerState={controllers.reads.refreshServerState}
-        projectSetup={projectSetup}
-        setupVisible={setupVisible}
-        openSettings={controllers.workspaceActions.openSettings}
-        selectProject={controllers.workspaceActions.selectProject}
-      />
+    <DesktopWorkspaceProvider value={desktop}>
+      <KabiroDesktopShell />
     </DesktopWorkspaceProvider>
   );
 }

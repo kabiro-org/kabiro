@@ -344,32 +344,25 @@ async function collectTurnSkills(
   collector: EvidenceCollector,
 ): Promise<boolean> {
   if (!loadedSkillRevisionIds.length) return false;
+  const rev = typedSQL`${libraryItem.revisions}->0`;
+  const revId = typedSQL<string>`${rev}->>'id'`;
   const skills = await db
     .select({
-      id: typedSQL<string>`rev.value->>'id'`,
-      version: typedSQL<number>`(rev.value->>'revision')::int`,
-      digest: typedSQL<string>`rev.value->>'contentDigest'`,
+      id: revId,
+      version: typedSQL<number>`(${rev}->>'revision')::int`,
+      digest: typedSQL<string>`${rev}->>'contentDigest'`,
       scope: libraryItem.scope,
       libraryId: libraryItem.id,
       personalLoaded: typedSQL<boolean>`bool_or(${libraryItem.scope}='personal') OVER ()`,
       content: typedSQL<Record<string, unknown>>`jsonb_build_object(
-        'key',rev.value->'content'->'key','name',rev.value->'content'->'name',
-        'description',rev.value->'content'->'description','roles',rev.value->'content'->'roles',
-        'instructions',rev.value->'content'->'instructions',
+        'key',${rev}->'content'->'key','name',${rev}->'content'->'name',
+        'description',${rev}->'content'->'description','roles',${rev}->'content'->'roles',
+        'instructions',${rev}->'content'->'instructions',
         'omitted','Bundled references and executable resources are not copied into this review.')`,
     })
     .from(libraryItem)
-    .innerJoin(
-      typedSQL`LATERAL jsonb_array_elements(${libraryItem.revisions}) rev(value)`,
-      typedSQL`true`,
-    )
-    .where(
-      and(
-        eq(libraryItem.kind, "skill"),
-        inArray(typedSQL<string>`rev.value->>'id'`, [...loadedSkillRevisionIds]),
-      ),
-    )
-    .orderBy(asc(typedSQL<string>`rev.value->>'id'`))
+    .where(and(eq(libraryItem.kind, "skill"), inArray(revId, [...loadedSkillRevisionIds])))
+    .orderBy(asc(revId))
     .limit(6);
   let personal = false;
   for (const skill of skills) {

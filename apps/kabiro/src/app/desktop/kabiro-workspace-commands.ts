@@ -1,23 +1,14 @@
-import type { Accessor, Setter, SourceAccessor } from "solid-js";
+import type { Accessor } from "solid-js";
 import { createSignal } from "solid-js";
-import type { NonTicketConversationSpace } from "#domain/conversation";
 import type { AgentView } from "../../agents/agent/contracts";
-import type { createConversationSelection } from "../../agents/orchestrator/selection";
 import {
-  type Change,
   type PersonalTicketDraft,
   readPersonalTicketDraft,
   type Ticket,
   type TicketDraft,
 } from "../../coding/change/contracts";
-import type { DeliveryView } from "../../coding/delivery/contracts";
-import type { RuntimeAttempt } from "../../coding/runtime/contracts";
-import type { ActivityNavigationRequest } from "../../coding/workspace/ide-messages";
-import type { createWorkspaceState } from "../../coding/workspace/state";
 import { readAttachmentContent } from "../../planning/attachments/composer";
-import type { createKnowledgeState } from "../../planning/knowledge/state";
 import type { Epic } from "../../planning/projects/contracts";
-import type { createProjectPlanning } from "../../planning/projects/planning";
 import type { EpicEdit } from "../../planning/tickets/epic-controls";
 import {
   getAgentView,
@@ -25,39 +16,21 @@ import {
   sendCodingPrompt,
   startCoding,
   stopCoding,
-} from "../../platform/server-functions/agent";
+} from "../../platform/server-functions/agents";
 import { serverCall } from "../../platform/server-functions/result";
 import { t } from "../i18n/client";
-import type { PlanningClient, PlanningMutationHandle } from "../realtime/planning-state";
-import { createChangeEffect } from "../realtime/reads";
 import type { createAssistantPresentation } from "./assistant-presentation";
-import type { createBoardProjection } from "./board-projection";
-import type { DesktopMutation, TicketDetail } from "./contracts";
 import { createConversationCommands, type OrchestratorOpenViewHint } from "./conversation-commands";
 import {
   clearProvisionalUserMessage,
-  type createConversationState,
   markProvisionalUserMessageFailed,
   publishProvisionalUserMessage,
 } from "./conversation-state";
 import { createDesktopSpaceActions } from "./desktop-space-actions";
-import {
-  type ChatTarget,
-  resolvePersonalDraftOpen,
-  type SplitPaneSlot,
-} from "./desktop-space-state";
-import type { createKabiroAgentState, ImplementationPreparation } from "./kabiro-agent-state";
-import {
-  type createKabiroStudioState,
-  startPersonalWorkspaceWithRetry,
-} from "./kabiro-desktop-persistence";
-import {
-  type createDesktopLifecycleGuard,
-  type createKabiroWindowState,
-  resolveBesideCompanion,
-} from "./kabiro-window-state";
-import type { createKabiroWorkspaceActions } from "./kabiro-workspace-actions";
-import type { createDesktopReads } from "./reads";
+import { resolvePersonalDraftOpen, type SplitPaneSlot } from "./desktop-space-state";
+import type { createKabiroAgentState } from "./kabiro-agent-state";
+import { resolveBesideCompanion } from "./kabiro-window-state";
+import type { DesktopControllers, DesktopCore } from "./kabiro-workspace-state";
 import { createRuntimeNavigation } from "./runtime-navigation";
 import { createTicketCommands } from "./ticket-commands";
 
@@ -122,144 +95,63 @@ export interface PendingInterviewAnswerState {
   text: string;
 }
 
-interface KabiroWorkspaceCommandSignals {
-  selectedProjectID: SourceAccessor<string | undefined>;
-  selectedTicketID: SourceAccessor<string | undefined>;
-  setSelectedTicketID: Setter<string | undefined>;
-  assistantTicketID: () => string | undefined;
-  assistantSpace: () => NonTicketConversationSpace;
-  chatTarget: Accessor<ChatTarget>;
-  setChatTarget: Setter<ChatTarget>;
-  chatHistory: Accessor<ChatTarget[]>;
-  setChatHistory: Setter<ChatTarget[]>;
-  detail: Accessor<TicketDetail | undefined>;
-  setDetail: Setter<TicketDetail | undefined>;
-  delivery: Accessor<DeliveryView | undefined>;
-  setDelivery: Setter<DeliveryView | undefined>;
-  changes: Accessor<Change[]>;
-  attempts: Accessor<RuntimeAttempt[]>;
-  implementationPreparation: SourceAccessor<ImplementationPreparation | undefined>;
-  setImplementationPreparation: Setter<ImplementationPreparation | undefined>;
-  correctionTarget: SourceAccessor<string | undefined>;
-  setCorrectionTarget: Setter<string | undefined>;
-  pendingInterviewAnswer: SourceAccessor<PendingInterviewAnswerState | undefined>;
-  setPendingInterviewAnswer: Setter<PendingInterviewAnswerState | undefined>;
-  setIDENavigation: Setter<ActivityNavigationRequest | undefined>;
-}
-
 export interface KabiroWorkspaceCommandsDependencies {
-  userID: string;
-  planningStore: PlanningClient;
-  planning: ReturnType<typeof createProjectPlanning>;
-  workspaces: ReturnType<typeof createWorkspaceState>;
-  board: ReturnType<typeof createBoardProjection>;
-  windowState: ReturnType<typeof createKabiroWindowState>;
-  studio: ReturnType<typeof createKabiroStudioState>;
+  core: DesktopCore;
   agentState: ReturnType<typeof createKabiroAgentState>;
   presentation: ReturnType<typeof createAssistantPresentation>;
-  workspaceActions: ReturnType<typeof createKabiroWorkspaceActions>;
-  knowledge: ReturnType<typeof createKnowledgeState>;
-  reads: ReturnType<typeof createDesktopReads>;
-  conversationSelection: ReturnType<typeof createConversationSelection>;
-  conversationState: ReturnType<typeof createConversationState>;
-  lifecycle: ReturnType<typeof createDesktopLifecycleGuard>;
-  signals: KabiroWorkspaceCommandSignals;
-  error: SourceAccessor<string>;
-  setError: Setter<string>;
-  mutate: DesktopMutation;
-  canDevelopProject: () => boolean;
-  assistantContextLoading: () => boolean;
-  assistantPending: () => boolean;
-  clarificationOrigins: Set<string>;
-  personalDrafts: Map<string, PersonalTicketDraft>;
+  controllers: DesktopControllers;
   personalDraftKey: () => string;
-  ticketDrafts: Map<string, TicketDraft>;
 }
 
 export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceCommandsDependencies) {
+  const { core, agentState, presentation, controllers } = dependencies;
   const {
     planning,
-    workspaces,
     board,
     windowState,
     studio,
-    agentState,
-    presentation,
-    workspaceActions,
-    knowledge,
-    reads,
     conversationSelection,
     conversationState,
     lifecycle,
     signals,
+    permissions,
     setError,
     mutate,
-    canDevelopProject,
     assistantContextLoading,
     assistantPending,
-    clarificationOrigins,
-  } = dependencies;
+  } = core;
+  const { workspaceActions, knowledge, reads } = controllers;
 
   const composerRequests = createComposerRequestController();
 
-  // Pre-warm or wake the Developer's Personal Workspace when switching to a personal coding chat target.
-  createChangeEffect(
-    () =>
-      [
-        signals.selectedProjectID(),
-        canDevelopProject(),
-        signals.chatTarget().kind,
-        windowState.chatDock() !== "closed",
-      ] as const,
-    ([projectID, canDev, targetKind, chatOpen]) => {
-      if (!projectID || !canDev || targetKind !== "coding" || !chatOpen) return;
-      const controller = new AbortController();
-      void startPersonalWorkspaceWithRetry(projectID, { signal: controller.signal });
-      return () => controller.abort();
-    },
-  );
-
   const runtimeNavigation = createRuntimeNavigation({
-    ...signals,
-    canDevelopProject,
-    openWorkspaceTab: workspaceActions.openWorkspaceTab,
-    upsertBackgroundTab: workspaceActions.upsertBackgroundTab,
-    onShowTicketIDE: () => {
-      windowState.setTicketArtifactMode("ide");
-      if (windowState.narrowViewport()) windowState.setNarrowSplitPane("primary");
-    },
-    mutate,
-    updateWorkspaceTab: workspaces.update,
-    refreshServerState: reads.refreshServerState,
-    selectedChange: presentation.selectedChange,
-    ideTargets: agentState.ideTargets,
-    activeWorkspaceTab: windowState.activeWorkspaceTab,
-    workspaceTabs: workspaces.tabs,
-    activateWorkspaceTab: workspaceActions.activateWorkspaceTab,
-    previewTargets: agentState.previewTargets,
+    core,
+    agentState,
+    presentation,
+    workspaceActions,
+    reads,
   });
 
   const spaceActions = createDesktopSpaceActions({
-    ...signals,
-    setActiveStudioFocus: studio.setActiveStudioFocus,
-    canDevelopProject,
-    windowState,
+    core,
     agentState,
     presentation,
     workspaceActions,
     runtimeNavigation,
-    conversationSelection,
-    conversationState,
     reads,
     requestComposerFocus: () => composerRequests.requestComposer({ focus: true }),
   });
 
-  async function openWikiSpace(beside = false, companion?: SplitPaneSlot | null) {
+  async function openWikiSpace(
+    beside = false,
+    companion?: SplitPaneSlot | null,
+    leftSlot?: SplitPaneSlot,
+  ) {
     const nextCompanion =
       beside && companion !== undefined
         ? companion
         : beside && windowState.desktopSpace() !== "wiki"
-          ? resolveBesideCompanion(windowState)
+          ? resolveBesideCompanion(windowState.layoutState())
           : undefined;
     if (nextCompanion === undefined) {
       windowState.clearStageSplit();
@@ -267,7 +159,7 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
       return;
     }
     await knowledge.open();
-    windowState.applySplitCompanion(nextCompanion, "document");
+    windowState.applySplitCompanion(nextCompanion, "document", leftSlot);
   }
 
   function handleOpenViewHint(hint: OrchestratorOpenViewHint) {
@@ -278,7 +170,7 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
       case "ticket":
         if (hint.id) {
           signals.setSelectedTicketID(hint.id);
-          if (hint.split) windowState.setChatDock("docked");
+          if (hint.split) windowState.dockChat();
         }
         break;
       case "epic":
@@ -291,7 +183,7 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
         void openWikiSpace(Boolean(hint.split));
         break;
       case "ide":
-        if (canDevelopProject()) void spaceActions.openPersonalIDE(Boolean(hint.split));
+        if (permissions.canDevelopProject()) void spaceActions.openPersonalIDE(Boolean(hint.split));
         break;
       case "preview":
         void spaceActions.openLiveApp(Boolean(hint.split));
@@ -314,7 +206,7 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
     acknowledgeCommand: agentState.acknowledgeCommand,
     setAgentOpen: windowState.setAgentOpen,
     openTicketThread: spaceActions.openTicketThread,
-    canDevelopProject,
+    canDevelopProject: permissions.canDevelopProject,
     setSelectedEpicID: planning.setSelectedEpicID,
     closeWorkspaceTab: workspaceActions.closeWorkspaceTab,
     selectTicket: workspaceActions.selectTicket,
@@ -339,7 +231,7 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
     activeStudioFocus: studio.activeStudioFocus,
     setAgentOpen: windowState.setAgentOpen,
     pendingInterview: presentation.pendingInterview,
-    clarificationOrigins,
+    clarificationOrigins: signals.clarificationOrigins,
     assistantKey: conversationSelection.key,
     selectedChange: presentation.threadChange,
     moveTicket: projectCommands.moveTicket,
@@ -376,29 +268,13 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
   };
 }
 
-type CodingCommandsDependencies = Pick<
-  KabiroWorkspaceCommandsDependencies,
-  | "assistantContextLoading"
-  | "agentState"
-  | "presentation"
-  | "conversationSelection"
-  | "conversationState"
-  | "reads"
-  | "signals"
-  | "mutate"
->;
+export type DesktopCommands = ReturnType<typeof createKabiroWorkspaceCommands>;
 
-export function createCodingCommands(dependencies: CodingCommandsDependencies) {
-  const {
-    assistantContextLoading,
-    agentState,
-    presentation,
-    conversationSelection,
-    conversationState,
-    reads,
-    signals,
-    mutate,
-  } = dependencies;
+function createCodingCommands(dependencies: KabiroWorkspaceCommandsDependencies) {
+  const { core, agentState, presentation, controllers } = dependencies;
+  const { assistantContextLoading, conversationSelection, conversationState, signals, mutate } =
+    core;
+  const { reads } = controllers;
 
   const isSelectedChange = (changeID: string) => presentation.threadChange()?.id === changeID;
   const promptTargetStillActive = (changeID: string, targetKey: string) =>
@@ -460,129 +336,107 @@ export function createCodingCommands(dependencies: CodingCommandsDependencies) {
     });
   }
 
+  async function dispatchBuildPrompt(
+    changeId: string,
+    targetKey: string,
+    text: string,
+    form?: HTMLFormElement,
+  ): Promise<boolean> {
+    if (!buildTargetCurrent(changeId, targetKey)) return false;
+    const scope = agentState.agentCommandScope("change-prompt", changeId);
+    const contextId = conversationState.current()?.contextId ?? undefined;
+    const commandId = agentState.agentCommandIds.forInput(
+      scope,
+      JSON.stringify({ changeID: changeId, text }),
+      text,
+    );
+    publishProvisionalUserMessage(targetKey, {
+      commandId,
+      text,
+      createdAt: new Date().toISOString(),
+      state: "sending",
+    });
+    const send = signals.correctionTarget() === changeId ? requestCodingChanges : sendCodingPrompt;
+    let value: AgentView;
+    try {
+      value = await serverCall(
+        send({
+          data: [changeId, { commandId, text, ...(contextId ? { contextId } : {}) }],
+        }),
+      );
+    } catch (cause) {
+      if (promptTargetStillActive(changeId, targetKey)) {
+        markProvisionalUserMessageFailed(targetKey, commandId);
+      } else {
+        clearProvisionalUserMessage(targetKey, commandId);
+      }
+      throw cause;
+    }
+    agentState.acknowledgeCommand(scope, commandId);
+    clearProvisionalUserMessage(targetKey, commandId);
+    if (promptTargetStillActive(changeId, targetKey)) {
+      agentState.publishAgentView(changeId, value);
+      // Pending disables the composer, so FormData omits its submitted value.
+      const field = form?.elements.namedItem("message") as HTMLTextAreaElement | null;
+      if (field && readAttachmentContent(field).trim() === text) form?.reset();
+    }
+    return true;
+  }
+
+  async function sendBuildText(text: string, form?: HTMLFormElement): Promise<boolean> {
+    if (assistantContextLoading()) return false;
+    const change = presentation.threadChange();
+    if (!change || !text) return false;
+    const targetKey = conversationSelection.key();
+    let ok = false;
+    await mutate(async () => {
+      ok = await dispatchBuildPrompt(change.id, targetKey, text, form);
+    });
+    return ok;
+  }
+
   async function promptAgent(event: SubmitEvent) {
     event.preventDefault();
-    if (assistantContextLoading()) return;
-    const change = presentation.threadChange();
-    if (!change) return;
     const form = event.currentTarget as HTMLFormElement;
     const input = form.querySelector<HTMLTextAreaElement>('textarea[name="message"]');
     const text = input ? readAttachmentContent(input).trim() : "";
     if (!text) return;
-    const scope = agentState.agentCommandScope("change-prompt", change.id);
-    const contextId = conversationState.current()?.contextId ?? undefined;
-    const targetKey = conversationSelection.key();
-    await mutate(async () => {
-      if (!buildTargetCurrent(change.id, targetKey)) return;
-      const commandId = agentState.agentCommandIds.forInput(
-        scope,
-        JSON.stringify({ changeID: change.id, text }),
-        text,
-      );
-      publishProvisionalUserMessage(targetKey, {
-        commandId,
-        text,
-        createdAt: new Date().toISOString(),
-        state: "sending",
-      });
-      const send =
-        signals.correctionTarget() === change.id ? requestCodingChanges : sendCodingPrompt;
-      let value: AgentView;
-      try {
-        value = await serverCall(
-          send({ data: [change.id, { commandId, text, ...(contextId ? { contextId } : {}) }] }),
-        );
-      } catch (cause) {
-        if (promptTargetStillActive(change.id, targetKey)) {
-          markProvisionalUserMessageFailed(targetKey, commandId);
-        } else {
-          clearProvisionalUserMessage(targetKey, commandId);
-        }
-        throw cause;
-      }
-      agentState.acknowledgeCommand(scope, commandId);
-      clearProvisionalUserMessage(targetKey, commandId);
-      if (promptTargetStillActive(change.id, targetKey)) {
-        agentState.publishAgentView(change.id, value);
-        // Pending disables the composer, so FormData omits its submitted value.
-        const field = form.elements.namedItem("message") as HTMLTextAreaElement | null;
-        if (field && readAttachmentContent(field).trim() === text) form.reset();
-      }
-    });
+    await sendBuildText(text, form);
   }
 
-  return { startAgent, stopAgent, checkStopStatus, promptAgent };
+  return { startAgent, stopAgent, checkStopStatus, promptAgent, sendBuildText };
 }
 
-type ProjectCommandsDependencies = Pick<
-  KabiroWorkspaceCommandsDependencies,
-  | "userID"
-  | "planningStore"
-  | "planning"
-  | "workspaces"
-  | "windowState"
-  | "workspaceActions"
-  | "reads"
-  | "signals"
-  | "error"
-  | "mutate"
-  | "personalDrafts"
-  | "personalDraftKey"
-  | "ticketDrafts"
->;
-
-export function createProjectCommands(dependencies: ProjectCommandsDependencies) {
-  const {
-    userID,
-    planningStore,
-    planning,
-    workspaces,
-    windowState,
-    workspaceActions,
-    reads,
-    signals,
-    error,
-    mutate,
-    personalDrafts,
-    personalDraftKey,
-    ticketDrafts,
-  } = dependencies;
+function createProjectCommands(dependencies: KabiroWorkspaceCommandsDependencies) {
+  const { core, controllers, personalDraftKey } = dependencies;
+  const { userID, planningStore, planning, workspaces, windowState, signals, error, mutate } = core;
+  const { workspaceActions, reads } = controllers;
+  const { personalDrafts, ticketDrafts } = signals;
 
   async function runOptimisticPlanningMutation(
     projectId: string,
     key: string,
-    mutation: PlanningMutationHandle,
-    onClientApplied?: () => void,
-    onServerConfirmed?: () => Promise<unknown>,
+    mutation: Promise<unknown>,
+    onConfirmed?: () => unknown,
   ) {
-    const isCurrentProject = () => signals.selectedProjectID() === projectId;
-    const clientResult = await mutate(
+    const result = await mutate(
       async () => {
-        await mutation.client;
-        onClientApplied?.();
+        await mutation;
+        await onConfirmed?.();
       },
-      isCurrentProject,
-      `planning-client:${key}`,
+      () => signals.selectedProjectID() === projectId,
+      `planning:${key}`,
     );
-    if (!clientResult.ok) return false;
-    void mutate(
-      async () => {
-        await mutation.server;
-        await onServerConfirmed?.();
-      },
-      isCurrentProject,
-      `planning-server:${key}`,
-    );
-    return true;
+    return result.ok;
   }
 
   const runTicketPlanningMutation = (
     projectId: string,
     ticketId: string,
     key: string,
-    mutation: PlanningMutationHandle,
+    mutation: Promise<unknown>,
   ) =>
-    runOptimisticPlanningMutation(projectId, key, mutation, undefined, () =>
+    runOptimisticPlanningMutation(projectId, key, mutation, () =>
       reads.refreshTicketDetail(ticketId),
     );
 
@@ -699,7 +553,7 @@ export function createProjectCommands(dependencies: ProjectCommandsDependencies)
     workspaceActions.openWorkspaceTab({
       id: resolved.tabID,
       view: "ticket-draft",
-      label: resolved.draft.title || t("desktop.newTicket"),
+      label: resolved.draft.title || t("common.newTicket"),
     });
   }
 
@@ -719,7 +573,7 @@ export function createProjectCommands(dependencies: ProjectCommandsDependencies)
         title: draft.title,
         description: draft.description,
         state,
-      }).server;
+      });
       // Completion belongs to the submitting Project, even after navigation.
       // A replacement stays personal. Later edits to this same Ticket become
       // an ordinary saved-Ticket draft, never a second create with its ID.
@@ -761,7 +615,7 @@ export function createProjectCommands(dependencies: ProjectCommandsDependencies)
         title: input.title?.trim() || formatShortAgentTitle(trimmed),
         description: trimmed.slice(0, 10_000),
         state: "inbox",
-      }).server;
+      });
       workspaceActions.selectTicket(ticketID);
       await reads.refreshTicketDetail(ticketID);
     });

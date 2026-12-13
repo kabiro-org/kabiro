@@ -110,18 +110,8 @@ export async function generateWiki(input: WikiGenerationInput): Promise<WikiGene
     )
     .commit();
   const runtime = getKabiroMastraRuntime();
-  const storage = input.runId
-    ? await runtime.getStorage().catch((cause) => {
-        console.warn(
-          "[kabiro] Mastra storage unavailable for Wiki workflow; running in-memory",
-          cause,
-        );
-        return undefined;
-      })
-    : undefined;
   const mastra = runtime.createHost({
     workflows: { generation: workflow },
-    ...(storage ? { storage } : {}),
   });
   try {
     const run = await mastra

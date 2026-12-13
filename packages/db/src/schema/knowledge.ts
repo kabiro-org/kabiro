@@ -89,6 +89,5 @@ export const knowledgePage = kabiroSchema.table(
     unique("knowledge_page_project_identity").on(table.projectId, table.id),
     unique("knowledge_page_project_id_slug_key").on(table.projectId, table.slug),
     check("knowledge_page_not_own_parent", sql`${table.parentId} IS DISTINCT FROM ${table.id}`),
-    check("knowledge_page_state_check", sql`${table.state} IN ('active', 'archived')`),
   ],
 );

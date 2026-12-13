@@ -199,8 +199,165 @@ export function applicationFixPath(path: string) {
   );
 }
 
-export const applicationFixNonGoals = [
-  "Do not change infrastructure, CI, dependencies, migrations, secrets, credentials, access policy or agent instructions.",
-  "Do not weaken, skip or remove checks or regression coverage.",
-  "Do not deploy to production or change the Project's System Contract.",
-] as const;
+export const ACCEPTANCE_HEADING_PATTERN =
+  "acceptance[ \\t]+criteri(?:a|on)|akzeptanzkriteri(?:en|um)";
+export const NON_GOAL_HEADING_PATTERN =
+  "out[ \\t]+of[ \\t]+scope|non[-\\s]?goals?|exclusions?|nicht[ \\t]+im[ \\t]+umfang|außerhalb[ \\t]+des[ \\t]+umfangs|abgrenzung";
+
+const ACCEPTANCE_HEADING = new RegExp(`^#{1,3}\\s+(?:${ACCEPTANCE_HEADING_PATTERN})\\s*$`, "i");
+const NON_GOAL_HEADING = new RegExp(`^#{1,3}\\s+(?:${NON_GOAL_HEADING_PATTERN})\\s*$`, "i");
+const ANY_SECTION_HEADING = /^#{1,3}\s+/;
+const EMPTY_LIST_MARKER = /^(?:[-*+]|\d+[.)]|[-*+]\s+\[[ xX]\]|\[[ xX]\])$/;
+const LIST_ITEM_PREFIX = /^(?:[-*+]\s+\[[ xX]\](?:\s+|$)|[-*+]\s+|\d+[.)]\s+|\[[ xX]\](?:\s+|$))/;
+const LIST_LINE_START = /^(?:[-*+]|\d+[.)]|\[[ xX]\])(?:\s|$)/;
+const INDENTED_CONTINUATION = /^(?:[ ]{2,}|\t)\S/;
+const CHECKBOX_ITEM = /^[-*+]\s+\[[ xX]\]\s+(.+)$/;
+
+function normalizeRequirementLineItem(raw: string): string {
+  const trimmedValue = raw.trim();
+  if (!trimmedValue || EMPTY_LIST_MARKER.test(trimmedValue)) return "";
+  const stripped = trimmedValue.replace(LIST_ITEM_PREFIX, "").trim();
+  return !stripped || EMPTY_LIST_MARKER.test(stripped) ? "" : stripped;
+}
+
+type RequirementParseState = {
+  section: "summary" | "acceptance" | "non-goals";
+  sawAcceptanceHeading: boolean;
+  sawList: boolean;
+  sawBlankAfterList: boolean;
+  summaryLines: string[];
+  acceptanceCriteria: string[];
+  nonGoals: string[];
+};
+
+function appendSummaryParagraphLine(summaryLines: string[], rawLine: string) {
+  if (summaryLines.length > 0 && summaryLines.at(-1)?.trim() !== "") summaryLines.push("");
+  summaryLines.push(rawLine);
+}
+
+function setRequirementSection(
+  state: RequirementParseState,
+  next: RequirementParseState["section"],
+) {
+  state.section = next;
+  state.sawList = false;
+  state.sawBlankAfterList = false;
+}
+
+function consumeRequirementSectionLine(
+  state: RequirementParseState,
+  rawLine: string,
+  trimmedLine: string,
+) {
+  if (!trimmedLine) {
+    if (state.sawList) state.sawBlankAfterList = true;
+    return;
+  }
+  const isList = LIST_LINE_START.test(trimmedLine);
+  if (!isList && state.sawBlankAfterList) {
+    setRequirementSection(state, "summary");
+    appendSummaryParagraphLine(state.summaryLines, rawLine);
+    return;
+  }
+  const target = state.section === "acceptance" ? state.acceptanceCriteria : state.nonGoals;
+  if (
+    !isList &&
+    state.sawList &&
+    !state.sawBlankAfterList &&
+    INDENTED_CONTINUATION.test(rawLine) &&
+    target.length > 0
+  ) {
+    target[target.length - 1] = `${target[target.length - 1]}\n${trimmedLine}`;
+    return;
+  }
+  if (isList) {
+    state.sawList = true;
+    state.sawBlankAfterList = false;
+  }
+  const item = normalizeRequirementLineItem(rawLine);
+  if (item) target.push(item);
+}
+
+function extractStandaloneCheckboxes(summaryLines: readonly string[], requireRemaining: boolean) {
+  const remaining: string[] = [];
+  const criteria: string[] = [];
+  for (const line of summaryLines) {
+    const match = CHECKBOX_ITEM.exec(line.trim());
+    const normalized = match?.[1] ? normalizeRequirementLineItem(match[1]) : "";
+    if (normalized) criteria.push(normalized);
+    else remaining.push(line);
+  }
+  if (requireRemaining && (criteria.length === 0 || remaining.join("\n").trim().length === 0)) {
+    return undefined;
+  }
+  return { summaryLines: remaining, criteria };
+}
+
+export function parseRequirementMarkdown(
+  markdown: string,
+  options?: {
+    includeStandaloneCheckboxes?: boolean | undefined;
+    stripStandaloneFromSummary?: boolean | undefined;
+  },
+): RequirementContent {
+  const state: RequirementParseState = {
+    section: "summary",
+    sawAcceptanceHeading: false,
+    sawList: false,
+    sawBlankAfterList: false,
+    summaryLines: [],
+    acceptanceCriteria: [],
+    nonGoals: [],
+  };
+
+  for (const rawLine of markdown.replace(/\r\n?/g, "\n").split("\n")) {
+    const trimmedLine = rawLine.trim();
+    if (ACCEPTANCE_HEADING.test(trimmedLine)) {
+      setRequirementSection(state, "acceptance");
+      state.sawAcceptanceHeading = true;
+    } else if (NON_GOAL_HEADING.test(trimmedLine)) {
+      setRequirementSection(state, "non-goals");
+    } else if (state.section !== "summary" && ANY_SECTION_HEADING.test(trimmedLine)) {
+      setRequirementSection(state, "summary");
+      appendSummaryParagraphLine(state.summaryLines, rawLine);
+    } else if (state.section === "summary") {
+      state.summaryLines.push(rawLine);
+    } else {
+      consumeRequirementSectionLine(state, rawLine, trimmedLine);
+    }
+  }
+
+  let effectiveSummaryLines = state.summaryLines;
+  if ((options?.includeStandaloneCheckboxes ?? true) && !state.sawAcceptanceHeading) {
+    const strip = Boolean(options?.stripStandaloneFromSummary);
+    const standalone = extractStandaloneCheckboxes(state.summaryLines, strip);
+    if (standalone) {
+      state.acceptanceCriteria.push(...standalone.criteria);
+      if (strip) effectiveSummaryLines = standalone.summaryLines;
+    }
+  }
+
+  return {
+    summary: effectiveSummaryLines.join("\n").trim(),
+    acceptanceCriteria: state.acceptanceCriteria,
+    nonGoals: state.nonGoals,
+  };
+}
+
+export function parseInitialRequirementMarkdown(markdown: string) {
+  const parsed = requirementContentInput.safeParse(
+    parseRequirementMarkdown(markdown, {
+      includeStandaloneCheckboxes: true,
+      stripStandaloneFromSummary: true,
+    }),
+  );
+  if (!parsed.success) return undefined;
+  try {
+    return {
+      requirement: parsed.data,
+      canonicalContent: canonicalRequirementContent(parsed.data),
+    };
+  } catch {
+    return undefined;
+  }
+}

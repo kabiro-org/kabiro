@@ -1,18 +1,22 @@
 import { describe, expect, mock, test } from "bun:test";
-import { activityNavigationMessage } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-activity-message";
-import { AgentFollowGate } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-agent-follow";
 import {
   KabiroSourceClient,
   SourceResponseError,
   type SourceTransport,
 } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-source-client";
-import { KabiroWorkspaceFileSearch } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-workspace-file-search";
-import { KabiroWriteContext } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-write-context";
-import { kabiroWriterLabel } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-writer-label";
-import type { StatusBarEntry } from "../../deploy/theia-ide/node_modules/@theia/core/lib/browser/status-bar/status-bar";
-import URI from "../../deploy/theia-ide/node_modules/@theia/core/lib/common/uri";
 import { workspaceResource } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-files";
 import { KabiroWorkspaceLabels } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-labels";
+import {
+  AgentFollowGate,
+  activityNavigationMessage,
+} from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-activity-message";
+import { KabiroWorkspaceFileSearch } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-workspace-file-search";
+import {
+  KabiroWriteContext,
+  kabiroWriterLabel,
+} from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-write-context";
+import type { StatusBarEntry } from "../../deploy/theia-ide/node_modules/@theia/core/lib/browser/status-bar/status-bar";
+import URI from "../../deploy/theia-ide/node_modules/@theia/core/lib/common/uri";
 import { FileStat } from "../../deploy/theia-ide/node_modules/@theia/filesystem/lib/common/files";
 
 const statusBarWrites: Array<{ id: string; entry: StatusBarEntry }> = [];

@@ -205,14 +205,17 @@ export function createDesktopVncHandler(
         if (socket.data.userID === userID) revokeSocket(socket, reason);
       }
     },
-    async sweep(isAuthorized: (data: DesktopVncSocketData) => Promise<boolean>): Promise<void> {
+    async sweep(isAuthorized: (data: DesktopVncSocketData) => Promise<boolean>): Promise<boolean> {
+      let swept = false;
       for (const socket of [...activeSockets]) {
         if (!activeSockets.has(socket)) continue;
+        swept = true;
         if (!(await isAuthorized(socket.data))) {
           if (!activeSockets.has(socket)) continue;
           revokeSocket(socket, "Session access revoked");
         }
       }
+      return swept;
     },
     activePreviewViewers: (attemptID: string) => previewViewerCounts.get(attemptID) ?? 0,
   };

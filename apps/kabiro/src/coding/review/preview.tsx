@@ -4,14 +4,9 @@ import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { ReviewPanel } from "./panel";
 import {
-  activeFeedbackID,
   buildPreviewPins,
   calculatePreviewPopoverPosition,
   createPreviewCapture,
-  ensurePopoverMounted,
-  hasPreviewDraft,
-  isPopoverMounted,
-  isPopoverOpen,
   type PreviewBridgeMode,
   type PreviewDocumentState,
   type PreviewDraftState,
@@ -23,7 +18,7 @@ import {
 
 function localizedToggleLabel(mode: PreviewBridgeMode, draft: PreviewDraftState): string {
   if (mode.kind !== "idle") return t("workspace.previewDoneCommenting");
-  return hasPreviewDraft(draft)
+  return draft.dirty || draft.capture
     ? t("workspace.previewContinueFeedback")
     : t("workspace.recordingComment");
 }
@@ -61,8 +56,15 @@ export function PreviewReview(props: {
   let readiness: ReturnType<typeof setTimeout> | undefined;
 
   const commenting = () => bridgeMode().kind !== "idle";
-  const popup = () => isPopoverOpen(popover());
-  const feedbackID = () => activeFeedbackID(popover());
+  const popup = () => {
+    const state = popover();
+    return state.kind === "composer" || state.kind === "feedback";
+  };
+  const feedbackID = () => {
+    const state = popover();
+    return state.kind === "feedback" ? state.feedbackID : undefined;
+  };
+  const hasDraft = () => draft().dirty || Boolean(draft().capture);
   const send = (data: Record<string, unknown>) =>
     props.frame()?.contentWindow?.postMessage({ ...data, token }, props.runtimeOrigin);
 
@@ -82,7 +84,7 @@ export function PreviewReview(props: {
 
   function start() {
     if (reviewData().readOnly) return;
-    setPopover(ensurePopoverMounted);
+    setPopover((prev) => (prev.kind === "unmounted" ? { kind: "closed" } : prev));
     setBridgeMode({ kind: "connecting" });
     setError("");
     send({
@@ -101,7 +103,7 @@ export function PreviewReview(props: {
   }
 
   function openFeedback(id: string) {
-    if (hasPreviewDraft(draft())) {
+    if (hasDraft()) {
       setError(t("workspace.previewFinishDraftFirst"));
       return;
     }
@@ -237,7 +239,7 @@ export function PreviewReview(props: {
             aria-pressed={commenting() ? "true" : "false"}
             onClick={() => {
               if (commenting()) stop();
-              else if (hasPreviewDraft(draft())) setPopover({ kind: "composer" });
+              else if (hasDraft()) setPopover({ kind: "composer" });
               else start();
             }}
           >
@@ -262,7 +264,7 @@ export function PreviewReview(props: {
           {error()}
         </p>
       </Show>
-      <Show when={props.active || isPopoverMounted(popover())}>
+      <Show when={props.active || popover().kind !== "unmounted"}>
         <section
           class="preview-comment-popover absolute left-[var(--review-popover-x)] top-[var(--review-popover-y)] w-80 max-w-[calc(100%-var(--space-6))] max-h-[calc(100%-5rem)] overflow-auto pointer-events-auto rounded-md bg-popover shadow-float max-[780px]:top-auto max-[780px]:bottom-[4.5rem] max-[780px]:left-3 max-[780px]:right-3 max-[780px]:w-auto max-[780px]:max-w-none max-[780px]:max-h-[65%]"
           aria-label={t("workspace.previewFeedbackAria")}
@@ -286,7 +288,7 @@ export function PreviewReview(props: {
                 class="m-0 [font:inherit] focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-[3px]"
                 tabindex="-1"
               >
-                {t("workspace.reviewFeedbackHeading")}
+                {t("common.feedback")}
               </h3>
               <button
                 type="button"

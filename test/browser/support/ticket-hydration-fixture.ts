@@ -153,8 +153,5 @@ export function noRuntimeWorkspaceMocks(reason: string) {
     ensurePersonalSource: async () => {
       throw new CommandError("unavailable", reason);
     },
-    ensureEditor: async () => {
-      throw new CommandError("unavailable", reason);
-    },
   };
 }

@@ -20,13 +20,6 @@ export class WikiTopicPlanError extends Error {
   override name = "WikiTopicPlanError";
 }
 
-export class WikiTopicCoverageError extends WikiTopicPlanError {
-  override name = "WikiTopicCoverageError";
-  constructor(issues: readonly string[]) {
-    super(`Wiki topic plan omits essential reader coverage: ${issues.join("\n")}`);
-  }
-}
-
 export class WikiTopicQualityError extends Error {
   override readonly name = "WikiTopicQualityError";
   constructor(
@@ -61,8 +54,6 @@ export function wikiGenerationFailureMessage(cause: unknown, fallback: string) {
     return "A Wiki update overlaps human edits. That page was not overwritten. Review its text before retrying.";
   if (cause instanceof WikiStructuredResultError || isStructuredOutputFailure(cause))
     return "The Wiki result did not match its required format. Saved pages are retained; retry the update.";
-  if (cause instanceof WikiTopicCoverageError)
-    return "The Wiki plan did not cover essential reader guidance. Saved pages are retained; retry the update.";
   if (cause instanceof WikiTopicPlanError)
     return "The Wiki topic plan contains invalid or repeated topics or references. Saved pages are retained; retry the update.";
   if (cause instanceof WikiTopicQualityError)

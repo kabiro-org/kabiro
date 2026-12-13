@@ -2,6 +2,7 @@ import { and, eq, inArray, sql as query } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { changeInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { change as changeTable, runtimeAttempt } from "#db/schema";
+import { reportFailure } from "../../platform/server/failure-log";
 import type { RuntimeAttemptView } from "../runtime/types";
 
 type Database = ReturnType<typeof createDatabase>;
@@ -10,8 +11,6 @@ type RuntimeController = {
 };
 
 export function createChangeCancellation(database: Database, runtime: RuntimeController) {
-  const cancellationObservers = new Set<string>();
-
   async function settleCancellingChange(
     changeID: string,
     values:
@@ -35,46 +34,40 @@ export function createChangeCancellation(database: Database, runtime: RuntimeCon
     }
   }
 
-  function observeCancellation(changeID: string) {
-    if (cancellationObservers.has(changeID)) return;
-    cancellationObservers.add(changeID);
+  async function settleCancellation(changeID: string) {
+    const [current] = await database.db
+      .select({
+        state: changeTable.state,
+        runtimeState: runtimeAttempt.state,
+        failure: runtimeAttempt.failure,
+      })
+      .from(changeTable)
+      .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
+      .where(eq(changeTable.id, changeID));
+    if (current?.state !== "cancelling") return;
+    if (current.runtimeState === null || current.runtimeState === "stopped") {
+      await settleCancellingChange(changeID, { state: "cancelled", cancelledAt: query`now()` });
+    } else if (current.runtimeState === "failed") {
+      await settleCancellingChange(changeID, {
+        state: "failed",
+        failure: current.failure ?? "Runtime cleanup failed",
+      });
+    } else {
+      await settleCancellingChange(changeID, {
+        state: "failed",
+        failure: "Change cancellation did not settle",
+      });
+    }
+  }
+
+  function recoverCancellation(changeID: string, attemptID: string | null) {
     void (async () => {
       try {
-        for (let observation = 0; observation < 360; observation += 1) {
-          const rows = await database.db
-            .select({
-              state: changeTable.state,
-              runtimeState: runtimeAttempt.state,
-              failure: runtimeAttempt.failure,
-            })
-            .from(changeTable)
-            .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
-            .where(eq(changeTable.id, changeID));
-          const current = rows[0];
-          if (current?.state !== "cancelling") return;
-          if (current.runtimeState === null || current.runtimeState === "stopped") {
-            await settleCancellingChange(changeID, {
-              state: "cancelled",
-              cancelledAt: query`now()`,
-            });
-            return;
-          }
-          if (current.runtimeState === "failed") {
-            await settleCancellingChange(changeID, {
-              state: "failed",
-              failure: current.failure ?? "Runtime cleanup failed",
-            });
-            return;
-          }
-          await Bun.sleep(1_000);
-        }
-        await settleCancellingChange(changeID, {
-          state: "failed",
-          failure: "Change cancellation did not settle",
-        });
-      } finally {
-        cancellationObservers.delete(changeID);
+        if (attemptID) await runtime.stop(attemptID);
+      } catch (cause) {
+        reportFailure("Cancelled change runtime stop")(cause);
       }
+      await settleCancellation(changeID).catch(reportFailure("Cancelled change settlement"));
     })();
   }
 
@@ -107,8 +100,8 @@ export function createChangeCancellation(database: Database, runtime: RuntimeCon
       }),
     );
     if (change.attemptID) await runtime.stop(change.attemptID);
-    observeCancellation(changeID);
+    await settleCancellation(changeID);
   }
 
-  return { cancel, observeCancellation };
+  return { cancel, recoverCancellation };
 }

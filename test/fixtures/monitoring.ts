@@ -12,6 +12,7 @@ import { createMonitoringController } from "../../apps/kabiro/src/integrations/m
 import { monitoringDigest } from "../../apps/kabiro/src/integrations/monitoring/payload";
 import type { MonitoringRateLimiter } from "../../apps/kabiro/src/integrations/monitoring/rate-limit";
 import { createMonitoringRoutes } from "../../apps/kabiro/src/integrations/monitoring/routes";
+import { withMockHttpServer } from "./integration-helpers";
 import { eventually, kabiroProcess } from "./kabiro-process";
 
 // Exact synthetic authorization state for the existing native Build/reviewer
@@ -309,13 +310,14 @@ export async function ownedMonitoringForge(
   });
   if (!origin) {
     if (existing) throw new Error("Retained monitoring Forge has no recorded origin");
-    const reservation = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-    try {
-      origin = `http://127.0.0.1:${reservation.port}`;
-      await writeFile(originFile, origin, { mode: 0o600, flag: "wx" });
-    } finally {
-      await reservation.stop(true);
-    }
+    origin = await withMockHttpServer(
+      () => new Response(),
+      async ({ server }) => {
+        const reserved = `http://127.0.0.1:${server.port}`;
+        await writeFile(originFile, reserved, { mode: 0o600, flag: "wx" });
+        return reserved;
+      },
+    );
   }
   const address = new URL(origin.trim());
   if (address.hostname !== "127.0.0.1" || address.protocol !== "http:" || !address.port)

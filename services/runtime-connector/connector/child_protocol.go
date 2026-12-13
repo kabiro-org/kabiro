@@ -5,12 +5,14 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 // The Hub removed Kabiro credentials, or the native Browser owner admitted
 // isolated App credentials. Neither changes the dial target.
 // Never source Authorization from generic Headers or Child/Parent/Agent credentials.
-func applyAppRequestHeaders(channel Channel, message Message, headers http.Header) (string, error) {
+func applyAppRequestHeaders(channel protocol.Channel, message protocol.Message, headers http.Header) (string, error) {
 	host, err := appProxyHost(channel, message.Headers)
 	if err != nil {
 		return "", err
@@ -26,7 +28,7 @@ func applyAppRequestHeaders(channel Channel, message Message, headers http.Heade
 
 // Only the declared Agent loopback channel receives the assignment's generation capability.
 // Browser and App headers can neither choose nor override OpenCode server credentials.
-func authorizeAgentRequest(request *http.Request, channel Channel, assignment Assignment) {
+func authorizeAgentRequest(request *http.Request, channel protocol.Channel, assignment protocol.Assignment) {
 	if channel.Kind != "agent" {
 		return
 	}
@@ -41,8 +43,8 @@ func authorizeAgentRequest(request *http.Request, channel Channel, assignment As
 	}
 }
 
-func channelURL(channel Channel, path string, websocketTarget bool) (string, error) {
-	if channel.Kind == "ide" || validateTarget(channel.Target) != nil {
+func channelURL(channel protocol.Channel, path string, websocketTarget bool) (string, error) {
+	if channel.Kind == "ide" || protocol.ValidateTarget(channel.Target) != nil {
 		return "", errors.New("channel has no HTTP endpoint")
 	}
 	if path == "" || !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {

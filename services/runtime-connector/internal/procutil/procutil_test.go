@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -131,11 +130,13 @@ func TestCLIExitBoundsInheritedPipes(t *testing.T) {
 
 func TestChildRuntimeEnvironmentRejectsInfrastructureOverrides(t *testing.T) {
 	for _, name := range []string{"DOCKER_CONFIG", "KABIRO_TOKEN", "HOME", "NODE_OPTIONS", "../PATH"} {
-		if ValidateRuntimeValues(map[string]string{name: "owned"}) == nil {
+		if ValidateEnvironmentName(name) {
 			t.Fatal("reserved child value admitted")
 		}
 	}
-	must(t, ValidateRuntimeValues(map[string]string{"APP_TOKEN": "owned\nvalue"}))
+	if !ValidateEnvironmentName("APP_TOKEN") {
+		t.Fatal("valid environment name rejected")
+	}
 }
 
 func TestRuntimeEnvironmentKeepsExactVersionBounds(t *testing.T) {
@@ -241,16 +242,4 @@ func TestPrivateUnixSocketRemovesStaleOwnerButNotLiveOrForeignPaths(t *testing.T
 	if content, err := os.ReadFile(file); err != nil || string(content) != "not a socket" {
 		t.Fatal("a refused listen changed the file")
 	}
-}
-
-func TestStartupMeasurementContainsOnlyPhaseAndClocks(t *testing.T) {
-	var out bytes.Buffer
-	MeasureStartupPhase("tool-injection", &out)()
-	var m map[string]any
-	must(t, json.Unmarshal([]byte(strings.TrimPrefix(strings.TrimSpace(out.String()), "kabiro-startup ")), &m))
-	if len(m) != 3 || m["phase"] != "tool-injection" || m["durationMs"].(float64) < 0 {
-		t.Fatalf("invalid bounded measurement: %v", m)
-	}
-	_, err := time.Parse(time.RFC3339Nano, m["startedAt"].(string))
-	must(t, err)
 }

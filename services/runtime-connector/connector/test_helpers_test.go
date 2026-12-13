@@ -2,7 +2,6 @@ package connector
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +11,9 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"kabiro.dev/services/runtime-connector/internal/gitops"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 func must(t testing.TB, err error) {
@@ -54,7 +56,7 @@ func awaitErr(t testing.TB, ch <-chan error, d time.Duration, msg string) {
 	}
 }
 
-func startChild(t *testing.T, ctx context.Context, a Assignment, token string) <-chan error {
+func startChild(t *testing.T, ctx context.Context, a protocol.Assignment, token string) <-chan error {
 	t.Helper()
 	done := make(chan error, 1)
 	go func() { done <- RunChild(ctx, a, token) }()
@@ -65,19 +67,18 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func validAssignment() Assignment {
-	return Assignment{
-		Version:               AssignmentVersion,
+func validAssignment() protocol.Assignment {
+	return protocol.Assignment{
+		Version:               protocol.AssignmentVersion,
 		RuntimeAttemptID:      "runtime-test",
 		Generation:            1,
-		WorkspaceFolder:       "/workspace/outer",
-		RemoteWorkspaceFolder: "/workspace/project",
-		RepositoryURL:         "file:///kabiro/source/project.bundle",
+		WorkspaceFolder:    "/workspace/outer",
+		RepositoryURL:      "file:///kabiro/source/project.bundle",
 		RepositoryIdentity:    "20e65e28-8bad-4c05-a063-3b629808d549",
 		Revision:              "main",
 		ActorTemplatePath:     ".devcontainer/devcontainer.json",
 		ControlURL:            "wss://kabiro.example.test/runtime/connect",
-		Channels: []Channel{{
+		Channels: []protocol.Channel{{
 			Name: "app", Kind: "app", Target: "http://127.0.0.1:4300", HealthPath: "/health",
 		}},
 	}
@@ -92,7 +93,7 @@ func startWSServer(t *testing.T, subprotocol bool, handle func(*websocket.Conn, 
 	t.Helper()
 	up := websocket.Upgrader{}
 	if subprotocol {
-		up.Subprotocols = []string{ConnectorProtocol}
+		up.Subprotocols = []string{protocol.ConnectorProtocol}
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := up.Upgrade(w, r, nil)
@@ -115,7 +116,7 @@ func dialRawWS(t *testing.T, srv *httptest.Server) *websocket.Conn {
 	return conn
 }
 
-func waitForMessage(t *testing.T, messages <-chan Message, accept func(Message) bool) Message {
+func waitForMessage(t *testing.T, messages <-chan protocol.Message, accept func(protocol.Message) bool) protocol.Message {
 	t.Helper()
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
@@ -133,7 +134,7 @@ func waitForMessage(t *testing.T, messages <-chan Message, accept func(Message) 
 
 func commitGit(t *testing.T, workspace string, args ...string) string {
 	t.Helper()
-	out, err := gitOutput(context.Background(), workspace, args...)
+	out, err := gitops.GitOutput(context.Background(), workspace, args...)
 	must(t, err)
 	return out
 }
@@ -143,7 +144,7 @@ func commitFile(t *testing.T, workspace, name, text string) {
 	must(t, os.WriteFile(filepath.Join(workspace, name), []byte(text), 0600))
 }
 
-func commitRepository(t *testing.T) (string, Message) {
+func commitRepository(t *testing.T) (string, protocol.Message) {
 	t.Helper()
 	workspace := t.TempDir()
 	commitGit(t, workspace, "init", "--initial-branch=main")
@@ -153,70 +154,20 @@ func commitRepository(t *testing.T) (string, Message) {
 	commitFile(t, workspace, "app.txt", "base\n")
 	commitGit(t, workspace, "add", "-A")
 	commitGit(t, workspace, "commit", "-m", "Owned base")
-	return workspace, Message{
+	return workspace, protocol.Message{
 		OperationID: "owned-operation", ExpectedSHA: commitGit(t, workspace, "rev-parse", "HEAD"),
 		CommitMessage: "Owned implementation", AuthorName: "Kabiro", AuthorEmail: "kabiro@localhost",
 		Branch: "kabiro/owned-change",
 	}
 }
 
-func integrationFixture(t *testing.T, conflict bool) (string, Message) {
-	t.Helper()
-	workspace, message := commitRepository(t)
-	commitGit(t, workspace, "checkout", "-b", message.Branch)
-	commitFile(t, workspace, "app.txt", "ticket B\n")
-	commitGit(t, workspace, "add", "-A")
-	commitGit(t, workspace, "commit", "-m", "Ticket B")
-	message.ExpectedSHA = commitGit(t, workspace, "rev-parse", "HEAD")
-	commitGit(t, workspace, "checkout", "main")
-	name := "other.txt"
-	if conflict {
-		name = "app.txt"
-	}
-	commitFile(t, workspace, name, "ticket A\n")
-	commitGit(t, workspace, "add", "-A")
-	commitGit(t, workspace, "commit", "-m", "Ticket A")
-	message.MergeParentSHA = commitGit(t, workspace, "rev-parse", "HEAD")
-	message.RepositoryURL = "file://" + workspace
-	message.Action = "git-prepare-integration"
-	commitGit(t, workspace, "checkout", message.Branch)
-	return workspace, message
-}
-
-func nativeWorkspaceFolderAssignment(directory string) Assignment {
-	a := Assignment{
-		RuntimeAttemptID: "owned-attempt", Generation: 1,
-		WorkspaceFolder: directory, ActorTemplatePath: ".devcontainer/devcontainer.json",
-		RemoteWorkspaceFolder: "/workspace/project",
-		RepositoryIdentity:    "owned-python-project", Revision: strings.Repeat("c", 40),
-		Channels: []Channel{{Name: "ide", Kind: "ide"}, {Name: "app", Kind: "app"}},
-	}
-	a.SetNativeActorUID("owned-actor")
-	return a
-}
-
-func rewriteWorkspaceMount(t *testing.T, directory string, change func(map[string]any)) {
-	t.Helper()
-	path := filepath.Join(directory, "primary")
-	content, err := os.ReadFile(path)
-	var primary []map[string]any
-	if err != nil || json.Unmarshal(content, &primary) != nil || len(primary) != 1 {
-		t.Fatal("primary inspection fixture is unavailable", err)
-	}
-	change(primary[0])
-	content, err = json.Marshal(primary)
-	must(t, err)
-	must(t, os.WriteFile(path, content, 0600))
-}
-
 func nativeProjectServiceFixture() nativeProject {
-	version := uint64(7)
 	return nativeProject{
-		Container: "database", EntryToken: "owned-entry",
-		Assignment: Assignment{
-			Version: AssignmentVersion, RuntimeAttemptID: "owned-attempt",
-			Generation: 2, ControlURL: "wss://kabiro.example/internal/runtime-connect", EnvironmentVersion: &version,
-		},
-		Command: []string{"postgres", "-c", "listen_addresses=127.0.0.1"},
+		Version:    2,
+		ProjectID:  "proj-alpha",
+		Container:  "database",
+		ControlURL: "wss://kabiro.example/internal/runtime-connect",
+		EntryToken: "owned-entry",
+		Command:    []string{"postgres", "-c", "listen_addresses=127.0.0.1"},
 	}
 }

@@ -13,10 +13,10 @@ import {
   defaultLibraryCover,
   libraryChoiceKey,
   libraryCoverInput,
+  type MCPLibraryView,
   type MCPTool,
   mcpChoiceInput,
   mcpDefinition,
-  mcpLibraryView,
   mcpRevision,
   mcpSaveInput,
 } from "#domain/skills-and-mcp";
@@ -28,6 +28,40 @@ import {
   libraryCoversIn,
   saveLibraryCoverIn,
 } from "../library-covers/api";
+
+export const mcpInvalidationReturning = {
+  scope: libraryItem.scope,
+  projectId: libraryItem.projectId,
+  ownerId: libraryItem.ownerId,
+  projectGrants: libraryItem.projectGrants,
+} as const;
+
+export async function notifyMCPItemInvalidation(
+  target: Parameters<typeof notifyInvalidation>[0],
+  item:
+    | {
+        scope: "system" | "project" | "personal";
+        projectId: string | null;
+        ownerId: string | null;
+        projectGrants: Record<string, unknown> | null;
+      }
+    | undefined,
+  extraProjectIds: readonly string[] = [],
+) {
+  if (!item) return;
+  const grantedProjectIds = extraProjectIds.length
+    ? new Set([...Object.keys(item.projectGrants ?? {}), ...extraProjectIds])
+    : Object.keys(item.projectGrants ?? {});
+  await notifyInvalidation(
+    target,
+    mcpSourceInvalidationEvents({
+      scope: item.scope,
+      projectId: item.projectId,
+      ownerId: item.ownerId,
+      grantedProjectIds,
+    }),
+  );
+}
 
 export function canonicalMCPJSON(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalMCPJSON).join(",")}]`;
@@ -257,11 +291,10 @@ export async function usableIn(
     throw new CommandError("conflict", "Reconnect or review the MCP connection before using it");
 }
 
-export async function viewMCPLibraryIn(
+export async function readMCPLibrarySnapshotIn(
   sql: DatabaseTransaction,
   userId: string,
   projectId?: string,
-  options?: { decodeTools?: boolean },
 ) {
   const access = await capabilitiesIn(sql, userId, projectId);
   const db = drizzleTransaction(sql);
@@ -281,76 +314,67 @@ export async function viewMCPLibraryIn(
     .orderBy(asc(libraryItem.scope), asc(libraryItem.id));
   const entryIds = entries.map((entry) => entry.id);
   const covers = await libraryCoversIn(sql, "mcp", entryIds);
-  const result = await Promise.all(
-    entries.map(async (entry) => {
-      const editable = canEditEntry(entry, userId, access);
-      const connection =
-        entry.connectionState && entry.connectionRevisionId && entry.credentialEpoch
-          ? {
-              id: entry.id,
-              revisionId: entry.connectionRevisionId,
-              state: entry.connectionState,
-              version: entry.connectionVersion,
-              credentialEpoch: entry.credentialEpoch,
-              tools: entry.tools,
-              allowedTools: entry.allowedTools,
-              projectGrants: entry.projectGrants,
-            }
-          : null;
-      const rawGrants = (connection?.projectGrants ?? {}) as Record<string, MCPProjectGrantRecord>;
-      const grants = Object.entries(rawGrants)
-        .filter(
-          ([grantProjectId, grant]) =>
-            grant.credentialEpoch === (connection?.credentialEpoch ?? NIL_UUID) &&
-            (editable || (projectId !== undefined && grantProjectId === projectId)),
-        )
-        .map(([grantProjectId]) => grantProjectId)
-        .sort();
-      const visible =
-        editable ||
-        entry.projectId === projectId ||
-        (projectId !== undefined && grants.includes(projectId));
-      const resolvedTools =
+  const rawEntries = entries.map((entry) => {
+    const editable = canEditEntry(entry, userId, access);
+    const connection =
+      entry.connectionState && entry.connectionRevisionId && entry.credentialEpoch
+        ? {
+            id: entry.id,
+            revisionId: entry.connectionRevisionId,
+            state: entry.connectionState,
+            version: entry.connectionVersion,
+            credentialEpoch: entry.credentialEpoch,
+            tools: entry.tools as BlobRef | MCPTool[],
+            allowedTools: entry.allowedTools as MCPConnection["allowedTools"],
+            projectGrants: entry.projectGrants,
+          }
+        : null;
+    const rawGrants = (connection?.projectGrants ?? {}) as Record<string, MCPProjectGrantRecord>;
+    const grants = Object.entries(rawGrants)
+      .filter(
+        ([grantProjectId, grant]) =>
+          grant.credentialEpoch === (connection?.credentialEpoch ?? NIL_UUID) &&
+          (editable || (projectId !== undefined && grantProjectId === projectId)),
+      )
+      .map(([grantProjectId]) => grantProjectId)
+      .sort();
+    const visible =
+      editable ||
+      entry.projectId === projectId ||
+      (projectId !== undefined && grants.includes(projectId));
+    const revisions = [...(Array.isArray(entry.revisions) ? entry.revisions : [])]
+      .sort((a, b) => b.revision - a.revision)
+      .map((rev) =>
+        mcpRevision.parse({
+          id: rev.id,
+          revision: rev.revision,
+          content: rev.content,
+          digest: rev.contentDigest,
+        }),
+      );
+    return {
+      id: entry.id,
+      scope: entry.scope,
+      ownerId: entry.ownerId,
+      projectId: entry.projectId,
+      cover: covers.get(entry.id) ?? null,
+      editable,
+      revisions,
+      connection:
         connection && visible
-          ? options?.decodeTools === false
-            ? Array.isArray(connection.tools)
-              ? connection.tools
-              : []
-            : await readJsonBlob<MCPTool[]>(connection.tools as BlobRef | MCPTool[])
-          : null;
-      const revisions = [...(Array.isArray(entry.revisions) ? entry.revisions : [])]
-        .sort((a, b) => b.revision - a.revision)
-        .map((rev) =>
-          mcpRevision.parse({
-            id: rev.id,
-            revision: rev.revision,
-            content: rev.content,
-            digest: rev.contentDigest,
-          }),
-        );
-      return {
-        id: entry.id,
-        scope: entry.scope,
-        ownerId: entry.ownerId,
-        projectId: entry.projectId,
-        cover: covers.get(entry.id) ?? null,
-        editable,
-        revisions,
-        connection:
-          connection && visible && resolvedTools
-            ? {
-                ...connection,
-                tools: resolvedTools,
-                allowedTools: (connection.allowedTools as MCPConnection["allowedTools"]).map(
-                  (tool) => tool.name,
-                ),
-                projectGrants: grants,
-                editable,
-              }
-            : null,
-      };
-    }),
-  );
+          ? {
+              id: connection.id,
+              revisionId: connection.revisionId,
+              state: connection.state,
+              version: connection.version,
+              rawTools: connection.tools,
+              allowedTools: connection.allowedTools.map((tool) => tool.name),
+              projectGrants: grants,
+              editable,
+            }
+          : null,
+    };
+  });
   const targetContextId = projectId ?? NIL_UUID;
   const choices = entries.flatMap((entry) =>
     Object.values((entry.choices ?? {}) as Record<string, LibraryChoiceRecord>)
@@ -371,11 +395,42 @@ export async function viewMCPLibraryIn(
         version: choice.version,
       })),
   );
-  return mcpLibraryView.parse({
-    ...access,
-    entries: result,
-    choices,
-  });
+  return { access, entries: rawEntries, choices };
+}
+
+export async function hydrateMCPLibraryView(
+  snapshot: Awaited<ReturnType<typeof readMCPLibrarySnapshotIn>>,
+  decodeTools = true,
+): Promise<MCPLibraryView> {
+  const entries = await Promise.all(
+    snapshot.entries.map(async (entry) => {
+      if (!entry.connection) return { ...entry, connection: null };
+      const { rawTools, ...rest } = entry.connection;
+      const tools = decodeTools
+        ? await readJsonBlob<MCPTool[]>(rawTools)
+        : Array.isArray(rawTools)
+          ? rawTools
+          : [];
+      return {
+        ...entry,
+        connection: { ...rest, tools },
+      };
+    }),
+  );
+  return {
+    ...snapshot.access,
+    entries,
+    choices: snapshot.choices,
+  };
+}
+
+export async function viewMCPLibraryIn(
+  sql: DatabaseTransaction,
+  userId: string,
+  projectId?: string,
+) {
+  const snapshot = await readMCPLibrarySnapshotIn(sql, userId, projectId);
+  return hydrateMCPLibraryView(snapshot, false);
 }
 
 type MCPSaveInput = typeof mcpSaveInput._output;
@@ -441,15 +496,7 @@ async function ensureMCPLibraryEntryIn(
       defaultLibraryCover(input.libraryId),
       userId,
     );
-  await notifyInvalidation(
-    sql,
-    mcpSourceInvalidationEvents({
-      scope: inserted.scope,
-      projectId: inserted.projectId,
-      ownerId: inserted.ownerId,
-      grantedProjectIds: Object.keys(inserted.projectGrants ?? {}),
-    }),
-  );
+  await notifyMCPItemInvalidation(sql, inserted);
   return inserted;
 }
 
@@ -513,21 +560,10 @@ export async function saveMCPLibraryEntry(database: MCPDatabase, value: unknown,
       )
       .returning({
         id: libraryItem.id,
-        scope: libraryItem.scope,
-        projectId: libraryItem.projectId,
-        ownerId: libraryItem.ownerId,
-        projectGrants: libraryItem.projectGrants,
+        ...mcpInvalidationReturning,
       });
     if (!updated) throw new CommandError("conflict", "The MCP entry changed. Reload before saving");
-    await notifyInvalidation(
-      sql,
-      mcpSourceInvalidationEvents({
-        scope: updated.scope,
-        projectId: updated.projectId,
-        ownerId: updated.ownerId,
-        grantedProjectIds: Object.keys(updated.projectGrants ?? {}),
-      }),
-    );
+    await notifyMCPItemInvalidation(sql, updated);
     return { saved: true };
   });
 }
@@ -560,7 +596,7 @@ async function validateMCPChoiceTargetIn(
     (input.scope === "personal" && input.state === "required")
   )
     throw new CommandError("forbidden", "You cannot change these MCP defaults");
-  const view = await viewMCPLibraryIn(sql, userId, input.projectId, { decodeTools: false });
+  const view = await viewMCPLibraryIn(sql, userId, input.projectId);
   const entry = view.entries.find((item) => item.id === input.libraryId);
   const revision = entry?.revisions.find((item) => item.id === input.revisionId);
   if (!entry || !revision) throw new CommandError("not-found", "MCP revision not found");
@@ -622,23 +658,8 @@ export async function chooseMCPDefault(database: MCPDatabase, value: unknown, us
         choices: expression`jsonb_set(${libraryItem.choices}, ARRAY[${key}::text], ${JSON.stringify(nextChoice)}::jsonb, true)`,
       })
       .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, input.libraryId)))
-      .returning({
-        scope: libraryItem.scope,
-        projectId: libraryItem.projectId,
-        ownerId: libraryItem.ownerId,
-        projectGrants: libraryItem.projectGrants,
-      });
-    if (updated) {
-      await notifyInvalidation(
-        sql,
-        mcpSourceInvalidationEvents({
-          scope: updated.scope,
-          projectId: updated.projectId,
-          ownerId: updated.ownerId,
-          grantedProjectIds: Object.keys(updated.projectGrants ?? {}),
-        }),
-      );
-    }
+      .returning(mcpInvalidationReturning);
+    await notifyMCPItemInvalidation(sql, updated);
     return { saved: true };
   });
 }

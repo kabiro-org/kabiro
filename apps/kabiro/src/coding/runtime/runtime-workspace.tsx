@@ -11,6 +11,7 @@ import type { AppPreview, RuntimeAttempt } from "./contracts";
 import { AttachedRuntimeFrame, type RuntimeReviewContext } from "./runtime-workspace-preview";
 import {
   boundedCause,
+  createAutoRetry,
   previewStatus,
   restoreUnknownDetail,
   restoreUnknownHeadline,
@@ -140,7 +141,7 @@ function RuntimeWorkspaceTabItem(props: {
       inert={!active()}
     >
       <RuntimeWorkspace
-        title={t("desktop.preview")}
+        title={t("common.preview")}
         attemptID={props.tab.attemptID}
         appChannel={props.tab.appChannel}
         url={url()}
@@ -193,7 +194,7 @@ export function RuntimeWorkspaceTabs(props: {
           <div class="runtime-workspace runtime-workspace-empty relative flex-1" role="status">
             <p>
               {props.pending
-                ? t("workspace.runtimeOpeningPreview")
+                ? t("workspace.previewOpeningHeadline")
                 : t("workspace.runtimeNoPreview")}
             </p>
           </div>
@@ -239,7 +240,7 @@ function RuntimeWorkspace(props: {
   const [retrying, setRetrying] = createSignal(false);
   const [retryError, setRetryError] = createSignal("");
   const [standaloneDesktop, setStandaloneDesktop] = createSignal(false);
-  let autoRetries = 0;
+  const retries = createAutoRetry([1_500, 4_000, 10_000]);
   let lastAttemptKey: string | undefined;
 
   async function retry() {
@@ -262,21 +263,15 @@ function RuntimeWorkspace(props: {
   createChangeEffect(
     () => [props.url, props.attemptID, Boolean(props.onRetry), retrying(), props.active] as const,
     ([url, attemptID, hasRetry, isRetrying, active]) => {
-      if (url) {
-        autoRetries = 0;
-        setRetryError("");
-        return;
-      }
-      if (attemptID !== lastAttemptKey) {
+      if (url || attemptID !== lastAttemptKey) {
         lastAttemptKey = attemptID;
-        autoRetries = 0;
+        retries.reset();
         setRetryError("");
+        if (url) return;
       }
-      if (active === false || !hasRetry || isRetrying || autoRetries >= 3) return;
-      const delay = [1_500, 4_000, 10_000][autoRetries] ?? 10_000;
-      autoRetries++;
-      const timer = setTimeout(() => void retry(), delay);
-      return () => clearTimeout(timer);
+      if (active === false || !hasRetry || isRetrying) return;
+      retries.schedule(() => void retry());
+      return retries.cancel;
     },
   );
 
@@ -305,7 +300,7 @@ function RuntimeWorkspace(props: {
                     class="quiet-button"
                     disabled={retrying()}
                     onClick={() => {
-                      autoRetries = 0;
+                      retries.reset();
                       void retry();
                     }}
                   >

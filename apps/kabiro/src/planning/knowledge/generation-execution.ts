@@ -114,7 +114,8 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
       attemptId,
       generation,
     );
-    const authorize = async () => {
+    const AUTHORIZE_CACHE_MS = 2_500;
+    const verifyAuthority = async () => {
       signal.throwIfAborted();
       await database.client.begin(async (sql) => {
         await projectAuthorityIn(sql, generation.userID, generation.projectID);
@@ -127,6 +128,27 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
         );
         if (!current) throw new CommandError("conflict", "Wiki execution authority changed.");
       });
+    };
+    let authorizedUntil = 0;
+    let pendingAuth: Promise<void> | undefined;
+    const authorize = async () => {
+      signal.throwIfAborted();
+      if (Date.now() < authorizedUntil) return;
+      if (!pendingAuth) {
+        pendingAuth = verifyAuthority()
+          .then(() => {
+            authorizedUntil = Date.now() + AUTHORIZE_CACHE_MS;
+          })
+          .catch((cause) => {
+            authorizedUntil = 0;
+            throw cause;
+          })
+          .finally(() => {
+            pendingAuth = undefined;
+          });
+      }
+      await pendingAuth;
+      signal.throwIfAborted();
     };
     const recordProgress = async (progress: unknown) => {
       try {
@@ -194,7 +216,7 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
             }),
           preparePublication: (out) => prepareWikiPublication(pages, out),
           publish: async (out) => {
-            await authorize();
+            await verifyAuthority();
             validateWikiGeneration(out, pages, bundle.readPaths());
             await repository.verifyHead(
               bundle.project.repository,

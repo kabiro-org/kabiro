@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { RepositoryMirror } from "#domain/project";
 import type { ForgeRepository } from "./contracts";
-import { boundedJson, collectPages } from "./forge-http";
+import { boundedJson, collectPages, repositoryPath } from "./forge-http";
 
 const mirrorSchema = z.object({
   remote_name: z.string().regex(/^[a-zA-Z0-9_-]{1,200}$/),
@@ -46,8 +46,7 @@ const parseBody = (response: Response) => boundedJson(response, 262_144, "Mirror
 export function createForgejoPushMirrors(
   send: (path: string, init?: RequestInit) => Promise<Response>,
 ) {
-  const path = (repo: ForgeRepository) =>
-    `repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/push_mirrors`;
+  const path = (repo: ForgeRepository) => `${repositoryPath(repo)}/push_mirrors`;
 
   async function write(route: string, init: RequestInit, missingOK = false) {
     let response: Response;

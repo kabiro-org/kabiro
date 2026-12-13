@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
-import { t } from "../../app/i18n/client";
+import { type TranslationKey, t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { Icon, type IconName } from "../../app/ui/icon";
@@ -350,6 +350,28 @@ export function handleSlashMenuKeyDown<T>(
   return false;
 }
 
+const TOOLBAR_BLOCK_BUTTONS = [
+  { command: "paragraph", labelKey: "tickets.blockParagraph", text: "T" },
+  { command: "heading-1", labelKey: "tickets.blockHeading1", text: "H1" },
+  { command: "heading-2", labelKey: "tickets.blockHeading2", text: "H2" },
+  { command: "heading-3", labelKey: "tickets.blockHeading3", text: "H3" },
+] as const satisfies ReadonlyArray<{
+  command: DocumentActiveMarks["block"];
+  labelKey: TranslationKey;
+  text: string;
+}>;
+
+const TOOLBAR_MARK_BUTTONS = [
+  { command: "bold", labelKey: "tickets.editorFormatBold", icon: "bold" },
+  { command: "italic", labelKey: "tickets.editorFormatItalic", icon: "italic" },
+  { command: "strike", labelKey: "tickets.editorFormatStrike", icon: "strike" },
+  { command: "code", labelKey: "common.code", icon: "code" },
+] as const satisfies ReadonlyArray<{
+  command: "bold" | "italic" | "strike" | "code";
+  labelKey: TranslationKey;
+  icon: IconName;
+}>;
+
 export function DocumentSelectionToolbar(props: {
   ref?: ((element: HTMLDivElement) => void) | undefined;
   class?: string | undefined;
@@ -391,98 +413,40 @@ export function DocumentSelectionToolbar(props: {
         when={props.linkEditing}
         fallback={
           <>
-            <Button
-              variant="ghost"
-              size="xs"
-              class={TOOLBAR_BUTTON_CLASS}
-              aria-label={t("tickets.blockParagraph")}
-              title={t("tickets.blockParagraph")}
-              aria-pressed={blockType() === "paragraph" ? "true" : "false"}
-              onClick={() => props.onFormat("paragraph")}
-            >
-              T
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
-              class={TOOLBAR_BUTTON_CLASS}
-              aria-label={t("tickets.blockHeading1")}
-              title={t("tickets.blockHeading1")}
-              aria-pressed={blockType() === "heading-1" ? "true" : "false"}
-              onClick={() => props.onFormat("heading-1")}
-            >
-              H1
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
-              class={TOOLBAR_BUTTON_CLASS}
-              aria-label={t("tickets.blockHeading2")}
-              title={t("tickets.blockHeading2")}
-              aria-pressed={blockType() === "heading-2" ? "true" : "false"}
-              onClick={() => props.onFormat("heading-2")}
-            >
-              H2
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
-              class={TOOLBAR_BUTTON_CLASS}
-              aria-label={t("tickets.blockHeading3")}
-              title={t("tickets.blockHeading3")}
-              aria-pressed={blockType() === "heading-3" ? "true" : "false"}
-              onClick={() => props.onFormat("heading-3")}
-            >
-              H3
-            </Button>
+            <For each={TOOLBAR_BLOCK_BUTTONS}>
+              {(item) => (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  class={TOOLBAR_BUTTON_CLASS}
+                  aria-label={t(item.labelKey)}
+                  title={t(item.labelKey)}
+                  aria-pressed={blockType() === item.command ? "true" : "false"}
+                  onClick={() => props.onFormat(item.command)}
+                >
+                  {item.text}
+                </Button>
+              )}
+            </For>
             <span
               class="selection-toolbar-divider mx-1 h-4 w-px flex-none bg-line-subtle"
               aria-hidden="true"
             />
-            <Button
-              variant="ghost"
-              size="xs"
-              class={TOOLBAR_BUTTON_CLASS}
-              aria-label={t("tickets.editorFormatBold")}
-              title={t("tickets.editorFormatBold")}
-              aria-pressed={props.activeMarks?.bold ? "true" : "false"}
-              onClick={() => props.onFormat("bold")}
-            >
-              <Icon name="bold" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
-              class={TOOLBAR_BUTTON_CLASS}
-              aria-label={t("tickets.editorFormatItalic")}
-              title={t("tickets.editorFormatItalic")}
-              aria-pressed={props.activeMarks?.italic ? "true" : "false"}
-              onClick={() => props.onFormat("italic")}
-            >
-              <Icon name="italic" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
-              class={TOOLBAR_BUTTON_CLASS}
-              aria-label={t("tickets.editorFormatStrike")}
-              title={t("tickets.editorFormatStrike")}
-              aria-pressed={props.activeMarks?.strike ? "true" : "false"}
-              onClick={() => props.onFormat("strike")}
-            >
-              <Icon name="strike" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
-              class={TOOLBAR_BUTTON_CLASS}
-              aria-label={t("tickets.editorFormatCode")}
-              title={t("tickets.editorFormatCode")}
-              aria-pressed={props.activeMarks?.code ? "true" : "false"}
-              onClick={() => props.onFormat("code")}
-            >
-              <Icon name="code" />
-            </Button>
+            <For each={TOOLBAR_MARK_BUTTONS}>
+              {(item) => (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  class={TOOLBAR_BUTTON_CLASS}
+                  aria-label={t(item.labelKey)}
+                  title={t(item.labelKey)}
+                  aria-pressed={props.activeMarks?.[item.command] ? "true" : "false"}
+                  onClick={() => props.onFormat(item.command)}
+                >
+                  <Icon name={item.icon} />
+                </Button>
+              )}
+            </For>
             <Button
               variant="ghost"
               size="xs"

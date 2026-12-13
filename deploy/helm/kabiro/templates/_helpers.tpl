@@ -207,45 +207,28 @@ edge.internalActorTLS=true so Actor control and Git traffic stay inside the clus
 {{- /* All native-configuration consumers must use the same public trust projection. */ -}}
 {{- define "kabiro.substrateConfigurationVolume" -}}
 {{- $actorEdge := include "kabiro.internalActorEdge" . -}}
-{{- if include "kabiro.managedIngressTLS" . -}}
-projected:
-  sources:
-    - secret:
-        name: {{ .Values.substrate.workspaceConfigurationSecret | quote }}
-        items: [{key: configuration.json, path: configuration.json}]
-    - secret:
-        name: {{ include "kabiro.name" . }}-ingress-ca
-        items: [{key: ca.crt, path: kabiro-ca.pem}]
-    {{- if $actorEdge }}
-    - secret:
-        name: {{ include "kabiro.name" . }}-actor-edge-tls
-        items: [{key: ca.crt, path: kabiro-actor-ca.pem}]
-    {{- end }}
-{{- else if and (include "kabiro.edgeEnabled" .) (eq (include "kabiro.tlsMode" .) "acme") -}}
-{{- if $actorEdge -}}
-projected:
-  sources:
-    - secret:
-        name: {{ .Values.substrate.workspaceConfigurationSecret | quote }}
-        items: [{key: configuration.json, path: configuration.json}]
-    - secret:
-        name: {{ include "kabiro.name" . }}-actor-edge-tls
-        items: [{key: ca.crt, path: kabiro-actor-ca.pem}]
-{{- else -}}
+{{- $managedTLS := include "kabiro.managedIngressTLS" . -}}
+{{- $acme := and (include "kabiro.edgeEnabled" .) (eq (include "kabiro.tlsMode" .) "acme") -}}
+{{- if and $acme (not $actorEdge) -}}
 secret:
   secretName: {{ .Values.substrate.workspaceConfigurationSecret | quote }}
   items: [{key: configuration.json, path: configuration.json}]
-{{- end -}}
 {{- else -}}
 projected:
   sources:
     - secret:
         name: {{ .Values.substrate.workspaceConfigurationSecret | quote }}
         items: [{key: configuration.json, path: configuration.json}]
+    {{- if $managedTLS }}
+    - secret:
+        name: {{ include "kabiro.name" . }}-ingress-ca
+        items: [{key: ca.crt, path: kabiro-ca.pem}]
+    {{- else if not $acme }}
     - secret:
         name: {{ .Values.substrate.workspaceConfigurationSecret | quote }}
         items: [{key: kabiro-ca.pem, path: kabiro-ca.pem}]
         optional: true
+    {{- end }}
     {{- if $actorEdge }}
     - secret:
         name: {{ include "kabiro.name" . }}-actor-edge-tls

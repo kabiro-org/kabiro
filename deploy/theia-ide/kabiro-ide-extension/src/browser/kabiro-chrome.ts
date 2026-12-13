@@ -15,8 +15,7 @@ import { FILE_NAVIGATOR_ID } from "@theia/navigator/lib/browser/navigator-widget
 import { EXPLORER_VIEW_CONTAINER_ID } from "@theia/navigator/lib/browser/navigator-widget-factory";
 import { WorkspaceService } from "@theia/workspace/lib/browser/workspace-service";
 import { installAccessibility } from "./kabiro-accessibility";
-import { bindKabiroFrameFocus } from "./kabiro-frame-focus";
-import { authorizedKabiroOrigin } from "./kabiro-parent-context";
+import { listenKabiroParentMessages } from "./kabiro-parent-context";
 import { KabiroRuntimeContribution, kabiroProcessHub } from "./kabiro-runtime-widget";
 import {
   applyKabiroThemeSurface,
@@ -93,6 +92,40 @@ function parseFocusServiceLogsMessage(value: unknown): { process?: string } | un
       ? value.process.trim()
       : undefined;
   return { ...(process ? { process } : {}) };
+}
+
+/** Restore focus inside this IDE document when Kabiro returns focus to its iframe. */
+function bindKabiroFrameFocus(view: Window) {
+  const doc = view.document;
+  let lastFocused: HTMLElement | undefined;
+  const remember = (event: FocusEvent) => {
+    if (
+      event.target instanceof HTMLElement &&
+      event.target !== doc.body &&
+      event.target !== doc.documentElement
+    ) {
+      lastFocused = event.target;
+    }
+  };
+  const restore = () => {
+    if (
+      doc.activeElement === doc.body &&
+      doc.hasFocus() &&
+      lastFocused?.isConnected &&
+      lastFocused.getClientRects().length > 0 &&
+      !lastFocused.closest("[inert]") &&
+      !lastFocused.matches(":disabled")
+    ) {
+      lastFocused.focus({ preventScroll: true });
+    }
+  };
+  doc.addEventListener("focusin", remember);
+  view.addEventListener("focus", restore);
+  return () => {
+    doc.removeEventListener("focusin", remember);
+    view.removeEventListener("focus", restore);
+    lastFocused = undefined;
+  };
 }
 
 @injectable()
@@ -311,61 +344,22 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
   }
 
   #bindParentMessages(embedded: boolean): void {
-    let kabiroOrigin: string | undefined;
-    let pendingTheme: { origin: string; sync: KabiroThemeSync } | undefined;
-    let pendingFocus: { origin: string; process?: string } | undefined;
-    let disposed = false;
-    void authorizedKabiroOrigin(window.location.href, document.referrer)
-      .then((origin) => {
-        if (disposed) return;
-        kabiroOrigin = origin;
-        if (pendingTheme && pendingTheme.origin === origin) {
-          this.#applyThemeSync(pendingTheme.sync, embedded);
-          pendingTheme = undefined;
+    this.#unbindParentMessages = listenKabiroParentMessages(
+      (data) => {
+        const sync = parseKabiroThemeSyncMessage(data);
+        if (sync) {
+          this.#applyThemeSync(sync, embedded);
+          return;
         }
-        if (pendingFocus && pendingFocus.origin === origin) {
-          const target = pendingFocus.process;
-          pendingFocus = undefined;
+        const focus = parseFocusServiceLogsMessage(data);
+        if (focus) {
           void this.consoleContribution.openView({ activate: true, reveal: true }).then(() => {
-            kabiroProcessHub.focusService(target);
+            kabiroProcessHub.focusService(focus.process);
           });
         }
-      })
-      .catch(() => {
-        /* Ignore standalone/unauthorized contexts; initial theme remains active. */
-      });
-    const onMessage = (event: MessageEvent<unknown>) => {
-      if (window.parent === window || event.source !== window.parent) return;
-      const sync = parseKabiroThemeSyncMessage(event.data);
-      if (sync) {
-        if (!kabiroOrigin) {
-          pendingTheme = { origin: event.origin, sync };
-          return;
-        }
-        if (event.origin !== kabiroOrigin) return;
-        this.#applyThemeSync(sync, embedded);
-        return;
-      }
-      const focus = parseFocusServiceLogsMessage(event.data);
-      if (focus) {
-        if (!kabiroOrigin) {
-          pendingFocus = {
-            origin: event.origin,
-            ...(focus.process ? { process: focus.process } : {}),
-          };
-          return;
-        }
-        if (event.origin !== kabiroOrigin) return;
-        void this.consoleContribution.openView({ activate: true, reveal: true }).then(() => {
-          kabiroProcessHub.focusService(focus.process);
-        });
-      }
-    };
-    window.addEventListener("message", onMessage);
-    this.#unbindParentMessages = () => {
-      disposed = true;
-      window.removeEventListener("message", onMessage);
-    };
+      },
+      { bufferEarly: true },
+    );
   }
 
   #collapseExplorerWhenNarrow() {

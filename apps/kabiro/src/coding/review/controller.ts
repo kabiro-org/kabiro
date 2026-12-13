@@ -21,22 +21,32 @@ import {
   feedbackToolCatalogue,
   feedbackUpdateInput,
   pendingReviewThreads,
-  visualReviewSchema,
+  type VisualReview,
 } from "#domain/review";
 import { createAgentTurnAuthority, offloadTurnMetaBlobs } from "../../agents/turn-authority/api";
 import {
   assertMessageAttachmentsIn,
   freezeFeedbackAttachmentsIn,
 } from "../../planning/attachments/api";
-import type { createAccessController } from "../../platform/access/api";
-import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
+import { projectAccessIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError, parseBoundedCommand } from "../../shared/command-error";
 
 type Database = ReturnType<typeof createDatabase>;
 
-async function feedbackIn(sql: DatabaseTransaction, changeID: string) {
+async function feedbackIn(sql: DatabaseTransaction | Database["client"], changeID: string) {
   const rows = await sql`
+    WITH latest_dispatch AS (
+      SELECT DISTINCT ON (entry->>'id')
+        entry->>'id' AS feedback_id,
+        (entry->>'version')::int AS version,
+        turn.state
+      FROM kabiro.agent_turn turn
+      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(turn.meta->'reviewFeedbackBatch','[]'::jsonb)) entry
+      WHERE turn.change_id=${changeID}
+        AND turn.meta ? 'reviewFeedbackBatch'
+      ORDER BY entry->>'id', turn.created_at DESC, turn.id DESC
+    )
     SELECT feedback.id,feedback.kind,feedback.state,feedback.version,
       feedback.author_id AS "authorId",author.name AS author,feedback.commit_sha AS "commitSha",
       feedback.annotation,feedback.created_at::text AS "createdAt",
@@ -53,15 +63,7 @@ async function feedbackIn(sql: DatabaseTransaction, changeID: string) {
         FROM jsonb_array_elements(feedback.messages) message
         JOIN auth."user" person ON person.id=(message->>'authorId')::uuid),'[]'::jsonb) AS messages
     FROM kabiro.review_feedback feedback JOIN auth."user" author ON author.id=feedback.author_id
-    LEFT JOIN LATERAL (
-      SELECT (entry->>'version')::int AS version,turn.state
-      FROM kabiro.agent_turn turn
-      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(turn.meta->'reviewFeedbackBatch','[]'::jsonb)) entry
-      WHERE turn.change_id=feedback.change_id
-        AND turn.meta ? 'reviewFeedbackBatch'
-        AND entry->>'id'=feedback.id::text
-      ORDER BY turn.created_at DESC,turn.id DESC LIMIT 1
-    ) dispatch ON true
+    LEFT JOIN latest_dispatch dispatch ON dispatch.feedback_id=feedback.id::text
     WHERE feedback.change_id=${changeID} ORDER BY feedback.created_at,feedback.id`;
   return z.array(feedbackSchema).parse(rows);
 }
@@ -69,23 +71,23 @@ async function feedbackIn(sql: DatabaseTransaction, changeID: string) {
 const EDITABLE_CHANGE_STATES = new Set(["active", "starting"]);
 
 export async function reviewChangeIn(
-  sql: DatabaseTransaction,
+  sql: DatabaseTransaction | Database["client"],
   changeID: string,
   userID: string,
   write = false,
 ) {
   const db = drizzleTransaction(sql);
-  const [current] = await db
+  const select = db
     .select({
       projectID: change.projectId,
       state: change.state,
       commitSHA: query<string>`COALESCE(${change.headSha}, ${change.baseSha})`,
     })
     .from(change)
-    .where(eq(change.id, changeID))
-    .for("update");
+    .where(eq(change.id, changeID));
+  const [current] = write ? await select.for("update") : await select;
   if (!current) throw new CommandError("not-found", "Change not found");
-  await projectAuthorityIn(sql, userID, current.projectID);
+  await projectAccessIn(sql, userID, current.projectID, write);
   if (write && !EDITABLE_CHANGE_STATES.has(current.state))
     throw new CommandError("conflict", "Review feedback is read-only after Delivery starts");
   return current;
@@ -409,17 +411,18 @@ function projectVisualReviewScenarios(
   raw: Array<Record<string, unknown>> | undefined,
   recording: { durationMs: number | null; browserSessionId: string | null } | undefined,
   hasReview: boolean,
-) {
+): VisualReview["scenarios"] {
   if (!recording && !hasReview) return [];
   const ordered = Array.isArray(raw) ? [...raw].sort(compareScenarios) : [];
+  type Scenario = VisualReview["scenarios"][number];
   const baseScenario = (item: Record<string, unknown>) => ({
     id: String(item["id"] ?? ""),
     title: String(item["title"] ?? ""),
-    category: item["category"],
-    observationKind: item["observationKind"] ?? null,
+    category: item["category"] as Scenario["category"],
+    observationKind: (item["observationKind"] ?? null) as Scenario["observationKind"],
     expected: String(item["expected"] ?? ""),
     observed: typeof item["observed"] === "string" ? item["observed"] : null,
-    status: item["status"] ?? null,
+    status: (item["status"] ?? null) as Scenario["status"],
   });
   if (!recording) {
     return ordered.map((item) => ({ ...baseScenario(item), startedMs: 0, endedMs: null }));
@@ -475,12 +478,12 @@ export function createVisualReviewController(
         throw new CommandError("conflict", "Correction turn no longer owns this feedback");
       return result;
     },
-    async get(changeID: string, userID: string) {
-      return database.client.begin(async (sql) => {
-        const change = await reviewChangeIn(sql, changeID, userID);
-        const feedback = await feedbackIn(sql, changeID);
-        const db = drizzleTransaction(sql);
-        const [recording] = await db
+    async get(changeID: string, userID: string): Promise<VisualReview> {
+      const currentChange = await reviewChangeIn(database.client, changeID, userID, false);
+      const db = database.db;
+      const [feedback, [recording], [review], [busy]] = await Promise.all([
+        feedbackIn(database.client, changeID),
+        db
           .select({
             id: reviewMedia.id,
             state: reviewMedia.state,
@@ -497,16 +500,17 @@ export function createVisualReviewController(
             desc(reviewMedia.createdAt),
             desc(reviewMedia.id),
           )
-          .limit(1);
-        const [review] = await db
+          .limit(1),
+        db
           .select({
             id: candidateReview.id,
+            scenarios: candidateReview.scenarios,
           })
           .from(candidateReview)
           .where(eq(candidateReview.changeId, changeID))
           .orderBy(desc(candidateReview.createdAt), desc(candidateReview.ordinal))
-          .limit(1);
-        const [busy] = await db
+          .limit(1),
+        db
           .select({ id: agentTurn.id })
           .from(agentTurn)
           .where(
@@ -515,40 +519,45 @@ export function createVisualReviewController(
               inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
             ),
           )
-          .limit(1);
-        const scenarioReviewId = recording ? recording.reviewId : (review?.id ?? null);
-        const [scenarioSource] = scenarioReviewId
-          ? await db
-              .select({ scenarios: candidateReview.scenarios })
-              .from(candidateReview)
-              .where(eq(candidateReview.id, scenarioReviewId))
-          : [];
-        const scenarios = projectVisualReviewScenarios(
-          scenarioSource?.scenarios,
-          recording,
-          Boolean(review),
-        );
-        const formattedRecording = recording
-          ? {
-              id: recording.id,
-              state: recording.state,
-              format: "video" as const,
-              commitSha: recording.commitSha,
-              durationMs: recording.durationMs,
-              reason: recording.reason,
-            }
-          : null;
-        const editable = EDITABLE_CHANGE_STATES.has(change.state);
-        return visualReviewSchema.parse({
-          feedback,
-          readOnly: !editable,
-          currentCommitSha: change.commitSHA,
-          canSendCorrections: !busy && editable,
-          recordingCurrent: Boolean(recording && recording["reviewId"] === review?.id),
-          recording: formattedRecording,
-          scenarios,
-        });
-      });
+          .limit(1),
+      ]);
+      const scenarioReviewId = recording ? recording.reviewId : (review?.id ?? null);
+      const scenarioSource =
+        scenarioReviewId && scenarioReviewId === review?.id
+          ? review
+          : scenarioReviewId
+            ? (
+                await db
+                  .select({ scenarios: candidateReview.scenarios })
+                  .from(candidateReview)
+                  .where(eq(candidateReview.id, scenarioReviewId))
+              )[0]
+            : undefined;
+      const scenarios = projectVisualReviewScenarios(
+        scenarioSource?.scenarios,
+        recording,
+        Boolean(review),
+      );
+      const formattedRecording = recording
+        ? {
+            id: recording.id,
+            state: recording.state,
+            format: "video" as const,
+            commitSha: recording.commitSha,
+            durationMs: recording.durationMs,
+            reason: recording.reason,
+          }
+        : null;
+      const editable = EDITABLE_CHANGE_STATES.has(currentChange.state);
+      return {
+        feedback,
+        readOnly: !editable,
+        currentCommitSha: currentChange.commitSHA,
+        canSendCorrections: !busy && editable,
+        recordingCurrent: Boolean(recording && recording["reviewId"] === review?.id),
+        recording: formattedRecording,
+        scenarios,
+      };
     },
     async create(changeID: string, userID: string, raw: unknown) {
       const input = feedbackCreateInput.parse(raw);
@@ -665,7 +674,6 @@ type ReviewController = ReturnType<typeof createVisualReviewController>;
 
 export function createReviewService(options: {
   controller: Pick<ReviewController, "get" | "create" | "update" | "dispatch">;
-  access: Pick<ReturnType<typeof createAccessController>, "requireChange">;
   admit(
     changeID: string,
     userID: string,
@@ -673,22 +681,14 @@ export function createReviewService(options: {
   ): Promise<string>;
   dispatchPending(changeID: string): Promise<unknown>;
 }) {
-  const { controller, access } = options;
+  const { controller } = options;
   return {
-    async get(userID: string, changeID: string) {
-      await access.requireChange(userID, changeID);
-      return visualReviewSchema.parse(await controller.get(changeID, userID));
-    },
-    async create(userID: string, changeID: string, raw: z.input<typeof feedbackCreateInput>) {
-      await access.requireChange(userID, changeID);
-      return controller.create(changeID, userID, parseReviewCommand(raw, feedbackCreateInput));
-    },
-    async update(userID: string, changeID: string, raw: z.input<typeof feedbackUpdateInput>) {
-      await access.requireChange(userID, changeID);
-      return controller.update(changeID, userID, parseReviewCommand(raw, feedbackUpdateInput));
-    },
+    get: (userID: string, changeID: string) => controller.get(changeID, userID),
+    create: (userID: string, changeID: string, raw: z.input<typeof feedbackCreateInput>) =>
+      controller.create(changeID, userID, parseReviewCommand(raw, feedbackCreateInput)),
+    update: (userID: string, changeID: string, raw: z.input<typeof feedbackUpdateInput>) =>
+      controller.update(changeID, userID, parseReviewCommand(raw, feedbackUpdateInput)),
     async send(userID: string, changeID: string, raw: z.input<typeof feedbackDispatchInput>) {
-      await access.requireChange(userID, changeID);
       const result = await controller.dispatch(
         changeID,
         userID,

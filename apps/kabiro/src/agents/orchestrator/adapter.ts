@@ -51,80 +51,47 @@ import {
 
 export const projectAgentStructuredOutput = z.object({ output: projectAgentOutput }).strict();
 
-const usageCount = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional();
-const providerUsage = z
-  .object({
-    raw: z.object({
-      raw: z.union([
-        z
-          .object({
-            prompt_tokens: usageCount,
-            completion_tokens: usageCount,
-            prompt_tokens_details: z
-              .object({ cached_tokens: usageCount, cache_write_tokens: usageCount })
-              .optional(),
-            completion_tokens_details: z.object({ reasoning_tokens: usageCount }).optional(),
-          })
-          .refine(
-            (value) => value.prompt_tokens !== undefined || value.completion_tokens !== undefined,
-          ),
-        z
-          .object({
-            input_tokens: usageCount,
-            output_tokens: usageCount,
-            input_tokens_details: z.object({ cached_tokens: usageCount }).optional(),
-            output_tokens_details: z.object({ reasoning_tokens: usageCount }).optional(),
-          })
-          .transform((value) => ({
-            prompt_tokens: value.input_tokens,
-            completion_tokens: value.output_tokens,
-            prompt_tokens_details: value.input_tokens_details,
-            completion_tokens_details: value.output_tokens_details,
-          })),
-      ]),
-    }),
-  })
-  .transform(({ raw: { raw } }) => ({
-    inputTokens: raw.prompt_tokens,
-    outputTokens: raw.completion_tokens,
-    reasoningTokens: raw.completion_tokens_details?.reasoning_tokens,
-    cachedInputTokens: raw.prompt_tokens_details?.cached_tokens,
-    cacheCreationInputTokens:
-      raw.prompt_tokens_details && "cache_write_tokens" in raw.prompt_tokens_details
-        ? raw.prompt_tokens_details.cache_write_tokens
-        : undefined,
-  }));
+const asRecord = (v: unknown) =>
+  v && typeof v === "object" ? (v as Record<string, unknown>) : undefined;
 
 // Pinned Mastra wraps the chat SDK usage, which wraps the original provider counters.
 // SDK normalization and Mastra totals synthesize zeros. Only the raw counters prove presence.
 export function observeProjectUsage(steps: readonly { usage: unknown }[]): TurnUsage {
   const observations = steps.flatMap(({ usage }) => {
-    const parsed = providerUsage.safeParse(usage);
+    const raw = asRecord(asRecord(asRecord(usage)?.["raw"])?.["raw"]);
+    if (!raw) return [];
+    const prompt = asRecord(raw["prompt_tokens_details"] ?? raw["input_tokens_details"]);
+    const completion = asRecord(raw["completion_tokens_details"] ?? raw["output_tokens_details"]);
+    const entry = {
+      inputTokens: raw["prompt_tokens"] ?? raw["input_tokens"],
+      outputTokens: raw["completion_tokens"] ?? raw["output_tokens"],
+      reasoningTokens: completion?.["reasoning_tokens"],
+      cacheReadTokens: prompt?.["cached_tokens"],
+      cacheWriteTokens: prompt?.["cache_write_tokens"],
+    };
+    const values = Object.values(entry).filter((v) => v !== undefined);
     if (
-      !parsed.success ||
-      !Object.values(parsed.data).some((value) => value !== undefined && value > 0)
+      !values.some((v) => typeof v === "number" && v > 0) ||
+      values.some((v) => typeof v !== "number" || !Number.isSafeInteger(v) || v < 0)
     )
       return [];
-    return [parsed.data];
+    return [entry as Partial<Record<keyof typeof entry, number>>];
   });
   if (!observations.length) return unavailableTurnUsage();
-  const sum = (field: keyof z.infer<typeof providerUsage>) => {
-    if (
-      observations.length !== steps.length ||
-      observations.some((usage) => usage[field] === undefined)
-    )
-      return null;
-    const total = observations.reduce((total, usage) => total + (usage[field] ?? 0), 0);
+  const complete = observations.length === steps.length;
+  const sum = (field: keyof (typeof observations)[number]) => {
+    if (!complete || observations.some((o) => o[field] === undefined)) return null;
+    const total = observations.reduce((acc, o) => acc + (o[field] ?? 0), 0);
     return Number.isSafeInteger(total) ? total : null;
   };
   return {
     source: "mastra-provider",
-    coverage: observations.length === steps.length ? "complete" : "partial",
+    coverage: complete ? "complete" : "partial",
     inputTokens: sum("inputTokens"),
     outputTokens: sum("outputTokens"),
     reasoningTokens: sum("reasoningTokens"),
-    cacheReadTokens: sum("cachedInputTokens"),
-    cacheWriteTokens: sum("cacheCreationInputTokens"),
+    cacheReadTokens: sum("cacheReadTokens"),
+    cacheWriteTokens: sum("cacheWriteTokens"),
     observedAt: new Date().toISOString(),
   };
 }
@@ -132,7 +99,6 @@ export function observeProjectUsage(steps: readonly { usage: unknown }[]): TurnU
 type ProjectResponseInput = {
   runId?: string;
   streamRuntime?: ProjectStreamRuntime;
-  durableCheckpoints?: boolean;
   orchestratorMode?: boolean;
   attachmentContext?: string;
   attachmentRead?: (call: z.infer<typeof attachmentToolCallInput>) => Promise<BuildBrowserResult>;
@@ -553,32 +519,11 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
     (revision) => !revision.content.manualOnly || explicit.some((item) => item.id === revision.id),
   );
   const instructions = buildProjectInstructions(input, explicit);
-  const storage =
-    input.streamRuntime && input.durableCheckpoints
-      ? await input.streamRuntime.runtime.getStorage().catch((cause) => {
-          console.warn(
-            "[kabiro] Mastra storage unavailable for durable Project Agent checkpoints; continuing with resumable stream only",
-            cause,
-          );
-          return undefined;
-        })
-      : undefined;
   const agent = new Agent({
     id: "kabiro-project-agent",
     name: "Kabiro Project Agent",
     model: await nativeModel(input.connection, input.modelId),
-    durable: input.streamRuntime
-      ? {
-          ...input.streamRuntime.durable,
-          ...(storage
-            ? {
-                executionEngine: "default" as const,
-                shouldPersistSnapshot: ({ workflowStatus }: { workflowStatus: string }) =>
-                  ["pending", "paused", "suspended", "running"].includes(workflowStatus),
-              }
-            : {}),
-        }
-      : false,
+    durable: false,
     ...nativeAgentPolicy,
     inputProcessors: [
       createResearchContextProcessor({
@@ -601,7 +546,6 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
   const providerOptions = modelProviderOptions(input.connection, input.modelId);
   const mastra = runtime.createHost({
     agents: { project: agent },
-    ...(storage ? { storage } : {}),
   });
   const usage = createMastraUsage(
     input.usageSink,
@@ -655,14 +599,23 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
         ...options,
         ...(input.runId ? { runId: input.runId } : {}),
       });
-      if (input.answerText) {
-        await consumeProjectAnswerStream(stream.objectStream, {
-          signal: input.signal,
-          authorize: input.research.authorize,
-          onText: input.answerText,
-        });
+      const runStream =
+        input.streamRuntime && input.runId ? input.streamRuntime.openRun(input.runId) : undefined;
+      try {
+        if (input.answerText || runStream) {
+          await consumeProjectAnswerStream(stream.objectStream, {
+            signal: input.signal,
+            authorize: input.research.authorize,
+            onText: async (text) => {
+              runStream?.pushText(text);
+              await input.answerText?.(text);
+            },
+          });
+        }
+        return await stream.getFullOutput();
+      } finally {
+        runStream?.finish();
       }
-      return stream.getFullOutput();
     })();
     input.signal.throwIfAborted();
     if (response.error) throw response.error;

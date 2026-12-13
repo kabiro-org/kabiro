@@ -35,13 +35,12 @@ type testControl struct {
 	suspendMode           ate.DurabilityMode
 	deleteOptions         *ate.DeleteOptions
 	deleteTemplateOptions *ate.DeleteOptions
-	deleteTagOptions      *ate.DeleteOptions
 	templates             chan *ate.ActorTemplate
 	onGetActor            func(context.Context, *ate.GetActorRequest)
 }
 
 func TestLifecycleContextUsesNativeBudgetsAndStillHonorsCancellation(t *testing.T) {
-	for _, method := range []string{"GetActor", "CreateActor", "DeleteActor", "ResumeActor", "SuspendActor", "RevertActor", "CreateTag", "GetTag", "ListTags", "DeleteTag"} {
+	for _, method := range []string{"GetActor", "CreateActor", "DeleteActor", "ResumeActor", "SuspendActor", "CreateTag", "GetTag"} {
 		t.Run(method, func(t *testing.T) {
 			parent, stop := context.WithCancel(context.Background())
 			ctx, cancel := commandContext(parent, method)
@@ -51,7 +50,7 @@ func TestLifecycleContextUsesNativeBudgetsAndStillHonorsCancellation(t *testing.
 				t.Fatal("missing bounded deadline")
 			}
 			remaining := time.Until(deadline)
-			lifecycle := method == "ResumeActor" || method == "SuspendActor" || method == "CreateTag" || method == "RevertActor"
+			lifecycle := method == "ResumeActor" || method == "SuspendActor" || method == "CreateTag"
 			want := defaultRPCTimeout
 			if lifecycle {
 				want = lifecycleRPCTimeout
@@ -130,21 +129,11 @@ func (s *testControl) DeleteActorTemplate(_ context.Context, r *ate.DeleteActorT
 	s.deleteTemplateOptions = r.Options
 	return &ate.ActorTemplate{}, nil
 }
-func (s *testControl) RevertActor(_ context.Context, r *ate.RevertActorRequest) (*ate.RevertActorResponse, error) {
-	return &ate.RevertActorResponse{Actor: &ate.Actor{Metadata: &ate.ResourceMetadata{Name: r.GetActor().GetName(), Atespace: r.GetActor().GetAtespace()}}}, nil
-}
 func (s *testControl) CreateTag(_ context.Context, r *ate.CreateTagRequest) (*ate.Tag, error) {
 	return r.GetTag(), nil
 }
 func (s *testControl) GetTag(_ context.Context, r *ate.GetTagRequest) (*ate.Tag, error) {
 	return &ate.Tag{Metadata: &ate.ResourceMetadata{Name: r.GetTag().GetName(), Atespace: r.GetTag().GetAtespace(), Uid: "tag-uid", Version: 3}}, nil
-}
-func (s *testControl) ListTags(_ context.Context, r *ate.ListTagsRequest) (*ate.ListTagsResponse, error) {
-	return &ate.ListTagsResponse{Tags: []*ate.Tag{{Metadata: &ate.ResourceMetadata{Name: "base-0123456789abcdef", Atespace: r.GetAtespace()}}}}, nil
-}
-func (s *testControl) DeleteTag(_ context.Context, r *ate.DeleteTagRequest) (*ate.Tag, error) {
-	s.deleteTagOptions = r.Options
-	return &ate.Tag{Metadata: &ate.ResourceMetadata{Name: r.GetTag().GetName(), Atespace: r.GetTag().GetAtespace()}}, nil
 }
 
 func TestKabiroNativeTemplateSnapshotPolicy(t *testing.T) {
@@ -186,14 +175,23 @@ func TestKabiroNativeTemplateSnapshotPolicy(t *testing.T) {
 			template.Metadata.Name = "browser-0123456789abcdef0123456789abcdef"
 			template.SnapshotConfig.PreferredFidelity = ate.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS
 		}, true},
+		{"owned preview Browser template", func(template *ate.ActorTemplate) {
+			template.Metadata.Name = "preview-browser-0123456789abcdef0123456789abcdef"
+			template.SnapshotConfig.PreferredFidelity = ate.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS
+		}, true},
 		{"project tpl template", func(template *ate.ActorTemplate) {
 			template.Metadata.Atespace = "proj-01234567-89ab-4cde-8f01-23456789abcd"
 			template.Metadata.Name = "tpl-0123456789abcdef"
 		}, true},
-		{"project base template", func(template *ate.ActorTemplate) {
-			template.Metadata.Atespace = "proj-0123456789abcdef0123456789abcdef"
+		{"legacy runtime template rejected", func(template *ate.ActorTemplate) {
+			template.Metadata.Name = "runtime"
+		}, false},
+		{"legacy runtime-hex template rejected", func(template *ate.ActorTemplate) {
+			template.Metadata.Name = "runtime-0123456789abcdef0123456789abcdef"
+		}, false},
+		{"legacy base template rejected", func(template *ate.ActorTemplate) {
 			template.Metadata.Name = "base-0123456789abcdef0123456789abcdef"
-		}, true},
+		}, false},
 		{"VOLUMES loses rootfs", func(template *ate.ActorTemplate) {
 			template.SnapshotConfig.PreferredFidelity = ate.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES
 		}, false},
@@ -228,7 +226,7 @@ func TestKabiroNativeTemplateSnapshotPolicy(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			template := &ate.ActorTemplate{}
 			if err := protojson.Unmarshal([]byte(`{
-				"metadata":{"name":"runtime","atespace":"fa-0123456789abcdef0123456789abcdef"},
+				"metadata":{"name":"tpl-0123456789abcdef","atespace":"proj-0123456789abcdef0123456789abcdef"},
 				"snapshotConfig":{"preferredFidelity":"SNAPSHOT_FIDELITY_MEMORY",
 					"goldenSnapshotConfig":{"mode":"GOLDEN_SNAPSHOT_MODE_DISABLED"}},
 				"containers":[{"name":"work","image":"registry.test/work@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -407,7 +405,7 @@ func TestPublicGRPCTrustTokenRotationAndSafety(t *testing.T) {
 		t.Fatal("native provisioning escalated to owner")
 	}
 	c.Method = "CreateActorTemplate"
-	c.Request = json.RawMessage(`{"actorTemplate":{"metadata":{"name":"runtime","atespace":"fa-0123456789abcdef0123456789abcdef"},"snapshotConfig":{"preferredFidelity":"SNAPSHOT_FIDELITY_ROOTFS","goldenSnapshotConfig":{"mode":"GOLDEN_SNAPSHOT_MODE_DISABLED"}}}}`)
+	c.Request = json.RawMessage(`{"actorTemplate":{"metadata":{"name":"tpl-0123456789abcdef","atespace":"proj-0123456789abcdef0123456789abcdef"},"snapshotConfig":{"preferredFidelity":"SNAPSHOT_FIDELITY_ROOTFS","goldenSnapshotConfig":{"mode":"GOLDEN_SNAPSHOT_MODE_DISABLED"}}}}`)
 	if _, err := call(ctx, c); err != nil {
 		t.Fatalf("normal native template: %v", err)
 	}
@@ -654,17 +652,14 @@ func TestActorValidationAndConnPoolEviction(t *testing.T) {
 		{"DeleteActor invalid atespace", "DeleteActor", `{"actor":{"atespace":"BAD_NS","name":"actor-1"},"options":{"uid":"u1","version":"1"}}`},
 		{"SuspendActor invalid name", "SuspendActor", `{"actor":{"atespace":"owned","name":"BAD_ACTOR"},"options":{"mode":"DURABILITY_MODE_SYNCHRONOUS"}}`},
 		{"ResumeActor invalid atespace", "ResumeActor", `{"actor":{"atespace":"BAD_NS","name":"actor-1"}}`},
-		{"RevertActor invalid atespace", "RevertActor", `{"actor":{"atespace":"BAD_NS","name":"original"}}`},
-		{"RevertActor invalid name", "RevertActor", `{"actor":{"atespace":"owned","name":"BAD_ACTOR"}}`},
 		{"CreateTag missing scope", "CreateTag", `{"tag":{"metadata":{"atespace":"proj-0123456789abcdef","name":"base-0123456789abcdef"},"sourceActor":{"atespace":"proj-0123456789abcdef","name":"seed-1"}}}`},
 		{"CreateTag mismatched sourceActor atespace", "CreateTag", `{"tag":{"metadata":{"atespace":"proj-0123456789abcdef","name":"base-0123456789abcdef"},"scope":"TAG_SCOPE_ATESPACE","sourceActor":{"atespace":"other","name":"seed-1"}}}`},
 		{"CreateTag invalid name", "CreateTag", `{"tag":{"metadata":{"atespace":"proj-0123456789abcdef","name":"BAD_TAG"},"scope":"TAG_SCOPE_ATESPACE","sourceActor":{"atespace":"proj-0123456789abcdef","name":"seed-1"}}}`},
 		{"GetTag invalid atespace", "GetTag", `{"tag":{"atespace":"BAD_NS","name":"base-0123456789abcdef"}}`},
 		{"GetTag missing name", "GetTag", `{"tag":{"atespace":"proj-0123456789abcdef"}}`},
-		{"ListTags empty atespace", "ListTags", `{}`},
-		{"ListTags invalid atespace", "ListTags", `{"atespace":"BAD_NS"}`},
-		{"DeleteTag missing preconditions", "DeleteTag", `{"tag":{"atespace":"proj-0123456789abcdef","name":"base-0123456789abcdef"}}`},
-		{"DeleteTag invalid tag name", "DeleteTag", `{"tag":{"atespace":"proj-0123456789abcdef","name":"BAD_TAG"},"options":{"uid":"tag-uid","version":"3"}}`},
+		{"unsupported RevertActor", "RevertActor", `{"actor":{"atespace":"owned","name":"actor-1"}}`},
+		{"unsupported ListTags", "ListTags", `{"atespace":"proj-0123456789abcdef"}`},
+		{"unsupported DeleteTag", "DeleteTag", `{"tag":{"atespace":"proj-0123456789abcdef","name":"base-0123456789abcdef"},"options":{"uid":"tag-uid","version":"3"}}`},
 		{"unsupported UpdateActor", "UpdateActor", `{"actor":{"metadata":{"atespace":"owned","name":"original"}}}`},
 		{"CreateActorEgressPolicy mismatched atespace", "CreateActorEgressPolicy", `{"actor":{"atespace":"owned","name":"actor-1"},"egressPolicy":{"metadata":{"atespace":"other","name":"default"}}}`},
 		{"CreateActorEgressPolicy non-default name", "CreateActorEgressPolicy", `{"actor":{"atespace":"owned","name":"actor-1"},"egressPolicy":{"metadata":{"atespace":"owned","name":"custom"}}}`},
@@ -690,15 +685,12 @@ func TestActorValidationAndConnPoolEviction(t *testing.T) {
 		{"CreateActor", `{"actor":{"metadata":{"atespace":"owned","name":"actor-1"}}}`},
 		{"CreateActor", `{"actor":{"metadata":{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd","name":"actor-1"},"sourceTag":{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd","name":"base-0123456789abcdef"}}}`},
 		{"ResumeActor", `{"actor":{"atespace":"owned","name":"actor-1"}}`},
-		{"RevertActor", `{"actor":{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd","name":"actor-1"}}`},
 		{"CreateActorEgressPolicy", `{"actor":{"atespace":"owned","name":"actor-1"},"egressPolicy":{"metadata":{"atespace":"owned","name":"default"}}}`},
 		{"DeleteActorTemplate", `{"actorTemplate":{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd","name":"tpl-0123456789abcdef"},"options":{"uid":"tpl-uid","version":"2"}}`},
-		{"DeleteActorTemplate", `{"actorTemplate":{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd","name":"base-0123456789abcdef"},"options":{"uid":"base-uid","version":"2"}}`},
+		{"DeleteActorTemplate", `{"actorTemplate":{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd","name":"preview-browser-0123456789abcdef0123456789abcdef"},"options":{"uid":"preview-uid","version":"2"}}`},
 		{"CreateTag", `{"tag":{"metadata":{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd","name":"base-0123456789abcdef"},"scope":"TAG_SCOPE_ATESPACE","sourceActor":{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd","name":"seed-1"}}}`},
 		{"CreateTag", `{"tag":{"metadata":{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd","name":"tpl-0123456789abcdef"},"scope":"TAG_SCOPE_PUBLISHED","sourceActor":{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd","name":"seed-1"}}}`},
 		{"GetTag", `{"tag":{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd","name":"base-0123456789abcdef"}}`},
-		{"ListTags", `{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd"}`},
-		{"DeleteTag", `{"tag":{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd","name":"base-0123456789abcdef"},"options":{"uid":"tag-uid","version":"3"}}`},
 	}
 	for _, tc := range validCases {
 		c := base

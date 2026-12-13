@@ -11,6 +11,7 @@ import {
   nonNegInt,
   posInt,
   readBoundedResponseBytes,
+  repositoryPath,
 } from "./forge-http";
 
 const runInput = z.object({
@@ -52,8 +53,7 @@ export function createForgejoDiagnostics(
   send: (path: string, init?: RequestInit) => Promise<Response>,
   credential: string,
 ) {
-  const actionsPath = (repo: ForgeRepository) =>
-    `repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/actions`;
+  const actionsPath = (repo: ForgeRepository) => `${repositoryPath(repo)}/actions`;
   const readJson = async (route: string) =>
     boundedJson(await send(route), 256 * 1024, "Forge diagnosis response", { allowEmpty: true });
   const sanitizeName = (name: string, maxBytes: number) =>
@@ -341,82 +341,6 @@ function failurePriority(line: string) {
     : 0;
 }
 
-type DiagnosticStreamState = {
-  pending: Buffer;
-  lineBytes: number;
-  lineStart: number;
-  total: number;
-  oversized: boolean;
-  privateKey: boolean;
-  short: string | null;
-  tail: string;
-  recent: { offset: number; text: string }[];
-  selection: { priority: number; offset: number; text: string; remaining: number } | null;
-};
-
-function flushDiagnosticLine(
-  state: DiagnosticStreamState,
-  credential: string,
-  newline: boolean,
-): void {
-  let raw = state.oversized ? "[Overlong native log line omitted]" : state.pending.toString("utf8");
-  const begin = /-----BEGIN [^-]*PRIVATE KEY-----/.test(raw);
-  const end = /-----END [^-]*PRIVATE KEY-----/.test(raw);
-  if (state.privateKey || begin) {
-    state.privateKey = !end;
-    raw = "<REDACTED PRIVATE KEY>";
-  }
-  const text = `${excerptBytes(sanitizeVerificationOutput(raw, credential), 1600)}\n`;
-  if (state.short !== null) {
-    state.short += text;
-    if (Buffer.byteLength(state.short) > 2000) state.short = null;
-  }
-  state.tail = Buffer.from(state.tail + text)
-    .subarray(-600)
-    .toString("utf8");
-  const priority = failurePriority(text);
-  if (priority > (state.selection?.priority ?? 0)) {
-    state.selection = {
-      priority,
-      offset: state.recent[0]?.offset ?? state.lineStart,
-      text: state.recent.map((item) => item.text).join("") + text,
-      remaining: 12,
-    };
-  } else if (state.selection && state.selection.remaining > 0) {
-    state.selection.text = excerptBytes(state.selection.text + text, 1500);
-    state.selection.remaining--;
-  }
-  state.recent.push({ offset: state.lineStart, text: excerptBytes(text, 400) });
-  if (state.recent.length > 3) state.recent.shift();
-  state.lineStart += state.lineBytes + (newline ? 1 : 0);
-  state.pending = Buffer.alloc(0);
-  state.lineBytes = 0;
-  state.oversized = false;
-}
-
-function consumeDiagnosticChunk(
-  state: DiagnosticStreamState,
-  bytes: Buffer,
-  credential: string,
-): void {
-  state.total += bytes.length;
-  for (let start = 0; start < bytes.length; ) {
-    const boundary = bytes.indexOf(10, start);
-    const end = boundary < 0 ? bytes.length : boundary;
-    const part = bytes.subarray(start, end);
-    state.lineBytes += part.length;
-    if (state.lineBytes > 16 * 1024) {
-      state.oversized = true;
-      state.pending = Buffer.alloc(0);
-    } else if (!state.oversized) {
-      state.pending = Buffer.concat([state.pending, part]);
-    }
-    if (boundary < 0) break;
-    flushDiagnosticLine(state, credential, true);
-    start = boundary + 1;
-  }
-}
-
 export async function readVerificationDiagnostic(response: Response, credential: string) {
   const range = response.headers.get("content-range")?.match(/^bytes 0-(\d+)\/(\d+)$/);
   if (response.status === 206 && (!range || Number(range[1]) + 1 !== Number(range[2]))) {
@@ -425,31 +349,78 @@ export async function readVerificationDiagnostic(response: Response, credential:
   }
   const reader = response.body?.getReader();
   if (!reader) throw new Error("Failed step output is unavailable");
-  const state: DiagnosticStreamState = {
-    pending: Buffer.alloc(0),
-    lineBytes: 0,
-    lineStart: 0,
-    total: 0,
-    oversized: false,
-    privateKey: false,
-    short: "",
-    tail: "",
-    recent: [],
-    selection: null,
-  };
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      consumeDiagnosticChunk(state, Buffer.from(chunk.value), credential);
+
+  let total = 0;
+  let privateKey = false;
+  let short: string | null = "";
+  let tail = "";
+  const recent: { offset: number; text: string }[] = [];
+  let selection: { priority: number; offset: number; text: string; remaining: number } | null =
+    null;
+
+  let parts: Uint8Array[] = [];
+  let lineBytes = 0;
+  let lineStart = 0;
+
+  const flushLine = (newline: boolean) => {
+    let raw =
+      lineBytes > 16 * 1024
+        ? "[Overlong native log line omitted]"
+        : Buffer.concat(parts, lineBytes).toString("utf8");
+    if (privateKey || /-----BEGIN [^-]*PRIVATE KEY-----/.test(raw)) {
+      privateKey = !/-----END [^-]*PRIVATE KEY-----/.test(raw);
+      raw = "<REDACTED PRIVATE KEY>";
     }
-    if (state.lineBytes) flushDiagnosticLine(state, credential, false);
-    if (!state.total || (range && state.total !== Number(range[2])))
+    const text = `${excerptBytes(sanitizeVerificationOutput(raw, credential), 1600)}\n`;
+    if (short !== null) {
+      short += text;
+      if (Buffer.byteLength(short) > 2000) short = null;
+    }
+    tail = Buffer.from(tail + text)
+      .subarray(-600)
+      .toString("utf8");
+    const priority = failurePriority(text);
+    if (priority > (selection?.priority ?? 0)) {
+      selection = {
+        priority,
+        offset: recent[0]?.offset ?? lineStart,
+        text: recent.map((item) => item.text).join("") + text,
+        remaining: 12,
+      };
+    } else if (selection && selection.remaining > 0) {
+      selection.text = excerptBytes(selection.text + text, 1500);
+      selection.remaining--;
+    }
+    recent.push({ offset: lineStart, text: excerptBytes(text, 400) });
+    if (recent.length > 3) recent.shift();
+    lineStart += lineBytes + (newline ? 1 : 0);
+    parts = [];
+    lineBytes = 0;
+  };
+
+  try {
+    for (let next = await reader.read(); !next.done; next = await reader.read()) {
+      const chunk = Buffer.from(next.value);
+      total += chunk.length;
+      for (let start = 0; start < chunk.length; ) {
+        const nl = chunk.indexOf(10, start);
+        const slice = chunk.subarray(start, nl < 0 ? chunk.length : nl);
+        lineBytes += slice.length;
+        if (lineBytes <= 16 * 1024) parts.push(slice);
+        else parts = [];
+        if (nl < 0) break;
+        flushLine(true);
+        start = nl + 1;
+      }
+    }
+    if (lineBytes) flushLine(false);
+    if (!total || (range && total !== Number(range[2])))
       throw new Error("Failed step log stream was empty or incomplete");
-    if (state.short !== null) return state.short;
-    if (state.selection)
-      return `[Failure-looking output near native byte ${state.selection.offset}; read this offset for full context]\n${excerptBytes(state.selection.text, 1500)}\n[End of failed step output]\n${state.tail}`;
-    return `[No failure marker found in ${state.total} native bytes; read the step log for context]\n[End of failed step output]\n${state.tail}`;
+    if (short !== null) return short;
+    const selected = selection as { offset: number; text: string } | null;
+    if (selected)
+      return `[Failure-looking output near native byte ${selected.offset}; read this offset for full context]\n${excerptBytes(selected.text, 1500)}\n[End of failed step output]\n${tail}`;
+    return `[No failure marker found in ${total} native bytes; read the step log for context]\n[End of failed step output]\n${tail}`;
   } finally {
     await reader.cancel().catch(() => {});
   }

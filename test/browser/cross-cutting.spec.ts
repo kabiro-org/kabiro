@@ -1,30 +1,26 @@
 import { expect } from "@playwright/test";
-import { createDatabase } from "#db/client";
 import { test } from "../fixtures/browser-test";
-import { browserBootstrap } from "../fixtures/server-functions";
-import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+import { createBrowserSession } from "./support/browser-seed";
 
 test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
 test.setTimeout(120_000);
 
-let database: ReturnType<typeof createDatabase>;
+let session: Awaited<ReturnType<typeof createBrowserSession>>;
 let projectID = "";
 
 test.beforeEach(async ({ page }) => {
-  await signIn(page);
+  session = await createBrowserSession(page);
   await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
-  const userID = (await browserBootstrap(page)).session.user.id;
-  database = createDatabase(1);
-  projectID = crypto.randomUUID();
-  await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by,desktop_background_key)
-    VALUES(${projectID},${`cross-${projectID.slice(0, 8)}`},'Cross cutting','https://example.invalid/cross.git','main','.kabiro/actor-template.json',${userID},'seaport-at-sunrise')`;
-  await database.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by)
-    VALUES(${crypto.randomUUID()},${projectID},'Cross cutting ticket','ready',${userID})`;
+  ({ projectId: projectID } = await session.addProject({
+    name: "Cross cutting",
+    slugPrefix: "cross",
+    repositoryUrl: "https://example.invalid/cross.git",
+    ticket: { title: "Cross cutting ticket", state: "ready" },
+  }));
 });
 
 test.afterEach(async () => {
-  await deleteKabiroProject(projectID, database);
-  await database?.client.end();
+  await session?.dispose();
 });
 
 test("the tab title, icon and project selector name follow the open workspace", async ({

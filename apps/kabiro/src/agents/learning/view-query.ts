@@ -22,7 +22,14 @@ import {
   learningProposal as proposalRecord,
   usageOperation,
 } from "#db/schema";
-import { learningProposal, learningTarget, learningView } from "#domain/learning";
+import {
+  type LearningView,
+  learningEdit,
+  learningProposal,
+  learningResult,
+  learningTarget,
+  learningVerdictCase,
+} from "#domain/learning";
 import { CommandError } from "../../shared/command-error";
 import {
   caseVisibility,
@@ -36,9 +43,9 @@ import {
   readLearningReviewInput,
   resolveLearningRights,
   reviewVisibility,
-  tryAuthorizeTarget,
+  tryAuthorizeTargets,
 } from "./support";
-import { learningEditDigest } from "./targets";
+import { learningEditDigest, learningTargetKey } from "./targets";
 
 type ViewDrizzle = ReturnType<typeof drizzleTransaction>;
 
@@ -372,52 +379,72 @@ export async function loadLearningView(
           .orderBy(desc(learningReview.createdAt))
       : [];
 
-  const [proposalViews, applicationViews, resolvedReviews] = await Promise.all([
+  const parsedProposals = proposals.map((row) => ({
+    row,
+    content: learningProposal.parse(row.content),
+  }));
+  const parsedApplications = applications.map((row) => ({
+    row,
+    target: learningTarget.parse(row.target),
+  }));
+  const authByKey = await tryAuthorizeTargets(
+    database,
+    targets,
+    [
+      ...parsedProposals.flatMap(({ content }) => (content.edit ? [content.edit.target] : [])),
+      ...parsedApplications.map(({ target }) => target),
+    ],
+    userId,
+    projectId,
+  );
+
+  const proposalViews = parsedProposals.map(({ row, content }) => {
+    const auth = content.edit
+      ? (authByKey.get(learningTargetKey(content.edit.target)) ?? null)
+      : null;
+    const scope = auth?.ok ? auth.scope : null;
+    return {
+      ...row,
+      content,
+      private: Boolean(row.private),
+      editDigest: content.edit ? learningEditDigest(content.edit) : null,
+      canApply: auth?.ok ?? false,
+      applyBlockedReason: auth && !auth.ok ? auth.reason : null,
+      targetScope: scope,
+      targetLabel: auth?.ok ? auth.label : null,
+      requiresPrivateRelease: Boolean(row.private && scope && scope !== "personal"),
+    };
+  });
+
+  const [applicationViews, resolvedReviews] = await Promise.all([
     Promise.all(
-      proposals.map(async (row) => {
-        const content = learningProposal.parse(row.content);
-        const auth =
-          content.edit && projectId
-            ? await tryAuthorizeTarget(database, targets, content.edit.target, userId, projectId)
-            : null;
-        const scope = auth?.ok ? auth.scope : null;
-        return {
-          ...row,
-          editDigest: content.edit ? learningEditDigest(content.edit) : null,
-          canApply: auth?.ok ?? false,
-          applyBlockedReason: auth && !auth.ok ? auth.reason : null,
-          targetScope: scope,
-          targetLabel: auth?.ok ? auth.label : null,
-          requiresPrivateRelease: Boolean(row.private && scope && scope !== "personal"),
-        };
-      }),
-    ),
-    Promise.all(
-      applications.map(async (row) => {
-        const auth = projectId
-          ? await tryAuthorizeTarget(
-              database,
-              targets,
-              learningTarget.parse(row.target),
-              userId,
-              projectId,
-            )
-          : null;
-        const sub = row.subsequent as {
-          sampled: number;
-          reviewed: number;
-          problems: number;
-          cases: Array<{ source: unknown; reviewId: string | null; verdict: unknown }>;
-        };
+      parsedApplications.map(async ({ row, target }) => {
+        const auth = authByKey.get(learningTargetKey(target)) ?? null;
+        const sub = row.subsequent as
+          | {
+              sampled: number;
+              reviewed: number;
+              problems: number;
+              cases: Array<{ source: unknown; reviewId: string | null; verdict: unknown }>;
+            }
+          | undefined;
         const cases = await Promise.all(
-          (sub?.cases ?? []).map(async (i) => ({
-            ...i,
+          (sub?.cases ?? []).slice(0, 3).map(async (i) => ({
+            reviewId: i.reviewId,
             source: await readLearningCaseSnapshot(i.source),
+            verdict: i.verdict ? learningVerdictCase.parse(i.verdict) : null,
           })),
         );
         return {
           ...row,
-          subsequent: { ...sub, cases },
+          target,
+          edit: learningEdit.parse(row.edit),
+          subsequent: {
+            sampled: sub?.sampled ?? 0,
+            reviewed: sub?.reviewed ?? 0,
+            problems: sub?.problems ?? 0,
+            cases,
+          },
           canRevert: Boolean(auth?.ok && row.state === "applied"),
           targetLabel: auth?.ok ? auth.label : null,
           targetScope: auth?.ok ? auth.scope : null,
@@ -430,6 +457,7 @@ export async function loadLearningView(
       [...initialReviews, ...extraReviews].map(async (row) => ({
         ...row,
         kind: "work" as const,
+        result: row.result ? learningResult.parse(row.result) : null,
         cases: await readLearningReviewInput(row.cases),
         createdAt: new Date(row.createdAt).toISOString(),
         completedAt: row.completedAt ? new Date(row.completedAt).toISOString() : null,
@@ -447,7 +475,7 @@ export async function loadLearningView(
   const policies = policyRow?.learningPolicy;
   const policy = policies?.[ownerId ?? "project"];
   const parentEnabled = policies?.["project"]?.enabled ?? true;
-  return learningView.parse({
+  return {
     projectId,
     scope: personal ? "personal" : "project",
     detailScope: !projectId ? "kabiro" : permitted.ownUsage ? "own" : "project",
@@ -460,5 +488,5 @@ export async function loadLearningView(
     reviews: resolvedReviews,
     proposals: proposalViews,
     applications: applicationViews,
-  });
+  } satisfies LearningView;
 }

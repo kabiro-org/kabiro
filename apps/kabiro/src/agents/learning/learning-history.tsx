@@ -1,102 +1,71 @@
 import { createSignal, For, Show } from "solid-js";
 import type { LearningView } from "#domain/learning";
-import { formatDateTime, formatNumber, formatPlural, t } from "../../app/i18n/client";
+import {
+  formatDateTime,
+  formatNumber,
+  formatPlural,
+  type TranslationKey,
+  t,
+} from "../../app/i18n/client";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
-import { targetKindLabel } from "./learning-proposals";
+import { lookupLabel, targetKindLabel } from "./learning-proposals";
 
 type Application = LearningView["applications"][number];
 type Review = LearningView["reviews"][number];
 
-function reviewStateLabel(state: string): string {
-  switch (state) {
-    case "running":
-      return t("knowledge.learningReviewStateRunning");
-    case "completed":
-      return t("knowledge.learningReviewStateCompleted");
-    case "failed":
-      return t("knowledge.learningReviewStateFailed");
-    case "uncertain":
-      return t("knowledge.learningReviewStateUncertain");
-    default:
-      return state;
-  }
-}
+const REVIEW_STATE_LABELS: Record<string, TranslationKey> = {
+  running: "common.chatActivityRunning",
+  completed: "common.chatActivityGroupCompleted",
+  failed: "common.chatActivityFailed",
+  uncertain: "knowledge.learningReviewStateUncertain",
+};
 
-function activityLabel(activity: string): string {
-  switch (activity) {
-    case "research":
-      return t("knowledge.learningActivityResearch");
-    case "requirements":
-      return t("knowledge.learningActivityRequirements");
-    case "coding":
-      return t("knowledge.learningActivityCoding");
-    case "wiki":
-      return t("knowledge.learningActivityWiki");
-    case "setup":
-      return t("knowledge.learningActivitySetup");
-    case "input":
-      return t("knowledge.learningActivityInput");
-    case "project-message":
-      return t("knowledge.learningActivityProjectMessage");
-    case "project-answer":
-      return t("knowledge.learningActivityProjectAnswer");
-    case "change-start":
-      return t("knowledge.learningActivityChangeStart");
-    case "change-prompt":
-      return t("knowledge.learningActivityChangePrompt");
-    case "change-repair":
-      return t("knowledge.learningActivityChangeRepair");
-    case "change-review":
-      return t("knowledge.learningActivityChangeReview");
-    default:
-      return activity;
-  }
-}
+const ACTIVITY_LABELS: Record<string, TranslationKey> = {
+  research: "common.research",
+  requirements: "common.requirements",
+  coding: "common.coding",
+  wiki: "common.wiki",
+  setup: "knowledge.learningActivitySetup",
+  input: "knowledge.learningTargetInput",
+  "project-message": "knowledge.learningActivityProjectMessage",
+  "project-answer": "knowledge.learningActivityProjectAnswer",
+  "change-start": "knowledge.learningActivityChangeStart",
+  "change-prompt": "knowledge.learningActivityChangePrompt",
+  "change-repair": "knowledge.learningActivityChangeRepair",
+  "change-review": "knowledge.learningActivityChangeReview",
+};
 
-function outcomeLabel(outcome: string): string {
-  switch (outcome) {
-    case "completed":
-      return t("knowledge.learningOutcomeCompleted");
-    case "failed":
-      return t("knowledge.learningOutcomeFailed");
-    case "interrupted":
-      return t("knowledge.learningOutcomeInterrupted");
-    case "unknown":
-      return t("knowledge.learningUnknown");
-    default:
-      return outcome;
-  }
-}
+const OUTCOME_LABELS: Record<string, TranslationKey> = {
+  completed: "common.chatActivityGroupCompleted",
+  failed: "common.chatActivityFailed",
+  interrupted: "common.chatActivityInterrupted",
+  unknown: "common.unknown",
+};
 
-function fulfillmentLabel(fulfillment: string | undefined): string {
-  switch (fulfillment) {
-    case "supported":
-      return t("knowledge.learningSupported");
-    case "problem":
-      return t("knowledge.learningProblem");
-    case "unknown":
-      return t("knowledge.learningInsufficientEvidence");
-    default:
-      return t("knowledge.learningNotReviewed");
-  }
-}
+const FULFILLMENT_LABELS: Record<string, TranslationKey> = {
+  supported: "knowledge.learningSupported",
+  problem: "knowledge.learningProblem",
+  unknown: "knowledge.learningInsufficientEvidence",
+};
 
-function evidenceKindLabel(kind: string): string {
-  switch (kind) {
-    case "task":
-      return t("knowledge.learningEvidenceKindTask");
-    case "outcome":
-      return t("knowledge.learningEvidenceKindOutcome");
-    case "artifact":
-      return t("knowledge.learningEvidenceKindArtifact");
-    case "feedback":
-      return t("knowledge.learningEvidenceKindFeedback");
-    case "configuration":
-      return t("knowledge.learningEvidenceKindConfiguration");
-    default:
-      return kind;
-  }
-}
+const EVIDENCE_KIND_LABELS: Record<string, TranslationKey> = {
+  task: "common.task",
+  outcome: "common.outcome",
+  artifact: "knowledge.learningEvidenceKindArtifact",
+  feedback: "common.feedback",
+  configuration: "knowledge.learningEvidenceKindConfiguration",
+};
+
+const APPLICATION_SCOPE_LABELS: Record<string, TranslationKey> = {
+  system: "common.brandName",
+  personal: "common.personal",
+  project: "common.project",
+};
+
+const VERIFICATION_LABELS: Record<string, TranslationKey> = {
+  supported: "knowledge.learningVerificationSupported",
+  problem: "knowledge.learningVerificationProblem",
+};
 
 const WORK_NOTE_CLASS =
   "work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted";
@@ -142,14 +111,11 @@ function AppliedImprovements(props: {
                 </div>
                 <p class={WORK_NOTE_CLASS}>
                   {t("knowledge.learningAppliedMeta", {
-                    scope:
-                      application.targetScope === "system"
-                        ? t("knowledge.learningScopeKabiro")
-                        : application.targetScope === "personal"
-                          ? t("knowledge.learningScopePersonal")
-                          : application.targetScope === "project"
-                            ? t("knowledge.learningScopeProject")
-                            : t("knowledge.learningScopeExact"),
+                    scope: lookupLabel(
+                      APPLICATION_SCOPE_LABELS,
+                      application.targetScope,
+                      "knowledge.learningScopeExact",
+                    ),
                     kind: targetKindLabel(application.target.kind),
                     label: application.targetLabel ?? t("knowledge.learningResourceLabel"),
                     version: application.appliedVersion,
@@ -248,9 +214,13 @@ function AppliedImprovements(props: {
                       {(use) => (
                         <article class={WORK_EVIDENCE_CASE_CLASS}>
                           <h5>
-                            {activityLabel(use.source.activity)} ·{" "}
-                            {fulfillmentLabel(use.verdict?.fulfillment)} ·{" "}
-                            <code>{use.source.id}</code>
+                            {lookupLabel(ACTIVITY_LABELS, use.source.activity)} ·{" "}
+                            {lookupLabel(
+                              FULFILLMENT_LABELS,
+                              use.verdict?.fulfillment,
+                              "knowledge.learningNotReviewed",
+                            )}{" "}
+                            · <code>{use.source.id}</code>
                           </h5>
                           <p>{use.verdict?.explanation ?? t("knowledge.learningNoVerdictYet")}</p>
                           <Show when={use.reviewId}>
@@ -262,7 +232,7 @@ function AppliedImprovements(props: {
                             {(source) => (
                               <section>
                                 <p class={WORK_NOTE_CLASS}>
-                                  {evidenceKindLabel(source.kind)} · {source.id}
+                                  {lookupLabel(EVIDENCE_KIND_LABELS, source.kind)} · {source.id}
                                   {source.truncated ? ` · ${t("knowledge.learningExcerpt")}` : ""}
                                 </p>
                                 <pre>{source.body}</pre>
@@ -359,7 +329,7 @@ export function LearningEvidenceDetails(props: {
                       )}
                     </strong>
                     <small>
-                      {reviewStateLabel(review.state)} · {review.modelId} ·{" "}
+                      {lookupLabel(REVIEW_STATE_LABELS, review.state)} · {review.modelId} ·{" "}
                       {formatDateTime(review.createdAt)}
                     </small>
                   </div>
@@ -393,15 +363,21 @@ export function LearningEvidenceDetails(props: {
                   {(result) => (
                     <div class="work-case-result my-3 [&_p]:mb-2 [&_p]:leading-[var(--leading-body)]">
                       <p>
-                        <strong>{fulfillmentLabel(result.fulfillment)}</strong> ·{" "}
-                        {result.explanation}
+                        <strong>
+                          {lookupLabel(
+                            FULFILLMENT_LABELS,
+                            result.fulfillment,
+                            "knowledge.learningNotReviewed",
+                          )}
+                        </strong>{" "}
+                        · {result.explanation}
                       </p>
                       <p class={WORK_NOTE_CLASS}>
-                        {result.verification === "supported"
-                          ? t("knowledge.learningVerificationSupported")
-                          : result.verification === "problem"
-                            ? t("knowledge.learningVerificationProblem")
-                            : t("knowledge.learningVerificationNotEstablished")}
+                        {lookupLabel(
+                          VERIFICATION_LABELS,
+                          result.verification,
+                          "knowledge.learningVerificationNotEstablished",
+                        )}
                       </p>
                       <code>{result.caseId}</code>
                     </div>
@@ -415,7 +391,8 @@ export function LearningEvidenceDetails(props: {
                       id={`work-case-${review().id}-${caseIndex()}`}
                     >
                       <h5>
-                        {activityLabel(item.activity)} · {outcomeLabel(item.outcome)}
+                        {lookupLabel(ACTIVITY_LABELS, item.activity)} ·{" "}
+                        {lookupLabel(OUTCOME_LABELS, item.outcome)}
                       </h5>
                       <code>{item.id}</code>
                       <For each={item.evidence}>
@@ -425,7 +402,7 @@ export function LearningEvidenceDetails(props: {
                             id={`work-evidence-${review().id}-${caseIndex()}-${evidenceIndex()}`}
                           >
                             <p class={WORK_NOTE_CLASS}>
-                              {evidenceKindLabel(evidence.kind)} · {evidence.id}
+                              {lookupLabel(EVIDENCE_KIND_LABELS, evidence.kind)} · {evidence.id}
                               {evidence.truncated ? ` · ${t("knowledge.learningShortened")}` : ""}
                             </p>
                             <pre>{evidence.body}</pre>

@@ -4,11 +4,18 @@ import type { createDatabase } from "#db/client";
 import { createAgentService } from "../../agents/agent/service";
 import { createConversationService } from "../../agents/orchestrator/service";
 import { createBootstrapService } from "../../app/bootstrap/service";
+import type { createChangeController } from "../../coding/change/controller";
+import type { createTicketDocumentController } from "../../coding/change/document";
 import { createTicketService } from "../../coding/change/service";
-import { createDeliveryService } from "../../coding/delivery/controller";
+import type { createTicketTrashController } from "../../coding/change/trash";
+import {
+  type createDeliveryController,
+  createDeliveryService,
+} from "../../coding/delivery/controller";
 import { createReviewService } from "../../coding/review/controller";
-import { createRuntimeService } from "../../coding/runtime/service";
-import { createWorkspaceService } from "../../coding/workspace/service";
+import { createRuntimeService } from "../../coding/runtime/api";
+import { createSystemTopologyController } from "../../coding/system-topology/controller";
+import { createWorkspaceService } from "../../coding/workspace/api";
 import { createMCPService } from "../../integrations/mcp/connections";
 import { createMonitoringService } from "../../integrations/monitoring/controller";
 import { createPlanningService } from "../../planning/board/service";
@@ -25,25 +32,20 @@ import {
   type wireProjectAgent,
   wireProjectAgentStudio,
 } from "./wiring-agents";
-import {
-  type wireCodingFoundation,
-  wireCodingSurfaces,
-  type wireDeliveryAndTrash,
-} from "./wiring-coding";
 import type { WiringHooks } from "./wiring-hooks";
 import { wireIntegrationSurfaces, type wireMonitoring } from "./wiring-integrations";
 import type { wireKnowledge, wireProjectLifecycle } from "./wiring-planning";
 import type { PlatformSubsystem, RuntimeSubsystem } from "./wiring-runtime";
 
-type ProductServices = Pick<
-  Awaited<ReturnType<typeof wireCodingFoundation>>,
-  "ticketDocuments" | "changeController"
-> &
-  ReturnType<typeof wireDeliveryAndTrash> & {
-    agentController: Awaited<ReturnType<typeof wireCodingAgent>>;
-    projectAgentController: Awaited<ReturnType<typeof wireProjectAgent>>;
-    knowledgeController: ReturnType<typeof wireKnowledge>;
-  } & Pick<Awaited<ReturnType<typeof wireMonitoring>>, "monitoringController"> &
+export type ProductServices = {
+  ticketDocuments: ReturnType<typeof createTicketDocumentController>;
+  changeController: ReturnType<typeof createChangeController>;
+  deliveryController: ReturnType<typeof createDeliveryController>;
+  ticketTrash: ReturnType<typeof createTicketTrashController>;
+  agentController: Awaited<ReturnType<typeof wireCodingAgent>>;
+  projectAgentController: Awaited<ReturnType<typeof wireProjectAgent>>;
+  knowledgeController: ReturnType<typeof wireKnowledge>;
+} & Pick<Awaited<ReturnType<typeof wireMonitoring>>, "monitoringController"> &
   Pick<
     Awaited<ReturnType<typeof wireProjectLifecycle>>,
     "projectService" | "setupReadiness" | "projectSetup" | "setupInspection"
@@ -91,8 +93,6 @@ type RevocableAgentVoiceLiveHandler = {
 export async function wireServerServices({
   config,
   database,
-  runtimeSecret,
-  planningCacheEpoch,
   platform,
   runtime,
   product,
@@ -100,8 +100,6 @@ export async function wireServerServices({
 }: {
   config: ServerConfig;
   database: ReturnType<typeof createDatabase>;
-  runtimeSecret: string;
-  planningCacheEpoch?: string;
   platform: PlatformSubsystem;
   runtime: RuntimeSubsystem;
   product: ProductServices;
@@ -118,11 +116,12 @@ export async function wireServerServices({
       runtime,
     });
 
-  const { systemTopologyController } = wireCodingSurfaces({
-    config,
+  const systemTopologyController = createSystemTopologyController({
     database,
-    platform,
-    runtime,
+    forge: platform.forgeClient,
+    forgeOwner: config.forge.owner,
+    mcpConnections: platform.mcpConnections,
+    runtimeHub: runtime.runtimeHub,
   });
 
   const ticketService = createTicketService({
@@ -159,12 +158,15 @@ export async function wireServerServices({
 
   const revocableAgentVoiceLive = agentVoiceLiveHandler as typeof agentVoiceLiveHandler &
     RevocableAgentVoiceLiveHandler;
-  const sweepVoiceStreams = async () => {
+  const sweepVoiceStreams = async (): Promise<boolean> => {
+    let checked = 0;
     await Promise.allSettled([
-      voiceStreamHandler.sweep((data) =>
-        runtime.isActiveSessionAuthorized(data.userID, data.sessionID),
-      ),
+      voiceStreamHandler.sweep((data) => {
+        checked++;
+        return runtime.isActiveSessionAuthorized(data.userID, data.sessionID);
+      }),
       revocableAgentVoiceLive?.sweep?.(async (data) => {
+        checked++;
         if (!(await runtime.isActiveSessionAuthorized(data.userID, data.sessionID))) return false;
         if (data.projectID && data.agentID) {
           const allowed = await agentVoiceLiveHandler.authorizeUpgrade(
@@ -177,19 +179,20 @@ export async function wireServerServices({
         return true;
       }),
     ]);
+    return checked > 0;
   };
   hooks?.registerVoiceRevocation((userID) => {
     voiceStreamHandler.revokeUser(userID);
     revocableAgentVoiceLive?.revokeUser?.(userID);
   });
-  hooks?.registerSessionInvalidation(sweepVoiceStreams);
+  hooks?.registerSessionInvalidation(async () => {
+    await sweepVoiceStreams();
+  });
 
   const buildDirectory = kabiroBuildDirectory();
   const bootstrapService = createBootstrapService({
     policy: () => platform.kabiroAuth.policy,
     preference: platform.uiPreferenceController.get,
-    signingKey: runtimeSecret,
-    ...(planningCacheEpoch ? { planningCacheEpoch } : {}),
     forgeOrigins: { browser: forgePublicOrigin, transport: forgeTransportOrigin },
     async modelAvailability() {
       return Boolean(
@@ -250,7 +253,6 @@ export async function wireServerServices({
       monitoring: createMonitoringService(product.monitoringController, platform.accessController),
       review: createReviewService({
         controller: runtime.visualReview,
-        access: platform.accessController,
         admit: (changeID, userID, tx, text, commandID) =>
           product.agentController.admitPromptIn(tx, changeID, userID, text, commandID),
         dispatchPending: (changeID) => product.agentController.dispatchPending(changeID),
@@ -259,7 +261,6 @@ export async function wireServerServices({
       workspaces: createWorkspaceService({
         sources: runtime.workspaceSources,
         editors: runtime.developerEditors,
-        revokeEditor: (userID) => runtime.developerIDEEdge.revokeUser(userID),
         personalCoding: runtime.personalCoding,
       }),
       knowledge: createKnowledgeService({

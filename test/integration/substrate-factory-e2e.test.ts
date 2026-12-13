@@ -1,31 +1,25 @@
 import { expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
 import { defaultExecutionPolicy } from "#domain/usage";
-import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { createBuildBrowserController } from "../../apps/kabiro/src/agents/agent/browser-controller";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createSubstrateBrowsers } from "../../apps/kabiro/src/coding/runtime/api";
 import {
   createDesktopVncHandler,
   type DesktopVncSocketData,
 } from "../../apps/kabiro/src/coding/runtime/desktop-vnc";
 import { createIdleCompute } from "../../apps/kabiro/src/coding/runtime/idle";
-import {
-  classifyWorkspaceProvisionPhase,
-  substrateInstallationConfiguration,
-} from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+import { classifyWorkspaceProvisionPhase } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import {
   computeAllocationIn,
   createUsagePolicy,
 } from "../../apps/kabiro/src/platform/usage/policy";
-import { substrateFixture } from "../fixtures/substrate";
-
-interface MockResource {
-  metadata: { name: string; atespace: string; uid: string; version: string; createTime: string };
-  resources?: { limits?: { cpuMillicores?: string; memoryBytes?: string } };
-  status?: { state: string; workerAssignment?: unknown };
-  [key: string]: unknown;
-}
+import { withOwnedResource } from "../fixtures/integration-helpers";
+import {
+  createMockBrowserSubstrateRpc,
+  type MockBrowserSubstrateResource,
+  prepareSubstrateBrowserRuntime,
+  substrateFixture,
+} from "../fixtures/substrate";
 
 type Harness = Awaited<ReturnType<typeof factoryHarness>>;
 
@@ -40,13 +34,10 @@ async function factoryHarness(
 ) {
   const f = await substrateFixture("a".repeat(40), "ticket");
   const sql = f.database.client;
-  const templates = new Map<string, MockResource>();
-  const actors = new Map<string, MockResource>();
-  const calls: Array<{ method: string; input: Record<string, unknown> }> = [];
-  const tweaks: {
-    before?: ((method: string, input: Record<string, unknown>) => Promise<void>) | undefined;
-    actorStateAfterResume?: ((name: string) => string | undefined) | undefined;
-  } = {};
+  const { rpc, templates, actors, calls, tweaks } = createMockBrowserSubstrateRpc(f, {
+    strictDelete: true,
+    validateCreateActor: true,
+  });
   await sql`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${f.userID}`;
   await sql`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
   const usage = createUsagePolicy(f.database);
@@ -57,142 +48,14 @@ async function factoryHarness(
       policy: options.preStartPolicy(),
     });
   }
-  const clock = async () => {
-    const [row] = await sql<{ at: string }[]>`SELECT clock_timestamp()::text AS at`;
-    return new Date(row?.at ?? Date.now()).toISOString();
-  };
-  const rpc = async (method: string, rawInput: unknown): Promise<unknown> => {
-    const input = (rawInput ?? {}) as Record<string, unknown>;
-    await tweaks.before?.(method, input);
-    calls.push({ method, input: structuredClone(input) });
-    const actorRef = input["actor"] as { name?: string; metadata?: { name?: string } } | undefined;
-    const tplRef = input["actorTemplate"] as
-      | { name?: string; metadata?: { name?: string } }
-      | undefined;
-    const name =
-      actorRef?.name ?? actorRef?.metadata?.name ?? tplRef?.name ?? tplRef?.metadata?.name ?? "";
-    if (method === "GetAtespace") return structuredClone(f.space);
-    if (method === "GetActorEgressPolicy") {
-      return {
-        metadata: {
-          name: "default",
-          atespace: f.atespace,
-          uid: uid(),
-          version: "1",
-          createTime: await clock(),
-        },
-        rules: [{ tlsPassthrough: { hostnames: ["kabiro.test"], ports: { numbers: [443] } } }],
-      };
-    }
-    if (method === "GetActorTemplate") {
-      const value =
-        templates.get(name) ?? (name === f.template.metadata.name ? f.template : undefined);
-      if (!value) throw new SubstrateRPCError("NotFound", `template ${name} absent`);
-      return structuredClone(value);
-    }
-    if (method === "CreateActorTemplate") {
-      const incoming = input["actorTemplate"] as Record<string, unknown>;
-      const meta = incoming["metadata"] as { name: string; atespace: string };
-      const created: MockResource = {
-        ...incoming,
-        metadata: { ...meta, uid: uid(), version: "1", createTime: await clock() },
-      };
-      templates.set(meta.name, created);
-      return structuredClone(created);
-    }
-    if (method === "DeleteActorTemplate" || method === "DeleteActor") {
-      const store = method === "DeleteActor" ? actors : templates;
-      const current = store.get(name);
-      const opts = input["options"] as { uid?: string; version?: string } | undefined;
-      if (
-        !current ||
-        opts?.uid !== current.metadata.uid ||
-        opts?.version !== current.metadata.version
-      )
-        throw new Error(`Strict ${method} preconditions failed for ${name}`);
-      store.delete(name);
-      return {};
-    }
-    if (method === "GetActor") {
-      const value = actors.get(name);
-      if (!value) throw new SubstrateRPCError("NotFound", `actor ${name} absent`);
-      return structuredClone(value);
-    }
-    if (method === "CreateActor") {
-      const incoming = input["actor"] as Record<string, unknown>;
-      if ("spec" in incoming || !incoming["actorTemplate"])
-        throw new Error('proto: unknown field "spec" or missing "actorTemplate" on CreateActor');
-      const meta = incoming["metadata"] as { name: string; atespace: string };
-      const created: MockResource = !/^(?:browser|preview-browser)-/.test(meta.name)
-        ? ((await f.createdActor()) as unknown as MockResource)
-        : {
-            ...incoming,
-            metadata: { ...meta, uid: uid(), version: "1", createTime: await clock() },
-            status: { state: "ACTOR_STATE_SUSPENDED" },
-          };
-      actors.set(meta.name, created);
-      return structuredClone(created);
-    }
-    if (method === "ResumeActor") {
-      const current = actors.get(name);
-      if (!current) throw new SubstrateRPCError("NotFound", `actor ${name} absent`);
-      current.metadata.version = String(Number(current.metadata.version) + 1);
-      current.status = {
-        state: tweaks.actorStateAfterResume?.(name) ?? "ACTOR_STATE_RUNNING",
-        workerAssignment: { sandboxRuntime: f.config.runtime },
-      };
-      return { actor: structuredClone(current) };
-    }
-    throw new Error(`Unexpected Substrate RPC: ${method}`);
-  };
   try {
-    await f.controller(rpc);
-    const [provision] = await sql<{ configuration: Record<string, unknown> }[]>`
-      SELECT provision_intent->'configuration' AS configuration FROM kabiro.runtime_attempt WHERE workspace_id=${f.workspaceID} AND provision_intent IS NOT NULL`;
-    if (!provision) throw new Error("Workspace provision missing");
-    const { projectID: _project, ...configuration } = provision.configuration;
-    const installation = substrateInstallationConfiguration(configuration);
-    const store = createAgentTurnStore(f.database);
-    const [approval] = await sql<{ revision: string }[]>`
-      SELECT ticket.approved_requirement_revision_id AS revision FROM kabiro.change change
-      JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id AND ticket.approved_requirement_revision_id=change.approved_requirement_revision_id WHERE change.id=${f.changeID}`;
-    if (!approval) throw new Error("Requirement approval missing");
-    const admitTurn = async (runtimeReady: boolean) => {
-      const { turn } = await store.admit(
-        {
-          kind: "change-start",
-          commandId: uid(),
-          projectId: f.projectID,
-          ticketId: f.ticketID,
-          changeId: f.changeID,
-          createdBy: f.userID,
-          conversationId: null,
-        },
-        {
-          mode: "build",
-          modelId: "factory-e2e-model",
-          skillRevisionIds: [],
-          requiredSkillRevisionIds: [],
-          conversationVersion: null,
-          requirementRevisionId: approval.revision,
-        },
-      );
-      const agentSessionID = `ses_e2e_${turn.id.replaceAll("-", "")}`;
-      await sql`UPDATE kabiro.agent_turn
-        SET coding_session_id=${agentSessionID},coding_prompt_id=${`msg_${turn.id.replaceAll("-", "")}`},coding_runtime_attempt_id=${runtimeReady ? f.attemptID : null},
-          meta=meta || jsonb_build_object('codingPromptText','Verify Factory App','codingBootstrap',true,'codingSessionTitle','Factory E2E','codingIntentCreatedAt',COALESCE(meta->>'codingIntentCreatedAt',now()::text))
-        WHERE id=${turn.id} AND change_id=${f.changeID}`;
-      const claimed = await store.claimPending(turn.id);
-      if (!claimed?.ownerToken) throw new Error("Turn lease missing");
-      if (runtimeReady) {
-        await sql`UPDATE kabiro.change SET
-          session_runtime_attempt_id=${f.attemptID},opencode_session_id=${agentSessionID},session_state='starting',session_created_by=COALESCE(session_created_by,${f.userID}),session_updated_at=now(),session_active_turn_id=${turn.id},
-          meta=meta || jsonb_build_object('sessionCreatedAt', COALESCE(meta->>'sessionCreatedAt', now()::text), 'sessionNativeSessionConfirmedAt', COALESCE(meta->>'sessionNativeSessionConfirmedAt', now()::text))
-          WHERE id=${f.changeID}`;
-        await store.beginDispatch(turn.id, claimed.ownerToken);
-      }
-      return { turn, ownerToken: claimed.ownerToken, agentSessionID };
-    };
+    const { installation, admitTurn, bindReadyTurn, wireHubAppInspection } =
+      await prepareSubstrateBrowserRuntime(f, rpc, {
+        modelId: "factory-e2e-model",
+        sessionPrefix: "ses_e2e",
+        promptText: "Verify Factory App",
+        sessionTitle: "Factory E2E",
+      });
     const initialTurn = await admitTurn(false);
     if (options.initialWorkspaceResumeState) {
       tweaks.actorStateAfterResume = (name) =>
@@ -202,31 +65,9 @@ async function factoryHarness(
     }
     await f.execution(rpc).start(f.userID);
     if (!options.initialWorkspaceResumeState) {
-      await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${f.attemptID}`;
-      await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${initialTurn.turn.id}`;
-      await sql`UPDATE kabiro.change SET
-        session_runtime_attempt_id=${f.attemptID},opencode_session_id=${initialTurn.agentSessionID},session_state='starting',session_created_by=${f.userID},session_updated_at=now(),session_active_turn_id=${initialTurn.turn.id},
-        meta=meta || jsonb_build_object('sessionCreatedAt', now()::text, 'sessionNativeSessionConfirmedAt', now()::text)
-        WHERE id=${f.changeID}`;
-      await store.beginDispatch(initialTurn.turn.id, initialTurn.ownerToken);
+      await bindReadyTurn(initialTurn.turn, initialTurn.ownerToken, initialTurn.agentSessionID);
     }
-    f.hub.hasAppChannel = (_attempt, name) => name === "app";
-    f.hub.parentOperation = async (_attempt, op, beforeSend) => {
-      await beforeSend?.(() => {});
-      const req = JSON.parse(String(op["data"]));
-      return {
-        data: JSON.stringify({
-          sessionId: req.sessionId,
-          turnId: req.turnId,
-          runtimeAttemptId: f.attemptID,
-          generation: 1,
-          app: req.call.arguments.app,
-          headCommit: "a".repeat(40),
-          workingTreeModified: false,
-          observedAt: new Date().toISOString(),
-        }),
-      };
-    };
+    wireHubAppInspection();
     let usedInitial = false;
     const openTurn = async () => {
       if (!usedInitial) {
@@ -304,9 +145,9 @@ async function factoryHarness(
         calls.find(
           (c) =>
             c.method === "CreateActorTemplate" &&
-            (c.input["actorTemplate"] as MockResource).metadata.name ===
+            (c.input["actorTemplate"] as MockBrowserSubstrateResource).metadata.name ===
               `${prefix}-${id.replaceAll("-", "")}`,
-        )?.input["actorTemplate"] as MockResource | undefined
+        )?.input["actorTemplate"] as MockBrowserSubstrateResource | undefined
       )?.resources?.limits;
     return {
       ...f,
@@ -337,15 +178,7 @@ const run = (
   name: string,
   fn: (h: Harness) => Promise<void>,
   opts?: Parameters<typeof factoryHarness>[0],
-) =>
-  test(name, async () => {
-    const h = await factoryHarness(opts);
-    try {
-      await fn(h);
-    } finally {
-      await h.dispose();
-    }
-  }, 30_000);
+) => test(name, () => withOwnedResource(() => factoryHarness(opts), fn), 30_000);
 
 run(
   "Pattern 1 E2E: Project compute tier sizes Workspace, QA Browser, and Preview Desktop Actors end-to-end",

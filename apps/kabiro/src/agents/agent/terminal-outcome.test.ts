@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { startLeaseRenewal } from "../turn-authority/api";
 import {
   captureTerminalOutcome,
   readTerminalOutcome,
@@ -101,4 +102,32 @@ test("checkpoint binds evidence without transcript, survives cleanup/reordering,
   expect(() => readTerminalOutcome(cp, { ...input, attemptID: crypto.randomUUID() })).toThrow(
     "does not match",
   );
+});
+
+test("startLeaseRenewal coalesces overlapping renewals, respects shouldSkip, forwards errors, and awaits stop", async () => {
+  let calls = 0;
+  let skipped = false;
+  const errors: unknown[] = [];
+  const gate = Promise.withResolvers<void>();
+  const stop = startLeaseRenewal({
+    intervalMS: 10,
+    shouldSkip: () => skipped,
+    onError: (cause) => errors.push(cause),
+    renew: async () => {
+      calls += 1;
+      if (calls === 1) await gate.promise;
+      if (calls === 2) throw new Error("renew-failed");
+    },
+  });
+  await Bun.sleep(35);
+  expect(calls).toBe(1);
+  gate.resolve();
+  await Bun.sleep(30);
+  expect(calls).toBeGreaterThanOrEqual(2);
+  expect(errors.map((e) => (e instanceof Error ? e.message : String(e)))).toEqual(["renew-failed"]);
+  skipped = true;
+  const beforeSkip = calls;
+  await Bun.sleep(25);
+  expect(calls).toBe(beforeSkip);
+  await stop();
 });

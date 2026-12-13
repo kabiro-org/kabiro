@@ -18,12 +18,17 @@ import { createCodingContexts } from "./conversation-contexts";
 import {
   extractOpenCodeTodos,
   navigationMessages,
-  projectMessages,
+  type projectMessages,
   readOpenCodePageMessages,
 } from "./message-projection";
 import { bounded } from "./native-errors";
 import { readOpenCodeWorkspace } from "./opencode-adapter";
 import { observeOpenCodeUsage } from "./opencode-helpers";
+import {
+  listOpenCodeSessionMessages,
+  parseArchivedSessionFields,
+  readTurnPromptInputs,
+} from "./session-archive";
 import { readTurnObservation } from "./turn-observation";
 
 const ZOD_FAILURE_REPLACEMENT =
@@ -176,16 +181,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
         (contextID === undefined ? item.original : item.id === contextID),
     );
     if (!match?.changeId) return;
-    const archived = await readArchivedSession(match.archivedSession);
-    const currentID =
-      typeof archived?.["opencode_session_id"] === "string"
-        ? archived["opencode_session_id"]
-        : null;
-    const confirmed =
-      archived?.["native_session_confirmed_at"] != null ||
-      archived?.["implementation_session_confirmed_at"] != null;
-    const originalAttemptID =
-      typeof archived?.["runtime_attempt_id"] === "string" ? archived["runtime_attempt_id"] : null;
+    const archived = parseArchivedSessionFields(await readArchivedSession(match.archivedSession));
     const original = alias(runtimeAttempt, "original");
     const current = alias(runtimeAttempt, "current");
     const [resolved] = await database.db
@@ -196,7 +192,9 @@ export function createAgentViews(deps: AgentViewsDeps) {
       .from(changeTable)
       .leftJoin(
         original,
-        originalAttemptID ? eq(original.id, originalAttemptID) : expression<boolean>`false`,
+        archived.runtimeAttemptID
+          ? eq(original.id, archived.runtimeAttemptID)
+          : expression<boolean>`false`,
       )
       .leftJoin(
         current,
@@ -210,50 +208,28 @@ export function createAgentViews(deps: AgentViewsDeps) {
       .where(eq(changeTable.id, match.changeId))
       .limit(1);
     if (!resolved) return;
-    const context = {
+    if (!archived.confirmed) return { messages: [], messagesAvailable: true };
+    if (!resolved.attemptID || !hub.connected(resolved.attemptID))
+      return archives.retainedMessages(match.id).catch(() => undefined);
+    const promptInputs = await readTurnPromptInputs(database, {
       changeID: resolved.changeID,
-      id: match.id,
-      original: match.original,
-      nativeID: match.nativeSessionId,
-      currentID,
-      confirmed,
-      attemptID: resolved.attemptID,
-    };
-    if (!context.confirmed) return { messages: [], messagesAvailable: true };
-    if (!context.attemptID || !hub.connected(context.attemptID))
-      return archives.retainedMessages(context.id).catch(() => undefined);
-    const intents = await database.db
-      .select({
-        promptID: expression<string>`${agentTurn.codingPromptId}`,
-        text: expression<
-          string | null
-        >`CASE WHEN ${agentTurn.input}->>'kind'='change-start' THEN NULL ELSE ${agentTurn.input}->>'text' END`,
-      })
-      .from(agentTurn)
-      .where(
-        and(
-          eq(agentTurn.changeId, context.changeID),
-          isNotNull(agentTurn.codingPromptId),
-          expression`${agentTurn.input}->>'contextId' IS NOT DISTINCT FROM ${context.original ? null : context.id}::text`,
-        ),
-      );
+      contextID: match.original ? null : match.id,
+    });
     try {
-      const client = opencode(hub, context.attemptID);
+      const client = opencode(hub, resolved.attemptID);
+      const sessionIDs = [
+        ...new Set(
+          [match.nativeSessionId, archived.opencodeSessionID].filter((id): id is string =>
+            Boolean(id),
+          ),
+        ),
+      ];
       const messages = (
         await Promise.all(
-          [
-            ...new Set(
-              [context.nativeID, context.currentID].filter((id): id is string => Boolean(id)),
+          sessionIDs.map((sessionID) =>
+            listOpenCodeSessionMessages(client, sessionID, promptInputs).then(
+              (result) => result.messages,
             ),
-          ].map((sessionID) =>
-            client.message
-              .list({ sessionID, limit: 100 }, { signal: AbortSignal.timeout(2_000) })
-              .then((page) =>
-                projectMessages(
-                  page,
-                  new Map(intents.map((intent) => [intent.promptID, intent.text])),
-                ),
-              ),
           ),
         )
       ).flat();
@@ -264,7 +240,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
         messagesAvailable: true,
       };
     } catch {
-      return archives.retainedMessages(context.id).catch(() => undefined);
+      return archives.retainedMessages(match.id).catch(() => undefined);
     }
   }
 
@@ -385,56 +361,46 @@ export function createAgentViews(deps: AgentViewsDeps) {
     todos: AgentTodoItem[];
     messagesAvailable: boolean;
   }> {
-    const projectSessionPage = (
-      page: unknown,
-      sessionID: string,
-      checkoutDirectory: string | undefined,
-    ) =>
-      projectMessages(
-        page,
-        new Map(
-          intents
-            .filter((intent) => intent.sessionID === sessionID)
-            .map((intent) => [intent.promptID, intent.bootstrap ? null : intent.text]),
-        ),
-        checkoutDirectory,
+    const promptInputsFor = (sessionID: string) =>
+      new Map(
+        intents
+          .filter((intent) => intent.sessionID === sessionID)
+          .map((intent) => [intent.promptID, intent.bootstrap ? null : intent.text]),
       );
     try {
       const client = opencode(hub, activityAttemptID);
-      const page = await client.message.list(
-        { sessionID: session.sessionID, limit: 100 },
-        { signal: AbortSignal.timeout(2_000) },
+      const primary = await listOpenCodeSessionMessages(
+        client,
+        session.sessionID,
+        promptInputsFor(session.sessionID),
+        includeNavigation
+          ? {
+              checkoutDirectory: () =>
+                readOpenCodeWorkspace(client)
+                  .then((workspace) => workspace.checkoutDirectory)
+                  .catch(() => undefined),
+            }
+          : undefined,
       );
-      const checkoutDirectory = includeNavigation
-        ? await readOpenCodeWorkspace(client)
-            .then((workspace) => workspace.checkoutDirectory)
-            .catch(() => undefined)
-        : undefined;
-      let messages = projectSessionPage(page, session.sessionID, checkoutDirectory);
-      let todos = extractOpenCodeTodos(page);
+      const checkoutDirectory = primary.checkoutDirectory;
+      let messages = primary.messages;
+      let todos = extractOpenCodeTodos(primary.page);
       if (
         session.implementationSessionConfirmed &&
         session.implementationSessionID &&
         session.implementationSessionID !== session.sessionID
       ) {
-        const implementationPage = await client.message
-          .list(
-            { sessionID: session.implementationSessionID, limit: 100 },
-            { signal: AbortSignal.timeout(2_000) },
-          )
-          .catch(() => null);
-        if (implementationPage) {
-          messages = [
-            ...projectSessionPage(
-              implementationPage,
-              session.implementationSessionID,
-              checkoutDirectory,
-            ),
-            ...messages,
-          ].sort((a, b) => a.at - b.at);
+        const implementation = await listOpenCodeSessionMessages(
+          client,
+          session.implementationSessionID,
+          promptInputsFor(session.implementationSessionID),
+          { ...(checkoutDirectory !== undefined ? { checkoutDirectory } : {}) },
+        ).catch(() => null);
+        if (implementation) {
+          messages = [...implementation.messages, ...messages].sort((a, b) => a.at - b.at);
           todos = extractOpenCodeTodos([
-            ...readOpenCodePageMessages(implementationPage),
-            ...readOpenCodePageMessages(page),
+            ...readOpenCodePageMessages(implementation.page),
+            ...readOpenCodePageMessages(primary.page),
           ]);
         }
       }
@@ -442,7 +408,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
         const intent = intents.find(
           (item) => item.sessionID === session.sessionID && item.turnID === turn.id,
         );
-        if (intent) turn.usage = observeOpenCodeUsage(page.data, intent.promptID);
+        if (intent) turn.usage = observeOpenCodeUsage(primary.page.data, intent.promptID);
       }
       return { messages, todos, messagesAvailable: true };
     } catch {

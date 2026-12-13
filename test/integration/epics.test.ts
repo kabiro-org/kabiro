@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/api";
+import { seedProjectGraph, withOwnedResource } from "../fixtures/integration-helpers";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 const administrator = "01994a7d-0000-7000-8000-000000000001";
-const uid = () => crypto.randomUUID();
 
 async function withEpicFixture<T>(
   run: (f: {
@@ -18,154 +18,160 @@ async function withEpicFixture<T>(
     assign: (ticketId: string, epicId: string | null, expectedVersion: number) => Promise<unknown>;
   }) => Promise<T>,
 ) {
-  const process = await kabiroProcess();
-  const database = process.connect();
-  try {
-    await process.start();
-    const projectId = uid(),
-      otherProjectId = uid(),
-      userId = uid();
-    await database.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES (${userId},'Owned Epic Developer',${`epic-${userId}@kabiro.local`},true)`;
-    for (const id of [projectId, otherProjectId])
-      await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-        VALUES (${id},${`epic-${id}`},'Owned Epic Project','https://example.invalid/epics.git','main','.kabiro/actor-template.json',${administrator})`;
-    await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES (${projectId},${userId},'developer',${administrator})`;
-    const planning = createPlanningService(database);
-    return await run({
-      database,
-      planning,
-      userId,
-      projectId,
-      otherProjectId,
-      async create(title, parentId = null, targetProjectId = projectId) {
-        const id = uid();
-        await planning.createEpic(userId, {
-          id,
-          projectId: targetProjectId,
-          title,
-          description: "",
-          parentId,
-        });
-        return id;
-      },
-      move: (epicId, parentId, expectedVersion = 1) =>
-        planning.updateEpic(userId, { projectId, epicId, expectedVersion, parentId }),
-      assign: (ticketId, epicId, expectedVersion) =>
-        planning.assignTicketEpic(userId, { projectId, ticketId, epicId, expectedVersion }),
-    });
-  } finally {
-    await database.client.end();
-    await process.dispose();
-  }
+  return withOwnedResource(kabiroProcess, async (proc) => {
+    const database = proc.connect();
+    try {
+      await proc.start();
+      const { userId, projectId } = await seedProjectGraph(database.client, {
+        userName: "Owned Epic Developer",
+        projectName: "Owned Epic Project",
+        membership: { role: "developer", manageProject: false, updatedBy: administrator },
+      });
+      const { projectId: otherProjectId } = await seedProjectGraph(database.client, {
+        existingUserId: administrator,
+        projectName: "Owned Epic Project",
+        membership: false,
+      });
+      const planning = createPlanningService(database);
+      return await run({
+        database,
+        planning,
+        userId,
+        projectId,
+        otherProjectId,
+        async create(title, parentId = null, targetProjectId = projectId) {
+          const id = crypto.randomUUID();
+          await planning.createEpic(userId, {
+            id,
+            projectId: targetProjectId,
+            title,
+            description: "",
+            parentId,
+          });
+          return id;
+        },
+        move: (epicId, parentId, expectedVersion = 1) =>
+          planning.updateEpic(userId, { projectId, epicId, expectedVersion, parentId }),
+        assign: (ticketId, epicId, expectedVersion) =>
+          planning.assignTicketEpic(userId, { projectId, ticketId, epicId, expectedVersion }),
+      });
+    } finally {
+      await database.client.end();
+    }
+  });
 }
 
-test("Epic planning enforces Project scope, immutable approvals, membership and version conflicts", async () => {
-  await withEpicFixture(
-    async ({ planning, userId, database, projectId, otherProjectId, create, move, assign }) => {
-      const root = await create("Release");
-      const child = await create("Onboarding", root);
-      const otherRoot = await create("Other group");
-      const ticketId = uid();
-      await planning.createTicket(userId, {
-        id: ticketId,
-        projectId,
-        title: "Deliver onboarding",
-        description: "",
-      });
-      const content = JSON.stringify({ summary: "Keep the approved onboarding intent" });
-      const revisionId = uid();
-      await database.client`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
-      VALUES (${revisionId},${ticketId},'requirement',1,${content},${createHash("sha256").update(content).digest("hex")},${userId})`;
-      await database.client`UPDATE kabiro.ticket
-      SET approved_requirement_revision_id=${revisionId},requirement_approved_by=${userId},requirement_approved_at=now()
-      WHERE id=${ticketId}`;
-      await assign(ticketId, child, 1);
-      await move(child, otherRoot);
-      const [membership] = await database.client<
-        Array<{ epicId: string; state: string; version: number }>
-      >`
-      SELECT epic_id AS "epicId",state,version::float8 AS version FROM kabiro.ticket WHERE id=${ticketId}`;
-      expect(membership).toEqual({ epicId: child, state: "inbox", version: 2 });
-      const [revision] = await database.client<Array<{ content: string; revisionId: string }>>`
-      SELECT canonical_content AS content,ticket.approved_requirement_revision_id AS "revisionId"
-      FROM kabiro.ticket_revision revision JOIN kabiro.ticket ticket ON ticket.approved_requirement_revision_id=revision.id
-      WHERE revision.id=${revisionId} AND revision.kind='requirement'`;
-      expect(revision).toEqual({ content, revisionId });
+test(
+  "Epic planning enforces Project scope, immutable approvals, membership and version conflicts",
+  () =>
+    withEpicFixture(
+      async ({ planning, userId, database, projectId, otherProjectId, create, move, assign }) => {
+        const root = await create("Release");
+        const child = await create("Onboarding", root);
+        const otherRoot = await create("Other group");
+        const ticketId = crypto.randomUUID();
+        await planning.createTicket(userId, {
+          id: ticketId,
+          projectId,
+          title: "Deliver onboarding",
+          description: "",
+        });
+        const content = JSON.stringify({ summary: "Keep the approved onboarding intent" });
+        const revisionId = crypto.randomUUID();
+        await database.client`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
+        VALUES (${revisionId},${ticketId},'requirement',1,${content},${createHash("sha256").update(content).digest("hex")},${userId})`;
+        await database.client`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revisionId},requirement_approved_by=${userId},requirement_approved_at=now() WHERE id=${ticketId}`;
+        await assign(ticketId, child, 1);
+        await move(child, otherRoot);
+        const [membership] = await database.client<
+          Array<{ epicId: string; state: string; version: number }>
+        >`SELECT epic_id AS "epicId",state,version::float8 AS version FROM kabiro.ticket WHERE id=${ticketId}`;
+        expect(membership).toEqual({ epicId: child, state: "inbox", version: 2 });
+        const [revision] = await database.client<Array<{ content: string; revisionId: string }>>`
+        SELECT canonical_content AS content,ticket.approved_requirement_revision_id AS "revisionId"
+        FROM kabiro.ticket_revision revision JOIN kabiro.ticket ticket ON ticket.approved_requirement_revision_id=revision.id
+        WHERE revision.id=${revisionId} AND revision.kind='requirement'`;
+        expect(revision).toEqual({ content, revisionId });
+        expect(
+          (await planning.getProjectBoard(userId, projectId)).epics.map((e) => e.id).sort(),
+        ).toEqual([root, child, otherRoot].sort());
+
+        await expect(move(child, null)).rejects.toThrow("Epic version conflict");
+        await move(child, null, 2);
+        await expect(assign(ticketId, null, 1)).rejects.toThrow("Ticket version conflict");
+        await assign(ticketId, null, 2);
+        const [unassigned] = await database.client<
+          Array<{ epic_id: string | null; state: string }>
+        >`SELECT epic_id,state FROM kabiro.ticket WHERE id=${ticketId}`;
+        expect(unassigned).toEqual({ epic_id: null, state: "inbox" });
+
+        const foreign = crypto.randomUUID();
+        await database.client`INSERT INTO kabiro.epic(id,project_id,title,created_by) VALUES (${foreign},${otherProjectId},'Private Epic',${administrator})`;
+        await expect(planning.getProjectBoard(userId, otherProjectId)).rejects.toThrow(
+          "Project not found",
+        );
+        await expect(create("Cross-Project", foreign)).rejects.toThrow("Parent Epic not found");
+        await expect(move(root, foreign)).rejects.toThrow("Parent Epic not found");
+        await expect(assign(ticketId, foreign, 3)).rejects.toThrow("Epic not found");
+        await expect(create("Denied", null, otherProjectId)).rejects.toThrow("Project not found");
+
+        await database.client`DELETE FROM kabiro.project_membership WHERE project_id=${projectId} AND user_id=${userId}`;
+        for (const op of [
+          () => planning.getProjectBoard(userId, projectId),
+          () => create("Revoked"),
+          () => move(root, null),
+          () => assign(ticketId, root, 3),
+        ])
+          await expect(op()).rejects.toThrow("Project not found");
+      },
+    ),
+  30_000,
+);
+
+test(
+  "concurrent Epic moves and direct database writes cannot create hierarchy cycles",
+  () =>
+    withEpicFixture(async ({ database, projectId, otherProjectId, create, move }) => {
+      const root = await create("Root");
+      const child = await create("Child", root);
+      const leaf = await create("Leaf", child);
+      await expect(move(root, leaf)).rejects.toThrow();
+      await expect(move(root, root)).rejects.toThrow();
       expect(
-        (await planning.getProjectBoard(userId, projectId)).epics.map((e) => e.id).sort(),
-      ).toEqual([root, child, otherRoot].sort());
+        (
+          await database.client<
+            Array<{ parent_id: string | null }>
+          >`SELECT parent_id FROM kabiro.epic WHERE id=${root}`
+        )[0]?.parent_id,
+      ).toBeNull();
 
-      await expect(move(child, null)).rejects.toThrow("Epic version conflict");
-      await move(child, null, 2);
-      await expect(assign(ticketId, null, 1)).rejects.toThrow("Ticket version conflict");
-      await assign(ticketId, null, 2);
-      const [unassigned] = await database.client<
-        Array<{ epic_id: string | null; state: string }>
-      >`SELECT epic_id,state FROM kabiro.ticket WHERE id=${ticketId}`;
-      expect(unassigned).toEqual({ epic_id: null, state: "inbox" });
+      const [first, second] = [await create("First"), await create("Second")];
+      const simultaneous = await Promise.allSettled([move(first, second), move(second, first)]);
+      expect(simultaneous.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+      const rows = await database.client<
+        Array<{ id: string; parent: string | null }>
+      >`SELECT id,parent_id AS parent FROM kabiro.epic WHERE id IN (${first},${second})`;
+      expect(rows.filter((r) => r.parent !== null)).toHaveLength(1);
 
-      const foreign = uid();
-      await database.client`INSERT INTO kabiro.epic(id,project_id,title,created_by) VALUES (${foreign},${otherProjectId},'Private Epic',${administrator})`;
-      await expect(planning.getProjectBoard(userId, otherProjectId)).rejects.toThrow(
-        "Project not found",
-      );
-      await expect(create("Cross-Project", foreign)).rejects.toThrow("Parent Epic not found");
-      await expect(move(root, foreign)).rejects.toThrow("Parent Epic not found");
-      await expect(assign(ticketId, foreign, 3)).rejects.toThrow("Epic not found");
-      await expect(create("Denied", null, otherProjectId)).rejects.toThrow("Project not found");
-
-      await database.client`DELETE FROM kabiro.project_membership WHERE project_id=${projectId} AND user_id=${userId}`;
-      await expect(planning.getProjectBoard(userId, projectId)).rejects.toThrow(
-        "Project not found",
-      );
-      await expect(create("Revoked")).rejects.toThrow("Project not found");
-      await expect(move(root, null)).rejects.toThrow("Project not found");
-      await expect(assign(ticketId, root, 3)).rejects.toThrow("Project not found");
-    },
-  );
-}, 30_000);
-
-test("concurrent Epic moves and direct database writes cannot create hierarchy cycles", async () => {
-  await withEpicFixture(async ({ database, projectId, otherProjectId, create, move }) => {
-    const root = await create("Root");
-    const child = await create("Child", root);
-    const leaf = await create("Leaf", child);
-    await expect(move(root, leaf)).rejects.toThrow();
-    await expect(move(root, root)).rejects.toThrow();
-    expect(
-      (
-        await database.client<
-          Array<{ parent_id: string | null }>
-        >`SELECT parent_id FROM kabiro.epic WHERE id=${root}`
-      )[0]?.parent_id,
-    ).toBeNull();
-
-    const [first, second] = [await create("First"), await create("Second")];
-    const simultaneous = await Promise.allSettled([move(first, second), move(second, first)]);
-    expect(simultaneous.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
-    const rows = await database.client<
-      Array<{ id: string; parent: string | null }>
-    >`SELECT id,parent_id AS parent FROM kabiro.epic WHERE id IN (${first},${second})`;
-    expect(rows.filter((r) => r.parent !== null)).toHaveLength(1);
-
-    const [directA, directB] = [await create("Direct A"), await create("Direct B")];
-    const direct = await Promise.allSettled([
-      database.client`UPDATE kabiro.epic SET parent_id=${directB} WHERE id=${directA}`,
-      database.client`UPDATE kabiro.epic SET parent_id=${directA} WHERE id=${directB}`,
-    ]);
-    expect(direct.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
-    await expect(
-      database.client`UPDATE kabiro.epic SET project_id=${otherProjectId} WHERE id=${directA}`.execute(),
-    ).rejects.toThrow("immutable");
-    const other = uid();
-    await database.client`INSERT INTO kabiro.epic(id,project_id,title,created_by) VALUES (${other},${otherProjectId},'Other',${administrator})`;
-    await expect(
-      database.client`UPDATE kabiro.epic SET parent_id=${other} WHERE id=${root}`.execute(),
-    ).rejects.toThrow();
-    const [insertA, insertB] = [uid(), uid()];
-    await expect(
-      database.client`INSERT INTO kabiro.epic(id,project_id,parent_id,title,created_by)
+      const [directA, directB] = [await create("Direct A"), await create("Direct B")];
+      const direct = await Promise.allSettled([
+        database.client`UPDATE kabiro.epic SET parent_id=${directB} WHERE id=${directA}`,
+        database.client`UPDATE kabiro.epic SET parent_id=${directA} WHERE id=${directB}`,
+      ]);
+      expect(direct.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+      await expect(
+        database.client`UPDATE kabiro.epic SET project_id=${otherProjectId} WHERE id=${directA}`.execute(),
+      ).rejects.toThrow("immutable");
+      const other = crypto.randomUUID();
+      await database.client`INSERT INTO kabiro.epic(id,project_id,title,created_by) VALUES (${other},${otherProjectId},'Other',${administrator})`;
+      await expect(
+        database.client`UPDATE kabiro.epic SET parent_id=${other} WHERE id=${root}`.execute(),
+      ).rejects.toThrow();
+      const [insertA, insertB] = [crypto.randomUUID(), crypto.randomUUID()];
+      await expect(
+        database.client`INSERT INTO kabiro.epic(id,project_id,parent_id,title,created_by)
         VALUES (${insertA},${projectId},${insertB},'Insert A',${administrator}),(${insertB},${projectId},${insertA},'Insert B',${administrator})`.execute(),
-    ).rejects.toThrow("cycle");
-  });
-}, 30_000);
+      ).rejects.toThrow("cycle");
+    }),
+  30_000,
+);

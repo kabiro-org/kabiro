@@ -26,77 +26,15 @@ import {
   SettingsScopeTabs,
 } from "../../app/ui/settings-controls";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
-import { plainErrorMessage } from "../../shared/command-error";
-import { serverCall } from "../server-functions/result";
+import { createSettingsAction } from "../../shared/settings-action";
 import {
   getContractPrices,
   getUsage,
   saveContractPrices,
   saveUsage,
-} from "../server-functions/usage";
+} from "../server-functions/platform";
+import { serverCall } from "../server-functions/result";
 import { UsageComputeCard, UsageLedgerCard, UsageSpendingCard } from "./settings-cards";
-
-type SaveStatus<T> =
-  | { readonly kind: "idle" }
-  | { readonly kind: "saving"; readonly retry: T }
-  | { readonly kind: "saved"; readonly notice: string }
-  | { readonly kind: "error"; readonly message: string; readonly retry?: T };
-
-function isClientValidationError(cause: unknown): boolean {
-  const status =
-    typeof cause === "object" && cause !== null && "status" in cause
-      ? Number((cause as { status?: unknown }).status)
-      : 0;
-  return status >= 400 && status < 500;
-}
-
-function createSaveState<T>() {
-  const [status, setStatus] = createSignal<SaveStatus<T>>({ kind: "idle" });
-  const busy = () => status().kind === "saving";
-  const pendingRetry = () => {
-    const current = status();
-    return current.kind === "saving" || current.kind === "error" ? current.retry : undefined;
-  };
-  const error = () => {
-    const current = status();
-    return current.kind === "error" ? current.message : "";
-  };
-  const notice = () => {
-    const current = status();
-    return current.kind === "saved" ? current.notice : "";
-  };
-  return {
-    busy,
-    hasRetry: () => Boolean(pendingRetry()),
-    error,
-    notice,
-    reset: () => setStatus({ kind: "idle" }),
-    setError: (message: string) => setStatus({ kind: "error", message }),
-    async run(params: {
-      buildCommand: () => T;
-      execute: (command: T) => Promise<void>;
-      isCurrent: () => boolean;
-      successNotice: string;
-      fallbackError: string;
-    }) {
-      let command = pendingRetry();
-      try {
-        command ??= params.buildCommand();
-        setStatus({ kind: "saving", retry: command });
-        await params.execute(command);
-        if (params.isCurrent()) setStatus({ kind: "saved", notice: params.successNotice });
-      } catch (cause) {
-        if (!params.isCurrent()) return;
-        const keepRetry = command && !isClientValidationError(cause) ? command : undefined;
-        setStatus({
-          kind: "error",
-          message: cause instanceof Error ? plainErrorMessage(cause.message) : params.fallbackError,
-          ...(keepRetry ? { retry: keepRetry } : {}),
-        });
-      }
-    },
-  };
-}
 
 function samePolicy(left: ExecutionPolicy, right: ExecutionPolicy) {
   return (
@@ -164,23 +102,16 @@ function buildUsageScopeOptions(
   if (effectiveProjectID) {
     items.push({
       id: "project",
-      label: t("settingsCore.navGroupProject", {
+      label: t("common.projectNamed", {
         name: projectName ?? t("settingsCore.usageActiveProjectFallback"),
       }),
     });
   }
   if (systemManager || !effectiveProjectID) {
-    items.push({ id: "system", label: t("settingsCore.usageScopeKabiro") });
+    items.push({ id: "system", label: t("common.brandName") });
   }
   return items;
 }
-
-type RetryUsageSave = {
-  commandID: string;
-  version: number;
-  policy: ExecutionPolicy;
-  timezone?: string;
-};
 
 export function UsageSettings(props: {
   active?: boolean | undefined;
@@ -210,7 +141,7 @@ export function UsageSettings(props: {
     syncKey: 0,
     pricesOpen: false,
   });
-  const saveState = createSaveState<RetryUsageSave>();
+  const saveState = createSettingsAction();
   let epoch = 0;
   let syncedScope: string | null | undefined;
 
@@ -267,7 +198,7 @@ export function UsageSettings(props: {
 
   function discardChanges() {
     const current = view();
-    if (!current || saveState.hasRetry()) return;
+    if (!current || saveState.busy()) return;
     syncDraft(current);
     saveState.reset();
   }
@@ -277,24 +208,25 @@ export function UsageSettings(props: {
     if (!current?.canEdit || saveState.busy()) return;
     const target = scope();
     const generation = epoch;
-    await saveState.run({
-      buildCommand: () => ({
-        commandID: crypto.randomUUID(),
-        version: current.version,
-        policy: snapshot(draft.policy),
-        ...(!activeProjectID() ? { timezone: draft.timezone } : {}),
-      }),
-      execute: async (command) => {
-        await serverCall(saveUsage({ data: [target, command] }));
-        const next = await serverCall(getUsage({ data: [target] }));
+    const command = {
+      commandID: crypto.randomUUID(),
+      version: current.version,
+      policy: snapshot(draft.policy),
+      ...(!activeProjectID() ? { timezone: draft.timezone } : {}),
+    };
+    await saveState.run(
+      async () => {
+        const next = await serverCall(saveUsage({ data: [target, command] }));
         if (generation !== epoch) return;
         usage.mutate(next);
         syncDraft(next, target);
       },
-      isCurrent: () => generation === epoch,
-      successNotice: t("settingsCore.usageSaved"),
-      fallbackError: t("settingsCore.usageSaveFailed"),
-    });
+      {
+        isCurrent: () => generation === epoch,
+        notice: t("settingsCore.usageSaved"),
+        fallbackError: t("settingsCore.usageSaveFailed"),
+      },
+    );
   }
 
   const coding = () => view()?.scopes.find((s) => s.scope === scope());
@@ -302,14 +234,13 @@ export function UsageSettings(props: {
     buildUsageScopeOptions(effectiveProjectID(), props.project?.name, props.systemManager),
   );
   const authority = () => resolveUsageAuthority(activeProjectID(), view());
-  const disabled = () => !view()?.canEdit || saveState.busy() || saveState.hasRetry();
+  const disabled = () => !view()?.canEdit || saveState.busy();
   const patchPolicy = (patch: Partial<ExecutionPolicy>) =>
     setDraft((state) => {
       state.policy = { ...snapshot(state.policy), ...patch };
     });
   const saveControls = () => ({
-    visible: Boolean(view()?.canEdit && (isDirty() || saveState.hasRetry())),
-    hasRetry: saveState.hasRetry(),
+    visible: Boolean(view()?.canEdit && isDirty()),
     busy: saveState.busy(),
     onDiscard: discardChanges,
     onSave: () => void save(),
@@ -433,13 +364,8 @@ type ContractPriceRows = Extract<
   { ok: true }
 >["value"]["rates"];
 type Tier = UsageRate["tiers"][number];
-type PriceSaveCommand = {
-  commandID: string;
-  version: number;
-  provider: string;
-  model: string;
-  tiers: Tier[] | null;
-};
+
+const compareRateKey = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 const emptyTier = (): Tier => ({
   above: 0,
@@ -471,23 +397,19 @@ function ContractPrices() {
     model: "",
     tiers: [emptyTier()],
   });
-  const saveState = createSaveState<PriceSaveCommand>();
-  let disposed = false;
+  const saveState = createSettingsAction();
 
   onSettled(() => {
     void serverCall(getContractPrices({ data: [] }))
       .then((value) => {
-        if (!disposed)
+        if (!saveState.disposed())
           setDraft((state) => {
             state.rates = value.rates;
           });
       })
       .catch(() => {
-        if (!disposed) saveState.setError(t("settingsCore.usagePricesUnavailable"));
+        saveState.setError(t("settingsCore.usagePricesUnavailable"));
       });
-    return () => {
-      disposed = true;
-    };
   });
 
   const current = () =>
@@ -496,7 +418,7 @@ function ContractPrices() {
     );
 
   function choose(providerID: string, modelID: string) {
-    if (saveState.busy() || saveState.hasRetry()) return;
+    if (saveState.busy()) return;
     setDraft((state) => {
       state.provider = providerID;
       state.model = modelID;
@@ -510,8 +432,8 @@ function ContractPrices() {
   async function save(restore = false) {
     if (saveState.busy() || !draft.model.trim()) return;
     const identity = { provider: draft.provider.trim(), model: draft.model.trim() };
-    await saveState.run({
-      buildCommand: () => {
+    await saveState.run(
+      async () => {
         const tiers = snapshot(draft.tiers);
         if (!restore) {
           usageRate.parse({
@@ -521,28 +443,38 @@ function ContractPrices() {
             tiers,
           });
         }
-        return {
-          commandID: crypto.randomUUID(),
-          version: current()?.version ?? 0,
-          ...identity,
-          tiers: restore ? null : tiers.map((tier) => ({ ...tier })),
-        };
-      },
-      execute: async (command) => {
-        await serverCall(saveContractPrices({ data: [command] }));
-        const value = await serverCall(getContractPrices({ data: [] }));
-        if (disposed) return;
+        const saved = await serverCall(
+          saveContractPrices({
+            data: [
+              {
+                commandID: crypto.randomUUID(),
+                version: current()?.version ?? 0,
+                ...identity,
+                tiers: restore ? null : tiers.map((tier) => ({ ...tier })),
+              },
+            ],
+          }),
+        );
+        if (saveState.disposed()) return;
         setDraft((state) => {
-          state.rates = value.rates;
+          const next = state.rates.filter(
+            (row) => !(row.provider === saved.provider && row.model === saved.model),
+          );
+          next.push(saved);
+          next.sort(
+            (a, b) => compareRateKey(a.provider, b.provider) || compareRateKey(a.model, b.model),
+          );
+          state.rates = next;
         });
       },
-      isCurrent: () => !disposed,
-      successNotice: t("settingsCore.usagePricesSaved"),
-      fallbackError: t("settingsCore.usagePricesSaveFailed"),
-    });
+      {
+        notice: t("settingsCore.usagePricesSaved"),
+        fallbackError: t("settingsCore.usagePricesSaveFailed"),
+      },
+    );
   }
 
-  const locked = () => saveState.busy() || saveState.hasRetry();
+  const locked = saveState.busy;
 
   return (
     <div class="usage-contract-prices">
@@ -583,7 +515,7 @@ function ContractPrices() {
               <Input value={draft.provider} onValueChange={(next) => choose(next, draft.model)} />
             </label>
             <label class="grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]">
-              {t("settingsCore.modelsModelLabel")}
+              {t("common.model")}
               <Input value={draft.model} onValueChange={(next) => choose(draft.provider, next)} />
             </label>
           </div>
@@ -616,7 +548,7 @@ function ContractPrices() {
                         type="number"
                         min="0"
                         step="any"
-                        placeholder={t("settingsCore.usageRateUnknownPlaceholder")}
+                        placeholder={t("common.unknown")}
                         value={tier[bucket.key] == null ? "" : String(tier[bucket.key])}
                         onValueChange={(value) =>
                           setDraft((state) => {
@@ -661,7 +593,7 @@ function ContractPrices() {
           </button>
         </fieldset>
         <div class="usage-price-actions flex flex-wrap gap-2 my-3">
-          <Show when={current()?.rate && !saveState.hasRetry()}>
+          <Show when={current()?.rate}>
             <button
               type="button"
               class="quiet-button"
@@ -676,11 +608,7 @@ function ContractPrices() {
             class="primary-button"
             disabled={saveState.busy() || !draft.model.trim()}
           >
-            {saveState.busy()
-              ? t("common.saving")
-              : saveState.hasRetry()
-                ? t("settingsCore.usageRetryExactSave")
-                : t("settingsCore.usageSaveContractPrices")}
+            {saveState.busy() ? t("common.saving") : t("settingsCore.usageSaveContractPrices")}
           </button>
         </div>
         <Show when={saveState.error()}>

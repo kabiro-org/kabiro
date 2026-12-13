@@ -5,10 +5,7 @@ import {
   attachmentURL,
 } from "#domain/conversation";
 import type { BootstrapAttachmentLimits } from "../../app/bootstrap/contracts";
-import {
-  beginAttachment,
-  getAttachmentMetadata,
-} from "../../platform/server-functions/attachments";
+import { beginAttachment, getAttachmentMetadata } from "../../platform/server-functions/planning";
 import { serverCall } from "../../platform/server-functions/result";
 import { apiUpload } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";

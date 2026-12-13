@@ -1,6 +1,12 @@
 import { createSignal, For, Show } from "solid-js";
 import { type LearningView, learningBatchAgeMs, learningBatchSize } from "#domain/learning";
-import { formatDateTime, formatNumber, formatPlural, t } from "../../app/i18n/client";
+import {
+  formatDateTime,
+  formatNumber,
+  formatPlural,
+  type TranslationKey,
+  t,
+} from "../../app/i18n/client";
 import { Checkbox } from "../../app/ui/checkbox";
 import { SettingsCard } from "../../app/ui/settings-controls";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
@@ -110,63 +116,52 @@ export type LearningDecision = (
   editDigest?: string | null,
 ) => void;
 
-function targetScopeLabel(scope: LearningView["proposals"][number]["targetScope"]): string {
-  if (scope === "system") return t("knowledge.learningScopeKabiroWide");
-  if (scope === "personal") return t("knowledge.learningScopePersonal");
-  if (scope === "project") return t("knowledge.learningScopeProject");
-  return t("knowledge.learningScopeExact");
-}
+const TARGET_SCOPE_LABELS: Record<string, TranslationKey> = {
+  system: "knowledge.learningScopeKabiroWide",
+  personal: "common.personal",
+  project: "common.project",
+};
 
-function editEffectNote(kind: string): string {
-  if (kind === "skill") return t("knowledge.learningEditEffectSkill");
-  if (kind === "knowledge") return t("knowledge.learningEditEffectKnowledge");
-  return t("knowledge.learningEditEffectInput");
-}
+const EDIT_EFFECT_LABELS: Record<string, TranslationKey> = {
+  skill: "knowledge.learningEditEffectSkill",
+  knowledge: "knowledge.learningEditEffectKnowledge",
+};
 
-export function targetKindLabel(kind: string): string {
-  switch (kind) {
-    case "skill":
-      return t("knowledge.learningTargetSkill");
-    case "knowledge":
-      return t("knowledge.learningTargetKnowledge");
-    case "input":
-      return t("knowledge.learningTargetInput");
-    default:
-      return kind;
-  }
-}
+const TARGET_KIND_LABELS: Record<string, TranslationKey> = {
+  skill: "knowledge.learningTargetSkill",
+  knowledge: "common.wiki",
+  input: "knowledge.learningTargetInput",
+};
 
-function targetFieldLabel(field: string): string {
-  switch (field) {
-    case "instructions":
-      return t("knowledge.learningFieldInstructions");
-    case "description":
-      return t("knowledge.learningFieldDescription");
-    case "body":
-      return t("knowledge.learningFieldBody");
-    default:
-      return field;
-  }
-}
+const TARGET_FIELD_LABELS: Record<string, TranslationKey> = {
+  instructions: "common.instructions",
+  description: "common.description",
+  body: "knowledge.learningFieldBody",
+};
 
-function targetLabel(target: LearningView["proposals"][number]["content"]["target"]): string {
-  switch (target) {
-    case "skill":
-      return t("knowledge.learningTargetSkill");
-    case "knowledge":
-      return t("knowledge.learningTargetKnowledge");
-    case "input":
-      return t("knowledge.learningTargetInput");
-    case "tests":
-      return t("knowledge.learningTargetTests");
-    case "ci":
-      return t("knowledge.learningTargetCi");
-    case "instructions":
-      return t("knowledge.learningTargetInstructions");
-    case "kabiro-defect":
-      return t("knowledge.learningTargetKabiroDefect");
-  }
-}
+const PROPOSAL_TARGET_LABELS: Record<
+  LearningView["proposals"][number]["content"]["target"],
+  TranslationKey
+> = {
+  skill: "knowledge.learningTargetSkill",
+  knowledge: "common.wiki",
+  input: "knowledge.learningTargetInput",
+  tests: "common.tests",
+  ci: "knowledge.learningTargetCi",
+  instructions: "knowledge.learningTargetInstructions",
+  "kabiro-defect": "knowledge.learningTargetKabiroDefect",
+};
+
+export const lookupLabel = (
+  table: Record<string, TranslationKey>,
+  value: string | null | undefined,
+  fallbackKey?: TranslationKey,
+) => {
+  const key = value && Object.hasOwn(table, value) ? table[value] : fallbackKey;
+  return key ? t(key) : (value ?? "");
+};
+
+export const targetKindLabel = (kind: string) => lookupLabel(TARGET_KIND_LABELS, kind);
 
 function waitingClock(since: string): string {
   const due = Date.parse(since) + learningBatchAgeMs;
@@ -289,9 +284,13 @@ function LearningEditPreview(props: {
           >
             <p class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted">
               {t("knowledge.learningEditMeta", {
-                scope: targetScopeLabel(props.proposal.targetScope),
+                scope: lookupLabel(
+                  TARGET_SCOPE_LABELS,
+                  props.proposal.targetScope,
+                  "knowledge.learningScopeExact",
+                ),
                 kind: targetKindLabel(edit().target.kind),
-                field: targetFieldLabel(edit().target.field),
+                field: lookupLabel(TARGET_FIELD_LABELS, edit().target.field),
                 version: edit().target.version,
               })}
             </p>
@@ -312,7 +311,11 @@ function LearningEditPreview(props: {
               </section>
             </div>
             <p class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted">
-              {editEffectNote(edit().target.kind)}
+              {lookupLabel(
+                EDIT_EFFECT_LABELS,
+                edit().target.kind,
+                "knowledge.learningEditEffectInput",
+              )}
             </p>
             <Show when={needsRelease()}>
               <label class="work-edit-release my-3 flex items-start gap-2 font-sans text-sm font-normal leading-[var(--leading-body)] tracking-normal normal-case">
@@ -485,7 +488,7 @@ export function PendingProposalsCard(props: {
                   <div class="work-proposal-heading flex items-baseline justify-between gap-3 [&>span]:text-xs [&>span]:text-ink-muted">
                     <h4 class="m-0 mb-2 text-sm font-medium">{proposal.content.title}</h4>
                     <span class="work-proposal-target whitespace-nowrap rounded-pill bg-code px-2 py-0.5 text-xs font-medium text-ink-muted">
-                      {targetLabel(proposal.content.target)}
+                      {t(PROPOSAL_TARGET_LABELS[proposal.content.target])}
                     </span>
                   </div>
                   <p>{proposal.content.change}</p>

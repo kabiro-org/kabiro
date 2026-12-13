@@ -19,12 +19,10 @@ import type { RuntimeHub } from "../../coding/runtime/api";
 import { readPersonalWorkspaceOverlay } from "../../coding/workspace/api";
 import { CommandError } from "../../shared/command-error";
 import {
-  appendAgentRevision,
   findRepoAgentMatch,
   hydrateAgentRow,
   requireProjectAgent,
   storeAgentKnowledgeDocs,
-  storeAgentRevisions,
   storeAgentSkills,
   stripModelProvider,
   uniqueAgentSlug,
@@ -105,22 +103,28 @@ export function createProjectAgentRepoSync(dependencies: {
         return { paths: cached.paths, files: new Map(cached.files) };
       }
       const entries = await forge.listFiles(repository, defaultBranch.headSha);
-      const loaded = await Promise.all(
-        entries
-          .filter((entry) => isMastraPath(entry.path) && entry.size <= 128_000)
-          .slice(0, 115)
-          .map(async (entry) => ({
-            path: entry.path,
-            content:
-              (await forge.getOptionalFile(repository, entry.path, defaultBranch.headSha)) ?? "",
-          })),
-      );
+      const candidateEntries = entries
+        .filter((entry) => isMastraPath(entry.path) && entry.size <= 128_000)
+        .slice(0, 115);
+      const FORGE_FETCH_CONCURRENCY = 8;
       const files = new Map<string, string>();
-      for (const f of loaded) {
-        if (f.content.length > 0) {
-          files.set(f.path, f.content);
-        }
-      }
+      let nextIndex = 0;
+      await Promise.all(
+        Array.from(
+          { length: Math.min(FORGE_FETCH_CONCURRENCY, candidateEntries.length) },
+          async () => {
+            for (;;) {
+              const entry = candidateEntries[nextIndex++];
+              if (!entry) return;
+              const content =
+                (await forge.getOptionalFile(repository, entry.path, defaultBranch.headSha)) ?? "";
+              if (content.length > 0) {
+                files.set(entry.path, content);
+              }
+            }
+          },
+        ),
+      );
       const paths = entries.map((entry) => entry.path);
       if (forgeFileCache.size >= FORGE_CACHE_MAX) {
         const oldest = forgeFileCache.keys().next().value;
@@ -211,11 +215,9 @@ export function createProjectAgentRepoSync(dependencies: {
     const modelId = stripModelProvider(target.model);
     const instructions = target.instructions || target.instructionsPreview;
     const assets = mapRepoAssets(target, now);
-    const initialRevisions = appendAgentRevision([], instructions, modelId, { now });
-    const [storedSkills, storedKnowledgeDocs, storedRevisions] = await Promise.all([
+    const [storedSkills, storedKnowledgeDocs] = await Promise.all([
       storeAgentSkills(assets.skills),
       storeAgentKnowledgeDocs(assets.knowledgeDocs),
-      storeAgentRevisions(initialRevisions),
     ]);
 
     const created = await database.client.begin(async (sql) => {
@@ -236,7 +238,6 @@ export function createProjectAgentRepoSync(dependencies: {
           ...assets,
           skills: storedSkills,
           knowledgeDocs: storedKnowledgeDocs,
-          revisions: storedRevisions,
           createdBy: userID,
           createdAt: now,
           updatedAt: now,
@@ -271,7 +272,6 @@ export function createProjectAgentRepoSync(dependencies: {
       ...created,
       skills: assets.skills,
       knowledgeDocs: assets.knowledgeDocs,
-      revisions: initialRevisions,
     });
   }
 
@@ -290,16 +290,9 @@ export function createProjectAgentRepoSync(dependencies: {
     const nextModelId = stripModelProvider(match.model) ?? existing.modelId;
     const nextInstructions = match.instructions || match.instructionsPreview;
     const assets = mapRepoAssets(match, now);
-    const nextRevisions = appendAgentRevision(
-      existing.revisions ?? [],
-      nextInstructions,
-      nextModelId,
-      { force: true, now },
-    );
-    const [storedSkills, storedKnowledgeDocs, storedRevisions] = await Promise.all([
+    const [storedSkills, storedKnowledgeDocs] = await Promise.all([
       storeAgentSkills(assets.skills),
       storeAgentKnowledgeDocs(assets.knowledgeDocs),
-      storeAgentRevisions(nextRevisions),
     ]);
     const [updated] = await database.db
       .update(projectAgent)
@@ -312,7 +305,6 @@ export function createProjectAgentRepoSync(dependencies: {
         ...assets,
         skills: storedSkills,
         knowledgeDocs: storedKnowledgeDocs,
-        revisions: storedRevisions,
         updatedAt: now,
       })
       .where(eq(projectAgent.id, existing.id))
@@ -326,7 +318,6 @@ export function createProjectAgentRepoSync(dependencies: {
       ...updated,
       skills: assets.skills,
       knowledgeDocs: assets.knowledgeDocs,
-      revisions: nextRevisions,
     });
   }
 
@@ -378,9 +369,6 @@ export function createProjectAgentRepoSync(dependencies: {
       ),
       forge.getOptionalFile(repository, `${resolvedMastraRoot}/index.ts`, defaultBranch.headSha),
     ]);
-    const existingRevisions = agentRow.revisions ?? [];
-    const nextVersionNumber =
-      existingRevisions.reduce((max, rev) => Math.max(max, rev.version), 0) + 1;
 
     const { defaultModelId } = await listAvailableModels(projectID, userID);
     const files = generateMastraAgentFiles({
@@ -400,7 +388,6 @@ export function createProjectAgentRepoSync(dependencies: {
       bootstrap: {
         includeTelemetry: !existingTelemetry,
         includeIndex: !existingIndex,
-        promptVersion: `v${Math.max(1, existingRevisions.at(-1)?.version ?? nextVersionNumber)}`,
       },
     });
 
@@ -436,20 +423,12 @@ export function createProjectAgentRepoSync(dependencies: {
     });
 
     const now = new Date();
-    const nextRevisions = appendAgentRevision(
-      existingRevisions,
-      agentRow.instructions,
-      agentRow.modelId,
-      { now },
-    );
-    const storedRevisions = await storeAgentRevisions(nextRevisions);
     const [updated] = await database.db
       .update(projectAgent)
       .set({
         publishedBranch: branchName,
         publishedPrUrl: pr.url,
         publishedAt: now,
-        revisions: storedRevisions,
         updatedAt: now,
       })
       .where(eq(projectAgent.id, agentRow.id))
@@ -465,7 +444,6 @@ export function createProjectAgentRepoSync(dependencies: {
         ...updated,
         skills: agentRow.skills,
         knowledgeDocs: agentRow.knowledgeDocs,
-        revisions: nextRevisions,
       }),
       branch: branchName,
       prUrl: pr.url,

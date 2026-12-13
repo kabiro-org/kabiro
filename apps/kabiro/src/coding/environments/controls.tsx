@@ -2,8 +2,8 @@ import type { JSX } from "@solidjs/web";
 import { createSignal, Show } from "solid-js";
 import type { EnvironmentSettingsView, ProjectEnvironment } from "#domain/project";
 import { t } from "../../app/i18n/client";
-import { Icon } from "../../app/ui/icon";
 import { Checkbox } from "../../app/ui/checkbox";
+import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
 import { Menu, MenuContent, MenuItem } from "../../app/ui/menu";
 import { ChoiceSelect } from "../../app/ui/select";
@@ -60,9 +60,9 @@ export function EnvironmentHeader(props: {
       </WorkspaceActionBar>
       <div class="workspace-heading-meta environment-header-meta flex flex-wrap items-center justify-between gap-y-2 gap-x-4 mt-2 mb-3 pb-3 border-b border-line-subtle">
         <SettingsScopeTabs
-          label={t("settingsCore.envScopeLabel")}
+          label={t("common.environment")}
           options={[
-            { id: "development" as const, label: t("settingsCore.envDevelopment") },
+            { id: "development" as const, label: t("common.development") },
             { id: "main-preview" as const, label: t("settingsCore.envMainPreview") },
           ]}
           value={props.environment}
@@ -71,11 +71,7 @@ export function EnvironmentHeader(props: {
         />
         <Show when={props.loaded !== false}>
           <SettingsAuthorityBadge
-            label={
-              props.canManage
-                ? t("settingsCore.envAuthorityManager")
-                : t("settingsCore.envAuthorityViewOnly")
-            }
+            label={props.canManage ? t("settingsCore.envAuthorityManager") : t("common.viewOnly")}
             tone={props.canManage ? "project" : "readonly"}
             detail={
               props.canManage
@@ -89,12 +85,7 @@ export function EnvironmentHeader(props: {
   );
 }
 
-export function EnvironmentStatusNotices(props: {
-  current: EnvironmentSettingsView;
-  hasRetry: boolean;
-  busy: boolean;
-  onDiscardPending(): void;
-}) {
+export function EnvironmentStatusNotices(props: { current: EnvironmentSettingsView }) {
   return (
     <>
       <Show when={!props.current.canManage}>
@@ -102,19 +93,6 @@ export function EnvironmentStatusNotices(props: {
       </Show>
       <Show when={!props.current.storeConfigured}>
         <p role="status">{t("settingsCore.envStoreNotConfigured")}</p>
-      </Show>
-      <Show when={props.current.pending || props.hasRetry}>
-        <p role="status">{t("settingsCore.envUnconfirmedSaveNotice")}</p>
-        <Show when={props.current.canManage}>
-          <button
-            type="button"
-            class="quiet-button justify-self-start"
-            disabled={props.busy}
-            onClick={props.onDiscardPending}
-          >
-            {t("settingsCore.envDiscardPendingSave")}
-          </button>
-        </Show>
       </Show>
     </>
   );
@@ -207,31 +185,17 @@ export function EnvironmentFilterToolbar(props: {
   );
 }
 
-export function EnvironmentSaveBar(props: {
-  visible: boolean;
-  unconfirmed: boolean;
-  editable: boolean;
-  busy: boolean;
-  hasRetry: boolean;
-}) {
+export function EnvironmentSaveBar(props: { visible: boolean; editable: boolean; busy: boolean }) {
   return (
     <Show when={props.visible}>
       <footer class="environment-savebar flex items-center justify-between flex-wrap gap-2">
-        <span class="model-settings-note m-0">
-          {props.unconfirmed
-            ? t("settingsCore.envSaveUnconfirmed")
-            : t("settingsCore.unsavedChanges")}
-        </span>
+        <span class="model-settings-note m-0">{t("settingsCore.unsavedChanges")}</span>
         <button
           type="submit"
           class="primary-button ms-auto justify-self-start"
           disabled={!props.editable}
         >
-          {props.busy
-            ? t("common.saving")
-            : props.hasRetry
-              ? t("settingsCore.envRetrySave")
-              : t("settingsCore.envSaveButton")}
+          {props.busy ? t("common.saving") : t("settingsCore.envSaveButton")}
         </button>
       </footer>
     </Show>
@@ -380,7 +344,7 @@ export function EnvironmentImportPanel(props: {
               disabled={!current().text.trim()}
               onClick={props.onPreview}
             >
-              {t("settingsCore.envImportPreview")}
+              {t("common.previewImport")}
             </button>
             <Show when={previewEntries().length > 0}>
               <button

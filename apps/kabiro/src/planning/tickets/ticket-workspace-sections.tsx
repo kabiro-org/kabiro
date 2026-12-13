@@ -1,4 +1,4 @@
-import { type Accessor, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { type Accessor, createSignal, For, Match, Show, Switch } from "solid-js";
 import type { RequirementContent } from "#domain/requirement";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
@@ -6,14 +6,13 @@ import { Icon } from "../../app/ui/icon";
 import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { ChangeGuide } from "../../coding/review/change-guide";
 import { type ReviewActions, ReviewPanel } from "../../coding/review/panel";
-import { markdownHTML } from "../editor/client";
+import { localizedDocumentBlocks, markdownHTML } from "../editor/client";
 import { DocumentEditor } from "../editor/markdown-editor";
 import { AcceptanceCriteriaList, OutOfScopeList } from "./requirement-criteria";
 import { TechnicalDesignSections } from "./ticket-planning";
 import { resolveTicketSaveError } from "./ticket-section-state";
 import { canShowReviewFeedback } from "./ticket-workspace-actions";
 import type { TicketDraftController } from "./ticket-workspace-draft";
-import { getTicketSlashItems } from "./ticket-workspace-slash";
 import {
   parseRequirement,
   type RequirementRevisionView,
@@ -61,7 +60,7 @@ function RequirementDocument(props: {
                   disabled={Boolean(props.saving)}
                   onClick={() => props.onRestore?.()}
                 >
-                  {t("tickets.restoreVersion")}
+                  {t("common.restoreVersion")}
                 </Button>
               </Show>
             </div>
@@ -131,7 +130,7 @@ function TicketDependencies(props: TicketDependenciesProps) {
                   </button>
                   <small class="text-xs text-ink-muted">
                     {prerequisite.delivered
-                      ? t("tickets.statusDelivered")
+                      ? t("common.published")
                       : prerequisite.state === "cancelled"
                         ? t("tickets.depsCancelledBlocking")
                         : t("tickets.depsAwaitingDelivery")}
@@ -314,16 +313,6 @@ export function TicketSpecificationSection(props: {
   const showClamped = () => Boolean(canClamp() && !expandedInReview());
   const isOpenCanvas = () => !props.showChapterHeading;
 
-  const reviewCriteriaItems = createMemo(() =>
-    props.draft.acceptance().map((block) => ({ id: block.id, text: block.value })),
-  );
-  const showReadOnlyReviewCriteria = () =>
-    Boolean(
-      !props.workspace.userID &&
-        (props.workspace.delivery?.reviewCriteria?.length ?? 0) > 0 &&
-        reviewCriteriaItems().length > 0,
-    );
-
   return (
     <section
       id="ticket-product"
@@ -354,7 +343,7 @@ export function TicketSpecificationSection(props: {
             editable={props.canEditSpecification}
             placeholder={t("tickets.specBodyPlaceholder")}
             surfaceClass={`ticket-inline-description ticket-specification-summary -mx-1.5 min-h-6 px-1.5 py-2${isOpenCanvas() ? " min-h-10" : ""}`}
-            extraSlashItems={getTicketSlashItems()}
+            extraSlashItems={localizedDocumentBlocks("ticket")}
             slashMenuAriaLabel={t("tickets.specBlocksAria")}
             onHandle={(handle) => props.onRegisterBody?.(handle.element)}
             onChange={props.onEditBody}
@@ -372,14 +361,6 @@ export function TicketSpecificationSection(props: {
           </button>
         </Show>
       </div>
-
-      <Show when={showReadOnlyReviewCriteria()}>
-        <AcceptanceCriteriaList
-          items={reviewCriteriaItems()}
-          editable={false}
-          reviewCriteria={props.workspace.delivery?.reviewCriteria}
-        />
-      </Show>
 
       <TicketDependencies
         prerequisites={props.workspace.dependencies.prerequisites}
@@ -443,7 +424,7 @@ export function TicketVersionHistoryDrawer(props: {
         selectedID={props.selectedID}
         versions={props.versions.map((revision) => ({
           id: revision.id,
-          label: t("tickets.versionNumber", {
+          label: t("common.versionNumber", {
             version: props.versions.length - props.versions.indexOf(revision),
           }),
           author: revision.author ?? undefined,
@@ -478,10 +459,10 @@ export function TicketTechnicalNotesDrawer(props: {
     <Show when={props.open && props.technical}>
       <aside
         class="ticket-technical-drawer flex min-h-0 min-w-0 flex-col border-l border-line-subtle bg-panel"
-        aria-label={t("tickets.technicalNotes")}
+        aria-label={t("tickets.chapterTechnicalDesign")}
       >
         <header class="ticket-technical-drawer-header flex items-center justify-between gap-2 border-b border-line-subtle px-4 py-3 font-sans text-sm font-semibold leading-[1.3] text-ink">
-          <strong>{t("tickets.technicalNotes")}</strong>
+          <strong>{t("tickets.chapterTechnicalDesign")}</strong>
           <button
             type="button"
             class="bare-icon"

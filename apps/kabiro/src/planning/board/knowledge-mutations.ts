@@ -16,16 +16,27 @@ export async function requireProjectAccess(
   db: PlanningTransaction,
   userID: string,
   projectID: string,
+  lock = true,
 ) {
-  const rows = await db.execute<{ allowed: boolean }>(sql`
-    WITH account AS (SELECT user_id, administrator_since FROM kabiro.account_access WHERE user_id=${userID}::uuid
-      AND disabled_at IS NULL AND directory_disabled_at IS NULL FOR SHARE), membership AS (
-      SELECT user_id FROM kabiro.project_membership
-      WHERE project_id = ${projectID}::uuid AND user_id = ${userID}::uuid FOR SHARE
-    )
-    SELECT (EXISTS(SELECT 1 FROM account WHERE administrator_since IS NOT NULL)
-      OR EXISTS(SELECT 1 FROM membership)) AND EXISTS(SELECT 1 FROM account) AS allowed
-  `);
+  const rows = lock
+    ? await db.execute<{ allowed: boolean }>(sql`
+        WITH account AS (SELECT user_id, administrator_since FROM kabiro.account_access WHERE user_id=${userID}::uuid
+          AND disabled_at IS NULL AND directory_disabled_at IS NULL FOR SHARE), membership AS (
+          SELECT user_id FROM kabiro.project_membership
+          WHERE project_id = ${projectID}::uuid AND user_id = ${userID}::uuid FOR SHARE
+        )
+        SELECT (EXISTS(SELECT 1 FROM account WHERE administrator_since IS NOT NULL)
+          OR EXISTS(SELECT 1 FROM membership)) AND EXISTS(SELECT 1 FROM account) AS allowed
+      `)
+    : await db.execute<{ allowed: boolean }>(sql`
+        WITH account AS (SELECT user_id, administrator_since FROM kabiro.account_access WHERE user_id=${userID}::uuid
+          AND disabled_at IS NULL AND directory_disabled_at IS NULL), membership AS (
+          SELECT user_id FROM kabiro.project_membership
+          WHERE project_id = ${projectID}::uuid AND user_id = ${userID}::uuid
+        )
+        SELECT (EXISTS(SELECT 1 FROM account WHERE administrator_since IS NOT NULL)
+          OR EXISTS(SELECT 1 FROM membership)) AND EXISTS(SELECT 1 FROM account) AS allowed
+      `);
   if (!rows[0]?.allowed) throw new CommandError("not-found", "Project not found");
 }
 
@@ -46,6 +57,7 @@ export async function moveKnowledgePage(
   await requireProjectAccess(db, userID, args.projectId);
   await db.execute(sql`SELECT id FROM kabiro.project WHERE id=${args.projectId}::uuid FOR UPDATE`);
   const pages = await db.query.knowledgePage.findMany({
+    columns: { id: true, parentId: true, sortOrder: true, version: true, title: true },
     where: (row, { and: whereAnd, eq: whereEq }) =>
       whereAnd(whereEq(row.projectId, args.projectId), whereEq(row.state, "active")),
   });
@@ -59,21 +71,45 @@ export async function moveKnowledgePage(
   } catch (cause) {
     throw classifyMovePageError(cause);
   }
+  const byId = new Map(pages.map((page) => [page.id, page]));
+  const updates: Array<{ id: string; sortOrder: number; version: number }> = [];
   let nextVersion = current.version;
-  let moved = false;
   for (const [sortOrder, id] of order.entries()) {
-    const page = pages.find((item) => item.id === id);
+    const page = byId.get(id);
     if (page && (page.sortOrder !== sortOrder || page.parentId !== args.parentId)) {
       const bumped = page.version + 1;
-      await db
-        .update(knowledgePage)
-        .set({ parentId: args.parentId, sortOrder, version: bumped, updatedAt: sql`now()` })
-        .where(eq(knowledgePage.id, id));
-      moved = true;
+      updates.push({ id, sortOrder, version: bumped });
       if (id === args.pageId) nextVersion = bumped;
     }
   }
-  if (moved) await notifyInvalidation(db, { projectId: args.projectId, scope: "knowledge" });
+  if (updates.length > 0) {
+    const idArray = sql.join(
+      updates.map((u) => sql`${u.id}::uuid`),
+      sql`, `,
+    );
+    const sortOrderArray = sql.join(
+      updates.map((u) => sql`${u.sortOrder}::integer`),
+      sql`, `,
+    );
+    const versionArray = sql.join(
+      updates.map((u) => sql`${u.version}::bigint`),
+      sql`, `,
+    );
+    await db.execute(sql`
+      UPDATE kabiro.knowledge_page AS kp
+      SET parent_id = ${args.parentId}::uuid,
+          sort_order = u.sort_order,
+          version = u.version,
+          updated_at = now()
+      FROM unnest(
+        ARRAY[${idArray}]::uuid[],
+        ARRAY[${sortOrderArray}]::integer[],
+        ARRAY[${versionArray}]::bigint[]
+      ) AS u(id, sort_order, version)
+      WHERE kp.id = u.id AND kp.project_id = ${args.projectId}::uuid
+    `);
+    await notifyInvalidation(db, { projectId: args.projectId, scope: "knowledge" });
+  }
   return { pageId: args.pageId, parentId: args.parentId, version: nextVersion };
 }
 

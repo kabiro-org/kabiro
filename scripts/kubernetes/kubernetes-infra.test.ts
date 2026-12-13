@@ -1,11 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { runCommand, runEnvironmentCommand } from "./command";
 import { kubernetesCommand, kubernetesConnectionEnvironment } from "./config";
-import {
-  inClusterKubernetesBaseURL,
-  runtimeVolumeClaimSpec,
-  serviceAccountConfiguration,
-} from "./kubernetes-api";
+import { inClusterKubernetesBaseURL, serviceAccountConfiguration } from "./kubernetes-api";
 
 describe("in-cluster Kubernetes REST, ServiceAccount, config and storage", () => {
   test("inClusterKubernetesBaseURL and serviceAccountConfiguration format IPv4/IPv6 safely and reject malformed hosts", () => {
@@ -59,7 +55,7 @@ describe("in-cluster Kubernetes REST, ServiceAccount, config and storage", () =>
       expect(() => serviceAccountConfiguration(env)).toThrow("in-cluster API");
   });
 
-  test("kubernetesCommand, connection environment, and runtimeVolumeClaimSpec enforce strict bounds", () => {
+  test("kubernetesCommand and connection environment enforce strict bounds", () => {
     expect(kubernetesCommand(["get", "nodes"], {})).toEqual(["kubectl", "get", "nodes"]);
     expect(kubernetesCommand(["port-forward"], { KABIRO_KUBERNETES_CONTEXT: "kabiro" })).toEqual([
       "kubectl",
@@ -85,18 +81,6 @@ describe("in-cluster Kubernetes REST, ServiceAccount, config and storage", () =>
     expect(env.KUBERNETES_SERVICE_PORT).toBe("443");
     expect(env.KUBECONFIG).toBeUndefined();
     expect(JSON.stringify(env)).not.toContain("not-for-connection-workers");
-
-    expect(runtimeVolumeClaimSpec("8Gi", {})).toEqual({
-      accessModes: ["ReadWriteOnce"],
-      resources: { requests: { storage: "8Gi" } },
-    });
-    expect(runtimeVolumeClaimSpec("8Gi", { KABIRO_STORAGE_CLASS: "managed-csi" })).toEqual({
-      accessModes: ["ReadWriteOnce"],
-      storageClassName: "managed-csi",
-      resources: { requests: { storage: "8Gi" } },
-    });
-    for (const sc of ["-bad", "bad class", "bad/name", "bad..name", "x".repeat(64)])
-      expect(() => runtimeVolumeClaimSpec("8Gi", { KABIRO_STORAGE_CLASS: sc })).toThrow();
   });
 });
 

@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
-func (runtime *childRuntime) startHTTPRequest(ctx context.Context, message Message) {
+func (runtime *childRuntime) startHTTPRequest(ctx context.Context, message protocol.Message) {
 	if message.StreamID == "" {
 		return
 	}
@@ -23,7 +27,7 @@ func (runtime *childRuntime) startHTTPRequest(ctx context.Context, message Messa
 		// Bound observation, not model execution. A mutation timeout before
 		// headers is unknown admission and blocks later mutations while still
 		// allowing read-only recovery reads to observe runtime state.
-		requestContext, cancel = context.WithTimeout(ctx, orderedRequestTimeout)
+		requestContext, cancel = context.WithTimeout(ctx, procutil.OrderedRequestTimeout)
 	} else {
 		requestContext, cancel = context.WithCancel(ctx)
 	}
@@ -113,7 +117,7 @@ func isAgentRecoveryRead(method, rawPath string) bool {
 // Only loss before response headers leaves upstream admission unknown. All
 // pinned OpenCode mutation handlers complete their durable operation before
 // responding. Stream delivery failure does not undo that admission.
-func (runtime *childRuntime) handleHTTPRequest(ctx context.Context, message Message) bool {
+func (runtime *childRuntime) handleHTTPRequest(ctx context.Context, message protocol.Message) bool {
 	if message.StreamID == "" {
 		return false
 	}
@@ -123,8 +127,12 @@ func (runtime *childRuntime) handleHTTPRequest(ctx context.Context, message Mess
 		runtime.sendError(message.StreamID, "unknown channel")
 		return false
 	}
-	if message.AppAuthorization != "" && (channel.Kind != "app" || !validAppAuthorization(message.AppAuthorization)) {
+	if message.AppAuthorization != "" && (channel.Kind != "app" || !protocol.ValidAppAuthorization(message.AppAuthorization)) {
 		runtime.sendError(message.StreamID, "invalid App authorization")
+		return false
+	}
+	if err := runtime.ensureLazyChannelReady(ctx, assignment, channel); err != nil {
+		runtime.sendError(message.StreamID, err.Error())
 		return false
 	}
 	requestURL, err := channelURL(channel, message.Path, false)
@@ -133,7 +141,7 @@ func (runtime *childRuntime) handleHTTPRequest(ctx context.Context, message Mess
 		return false
 	}
 	body, err := base64.StdEncoding.DecodeString(message.Data)
-	if err != nil || len(body) > maxMessageBytes {
+	if err != nil || len(body) > protocol.MaxMessageBytes {
 		runtime.sendError(message.StreamID, "invalid request body")
 		return false
 	}
@@ -161,13 +169,13 @@ func (runtime *childRuntime) handleHTTPRequest(ctx context.Context, message Mess
 	}
 	defer response.Body.Close()
 	cookies := response.Header.Values("Set-Cookie")
-	if !validResponseCookies(cookies) {
+	if !protocol.ValidResponseCookies(cookies) {
 		runtime.sendError(message.StreamID, "invalid channel response cookies")
 		return false
 	}
-	headers := flattenHeaders(response.Header)
+	headers := protocol.FlattenHeaders(response.Header)
 	delete(headers, "Set-Cookie")
-	if err := runtime.send(Message{
+	if err := runtime.send(protocol.Message{
 		Type:     "http-response",
 		StreamID: message.StreamID,
 		Status:   response.StatusCode,
@@ -182,7 +190,7 @@ func (runtime *childRuntime) handleHTTPRequest(ctx context.Context, message Mess
 	nativeStream := isNativeAgentEventStream(channel, message.Method, request, response)
 	var reader io.Reader = response.Body
 	if !nativeStream {
-		reader = io.LimitReader(response.Body, maxResponseBytes+1)
+		reader = io.LimitReader(response.Body, protocol.MaxResponseBytes+1)
 	}
 	buffer := make([]byte, 32<<10)
 	total := 0
@@ -191,12 +199,12 @@ func (runtime *childRuntime) handleHTTPRequest(ctx context.Context, message Mess
 		if count > 0 {
 			if !nativeStream {
 				total += count
-				if total > maxResponseBytes {
+				if total > protocol.MaxResponseBytes {
 					runtime.sendError(message.StreamID, "channel response exceeded limit")
 					return false
 				}
 			}
-			if err := runtime.send(Message{
+			if err := runtime.send(protocol.Message{
 				Type:     "stream-data",
 				StreamID: message.StreamID,
 				Data:     base64.StdEncoding.EncodeToString(buffer[:count]),
@@ -212,11 +220,88 @@ func (runtime *childRuntime) handleHTTPRequest(ctx context.Context, message Mess
 			return false
 		}
 	}
-	_ = runtime.send(Message{Type: "stream-end", StreamID: message.StreamID})
+	_ = runtime.send(protocol.Message{Type: "stream-end", StreamID: message.StreamID})
 	return false
 }
 
-func isNativeAgentEventStream(channel Channel, method string, request *http.Request, response *http.Response) bool {
+type lazyStartWaiter struct {
+	done chan struct{}
+	err  error
+}
+
+func (runtime *childRuntime) ensureLazyChannelReady(ctx context.Context, _ protocol.Assignment, channel protocol.Channel) error {
+	if channel.Kind != "app" {
+		return nil
+	}
+	runtime.reloadMu.RLock()
+	releaseReload := true
+	defer func() {
+		if releaseReload {
+			runtime.reloadMu.RUnlock()
+		}
+	}()
+
+	assignment := runtime.currentAssignment()
+	currentChannel, ok := assignment.Channel(channel.Name)
+	if !ok {
+		return errors.New("unknown channel")
+	}
+	proc, ok := assignment.Process(currentChannel.Name)
+	if !ok || proc.ShouldAutoStart() {
+		return nil
+	}
+	procs := runtime.currentProcesses()
+	if procs == nil {
+		return nil
+	}
+	runtime.streamLock.Lock()
+	state, _, _ := procs.State(proc.Name)
+	if waiter := runtime.lazyStarting[currentChannel.Name]; waiter != nil {
+		runtime.streamLock.Unlock()
+		select {
+		case <-waiter.done:
+			return waiter.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if state == "running" {
+		runtime.streamLock.Unlock()
+		return nil
+	}
+	waiter := &lazyStartWaiter{done: make(chan struct{})}
+	if runtime.lazyStarting == nil {
+		runtime.lazyStarting = make(map[string]*lazyStartWaiter)
+	}
+	runtime.lazyStarting[currentChannel.Name] = waiter
+	runtime.streamLock.Unlock()
+
+	waitCtx := runtime.ctx
+	if waitCtx == nil {
+		waitCtx = ctx
+	}
+	releaseReload = false
+	go func() {
+		defer runtime.reloadMu.RUnlock()
+		err := procs.EnsureRunning(proc.Name)
+		if err == nil {
+			err = waitForSingleChannel(waitCtx, assignment, currentChannel, procs)
+		}
+		runtime.streamLock.Lock()
+		waiter.err = err
+		delete(runtime.lazyStarting, currentChannel.Name)
+		close(waiter.done)
+		runtime.streamLock.Unlock()
+	}()
+	select {
+	case <-waiter.done:
+		return waiter.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func isNativeAgentEventStream(channel protocol.Channel, method string, request *http.Request, response *http.Response) bool {
 	if channel.Kind != "agent" || method != http.MethodGet || response.StatusCode != http.StatusOK {
 		return false
 	}

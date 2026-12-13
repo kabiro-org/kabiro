@@ -47,30 +47,6 @@ func nativeBunEntry(bunRoot string) *cachedNativeBun {
 	return entry
 }
 
-type cappedWriter struct {
-	mu        sync.Mutex
-	target    io.Writer
-	remaining int
-}
-
-func newCappedWriter(target io.Writer, limit int) *cappedWriter {
-	return &cappedWriter{target: target, remaining: limit}
-}
-
-func (w *cappedWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.remaining > 0 && w.target != nil {
-		chunk := p
-		if len(chunk) > w.remaining {
-			chunk = chunk[:w.remaining]
-		}
-		_, _ = w.target.Write(chunk)
-		w.remaining -= len(chunk)
-	}
-	return len(p), nil
-}
-
 func resolveNativeBun(ctx context.Context, assignment protocol.Assignment, bunRoot string, environment []string) (string, error) {
 	entry := nativeBunEntry(bunRoot)
 	entry.mu.Lock()
@@ -91,7 +67,7 @@ func resolveNativeBun(ctx context.Context, assignment protocol.Assignment, bunRo
 		probe.Dir = assignment.WorkspaceFolder
 		probe.Env = environment
 		probe.Stdout = io.Discard
-		probe.Stderr = newCappedWriter(&stderr, maxProbeStderrBytes)
+		probe.Stderr = procutil.NewCappedWriter(&stderr, maxProbeStderrBytes)
 		procutil.PrepareAssignedProcess(probe)
 		probe.Cancel = func() error { procutil.StopAssignedProcess(probe); return nil }
 		err := probe.Start()
@@ -138,7 +114,7 @@ func nativeLanguageCommand(ctx context.Context, assignment protocol.Assignment, 
 	command := exec.CommandContext(ctx, bun, "--config=/dev/null", "--no-env-file", "--no-install", script, "--stdio")
 	command.Dir = assignment.WorkspaceFolder
 	command.Env = environment
-	command.Stderr = newCappedWriter(os.Stderr, maxLanguageStderrBytes)
+	command.Stderr = procutil.NewCappedWriter(os.Stderr, maxLanguageStderrBytes)
 	procutil.PrepareAssignedProcess(command)
 	return command, nil
 }

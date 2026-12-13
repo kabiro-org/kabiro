@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import type { DesktopBackgroundKey } from "#domain/interface";
-import { getSignOutDestination } from "../../platform/server-functions/access";
+import { getSignOutDestination } from "../../platform/server-functions/platform";
 import { serverCall } from "../../platform/server-functions/result";
 import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -9,26 +9,29 @@ import { t } from "../i18n/client";
 import { Button } from "../ui/button";
 import { Icon, type IconName } from "../ui/icon";
 import { Input } from "../ui/input";
-import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
+import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { Toggle, ToggleGroup } from "../ui/tabs";
 import { setThemePreference, type ThemePreference, themePreference } from "../ui/theme";
 import { desktopBackgrounds } from "./artworks";
 import type { KabiroDesktopProps } from "./contracts";
-import type { TopDockModel } from "./kabiro-view-models";
+import type { DesktopContext } from "./kabiro-view-models";
+
+const PROJECT_OPTION_SELECTOR = "button[data-popover-option]:not(:disabled)";
 
 function DockControlledPopover(props: {
-  model: TopDockModel;
+  desktop: DesktopContext;
   menu: "project-menu" | "profile-menu";
   children: JSX.Element;
 }) {
+  const { windowState } = props.desktop.core;
   return (
     <Popover
-      open={props.model.activeMenu() === props.menu}
+      open={windowState.activeMenu() === props.menu}
       onOpenChange={(next) => {
         if (next) {
-          if (props.model.activeMenu() !== props.menu) props.model.toggleMenu(props.menu);
-        } else if (props.model.activeMenu() === props.menu) {
-          props.model.closeMenus();
+          if (windowState.activeMenu() !== props.menu) windowState.toggleMenu(props.menu);
+        } else if (windowState.activeMenu() === props.menu) {
+          windowState.closeMenus();
         }
       }}
     >
@@ -37,56 +40,42 @@ function DockControlledPopover(props: {
   );
 }
 
-function handleProjectMenuKeyDown(
-  event: KeyboardEvent & { currentTarget: HTMLElement },
-  searchInput: HTMLInputElement | undefined,
-): void {
-  const options = Array.from(
-    event.currentTarget.querySelectorAll<HTMLButtonElement>(
-      "button[data-popover-option]:not(:disabled)",
-    ),
-  );
-  if (!options.length) return;
-  if (event.target === searchInput) {
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      options[0]?.focus({ preventScroll: true });
-    }
-    return;
-  }
-  const index = options.indexOf(event.target as HTMLButtonElement);
-  if (index < 0) return;
-  if (event.key === "ArrowDown") {
-    event.preventDefault();
-    options[(index + 1) % options.length]?.focus({ preventScroll: true });
-    return;
-  }
-  if (event.key !== "ArrowUp") return;
-  event.preventDefault();
-  if (index === 0 && searchInput) {
-    searchInput.focus({ preventScroll: true });
-    return;
-  }
-  options[(index - 1 + options.length) % options.length]?.focus({ preventScroll: true });
-}
-
-export function DockProjectMenu(props: { model: TopDockModel }) {
+export function DockProjectMenu(props: { desktop: DesktopContext }) {
   let projectSearchInput: HTMLInputElement | undefined;
+  const { bootstrap, derived } = props.desktop;
+  const { windowState, signals, board, planning, projectSetup, setError } = props.desktop.core;
+  const { workspaceActions } = props.desktop.controllers;
+  const canCreateProject = () => Boolean(bootstrap.session.systemManager && projectSetup);
+  const otherProjectsWaiting = () => derived.otherProjectsNeedsYouItems().length;
+  const waitingCountForProject = (projectID: string) =>
+    derived.allNeedsYouItems().filter((item) => item.projectId === projectID).length;
 
   return (
     <div class="top-dock-project relative max-w-full min-w-0 max-[640px]:static">
-      <DockControlledPopover model={props.model} menu="project-menu">
+      <DockControlledPopover desktop={props.desktop} menu="project-menu">
         <PopoverTrigger
           class="dock-project-trigger group inline-flex h-9 min-h-0 max-w-[min(210px,100%)] items-center gap-1.5 rounded-pill border border-glass-border bg-chrome [background-image:var(--glass-sheen)] px-2.5 text-sm font-semibold text-ink shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:border-glass-border-strong hover:bg-chrome-hover data-[active=true]:border-line-accent data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)] max-[1024px]:max-w-[164px] max-[820px]:max-w-[136px] max-[640px]:h-8 max-[640px]:max-w-[min(104px,28vw)] max-[640px]:gap-1 max-[640px]:px-2 max-[640px]:text-xs [&_svg]:size-3 [&_svg]:flex-none [&_svg]:text-ink-muted [&_svg]:transition-transform [&_svg]:duration-150 [&_svg]:ease-spring aria-expanded:[&_svg]:rotate-180"
           aria-label={t("desktop.openProjectMenu", {
-            project: props.model.selectedProject()?.name ?? t("desktop.chooseProject"),
+            project: board.selectedProject()?.name ?? t("common.desktopEmptyChooseProject"),
           })}
-          data-active={props.model.activeMenu() === "project-menu" ? "true" : "false"}
-          data-tip={t("desktop.switchProject")}
+          data-active={windowState.activeMenu() === "project-menu" ? "true" : "false"}
+          data-tip={
+            otherProjectsWaiting() > 0
+              ? `${t("desktop.switchProject")} · ${t("desktop.unreadAttentionCount", { count: otherProjectsWaiting() })}`
+              : t("desktop.switchProject")
+          }
         >
           <span class="dock-project-name min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
-            {props.model.selectedProject()?.name ?? t("desktop.chooseProject")}
+            {board.selectedProject()?.name ?? t("common.desktopEmptyChooseProject")}
           </span>
+          <Show when={otherProjectsWaiting() > 0}>
+            <span
+              class="inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-pill bg-warning px-1 font-mono text-[10px] font-semibold leading-none text-ink-inverse"
+              aria-hidden="true"
+            >
+              {otherProjectsWaiting() > 99 ? "99+" : otherProjectsWaiting()}
+            </span>
+          </Show>
           <Icon name="chevron" />
         </PopoverTrigger>
 
@@ -101,23 +90,38 @@ export function DockProjectMenu(props: { model: TopDockModel }) {
           <section
             class="grid gap-2"
             aria-label={t("common.projects")}
-            onKeyDown={(event) => handleProjectMenuKeyDown(event, projectSearchInput)}
+            onKeyDown={(event) => {
+              if (event.target === projectSearchInput && event.key === "ArrowUp") return;
+              if (
+                event.key === "ArrowUp" &&
+                projectSearchInput?.isConnected &&
+                event.target === event.currentTarget.querySelector(PROJECT_OPTION_SELECTOR)
+              ) {
+                event.preventDefault();
+                projectSearchInput.focus({ preventScroll: true });
+                return;
+              }
+              navigatePopoverList(event.currentTarget, PROJECT_OPTION_SELECTOR, event, {
+                allowFromInput: true,
+              });
+            }}
           >
             <div class="menu-heading flex items-center justify-between gap-4 border-b border-line-subtle px-1 pt-0.5 pb-2.5">
               <strong class="font-medium">{t("common.projects")}</strong>
-              <Show when={props.model.canCreateProject()}>
+              <Show when={canCreateProject()}>
                 <Button
                   class="quiet-button"
                   onClick={() => {
-                    props.model.closeMenus();
-                    props.model.openCreateProject();
+                    windowState.closeMenus();
+                    setError("");
+                    void projectSetup?.open();
                   }}
                 >
-                  {t("desktop.createProject")}
+                  {t("common.createProject")}
                 </Button>
               </Show>
             </div>
-            <Show when={props.model.projects().length > 6}>
+            <Show when={(planning.projects.data()?.length ?? 0) > 6}>
               <div class="project-search pb-1">
                 <Input
                   ref={(element) => {
@@ -128,29 +132,29 @@ export function DockProjectMenu(props: { model: TopDockModel }) {
                   data-popover-search
                   aria-label={t("desktop.searchProjects")}
                   placeholder={t("desktop.findProjectPlaceholder")}
-                  value={props.model.projectSearchQuery()}
-                  onValueChange={(value) => props.model.setProjectSearchQuery(value)}
+                  value={signals.projectSearchQuery()}
+                  onValueChange={(value) => signals.setProjectSearchQuery(value)}
                 />
               </div>
             </Show>
             <div class="project-list grid gap-1">
-              <Show when={!props.model.filteredProjects().length}>
+              <Show when={!board.filteredProjects().length}>
                 <p
                   class="project-list-empty m-0 p-2 text-sm text-ink-muted [overflow-wrap:anywhere]"
                   role="status"
                 >
-                  {props.model.projectSearchQuery().trim()
+                  {signals.projectSearchQuery().trim()
                     ? t("desktop.noProjectMatches", {
-                        query: props.model.projectSearchQuery().trim(),
+                        query: signals.projectSearchQuery().trim(),
                       })
                     : t("desktop.noProjectsYet")}
                 </p>
               </Show>
-              <For each={props.model.filteredProjects()} keyed={(project) => project.id}>
+              <For each={board.filteredProjects()} keyed={(project) => project.id}>
                 {(project) => (
                   <article
                     class={
-                      props.model.selectedProjectID() === project().id
+                      signals.selectedProjectID() === project().id
                         ? "project-row selected rounded-popover-item bg-input px-2.5 py-2 transition-colors duration-150 ease-standard hover:bg-accent"
                         : "project-row rounded-popover-item px-2.5 py-2 transition-colors duration-150 ease-standard hover:bg-accent"
                     }
@@ -160,13 +164,14 @@ export function DockProjectMenu(props: { model: TopDockModel }) {
                       class="project-choice flex w-full items-center justify-between bg-transparent text-left hover:bg-transparent"
                       data-popover-option
                       aria-current={
-                        props.model.selectedProjectID() === project().id ? "true" : undefined
+                        signals.selectedProjectID() === project().id ? "true" : undefined
                       }
-                      onPointerEnter={() => props.model.setPreloadProjectID(project().id)}
-                      onFocus={() => props.model.setPreloadProjectID(project().id)}
+                      onPointerEnter={() => planning.setPreloadProjectID(project().id)}
+                      onFocus={() => planning.setPreloadProjectID(project().id)}
                       onClick={() => {
-                        props.model.closeMenus();
-                        props.model.selectProject(project().id);
+                        windowState.closeMenus();
+                        signals.setCrossProjectReturn(undefined);
+                        workspaceActions.selectProject(project().id);
                       }}
                     >
                       <span class="grid min-w-0 gap-1">
@@ -175,9 +180,16 @@ export function DockProjectMenu(props: { model: TopDockModel }) {
                           {project().slug}
                         </small>
                       </span>
-                      <Show when={props.model.selectedProjectID() === project().id}>
-                        <span class="selection-dot block size-[0.35rem] rounded-full bg-river shadow-selection-ring" />
-                      </Show>
+                      <span class="inline-flex flex-none items-center gap-1.5">
+                        <Show when={waitingCountForProject(project().id) > 0}>
+                          <span class="inline-flex h-4 min-w-4 items-center justify-center rounded-pill bg-warning/90 px-1 font-mono text-[10px] font-semibold leading-none text-ink-inverse">
+                            {waitingCountForProject(project().id)}
+                          </span>
+                        </Show>
+                        <Show when={signals.selectedProjectID() === project().id}>
+                          <span class="selection-dot block size-[0.35rem] rounded-full bg-river shadow-selection-ring" />
+                        </Show>
+                      </span>
                     </button>
                   </article>
                 )}
@@ -227,18 +239,19 @@ function prefetchSettingsChunk(category: "models" | "monitoring" = "models") {
   }
 }
 
-function DockWallpaperSection(props: { model: TopDockModel }) {
+function DockWallpaperSection(props: { desktop: DesktopContext }) {
+  const { windowState, signals, board, permissions } = props.desktop.core;
   const [hoveredBackground, setHoveredBackground] = createSignal<DesktopBackgroundKey>();
   const activeBackground = () => {
     const key =
-      hoveredBackground() ?? props.model.desktopBackgroundKey?.() ?? desktopBackgrounds[0]?.key;
+      hoveredBackground() ?? windowState.desktopBackgroundKey() ?? desktopBackgrounds[0]?.key;
     return desktopBackgrounds.find((item) => item.key === key) ?? desktopBackgrounds[0];
   };
   const savingBackground = () =>
-    Boolean(props.model.backgroundSaves?.()[props.model.selectedProjectID() ?? ""]);
+    Boolean(windowState.backgroundSaves()[signals.selectedProjectID() ?? ""]);
 
   return (
-    <Show when={props.model.selectedProject()}>
+    <Show when={board.selectedProject()}>
       <fieldset
         class="dock-wallpaper-section m-0 grid min-w-0 gap-1.5 border-0 border-t border-line-subtle px-0 py-2.5"
         aria-label={t("desktop.projectBackground")}
@@ -252,7 +265,7 @@ function DockWallpaperSection(props: { model: TopDockModel }) {
           <Show
             when={savingBackground()}
             fallback={
-              <Show when={props.model.canManageProject && !props.model.canManageProject()}>
+              <Show when={!permissions.canManageProject()}>
                 <small class="dock-wallpaper-lock text-[11px] text-ink-muted">
                   {t("desktop.managersOnly")}
                 </small>
@@ -267,8 +280,8 @@ function DockWallpaperSection(props: { model: TopDockModel }) {
         <div class="dock-wallpaper-grid grid grid-cols-3 gap-1.5">
           <For each={desktopBackgrounds}>
             {(background) => {
-              const selected = () => props.model.desktopBackgroundKey?.() === background.key;
-              const canManage = () => props.model.canManageProject?.() ?? false;
+              const selected = () => windowState.desktopBackgroundKey() === background.key;
+              const canManage = () => permissions.canManageProject();
               return (
                 <button
                   type="button"
@@ -289,7 +302,7 @@ function DockWallpaperSection(props: { model: TopDockModel }) {
                   onPointerEnter={() => setHoveredBackground(background.key)}
                   onFocus={() => setHoveredBackground(background.key)}
                   onBlur={() => setHoveredBackground(undefined)}
-                  onClick={() => void props.model.chooseDesktopBackground?.(background.key)}
+                  onClick={() => void windowState.chooseDesktopBackground(background.key)}
                 >
                   <img
                     src={background.image}
@@ -323,9 +336,12 @@ function DockWallpaperSection(props: { model: TopDockModel }) {
 }
 
 export function DockProfileMenu(props: {
-  model: TopDockModel;
+  desktop: DesktopContext;
   onOpenShortcuts?: (() => void) | undefined;
 }) {
+  const { bootstrap, userProfile, derived } = props.desktop;
+  const { windowState, setError } = props.desktop.core;
+  const { workspaceActions } = props.desktop.controllers;
   const [signingOut, setSigningOut] = createSignal(false);
   const [avatarFailed, setAvatarFailed] = createSignal(false);
   const [mcpCopied, setMcpCopied] = createSignal(false);
@@ -337,7 +353,7 @@ export function DockProfileMenu(props: {
     }
   };
   onCleanup(clearCopyResetTimer);
-  const currentUser = () => props.model.userProfile?.() ?? props.model.bootstrap.session.user;
+  const currentUser = () => userProfile() ?? bootstrap.session.user;
   const mcpURL = () =>
     typeof window !== "undefined" ? `${window.location.origin}/api/mcp` : "/api/mcp";
   const rawAvatarSrc = () => userAvatarUrl(currentUser());
@@ -346,9 +362,9 @@ export function DockProfileMenu(props: {
   });
   const avatarSrc = () => (avatarFailed() ? undefined : rawAvatarSrc());
   const prefetchSettings = () =>
-    prefetchSettingsChunk(props.model.settingsAlertCount() > 0 ? "monitoring" : "models");
+    prefetchSettingsChunk(derived.settingsAlertCount() > 0 ? "monitoring" : "models");
   createEffect(
-    () => props.model.activeMenu() === "profile-menu",
+    () => windowState.activeMenu() === "profile-menu",
     (open) => {
       if (open) prefetchSettings();
     },
@@ -375,7 +391,7 @@ export function DockProfileMenu(props: {
       if (destination.forgeLogoutURL) location.assign(destination.forgeLogoutURL);
       else location.reload();
     } catch (cause) {
-      props.model.setError(
+      setError(
         cause instanceof Error ? plainErrorMessage(cause.message) : t("desktop.signOutFailed"),
       );
       setSigningOut(false);
@@ -384,19 +400,19 @@ export function DockProfileMenu(props: {
 
   return (
     <div class="dock-profile-control relative inline-flex items-center">
-      <DockControlledPopover model={props.model} menu="profile-menu">
+      <DockControlledPopover desktop={props.desktop} menu="profile-menu">
         <PopoverTrigger
           class="dock-avatar-trigger relative inline-flex size-9 min-h-0 min-w-0 flex-none items-center justify-center rounded-full border border-glass-border bg-chrome [background-image:var(--glass-sheen)] p-0 text-sm font-medium text-ink shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:border-glass-border-strong hover:bg-chrome-hover data-[active=true]:border-line-accent data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)]"
           aria-label={
-            props.model.settingsAlertCount() > 0
+            derived.settingsAlertCount() > 0
               ? t("desktop.accountMenuForWithAlerts", {
                   name: currentUser().name,
-                  count: props.model.settingsAlertCount(),
+                  count: derived.settingsAlertCount(),
                 })
               : t("desktop.accountMenuFor", { name: currentUser().name })
           }
           data-active={
-            props.model.activeMenu() === "profile-menu" || props.model.space() === "settings"
+            windowState.activeMenu() === "profile-menu" || windowState.desktopSpace() === "settings"
               ? "true"
               : "false"
           }
@@ -420,7 +436,7 @@ export function DockProfileMenu(props: {
               )}
             </Show>
           </span>
-          <Show when={props.model.settingsAlertCount() > 0}>
+          <Show when={derived.settingsAlertCount() > 0}>
             <span
               class="dock-alert-dot absolute top-1 right-1 size-[7px] rounded-full bg-warning shadow-[0_0_0_2px_var(--color-warning-soft)]"
               aria-hidden="true"
@@ -456,7 +472,7 @@ export function DockProfileMenu(props: {
                 class="h-6 min-h-0 flex-none rounded-pill border border-line-default bg-card px-2 py-0 text-[11px] font-medium text-ink shadow-none transition-colors hover:bg-card-hover"
                 onClick={() => void copyMcpURL()}
               >
-                {mcpCopied() ? t("workspace.localAgentCopied") : t("workspace.localAgentCopyUrl")}
+                {mcpCopied() ? t("common.copied") : t("common.copyUrl")}
               </Button>
             </div>
           </div>
@@ -467,9 +483,9 @@ export function DockProfileMenu(props: {
               onPointerEnter={prefetchSettings}
               onFocus={prefetchSettings}
               onClick={() => {
-                props.model.closeMenus();
-                props.model.openSettings(
-                  props.model.settingsAlertCount() > 0
+                windowState.closeMenus();
+                workspaceActions.openSettings(
+                  derived.settingsAlertCount() > 0
                     ? { scope: "project", category: "monitoring" }
                     : undefined,
                 );
@@ -478,7 +494,7 @@ export function DockProfileMenu(props: {
               <Icon name="settings" />
               <span class="dock-account-label flex-1">{t("common.settings")}</span>
               <Show
-                when={props.model.settingsAlertCount() > 0}
+                when={derived.settingsAlertCount() > 0}
                 fallback={
                   <kbd class="dock-account-kbd rounded-xs border border-line-subtle px-1 py-0.5 font-mono text-[10px] font-medium leading-[1.2] text-ink-muted">
                     ⌘,
@@ -486,7 +502,7 @@ export function DockProfileMenu(props: {
                 }
               >
                 <span class="dock-attention-badge inline-grid h-[18px] min-w-[18px] place-items-center rounded-pill bg-river-deep px-1 font-mono text-[10px] font-semibold leading-none text-ink-inverse">
-                  {props.model.settingsAlertCount()}
+                  {derived.settingsAlertCount()}
                 </span>
               </Show>
             </button>
@@ -496,7 +512,7 @@ export function DockProfileMenu(props: {
                   type="button"
                   class={ACCOUNT_ITEM_CLASS}
                   onClick={() => {
-                    props.model.closeMenus();
+                    windowState.closeMenus();
                     openShortcuts()();
                   }}
                 >
@@ -537,7 +553,7 @@ export function DockProfileMenu(props: {
               </For>
             </ToggleGroup>
           </div>
-          <DockWallpaperSection model={props.model} />
+          <DockWallpaperSection desktop={props.desktop} />
           <button
             type="button"
             class="dock-signout-button min-h-[34px] w-full rounded-popover-item border border-line-danger bg-danger-surface px-3 py-1.5 text-sm font-medium text-danger shadow-none transition-[background-color,border-color] duration-150 ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-danger)_14%,transparent)]"

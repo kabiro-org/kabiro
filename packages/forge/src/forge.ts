@@ -7,10 +7,10 @@ import {
   ForgeConflictError,
 } from "./forge-http";
 import { createForgePullRequests } from "./forge-pulls";
-import { createForgeActions, createForgeHooks, createForgeSetup } from "./forge-setup";
+import { createForgeActions, createForgeHooks, createForgeSetup, gitBlobSha1 } from "./forge-setup";
 import { createForgejoPushMirrors } from "./mirrors";
 
-export { ForgeAmbiguousWriteError, ForgeConflictError };
+export { ForgeAmbiguousWriteError, ForgeConflictError, gitBlobSha1 };
 
 export function createForgejoClient(options: ForgeClientOptions) {
   const transport = createForgeTransport(options);

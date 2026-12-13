@@ -1,7 +1,6 @@
 package skills
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os/exec"
@@ -27,22 +26,16 @@ func nativeSkillsCommand(ctx context.Context, data string) *exec.Cmd {
 	return command
 }
 
-type nativeSkillsOutput struct{ bytes.Buffer }
-
-func (output *nativeSkillsOutput) Write(data []byte) (int, error) {
-	length := len(data)
-	if remaining := 2000 - output.Len(); remaining > 0 {
-		_, _ = output.Buffer.Write(data[:min(remaining, length)])
-	}
-	return length, nil
+func newNativeSkillsOutput() *procutil.BoundedWriter {
+	return procutil.NewBoundedBuffer(2000)
 }
 
 func runNativeSkills(ctx context.Context, data string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	command := nativeSkillsCommand(ctx, data)
-	var output nativeSkillsOutput
-	command.Stdout, command.Stderr = &output, &output
+	output := newNativeSkillsOutput()
+	command.Stdout, command.Stderr = output, output
 	if err := command.Run(); err != nil {
 		// Also clean the owned group if the leader exited leaving pipe holders.
 		procutil.StopAssignedProcess(command)

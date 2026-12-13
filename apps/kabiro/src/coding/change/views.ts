@@ -3,13 +3,11 @@ import {
   desc,
   eq,
   exists,
-  gte,
   inArray,
   isNotNull,
   isNull,
   lt,
   ne,
-  notExists,
   or,
   sql as query,
   type SQL,
@@ -20,12 +18,11 @@ import {
   accountAccess,
   agentTurn,
   change as changeTable,
-  developmentWorkspace,
   projectMembership,
   runtimeAttempt,
   verification,
 } from "#db/schema";
-import { currentPromotionSubquery } from "../delivery/api";
+import { currentPromotionSubquery, latestDeliveryApprovalAt } from "../delivery/api";
 
 export type ChangeView = {
   id: string;
@@ -39,8 +36,6 @@ export type ChangeView = {
   version: number;
   runtimeAttemptId: string | null;
   failure: string | null;
-  branchState: string;
-  branchHeadSha: string | null;
   runtimeState: string | null;
   verificationState: string | null;
   buildTurnState: string | null;
@@ -54,18 +49,12 @@ export type ChangeView = {
 type Database = ReturnType<typeof createDatabase>;
 
 function currentBuildTurn(db: Database["db"]) {
-  // A confirmed human submission can supersede terminal Coding history, not
-  // create a completed turn. Keep history and native/Stop identities untouched.
-  // Select the latest turn first so newer work or review can never fall back
-  // to an older, apparently successful input.
-  // The retained Coding Session can own an earlier runtime of this Workspace.
-  // A human Source submission does not rebind that native identity.
+  // Latest turn for the change, suppressed when a confirmed human workspace
+  // submission supersedes an older terminal implementation turn.
   const turn = db
     .select({
-      id: agentTurn.id,
       state: agentTurn.state,
       input: agentTurn.input,
-      createdAt: agentTurn.createdAt,
       updatedAt: agentTurn.updatedAt,
     })
     .from(agentTurn)
@@ -73,85 +62,26 @@ function currentBuildTurn(db: Database["db"]) {
     .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
     .limit(1)
     .as("turn");
-  const codingRuntime = alias(runtimeAttempt, "coding_runtime");
+  const supersededByWorkspaceSubmission = and(
+    query`${changeTable.meta}->>'commitSource' = 'workspace'`,
+    query`${changeTable.meta}->'submission'->>'state' = 'succeeded'`,
+    query`${changeTable.meta}->'submission'->>'commitSha' = ${changeTable.headSha}`,
+    eq(changeTable.sessionState, "committed"),
+    eq(changeTable.sessionStopPending, false),
+    isNull(changeTable.cancelRequestedAt),
+    ne(query<string>`${turn.input}->>'kind'`, "change-review"),
+    inArray(turn.state, ["completed", "failed", "stopped"]),
+    lt(turn.updatedAt, query<Date>`(${changeTable.meta}->'submission'->>'createdAt')::timestamptz`),
+  );
   return db
     .select({
-      state: turn.state,
-      purpose: query<string>`CASE WHEN ${turn.input}->>'kind'='change-review'
+      state: query<string | null>`CASE WHEN ${supersededByWorkspaceSubmission}
+        THEN NULL ELSE ${turn.state}::text END`.as("state"),
+      purpose: query<string | null>`CASE WHEN ${supersededByWorkspaceSubmission}
+        THEN NULL WHEN ${turn.input}->>'kind' = 'change-review'
         THEN 'review' ELSE 'implementation' END`.as("purpose"),
     })
     .from(turn)
-    .where(
-      notExists(
-        db
-          .select({ id: developmentWorkspace.id })
-          .from(developmentWorkspace)
-          .where(
-            and(
-              eq(
-                developmentWorkspace.id,
-                query<string>`(${changeTable.meta}->'submission'->>'workspaceId')::uuid`,
-              ),
-              eq(developmentWorkspace.changeId, changeTable.id),
-              query`${changeTable.meta}->>'commitSource' = 'workspace'`,
-              query`${changeTable.meta}->'submission'->>'state' = 'succeeded'`,
-              query`${changeTable.meta}->'submission'->>'commitSha' = ${changeTable.headSha}`,
-              query`(${changeTable.meta}->'submission'->>'completedAt') IS NOT NULL`,
-              query`(${changeTable.meta}->'submission'->>'attemptId')::uuid = ${changeTable.runtimeAttemptId}`,
-              exists(
-                db
-                  .select({ id: codingRuntime.id })
-                  .from(codingRuntime)
-                  .where(
-                    and(
-                      eq(codingRuntime.id, changeTable.sessionRuntimeAttemptId),
-                      eq(codingRuntime.workspaceId, developmentWorkspace.id),
-                      eq(codingRuntime.changeId, changeTable.id),
-                    ),
-                  ),
-              ),
-              eq(changeTable.sessionState, "committed"),
-              eq(changeTable.sessionStopPending, false),
-              query`(${changeTable.meta}->>'sessionActiveInboxId') IS NULL`,
-              query`(${changeTable.meta}->>'sessionLastError') IS NULL`,
-              or(
-                isNull(changeTable.sessionActiveTurnId),
-                eq(changeTable.sessionActiveTurnId, turn.id),
-              ),
-              or(
-                query`(${changeTable.meta}->>'sessionStopTurnId') IS NULL`,
-                query`(${changeTable.meta}->>'sessionStopTurnId')::uuid = ${turn.id}`,
-              ),
-              gte(
-                changeTable.sessionUpdatedAt,
-                query<Date>`(${changeTable.meta}->'submission'->>'completedAt')::timestamptz`,
-              ),
-              ne(query<string>`${turn.input}->>'kind'`, "change-review"),
-              inArray(turn.state, ["completed", "failed", "stopped"]),
-              lt(
-                turn.createdAt,
-                query<Date>`(${changeTable.meta}->'submission'->>'createdAt')::timestamptz`,
-              ),
-              lt(
-                turn.updatedAt,
-                query<Date>`(${changeTable.meta}->'submission'->>'createdAt')::timestamptz`,
-              ),
-              isNull(changeTable.cancelRequestedAt),
-              notExists(
-                db
-                  .select({ id: agentTurn.id })
-                  .from(agentTurn)
-                  .where(
-                    and(
-                      eq(agentTurn.changeId, changeTable.id),
-                      inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
-                    ),
-                  ),
-              ),
-            ),
-          ),
-      ),
-    )
     .as("build");
 }
 
@@ -190,26 +120,17 @@ function changeViewQuery(db: Database["db"], filter?: SQL) {
       version: query<number>`${changeTable.version}`,
       runtimeAttemptId: changeTable.runtimeAttemptId,
       failure: changeTable.failure,
-      branchState: query<string>`CASE WHEN ${changeTable.state} = 'failed' THEN 'failed' WHEN ${changeTable.state} = 'starting' THEN 'pending' ELSE 'succeeded' END`,
-      branchHeadSha: changeTable.baseSha,
       runtimeState: runtimeAttempt.state,
       verificationState: query<string | null>`CASE WHEN ${isNotNull(failedVerification.id)}
         THEN 'failed' ELSE ${verified.state}::text END`,
       buildTurnState: build.state,
       buildTurnPurpose: build.purpose,
       implementationState: changeTable.sessionState,
-      deliveryApprovedAt: query<string | null>`(
-        SELECT ((el->>'approvedAt')::timestamptz)::text
-        FROM jsonb_array_elements(${changeTable.deliveryApprovals}) AS el
-        WHERE el->>'verificationId' = ${verified.id}::text
-          AND (
-            CASE WHEN ${changeTable.meta}->'merge'->>'commitSha' = ${verified.commitSha}
-              THEN ${changeTable.meta}->'merge'->>'approvalId' END IS NULL
-            OR el->>'id' = ${changeTable.meta}->'merge'->>'approvalId'
-          )
-        ORDER BY (el->>'approvedAt')::timestamptz DESC, (el->>'id')::uuid DESC
-        LIMIT 1
-      )`,
+      deliveryApprovedAt: query<string | null>`(${latestDeliveryApprovalAt(
+        changeTable,
+        verified.id,
+        verified.commitSha,
+      )})::text`,
       mergeState: query<string | null>`CASE
         WHEN ${changeTable.meta}->'merge'->>'commitSha' = ${verified.commitSha}
         THEN ${changeTable.meta}->'merge'->>'state' END`,

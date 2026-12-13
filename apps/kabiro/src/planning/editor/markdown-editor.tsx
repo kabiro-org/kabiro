@@ -19,6 +19,7 @@ import {
   type DocumentFormat,
   documentBlocks,
   filterDocumentBlocks,
+  findScrollContainer,
   localizedDocumentBlocks,
   supportsDocumentMarkdown,
   voiceSlashCommand,
@@ -66,18 +67,6 @@ const DOCUMENT_TITLE_CLASS =
 
 const DOCUMENT_TITLE_STATIC_CLASS =
   "m-0 min-w-0 flex-1 p-0 font-sans text-[1.625rem] font-semibold leading-[1.25] tracking-[-0.02em] text-ink [overflow-wrap:anywhere] max-[520px]:text-[1.375rem]";
-
-function findScrollViewport(element: HTMLElement): HTMLElement | null {
-  let current = element.parentElement;
-  while (current && current !== document.documentElement) {
-    const style = getComputedStyle(current);
-    if (/(?:auto|scroll|overlay)/.test(style.overflowY || style.overflow)) {
-      return current;
-    }
-    current = current.parentElement;
-  }
-  return null;
-}
 
 const BUILTIN_BLOCK_IDS = new Set<string>(documentBlocks.map((block) => block.id));
 
@@ -368,7 +357,7 @@ export function DocumentEditor(props: DocumentEditorProps) {
     }),
     ({ menu: current, element }) => {
       if (!current || !element || !root) return;
-      const viewport = findScrollViewport(root);
+      const viewport = findScrollContainer(root, "y");
       return bindFloatingPopoverLifecycle({
         element,
         viewport,

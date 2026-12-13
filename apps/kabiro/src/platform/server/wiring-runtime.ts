@@ -1,9 +1,9 @@
-import { and, eq, sql as expression, gt, isNull, ne, or } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { emergencyAdministratorID } from "#auth/policy";
+import { hasActivePolicySession } from "#auth/session-access";
 import type { createDatabase } from "#db/client";
 import { notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
-import { accountAccess, authSession, runtimeAttempt } from "#db/schema";
+import { runtimeAttempt } from "#db/schema";
 import { createForgejoAccess } from "#forge/access";
 import { createForgejoClient } from "#forge/forge";
 import { createForgejoReleases } from "#forge/releases";
@@ -23,10 +23,7 @@ import { createSkillController, createSkillService } from "../../agents/skills/c
 import { createUIPreferenceController } from "../../app/preferences/controller";
 import { createEnvironmentController } from "../../coding/environments/controller";
 import { createOpenBaoEnvironmentSecrets } from "../../coding/environments/openbao";
-import {
-  createRuntimeEnvironmentByActorEndpoint,
-  createRuntimeEnvironmentEndpoint,
-} from "../../coding/environments/runtime";
+import { createRuntimeEnvironmentByActorEndpoint } from "../../coding/environments/runtime";
 import { createReleaseSecrets } from "../../coding/releases/access-grants";
 import { createReleaseController } from "../../coding/releases/controller";
 import { createVisualReviewController } from "../../coding/review/controller";
@@ -268,12 +265,6 @@ export async function wireRuntime({
   });
 
   const runtimeBootstrapEndpoint = createRuntimeBootstrapEndpoint(database, runtimeSecret);
-  const runtimeEnvironmentEndpoint = createRuntimeEnvironmentEndpoint(
-    database,
-    environmentSecrets,
-    runtimeSecret,
-    runtimeHub,
-  );
   const runtimeEnvironmentByActorEndpoint = createRuntimeEnvironmentByActorEndpoint(
     database,
     environmentSecrets,
@@ -457,35 +448,19 @@ export async function wireRuntime({
     userID: string,
     sessionID: string | undefined,
   ): Promise<boolean> {
-    const currentPolicy = await identityPolicy();
-    if (currentPolicy.emergencyOnly && userID !== emergencyAdministratorID) return false;
     if (!sessionID) return false;
-    const restricted = currentPolicy.companySignIn && userID !== emergencyAdministratorID;
-    const rows = await database.db
-      .select({ id: authSession.id })
-      .from(authSession)
-      .innerJoin(accountAccess, eq(accountAccess.userId, authSession.userId))
-      .where(
-        and(
-          eq(authSession.id, sessionID),
-          eq(authSession.userId, userID),
-          gt(authSession.expiresAt, expression`now()`),
-          ne(authSession.loginMethod, "identity-test"),
-          ...(restricted ? [ne(authSession.loginMethod, "password")] : []),
-          or(
-            ne(authSession.loginMethod, "sso"),
-            gt(authSession.authenticatedAt, expression`now()-interval '24 hours'`),
-          ),
-          isNull(accountAccess.disabledAt),
-          isNull(accountAccess.directoryDisabledAt),
-        ),
-      )
-      .limit(1);
-    return rows.length > 0;
+    return hasActivePolicySession(database.db, {
+      userId: userID,
+      sessionId: sessionID,
+      policy: await identityPolicy(),
+      requireAccountActive: true,
+    });
   }
 
-  async function sweepDesktopVnc() {
+  async function sweepDesktopVnc(): Promise<boolean> {
+    let checked = 0;
     await desktopVncHandler.sweep(async (data) => {
+      checked++;
       if (!(await isActiveSessionAuthorized(data.userID, data.sessionID))) return false;
       try {
         if (data.attemptID) {
@@ -497,6 +472,7 @@ export async function wireRuntime({
         throw cause;
       }
     });
+    return checked > 0;
   }
 
   hooks.registerSessionInvalidation(async () => {
@@ -528,7 +504,9 @@ export async function wireRuntime({
     identity: kabiroAuth,
     forgeOrigin: forgePublicOrigin,
     discoveryURL: forgeDiscoveryURL,
-    reconcile: accessRevocation.drain,
+    reconcile: async () => {
+      await accessRevocation.drain();
+    },
   });
   const accessService = createAccessService({
     database,
@@ -541,6 +519,8 @@ export async function wireRuntime({
       await sweepDesktopVnc();
     },
     revokeAccount: revokeAccountAccess,
+    onRevocationEnqueued: (userID) =>
+      userID ? accessRevocation.drainUser(userID) : accessRevocation.wake(),
     forgeOrigin: forgeAccess ? forgePublicOrigin : undefined,
     mcpAuthorization: kabiroAuth,
   });
@@ -575,7 +555,6 @@ export async function wireRuntime({
   return {
     runtimeHub,
     runtimeBootstrapEndpoint,
-    runtimeEnvironmentEndpoint,
     runtimeEnvironmentByActorEndpoint,
     relayModel,
     reviewMedia,

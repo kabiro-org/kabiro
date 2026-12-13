@@ -3,7 +3,10 @@
 export async function runCommand(
   argv: readonly string[],
   input?: string,
-  limits = { timeoutMS: 15_000, outputBytes: 4 * 1024 * 1024 },
+  limits: { timeoutMS: number; outputBytes: number; cwd?: string } = {
+    timeoutMS: 15_000,
+    outputBytes: 4 * 1024 * 1024,
+  },
 ) {
   return executeCommand(argv, input, limits);
 }
@@ -11,7 +14,7 @@ export async function runCommand(
 export async function runEnvironmentCommand(
   argv: readonly string[],
   environment: Record<string, string | undefined>,
-  limits: { timeoutMS: number; outputBytes: number },
+  limits: { timeoutMS: number; outputBytes: number; cwd?: string },
   input?: string,
 ) {
   return executeCommand(argv, input, limits, environment);
@@ -20,12 +23,13 @@ export async function runEnvironmentCommand(
 async function executeCommand(
   argv: readonly string[],
   input: string | undefined,
-  limits: { timeoutMS: number; outputBytes: number },
+  limits: { timeoutMS: number; outputBytes: number; cwd?: string },
   environment = process.env,
 ) {
   const child = Bun.spawn([...argv], {
     // Bun otherwise inherits the process's original environment, ignoring
     // configuration selected during startup, including the ServiceAccount config.
+    ...(limits.cwd ? { cwd: limits.cwd } : {}),
     env: environment,
     stdin: input === undefined ? "ignore" : "pipe",
     stdout: "pipe",

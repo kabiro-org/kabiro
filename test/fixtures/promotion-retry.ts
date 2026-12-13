@@ -30,10 +30,10 @@ const delivery = deliveryViewSchema.parse({
 const unused = () => {
   throw new Error("Uncommissioned command");
 };
-mock.module("../../apps/kabiro/src/platform/server-functions/conversations", () => ({
+mock.module("../../apps/kabiro/src/platform/server-functions/agents", () => ({
   confirmEpicProposal: unused,
 }));
-mock.module("../../apps/kabiro/src/platform/server-functions/tickets", () => ({
+mock.module("../../apps/kabiro/src/platform/server-functions/planning", () => ({
   createTicketFollowUp: unused,
   getTicketDetail: unused,
   implementTicket: unused,
@@ -42,7 +42,7 @@ mock.module("../../apps/kabiro/src/platform/server-functions/tickets", () => ({
   saveTicketTechnicalDesign: unused,
   trashTicket: unused,
 }));
-mock.module("../../apps/kabiro/src/platform/server-functions/runtime", () => ({
+mock.module("../../apps/kabiro/src/platform/server-functions/coding", () => ({
   stopRuntimeAttempt: async ({ data }: { data: [string] }) => {
     assert.deepEqual(data, [replacementID]);
     assert.notEqual(data[0], implementationID);
@@ -57,8 +57,6 @@ mock.module("../../apps/kabiro/src/platform/server-functions/runtime", () => ({
       value: { id: replacementID, projectId: projectID, runtimeKind: "staging", state: "stopped" },
     };
   },
-}));
-mock.module("../../apps/kabiro/src/platform/server-functions/delivery", () => ({
   approveDelivery: unused,
   resumeVerification: unused,
   retryCandidateReview: unused,

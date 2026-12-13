@@ -36,20 +36,14 @@ export function StudioFocusChip(props: {
       data-studio-focus={props.focus.id}
       class={
         props.inline
-          ? "inline-flex max-w-full items-center gap-1.5 mb-1.5 py-0.5 px-2 rounded-pill border border-white/25 bg-white/14 font-mono text-[10.5px] font-medium text-white [&_svg]:size-3 [&_svg]:shrink-0 [&_svg]:text-white/90"
-          : "inline-flex max-w-full items-center gap-1.5 py-1 px-2.5 rounded-pill border border-line-accent bg-[color-mix(in_srgb,var(--material-accent)_55%,var(--material-card))] text-xs font-medium text-ink [&_svg]:size-3.5 [&_svg]:shrink-0 [&_svg]:text-river-deep"
+          ? "inline-flex max-w-full items-center gap-1.5 mb-1.5 py-0.5 pl-2 pr-2 rounded-xs border-l-2 border-l-river-deep bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)] text-[11px] font-medium text-ink [&_svg]:size-3 [&_svg]:shrink-0 [&_svg]:text-river-deep"
+          : "inline-flex max-w-full items-center gap-1.5 py-0.5 pl-2 pr-1.5 rounded-xs border-l-2 border-l-river-deep bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)] text-xs font-medium text-ink [&_svg]:size-3.5 [&_svg]:shrink-0 [&_svg]:text-river-deep"
       }
     >
       <Icon name={focusIcon(props.focus)} />
       <span class="truncate">{props.focus.label}</span>
       <Show when={props.focus.subtitle}>
-        {(sub) => (
-          <span
-            class={`truncate font-mono text-[10.5px] ${props.inline ? "text-white/80" : "text-ink-muted"}`}
-          >
-            · {sub()}
-          </span>
-        )}
+        {(sub) => <span class="truncate font-mono text-[10.5px] text-ink-muted">· {sub()}</span>}
       </Show>
       <Show when={props.onClear}>
         <button

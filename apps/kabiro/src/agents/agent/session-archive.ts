@@ -66,6 +66,79 @@ export function parseRetainedMessages(raw: unknown): AgentProjectedMessage[] {
   return messages;
 }
 
+export type ArchivedSessionFields = {
+  opencodeSessionID: string | null;
+  runtimeAttemptID: string | null;
+  activeTurnID: string | null;
+  confirmed: boolean;
+};
+
+export function parseArchivedSessionFields(raw: unknown): ArchivedSessionFields {
+  const archived = asRecord(raw);
+  return {
+    opencodeSessionID:
+      typeof archived?.["opencode_session_id"] === "string"
+        ? archived["opencode_session_id"]
+        : null,
+    runtimeAttemptID:
+      typeof archived?.["runtime_attempt_id"] === "string" ? archived["runtime_attempt_id"] : null,
+    activeTurnID:
+      typeof archived?.["active_turn_id"] === "string" ? archived["active_turn_id"] : null,
+    confirmed:
+      archived?.["native_session_confirmed_at"] != null ||
+      archived?.["implementation_session_confirmed_at"] != null,
+  };
+}
+
+export async function readTurnPromptInputs(
+  database: Database,
+  params: { changeID: string; contextID: string | null; sessionID?: string },
+): Promise<Map<string, string | null>> {
+  const rows = await database.db
+    .select({
+      promptID: sql<string>`${agentTurn.codingPromptId}`,
+      text: sql<
+        string | null
+      >`CASE WHEN ${agentTurn.input}->>'kind'='change-start' THEN NULL ELSE ${agentTurn.input}->>'text' END`,
+    })
+    .from(agentTurn)
+    .where(
+      and(
+        eq(agentTurn.changeId, params.changeID),
+        isNotNull(agentTurn.codingPromptId),
+        params.sessionID !== undefined
+          ? eq(agentTurn.codingSessionId, params.sessionID)
+          : undefined,
+        sql<boolean>`(${agentTurn.input}->>'contextId') IS NOT DISTINCT FROM ${params.contextID}::text`,
+      ),
+    );
+  return new Map(rows.map((row) => [row.promptID, row.text]));
+}
+
+export async function listOpenCodeSessionMessages(
+  client: Client,
+  sessionID: string,
+  promptInputs: ReadonlyMap<string, string | null>,
+  options?: {
+    timeoutMS?: number;
+    checkoutDirectory?: string | (() => Promise<string | undefined>);
+  },
+) {
+  const page = await client.message.list(
+    { sessionID, limit: MAX_RETAINED_MESSAGES },
+    { signal: AbortSignal.timeout(options?.timeoutMS ?? 2_000) },
+  );
+  const checkoutDirectory =
+    typeof options?.checkoutDirectory === "function"
+      ? await options.checkoutDirectory()
+      : options?.checkoutDirectory;
+  return {
+    page,
+    checkoutDirectory,
+    messages: projectMessages(page, promptInputs, checkoutDirectory),
+  };
+}
+
 export function createSessionArchives(
   database: Database,
   client: (attemptID: string) => Client,
@@ -74,45 +147,20 @@ export function createSessionArchives(
   let saving: Promise<void> | undefined;
   const blobOptions = objects ? { objects } : undefined;
 
-  async function readPromptInputs(changeID: string, sessionID: string, contextID: string | null) {
-    const rows = await database.db
-      .select({ promptID: agentTurn.codingPromptId, input: agentTurn.input })
-      .from(agentTurn)
-      .where(
-        and(
-          eq(agentTurn.changeId, changeID),
-          isNotNull(agentTurn.codingPromptId),
-          eq(agentTurn.codingSessionId, sessionID),
-          sql<boolean>`(${agentTurn.input}->>'contextId') IS NOT DISTINCT FROM ${contextID}`,
-        ),
-      );
-    const inputs = new Map<string, string | null>();
-    for (const row of rows) {
-      if (!row.promptID) continue;
-      const input = asRecord(row.input);
-      inputs.set(
-        row.promptID,
-        !input || input["kind"] === "change-start"
-          ? null
-          : typeof input["text"] === "string"
-            ? input["text"]
-            : null,
-      );
-    }
-    return inputs;
-  }
-
   async function retainMessages(
     target: CurrentTranscript,
     messages: readonly AgentProjectedMessage[],
   ) {
     const compact = messages.slice(-MAX_RETAINED_MESSAGES);
-    if (compact.length === 0) return;
-    const stored = await storeJsonBlob("conversation-transcripts", compact, blobOptions);
+    const stored =
+      compact.length === 0
+        ? []
+        : await storeJsonBlob("conversation-transcripts", compact, blobOptions);
     const payload = JSON.stringify({
       sessionID: target.sessionID,
       runtimeAttemptID: target.runtimeAttemptID,
       messages: stored,
+      ...(compact.length === 0 ? { empty: true } : {}),
     });
     await database.db
       .update(agentTurn)
@@ -149,6 +197,7 @@ export function createSessionArchives(
       record["runtimeAttemptID"] !== target.runtimeAttemptID
     )
       return undefined;
+    if (record["empty"] === true) return { messages: [], messagesAvailable: true };
     const decoded = await readJsonBlob<unknown>(record["messages"], blobOptions);
     return { messages: parseRetainedMessages(decoded), messagesAvailable: true };
   }
@@ -180,11 +229,17 @@ export function createSessionArchives(
     for (const row of candidates) {
       if (!row.changeID || !row.sessionID) continue;
       try {
-        const page = await client(row.runtimeAttemptID).message.list(
-          { sessionID: row.sessionID, limit: MAX_RETAINED_MESSAGES },
-          { signal: AbortSignal.timeout(5_000) },
+        const inputs = await readTurnPromptInputs(database, {
+          changeID: row.changeID,
+          sessionID: row.sessionID,
+          contextID: row.contextID,
+        });
+        const { messages } = await listOpenCodeSessionMessages(
+          client(row.runtimeAttemptID),
+          row.sessionID,
+          inputs,
+          { timeoutMS: 5_000 },
         );
-        const inputs = await readPromptInputs(row.changeID, row.sessionID, row.contextID);
         await retainMessages(
           {
             changeID: row.changeID,
@@ -192,7 +247,7 @@ export function createSessionArchives(
             runtimeAttemptID: row.runtimeAttemptID,
             sessionID: row.sessionID,
           },
-          projectMessages(page, inputs),
+          messages,
         );
       } catch {
         // Best-effort offline transcript projection; live OpenCode SQLite remains authoritative.
@@ -223,20 +278,14 @@ export function createSessionArchives(
           return { messages, messagesAvailable: true };
         }
         if (!context.changeId || !context.nativeSessionId) return undefined;
-        const archived = asRecord(
+        const archived = parseArchivedSessionFields(
           await readJsonBlob<unknown>(context.archivedSession, blobOptions),
         );
-        const activeTurnID =
-          typeof archived?.["active_turn_id"] === "string" ? archived["active_turn_id"] : null;
-        const runtimeAttemptID =
-          typeof archived?.["runtime_attempt_id"] === "string"
-            ? archived["runtime_attempt_id"]
-            : null;
-        if (!activeTurnID || !runtimeAttemptID) return undefined;
+        if (!archived.activeTurnID || !archived.runtimeAttemptID) return undefined;
         return readTurnTranscript({
           changeID: context.changeId,
-          turnID: activeTurnID,
-          runtimeAttemptID,
+          turnID: archived.activeTurnID,
+          runtimeAttemptID: archived.runtimeAttemptID,
           sessionID: context.nativeSessionId,
         });
       }

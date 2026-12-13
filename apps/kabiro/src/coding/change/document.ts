@@ -11,7 +11,12 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import {
+  type createDatabase,
+  type DatabaseTransaction,
+  drizzleTransaction,
+  isUniqueViolation,
+} from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
   change,
@@ -45,20 +50,6 @@ type LockedTicket = {
   state: string;
   approvedRevisionID: string | null;
 };
-
-function isUniqueViolation(cause: unknown, constraints: readonly string[]): boolean {
-  let current = cause;
-  for (let depth = 0; depth < 8 && current && typeof current === "object"; depth++) {
-    const pg = current as Record<string, unknown>;
-    if (
-      pg["code"] === "23505" &&
-      constraints.some((c) => pg["constraint_name"] === c || pg["constraint"] === c)
-    )
-      return true;
-    current = pg["cause"];
-  }
-  return false;
-}
 
 async function verifyProposalEntryIn(
   sql: DatabaseTransaction,
@@ -456,7 +447,7 @@ export function createTicketDocumentController(
           };
         });
       } catch (cause) {
-        if (isUniqueViolation(cause, ["ticket_revision_pkey"])) {
+        if (isUniqueViolation(cause)) {
           throw new CommandError("conflict", "This save command belongs to another document");
         }
         throw cause;

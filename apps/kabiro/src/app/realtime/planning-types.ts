@@ -25,39 +25,34 @@ import type {
   updateEpicInput,
 } from "../../planning/board/contracts";
 import {
-  getPlanningKnowledgeOutline,
-  getPlanningKnowledgePage,
-  movePlanningKnowledgePage,
-  setPlanningKnowledgePageIcon,
-} from "../../platform/server-functions/knowledge";
-import {
-  getPlanningProjects,
-  setProjectBackground,
-} from "../../platform/server-functions/projects";
-import { serverCall } from "../../platform/server-functions/result";
-import {
   addPlanningTicketDependency,
   assignPlanningTicketEpic,
   createPlanningEpic,
   createPlanningTicket,
   findPlanningTickets,
   getPlanningBoard,
+  getPlanningKnowledgeOutline,
+  getPlanningKnowledgePage,
+  getPlanningProjects,
   getPlanningTrash,
+  movePlanningKnowledgePage,
   movePlanningTicket,
   removePlanningTicketDependency,
+  setPlanningKnowledgePageIcon,
+  setProjectBackground,
   updatePlanningEpic,
-} from "../../platform/server-functions/tickets";
-import type {
-  PlanningMutationHandle,
-  PlanningQueryCompleteness,
-  PlanningQueryError,
-} from "./planning-state";
+} from "../../platform/server-functions/planning";
+import { serverCall } from "../../platform/server-functions/result";
+
+import type { PlanningQueryError } from "./planning-state";
 
 export const PRELOAD_FRESH_MS = 30_000;
 
+export type PlanningQueryStatus = "loading" | "refreshing" | "ready";
+
 export interface PlanningQueryResult<T> {
   readonly data: Accessor<T>;
-  readonly completeness: Accessor<PlanningQueryCompleteness>;
+  readonly loading: Accessor<boolean>;
   readonly error: Accessor<PlanningQueryError | undefined>;
   readonly retry: () => void;
 }
@@ -128,34 +123,30 @@ export interface PlanningTransport {
 
 export interface PlanningMutators {
   readonly projects: {
-    setBackground(
-      input: z.input<typeof projectBackgroundInput>,
-    ): PlanningMutationHandle<PlanningProject>;
+    setBackground(input: z.input<typeof projectBackgroundInput>): Promise<PlanningProject>;
   };
   readonly tickets: {
-    create(input: z.input<typeof createTicketInput>): PlanningMutationHandle<PlanningTicket>;
-    move(input: z.input<typeof moveTicketInput>): PlanningMutationHandle<PlanningTicket>;
-    assignEpic(
-      input: z.input<typeof assignTicketEpicInput>,
-    ): PlanningMutationHandle<PlanningTicket>;
+    create(input: z.input<typeof createTicketInput>): Promise<PlanningTicket>;
+    move(input: z.input<typeof moveTicketInput>): Promise<PlanningTicket>;
+    assignEpic(input: z.input<typeof assignTicketEpicInput>): Promise<PlanningTicket>;
   };
   readonly epics: {
-    create(input: z.input<typeof createEpicInput>): PlanningMutationHandle<PlanningEpic>;
-    update(input: z.input<typeof updateEpicInput>): PlanningMutationHandle<PlanningEpic>;
+    create(input: z.input<typeof createEpicInput>): Promise<PlanningEpic>;
+    update(input: z.input<typeof updateEpicInput>): Promise<PlanningEpic>;
   };
   readonly dependencies: {
     add(
       input: z.input<typeof ticketDependencyInput>,
-    ): PlanningMutationHandle<{ dependency: PlanningDependency; version: number }>;
+    ): Promise<{ dependency: PlanningDependency; version: number }>;
     remove(
       input: z.input<typeof ticketDependencyInput>,
-    ): PlanningMutationHandle<{ ticketId: string; prerequisiteId: string; version: number }>;
+    ): Promise<{ ticketId: string; prerequisiteId: string; version: number }>;
   };
   readonly knowledge: {
     move(
       input: z.input<typeof moveKnowledgePageInput>,
-    ): PlanningMutationHandle<{ pageId: string; parentId: string | null; version: number }>;
-    setIcon(input: z.input<typeof knowledgePageIconInput>): PlanningMutationHandle<{
+    ): Promise<{ pageId: string; parentId: string | null; version: number }>;
+    setIcon(input: z.input<typeof knowledgePageIconInput>): Promise<{
       pageId: string;
       icon: (typeof knowledgeIcons)[number];
       version: number;
@@ -239,7 +230,7 @@ export function isUnauthenticated(cause: unknown): boolean {
   return false;
 }
 
-export function isHistoryState(state: PlanningTicket["state"]): boolean {
+function isHistoryState(state: PlanningTicket["state"]): boolean {
   return state === "done" || state === "cancelled";
 }
 
@@ -247,7 +238,7 @@ export function sortEpicsInPlace(epics: PlanningEpic[]) {
   epics.sort((a, b) => a.title.localeCompare(b.title));
 }
 
-export function upsertTicketInList(list: PlanningTicket[], next: PlanningTicket) {
+function upsertTicketInList(list: PlanningTicket[], next: PlanningTicket) {
   const index = list.findIndex((item) => item.id === next.id);
   if (index >= 0) list[index] = next;
   else list.unshift(next);
@@ -258,32 +249,60 @@ export function removeTicketFromList(list: PlanningTicket[], ticketId: string) {
   if (index >= 0) list.splice(index, 1);
 }
 
-export function applyMovedTicketToBoard(
+export function findTicketInBoard(
+  board: PlanningProjectBoardSnapshot,
+  ticketId: string,
+): PlanningTicket | undefined {
+  return (
+    board.activeTickets.find((item) => item.id === ticketId) ??
+    board.historyTickets.find((item) => item.id === ticketId)
+  );
+}
+
+export function upsertTicketInBoard(draft: PlanningProjectBoardSnapshot, ticket: PlanningTicket) {
+  const inHistory = isHistoryState(ticket.state);
+  removeTicketFromList(inHistory ? draft.activeTickets : draft.historyTickets, ticket.id);
+  upsertTicketInList(inHistory ? draft.historyTickets : draft.activeTickets, ticket);
+  const prereqIndex = draft.prerequisiteTickets.findIndex((item) => item.id === ticket.id);
+  if (prereqIndex >= 0) draft.prerequisiteTickets[prereqIndex] = ticket;
+}
+
+export function updateTicketInBoard(
   draft: PlanningProjectBoardSnapshot,
-  moved: PlanningTicket,
-  wasInHistory: boolean,
+  ticketId: string,
+  apply: (ticket: PlanningTicket, bucket: PlanningTicket[], index: number) => void,
 ) {
-  const targetHistory = isHistoryState(moved.state);
-  if (targetHistory === wasInHistory) {
-    const bucket = targetHistory ? draft.historyTickets : draft.activeTickets;
-    const row = bucket.find((item) => item.id === moved.id);
-    if (row) {
-      row.state = moved.state;
-      row.version = moved.version;
-      row.updatedAt = moved.updatedAt;
-    }
-  } else if (targetHistory) {
-    removeTicketFromList(draft.activeTickets, moved.id);
-    upsertTicketInList(draft.historyTickets, moved);
-  } else {
-    removeTicketFromList(draft.historyTickets, moved.id);
-    upsertTicketInList(draft.activeTickets, moved);
+  for (const bucket of [draft.activeTickets, draft.historyTickets, draft.prerequisiteTickets]) {
+    const index = bucket.findIndex((item) => item.id === ticketId);
+    const item = index >= 0 ? bucket[index] : undefined;
+    if (item) apply(item, bucket, index);
   }
-  const prereq = draft.prerequisiteTickets.find((item) => item.id === moved.id);
-  if (prereq) {
-    prereq.state = moved.state;
-    prereq.version = moved.version;
-    prereq.updatedAt = moved.updatedAt;
+}
+
+export async function runOptimisticMutation<TArgs, TState, TResult>(options: {
+  readonly schema: { parse(input: unknown): TArgs };
+  readonly input: unknown;
+  readonly onUnauthorized: () => void;
+  readonly begin?: (args: TArgs) => void;
+  readonly finish?: (args: TArgs) => void;
+  readonly optimistic: (args: TArgs) => TState;
+  readonly execute: (args: TArgs) => Promise<TResult>;
+  readonly commit: (args: TArgs, result: TResult, state: TState) => void;
+  readonly rollback: (args: TArgs, state: TState) => void;
+}): Promise<TResult> {
+  const args = options.schema.parse(options.input);
+  const state = options.optimistic(args);
+  options.begin?.(args);
+  try {
+    const result = await options.execute(args);
+    options.commit(args, result, state);
+    return result;
+  } catch (cause) {
+    if (isUnauthenticated(cause)) options.onUnauthorized();
+    else options.rollback(args, state);
+    throw cause;
+  } finally {
+    options.finish?.(args);
   }
 }
 
@@ -306,14 +325,4 @@ export function collectPageOrderSnapshots(
     }
   }
   return snapshots;
-}
-
-export function rejectedHandle<T>(cause: unknown): PlanningMutationHandle<T> {
-  const rejected = Promise.reject<T>(cause);
-  // Prevent unhandled rejection noise when caller awaits client before server.
-  void rejected.catch(() => {});
-  return {
-    client: Promise.reject(cause),
-    server: rejected,
-  };
 }

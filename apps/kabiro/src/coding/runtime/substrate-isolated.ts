@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyChangeById, notifyInvalidation, notifyRuntimeAttemptById } from "#db/invalidation";
-import { change, project, runtimeAttempt } from "#db/schema";
+import { project, runtimeAttempt } from "#db/schema";
 import { runtimeIdentity, substrateRepositoryCloneURL } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
 import {
@@ -50,6 +50,7 @@ import { runtimeActorObservationSchema } from "./substrate-exec-actor";
 import { matchesSourceTag } from "./substrate-observation";
 import {
   type BoundNativeProvisioningFacts,
+  bindStagingPromotionAttemptIn,
   buildBoundSubstrateBase,
   loadSavedProvision,
   provisionOwnedSubstrateAttempt,
@@ -90,6 +91,15 @@ type IsolatedProvision = BoundNativeProvisioningFacts & {
   retained: SubstrateWorkspaceConfiguration;
   intent: IsolatedIntent;
 };
+
+const toStagingDeclaration = (
+  actorTemplatePath: string,
+  assignment: ReturnType<typeof buildDeclaredAppAssignment>,
+): StagingDeclaration => ({
+  actorTemplatePath,
+  channels: assignment.channels,
+  processes: assignment.processes.map(({ name, label, command }) => ({ name, label, command })),
+});
 
 const isUnstartedSuspendedActor = (
   actor: NativeActor,
@@ -145,16 +155,10 @@ async function recordStagingCapacityFailure(
       return;
     const rawSourceTag = (meta.bindingIntent as Record<string, unknown> | null | undefined)?.[
       "sourceTag"
-    ];
+    ] as { atespace?: unknown; name?: unknown } | undefined;
     const expectedSourceTag =
-      rawSourceTag &&
-      typeof rawSourceTag === "object" &&
-      typeof (rawSourceTag as Record<string, unknown>)["atespace"] === "string" &&
-      typeof (rawSourceTag as Record<string, unknown>)["name"] === "string"
-        ? {
-            atespace: String((rawSourceTag as Record<string, unknown>)["atespace"]),
-            name: String((rawSourceTag as Record<string, unknown>)["name"]),
-          }
+      typeof rawSourceTag?.atespace === "string" && typeof rawSourceTag?.name === "string"
+        ? { atespace: rawSourceTag.atespace, name: rawSourceTag.name }
         : undefined;
     const actor = nativeActor.parse(
       await editor("GetActor", { actor: { atespace: binding.atespace, name: meta.actorName } }),
@@ -235,16 +239,8 @@ async function buildIsolatedPlan(opts: {
   const appAssignment = contract
     ? buildDeclaredAppAssignment(contract, selected, attemptID)
     : undefined;
-  const declaration: StagingDeclaration | null = appAssignment
-    ? {
-        actorTemplatePath: scope.actorTemplatePath,
-        channels: appAssignment.channels,
-        processes: appAssignment.processes.map(({ name, label, command }) => ({
-          name,
-          label,
-          command,
-        })),
-      }
+  const declaration = appAssignment
+    ? toStagingDeclaration(scope.actorTemplatePath, appAssignment)
     : null;
   if (!isStaging) {
     new URL(substrateRepositoryCloneURL(scope.repository, selected));
@@ -404,7 +400,6 @@ export function createSubstrateIsolated(
       IsolatedProvision
     >(sql, {
       label: "isolated",
-      dbError: "Native isolated database differs from its installation",
       config,
       ownerID: purpose.isolatedID,
       userID,
@@ -571,33 +566,59 @@ export function createSubstrateIsolated(
         )
         .returning({ id: runtimeAttempt.id });
       if (updated.length !== 1) throw new Error("Main Preview attempt changed during warm update");
-      const linked = await txDb
-        .update(change)
-        .set({
-          stagingPromotions: query`(
-            SELECT COALESCE(jsonb_agg(
-              CASE
-                WHEN el->>'id' = ${input.promotionID}
-                  AND (el->>'replacementRuntimeAttemptId') IS NULL
-                  AND el->>'state' = 'pending'
-                THEN el || jsonb_build_object('replacementRuntimeAttemptId', ${input.existingAttemptID}::text, 'state', 'starting', 'updatedAt', now())
-                ELSE el
-              END ORDER BY idx
-            ), '[]'::jsonb)
-            FROM jsonb_array_elements(${change.stagingPromotions}) WITH ORDINALITY AS t(el, idx)
-          )`,
-        })
-        .where(
-          and(
-            eq(change.projectId, config.projectID),
-            query`EXISTS (SELECT 1 FROM jsonb_array_elements(${change.stagingPromotions}) AS el WHERE el->>'id' = ${input.promotionID} AND (el->>'replacementRuntimeAttemptId') IS NULL AND el->>'state' = 'pending')`,
-          ),
-        )
-        .returning({ id: change.id });
-      if (linked.length !== 1) throw new Error("Promotion execution owner changed before binding");
+      const changeId = await bindStagingPromotionAttemptIn(
+        tx,
+        config.projectID,
+        input.promotionID,
+        input.existingAttemptID,
+      );
       await notifyRuntimeAttemptById(tx, input.existingAttemptID);
-      if (linked[0]) await notifyChangeById(tx, linked[0].id, { releases: true });
+      await notifyChangeById(tx, changeId, { releases: true });
     });
+  }
+
+  async function applyStagingRepositoryUpdate(input: {
+    attemptID: string;
+    operationId: string;
+    repository: string;
+    revision: string;
+    repositoryURL: string;
+    assignment: {
+      processes: ReadonlyArray<Record<string, unknown>>;
+      channels: ReadonlyArray<Record<string, unknown>>;
+    };
+    mismatchError: string;
+    onSourceUpdated?: () => void;
+  }) {
+    if (input.repository.startsWith("file://"))
+      await prepareRuntimeRepository(input.attemptID, input.repository, input.revision);
+    const sourceResult = await hub.parentOperation(input.attemptID, {
+      operationId: input.operationId,
+      action: "source-update",
+      expectedSha: input.revision,
+      repositoryURL: input.repositoryURL,
+    });
+    input.onSourceUpdated?.();
+    if (sourceResult.commitSHA && sourceResult.commitSHA !== input.revision)
+      throw new Error(input.mismatchError);
+    const parsedSource = sourceResult.data
+      ? (JSON.parse(sourceResult.data) as { lockfileHash?: unknown })
+      : undefined;
+    const lockfileHash =
+      typeof parsedSource?.lockfileHash === "string" ? parsedSource.lockfileHash : "";
+    await hub.childOperation(
+      input.attemptID,
+      {
+        operationId: input.operationId,
+        action: "runtime-reload",
+        data: JSON.stringify({
+          lockfileHash,
+          processes: input.assignment.processes,
+          channels: input.assignment.channels,
+        }),
+      },
+      180_000,
+    );
   }
 
   async function rollbackWarmStagingUpdate(
@@ -611,28 +632,7 @@ export function createSubstrateIsolated(
   ) {
     const { existingAttemptID, existingRow, promotionID, repositoryURL } = input;
     try {
-      if (existingRow.intent.repository.startsWith("file://")) {
-        await prepareRuntimeRepository(
-          existingAttemptID,
-          existingRow.intent.repository,
-          existingRow.intent.revision,
-        );
-      }
-      const rollbackSource = await hub.parentOperation(existingAttemptID, {
-        operationId: `${promotionID}:rollback`,
-        action: "source-update",
-        expectedSha: existingRow.intent.revision,
-        repositoryURL,
-      });
-      if (rollbackSource.commitSHA && rollbackSource.commitSHA !== existingRow.intent.revision) {
-        throw new Error("Warm rollback source-update returned an unexpected commit SHA");
-      }
-      const parsedRollback = rollbackSource.data
-        ? (JSON.parse(rollbackSource.data) as { lockfileHash?: unknown })
-        : undefined;
-      const rollbackLockfileHash =
-        typeof parsedRollback?.lockfileHash === "string" ? parsedRollback.lockfileHash : "";
-      const rollbackAssignment = existingRow.intent.systemContract
+      const assignment = existingRow.intent.systemContract
         ? buildDeclaredAppAssignment(
             existingRow.intent.systemContract,
             existingRow.retained,
@@ -644,19 +644,15 @@ export function createSubstrateIsolated(
               channels: existingRow.intent.declaration.channels,
             }
           : { processes: [], channels: [] };
-      await hub.childOperation(
-        existingAttemptID,
-        {
-          operationId: `${promotionID}:rollback`,
-          action: "runtime-reload",
-          data: JSON.stringify({
-            lockfileHash: rollbackLockfileHash,
-            processes: rollbackAssignment.processes,
-            channels: rollbackAssignment.channels,
-          }),
-        },
-        180_000,
-      );
+      await applyStagingRepositoryUpdate({
+        attemptID: existingAttemptID,
+        operationId: `${promotionID}:rollback`,
+        repository: existingRow.intent.repository,
+        revision: existingRow.intent.revision,
+        repositoryURL,
+        assignment,
+        mismatchError: "Warm rollback source-update returned an unexpected commit SHA",
+      });
     } catch (rollbackCause) {
       reportFailure("Warm Main Preview rollback failed; marking existing attempt failed")(
         rollbackCause,
@@ -710,8 +706,6 @@ export function createSubstrateIsolated(
       );
     if (!live) return null;
 
-    if (scope.repository.startsWith("file://"))
-      await prepareRuntimeRepository(existingAttemptID, scope.repository, scope.revision);
     const connectorParsed = new URL(existingRow.retained.connectorURL);
     const scheme = connectorParsed.protocol === "ws:" ? "http:" : "https:";
     const repositoryURL = new URL(
@@ -721,49 +715,24 @@ export function createSubstrateIsolated(
 
     let sourceUpdated = false;
     try {
-      const sourceResult = await hub.parentOperation(existingAttemptID, {
-        operationId: promotionID,
-        action: "source-update",
-        expectedSha: scope.revision,
-        repositoryURL,
-      });
-      sourceUpdated = true;
-      if (sourceResult.commitSHA && sourceResult.commitSHA !== scope.revision)
-        throw new Error("Warm source-update returned an unexpected commit SHA");
-      const parsedSource = sourceResult.data
-        ? (JSON.parse(sourceResult.data) as { lockfileHash?: unknown })
-        : undefined;
-      const lockfileHash =
-        typeof parsedSource?.lockfileHash === "string" ? parsedSource.lockfileHash : "";
-
       const newAppAssignment = buildDeclaredAppAssignment(
         contract,
         existingRow.retained,
         existingAttemptID,
       );
-      await hub.childOperation(
-        existingAttemptID,
-        {
-          operationId: promotionID,
-          action: "runtime-reload",
-          data: JSON.stringify({
-            lockfileHash,
-            processes: newAppAssignment.processes,
-            channels: newAppAssignment.channels,
-          }),
+      await applyStagingRepositoryUpdate({
+        attemptID: existingAttemptID,
+        operationId: promotionID,
+        repository: scope.repository,
+        revision: scope.revision,
+        repositoryURL,
+        assignment: newAppAssignment,
+        mismatchError: "Warm source-update returned an unexpected commit SHA",
+        onSourceUpdated: () => {
+          sourceUpdated = true;
         },
-        180_000,
-      );
-
-      const declaration: StagingDeclaration = {
-        actorTemplatePath: scope.actorTemplatePath,
-        channels: newAppAssignment.channels,
-        processes: newAppAssignment.processes.map(({ name, label, command }) => ({
-          name,
-          label,
-          command,
-        })),
-      };
+      });
+      const declaration = toStagingDeclaration(scope.actorTemplatePath, newAppAssignment);
       await commitWarmStagingUpdate(sql, {
         existingAttemptID,
         userID,

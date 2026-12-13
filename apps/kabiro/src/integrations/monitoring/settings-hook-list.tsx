@@ -20,14 +20,14 @@ function InputActions(props: { name: string; children: JSX.Element }) {
       <Menu>
         <MenuTrigger
           class="quiet-button workspace-menu-trigger size-8 p-0"
-          aria-label={t("settingsOps.monitoringRowActionsAria", { name: props.name })}
+          aria-label={t("common.actionsForNamed", { name: props.name })}
         >
           <Icon name="more" />
         </MenuTrigger>
         <MenuContent
           class="w-[200px] max-w-[calc(100vw-var(--space-8))]"
           align="end"
-          aria-label={t("settingsOps.monitoringRowActionsAria", { name: props.name })}
+          aria-label={t("common.actionsForNamed", { name: props.name })}
         >
           {props.children}
         </MenuContent>
@@ -238,9 +238,7 @@ export function MonitoringHookList(props: {
           {(hook) => (
             <div class="input-detail-content grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4 @max-[1000px]/workspace:grid-cols-[minmax(0,1fr)] @max-[1000px]/workspace:max-w-[70ch]">
               <section class="grid content-start gap-2 min-w-0">
-                <h4 class="m-0 wrap-anywhere text-sm font-medium">
-                  {t("settingsOps.monitoringFieldTask")}
-                </h4>
+                <h4 class="m-0 wrap-anywhere text-sm font-medium">{t("common.task")}</h4>
                 <p class="input-task m-0 wrap-anywhere max-w-[70ch] whitespace-pre-wrap text-xs leading-relaxed text-ink-soft">
                   {hook().instructions}
                 </p>
@@ -330,7 +328,7 @@ export function MonitoringHookList(props: {
                               props.onOpenTicket?.(ticketId, props.projectId);
                           }}
                         >
-                          {t("settingsOps.monitoringOpenTicketBtn")}
+                          {t("common.openTicket")}
                         </button>
                       </Show>
                       <Show when={event().state === "uncertain"}>

@@ -25,12 +25,7 @@ import { bootstrapOpenBao } from "../kabiro/openbao-bootstrap";
 import { waitForKabiro } from "../kabiro/readiness";
 import { runCommand } from "./command";
 import { kubernetesCommand } from "./config";
-import {
-  inClusterKubernetesRequest,
-  isInClusterKubernetes,
-  runtimeVolumeClaimSpec,
-  serviceAccountConfiguration,
-} from "./kubernetes-api";
+import { inClusterKubernetesRequest, serviceAccountConfiguration } from "./kubernetes-api";
 
 export async function verifyStateStorageWritable(stateDirectory: string): Promise<void> {
   const probePath = resolve(stateDirectory, `.storage-probe-${crypto.randomUUID()}`);
@@ -101,57 +96,15 @@ async function execute(args: readonly string[], input?: string) {
   return result.stdout.trim();
 }
 
-const useInClusterAPI = isInClusterKubernetes();
-
-async function getServiceAccountUID(namespace: string, serviceAccount: string): Promise<string> {
-  if (useInClusterAPI) {
-    const res = await inClusterKubernetesRequest(
-      "GET",
-      `/api/v1/namespaces/${encodeURIComponent(namespace)}/serviceaccounts/${encodeURIComponent(serviceAccount)}`,
-    );
-    if (res.status >= 200 && res.status < 300) {
-      return z.object({ metadata: z.object({ uid: z.uuid() }) }).parse(JSON.parse(res.body))
-        .metadata.uid;
-    }
-  }
-  return z
-    .uuid()
-    .parse(
-      await execute([
-        "get",
-        "serviceaccount",
-        serviceAccount,
-        "-n",
-        namespace,
-        "-o",
-        "jsonpath={.metadata.uid}",
-      ]),
-    );
-}
-
 async function applySecret(namespace: string, name: string, manifest: Record<string, unknown>) {
-  if (useInClusterAPI) {
-    const res = await inClusterKubernetesRequest(
-      "PATCH",
-      `/api/v1/namespaces/${encodeURIComponent(namespace)}/secrets/${encodeURIComponent(name)}?fieldManager=kabiro-bootstrap&force=true`,
-      manifest,
-      { contentType: "application/apply-patch+yaml" },
-    );
-    if (res.status >= 200 && res.status < 300) return;
-  }
-  await execute(
-    [
-      "apply",
-      "--server-side",
-      "--force-conflicts",
-      "--field-manager=kabiro-bootstrap",
-      "-n",
-      namespace,
-      "-f",
-      "-",
-    ],
-    JSON.stringify(manifest),
+  const res = await inClusterKubernetesRequest(
+    "PATCH",
+    `/api/v1/namespaces/${encodeURIComponent(namespace)}/secrets/${encodeURIComponent(name)}?fieldManager=kabiro-bootstrap&force=true`,
+    manifest,
+    { contentType: "application/apply-patch+yaml" },
   );
+  if (res.status < 200 || res.status >= 300)
+    throw new Error("Kubernetes bootstrap operation failed; sensitive diagnostics suppressed");
 }
 
 const forgeTokenSchema = z.object({
@@ -236,7 +189,6 @@ async function startKubernetesInstallation() {
   await writeFile(kubeconfig, JSON.stringify(serviceAccountConfiguration()), { mode: 0o600 });
   if (required("KUBECONFIG") !== kubeconfig || required("KABIRO_KUBERNETES_CONTEXT") !== "kabiro")
     throw new Error("Use the chart's projected ServiceAccount connection configuration");
-  runtimeVolumeClaimSpec();
 
   const namespace = required("KABIRO_NAMESPACE");
   const serviceAccount = required("KABIRO_SERVICE_ACCOUNT");
@@ -285,18 +237,12 @@ async function startKubernetesInstallation() {
     throw new Error("Invalid OpenBao Service name");
 
   async function observedForgePod() {
-    let raw: string;
-    if (useInClusterAPI) {
-      const res = await inClusterKubernetesRequest(
-        "GET",
-        `/api/v1/namespaces/${encodeURIComponent(namespace)}/pods/${encodeURIComponent(forgePod)}`,
-      );
-      if (res.status < 200 || res.status >= 300)
-        throw new Error(`Forgejo pod lookup failed (${res.status})`);
-      raw = res.body;
-    } else {
-      raw = await execute(["get", "pod", forgePod, "-n", namespace, "-o", "json"]);
-    }
+    const res = await inClusterKubernetesRequest(
+      "GET",
+      `/api/v1/namespaces/${encodeURIComponent(namespace)}/pods/${encodeURIComponent(forgePod)}`,
+    );
+    if (res.status < 200 || res.status >= 300)
+      throw new Error(`Forgejo pod lookup failed (${res.status})`);
     const pod = z
       .object({
         metadata: z.object({
@@ -304,7 +250,7 @@ async function startKubernetesInstallation() {
           labels: z.record(z.string(), z.string()),
         }),
       })
-      .parse(JSON.parse(raw));
+      .parse(JSON.parse(res.body));
     if (
       pod.metadata.labels["app.kubernetes.io/instance"] !== release ||
       pod.metadata.labels["app.kubernetes.io/component"] !== "forgejo"
@@ -446,8 +392,7 @@ printf '%s\n%s\n' "$MUTATION_TOKEN" "$ADMIN_TOKEN"`);
   })();
 
   console.log("Preparing encrypted secrets and retained data services");
-  const [planningCacheEpoch, openbao, forgeTokens] = await Promise.all([
-    getServiceAccountUID(namespace, serviceAccount),
+  const [openbao, forgeTokens] = await Promise.all([
     openbaoTask,
     forgeTokensTask,
     databaseTask,
@@ -464,7 +409,6 @@ printf '%s\n%s\n' "$MUTATION_TOKEN" "$ADMIN_TOKEN"`);
     KABIRO_FORGEJO_ADMIN_TOKEN: forgeTokens.admin,
     KABIRO_STARTUP_ID: startupID,
     KABIRO_READY_FILE: readyFile,
-    KABIRO_PLANNING_CACHE_EPOCH: planningCacheEpoch,
   });
 
   // Run the HTTP server and lifecycle in this same Bun process (PID 1) instead
@@ -575,26 +519,13 @@ printf '%s\n%s\n' "$MUTATION_TOKEN" "$ADMIN_TOKEN"`);
                 kind: "DeleteOptions",
                 preconditions: { uid: previous.metadata.uid },
               };
-              if (useInClusterAPI) {
-                const res = await inClusterKubernetesRequest(
-                  "DELETE",
-                  `/api/v1/namespaces/${encodeURIComponent(namespace)}/pods/${encodeURIComponent(forgePod)}`,
-                  deleteOptions,
-                );
-                if (res.status < 200 || res.status >= 300)
-                  throw new Error(`Forgejo pod reload failed (${res.status})`);
-              } else {
-                await execute(
-                  [
-                    "delete",
-                    "--raw",
-                    `/api/v1/namespaces/${namespace}/pods/${forgePod}`,
-                    "-f",
-                    "-",
-                  ],
-                  JSON.stringify(deleteOptions),
-                );
-              }
+              const res = await inClusterKubernetesRequest(
+                "DELETE",
+                `/api/v1/namespaces/${encodeURIComponent(namespace)}/pods/${encodeURIComponent(forgePod)}`,
+                deleteOptions,
+              );
+              if (res.status < 200 || res.status >= 300)
+                throw new Error(`Forgejo pod reload failed (${res.status})`);
               const deadline = Date.now() + 120_000;
               while (Date.now() < deadline) {
                 const current = await observedForgePod().catch(() => null);

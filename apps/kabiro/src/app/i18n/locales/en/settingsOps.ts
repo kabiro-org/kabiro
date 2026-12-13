@@ -1,13 +1,7 @@
 export const settingsOpsEn = {
   // Shared ops labels
-  rolePlanning: "Planning",
-  roleBuild: "Build",
   scopeOnlyMe: "Only me",
-  scopePersonal: "Personal",
-  scopeProject: "Project",
   scopeThisProject: "This Project",
-  scopeThisProjectLower: "this Project",
-  scopeKabiro: "Kabiro",
   backToLibrary: "Back to library",
   resumeDraft: "Resume draft",
   discardDraft: "Discard draft",
@@ -17,9 +11,6 @@ export const settingsOpsEn = {
   filterAllOwners: "All owners",
   filterWorkType: "Work type",
   filterAllWorkTypes: "All work types",
-  clearFilters: "Clear filters",
-  scopeProjectNamed: "Project · {{ name }}",
-  scopeProjectHint: "Shared defaults for this Project",
   authorityKabiroLabel: "Managing Kabiro defaults",
   authorityKabiroDetail: "Changes apply to everyone in Kabiro unless overridden.",
   authorityProjectLabel: "Managing Project defaults",
@@ -34,23 +25,19 @@ export const settingsOpsEn = {
   optionDisable: "Disable",
   optionRequired: "Required",
   viewHistory: "View history",
-  fieldName: "Name",
   fieldWhenToUse: "When to use",
   details: "Details",
 
   // Skills
-  skillsTitle: "Skills",
   skillsCountOne: "{{ count }} skill",
   skillsCountOther: "{{ count }} skills",
   skillsLibraryActionsAria: "Skills library actions",
-  skillsImportBtn: "Import",
   skillsImportDraftBlockedTitle: "Finish or discard your draft before importing",
   skillsAddBtn: "Add skill",
   skillsSearchAria: "Search skills",
   skillsSearchPlaceholder: "Find a skill",
   skillsFilterAvailability: "Availability",
   skillsFilterAnyAvailability: "Any availability",
-  skillsFilterUpdatesAvailable: "Updates available",
   skillsReloadLibrary: "Reload library",
   skillsLoadError: "Could not load library. Try reloading.",
   skillsRefreshError: "The action completed, but the library could not refresh. Reload to see it.",
@@ -76,13 +63,6 @@ export const settingsOpsEn = {
   skillsAvailabilityOnDefault: "On · {{ scope }} default",
   skillsAvailabilityOffPersonal: "Off · Your choice",
   skillsAvailabilityOff: "Off",
-  skillsVersionForNewWork: "Version {{ version }} for new work",
-  skillsUpdateAvailable: "Update available · v{{ version }}",
-  skillsUpdateSubtitle: "Review changes before adopting this version for {{ role }}.",
-  skillsUpdateBody:
-    "Review the changes before adopting this version for {{ role }}. Existing work keeps its original version.",
-  skillsUpdateLocked: "The requiring authority must adopt this update.",
-  skillsUseVersionForRole: "Use v{{ version }} for {{ role }}",
 
   // Skills gallery & detail
   skillsScopePersonalLabel: "My skills",
@@ -93,10 +73,6 @@ export const settingsOpsEn = {
   skillsEmptyTitle: "No matching skills",
   skillsEmptyBody:
     "Try another search or clear the filters. You can also create or import a skill.",
-  skillsSharedHistoryTitle: "Versions used in shared work",
-  skillsSharedHistoryDesc:
-    "Only these exact personal versions are visible. Other private versions stay private.",
-  skillsViewVersionsBtn: "View versions ({{ count }})",
   skillsDetailAria: "Skill details",
   skillsActionsAria: "Skill actions",
   skillsEditDraftBlockedTitle: "Resume or discard your existing draft first.",
@@ -108,7 +84,6 @@ export const settingsOpsEn = {
   skillsPersonalLibrary: "Personal library",
   skillsScopeLibrary: "{{ scope }} library",
   skillsRequiredRoleStatus: "{{ role }} · {{ status }}",
-  skillsReadVersionFor: "Read version for",
   skillsAvailabilityAria: "Skill availability",
   skillsSelectProjectHint:
     "Select a Project to enable skills. Your personal library spans Projects.",
@@ -116,13 +91,6 @@ export const settingsOpsEn = {
     "Manual only. Invoke /{{ key }} explicitly to load it. Changes apply to new work only.",
   skillsHelpAutomatic:
     "Enabled skills are available when relevant, not guaranteed to load. Changes apply to new work only.",
-  skillsVersionHistoryTitle: "Version history",
-  skillsVersionHistoryDesc:
-    "{{ count }} immutable versions. Viewing history never adopts a version.",
-  skillsVersionHistoryDialogTitle: "Version history · {{ count }} versions",
-  skillsVersionHistoryDialogSubtitle:
-    "Published versions are immutable. Viewing history never adopts a version.",
-  skillsVersionHeading: "Version {{ version }}",
 
   // Skills import
   skillsImportPreviewError: "Could not preview this package",
@@ -144,13 +112,10 @@ export const settingsOpsEn = {
   skillsImportExactCommit: "Exact commit",
   skillsImportCommitPlaceholder: "40-character commit SHA",
   skillsImportSkillPath: "Skill path",
-  skillsImportPreviewBtn: "Preview import",
   skillsImportPreparing: "Preparing preview…",
 
   // Skills revision details & editor
-  skillsInstructionsAndSource: "Instructions & source",
   skillsInstructionsAria: "Skill instructions",
-  skillsInstructionsTitle: "Instructions",
   skillsSourceFilesVersionTitle: "Source, files & version",
   skillsSourceFilesVersionSubtitle: "Version {{ version }} · /{{ key }}",
   skillsInspectSourceBtn: "Inspect source & files",
@@ -168,7 +133,6 @@ export const settingsOpsEn = {
     "Submitted version saved. Save again to include your later changes and attachments.",
   skillsErrSaveFailed: "Could not save skill",
   skillsEditorAria: "Skill editor",
-  skillsAvailableTo: "Available to",
   skillsScopeEveryone: "Everyone in Kabiro",
   skillsSaveVersionNote:
     "Saving creates an exact version. Enable it for new work after saving. A personal version used in shared Project work becomes inspectable by collaborators.",
@@ -206,7 +170,6 @@ export const settingsOpsEn = {
   mcpAuthAllowDevTools:
     "Allow development tools, including files, commands and shared compute controls.",
   mcpAuthNoSessionTransfer: "Your local browser sessions and credentials are not transferred.",
-  mcpAuthConnecting: "Connecting…",
   mcpAuthConnectBtn: "Connect client",
 
   // MCP library & detail
@@ -215,9 +178,7 @@ export const settingsOpsEn = {
   mcpStateReady: "Connected",
   mcpStateReconnect: "Reconnect required",
   mcpStateRevoked: "Disconnected",
-  mcpLoadingConnections: "Loading connections…",
   mcpHeaderChooseSource: "Choose a source",
-  mcpHeaderTitle: "MCP connections",
   mcpSourcesCountOne: "{{ count }} source",
   mcpSourcesCountOther: "{{ count }} sources",
   mcpLibraryActionsAria: "MCP library actions",
@@ -245,7 +206,6 @@ export const settingsOpsEn = {
   mcpMonitoringSetupWrongProject:
     "This setup belongs to {{ project }}. Return to that Project to continue, or go back to Inputs for the current Project. Your draft has not moved.",
   mcpMonitoringSetupNoAccess: "Project management access is required to connect a shared source.",
-  mcpRetryLoading: "Retry loading",
   mcpDetailAria: "MCP details",
   mcpActionsAria: "MCP actions",
   mcpEditDefinition: "Edit definition",
@@ -267,7 +227,6 @@ export const settingsOpsEn = {
   mcpRefreshStatus: "Refresh status",
   mcpFinishSignInHint:
     "Finish sign-in in the provider tab, then return here to refresh the connection.",
-  mcpToolReviewAria: "Enabled tools",
   mcpToolsTitle: "Enabled tools",
   mcpToolReviewDesc:
     "All discovered tools are enabled by default. Uncheck any tool you want to hide from agents.",
@@ -333,11 +292,9 @@ export const settingsOpsEn = {
   mcpEditorKabiroLibrary: "Kabiro library",
   mcpEditorMonitoringSharedHelp:
     "Shared with {{ project }} for planning and building. Other work stays unchanged.",
-  mcpEditorSaveConnection: "Save connection",
   mcpEditorSaveDefinition: "Save definition",
 
   // Monitoring / Inputs
-  monitoringIncidentQueued: "Queued",
   monitoringIncidentDiagnosing: "Preparing requirements",
   monitoringIncidentPrepared: "Ticket prepared",
   monitoringIncidentInsufficientContext: "More context needed",
@@ -351,11 +308,7 @@ export const settingsOpsEn = {
   monitoringSectionAria: "Project inputs",
   monitoringRetryLoading: "Retry loading inputs",
   monitoringSaving: "Saving Input…",
-  monitoringUnconfirmedRetryDesc:
-    "The result is unconfirmed. Retry the same command in {{ project }}; do not create a replacement.",
-  monitoringRetrySameCommand: "Retry same command",
   monitoringLoading: "Loading inputs…",
-  monitoringTitle: "Inputs & publishing",
   monitoringActionsAria: "Endpoint actions",
   monitoringAddInputBtn: "Add endpoint",
   monitoringSubtitle:
@@ -370,7 +323,6 @@ export const settingsOpsEn = {
   monitoringCopySnippet: "Copy export",
   monitoringCopySnippetSuccess: "Environment variable copied.",
   monitoringBadgeManager: "Project manager",
-  monitoringBadgeReadOnly: "View only",
   monitoringBadgeManagerDetail: "Configure webhooks and review incoming requests.",
   monitoringBadgeReadOnlyDetail: "Project Manager access required to configure inputs.",
   monitoringEditInput: "Edit input",
@@ -381,9 +333,7 @@ export const settingsOpsEn = {
   monitoringDraftWrongProject:
     "This draft belongs to {{ project }}. Return to that Project to save it.",
   monitoringNamePlaceholder: "Product feedback",
-  monitoringFieldTask: "Task",
   monitoringConnectedSources: "Connected sources",
-  monitoringRemoveSourceAria: "Remove {{ name }}",
   monitoringAddSourceBtn: "Add source",
   monitoringAvailableSourcesAria: "Available shared sources",
   monitoringSourceScopeConnection: "{{ scope }} connection",
@@ -397,7 +347,6 @@ export const settingsOpsEn = {
     "A selected source is unavailable. Reconnect it or remove its chip before saving.",
   monitoringSaveAndEnableBtn: "Save & enable",
   monitoringCreateInputBtn: "Create input",
-  monitoringRowActionsAria: "Actions for {{ name }}",
   monitoringLastReceived: "Last received {{ time }}",
   monitoringWaitingFirstRequest: "Waiting for the first request",
   monitoringViewerHint:
@@ -429,7 +378,6 @@ export const settingsOpsEn = {
   monitoringInputFallbackName: "Input",
   monitoringDeliveriesOne: "{{ count }} delivery",
   monitoringDeliveriesOther: "{{ count }} deliveries",
-  monitoringOpenTicketBtn: "Open Ticket",
   monitoringNoAutoRetry: "No automatic model retry was started.",
   monitoringSecretAria: "New webhook URL",
   monitoringSecretRotatedTitle: "New key created. Your Input is disabled.",
@@ -446,7 +394,6 @@ export const settingsOpsEn = {
     "OpenTelemetry (OTLP/HTTP JSON): set OTEL_EXPORTER_OTLP_ENDPOINT to this exact URL — SDKs and OTel Collectors automatically post traces to /v1/traces.",
   monitoringHideUrl: "Hide URL",
   monitoringRevealUrl: "Reveal URL",
-  monitoringCopyUrl: "Copy URL",
   monitoringCopyUrlSuccess: "Webhook URL copied. Keep it private.",
   monitoringCopyUrlError: "Reveal the URL and copy it manually.",
   monitoringSecretRotatedHelp:
@@ -459,9 +406,6 @@ export const settingsOpsEn = {
   releaseStateDispatching: "Starting",
   releaseStateRunning: "Building artifacts",
   releaseStateChecking: "Checking artifacts",
-  releaseStatePublishing: "Publishing",
-  releaseStatePublished: "Published",
-  releaseStateFailed: "Failed",
   releaseStateUncertain: "Outcome unconfirmed",
   releaseStatusEnded: "Ended · {{ status }}",
   releaseSectionAria: "Project releases",
@@ -483,12 +427,10 @@ export const settingsOpsEn = {
   releaseArtifactSource: "Source",
   releaseArtifactImage: "Image",
   releaseArtifactChart: "Helm chart",
-  releaseArtifactFile: "File",
   releaseConfigErrorSuffix: "{{ error }} Fix the release configuration in a reviewed ticket.",
   releaseArtifactUnconfigured:
     "Artifact publication needs the Git server administrator and encrypted credential store to be configured.",
   releaseDeveloperRequired: "Developer access is required to publish.",
-  releaseVersionLabel: "Version",
   releaseSuggestedBumpsAria: "Suggested version bumps",
   releaseBumpPatch: "Patch {{ version }}",
   releaseBumpMinor: "Minor {{ version }}",
@@ -552,7 +494,6 @@ export const settingsOpsEn = {
   releaseRevokeConfirmDesc:
     "External systems using this credential will no longer be able to fetch source or artifacts. Already downloaded content cannot be recalled.",
   releaseConfirmRevocationBtn: "Confirm revocation",
-  releaseKeepAccessBtn: "Keep access",
   releaseExternalAccessTitle: "External access",
   releaseExternalAccessDesc:
     "Give an external system read-only access to this Project. Use separate credentials for each consumer.",
@@ -567,8 +508,6 @@ export const settingsOpsEn = {
   releaseNoExternalAccess: "No external access yet. Create a credential when a consumer needs it.",
   releaseScopeGit: "Repository read",
   releaseScopePackages: "Package read",
-  releaseGrantStatePending: "pending",
-  releaseGrantStateActive: "active",
   releaseGrantStateRevoking: "revoking",
   releaseGrantStateRevoked: "revoked",
   releaseGrantStateUncertain: "uncertain",
@@ -601,7 +540,6 @@ export const settingsOpsEn = {
   mirrorRemoveWarning:
     "Stop future pushes to this target. The external repository and its code are not deleted.",
   mirrorKeepBtn: "Keep mirror",
-  mirrorConfirmRemoveBtn: "Confirm removal",
   mirrorAddFormTitle: "Add a mirror",
   mirrorAddFormDesc:
     "Create a private, dedicated repository first and disable its automation. Use a token limited to that repository with Git write access.",
@@ -622,15 +560,8 @@ export const settingsOpsEn = {
   mirrorSyncNowBtn: "Sync now",
   mirrorLoading: "Loading mirrors…",
   mirrorRefreshToLoad: "Refresh to load mirror status.",
-  mirrorPendingStatus:
-    "A mirror operation is unconfirmed. Refresh to observe its result. Kabiro will not repeat it automatically.",
-  mirrorPendingHelp:
-    "After checking the Git server, keep the observed configuration and dismiss this uncertainty. This does not retry the operation.",
-  mirrorAcknowledgedNotice: "Uncertainty acknowledged. The operation was not repeated.",
-  mirrorKeepObservedBtn: "Keep observed configuration",
   mirrorNoneConfigured: "No external mirror configured for this Project.",
   mirrorProjectsLoadError: "Projects could not be loaded. Check your connection, then try again.",
-  mirrorSectionAria: "Repository mirrors",
   mirrorIntro1:
     "Copy pushed branches, tags and history to an external Git repository. Synced automatically after pushes and checked hourly.",
   mirrorIntro2:

@@ -210,7 +210,6 @@ export function wireProjectAgentStudio({
     forgeOwner: config.forge.owner,
     modelSettings: platform.modelSettingsController,
     modelConnections: platform.modelConnections,
-    mcpConnections: platform.mcpConnections,
     convertDocument: convertAttachment,
     workspaceCommands: runtime.workspaceCommands,
     runtimeHub: runtime.runtimeHub,

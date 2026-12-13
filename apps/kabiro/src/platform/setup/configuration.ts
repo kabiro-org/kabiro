@@ -2,9 +2,12 @@ import { parseDocument } from "yaml";
 import { z } from "zod";
 import { type SetupInspectionOutput, setupFile, setupInspectionOutput } from "#domain/project";
 import { parseSystemContract } from "#domain/system-contract";
-import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
+import {
+  parseSubstrateProjectTemplate,
+  SubstrateProjectTemplateError,
+} from "#runtime-kubernetes/substrate-project-template";
 
-export const setupInspectionTimeoutMS = 60_000;
+export const setupInspectionTimeoutMS = 120_000;
 export const requiredConfiguration = [
   ".kabiro/actor-template.json",
   ".kabiro/system.json",
@@ -14,30 +17,44 @@ export const configurationPath = (path: string) => setupFile.shape.path.safePars
 
 const REQUIRED_RECOVERY =
   "The proposal omitted required configuration. Retry to request all missing files. Answers and source are unchanged.";
+const VALIDATION_FEEDBACK_PREFIX = "Proposed ";
 
 export class SetupConfigurationError extends Error {
-  readonly recovery = REQUIRED_RECOVERY;
-  constructor(_kind: "required", message: string) {
+  readonly kind: "required" | "workflow" | "proposal";
+  readonly recovery: string;
+  constructor(kind: "required" | "workflow" | "proposal", message: string) {
     super(message);
     this.name = "SetupConfigurationError";
+    this.kind = kind;
+    this.recovery =
+      kind === "required"
+        ? REQUIRED_RECOVERY
+        : kind === "workflow"
+          ? `Proposed verification workflow was invalid (${message}). Previous answers and source are unchanged; retry when ready.`
+          : `Proposed setup configuration was invalid (${message}). Previous answers and source are unchanged; retry when ready.`;
   }
 }
 
-export const setupConfigurationFeedback = (failure: string | null) =>
-  failure === REQUIRED_RECOVERY ? failure : undefined;
+export const setupConfigurationFeedback = (failure: string | null) => {
+  const trimmed = failure?.trim();
+  if (!trimmed) return undefined;
+  if (trimmed === REQUIRED_RECOVERY || trimmed.startsWith(VALIDATION_FEEDBACK_PREFIX))
+    return trimmed;
+  return undefined;
+};
 
 function validateActorTemplate(content: string) {
   const template = parseSubstrateProjectTemplate(content);
   if (template.containers.some((c) => c.env?.some(({ value }) => /\$\{|\$\(/.test(value))))
-    throw new Error(
+    throw new SubstrateProjectTemplateError(
       `Project ActorTemplate environment values are literals; \${...} and $(...) interpolation is not supported. Configure Project Environments or use literal values.`,
     );
 }
 
-export async function readRequiredEnvironmentVariables(
+export async function validateRepositoryActorTemplate(
   configuration: string,
   read: (path: string) => Promise<string>,
-): Promise<string[]> {
+): Promise<void> {
   const unsafePath =
     !configuration ||
     configuration.length > 500 ||
@@ -46,13 +63,12 @@ export async function readRequiredEnvironmentVariables(
     configuration.split("/").some((part) => !part || part === "." || part === "..");
   if (unsafePath)
     throw new Error(
-      "Required environment discovery needs a fixed repository-relative ActorTemplate path",
+      "ActorTemplate validation needs a fixed repository-relative ActorTemplate path",
     );
   const content = await read(configuration);
   if (Buffer.byteLength(content) > 64_000)
-    throw new Error("Required environment configuration exceeds its size bound");
+    throw new Error("ActorTemplate configuration exceeds its size bound");
   validateActorTemplate(content);
-  return [];
 }
 
 const workflowSchema = z
@@ -76,8 +92,27 @@ const workflowSchema = z
 
 function validateWorkflow(content: string) {
   const doc = parseDocument(content, { uniqueKeys: true });
-  if (doc.errors.length) throw new Error("Configuration is invalid YAML");
-  const value = workflowSchema.parse(doc.toJS({ maxAliasCount: 20 }));
+  if (doc.errors.length)
+    throw new SetupConfigurationError("workflow", "Configuration is invalid YAML");
+  let raw: unknown;
+  try {
+    raw = doc.toJS({ maxAliasCount: 20 });
+  } catch (cause) {
+    throw new SetupConfigurationError(
+      "workflow",
+      cause instanceof Error ? cause.message : "Configuration has excessive YAML alias count",
+    );
+  }
+  const parsed = workflowSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const location = issue?.path.length ? ` at ${issue.path.join(".")}` : "";
+    throw new SetupConfigurationError(
+      "workflow",
+      `Verification workflow is invalid${location}: ${issue?.message ?? "schema validation failed"}`,
+    );
+  }
+  const value = parsed.data;
   const onPR =
     typeof value.on === "string"
       ? true
@@ -85,7 +120,10 @@ function validateWorkflow(content: string) {
         ? value.on.includes("pull_request")
         : "pull_request" in value.on;
   if (!onPR || Object.keys(value.jobs).length !== 1)
-    throw new Error("Verification needs one assigned runner job on pull requests");
+    throw new SetupConfigurationError(
+      "workflow",
+      "Verification needs one assigned runner job on pull requests",
+    );
 }
 
 export function validateConfiguration(
@@ -107,9 +145,12 @@ export function validateSetupProposal(
   setupInspectionOutput.parse(output);
   const paths = output.files.map((file) => file.path);
   if (new Set(paths).size !== paths.length || paths.some((path) => existingPaths.includes(path)))
-    throw new Error("Setup cannot overwrite existing files");
+    throw new SetupConfigurationError("proposal", "Setup cannot overwrite existing files");
   if (output.questions.length && output.files.length)
-    throw new Error("Resolve open questions before proposing configuration files");
+    throw new SetupConfigurationError(
+      "proposal",
+      "Resolve open questions before proposing configuration files",
+    );
   validateConfiguration(output.files, [...existingPaths, ...paths]);
   if (
     !output.questions.length &&
@@ -177,13 +218,15 @@ function adoptionRecommendations(input: {
       "Translate existing CI test/lint checks into .forgejo/workflows/kabiro-verification.yml (runs-on: kabiro-verification).",
     );
   const { pulumi, terraform, kubernetes, compose, platformConfig } = input.iac;
-  if (pulumi.length)
+  if (
+    pulumi.length ||
+    terraform.length ||
+    kubernetes.length ||
+    compose.length ||
+    platformConfig.length
+  )
     list.push(
-      `Existing Pulumi IaC detected (${pulumi.slice(0, 3).join(", ")}). Connect a Deploy Target pointing to this Pulumi folder.`,
-    );
-  else if (terraform.length || kubernetes.length || compose.length || platformConfig.length)
-    list.push(
-      'Existing infrastructure/hosting config detected. Use deploy({ action: "scaffold" }) or migrate into a Pulumi TypeScript folder (infra/) for Kabiro plan/promote workflows.',
+      "Existing infrastructure/hosting config detected. Author production IaC and CI/CD delivery workflows through Kabiro's Orchestrator for GitOps handover from immutable Releases.",
     );
   if (input.agents.files.length || input.agents.mcpConfigs.length)
     list.push(

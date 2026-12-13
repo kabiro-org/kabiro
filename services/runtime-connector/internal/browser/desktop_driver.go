@@ -269,8 +269,8 @@ func (d *agentDesktopDriver) Execute(ctx context.Context, tool string, raw json.
 	}
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Env = state.env()
-	stdout := &cappedWriter{limit: desktopDriverMaxStdoutBytes}
-	stderr := &cappedWriter{limit: desktopDriverMaxStderrBytes}
+	stdout := procutil.NewBoundedBuffer(desktopDriverMaxStdoutBytes)
+	stderr := procutil.NewBoundedBuffer(desktopDriverMaxStderrBytes)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {

@@ -96,10 +96,22 @@ func ensureRevisionPresentAs(ctx context.Context, checkout, branch, revision str
 			return errors.New("source origin configuration failed")
 		}
 	}
-	return retryTransientSource(ctx, sourceConnectDelays, func() error {
+	if err := retryTransientSource(ctx, sourceConnectDelays, func() error {
 		_, err := initGitAs(ctx, checkout, uid, gid, "fetch", "--no-write-fetch-head", "origin")
 		return err
-	})
+	}); err != nil {
+		return err
+	}
+	if hasCommitAs(ctx, checkout, uid, gid, revision) {
+		return nil
+	}
+	if _, err := os.Lstat(filepath.Join(checkout, ".git", "shallow")); err == nil {
+		return retryTransientSource(ctx, sourceConnectDelays, func() error {
+			_, err := initGitAs(ctx, checkout, uid, gid, "fetch", "--no-write-fetch-head", "--unshallow", "origin")
+			return err
+		})
+	}
+	return nil
 }
 
 // ReconcileForkedCheckout updates an existing prepared checkout inherited from

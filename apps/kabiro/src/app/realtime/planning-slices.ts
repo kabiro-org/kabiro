@@ -16,14 +16,15 @@ import type {
 } from "../../planning/board/contracts";
 import { plainErrorFor } from "../../shared/command-error";
 import type { PlanningKnowledgeMutatorDeps } from "./planning-knowledge-mutators";
-import type { PlanningQueryCompleteness, PlanningQueryError } from "./planning-state";
+import type { PlanningQueryError } from "./planning-state";
 import {
   isAbortError,
   isUnauthenticated,
-  PRELOAD_FRESH_MS,
   type PlanningKnowledgePageQueryParams,
   type PlanningQueryResult,
+  type PlanningQueryStatus,
   type PlanningTransport,
+  PRELOAD_FRESH_MS,
   planningRowKey,
 } from "./planning-types";
 import { observeKabiroRead, type ReadScope } from "./reads";
@@ -39,14 +40,94 @@ export interface PlanningSliceRuntime {
 type AbortableSliceChangeControls = {
   readonly observed: boolean;
   readonly cancelIfKeyDiffers: (nextKey: string) => void;
-  readonly setHydrated: (value: boolean) => void;
-  readonly setCompleteness: (value: PlanningQueryCompleteness) => void;
+  readonly setStatus: (value: PlanningQueryStatus) => void;
+  readonly markRefreshing: () => void;
   readonly setError: (value: PlanningQueryError | undefined) => void;
   readonly refresh: () => void;
 };
 
-function createAbortableSlice<TParams, TData, TContext = undefined>(options: {
+export function createMutationGate(onFlushPending: (projectId: string) => void) {
+  const active = new Map<string, number>();
+  const epochs = new Map<string, number>();
+  const pendingRefresh = new Set<string>();
+
+  return {
+    epoch(projectId: string): number {
+      return epochs.get(projectId) ?? 0;
+    },
+    deferIfStale(projectId: string, startEpoch: number): boolean {
+      if ((active.get(projectId) ?? 0) > 0 || (epochs.get(projectId) ?? 0) !== startEpoch) {
+        pendingRefresh.add(projectId);
+        return true;
+      }
+      return false;
+    },
+    requestRefresh(projectId: string) {
+      pendingRefresh.add(projectId);
+    },
+    begin(projectId: string) {
+      active.set(projectId, (active.get(projectId) ?? 0) + 1);
+      epochs.set(projectId, (epochs.get(projectId) ?? 0) + 1);
+    },
+    finish(projectId: string) {
+      const nextCount = Math.max(0, (active.get(projectId) ?? 1) - 1);
+      if (nextCount === 0) active.delete(projectId);
+      else active.set(projectId, nextCount);
+      epochs.set(projectId, (epochs.get(projectId) ?? 0) + 1);
+      if (nextCount === 0 && pendingRefresh.delete(projectId)) {
+        onFlushPending(projectId);
+      }
+    },
+    clear() {
+      active.clear();
+      epochs.clear();
+      pendingRefresh.clear();
+    },
+  };
+}
+
+export function createSpeculativePreload<TData>(options: {
   readonly runtime: PlanningSliceRuntime;
+  readonly cache: Map<string, { snapshot: TData; updatedAt: number }>;
+  readonly fetch: (projectId: string) => Promise<TData>;
+}) {
+  const inFlight = new Set<string>();
+  return {
+    preload(projectId: string) {
+      if (!projectId || options.runtime.isDisposed() || untrack(options.runtime.authFailed)) return;
+      if (inFlight.has(projectId)) return;
+      const cached = options.cache.get(projectId);
+      if (cached && Date.now() - cached.updatedAt < PRELOAD_FRESH_MS) return;
+      const epoch = options.runtime.identityEpoch();
+      inFlight.add(projectId);
+      void options
+        .fetch(projectId)
+        .then((data) => {
+          if (
+            options.runtime.isDisposed() ||
+            epoch !== options.runtime.identityEpoch() ||
+            untrack(options.runtime.authFailed)
+          ) {
+            return;
+          }
+          options.cache.set(projectId, { snapshot: data, updatedAt: Date.now() });
+        })
+        .catch(() => {
+          // Preloads are speculative and stay silent on failure.
+        })
+        .finally(() => {
+          inFlight.delete(projectId);
+        });
+    },
+    clear() {
+      inFlight.clear();
+    },
+  };
+}
+
+export function createAbortableSlice<TParams, TData, TContext = undefined>(options: {
+  readonly runtime: PlanningSliceRuntime;
+  readonly initialParams?: Accessor<TParams | null>;
   readonly keyOf: (params: TParams) => string;
   readonly cloneParams: (params: TParams) => TParams;
   readonly readSource: (params: TParams) => ReadScope;
@@ -63,10 +144,9 @@ function createAbortableSlice<TParams, TData, TContext = undefined>(options: {
   const { runtime } = options;
   const [paramsRef, setParamsRef] = createSignal<
     { readonly read: Accessor<TParams | null> } | undefined
-  >(undefined);
+  >(options.initialParams ? { read: options.initialParams } : undefined);
   const activeParams = () => (runtime.authFailed() ? null : (paramsRef()?.read() ?? null));
-  const [hydrated, setHydrated] = createSignal(false);
-  const [completeness, setCompleteness] = createSignal<PlanningQueryCompleteness>("unknown");
+  const [status, setStatus] = createSignal<PlanningQueryStatus>("loading");
   const [error, setError] = createSignal<PlanningQueryError | undefined>(undefined);
   let fetchSeq = 0;
   let abort: AbortController | undefined;
@@ -108,8 +188,7 @@ function createAbortableSlice<TParams, TData, TContext = undefined>(options: {
         return;
       }
       if (options.onData(target, data, context) === false) return;
-      setHydrated(true);
-      setCompleteness("complete");
+      setStatus("ready");
       setError(undefined);
     } catch (cause) {
       if (
@@ -138,6 +217,7 @@ function createAbortableSlice<TParams, TData, TContext = undefined>(options: {
   }
 
   const retry = () => void refresh().catch(() => {});
+  const markRefreshing = () => setStatus((prev) => (prev === "loading" ? "loading" : "refreshing"));
 
   let observed = false;
   let prevParams: TParams | null = null;
@@ -147,16 +227,15 @@ function createAbortableSlice<TParams, TData, TContext = undefined>(options: {
     if (!target) {
       cancelInFlight();
       options.onClear();
-      setHydrated(false);
-      setCompleteness("unknown");
+      setStatus("loading");
       setError(undefined);
       return;
     }
     options.onParamsChange(previous, target, {
       observed,
       cancelIfKeyDiffers: (nextKey) => cancelInFlight(nextKey),
-      setHydrated,
-      setCompleteness,
+      setStatus,
+      markRefreshing,
       setError,
       refresh: retry,
     });
@@ -170,26 +249,34 @@ function createAbortableSlice<TParams, TData, TContext = undefined>(options: {
     (signal) => refresh(signal),
   );
 
+  function bindParams(params: Accessor<TParams | null>) {
+    const ref = { read: params };
+    setParamsRef(ref);
+    onCleanup(() => {
+      if (untrack(paramsRef) === ref) setParamsRef(undefined);
+    });
+  }
+
+  function result<TResult>(readData: () => TResult): PlanningQueryResult<TResult | undefined> {
+    const isActive = () => Boolean(activeParams());
+    return {
+      data: () => (isActive() && status() !== "loading" ? readData() : undefined),
+      loading: () => !isActive() || status() !== "ready",
+      error: () => (isActive() ? error() : undefined),
+      retry,
+    };
+  }
+
   return {
     activeParams,
-    hydrated,
-    completeness,
+    bindParams,
+    result,
     bind<TResult>(
       params: Accessor<TParams | null>,
       readData: () => TResult,
     ): PlanningQueryResult<TResult | undefined> {
-      const ref = { read: params };
-      setParamsRef(ref);
-      onCleanup(() => {
-        if (untrack(paramsRef) === ref) setParamsRef(undefined);
-      });
-      const isActive = () => Boolean(activeParams());
-      return {
-        data: () => (isActive() ? readData() : undefined),
-        completeness: () => (isActive() ? completeness() : "unknown"),
-        error: () => (isActive() ? error() : undefined),
-        retry,
-      };
+      bindParams(params);
+      return result(readData);
     },
     refreshIfActive() {
       if (untrack(activeParams)) retry();
@@ -197,8 +284,7 @@ function createAbortableSlice<TParams, TData, TContext = undefined>(options: {
     reset() {
       cancelInFlight();
       options.onClear();
-      setHydrated(false);
-      setCompleteness("unknown");
+      setStatus("loading");
       setError(undefined);
     },
   };
@@ -231,14 +317,13 @@ export function createTicketListSlice<TParams extends { readonly projectId: stri
       if (previous?.projectId !== target.projectId) {
         controls.cancelIfKeyDiffers(target.projectId);
         clearStore();
-        controls.setHydrated(false);
-        controls.setCompleteness("unknown");
+        controls.setStatus("loading");
         controls.setError(undefined);
         if (!controls.observed) controls.refresh();
         return;
       }
       if (previous && options.paramsChanged(previous, target)) {
-        controls.setCompleteness("unknown");
+        controls.markRefreshing();
         controls.setError(undefined);
         controls.refresh();
       }
@@ -247,7 +332,7 @@ export function createTicketListSlice<TParams extends { readonly projectId: stri
 
   return {
     useSlice(params: Accessor<TParams | null>): PlanningQueryResult<PlanningTicket[] | undefined> {
-      return slice.bind(params, () => (slice.hydrated() ? store.tickets : undefined));
+      return slice.bind(params, () => store.tickets);
     },
     refreshIfActive: slice.refreshIfActive,
     reset: slice.reset,
@@ -266,32 +351,22 @@ export function createKnowledgeSlices(runtime: PlanningSliceRuntime) {
     string,
     { snapshot: PlanningKnowledgeOutlineSnapshot; updatedAt: number }
   >();
-  const preloadOutlineInFlight = new Set<string>();
-  const activeKnowledgeMutations = new Map<string, number>();
-  const knowledgeMutationEpoch = new Map<string, number>();
-  const pendingKnowledgeRefresh = new Set<string>();
   const pageCache = new Map<string, PlanningKnowledgePage>();
 
-  const hasPendingMutation = (projectId: string, startMutationEpoch: number) => {
-    if (
-      (activeKnowledgeMutations.get(projectId) ?? 0) > 0 ||
-      (knowledgeMutationEpoch.get(projectId) ?? 0) !== startMutationEpoch
-    ) {
-      pendingKnowledgeRefresh.add(projectId);
-      return true;
-    }
-    return false;
-  };
+  const mutationGate = createMutationGate((projectId) => {
+    if (untrack(outlineSlice.activeParams) === projectId) outlineSlice.refreshIfActive();
+    if (untrack(pageSlice.activeParams)?.projectId === projectId) pageSlice.refreshIfActive();
+  });
 
   const outlineSlice = createAbortableSlice<string, PlanningKnowledgeOutlineSnapshot, number>({
     runtime,
     keyOf: (projectId) => projectId,
     cloneParams: (projectId) => projectId,
     readSource: (projectId) => ({ projectId, scope: "knowledge", resourceId: projectId }),
-    beforeFetch: (projectId) => knowledgeMutationEpoch.get(projectId) ?? 0,
+    beforeFetch: (projectId) => mutationGate.epoch(projectId),
     fetch: (projectId, signal) => runtime.transport().listKnowledgeOutline(projectId, signal),
-    onData: (projectId, data, startMutationEpoch) => {
-      if (hasPendingMutation(projectId, startMutationEpoch)) return false;
+    onData: (projectId, data, startEpoch) => {
+      if (mutationGate.deferIfStale(projectId, startEpoch)) return false;
       setOutlineStore(reconcile(data, planningRowKey));
       outlineCache.set(projectId, { snapshot: data, updatedAt: Date.now() });
       return true;
@@ -300,15 +375,14 @@ export function createKnowledgeSlices(runtime: PlanningSliceRuntime) {
     onParamsChange: (previous, projectId, controls) => {
       if (previous === projectId) return;
       controls.cancelIfKeyDiffers(projectId);
-      controls.setCompleteness("unknown");
       controls.setError(undefined);
       const cached = outlineCache.get(projectId);
       if (cached) {
         setOutlineStore(reconcile(cached.snapshot, planningRowKey));
-        controls.setHydrated(true);
+        controls.setStatus("refreshing");
       } else {
         setOutlineStore(reconcile({ pages: [] }, planningRowKey));
-        controls.setHydrated(false);
+        controls.setStatus("loading");
       }
       if (!controls.observed) controls.refresh();
     },
@@ -327,11 +401,11 @@ export function createKnowledgeSlices(runtime: PlanningSliceRuntime) {
       scope: "knowledge",
       resourceId: target.projectId,
     }),
-    beforeFetch: (target) => knowledgeMutationEpoch.get(target.projectId) ?? 0,
+    beforeFetch: (target) => mutationGate.epoch(target.projectId),
     fetch: (target, signal) =>
       runtime.transport().getKnowledgePage(target.projectId, target.pageId, signal),
-    onData: (target, data, startMutationEpoch) => {
-      if (hasPendingMutation(target.projectId, startMutationEpoch)) return false;
+    onData: (target, data, startEpoch) => {
+      if (mutationGate.deferIfStale(target.projectId, startEpoch)) return false;
       const cacheKey = `${target.projectId}:${target.pageId}`;
       if (data) {
         pageCache.set(cacheKey, data);
@@ -360,7 +434,7 @@ export function createKnowledgeSlices(runtime: PlanningSliceRuntime) {
       setPageStore((draft) => {
         draft.page = cached;
       });
-      controls.setCompleteness("unknown");
+      controls.setStatus(cached ? "refreshing" : "loading");
       controls.setError(undefined);
       // When only pageId changes within the same project, observeKabiroRead's
       // source scope did not change so we fetch the newly selected page directly.
@@ -368,53 +442,16 @@ export function createKnowledgeSlices(runtime: PlanningSliceRuntime) {
     },
   });
 
+  const outlinePreload = createSpeculativePreload({
+    runtime,
+    cache: outlineCache,
+    fetch: (projectId) => runtime.transport().listKnowledgeOutline(projectId),
+  });
+
   function persistCurrentOutlineSnapshot(projectId: string) {
     if (untrack(outlineSlice.activeParams) !== projectId) return;
     const data = structuredClone(snapshot(outlineStore));
     outlineCache.set(projectId, { snapshot: data, updatedAt: Date.now() });
-  }
-
-  function beginKnowledgeMutation(projectId: string) {
-    activeKnowledgeMutations.set(projectId, (activeKnowledgeMutations.get(projectId) ?? 0) + 1);
-    knowledgeMutationEpoch.set(projectId, (knowledgeMutationEpoch.get(projectId) ?? 0) + 1);
-  }
-
-  function finishKnowledgeMutation(projectId: string) {
-    const nextCount = Math.max(0, (activeKnowledgeMutations.get(projectId) ?? 1) - 1);
-    if (nextCount === 0) activeKnowledgeMutations.delete(projectId);
-    else activeKnowledgeMutations.set(projectId, nextCount);
-    knowledgeMutationEpoch.set(projectId, (knowledgeMutationEpoch.get(projectId) ?? 0) + 1);
-    if (nextCount === 0 && pendingKnowledgeRefresh.delete(projectId)) {
-      if (untrack(outlineSlice.activeParams) === projectId) outlineSlice.refreshIfActive();
-      if (untrack(pageSlice.activeParams)?.projectId === projectId) pageSlice.refreshIfActive();
-    }
-  }
-
-  function preloadKnowledgeOutline(projectId: string) {
-    if (!projectId || runtime.isDisposed() || untrack(runtime.authFailed)) return;
-    if (preloadOutlineInFlight.has(projectId)) return;
-    const cached = outlineCache.get(projectId);
-    if (cached && Date.now() - cached.updatedAt < PRELOAD_FRESH_MS) return;
-    const epoch = runtime.identityEpoch();
-    preloadOutlineInFlight.add(projectId);
-    void runtime
-      .transport()
-      .listKnowledgeOutline(projectId)
-      .then((data) => {
-        if (
-          runtime.isDisposed() ||
-          epoch !== runtime.identityEpoch() ||
-          untrack(runtime.authFailed)
-        )
-          return;
-        outlineCache.set(projectId, { snapshot: data, updatedAt: Date.now() });
-      })
-      .catch(() => {
-        // Preloads are speculative and stay silent on failure.
-      })
-      .finally(() => {
-        preloadOutlineInFlight.delete(projectId);
-      });
   }
 
   const mutatorDeps: PlanningKnowledgeMutatorDeps = {
@@ -426,19 +463,17 @@ export function createKnowledgeSlices(runtime: PlanningSliceRuntime) {
     setPageStore,
     activeOutlineProjectId: outlineSlice.activeParams,
     pageCache,
-    pendingKnowledgeRefresh,
+    requestKnowledgeRefresh: mutationGate.requestRefresh,
     persistCurrentOutlineSnapshot,
-    beginKnowledgeMutation,
-    finishKnowledgeMutation,
+    beginKnowledgeMutation: mutationGate.begin,
+    finishKnowledgeMutation: mutationGate.finish,
   };
 
   return {
     useKnowledgeOutline(
       projectId: Accessor<string | null>,
     ): PlanningQueryResult<PlanningKnowledgePageOutline[] | undefined> {
-      return outlineSlice.bind(projectId, () =>
-        outlineSlice.hydrated() ? outlineStore.pages : undefined,
-      );
+      return outlineSlice.bind(projectId, () => outlineStore.pages);
     },
 
     useKnowledgePage(
@@ -447,7 +482,7 @@ export function createKnowledgeSlices(runtime: PlanningSliceRuntime) {
       return pageSlice.bind(params, () => pageStore.page);
     },
 
-    preloadKnowledgeOutline,
+    preloadKnowledgeOutline: outlinePreload.preload,
     mutatorDeps,
 
     refreshIfActive() {
@@ -457,10 +492,8 @@ export function createKnowledgeSlices(runtime: PlanningSliceRuntime) {
 
     reset() {
       outlineCache.clear();
-      preloadOutlineInFlight.clear();
-      activeKnowledgeMutations.clear();
-      knowledgeMutationEpoch.clear();
-      pendingKnowledgeRefresh.clear();
+      outlinePreload.clear();
+      mutationGate.clear();
       pageCache.clear();
       outlineSlice.reset();
       pageSlice.reset();

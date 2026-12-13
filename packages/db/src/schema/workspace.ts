@@ -73,7 +73,6 @@ export const developmentWorkspace = kabiroSchema.table(
     }),
     unique("development_workspace_id_change_id_key").on(table.id, table.changeId),
     unique("development_workspace_id_project_id_key").on(table.id, table.projectId),
-    check("development_workspace_kind_check", sql`${table.kind} IN ('personal', 'ticket')`),
     check(
       "development_workspace_check",
       sql`((${table.kind} = 'personal'::text) AND (${table.ownerUserId} IS NOT NULL) AND (${table.ticketId} IS NULL) AND (${table.changeId} IS NULL)) OR ((${table.kind} = 'ticket'::text) AND (${table.ownerUserId} IS NULL) AND (${table.ticketId} IS NOT NULL) AND (${table.changeId} IS NOT NULL))`,
@@ -121,13 +120,5 @@ export const workspaceCodingSession = kabiroSchema.table(
       foreignColumns: [runtimeAttempt.id],
       name: "workspace_coding_session_runtime_attempt_id_fkey",
     }).onDelete("set null"),
-    check(
-      "workspace_coding_session_state_check",
-      sql`${table.state} = ANY (ARRAY['idle'::text, 'working'::text, 'failed'::text])`,
-    ),
-    check(
-      "workspace_coding_session_space_check",
-      sql`${table.space} = ANY (ARRAY['ide'::text, 'system'::text, 'agents'::text])`,
-    ),
   ],
 );

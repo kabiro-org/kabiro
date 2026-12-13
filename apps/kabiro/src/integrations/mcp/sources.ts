@@ -67,6 +67,8 @@ export async function mcpSourceTools(
   ) => Promise<void>,
 ): Promise<MCPSourceTool[]> {
   const assignments = await connections.library.assignments(turnId);
+  if (!assignments.length) return [];
+  const view = await connections.library.view(userId, projectId);
   const result: MCPSourceTool[] = [];
   for (const assignment of assignments) {
     try {
@@ -75,7 +77,6 @@ export async function mcpSourceTools(
       if (assignment.required) throw cause;
       continue;
     }
-    const view = await connections.library.view(userId, projectId);
     const entry = view.entries.find((entry) => entry.id === assignment.connectionId);
     const revision = entry?.revisions.find((revision) => revision.id === assignment.revisionId);
     if (!entry?.connection || !revision) {

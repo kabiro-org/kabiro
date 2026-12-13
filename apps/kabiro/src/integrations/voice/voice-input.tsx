@@ -116,7 +116,7 @@ function VoiceDictationControls(props: {
           role="status"
           aria-live="polite"
         >
-          {t("voice.connecting")}
+          {t("common.connecting")}
         </span>
       </Show>
 
@@ -146,7 +146,7 @@ function VoiceDictationControls(props: {
             type="button"
             class="voice-pill-action voice-pill-done inline-grid size-6 min-h-6 min-w-6 cursor-pointer place-items-center rounded-full border-0 bg-river-deep p-0 text-ink-inverse shadow-none hover:brightness-105 [&_svg]:size-[13px]"
             aria-label={t("voice.ariaStopAndTranscribe")}
-            title={t("voice.doneTitle")}
+            title={t("common.done")}
             onClick={props.onFinish}
           >
             <Icon name="check" />

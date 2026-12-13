@@ -42,6 +42,57 @@ export function repositoryPath(repository: ForgeRepository) {
   return `repos/${segment(repository.owner)}/${segment(repository.name)}`;
 }
 
+export function branchProtectionPath(repository: ForgeRepository, branch?: string) {
+  const base = `${repositoryPath(repository)}/branch_protections`;
+  return branch === undefined ? base : `${base}/${segment(branch)}`;
+}
+
+export const splitProtectedPatterns = (patterns: string | undefined) =>
+  (patterns ?? "").split(";").filter(Boolean);
+
+export async function ensureBranchProtection<T>(options: {
+  repository: ForgeRepository;
+  branch: string;
+  read: (endpoint: string) => Promise<unknown | null>;
+  write: (method: "POST" | "PATCH", path: string) => Promise<unknown>;
+  updateExisting: boolean;
+  verifyReadback?: boolean;
+  confirm: (value: unknown) => T;
+  ambiguousMessage?: string;
+}): Promise<T> {
+  const collection = branchProtectionPath(options.repository);
+  const endpoint = branchProtectionPath(options.repository, options.branch);
+  const existing = await options.read(endpoint);
+  if (existing !== null && !options.updateExisting) return options.confirm(existing);
+
+  const method = existing === null ? "POST" : "PATCH";
+  const target = existing === null ? collection : endpoint;
+  let written: unknown;
+  let writeError: unknown;
+  try {
+    written = await options.write(method, target);
+  } catch (error) {
+    writeError = error;
+  }
+  if (writeError === undefined) {
+    return options.confirm(options.verifyReadback ? await options.read(endpoint) : written);
+  }
+  if (options.verifyReadback) {
+    const observed = await options.read(endpoint);
+    if (observed === null) throw writeError;
+    return options.confirm(observed);
+  }
+  try {
+    const observed = await options.read(endpoint);
+    if (observed !== null) return options.confirm(observed);
+  } catch {
+    // Missing, denied or lost readback cannot confirm the intended write.
+  }
+  if (options.ambiguousMessage && isAmbiguousError(writeError))
+    throw new ForgeAmbiguousWriteError(options.ambiguousMessage);
+  throw writeError;
+}
+
 export function encodeRepoFilePath(path: string) {
   return path.split("/").filter(Boolean).map(segment).join("/");
 }
@@ -187,16 +238,16 @@ export async function boundedJson(
   return JSON.parse(bytes.toString("utf8")) as unknown;
 }
 
-export function createAllow404Request(
+export function createAllow404Http(
   transport: Pick<ForgeTransport, "send">,
-  formatError: (status: number) => string,
+  options: {
+    formatError: (status: number) => string;
+    overflowMessage: string;
+    unavailableMessage: string;
+    extractItems?: (data: unknown) => unknown;
+  },
 ) {
-  return async function request(
-    path: string,
-    method = "GET",
-    body?: unknown,
-    authorization?: string,
-  ) {
+  async function allow404(path: string, method = "GET", body?: unknown, authorization?: string) {
     const response = await transport.send(path, {
       method,
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
@@ -204,10 +255,36 @@ export function createAllow404Request(
     });
     if (!response.ok && response.status !== 404) {
       await response.body?.cancel().catch(() => {});
-      throw new Error(formatError(response.status));
+      throw new Error(options.formatError(response.status));
     }
     return response;
-  };
+  }
+
+  const reqJson = async <T>(
+    path: string,
+    schema: z.ZodType<T>,
+    method = "GET",
+    body?: unknown,
+    authorization?: string,
+  ) => schema.parse(await (await allow404(path, method, body, authorization)).json());
+
+  const pages = (path: string, authorization?: string) =>
+    collectPages({
+      overflowMessage: options.overflowMessage,
+      async fetchPage(page) {
+        const res = await allow404(
+          `${path}${path.includes("?") ? "&" : "?"}limit=50&page=${page}`,
+          "GET",
+          undefined,
+          authorization,
+        );
+        if (!res.ok) throw new Error(options.unavailableMessage);
+        const data = await res.json();
+        return z.array(z.unknown()).parse(options.extractItems ? options.extractItems(data) : data);
+      },
+    });
+
+  return { allow404, reqJson, pages };
 }
 
 export function createForgeTransport(options: ForgeClientOptions): ForgeTransport {

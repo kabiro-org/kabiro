@@ -5,13 +5,13 @@ import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversati
 import { createInboxService } from "../../apps/kabiro/src/planning/inbox/service";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { fixture } from "../fixtures/change-agent-turns";
+import { withOwnedResource } from "../fixtures/integration-helpers";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 
 type Db = ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
 type Svc = ReturnType<typeof createInboxService>;
 type Owned = Awaited<ReturnType<typeof fixture>>;
-const uid = () => crypto.randomUUID();
 const must = <T>(v: T | undefined, label = "fixture") => fixtureValue(v, label);
 
 function makeHelpers(db: Db, svc: Svc, pid: string, owner: string, tid: string) {
@@ -27,14 +27,14 @@ function makeHelpers(db: Db, svc: Svc, pid: string, owner: string, tid: string) 
     actor: string,
     expectedVersion: number,
     responsibleId: string | null,
-    commandId = uid(),
+    commandId = crypto.randomUUID(),
   ) => svc.responsibility(actor, tid, { commandId, expectedVersion, responsibleId });
   const addUser = async (
     role: "product-contributor" | "developer" | null,
     name: string,
     manage = false,
   ) => {
-    const id = uid();
+    const id = crypto.randomUUID();
     await db.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${id},${name},${`${id}@inbox.test`},true)`;
     if (role)
       await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by) VALUES(${pid},${id},${role},${manage},${owner})`;
@@ -64,40 +64,34 @@ function makeHelpers(db: Db, svc: Svc, pid: string, owner: string, tid: string) 
   return { find, has, rcpt, assign, addUser, addEntry };
 }
 
-async function withInbox<T>(
-  run: (ctx: { db: Db; o: Owned; svc: Svc; h: ReturnType<typeof makeHelpers> }) => Promise<T>,
+async function withInboxBase<F extends { projectID: string; userID: string; ticketID: string }, T>(
+  create: (db: Db) => Promise<F>,
+  run: (ctx: { db: Db; o: F; svc: Svc; h: ReturnType<typeof makeHelpers> }) => Promise<T>,
 ) {
-  const host = await kabiroProcess(),
-    db = host.connect();
-  try {
-    const o = await fixture(undefined, undefined, db);
-    const svc = createInboxService(db);
-    return await run({ db, o, svc, h: makeHelpers(db, svc, o.projectID, o.userID, o.ticketID) });
-  } finally {
-    await db.client.end();
-    await host.dispose();
-  }
+  return withOwnedResource(kabiroProcess, async (host) => {
+    const db = host.connect();
+    try {
+      const o = await create(db);
+      const svc = createInboxService(db);
+      return await run({ db, o, svc, h: makeHelpers(db, svc, o.projectID, o.userID, o.ticketID) });
+    } finally {
+      await db.client.end();
+    }
+  });
 }
 
-async function withCandidateInbox<T>(
+const withInbox = <T>(
+  run: (ctx: { db: Db; o: Owned; svc: Svc; h: ReturnType<typeof makeHelpers> }) => Promise<T>,
+) => withInboxBase((db) => fixture(undefined, undefined, db), run);
+
+const withCandidateInbox = <T>(
   run: (ctx: {
     db: Db;
     o: Awaited<ReturnType<typeof candidateReviewFixture>>;
     svc: Svc;
     h: ReturnType<typeof makeHelpers>;
   }) => Promise<T>,
-) {
-  const host = await kabiroProcess(),
-    db = host.connect();
-  try {
-    const o = await candidateReviewFixture(undefined, db);
-    const svc = createInboxService(db);
-    return await run({ db, o, svc, h: makeHelpers(db, svc, o.projectID, o.userID, o.ticketID) });
-  } finally {
-    await db.client.end();
-    await host.dispose();
-  }
-}
+) => withInboxBase((db) => candidateReviewFixture(undefined, db), run);
 
 async function retainedCodingTurn(
   o: Owned,
@@ -106,13 +100,13 @@ async function retainedCodingTurn(
   text: string,
   at: Date,
 ) {
-  const id = uid(),
+  const id = crypto.randomUUID(),
     promptID = `msg_inbox_${id.replaceAll("-", "")}`;
   const input = JSON.stringify({ kind: "change-prompt", contextId, text });
   const auth = JSON.stringify({ mode: "build", requirementRevisionId: o.revisionID });
   await o.database.client.begin(async (sql) => {
     await sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state,outcome_summary,meta,created_at)
-      VALUES(${id},${uid()},${o.projectID},${o.ticketID},${o.changeID},${o.userID},${input}::jsonb,${auth}::jsonb,${state},'Owned retained outcome',${JSON.stringify({ inputDigest: createHash("sha256").update(input).digest("hex") })}::jsonb,${at.toISOString()})`;
+      VALUES(${id},${crypto.randomUUID()},${o.projectID},${o.ticketID},${o.changeID},${o.userID},${input}::jsonb,${auth}::jsonb,${state},'Owned retained outcome',${JSON.stringify({ inputDigest: createHash("sha256").update(input).digest("hex") })}::jsonb,${at.toISOString()})`;
     await sql`UPDATE kabiro.agent_turn
       SET coding_session_id=${o.sessionID},coding_prompt_id=${promptID},
         meta=meta || jsonb_build_object('codingPromptText',${text}::text,'codingBootstrap',false,'codingSessionTitle','Owned Inbox context','codingIntentCreatedAt',COALESCE(meta->>'codingIntentCreatedAt',now()::text))
@@ -134,7 +128,7 @@ test("Inbox retains responsibility and personal receipts while deriving current 
     );
     await expect(svc.people(outsider, o.projectID)).rejects.toThrow("Project not found");
 
-    const cmdId = uid();
+    const cmdId = crypto.randomUUID();
     expect(await h.assign(o.userID, 1, contrib, cmdId)).toMatchObject({
       responsibleId: contrib,
       version: 2,
@@ -154,7 +148,7 @@ test("Inbox retains responsibility and personal receipts while deriving current 
       true,
     );
 
-    const convID = uid();
+    const convID = crypto.randomUUID();
     await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by) VALUES(${convID},${o.projectID},${o.ticketID},${o.userID})`;
     const q = await h.addEntry(convID, "question", null, "Which customer flow should we support?");
     const reqID = `question:${q.id}`;
@@ -209,13 +203,13 @@ test("Inbox retains responsibility and personal receipts while deriving current 
     expect((await h.find(contrib, disc.id))?.unread).toBe(false);
     expect((await svc.list(outsider)).items).toEqual([]);
 
-    const fbID = uid();
+    const fbID = crypto.randomUUID();
     await db.client`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,state,commit_sha) VALUES(${fbID},${o.changeID},${contrib},'thread','implemented',${"a".repeat(40)})`;
     expect(await h.has(peer, `recheck:${fbID}`)).toBe(true);
     await db.client`UPDATE kabiro.review_feedback SET state='resolved',version=version+1 WHERE id=${fbID}`;
     expect(await h.has(peer, `recheck:${fbID}`)).toBe(false);
 
-    const privID = uid();
+    const privID = crypto.randomUUID();
     await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,created_by) VALUES(${privID},${o.projectID},${contrib})`;
     const privQ = await h.addEntry(privID, "question", null, "Private Project question");
     expect(await h.has(contrib, `question:${privQ.id}`)).toBe(true);
@@ -247,19 +241,19 @@ test("Delivery, review supersession and blocked Inputs use the actual decision c
     await db.client`UPDATE kabiro.candidate_review SET state='passed',result=${JSON.stringify({ summary: "Exact candidate inspected." })}::jsonb,completed_at=now() WHERE id=${o.reviewID}`;
     const taskID = `delivery:${o.reviewID}`;
     expect(await h.has(o.userID, taskID)).toBe(true);
-    const fbID = uid();
+    const fbID = crypto.randomUUID();
     await db.client`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,state,commit_sha) VALUES(${fbID},${o.changeID},${o.userID},'thread','open',${o.commit})`;
     expect(await h.has(o.userID, taskID)).toBe(false);
     await db.client`UPDATE kabiro.review_feedback SET state='resolved',version=version+1 WHERE id=${fbID}`;
     expect(await h.has(o.userID, taskID)).toBe(true);
     await db.client`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by,ordinal,supersedes_id)
-      VALUES(${uid()},${o.verificationID},${o.changeID},${o.commit},${"a".repeat(40)},${o.userID},2,${o.reviewID})`;
+      VALUES(${crypto.randomUUID()},${o.verificationID},${o.changeID},${o.commit},${"a".repeat(40)},${o.userID},2,${o.reviewID})`;
     expect(await h.has(o.userID, taskID)).toBe(false);
 
     const mgrID = await h.addUser("product-contributor", "Contributor with management", true);
-    const hookID = uid(),
-      policyID = uid(),
-      incID = uid();
+    const hookID = crypto.randomUUID(),
+      policyID = crypto.randomUUID(),
+      incID = crypto.randomUUID();
     await db.client`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,instructions)
       VALUES(${hookID},${o.projectID},'Owned Input',1,false,${"c".repeat(64)},${policyID},${mgrID},'Clarify the received product request.')`;
     await db.client`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,title,state,reason,meta)
@@ -287,7 +281,7 @@ test("a stored provider failure reaches the Inbox in plain words", async () => {
 test("responsibility CAS, retries and history share the owned transaction, including rollback on a rejected event", async () => {
   await withInbox(async ({ db, o, svc, h }) => {
     const peer = await h.addUser("developer", "Owned recipient");
-    const cmdId = uid();
+    const cmdId = crypto.randomUUID();
     const sim = await Promise.all([
       h.assign(o.userID, 1, peer, cmdId),
       h.assign(o.userID, 1, peer, cmdId),
@@ -348,9 +342,9 @@ test("Inbox groups exact conversation, Coding and review targets without exposin
     await svc.follow(contrib, o.ticketID, false);
     await svc.follow(peer, o.ticketID, true);
 
-    const convID = uid(),
-      ctxA = uid(),
-      ctxB = uid();
+    const convID = crypto.randomUUID(),
+      ctxA = crypto.randomUUID(),
+      ctxB = crypto.randomUUID();
     await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by) VALUES(${convID},${o.projectID},${o.ticketID},${o.userID})`;
     const add = (
       kind: "question" | "user-message",
@@ -444,9 +438,9 @@ test("Inbox groups exact conversation, Coding and review targets without exposin
       await db.client`SELECT id FROM kabiro.agent_turn WHERE id IN (${first.id},${last.id},${other.id})`,
     ).toHaveLength(3);
 
-    const fbID = uid(),
-      msgA = uid(),
-      msgB = uid();
+    const fbID = crypto.randomUUID(),
+      msgA = crypto.randomUUID(),
+      msgB = crypto.randomUUID();
     const fbMessages = [
       {
         id: msgA,
@@ -478,12 +472,12 @@ test("Inbox groups exact conversation, Coding and review targets without exposin
     });
     expect(await h.has(peer, `recheck:${fbID}`)).toBe(false);
 
-    const privID = uid(),
-      privTurn = uid();
+    const privID = crypto.randomUUID(),
+      privTurn = crypto.randomUUID();
     await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,created_by) VALUES(${privID},${o.projectID},${contrib})`;
     const privQ = await add("question", "Private question", {}, privID);
     await db.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,conversation_id,created_by,input,authority,state,meta)
-      VALUES(${privTurn},${uid()},${o.projectID},${privID},${contrib},'{"kind":"project-message"}','{"mode":"plan"}','failed',${JSON.stringify({ inputDigest: "a".repeat(64) })}::jsonb)`;
+      VALUES(${privTurn},${crypto.randomUUID()},${o.projectID},${privID},${contrib},'{"kind":"project-message"}','{"mode":"plan"}','failed',${JSON.stringify({ inputDigest: "a".repeat(64) })}::jsonb)`;
     for (const viewer of [peer, admin, o.userID])
       expect(
         (await svc.list(viewer)).items.some(
@@ -509,9 +503,9 @@ test("Inbox groups exact conversation, Coding and review targets without exposin
 
 test("technical-design and failed Coding attention follows current revisions, pauses and retained terminal history", async () => {
   await withInbox(async ({ db, o, svc, h }) => {
-    const tid = uid(),
-      revID = uid(),
-      desID = uid();
+    const tid = crypto.randomUUID(),
+      revID = crypto.randomUUID(),
+      desID = crypto.randomUUID();
     await db.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by) VALUES(${tid},${o.projectID},'Owned design attention','ready',${o.userID})`;
     await db.client`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
       SELECT ${revID},${tid},'requirement',1,canonical_content,content_digest,created_by FROM kabiro.ticket_revision WHERE id=${o.revisionID} AND kind='requirement'`;
@@ -529,22 +523,22 @@ test("technical-design and failed Coding attention follows current revisions, pa
       contextId: null,
       needsAction: true,
     });
-    const d2 = uid();
+    const d2 = crypto.randomUUID();
     await design(d2, 2, revID, desID);
     expect(await h.has(o.userID, `design:${desID}`)).toBe(false);
     expect(await h.has(o.userID, `design:${d2}`)).toBe(true);
-    const rev2 = uid();
+    const rev2 = crypto.randomUUID();
     await db.client`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
       SELECT ${rev2},ticket_id,'requirement',2,canonical_content,content_digest,created_by FROM kabiro.ticket_revision WHERE id=${revID} AND kind='requirement'`;
     expect(await h.has(o.userID, `design:${d2}`)).toBe(false);
-    const d3 = uid();
+    const d3 = crypto.randomUUID();
     await design(d3, 3, rev2, d2);
     expect(await h.has(o.userID, `design:${d3}`)).toBe(true);
-    const convID = uid(),
-      planID = uid();
+    const convID = crypto.randomUUID(),
+      planID = crypto.randomUUID();
     await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by) VALUES(${convID},${o.projectID},${tid},${o.userID})`;
     await db.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,conversation_id,created_by,input,authority,state,meta)
-      VALUES(${planID},${uid()},${o.projectID},${tid},${convID},${o.userID},'{"kind":"project-message","intent":"technical-planning"}','{"mode":"plan"}','pending',${JSON.stringify({ inputDigest: "a".repeat(64) })}::jsonb)`;
+      VALUES(${planID},${crypto.randomUUID()},${o.projectID},${tid},${convID},${o.userID},'{"kind":"project-message","intent":"technical-planning"}','{"mode":"plan"}','pending',${JSON.stringify({ inputDigest: "a".repeat(64) })}::jsonb)`;
     expect(await h.has(o.userID, `design:${d3}`)).toBe(false);
     await db.client`UPDATE kabiro.agent_turn SET state='stopped' WHERE id=${planID}`;
     expect(await h.has(o.userID, `design:${d3}`)).toBe(true);
@@ -556,7 +550,7 @@ test("technical-design and failed Coding attention follows current revisions, pa
       await db.client`SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${tid} AND kind='technical_design'`,
     ).toHaveLength(3);
 
-    const ctx = uid();
+    const ctx = crypto.randomUUID();
     const fail = await retainedCodingTurn(
       o,
       "failed",
@@ -609,13 +603,13 @@ test("review and Verification retain exact candidate selection", async () => {
     });
     expect(await h.has(contrib, chkID)).toBe(false);
     const revHist = await db.client`SELECT * FROM kabiro.candidate_review WHERE id=${o.reviewID}`;
-    const newer = uid();
+    const newer = crypto.randomUUID();
     await db.client`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by,ordinal,supersedes_id,state)
       VALUES(${newer},${o.verificationID},${o.changeID},${o.commit},${"a".repeat(40)},${o.userID},2,${o.reviewID},'incomplete')`;
     expect(await h.has(peer, revID)).toBe(false);
     expect(await h.has(peer, `review:${newer}`)).toBe(true);
     await db.client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,created_by,state,created_at)
-      VALUES(${uid()},${o.changeID},${"e".repeat(40)},1,${o.userID},'pending',${new Date(Date.now() + 1000).toISOString()})`;
+      VALUES(${crypto.randomUUID()},${o.changeID},${"e".repeat(40)},1,${o.userID},'pending',${new Date(Date.now() + 1000).toISOString()})`;
     expect(await h.has(peer, chkID)).toBe(false);
     await db.client`UPDATE kabiro.change SET head_sha=${"e".repeat(40)} WHERE id=${o.changeID}`;
     expect(await h.has(peer, `review:${newer}`)).toBe(false);

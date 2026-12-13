@@ -25,10 +25,6 @@ export type LibraryRevisionRecord = {
   revision: number;
   content: Record<string, unknown>;
   contentDigest: string;
-  published?: boolean;
-  publishedUpdatedBy?: string | null;
-  publishedUpdatedAt?: string | null;
-  copiedFrom?: string | null;
   createdBy: string;
   createdAt: string;
 };
@@ -107,18 +103,9 @@ export const libraryItem = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "library_item_authorized_by_fkey",
     }),
-    check("library_item_kind_check", sql`${table.kind} = ANY (ARRAY['skill'::text, 'mcp'::text])`),
     check(
       "library_item_check",
       sql`((${table.scope} = 'personal'::text) AND (${table.ownerId} IS NOT NULL) AND (${table.projectId} IS NULL)) OR ((${table.scope} = 'project'::text) AND (${table.ownerId} IS NULL) AND (${table.projectId} IS NOT NULL)) OR ((${table.scope} = 'system'::text) AND (${table.ownerId} IS NULL) AND (${table.projectId} IS NULL))`,
-    ),
-    check(
-      "library_item_scope_check",
-      sql`${table.scope} = ANY (ARRAY['system'::text, 'project'::text, 'personal'::text])`,
-    ),
-    check(
-      "library_item_connection_state_check",
-      sql`${table.connectionState} IS NULL OR ${table.connectionState} = ANY (ARRAY['authorizing'::text, 'ready'::text, 'reconnect'::text, 'revoked'::text])`,
     ),
   ],
 );

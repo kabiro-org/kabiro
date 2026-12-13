@@ -13,10 +13,13 @@ import {
   type ForgeClient,
   failureMessage,
 } from "./controller-projection";
-import { appendStagingPromotion } from "./promotion";
+import {
+  appendStagingPromotion,
+  hasPromotionConflictIn,
+  promotionActiveKey,
+  promotionIdempotencyKey,
+} from "./promotion";
 import { verificationWorkflowPath } from "./verification";
-
-const DELIVERY_PROMOTION_KIND = "delivery.promotion";
 
 type PullRequestMetaRow = {
   number?: number | null;
@@ -184,23 +187,7 @@ export async function reconcileMerge(
         .where(and(eq(project.id, change.projectID), isNull(project.stagingPreview)));
       await notifyInvalidation(transaction, { projectId: change.projectID, scope: "lifecycle" });
     }
-    const activeKey = `${DELIVERY_PROMOTION_KIND}:${change.projectID}`;
-    const idempotencyKey = `${DELIVERY_PROMOTION_KIND}:${change.id}:1`;
-    const [conflict] = await tx
-      .select({ id: changeTable.id })
-      .from(changeTable)
-      .where(
-        and(
-          eq(changeTable.projectId, change.projectID),
-          query`EXISTS (
-            SELECT 1 FROM jsonb_array_elements(${changeTable.stagingPromotions}) AS el
-            WHERE el->>'activeKey' = ${activeKey}
-               OR (${changeTable.id} = ${change.id} AND ((el->>'ordinal')::integer = 1 OR el->>'idempotencyKey' = ${idempotencyKey}))
-          )`,
-        ),
-      )
-      .limit(1);
-    if (conflict) return;
+    if (await hasPromotionConflictIn(tx, change.projectID, change.id, 1)) return;
     const now = new Date().toISOString();
     const record: StagingPromotionRecord = {
       id: crypto.randomUUID(),
@@ -212,8 +199,8 @@ export async function reconcileMerge(
       retryCommandId: null,
       state: "pending",
       lastError: null,
-      activeKey,
-      idempotencyKey,
+      activeKey: promotionActiveKey(change.projectID),
+      idempotencyKey: promotionIdempotencyKey(change.id, 1),
       createdBy: change.userID,
       requestedAt: now,
       updatedAt: now,
@@ -258,8 +245,10 @@ export async function reconcileMerge(
         .where(and(eq(changeTable.id, change.id), eq(changeTable.state, "delivering")));
     });
   };
-  let pullRequest = await forge.getPullRequest(repository, change.defaultBranch, change.branchName);
-  const base = await forge.getDefaultBranch(repository);
+  let [pullRequest, base] = await Promise.all([
+    forge.getPullRequest(repository, change.defaultBranch, change.branchName),
+    forge.getDefaultBranch(repository),
+  ]);
   if (
     base.headSha !== operation.commitSHA &&
     !pullRequest?.merged &&

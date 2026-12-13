@@ -1,10 +1,22 @@
 import { stripVTControlCharacters } from "node:util";
-import { and, eq, exists, inArray, isNotNull, ne, notInArray, or, sql as query } from "drizzle-orm";
+import {
+  and,
+  eq,
+  exists,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  notInArray,
+  or,
+  sql as query,
+} from "drizzle-orm";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import {
   agentTurn,
   change as changeModel,
+  developmentWorkspace,
   projectRelease,
   runtimeAttempt,
   verification as verificationModel,
@@ -17,12 +29,15 @@ import {
   createCodingRuntimeShutdown,
   requireStoppedAgentInputsIn,
 } from "../../agents/agent/api";
-import { createAccessController } from "../../platform/access/api";
+import { createAccessController, type createProjectAppPreviews } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
-import { workspaceWriteAuthorityIn } from "../../platform/access/workspace";
+import { hasActiveCodingTurnIn, workspaceWriteAuthorityIn } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
 import { requireSetupReady } from "../../platform/setup/execution-gate";
 import { CommandError } from "../../shared/command-error";
+import type { createChangeController } from "../change/api";
+import { changeSchema, changesResponseSchema } from "../change/contracts";
+import { appPreviewsSchema, attemptsResponseSchema, runtimeAttemptSchema } from "./contracts";
 import {
   closeWorkspaceTerminal,
   createProjectRepositoryReader,
@@ -34,7 +49,12 @@ import {
   runProcessAction,
 } from "./controller-views";
 import type { RuntimeHub } from "./hub";
-import { preemptIdleAttemptForCapacity, registerRuntimeIdlePreempter } from "./idle";
+import {
+  createExponentialBackoffMap,
+  preemptIdleAttemptForCapacity,
+  registerRuntimeIdlePreempter,
+} from "./idle";
+import type { SuspendDurability } from "./substrate-exec-actor";
 import { createSubstrateIsolated } from "./substrate-isolated";
 import { createSubstrateVerification } from "./substrate-verification";
 import {
@@ -68,61 +88,19 @@ export function selectRuntimeOwner<I, V, W>(
 }
 
 const STOP_RECONCILE_BATCH = 16;
-const STOP_BACKOFF_BASE_MS = 30_000;
-const STOP_BACKOFF_MAX_MS = 10 * 60_000;
-
-type StopBackoffEntry = { failures: number; nextAttemptAt: number };
-
-function collectSkippedStopIDs(
-  backoff: Map<string, StopBackoffEntry>,
-  currentTime: number,
-): string[] {
-  const skipped: string[] = [];
-  for (const [id, entry] of backoff) {
-    if (entry.nextAttemptAt > currentTime) skipped.push(id);
-  }
-  return skipped;
-}
-
-function pruneResolvedBackoffEntries(
-  backoff: Map<string, StopBackoffEntry>,
-  returned: Set<string>,
-  currentTime: number,
-) {
-  for (const [id, entry] of backoff) {
-    if (entry.nextAttemptAt <= currentTime && !returned.has(id)) backoff.delete(id);
-  }
-}
-
-async function runStopRecovery(
-  stopID: string,
-  backoff: Map<string, StopBackoffEntry>,
-  recoverAttempt: (attemptID: string) => Promise<unknown>,
-  now: () => number,
-) {
-  try {
-    await recoverAttempt(stopID);
-    backoff.delete(stopID);
-  } catch (cause) {
-    const failures = (backoff.get(stopID)?.failures ?? 0) + 1;
-    const delay = Math.min(STOP_BACKOFF_MAX_MS, STOP_BACKOFF_BASE_MS * 2 ** (failures - 1));
-    backoff.set(stopID, { failures, nextAttemptAt: now() + delay });
-    reportFailure("Recorded native Stop cleanup is unavailable")(cause);
-  }
-}
 
 function createStopReconciler(
   database: Database,
   recoverAttempt: (attemptID: string) => Promise<unknown>,
   now: () => number = () => Date.now(),
 ) {
-  const backoff = new Map<string, StopBackoffEntry>();
+  const backoff = createExponentialBackoffMap({ now });
   let continuingStops: Promise<boolean> | undefined;
   return function reconcileStops(): Promise<boolean> {
     if (continuingStops) return continuingStops;
     const work = (async (): Promise<boolean> => {
       const currentTime = now();
-      const skipped = collectSkippedStopIDs(backoff, currentTime);
+      const skipped = backoff.blockedIDs(currentTime);
       const predicates = [eq(runtimeAttempt.state, "stopping")];
       if (skipped.length) predicates.push(notInArray(runtimeAttempt.id, skipped));
       const stops = await database.db
@@ -132,10 +110,17 @@ function createStopReconciler(
         .orderBy(runtimeAttempt.updatedAt, runtimeAttempt.id)
         .limit(STOP_RECONCILE_BATCH);
       if (stops.length < STOP_RECONCILE_BATCH) {
-        pruneResolvedBackoffEntries(backoff, new Set(stops.map((stop) => stop.id)), currentTime);
+        const returned = new Set(stops.map((stop) => stop.id));
+        backoff.prune((id, retryAt) => retryAt > currentTime || returned.has(id));
       }
       for (const stop of stops) {
-        await runStopRecovery(stop.id, backoff, recoverAttempt, now);
+        try {
+          await recoverAttempt(stop.id);
+          backoff.clear(stop.id);
+        } catch (cause) {
+          backoff.recordFailure(stop.id);
+          reportFailure("Recorded native Stop cleanup is unavailable")(cause);
+        }
       }
       return stops.length > 0;
     })();
@@ -201,7 +186,10 @@ async function resolvePublicationProject(database: Database, publicationID: stri
     .where(
       and(
         isNotNull(projectRelease.attempt),
-        query`${projectRelease.attempt}->>'id' = ${publicationID}`,
+        or(
+          eq(projectRelease.id, publicationID),
+          query`${projectRelease.attempt}->>'id' = ${publicationID}`,
+        ),
       ),
     );
   if (!publication) throw new CommandError("not-found", "Publication not found");
@@ -325,7 +313,13 @@ async function createProjectRecoveryTrigger(
 ) {
   const ids = await database.db
     .selectDistinct({ projectID: runtimeAttempt.projectId })
-    .from(runtimeAttempt);
+    .from(runtimeAttempt)
+    .where(
+      and(
+        notInArray(runtimeAttempt.state, ["stopped", "provisioning"]),
+        isNull(runtimeAttempt.deletedAt),
+      ),
+    );
   let observing = false;
   return () => {
     if (observing) return;
@@ -525,11 +519,11 @@ export function createRuntimeController(
       const observed = await (await execution(attemptID)).resume(userID, true);
       return getRuntimeAttempt(database, async () => observed, attemptID);
     },
-    async pause(attemptID: string) {
+    async pause(attemptID: string, pauseOptions?: { durability?: SuspendDurability }) {
       await options.onAttemptDeactivated?.(attemptID);
       await pauseRuntimeAttempt(
         database,
-        async () => (await execution(attemptID)).suspend(),
+        async () => (await execution(attemptID)).suspend(pauseOptions),
         attemptID,
       );
       return this.get(attemptID);
@@ -580,4 +574,130 @@ export function createRuntimeController(
     preemptIdleAttemptForCapacity(database, controller, excludeAttemptID, { hub }),
   );
   return controller;
+}
+
+const isoTime = (value: unknown) => (value instanceof Date ? value.toISOString() : value);
+
+export function createRuntimeService(options: {
+  database: Database;
+  access: Pick<
+    ReturnType<typeof createAccessController>,
+    "requireProject" | "requireChange" | "requireRuntime" | "requireDevelopment"
+  >;
+  changes: Pick<ReturnType<typeof createChangeController>, "list" | "cancel" | "get">;
+  runtime: Pick<
+    ReturnType<typeof createRuntimeController>,
+    "list" | "ensureStaging" | "start" | "startPersisted" | "stop"
+  >;
+  previews: ReturnType<typeof createProjectAppPreviews>;
+  closeBrowser(changeID: string): Promise<unknown>;
+  cancelDelivery(changeID: string): Promise<unknown>;
+  revokeAttempt(attemptID: string): void;
+  suspendAttempt(attemptID: string): void;
+}) {
+  const serializeAttempt = (row: Awaited<ReturnType<typeof options.runtime.ensureStaging>>) => {
+    if (!row)
+      throw new CommandError(
+        "unavailable",
+        "Runtime response is unconfirmed. Observe this same runtime before retrying.",
+      );
+    return runtimeAttemptSchema.parse({
+      ...row,
+      createdAt: isoTime(row.createdAt),
+      updatedAt: isoTime(row.updatedAt),
+    });
+  };
+  const serializeChanges = (rows: Awaited<ReturnType<typeof options.changes.list>>) =>
+    changesResponseSchema.parse({
+      changes: rows.map((row) => ({ ...row, deliveryApprovedAt: isoTime(row.deliveryApprovedAt) })),
+    });
+  const serializeAttempts = (rows: Awaited<ReturnType<typeof options.runtime.list>>) =>
+    attemptsResponseSchema.parse({
+      attempts: rows.map((row) => ({
+        ...row,
+        createdAt: isoTime(row.createdAt),
+        updatedAt: isoTime(row.updatedAt),
+      })),
+    });
+  return {
+    async startPersonal(userID: string, projectID: string) {
+      return serializeAttempt(await options.runtime.start(projectID, userID));
+    },
+    async startTicket(userID: string, changeID: string) {
+      const [row] = await options.database.db
+        .select({
+          projectID: changeModel.projectId,
+          workspaceID: developmentWorkspace.id,
+        })
+        .from(changeModel)
+        .leftJoin(developmentWorkspace, eq(developmentWorkspace.changeId, changeModel.id))
+        .where(eq(changeModel.id, changeID));
+      if (!row) throw new CommandError("not-found", "Change not found");
+      await options.access.requireDevelopment(userID, row.projectID);
+      if (!row.workspaceID)
+        throw new CommandError("conflict", "Prepare workspace source before starting compute");
+      if (await hasActiveCodingTurnIn(options.database.client, changeID)) {
+        throw new CommandError(
+          "conflict",
+          "Coding agent is working on this Ticket. Stop Coding before editing.",
+        );
+      }
+      return serializeAttempt(await options.runtime.startPersisted(changeID, userID));
+    },
+    async stop(userID: string, attemptID: string) {
+      await options.access.requireRuntime(userID, attemptID, "ide");
+      const [workspace] = await options.database.db
+        .select({ id: runtimeAttempt.workspaceId })
+        .from(runtimeAttempt)
+        .where(eq(runtimeAttempt.id, attemptID));
+      if (workspace?.id)
+        throw new CommandError(
+          "conflict",
+          "Use Pause compute for this Workspace. Stop is reserved for isolated execution.",
+        );
+      try {
+        return serializeAttempt(await options.runtime.stop(attemptID));
+      } finally {
+        options.revokeAttempt(attemptID);
+        options.suspendAttempt(attemptID);
+      }
+    },
+    async cancelChange(userID: string, changeID: string) {
+      const projectID = await options.access.requireChange(userID, changeID);
+      await options.access.requireDevelopment(userID, projectID);
+      await options.changes.cancel(changeID);
+      await options.closeBrowser(changeID);
+      await options.cancelDelivery(changeID);
+      return changeSchema.parse(await options.changes.get(changeID));
+    },
+    async changes(userID: string, projectID?: string) {
+      if (projectID) await options.access.requireProject(userID, projectID);
+      return serializeChanges(await options.changes.list(projectID, userID));
+    },
+    async attempts(userID: string, projectID?: string) {
+      if (projectID) await options.access.requireProject(userID, projectID);
+      return serializeAttempts(await options.runtime.list(projectID, userID));
+    },
+    async previews(userID: string, projectID: string) {
+      await options.access.requireProject(userID, projectID);
+      return appPreviewsSchema.parse({ previews: await options.previews(projectID, userID) });
+    },
+    async projectLifecycle(userID: string, projectID: string) {
+      await options.access.requireProject(userID, projectID);
+      const [changeRows, attemptRows, previewRows] = await Promise.all([
+        options.changes.list(projectID, userID),
+        options.runtime.list(projectID, userID),
+        options.previews(projectID, userID),
+      ]);
+      return {
+        ...serializeChanges(changeRows),
+        ...serializeAttempts(attemptRows),
+        ...appPreviewsSchema.parse({ previews: previewRows }),
+      };
+    },
+    async ensureStaging(userID: string, projectID: string) {
+      await options.access.requireProject(userID, projectID);
+      return serializeAttempt(await options.runtime.ensureStaging(projectID, userID));
+    },
+  };
 }

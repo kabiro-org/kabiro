@@ -27,9 +27,14 @@ type FunctionHandler = (
   },
 ) => Promise<Response>;
 
+const FRESH_SESSION_WINDOW_MS = 5 * 60_000;
+
 export function createServerFunctionEndpoint(dependencies: {
   origin: string;
-  session(request: Request): Promise<{ user: { id: string }; session?: { id: string } } | null>;
+  session(request: Request): Promise<{
+    user: { id: string };
+    session?: { id: string; authenticatedAt?: Date | string | null };
+  } | null>;
   services: KabiroServices;
   maintenance(): Promise<boolean>;
   requireFresh(request: Request): Promise<unknown>;
@@ -59,8 +64,16 @@ export function createServerFunctionEndpoint(dependencies: {
         "cache-control": "no-store",
         "x-server-function-unknown": "true",
       });
-    const kabiro: KabiroFunctionContext = {
+    const authenticatedAt = session?.session?.authenticatedAt;
+    const hasAuthenticatedAt = authenticatedAt !== undefined && authenticatedAt !== null;
+    const authenticatedAtMs = hasAuthenticatedAt ? new Date(authenticatedAt).getTime() : undefined;
+    const freshUntilMs =
+      authenticatedAtMs !== undefined && Number.isFinite(authenticatedAtMs)
+        ? authenticatedAtMs + FRESH_SESSION_WINDOW_MS
+        : null;
+    const kabiro: KabiroFunctionContext & { freshUntilMs?: number | null } = {
       ...dependencies.services,
+      freshUntilMs,
       get actorID() {
         if (!session) throw new CommandError("forbidden", "Authentication required");
         return session.user.id;
@@ -78,6 +91,7 @@ export function createServerFunctionEndpoint(dependencies: {
       },
       run,
       async isFresh() {
+        if (hasAuthenticatedAt) return freshUntilMs !== null && Date.now() <= freshUntilMs;
         try {
           await dependencies.requireFresh(request);
           return true;
@@ -93,10 +107,21 @@ export function createServerFunctionEndpoint(dependencies: {
             "Kabiro is being updated. Your saved work is retained. Try again after maintenance.",
           );
         if (fresh) {
-          try {
-            await dependencies.requireFresh(request);
-          } catch {
-            throw new CommandError("forbidden", "Sign in again before changing protected settings");
+          if (hasAuthenticatedAt) {
+            if (freshUntilMs === null || Date.now() > freshUntilMs)
+              throw new CommandError(
+                "forbidden",
+                "Sign in again before changing protected settings",
+              );
+          } else {
+            try {
+              await dependencies.requireFresh(request);
+            } catch {
+              throw new CommandError(
+                "forbidden",
+                "Sign in again before changing protected settings",
+              );
+            }
           }
         }
       },

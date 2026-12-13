@@ -300,7 +300,7 @@ function normalizeSpecBlockKind(value: unknown): SpecBlockKind {
 }
 
 function specBlockLabel(kind: SpecBlockKind): string {
-  return kind === "non-goal" ? t("tickets.outOfScope") : t("tickets.acceptanceCriteria");
+  return kind === "non-goal" ? t("tickets.outOfScope") : t("common.chatAcceptanceCriteria");
 }
 
 function defaultSpecBlockContent(kind: SpecBlockKind) {

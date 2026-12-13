@@ -92,7 +92,7 @@ export function SystemReleasesPanel(props: {
             when={props.headerNav}
             fallback={
               <h1 class="m-0 flex-none font-sans text-[13px] font-semibold tracking-[var(--tracking-tight)] text-ink">
-                {t("desktop.systemNavReleases")}
+                {t("common.releases")}
               </h1>
             }
           >
@@ -212,7 +212,6 @@ export function SystemSignalsPanel(props: {
   onOpenStudioOrchestrator?: ((handoff: StudioOrchestratorHandoff) => void) | undefined;
   onOpenMCP: () => void;
   onOpenTicket?: ((ticketID: string, projectID: string) => void) | undefined;
-  onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
   onCloseWindow?: (() => void) | undefined;
 }) {
   const incidents = createMemo(() => props.sharedIncidents ?? []);
@@ -270,38 +269,31 @@ export function SystemSignalsPanel(props: {
                                 props.onOpenTicket?.(inc.ticketId ?? "", props.projectID)
                               }
                             >
-                              {t("desktop.systemOpenTicket")}
+                              {t("desktop.openTicket")}
                             </button>
                           </Show>
                           <button
                             type="button"
                             class="cursor-pointer rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-[11px] font-medium text-ink-soft hover:border-line-accent hover:text-ink"
-                            onClick={() => {
-                              if (props.onOpenStudioOrchestrator) {
-                                props.onOpenStudioOrchestrator({
-                                  focus: {
-                                    studio: "system",
-                                    kind: "incident",
-                                    id: inc.id,
-                                    label: inc.service,
-                                    subtitle: inc.version || inc.route || inc.status,
-                                    meta: {
-                                      incidentId: inc.id,
-                                      title: inc.title.slice(0, 200),
-                                      ...(inc.route ? { route: inc.route } : {}),
-                                      ...(inc.version ? { version: inc.version } : {}),
-                                    },
+                            onClick={() =>
+                              props.onOpenStudioOrchestrator?.({
+                                focus: {
+                                  studio: "system",
+                                  kind: "incident",
+                                  id: inc.id,
+                                  label: inc.service,
+                                  subtitle: inc.version || inc.route || inc.status,
+                                  meta: {
+                                    incidentId: inc.id,
+                                    title: inc.title.slice(0, 200),
+                                    ...(inc.route ? { route: inc.route } : {}),
+                                    ...(inc.version ? { version: inc.version } : {}),
                                   },
-                                  message: `Investigate and help fix "${inc.title}" on ${inc.service}.`,
-                                  autoSend: true,
-                                });
-                                return;
-                              }
-                              props.onBuildWithOrchestrator({
-                                title: `Fix: ${inc.title}`,
-                                prompt: `Investigate and fix "${inc.title}" on ${inc.service}.`,
-                              });
-                            }}
+                                },
+                                message: `Investigate and help fix "${inc.title}" on ${inc.service}.`,
+                                autoSend: true,
+                              })
+                            }
                           >
                             {t("desktop.systemFixInThread")}
                           </button>

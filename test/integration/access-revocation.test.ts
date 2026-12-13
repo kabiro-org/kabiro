@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createInstallationBridgedAdapter } from "#auth/adapter-bridge";
+import { reconcileDirectoryAccess } from "#auth/adapter-bridge";
 import { createProjectService } from "../../apps/kabiro/src/planning/projects/service";
 import { createForgeIdentityRoutes } from "../../apps/kabiro/src/platform/access/forge";
 import {
@@ -151,7 +151,7 @@ test("native directory disablement commits recoverable revocation; response loss
   const database = fixture.connect();
   const adminID = crypto.randomUUID();
   const userID = crypto.randomUUID();
-  const { reconcileDirectoryAccess } = createInstallationBridgedAdapter(database.db);
+  let observer: ReturnType<typeof createAccessRevocation> | undefined;
   const accessService = createAccessService({
     database,
     identity: {
@@ -170,16 +170,16 @@ test("native directory disablement commits recoverable revocation; response loss
     },
     revokeMember: async () => {},
     revokeAccount: async () => {},
+    onRevocationEnqueued: () => observer?.wake(),
     forgeOrigin: undefined,
   });
-  let observer: ReturnType<typeof createAccessRevocation> | undefined;
   try {
     await database.client`INSERT INTO auth."user"(id,name,email) VALUES
       (${adminID},'Owned admin',${`${adminID}@company.test`}),
       (${userID},'Owned revoked member',${`${userID}@company.test`})`;
     await database.client`UPDATE kabiro.account_access SET administrator_since=now() WHERE user_id=${adminID}`;
     await database.client`INSERT INTO auth.session(id,user_id,token,expires_at) VALUES(${crypto.randomUUID()},${userID},${crypto.randomUUID()},now()+interval '7 days')`;
-    await reconcileDirectoryAccess(userID, false);
+    await reconcileDirectoryAccess(database.db, userID, false);
     expect(await database.client`SELECT id FROM auth.session WHERE user_id=${userID}`).toHaveLength(
       0,
     );
@@ -202,7 +202,7 @@ test("native directory disablement commits recoverable revocation; response loss
     await observer.close();
     observer = createAccessRevocation(database, async (id, disabled) => {
       calls.push(disabled);
-      if (disabled) await reconcileDirectoryAccess(id, true);
+      if (disabled) await reconcileDirectoryAccess(database.db, id, true);
     });
     await observer.drain();
     expect(

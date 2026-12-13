@@ -19,7 +19,7 @@ function interruptedCode(signal: AbortSignal) {
   return signal.reason === "SIGINT" ? 130 : signal.reason === "SIGTERM" ? 143 : 1;
 }
 
-export function needsOwnedBrowserHost(args: readonly string[], environment: Environment) {
+function needsOwnedBrowserHost(args: readonly string[], environment: Environment) {
   return (
     (environment["KABIRO_BROWSER_LANE"] ?? "ui") === "ui" &&
     !environment["KABIRO_BROWSER_BASE_URL"] &&
@@ -27,7 +27,7 @@ export function needsOwnedBrowserHost(args: readonly string[], environment: Envi
   );
 }
 
-export async function runBrowserChecks(
+async function runBrowserChecks(
   args: string[],
   environment: Environment,
   dependencies: BrowserDependencies,

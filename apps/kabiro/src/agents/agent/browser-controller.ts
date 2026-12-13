@@ -25,6 +25,7 @@ import {
   type BrowserSession,
   type BrowserSessionContext,
   type BrowserTurnStore,
+  browserSessionColumns,
   buildBrowserOperationPayload,
   classifyBrowserFailure,
   confirmBrowserSessionActive,
@@ -33,6 +34,7 @@ import {
   ownerIdentity,
   prepareBrowserSession,
   READ_ONLY_OBSERVATION_CALLS,
+  readBrowserLeaseExpiry,
   reopenBrowserSession,
   toBrowserSession,
   validateBrowserAuthorityIn,
@@ -55,6 +57,7 @@ type BrowserDispatchFn = (
 type BrowserMediaContext = {
   database: BrowserControllerDatabase;
   turns: BrowserTurnStore;
+  native: BrowserNativeClient;
   media: BrowserMediaStore;
   validateCurrentIn: (
     sql: DatabaseTransaction,
@@ -240,15 +243,35 @@ async function finishBrowserRecording(
       manifest = recordingManifestInput.parse(value);
       break;
     }
+    // Validate browser authority once before streaming chunks (and again at
+    // publishRecordingMedia), instead of two DB transactions per 48KB chunk.
+    const refreshChunkLease = async () => {
+      let fresh = "";
+      const allowed = await ctx.turns.validateExecution(session.turnID, ownerToken, async (sql) => {
+        fresh = await ctx.validateCurrentIn(sql, session, ownerToken);
+      });
+      if (!allowed || !fresh) {
+        throw new CommandError("conflict", "Browser Build authority changed before recording read");
+      }
+      return fresh;
+    };
+    let chunkExpiresAt = await refreshChunkLease();
     const chunks: Buffer[] = [];
     for (let offset = 0; offset < manifest.bytes; offset += 49_152) {
-      const output = await ctx.dispatch(
+      signal?.throwIfAborted();
+      if (Date.parse(chunkExpiresAt) - Date.now() < 2_000) {
+        chunkExpiresAt = await refreshChunkLease();
+      }
+      const payload = buildBrowserOperationPayload(
         session,
-        ownerToken,
         "browser-recording-chunk",
+        chunkExpiresAt,
         { name: "recording_chunk", arguments: { offset } },
-        signal,
       );
+      const output = await ctx.native.operation(session, payload, async (send) => {
+        signal?.throwIfAborted();
+        send();
+      });
       const chunk = recordingChunkInput.parse(JSON.parse(output.data ?? ""));
       const bytes = Buffer.from(chunk.data, "base64");
       if (
@@ -334,21 +357,6 @@ function executionAuthority(
   };
 }
 
-async function resolveLiveBrowserLease(
-  ctx: BrowserSessionContext,
-  session: BrowserSession,
-  ownerToken: string,
-): Promise<string> {
-  let expiresAt: string | undefined;
-  const admitted = await ctx.turns.validateExecution(session.turnID, ownerToken, async (sql) => {
-    expiresAt = await validateBrowserAuthorityIn(sql, session, ownerToken);
-  });
-  if (!admitted || !expiresAt) {
-    throw new CommandError("conflict", "Browser requires live Build authority");
-  }
-  return expiresAt;
-}
-
 async function dispatchBrowserOperation(
   ctx: BrowserSessionContext,
   session: BrowserSession,
@@ -358,18 +366,20 @@ async function dispatchBrowserOperation(
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
-  let expiresAt = await resolveLiveBrowserLease(ctx, session, ownerToken);
   if (action === "browser-call" && call?.name === "browser_open") {
     await ctx.native.prepare(session, executionAuthority(ctx, session, ownerToken), signal);
-    // Cold native allocation/image pulls are not part of a tool's short lease.
-    // Obtain that lease only after the original Actor/control connection is ready.
-    expiresAt = await resolveLiveBrowserLease(ctx, session, ownerToken);
   }
+  // Cold native allocation/image pulls are not part of a tool's short lease.
+  // Obtain that lease only after the original Actor/control connection is ready.
+  const expiresAt = await readBrowserLeaseExpiry(ctx.database, session, ownerToken);
   const payload = buildBrowserOperationPayload(session, action, expiresAt, call);
   return ctx.native.operation(session, payload, async (send) => {
     const allowed = await ctx.turns.validateExecution(session.turnID, ownerToken, async (sql) => {
-      await validateBrowserAuthorityIn(sql, session, ownerToken);
-      if (Date.parse(expiresAt) - Date.now() < 1_000) {
+      const freshExpiresAt = await validateBrowserAuthorityIn(sql, session, ownerToken);
+      if (
+        Date.parse(expiresAt) - Date.now() < 1_000 ||
+        Date.parse(expiresAt) > Date.parse(freshExpiresAt) + 500
+      ) {
         throw new CommandError(
           "conflict",
           "Browser dispatch lease expired while awaiting authority",
@@ -485,6 +495,7 @@ async function executeBrowserCall(
         {
           database: ctx.database,
           turns: ctx.turns,
+          native: ctx.native,
           media: ctx.media,
           validateCurrentIn: validateBrowserAuthorityIn,
           dispatch: (target, token, action, opCall, opSignal) =>
@@ -535,17 +546,7 @@ async function renewTurnBrowser(
   try {
     const ownerID = ownerIdentity(ownerToken);
     const [row] = await ctx.database.db
-      .select({
-        id: browserSession.id,
-        ordinal: browserSession.ordinal,
-        turnId: browserSession.turnId,
-        changeId: browserSession.changeId,
-        runtimeAttemptId: browserSession.runtimeAttemptId,
-        generation: browserSession.generation,
-        agentSessionId: browserSession.agentSessionId,
-        ownerId: browserSession.ownerId,
-        state: browserSession.state,
-      })
+      .select(browserSessionColumns)
       .from(browserSession)
       .where(
         and(
@@ -616,42 +617,32 @@ export function createBuildBrowserController(
         "Recording interrupted. App observations and QA results are retained separately.",
       );
       guard.clearObservation(id);
-      try {
-        await native.close(session);
-        await mutateBrowserSessionById(database, id, (current, now) => {
+      const recordCleanupOutcome = (confirmed: boolean) =>
+        mutateBrowserSessionById(database, id, (current, now) => {
           if (current.state === "closed") return undefined;
           return {
-            state: "closed",
+            state: confirmed ? "closed" : "active",
             meta: {
               ...current.meta,
               reopenAllowed: current.meta.reopenAllowed ?? reopenAllowed,
               cleanupIntendedAt: current.meta.cleanupIntendedAt ?? now,
-              cleanupConfirmedAt: now,
+              ...(confirmed ? { cleanupConfirmedAt: now } : {}),
               outcomeSummary: resolveOutcomeSummary(
                 current,
-                "Original native Browser Actor and template deletion confirmed",
+                confirmed
+                  ? "Original native Browser Actor and template deletion confirmed"
+                  : "Native Browser cleanup is unconfirmed; retain its original identity for cleanup",
               ),
             },
           };
         });
+      try {
+        await native.close(session);
+        await recordCleanupOutcome(true);
       } catch {
         // Parent teardown or a disconnected control socket is not native absence;
         // retain the row as non-closed with cleanupIntendedAt for reconciliation.
-        await mutateBrowserSessionById(database, id, (current, now) => {
-          if (current.state === "closed") return undefined;
-          return {
-            state: "active",
-            meta: {
-              ...current.meta,
-              reopenAllowed: current.meta.reopenAllowed ?? reopenAllowed,
-              cleanupIntendedAt: current.meta.cleanupIntendedAt ?? now,
-              outcomeSummary: resolveOutcomeSummary(
-                current,
-                "Native Browser cleanup is unconfirmed; retain its original identity for cleanup",
-              ),
-            },
-          };
-        });
+        await recordCleanupOutcome(false);
       }
     })();
     closing.set(id, work);
@@ -662,15 +653,22 @@ export function createBuildBrowserController(
     }
   }
 
-  async function closeMatchingSessions(ids: Promise<Array<{ id: string }>>) {
-    const sessions = await ids;
+  async function closeSessionsWhere(
+    where: ReturnType<typeof and> | ReturnType<typeof ne>,
+  ): Promise<boolean> {
+    const sessions = await database.db
+      .select({ id: browserSession.id })
+      .from(browserSession)
+      .where(where);
     await Promise.all(sessions.map(({ id }) => closeSession(id)));
+    return sessions.length > 0;
   }
 
   const actionCtx = { ...sessionCtx, media, guard, closeSession };
   const mediaCtx: BrowserMediaContext = {
     database,
     turns,
+    native,
     media,
     validateCurrentIn: validateBrowserAuthorityIn,
     dispatch: (session, ownerToken, action, call, signal) =>
@@ -732,17 +730,7 @@ export function createBuildBrowserController(
       try {
         const ownerID = ownerIdentity(ownerToken);
         const [latest] = await database.db
-          .select({
-            id: browserSession.id,
-            ordinal: browserSession.ordinal,
-            turnId: browserSession.turnId,
-            changeId: browserSession.changeId,
-            runtimeAttemptId: browserSession.runtimeAttemptId,
-            generation: browserSession.generation,
-            agentSessionId: browserSession.agentSessionId,
-            ownerId: browserSession.ownerId,
-            state: browserSession.state,
-          })
+          .select(browserSessionColumns)
           .from(browserSession)
           .where(
             and(
@@ -778,42 +766,28 @@ export function createBuildBrowserController(
       for (const session of sessions) guard.clearTurnOwner(turnID, session.ownerID);
     },
 
-    closeChange: (changeID: string) =>
-      closeMatchingSessions(
-        database.db
-          .select({ id: browserSession.id })
-          .from(browserSession)
-          .where(and(eq(browserSession.changeId, changeID), ne(browserSession.state, "closed"))),
-      ),
+    closeChange: async (changeID: string) => {
+      await closeSessionsWhere(
+        and(eq(browserSession.changeId, changeID), ne(browserSession.state, "closed")),
+      );
+    },
     reconcileCleanup: () =>
-      closeMatchingSessions(
-        database.db
-          .select({ id: browserSession.id })
-          .from(browserSession)
-          .where(
-            and(
+      closeSessionsWhere(
+        and(
+          ne(browserSession.state, "closed"),
+          query`(${browserSession.meta}->>'cleanupIntendedAt') IS NOT NULL`,
+        ),
+      ),
+    recover: async (attemptID?: string) => {
+      await closeSessionsWhere(
+        attemptID === undefined
+          ? ne(browserSession.state, "closed")
+          : and(
+              eq(browserSession.runtimeAttemptId, attemptID),
               ne(browserSession.state, "closed"),
               query`(${browserSession.meta}->>'cleanupIntendedAt') IS NOT NULL`,
             ),
-          ),
-      ),
-    recover: (attemptID?: string) =>
-      closeMatchingSessions(
-        attemptID === undefined
-          ? database.db
-              .select({ id: browserSession.id })
-              .from(browserSession)
-              .where(ne(browserSession.state, "closed"))
-          : database.db
-              .select({ id: browserSession.id })
-              .from(browserSession)
-              .where(
-                and(
-                  eq(browserSession.runtimeAttemptId, attemptID),
-                  ne(browserSession.state, "closed"),
-                  query`(${browserSession.meta}->>'cleanupIntendedAt') IS NOT NULL`,
-                ),
-              ),
-      ),
+      );
+    },
   };
 }

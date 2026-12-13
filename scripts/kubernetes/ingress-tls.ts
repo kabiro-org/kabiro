@@ -4,6 +4,7 @@ import { lstat, mkdir, mkdtemp, open, readFile, realpath, rm, writeFile } from "
 import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { z } from "zod";
 import { runCommand } from "./command";
 import { serviceAccountConfiguration } from "./kubernetes-api";
 
@@ -27,23 +28,70 @@ export type RenewIngressTLSInput = {
 
 const day = 24 * 60 * 60 * 1000;
 const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-function dnsName(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.length > 0 &&
-    value.length <= 253 &&
-    value.split(".").every((label) => dnsLabel.test(label))
-  );
-}
-function tlsHost(value: unknown): value is string {
-  if (typeof value !== "string" || value.length > 253) return false;
-  const name = value.startsWith("*.") ? value.slice(2) : value;
-  return dnsName(name) && isIP(name) === 0;
-}
+const dnsNameSchema = z
+  .string()
+  .min(1)
+  .max(253)
+  .refine((value) => value.split(".").every((label) => dnsLabel.test(label)));
+const dnsSegment = (max: number) => z.string().max(max).regex(dnsLabel);
+const tlsHostSchema = z
+  .string()
+  .max(253)
+  .refine((value) => {
+    const name = value.startsWith("*.") ? value.slice(2) : value;
+    return dnsNameSchema.safeParse(name).success && isIP(name) === 0;
+  });
+const nonEmptyString = z.string().refine((value) => value.trim().length > 0);
+const base64BytesSchema = z
+  .string()
+  .min(1)
+  .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/)
+  .transform((value, ctx) => {
+    const bytes = Buffer.from(value, "base64");
+    if (bytes.toString("base64") !== value) {
+      ctx.addIssue({ code: "custom", message: "invalid base64" });
+      return z.NEVER;
+    }
+    return bytes;
+  });
+const identityInputSchema = z.object({
+  namespace: dnsSegment(63),
+  release: dnsSegment(53),
+  secretName: dnsNameSchema,
+  edgeDeployment: dnsSegment(63).optional(),
+});
+const secretSchema = z.object({
+  type: z.literal("kubernetes.io/tls"),
+  metadata: z.object({
+    name: z.string(),
+    namespace: z.string(),
+    uid: nonEmptyString,
+    resourceVersion: nonEmptyString,
+    deletionTimestamp: z.null().optional(),
+    labels: z.record(z.string(), z.unknown()),
+    annotations: z.record(z.string(), z.unknown()),
+  }),
+  data: z.record(z.string(), z.unknown()),
+});
+const savedIdentitySchema = z
+  .object({
+    schema: z.literal(1),
+    namespace: z.string(),
+    release: z.string(),
+    secretName: z.string(),
+    hosts: z.array(tlsHostSchema).min(1),
+    "ca.crt": z.string(),
+    "ca.key": z.string(),
+    "tls.crt": base64BytesSchema,
+    "tls.key": base64BytesSchema,
+  })
+  .strict();
+
 function canonicalHosts(hosts: unknown) {
-  if (!Array.isArray(hosts) || !hosts.length || !hosts.every(tlsHost))
+  const parsed = z.array(tlsHostSchema).min(1).safeParse(hosts);
+  if (!parsed.success)
     throw new Error("Ingress TLS requires DNS hosts with wildcards only in a leading '*.' label");
-  return [...new Set<string>(hosts)].sort();
+  return [...new Set(parsed.data)].sort();
 }
 function exactHosts(value: unknown, hosts: string[]) {
   const parsed: unknown = typeof value === "string" ? JSON.parse(value) : value;
@@ -54,26 +102,10 @@ function exactHosts(value: unknown, hosts: string[]) {
     JSON.stringify(canonical) === JSON.stringify(hosts)
   );
 }
-
-function record(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new Error("Ingress TLS Secret is malformed");
-  return value as Record<string, unknown>;
-}
-function nonempty(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
 function secretData(value: unknown) {
-  if (
-    typeof value !== "string" ||
-    !value.length ||
-    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)
-  )
-    throw new Error("Ingress TLS Secret has invalid certificate data");
-  const bytes = Buffer.from(value, "base64");
-  if (bytes.toString("base64") !== value)
-    throw new Error("Ingress TLS Secret has invalid certificate data");
-  return bytes;
+  const parsed = base64BytesSchema.safeParse(value);
+  if (!parsed.success) throw new Error("Ingress TLS Secret has invalid certificate data");
+  return parsed.data;
 }
 function certificate(pem: Buffer) {
   // X509Certificate otherwise accepts the first certificate and ignores trailing
@@ -102,7 +134,8 @@ function validateLeaf(
     // Node quotes/escapes ambiguous SANs. Accept only plain DNS entries, not
     // quoted strings, other GeneralName types, CN fallback or partial wildcards.
     const sans = leaf.subjectAltName?.split(", ").map((entry) => {
-      if (!entry.startsWith("DNS:") || !tlsHost(entry.slice(4))) throw new Error();
+      if (!entry.startsWith("DNS:") || !tlsHostSchema.safeParse(entry.slice(4)).success)
+        throw new Error();
       return entry.slice(4);
     });
     if (
@@ -209,29 +242,19 @@ async function retainIdentity(
       const opened = await file.stat();
       if (opened.ino !== fileStat.ino || opened.dev !== fileStat.dev || opened.size > 1024 * 1024)
         throw new Error();
-      const saved = record(JSON.parse(await file.readFile("utf8")));
+      const saved = savedIdentitySchema.parse(JSON.parse(await file.readFile("utf8")));
       if (
-        JSON.stringify(Object.keys(saved).sort()) !==
-          JSON.stringify(Object.keys(identity).sort()) ||
-        saved["schema"] !== 1 ||
-        saved["namespace"] !== input.namespace ||
-        saved["release"] !== input.release ||
-        saved["secretName"] !== input.secretName ||
-        !exactHosts(saved["hosts"], hosts) ||
+        saved.namespace !== input.namespace ||
+        saved.release !== input.release ||
+        saved.secretName !== input.secretName ||
+        !exactHosts(saved.hosts, hosts) ||
         saved["ca.crt"] !== identity["ca.crt"] ||
         saved["ca.key"] !== identity["ca.key"]
       )
         throw new Error();
       // The first saved leaf belongs to the backup identity. Rotation must not
       // rewrite it; an expired restored leaf is reissued by the init container.
-      validateLeaf(
-        secretData(saved["tls.crt"]),
-        secretData(saved["tls.key"]),
-        root,
-        hosts,
-        now,
-        true,
-      );
+      validateLeaf(saved["tls.crt"], saved["tls.key"], root, hosts, now, true);
     } finally {
       await file.close();
     }
@@ -243,19 +266,7 @@ async function retainIdentity(
 }
 
 export async function renewIngressTLS(input: RenewIngressTLSInput) {
-  if (
-    !dnsName(input.namespace) ||
-    input.namespace.length > 63 ||
-    input.namespace.includes(".") ||
-    !dnsName(input.release) ||
-    input.release.length > 53 ||
-    input.release.includes(".") ||
-    !dnsName(input.secretName) ||
-    (input.edgeDeployment !== undefined &&
-      (!dnsName(input.edgeDeployment) ||
-        input.edgeDeployment.length > 63 ||
-        input.edgeDeployment.includes(".")))
-  )
+  if (!identityInputSchema.safeParse(input).success)
     throw new Error("Ingress TLS requires an exact Namespace, Helm release and Secret name");
   const hosts = canonicalHosts(input.hosts);
   const now = (input.now ?? new Date()).getTime();
@@ -299,15 +310,17 @@ export async function renewIngressTLS(input: RenewIngressTLSInput) {
       undefined,
       "Ingress TLS Secret observation failed",
     );
-    let secret: Record<string, unknown>;
+    let rawSecret: unknown;
     try {
-      secret = record(JSON.parse(observed));
+      rawSecret = JSON.parse(observed);
     } catch {
       throw new Error("Ingress TLS Secret observation is malformed");
     }
-    const metadata = record(secret["metadata"]);
-    const labels = record(metadata["labels"]);
-    const annotations = record(metadata["annotations"]);
+    const parsedSecret = secretSchema.safeParse(rawSecret);
+    if (!parsedSecret.success)
+      throw new Error("Ingress TLS Secret does not match the retained installation ownership");
+    const { metadata, data } = parsedSecret.data;
+    const { labels, annotations } = metadata;
     let matchingHosts = false;
     try {
       matchingHosts =
@@ -317,19 +330,14 @@ export async function renewIngressTLS(input: RenewIngressTLSInput) {
       // Invalid annotation JSON is an ownership mismatch, never a new host set.
     }
     if (
-      secret["type"] !== "kubernetes.io/tls" ||
-      metadata["name"] !== input.secretName ||
-      metadata["namespace"] !== input.namespace ||
-      !nonempty(metadata["uid"]) ||
-      !nonempty(metadata["resourceVersion"]) ||
-      metadata["deletionTimestamp"] != null ||
+      metadata.name !== input.secretName ||
+      metadata.namespace !== input.namespace ||
       labels["app.kubernetes.io/name"] !== "kabiro" ||
       labels["app.kubernetes.io/instance"] !== input.release ||
       labels["app.kubernetes.io/component"] !== "ingress-tls" ||
       !matchingHosts
     )
       throw new Error("Ingress TLS Secret does not match the retained installation ownership");
-    const data = record(secret["data"]);
     let root: X509Certificate;
     let rootPEM: Buffer;
     let rootKey: Buffer;

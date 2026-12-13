@@ -38,7 +38,7 @@ function TicketBoardHistory(props: {
         <header class="ticket-archive-heading mb-1 flex justify-between gap-3 border-b border-line-subtle px-2 pt-1 pb-2 text-sm font-medium text-ink [&>span:last-child]:whitespace-nowrap [&>span:last-child]:text-ink-muted">
           <span>{t("tickets.boardCompletedAndCancelled")}</span>
           <span>
-            {t("tickets.boardArchivedCount", {
+            {t("tickets.boardTicketCountOther", {
               count: formatNumber(props.archivedTickets.length),
             })}
           </span>
@@ -126,8 +126,8 @@ function BoardStageLane(props: {
           <button
             type="button"
             class="lane-add-ticket ml-0.5 inline-grid size-5 min-h-[20px] min-w-[20px] cursor-pointer place-items-center rounded-full border-0 bg-[color-mix(in_srgb,var(--color-river-deep)_12%,transparent)] p-0 text-river-deep transition-[background,color,transform] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-river-deep hover:not-disabled:text-ink-inverse [&_svg]:size-3"
-            aria-label={t("tickets.newTicket")}
-            data-tip={t("tickets.newTicket")}
+            aria-label={t("common.newTicket")}
+            data-tip={t("common.newTicket")}
             data-tip-kbd="N"
             data-tip-speed="quick"
             disabled={props.pending}

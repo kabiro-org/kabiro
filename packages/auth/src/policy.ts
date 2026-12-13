@@ -13,6 +13,7 @@ import {
 } from "better-auth";
 import { addOAuthServerContext, createAuthMiddleware, getOAuthState } from "better-auth/api";
 import { z } from "zod";
+import type { ExternalIdentityRecord, ExternalIdentityStore } from "./adapter-bridge";
 
 const sessionPolicyFields = z.object({ loginMethod: z.string(), authenticatedAt: z.coerce.date() });
 
@@ -42,13 +43,6 @@ export type AccountAccess = {
   userId: string;
   disabledAt: Date | null;
   directoryDisabledAt: Date | null;
-};
-type ExternalIdentity = {
-  id: string;
-  issuer: string;
-  subject: string;
-  userId: string;
-  directorySubject: string | null;
 };
 
 export async function requireAccountAccess(database: DBTransactionAdapter, userId: string) {
@@ -167,7 +161,7 @@ function assertFreshIdTokenClaims(claims: Record<string, unknown>, nonce: unknow
 async function resolveDirectoryUserId(
   directory: NonNullable<IdentityPolicy["directory"]>,
   claims: Record<string, unknown>,
-  previous: ExternalIdentity | null,
+  previous: ExternalIdentityRecord | null,
   database: DBTransactionAdapter,
 ): Promise<string> {
   const externalId = claims[directory.subjectClaim];
@@ -186,8 +180,8 @@ async function resolveDirectoryUserId(
 async function createSelfProvisionedUser(
   input: SSOUserResolutionInput,
   provider: NonNullable<IdentityPolicy["provider"]>,
-  where: ReadonlyArray<{ field: string; value: string }>,
   database: DBTransactionAdapter,
+  createExternalIdentity: ExternalIdentityStore["createExternalIdentity"],
 ): Promise<string> {
   // An email collision is a conflict, never permission to attach another identity.
   const email = input.providerUser.email.toLowerCase();
@@ -216,13 +210,11 @@ async function createSelfProvisionedUser(
       updatedAt: new Date(),
     },
   });
-  await database.create({
-    model: "externalIdentity",
-    data: {
-      ...Object.fromEntries(where.map((item) => [item.field, item.value])),
-      userId,
-      createdAt: new Date(),
-    },
+  await createExternalIdentity(database, {
+    issuer: input.accountKey.issuer,
+    subject: input.accountKey.accountId,
+    userId,
+    directorySubject: null,
   });
   await requireAccountAccess(database, userId);
   return userId;
@@ -235,31 +227,14 @@ export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
     id: "kabiro-identity-policy",
     schema: {
       accountAccess: {
+        disableMigration: true,
         fields: {
           userId: { type: "string", required: true, unique: true },
           disabledAt: { type: "date", required: false },
           directoryDisabledAt: { type: "date", required: false },
-        },
-      },
-      externalIdentity: {
-        fields: {
-          issuer: { type: "string", required: true },
-          subject: { type: "string", required: true },
-          userId: { type: "string", required: true },
-          directorySubject: { type: "string", required: false },
-          createdAt: { type: "date", required: true },
-        },
-      },
-      identitySetup: {
-        fields: {
-          baseVersion: { type: "number", required: true },
-          metadata: { type: "json", required: true },
-          fingerprint: { type: "string", required: true },
-          secretKey: { type: "string", required: true },
-          createdBy: { type: "string", required: true },
-          state: { type: "string", required: true },
-          testedAt: { type: "date", required: false },
-          testedUserId: { type: "string", required: false },
+          externalIdentities: { type: "json", required: false },
+          revocation: { type: "json", required: false },
+          updatedAt: { type: "date", required: false },
         },
       },
     },
@@ -317,17 +292,17 @@ export async function resolveIdentity(
   input: SSOUserResolutionInput,
   database: DBTransactionAdapter,
   policy: IdentityPolicy,
+  externalIdentities: ExternalIdentityStore,
 ) {
   const state = await getOAuthState();
   const { provider, oidcInput } = assertAllowedProvider(input, policy);
   const claims = oidcInput.verifiedIdTokenClaims;
   assertFreshIdTokenClaims(claims, state?.serverContext?.["kabiroNonce"]);
 
-  const where = [
-    { field: "issuer", value: input.accountKey.issuer },
-    { field: "subject", value: input.accountKey.accountId },
-  ];
-  const previous = await database.findOne<ExternalIdentity>({ model: "externalIdentity", where });
+  const previous = await externalIdentities.findExternalIdentity({
+    issuer: input.accountKey.issuer,
+    subject: input.accountKey.accountId,
+  });
   const provisionedUserId = policy.directory
     ? await resolveDirectoryUserId(policy.directory, claims, previous, database)
     : undefined;
@@ -338,25 +313,34 @@ export async function resolveIdentity(
   }
   if (provisionedUserId) {
     await requireAccountAccess(database, provisionedUserId);
-    await database.create({
-      model: "externalIdentity",
-      data: {
-        issuer: input.accountKey.issuer,
-        subject: input.accountKey.accountId,
-        userId: provisionedUserId,
-        directorySubject: claims[policy.directory?.subjectClaim ?? ""],
-        createdAt: new Date(),
-      },
+    const directorySubject = claims[policy.directory?.subjectClaim ?? ""];
+    await externalIdentities.createExternalIdentity(database, {
+      issuer: input.accountKey.issuer,
+      subject: input.accountKey.accountId,
+      userId: provisionedUserId,
+      directorySubject: typeof directorySubject === "string" ? directorySubject : null,
     });
     return { action: "link", userId: provisionedUserId, profile: "preserve" } as const;
   }
-  const userId = await createSelfProvisionedUser(input, provider, where, database);
+  const userId = await createSelfProvisionedUser(
+    input,
+    provider,
+    database,
+    externalIdentities.createExternalIdentity,
+  );
   return { action: "link", userId, profile: "preserve" } as const;
 }
 
 export function directoryProvisioning(
   policy: IdentityPolicy,
-  reconcileAccess: (userId: string, active: boolean) => Promise<void>,
+  callbacks: {
+    findExternalIdentity: ExternalIdentityStore["findExternalIdentity"];
+    reconcileAccess: (
+      userId: string,
+      active: boolean,
+      database: DBTransactionAdapter,
+    ) => Promise<void>;
+  },
 ): BetterAuthPlugin[] {
   if (!policy.directory) return [];
   if (!policy.provider) throw new Error("Directory provisioning requires company sign-in");
@@ -371,25 +355,22 @@ export function directoryProvisioning(
     identity: {
       async resolveUser(
         input: SCIMIdentityResolutionInput,
-        context: SCIMIdentityResolutionContext,
+        _context: SCIMIdentityResolutionContext,
       ) {
         if (!input.resource.externalId)
           throw new APIError("BAD_REQUEST", {
             message: "A stable directory externalId is required",
           });
-        const bound = await context.database.findOne<ExternalIdentity>({
-          model: "externalIdentity",
-          where: [
-            { field: "issuer", value: issuer ?? "" },
-            { field: "directorySubject", value: input.resource.externalId },
-          ],
+        const bound = await callbacks.findExternalIdentity({
+          issuer: issuer ?? "",
+          directorySubject: input.resource.externalId,
         });
         if (bound) return { action: "link", userId: bound.userId, profile: "preserve" };
         // Native SCIM creates its own user. Existing email is an error, never an identity link.
         return { action: "create" };
       },
-      async reconcileUser(input) {
-        await reconcileAccess(input.userId, input.active);
+      async reconcileUser(input, context) {
+        await callbacks.reconcileAccess(input.userId, input.active, context.database);
       },
     },
   });

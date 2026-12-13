@@ -28,7 +28,6 @@ import { personalWorkspaceIdentity } from "#domain/digests";
 import {
   type NativeActor,
   nativeActor,
-  nativeSnapshot,
   type SubstrateCall,
 } from "#runtime-kubernetes/substrate-control";
 import type { CodingRuntimeShutdown } from "../../agents/agent/api";
@@ -73,13 +72,15 @@ import {
   type SubstrateExecContext,
   type SubstrateIsolatedConfiguration,
   type SubstrateVerificationConfiguration,
+  type SuspendDurability,
   stopIn,
   suspendIn,
   toRuntimeActorObservation,
   updateAttemptIn,
   validateObservation,
 } from "./substrate-exec-actor";
-import { matchesSourceTag } from "./substrate-observation";
+import { matchesSourceTag, recordedPauseSnapshot } from "./substrate-observation";
+import { bindStagingPromotionAttemptIn } from "./substrate-provisioning";
 
 export {
   requireDurableROOTFS,
@@ -198,7 +199,10 @@ async function createStartIntentIn(
         .where(
           and(
             isNotNull(projectRelease.attempt),
-            expression`${projectRelease.attempt}->>'id' = ${isolated.isolatedID}`,
+            or(
+              eq(projectRelease.id, isolated.isolatedID),
+              expression`${projectRelease.attempt}->>'id' = ${isolated.isolatedID}`,
+            ),
             expression`(${projectRelease.attempt}->>'runtimeAttemptId') IS NULL`,
             expression`${projectRelease.attempt}->>'state' = 'running'`,
           ),
@@ -212,31 +216,13 @@ async function createStartIntentIn(
         { projectId: pid, scope: "releases" },
       ]);
     } else if (isolated.promotionID) {
-      const linked = await db
-        .update(change)
-        .set({
-          stagingPromotions: expression`(
-            SELECT COALESCE(jsonb_agg(
-              CASE
-                WHEN el->>'id' = ${isolated.promotionID}
-                  AND (el->>'replacementRuntimeAttemptId') IS NULL
-                  AND el->>'state' = 'pending'
-                THEN el || jsonb_build_object('replacementRuntimeAttemptId', ${ctx.attemptID}::text, 'state', 'starting', 'updatedAt', now())
-                ELSE el
-              END ORDER BY idx
-            ), '[]'::jsonb)
-            FROM jsonb_array_elements(${change.stagingPromotions}) WITH ORDINALITY AS t(el, idx)
-          )`,
-        })
-        .where(
-          and(
-            eq(change.projectId, ctx.config.projectID),
-            expression`EXISTS (SELECT 1 FROM jsonb_array_elements(${change.stagingPromotions}) AS el WHERE el->>'id' = ${isolated.promotionID} AND (el->>'replacementRuntimeAttemptId') IS NULL AND el->>'state' = 'pending')`,
-          ),
-        )
-        .returning({ id: change.id });
-      if (linked.length !== 1) throw new Error("Promotion execution owner changed before binding");
-      if (linked[0]) await notifyChangeById(tx, linked[0].id, { releases: true });
+      const changeId = await bindStagingPromotionAttemptIn(
+        tx,
+        ctx.config.projectID,
+        isolated.promotionID,
+        ctx.attemptID,
+      );
+      await notifyChangeById(tx, changeId, { releases: true });
     } else {
       const predecessor = alias(runtimeAttempt, "predecessor");
       const linked = await db
@@ -365,9 +351,13 @@ async function recordCapacityWaitOnExhausted(
         eq(runtimeAttempt.state, "starting"),
       ];
       if (ctx.workspaceID) {
-        if (saved.checkpoint)
-          requireDurableROOTFS(actor, saved, nativeSnapshot.parse(saved.checkpoint));
-        else if (hasUnrecordedProgress) return;
+        if (saved.checkpoint) {
+          const savedCheckpoint = recordedPauseSnapshot.parse(saved.checkpoint);
+          requireDurableROOTFS(actor, saved, savedCheckpoint, {
+            allowPendingDurable:
+              savedCheckpoint.durableSnapshot.state === "SNAPSHOT_STORAGE_STATE_PENDING",
+          });
+        } else if (hasUnrecordedProgress) return;
         const [current] = await db
           .select({ id: runtimeAttempt.id })
           .from(runtimeAttempt)
@@ -484,11 +474,14 @@ async function resumeActorIn(
   let saved = initialSaved;
   let before = initialBefore;
   if (before.status.state === "ACTOR_STATE_SUSPENDED") {
+    const savedCheckpoint = saved.checkpoint ? recordedPauseSnapshot.parse(saved.checkpoint) : null;
     const actual =
-      saved.checkpoint || before.status.lastAssignedGeneration
-        ? requireDurableROOTFS(before, saved)
+      savedCheckpoint || before.status.lastAssignedGeneration
+        ? requireDurableROOTFS(before, saved, undefined, {
+            allowPendingDurable: true,
+          })
         : null;
-    const savedUUID = saved.checkpoint ? nativeSnapshot.parse(saved.checkpoint).uuid : null;
+    const savedUUID = savedCheckpoint?.uuid ?? null;
     if (actual && actual.uuid !== savedUUID) {
       await suspendIn(ctx, sql);
       saved = await binding(ctx, sql);
@@ -513,7 +506,13 @@ async function resumeActorIn(
   if (before.status.state === "ACTOR_STATE_CRASHED") await recordCrashedAttemptIn(ctx, sql, before);
   if (before.status.state !== "ACTOR_STATE_SUSPENDED")
     throw new CommandError("unavailable", "Native Actor is not suspended; cannot resume right now");
-  if (saved.checkpoint) requireDurableROOTFS(before, saved, nativeSnapshot.parse(saved.checkpoint));
+  if (saved.checkpoint) {
+    const savedCheckpoint = recordedPauseSnapshot.parse(saved.checkpoint);
+    requireDurableROOTFS(before, saved, savedCheckpoint, {
+      allowPendingDurable:
+        savedCheckpoint.durableSnapshot.state === "SNAPSHOT_STORAGE_STATE_PENDING",
+    });
+  }
   if (userID) await currentGrant(ctx, sql, userID, true, sourceOnly);
   await egress(ctx);
   await updateAttemptIn(
@@ -552,9 +551,12 @@ function startExecution(ctx: SubstrateExecContext, userID: string, sourceOnly = 
       await persistInitialStartIntentIn(ctx, sql, userID, workspace.changeID, sourceOnly);
     let saved = await binding(ctx, sql);
     if (isRetiredBinding(saved)) throw new Error("Native name is retired; it cannot be recreated");
-    await profile(ctx);
-    if (!saved.attemptedAt) saved = await createNativeActorOnce(ctx, sql, userID, grantMode);
-    let actor = await observe(ctx, sql, saved);
+    const creating = !saved.attemptedAt;
+    if (creating) {
+      await profile(ctx);
+      saved = await createNativeActorOnce(ctx, sql, userID, grantMode);
+    }
+    let actor = await observe(ctx, sql, saved, { profileVerified: creating });
     await requireSettledBootstrap(ctx, sql, saved, actor.status.lastAssignedGeneration);
     await egress(ctx);
     const markStarting = (clearFailure: boolean) =>
@@ -585,8 +587,13 @@ function getExecution(ctx: SubstrateExecContext): Promise<SubstrateActorObservat
       return { engine: "substrate", state: "deleted", coldRestart: true, portable: false };
     const actor = await observe(ctx, sql, saved);
     if (actor.status.state === "ACTOR_STATE_CRASHED") await recordCrashedAttemptIn(ctx, sql, actor);
-    if (actor.status.state === "ACTOR_STATE_SUSPENDED" && saved.checkpoint)
-      requireDurableROOTFS(actor, saved, nativeSnapshot.parse(saved.checkpoint));
+    if (actor.status.state === "ACTOR_STATE_SUSPENDED" && saved.checkpoint) {
+      const savedCheckpoint = recordedPauseSnapshot.parse(saved.checkpoint);
+      requireDurableROOTFS(actor, saved, savedCheckpoint, {
+        allowPendingDurable:
+          savedCheckpoint.durableSnapshot.state === "SNAPSHOT_STORAGE_STATE_PENDING",
+      });
+    }
     return substrateActorView(actor);
   });
 }
@@ -674,7 +681,10 @@ async function stoppedWorkRetainedIn(
   if (retained.state === "ready")
     return retained.readyAt !== null && actor.status.state === "ACTOR_STATE_RUNNING";
   if (!saved.checkpoint) return false;
-  requireDurableROOTFS(actor, saved, nativeSnapshot.parse(saved.checkpoint));
+  const savedCheckpoint = recordedPauseSnapshot.parse(saved.checkpoint);
+  requireDurableROOTFS(actor, saved, savedCheckpoint, {
+    allowPendingDurable: savedCheckpoint.durableSnapshot.state === "SNAPSHOT_STORAGE_STATE_PENDING",
+  });
   return true;
 }
 
@@ -791,7 +801,11 @@ async function observeConnectorAllocation(
       if (actor.status.lastAssignedGeneration || actor.status.snapshots?.length)
         throw new Error("Initial native Resume acquired an unrecorded checkpoint");
     } else {
-      requireROOTFSSnapshot(actor, saved, nativeSnapshot.parse(saved.checkpoint));
+      const savedCheckpoint = recordedPauseSnapshot.parse(saved.checkpoint);
+      requireROOTFSSnapshot(actor, saved, savedCheckpoint, {
+        allowPendingDurable:
+          savedCheckpoint.durableSnapshot.state === "SNAPSHOT_STORAGE_STATE_PENDING",
+      });
     }
     if (
       saved.observation &&
@@ -899,7 +913,8 @@ export function createSubstrateExecution(
     start: (userID: string, sourceOnly = false) => startExecution(ctx, userID, sourceOnly),
     get: () => getExecution(ctx),
     resume: (userID: string, sourceOnly = false) => resumeExecution(ctx, userID, sourceOnly),
-    suspend: () => locked(ctx, (sql) => suspendIn(ctx, sql)),
+    suspend: (options?: { durability?: SuspendDurability }) =>
+      locked(ctx, (sql) => suspendIn(ctx, sql, options)),
     stop: () => locked(ctx, (sql) => stopIn(ctx, sql)),
     authorizeConnector: (request: Request) => authorizeConnectorRequest(ctx, request),
   };

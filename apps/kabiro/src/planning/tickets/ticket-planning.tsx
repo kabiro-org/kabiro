@@ -1,22 +1,12 @@
-import {
-  createMemo,
-  createSignal,
-  createUniqueId,
-  For,
-  onCleanup,
-  onSettled,
-  Show,
-  untrack,
-} from "solid-js";
-import { documentationLanguage } from "#domain/knowledge";
+import { createMemo, createSignal, createUniqueId, For, onSettled, Show, untrack } from "solid-js";
 import type { TechnicalDesignContent } from "#domain/requirement";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
-import { createClipboardFeedback, setCopyButtonState } from "../../app/ui/client";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Input, Textarea } from "../../app/ui/input";
 import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { plainErrorMessage } from "../../shared/command-error";
+import { MarkdownReader } from "../editor/markdown-reader";
 import {
   activeTechnicalDesignState,
   appendEmptyDiagram,
@@ -65,63 +55,24 @@ const listFields = [
   labelKey: TranslationKey;
 }>;
 
+const TECHNICAL_PROSE_CLASS =
+  "markdown-body ticket-technical-prose text-md leading-[var(--leading-body)] [overflow-wrap:anywhere] [&>:first-child]:mt-0 [&>:last-child]:mb-0 [&_.inline-citation]:ms-[0.15em] [&_.inline-citation]:inline [&_.inline-citation]:min-h-0 [&_.inline-citation]:min-w-0 [&_.inline-citation]:rounded-pill [&_.inline-citation]:border-0 [&_.inline-citation]:bg-metadata [&_.inline-citation]:px-[0.25em] [&_.inline-citation]:py-0 [&_.inline-citation]:align-super [&_.inline-citation]:font-mono [&_.inline-citation]:text-[0.72em] [&_.inline-citation]:font-medium [&_.inline-citation]:leading-[1.3] [&_.inline-citation]:text-river-deep [&_.ticket-citation-ref]:ms-[0.15em] [&_.ticket-citation-ref]:inline-block [&_.ticket-citation-ref]:rounded-pill [&_.ticket-citation-ref]:bg-metadata [&_.ticket-citation-ref]:px-[0.25em] [&_.ticket-citation-ref]:py-0 [&_.ticket-citation-ref]:align-super [&_.ticket-citation-ref]:font-mono [&_.ticket-citation-ref]:text-[0.72em] [&_.ticket-citation-ref]:font-medium [&_.ticket-citation-ref]:leading-[1.3] [&_.ticket-citation-ref]:text-ink-muted";
+
 function TechnicalProse(props: {
   value: string;
   label: string;
   citations?: readonly TechnicalDesignRevision["citations"][number][] | undefined;
   onCitation?: ((reference: number) => void) | undefined;
 }) {
-  const scope = createMemo(() => props.value);
-  const language = createMemo(() => documentationLanguage([props.value]));
   const rendered = createMemo(() => formatTechnicalDesignHTML(props.value, props.citations));
-  const clipboard = createClipboardFeedback(scope);
-  const [copyButton, setCopyButton] = createSignal<HTMLButtonElement>();
-  createChangeEffect(
-    () => ({ button: copyButton(), state: clipboard.state() }),
-    (current, previous) => {
-      if (previous?.button && previous.button !== current.button)
-        setCopyButtonState(previous.button, "idle");
-      if (current.button) setCopyButtonState(current.button, current.state);
-    },
-  );
-  onCleanup(() => {
-    const button = copyButton();
-    if (button) setCopyButtonState(button, "idle");
-  });
   return (
-    <>
-      {/* biome-ignore lint/a11y/useKeyWithClickEvents: Parsed copy-code and citation buttons handle keyboard activation; this container only delegates clicks. */}
-      <article
-        class="markdown-body ticket-technical-prose text-md leading-[var(--leading-body)] [overflow-wrap:anywhere] [&>:first-child]:mt-0 [&>:last-child]:mb-0 [&_.inline-citation]:ms-[0.15em] [&_.inline-citation]:inline [&_.inline-citation]:min-h-0 [&_.inline-citation]:min-w-0 [&_.inline-citation]:rounded-pill [&_.inline-citation]:border-0 [&_.inline-citation]:bg-metadata [&_.inline-citation]:px-[0.25em] [&_.inline-citation]:py-0 [&_.inline-citation]:align-super [&_.inline-citation]:font-mono [&_.inline-citation]:text-[0.72em] [&_.inline-citation]:font-medium [&_.inline-citation]:leading-[1.3] [&_.inline-citation]:text-river-deep [&_.ticket-citation-ref]:ms-[0.15em] [&_.ticket-citation-ref]:inline-block [&_.ticket-citation-ref]:rounded-pill [&_.ticket-citation-ref]:bg-metadata [&_.ticket-citation-ref]:px-[0.25em] [&_.ticket-citation-ref]:py-0 [&_.ticket-citation-ref]:align-super [&_.ticket-citation-ref]:font-mono [&_.ticket-citation-ref]:text-[0.72em] [&_.ticket-citation-ref]:font-medium [&_.ticket-citation-ref]:leading-[1.3] [&_.ticket-citation-ref]:text-ink-muted"
-        aria-label={props.label}
-        lang={language()}
-        innerHTML={rendered()}
-        onClick={async (event) => {
-          const target = event.target;
-          if (!(target instanceof HTMLElement)) return;
-          const citation = target.closest<HTMLButtonElement>("button[data-citation]");
-          if (citation && event.currentTarget.contains(citation)) {
-            const reference = Number(citation.dataset["citation"]);
-            if (Number.isFinite(reference)) props.onCitation?.(reference);
-            return;
-          }
-          const button = target.closest<HTMLButtonElement>('button[aria-label="Copy code"]');
-          if (button) {
-            if (clipboard.state() === "pending") return;
-            setCopyButton(button);
-            await clipboard.copy(button.closest("pre")?.querySelector("code")?.textContent ?? "");
-          }
-        }}
-      />
-      <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
-        {clipboard.state() === "success" ? t("tickets.editorCodeCopied") : ""}
-      </span>
-      <Show when={clipboard.state() === "error"}>
-        <small class="copy-feedback-error" role="alert">
-          {t("tickets.editorCopyCodeError")}
-        </small>
-      </Show>
-    </>
+    <MarkdownReader
+      value={props.value}
+      label={props.label}
+      class={TECHNICAL_PROSE_CLASS}
+      html={rendered()}
+      onCitation={props.onCitation}
+    />
   );
 }
 
@@ -662,10 +613,8 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
           </div>
         </div>
         <p class="ticket-design-provenance mt-0 mb-3 flex flex-wrap items-center gap-1.5 rounded-xs bg-metadata px-2 py-1.5 text-xs leading-[var(--leading-body)] text-ink-muted [&_code]:font-mono [&_code]:text-ink [&>span]:text-ink-faint">
-          {props.revision.approved
-            ? t("tickets.designStatusApproved")
-            : t("tickets.designStatusProposed")}{" "}
-          · {t("tickets.designRevisionOrdinal", { ordinal: props.revision.ordinal })} ·{" "}
+          {props.revision.approved ? t("common.chatApproved") : t("common.draft")} ·{" "}
+          {t("tickets.designRevisionOrdinal", { ordinal: props.revision.ordinal })} ·{" "}
           {t("tickets.designSourceLabel")} <code>{props.revision.sourceCommit.slice(0, 8)}</code> ·{" "}
           <span>{t("tickets.designDevAccess")}</span>
         </p>

@@ -10,10 +10,11 @@ import {
   type ModelConnectionWrite,
   type ModelProbeResult,
   type ModelProvider,
+  type ModelRoleConnectionView,
   modelConnectionWrite,
   modelProvider,
+  modelRoleConnectionCheck,
   modelRoleConnectionInput,
-  modelRoleConnectionView,
   type PlanningReasoning,
 } from "#domain/models";
 import { unknownCounters } from "#domain/usage";
@@ -137,7 +138,6 @@ function toConnectionView(
     provider: row.provider,
     endpoint: row.endpoint,
     configured: true,
-    pendingCommandID: null,
   };
 }
 
@@ -164,6 +164,7 @@ async function saveModelConnection(params: {
   value: ModelConnectionWrite;
 }): Promise<ModelConnectionView> {
   const { database, secrets, signingKey, endpointOrigins, getView, userID, value } = params;
+  await requireSystemManagerIn(database.client, userID, undefined, false);
   const input = modelConnectionWrite.parse(value);
   const endpoint = validateModelEndpoint(input, endpointOrigins);
   const fingerprint = connectionFingerprint(signingKey, { ...input, endpoint });
@@ -417,7 +418,29 @@ export function createModelConnections(
     });
   }
 
+  const CREDENTIAL_CACHE_MAX_ENTRIES = 64;
+  const CREDENTIAL_CACHE_TTL_MS = 15_000;
+  const credentialCache = new Map<string, { value: ResolvedModelConnection; expiresAt: number }>();
+
+  function evictConnectionCredentials(connectionID: string) {
+    const prefix = `${connectionID}:`;
+    for (const key of [...credentialCache.keys()]) {
+      if (key.startsWith(prefix)) credentialCache.delete(key);
+    }
+  }
+
   async function resolve(connectionID: string, version: number): Promise<ResolvedModelConnection> {
+    const cacheKey = `${connectionID}:${version}`;
+    const now = Date.now();
+    const cached = credentialCache.get(cacheKey);
+    if (cached) {
+      if (cached.expiresAt > now) {
+        credentialCache.delete(cacheKey);
+        credentialCache.set(cacheKey, cached);
+        return { ...cached.value };
+      }
+      credentialCache.delete(cacheKey);
+    }
     const [row] = await database.db
       .select({
         version: modelSettings.connectionVersion,
@@ -456,7 +479,20 @@ export function createModelConnections(
       )
     )
       throw new CommandError("unavailable", "The admitted model credential is unavailable");
-    return { provider: stored.provider, baseURL: row.endpoint, apiKey: stored.apiKey };
+    const resolved: ResolvedModelConnection = {
+      provider: stored.provider,
+      baseURL: row.endpoint,
+      apiKey: stored.apiKey,
+    };
+    if (credentialCache.size >= CREDENTIAL_CACHE_MAX_ENTRIES) {
+      const oldestKey = credentialCache.keys().next().value;
+      if (oldestKey !== undefined) credentialCache.delete(oldestKey);
+    }
+    credentialCache.set(cacheKey, {
+      value: resolved,
+      expiresAt: Date.now() + CREDENTIAL_CACHE_TTL_MS,
+    });
+    return { ...resolved };
   }
 
   return {
@@ -476,7 +512,7 @@ export function createModelConnections(
           .from(modelSettings)
           .where(eq(modelSettings.scopeType, "role_connection"));
         const byRole = new Map(rows.map((row) => [row.role, row]));
-        return (["planning", "build"] as const).map((role) => {
+        return (["planning", "build"] as const).map((role): ModelRoleConnectionView => {
           const activeRow = byRole.get(role);
           const active =
             activeRow?.connectionID && activeRow.version !== null
@@ -486,14 +522,13 @@ export function createModelConnections(
                   modelId: activeRow.modelId,
                 }
               : null;
-          const parsedCheck = modelRoleConnectionView.shape.check.safeParse(
-            activeRow?.settings?.["check"] ?? null,
-          );
-          return modelRoleConnectionView.parse({
+          const rawCheck = activeRow?.settings?.["check"] ?? null;
+          const parsedCheck = rawCheck ? modelRoleConnectionCheck.safeParse(rawCheck) : null;
+          return {
             role,
             active,
-            check: parsedCheck.success ? parsedCheck.data : null,
-          });
+            check: parsedCheck?.success ? parsedCheck.data : null,
+          };
         });
       });
     },
@@ -541,8 +576,8 @@ export function createModelConnections(
         );
       });
     },
-    save: (userID: string, value: ModelConnectionWrite) =>
-      saveModelConnection({
+    async save(userID: string, value: ModelConnectionWrite) {
+      const saved = await saveModelConnection({
         database,
         secrets,
         signingKey,
@@ -550,7 +585,10 @@ export function createModelConnections(
         getView: get,
         userID,
         value,
-      }),
+      });
+      evictConnectionCredentials(saved.connectionID);
+      return saved;
+    },
     recover: () => recoverAbandonedRoleProbes(database),
   };
 }
@@ -562,7 +600,7 @@ export function createModelService(dependencies: {
   >;
   connections: Pick<
     ReturnType<typeof createModelConnections>,
-    "list" | "roles" | "get" | "save" | "selectRole"
+    "list" | "roles" | "save" | "selectRole"
   >;
   access: Pick<
     ReturnType<typeof createAccessController>,
@@ -575,46 +613,33 @@ export function createModelService(dependencies: {
     await access.requireSystemManager(userID);
     return run();
   };
-  const asProject = async <T>(
-    userID: string,
-    projectID: string,
-    run: () => Promise<T>,
-  ): Promise<T> => {
-    await access.requireProject(userID, projectID);
-    return run();
-  };
   return {
     get: (userID: string) => asManager(userID, () => settings.get()),
-    set: (userID: string, input: Parameters<typeof settings.set>[0]) =>
-      asManager(userID, () => settings.set(input, userID)),
-    inherited: (userID: string, projectID: string) =>
-      asProject(userID, projectID, () => settings.getInherited(projectID, userID)),
+    set: (userID: string, input: Parameters<typeof settings.set>[0]) => settings.set(input, userID),
+    inherited: (userID: string, projectID: string) => settings.getInherited(projectID, userID),
     setProject: (
       userID: string,
       projectID: string,
       input: Parameters<typeof settings.setProject>[2],
-    ) => asProject(userID, projectID, () => settings.setProject(projectID, userID, input)),
+    ) => settings.setProject(projectID, userID, input),
     setPersonal: (
       userID: string,
       projectID: string,
       input: Parameters<typeof settings.setPersonal>[2],
-    ) => asProject(userID, projectID, () => settings.setPersonal(projectID, userID, input)),
-    catalogue: (userID: string) =>
-      asManager(userID, async () => {
-        const [providers, connectionList, roles] = await Promise.all([
-          providerCatalogue(),
-          connections.list(userID),
-          connections.roles(userID),
-        ]);
-        const deployment = deploymentModelConnections(signingKey).map(
-          ({ apiKey: _s, ...meta }) => meta,
-        );
-        return { providers, connections: connectionList, roles, deployment };
-      }),
-    connection: (userID: string, connectionID: string) =>
-      asManager(userID, () => connections.get(connectionID, userID)),
+    ) => settings.setPersonal(projectID, userID, input),
+    catalogue: async (userID: string) => {
+      const [providers, connectionList, roles] = await Promise.all([
+        providerCatalogue(),
+        connections.list(userID),
+        connections.roles(userID),
+      ]);
+      const deployment = deploymentModelConnections(signingKey).map(
+        ({ apiKey: _s, ...meta }) => meta,
+      );
+      return { providers, connections: connectionList, roles, deployment };
+    },
     saveConnection: (userID: string, input: Parameters<typeof connections.save>[1]) =>
-      asManager(userID, () => connections.save(userID, input)),
+      connections.save(userID, input),
     adoptDeployment: (
       userID: string,
       input: { role: "planning" | "build"; commandID: string; version: number },
@@ -642,6 +667,6 @@ export function createModelService(dependencies: {
       userID: string,
       input: Parameters<typeof connections.selectRole>[1],
       signal: AbortSignal,
-    ) => asManager(userID, () => connections.selectRole(userID, input, signal)),
+    ) => connections.selectRole(userID, input, signal),
   };
 }

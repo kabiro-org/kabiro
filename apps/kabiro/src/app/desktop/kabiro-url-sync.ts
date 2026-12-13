@@ -1,99 +1,83 @@
-import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { flush, untrack } from "solid-js";
-import type { ConversationView } from "../../agents/orchestrator/contracts";
-import type { Change } from "../../coding/change/contracts";
-import type { DeliveryView } from "../../coding/delivery/contracts";
-import type { AppPreview, RuntimeAttempt } from "../../coding/runtime/contracts";
 import type { createKnowledgeState } from "../../planning/knowledge/state";
-import type { createProjectPlanning } from "../../planning/projects/planning";
 import { takeSettingsReturn } from "../../platform/access/settings-return";
-import type { createProjectSetupInteraction } from "../../platform/setup/panel";
-import type {
-  ProjectWorkspaceState,
-  WorkspaceTab,
-  WorkspaceView,
-} from "../../shared/workspace-tabs";
+import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
 import { createDesktopNavigation, unavailableLink } from "../navigation/desktop";
 import { type KabiroLocation, kabiroPath } from "../navigation/location";
-import type { KabiroNavigation } from "../navigation/router";
 import { createChangeEffect } from "../realtime/reads";
-import type { ReadTicketDetail, TicketDetail } from "./contracts";
+import type { createKabiroAgentState } from "./kabiro-agent-state";
+import type { DesktopCore } from "./kabiro-workspace-state";
+import type { createDesktopReads } from "./reads";
 
 export interface KabiroUrlSyncDependencies {
-  userID: string;
-  systemManager: boolean;
-  navigation: KabiroNavigation | undefined;
-  projects: ReturnType<typeof createProjectPlanning>["projects"];
-  projectWorkspaces: Accessor<Record<string, ProjectWorkspaceState>>;
-  selectedProjectID: SourceAccessor<string | undefined>;
-  setSelectedProjectID: Setter<string | undefined>;
-  selectedTicketID: SourceAccessor<string | undefined>;
-  setSelectedTicketID: Setter<string | undefined>;
-  detail: Accessor<TicketDetail | undefined>;
-  setDetail: Setter<TicketDetail | undefined>;
-  setConversation: (value: ConversationView | undefined) => void;
-  setChanges: Setter<Change[]>;
-  setAttempts: Setter<RuntimeAttempt[]>;
-  setAppPreviews: Setter<AppPreview[]>;
-  setDelivery: Setter<DeliveryView | undefined>;
-  resetAgentView: () => void;
-  invalidateConversation: () => void;
-  bumpTicketReadGeneration: () => void;
-  setWorkspaceVisible: (value: boolean) => void;
-  activeWorkspaceTab: () => WorkspaceTab | undefined;
-  workspaceView: () => WorkspaceView | undefined;
+  core: Pick<
+    DesktopCore,
+    | "userID"
+    | "systemManager"
+    | "navigation"
+    | "planning"
+    | "workspaces"
+    | "signals"
+    | "windowState"
+    | "conversationState"
+    | "projectSetup"
+    | "lifecycle"
+  >;
+  agentState: Pick<ReturnType<typeof createKabiroAgentState>, "resetAgentView">;
+  knowledge: ReturnType<typeof createKnowledgeState>;
+  reads: Pick<ReturnType<typeof createDesktopReads>, "refreshTicketDetail" | "refreshConversation">;
+  returnToInbox: (publish?: boolean) => void;
   openWorkspaceTab: (tab: WorkspaceTab, publish?: boolean) => void;
-  updateWorkspaceTab: (tab: WorkspaceTab, key?: string | undefined) => void;
   discardUnavailableTicket: (ticketID: string) => void;
   selectProject: (projectID: string, fromInbox?: boolean, publish?: boolean) => void;
   selectTicket: (ticketID: string, fromInbox?: boolean, read?: boolean, publish?: boolean) => void;
-  returnToInbox: (publish?: boolean) => void;
-  refreshTicketDetail: ReadTicketDetail;
-  refreshConversation: (projectID?: string, ticketID?: string) => Promise<unknown>;
-  projectSetup: ReturnType<typeof createProjectSetupInteraction> | undefined;
-  knowledge: ReturnType<typeof createKnowledgeState>;
 }
 
 function clearUnavailableProjectState(dependencies: KabiroUrlSyncDependencies) {
-  dependencies.bumpTicketReadGeneration();
-  dependencies.invalidateConversation();
-  dependencies.setSelectedProjectID(undefined);
-  dependencies.setSelectedTicketID(undefined);
-  dependencies.setDetail(undefined);
-  dependencies.setConversation(undefined);
-  dependencies.setChanges([]);
-  dependencies.setAttempts([]);
-  dependencies.setAppPreviews([]);
-  dependencies.setDelivery(undefined);
-  dependencies.resetAgentView();
-  const view = dependencies.workspaceView();
-  if (view !== "settings" && view !== "inbox") dependencies.setWorkspaceVisible(false);
+  const { signals, conversationState, windowState, lifecycle } = dependencies.core;
+  lifecycle.bumpTicketReadGeneration();
+  conversationState.invalidate();
+  signals.setSelectedProjectID(undefined);
+  signals.setSelectedTicketID(undefined);
+  signals.setDetail(undefined);
+  conversationState.replace(undefined);
+  signals.setChanges([]);
+  signals.setAttempts([]);
+  signals.setAppPreviews([]);
+  signals.setDelivery(undefined);
+  dependencies.agentState.resetAgentView();
+  const view = windowState.workspaceView();
+  if (view !== "settings" && view !== "inbox") windowState.setWorkspaceVisible(false);
 }
 
 export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
-  const securityReturn = takeSettingsReturn(dependencies.userID);
+  const {
+    userID,
+    systemManager,
+    navigation,
+    planning,
+    workspaces,
+    signals,
+    windowState,
+    projectSetup,
+  } = dependencies.core;
+  const securityReturn = takeSettingsReturn(userID);
   let securityReturnRestored = false;
   let restoredLocation = false;
 
   createChangeEffect(
     () => ({
-      list: dependencies.projects.data()?.map((project) => ({ ...project })),
-      completeness: dependencies.projects.completeness(),
+      list: planning.projects.data()?.map((project) => ({ ...project })),
+      loading: planning.projects.loading(),
       // Reconcile external availability, not an optimistic local selection.
-      selected: untrack(dependencies.selectedProjectID),
-      home: untrack(
-        () => !dependencies.navigation || dependencies.navigation.location().view === "home",
-      ),
-      kabiroTabs: untrack(() => Boolean(dependencies.projectWorkspaces()["kabiro"]?.tabs.length)),
-      manager: dependencies.systemManager,
+      selected: untrack(signals.selectedProjectID),
+      home: untrack(() => !navigation || navigation.location().view === "home"),
+      kabiroTabs: untrack(() => Boolean(workspaces.states()["kabiro"]?.tabs.length)),
+      manager: systemManager,
     }),
-    ({ list, completeness, selected, home, kabiroTabs, manager }) => {
-      if (
-        completeness === "complete" &&
-        selected &&
-        !list?.some((project) => project.id === selected)
-      )
+    ({ list, loading, selected, home, kabiroTabs, manager }) => {
+      if (!loading && selected && !list?.some((project) => project.id === selected))
         clearUnavailableProjectState(dependencies);
       if (list && securityReturn && !securityReturnRestored) {
         securityReturnRestored = true;
@@ -103,7 +87,7 @@ export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
           (!securityReturn.project || project) &&
           (securityReturn.scope !== "system" || manager)
         ) {
-          dependencies.setSelectedProjectID(project?.id);
+          signals.setSelectedProjectID(project?.id);
           dependencies.openWorkspaceTab({
             id: `settings:${project?.id ?? "kabiro"}`,
             view: "settings",
@@ -115,13 +99,12 @@ export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
         }
       }
       // A slow planning projection must not replace Settings already opened at Kabiro scope.
-      if (home && !selected && !kabiroTabs && list?.[0])
-        dependencies.setSelectedProjectID(list[0].id);
+      if (home && !selected && !kabiroTabs && list?.[0]) signals.setSelectedProjectID(list[0].id);
     },
   );
 
   function workspaceLocation(tab?: WorkspaceTab): Exclude<KabiroLocation, { view: "unavailable" }> {
-    const projectID = dependencies.selectedProjectID();
+    const projectID = signals.selectedProjectID();
     if (tab?.view === "inbox") return { view: "inbox" };
     if (tab?.view === "settings")
       return {
@@ -144,12 +127,12 @@ export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
     initialRestoration: boolean,
     current: () => boolean,
   ): Promise<boolean> {
-    if (!dependencies.projects.data()?.some((project) => project.id === projectID))
+    if (!planning.projects.data()?.some((project) => project.id === projectID))
       throw new Error(unavailableLink);
-    if (dependencies.selectedProjectID() === projectID) return true;
+    if (signals.selectedProjectID() === projectID) return true;
     // Initial binding can finish under a user-open menu. It is not a
     // manual switch that dismisses controls and resets local work.
-    if (initialRestoration) dependencies.setSelectedProjectID(projectID);
+    if (initialRestoration) signals.setSelectedProjectID(projectID);
     else dependencies.selectProject(projectID, false, false);
     // Solid 2 batches writes. Commit the Project before reading scoped
     // state or opening a tab, without publishing an intermediate URL.
@@ -162,32 +145,34 @@ export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
     current: () => boolean,
   ) {
     if (
-      dependencies.selectedTicketID() === destination.ticketID &&
-      dependencies.detail()?.ticket.id === destination.ticketID &&
-      dependencies.workspaceView() === "ticket"
+      signals.selectedTicketID() === destination.ticketID &&
+      signals.detail()?.ticket.id === destination.ticketID &&
+      windowState.workspaceView() === "ticket"
     ) {
-      dependencies.setWorkspaceVisible(true);
+      windowState.setWorkspaceVisible(true);
       return;
     }
     dependencies.selectTicket(destination.ticketID, false, false, false);
     flush();
     if (!current()) return;
-    const loaded = await dependencies.refreshTicketDetail(destination.ticketID).catch((cause) => {
-      if (current()) dependencies.discardUnavailableTicket(destination.ticketID);
-      throw cause;
-    });
+    const loaded = await dependencies.reads
+      .refreshTicketDetail(destination.ticketID)
+      .catch((cause) => {
+        if (current()) dependencies.discardUnavailableTicket(destination.ticketID);
+        throw cause;
+      });
     if (!current()) return;
     if (!loaded) {
       dependencies.discardUnavailableTicket(destination.ticketID);
       throw new Error(unavailableLink);
     }
-    dependencies.updateWorkspaceTab({
+    workspaces.update({
       id: `ticket:${destination.ticketID}`,
       view: "ticket",
       label: loaded.ticket.title,
       ticketID: destination.ticketID,
     });
-    await dependencies.refreshConversation(destination.projectID, destination.ticketID);
+    await dependencies.reads.refreshConversation(destination.projectID, destination.ticketID);
   }
 
   async function applyDestinationView(
@@ -206,7 +191,7 @@ export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
         return;
       case "system":
         dependencies.openWorkspaceTab(
-          { id: `system:${destination.projectID}`, view: "system", label: t("desktop.system") },
+          { id: `system:${destination.projectID}`, view: "system", label: t("common.system") },
           false,
         );
         return;
@@ -216,9 +201,7 @@ export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
         return;
       case "settings": {
         const project = destination.projectID
-          ? dependencies.projects
-              .data()
-              ?.find((candidate) => candidate.id === destination.projectID)
+          ? planning.projects.data()?.find((candidate) => candidate.id === destination.projectID)
           : undefined;
         dependencies.openWorkspaceTab(
           {
@@ -238,29 +221,27 @@ export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
         // Home uses the normal default-Project selection. Do not replay a
         // Project switch when its initial projection completes under an open
         // menu, or discard the retained tabs when returning to the Board.
-        dependencies.setWorkspaceVisible(false);
+        windowState.setWorkspaceVisible(false);
     }
   }
 
   const desktopNavigation = createDesktopNavigation({
-    navigation: dependencies.navigation,
+    navigation,
     ready: () => {
       if (securityReturn && !securityReturnRestored) return false;
-      if (dependencies.projects.completeness() === "complete") return true;
-      const destination = dependencies.navigation?.location();
+      if (!planning.projects.loading()) return true;
+      const destination = navigation?.location();
       if (destination && "projectID" in destination && destination.projectID) {
         return Boolean(
-          dependencies.projects.data()?.some((project) => project.id === destination.projectID),
+          planning.projects.data()?.some((project) => project.id === destination.projectID),
         );
       }
       return false;
     },
     accessKey: () => {
-      const destination = dependencies.navigation?.location();
+      const destination = navigation?.location();
       return destination && "projectID" in destination && destination.projectID
-        ? String(
-            dependencies.projects.data()?.some((project) => project.id === destination.projectID),
-          )
+        ? String(planning.projects.data()?.some((project) => project.id === destination.projectID))
         : "personal";
     },
     async apply(destination, current) {
@@ -269,7 +250,7 @@ export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
       // Initial Board hydration is not a human decision to leave retained
       // setup. Explicit resource links and later history navigation are.
       if (restoredLocation || !["home", "project"].includes(destination.view))
-        dependencies.projectSetup?.show(false);
+        projectSetup?.show(false);
       restoredLocation = true;
       if ("projectID" in destination && destination.projectID) {
         if (!(await applyProjectSelection(destination.projectID, initialRestoration, current)))
@@ -292,58 +273,54 @@ export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
   }
 
   function selectKnowledgePage(pageID: string) {
-    const projectID = dependencies.selectedProjectID();
+    const projectID = signals.selectedProjectID();
     if (!projectID) return;
     dependencies.knowledge.select(pageID);
-    publishLocation({
-      view: "knowledge",
-      projectID,
-      pageID,
-    });
+    publishLocation({ view: "knowledge", projectID, pageID });
   }
 
   async function archiveKnowledgePage() {
-    const projectID = dependencies.selectedProjectID();
+    const projectID = signals.selectedProjectID();
     if (
       (await dependencies.knowledge.archive()) &&
       projectID &&
-      dependencies.selectedProjectID() === projectID &&
-      dependencies.workspaceView() === "knowledge"
+      signals.selectedProjectID() === projectID &&
+      windowState.workspaceView() === "knowledge"
     )
       publishLocation({ view: "knowledge", projectID });
   }
 
   async function openDocument(path: string) {
-    const projectID = dependencies.selectedProjectID();
+    const projectID = signals.selectedProjectID();
     if (
       (await dependencies.knowledge.openDocument(path)) &&
       projectID &&
-      dependencies.selectedProjectID() === projectID &&
-      dependencies.workspaceView() === "knowledge"
+      signals.selectedProjectID() === projectID &&
+      windowState.workspaceView() === "knowledge"
     )
       publishLocation({ view: "knowledge", projectID });
   }
 
   const missingWikiLink = () => {
-    const destination = dependencies.navigation?.location();
+    const destination = navigation?.location();
     return (
       destination?.view === "knowledge" &&
       destination.pageID &&
       dependencies.knowledge.selectedPageID() === destination.pageID &&
-      dependencies.knowledge.page.completeness() === "complete" &&
+      !dependencies.knowledge.page.loading() &&
       !dependencies.knowledge.page.data()
     );
   };
 
   const shareableURL = () => {
-    const tab = dependencies.activeWorkspaceTab();
-    return dependencies.navigation &&
+    const tab = windowState.activeWorkspaceTab();
+    return navigation &&
       tab &&
       ["ticket", "knowledge", "settings", "inbox"].includes(tab.view) &&
       !(tab.view === "knowledge" && dependencies.knowledge.document()) &&
       !desktopNavigation.pending() &&
       !desktopNavigation.failure() &&
-      !dependencies.navigation.failure() &&
+      !navigation.failure() &&
       !missingWikiLink()
       ? new URL(kabiroPath(workspaceLocation(tab)), location.origin).href
       : undefined;

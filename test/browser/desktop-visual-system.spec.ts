@@ -1,11 +1,10 @@
 import { mkdir } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
 import { createDatabase } from "#db/client";
-import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { openProjectMenu, test } from "../fixtures/browser-test";
-import { mockKabiroFunctions } from "../fixtures/server-functions";
 import { deleteKabiroProject } from "../support/kabiro-fixture";
 import { luminance } from "../support/visual-contrast";
+import { mockUnavailableWorkspaceRuntime, seedBrowserProject } from "./support/browser-seed";
 
 const email = process.env["KABIRO_ADMIN_EMAIL"] ?? "admin@kabiro.local";
 const password = process.env["KABIRO_ADMIN_PASSWORD"] ?? "kabiro-local-password";
@@ -77,33 +76,17 @@ test.beforeEach(async ({ page }) => {
   await mkdir(evidenceDirectory, { recursive: true });
   await mkdir(coreFlowEvidenceDirectory, { recursive: true });
   database = createDatabase(1);
-  projectID = crypto.randomUUID();
-  projectSlug = `visual-${projectID.slice(0, 8)}`;
-  await mockKabiroFunctions(page, {
-    workspaces: {
-      ensurePersonalSource: async () => {
-        throw new CommandError("unavailable", "Planning-only visual fixture");
-      },
-      ensureEditor: async () => {
-        throw new CommandError("unavailable", "Planning-only visual fixture");
-      },
+  await mockUnavailableWorkspaceRuntime(page, "Planning-only visual fixture");
+  ({ projectId: projectID, projectSlug } = await seedBrowserProject(database.client, userID, {
+    name: "Renaissance workspace",
+    slugPrefix: "visual",
+    repositoryUrl: "https://example.invalid/visual.git",
+    ticket: {
+      title: "Refine the project atlas",
+      description: "Keep the workspace calm while the implementation stays inspectable.",
+      state: "in-progress",
     },
-  });
-  await database.client`
-    INSERT INTO kabiro.project(
-      id, slug, name, repository_url, default_branch, actor_template_path, created_by, desktop_background_key
-    ) VALUES (
-      ${projectID}, ${projectSlug}, 'Renaissance workspace',
-      'https://example.invalid/visual.git', 'main', '.kabiro/actor-template.json', ${userID}, 'seaport-at-sunrise'
-    )
-  `;
-  await database.client`
-    INSERT INTO kabiro.ticket(id, project_id, title, description, state, created_by)
-    VALUES (
-      ${crypto.randomUUID()}, ${projectID}, 'Refine the project atlas',
-      'Keep the workspace calm while the implementation stays inspectable.', 'in-progress', ${userID}
-    )
-  `;
+  }));
 });
 
 test.afterEach(async () => {

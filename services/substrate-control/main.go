@@ -1,4 +1,5 @@
-// substrate-control is a one-RPC process boundary, not a lifecycle controller.
+// substrate-control is a narrow gRPC process boundary supporting both persistent
+// --serve daemon mode and single-shot CLI mode, not a lifecycle controller.
 // It uses the official v1.0.1 generated public client. Nothing is retried.
 package main
 
@@ -62,8 +63,7 @@ func invalidArg(message string) error {
 
 var kabiroAtespace = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 var kabiroEditor = regexp.MustCompile(`^user:system:serviceaccount:[a-z0-9-]+:[a-z0-9-]+$`)
-var kabiroTemplate = regexp.MustCompile(`^(?:runtime|runtime-[a-f0-9]{32}|browser-[a-f0-9]{32}|tpl-[a-f0-9]{8,58}|base-[a-f0-9]{8,58})$`)
-var kabiroDeletableTemplate = regexp.MustCompile(`^(?:runtime-[a-f0-9]{32}|browser-[a-f0-9]{32}|tpl-[a-f0-9]{8,58}|base-[a-f0-9]{8,58})$`)
+var kabiroTemplate = regexp.MustCompile(`^(?:(?:preview-)?browser-[a-f0-9]{32}|tpl-[a-f0-9]{8,58})$`)
 
 func validActorIdentity(atespace, name string) bool {
 	return kabiroAtespace.MatchString(atespace) && kabiroAtespace.MatchString(name)
@@ -78,7 +78,7 @@ func commandContext(parent context.Context, method string) (context.Context, con
 	// Substrate bounds checkpoint/upload and wakeup work; keep a generous client
 	// ceiling so a hung gRPC stream cannot leak a serve slot or advisory lock
 	// indefinitely while avoiding premature cancellation during finalization.
-	if method == "SuspendActor" || method == "ResumeActor" || method == "CreateTag" || method == "RevertActor" {
+	if method == "SuspendActor" || method == "ResumeActor" || method == "CreateTag" {
 		return context.WithTimeout(parent, lifecycleRPCTimeout)
 	}
 	return context.WithTimeout(parent, defaultRPCTimeout)
@@ -124,205 +124,134 @@ func callWithPool(ctx context.Context, c command, pool *connPool) (proto.Message
 	return dispatchRPC(ctx, ate.NewControlClient(conn), c)
 }
 
-func decodeRequest(raw json.RawMessage, m proto.Message) error {
-	if err := protojson.Unmarshal(raw, m); err != nil {
-		return invalidArg(err.Error())
+func invokeRPC[Req any, PReq interface {
+	*Req
+	proto.Message
+}, Resp proto.Message](
+	ctx context.Context,
+	raw json.RawMessage,
+	validate func(PReq) error,
+	fn func(context.Context, PReq, ...grpc.CallOption) (Resp, error),
+) (proto.Message, error) {
+	req := PReq(new(Req))
+	if err := protojson.Unmarshal(raw, req); err != nil {
+		return nil, invalidArg(err.Error())
 	}
-	return nil
+	if validate != nil {
+		if err := validate(req); err != nil {
+			return nil, err
+		}
+	}
+	return fn(ctx, req)
 }
 
 func dispatchRPC(ctx context.Context, client ate.ControlClient, c command) (proto.Message, error) {
 	switch c.Method {
 	case "CreateAtespace":
-		r := &ate.CreateAtespaceRequest{}
-		if err := decodeRequest(c.Request, r); err != nil {
-			return nil, err
-		}
-		if !kabiroAtespace.MatchString(r.GetAtespace().GetMetadata().GetName()) {
-			return nil, invalidArg("deterministic Kabiro atespace name required")
-		}
-		return client.CreateAtespace(ctx, r)
-	case "GetAtespaceAccessPolicy":
-		r := &ate.GetAtespaceAccessPolicyRequest{}
-		if err := decodeRequest(c.Request, r); err != nil {
-			return nil, err
-		}
-		return client.GetAtespaceAccessPolicy(ctx, r)
-	case "CreateAtespaceAccessPolicy":
-		r := &ate.CreateAtespaceAccessPolicyRequest{}
-		if err := decodeRequest(c.Request, r); err != nil {
-			return nil, err
-		}
-		p := r.GetAccessPolicy()
-		if !kabiroAtespace.MatchString(r.GetAtespace().GetName()) || p.GetMetadata().GetName() != "default" || p.GetMetadata().GetAtespace() != "" || len(p.GetBindings()) != 1 || p.GetBindings()[0].GetRole() != "editor" || len(p.GetBindings()[0].GetMembers()) != 1 || !kabiroEditor.MatchString(p.GetBindings()[0].GetMembers()[0]) {
-			return nil, invalidArg("one deterministic Kabiro atespace editor grant required")
-		}
-		return client.CreateAtespaceAccessPolicy(ctx, r)
-	case "CreateActorTemplate":
-		r := &ate.CreateActorTemplateRequest{}
-		if err := decodeRequest(c.Request, r); err != nil {
-			return nil, err
-		}
-		t := r.GetActorTemplate()
-		fidelity := t.GetSnapshotConfig().GetPreferredFidelity()
-		goldenMode := t.GetSnapshotConfig().GetGoldenSnapshotConfig().GetMode()
-		if !kabiroAtespace.MatchString(t.GetMetadata().GetAtespace()) || !kabiroTemplate.MatchString(t.GetMetadata().GetName()) || (fidelity != ate.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY && fidelity != ate.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS) || (goldenMode != ate.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED && goldenMode != ate.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_ENABLED) {
-			return nil, invalidArg("Kabiro MEMORY or ROOTFS runtime template with explicit golden snapshot mode required")
-		}
-		return client.CreateActorTemplate(ctx, r)
-	case "GetAtespace":
-		r := &ate.GetAtespaceRequest{}
-		if err := decodeRequest(c.Request, r); err != nil {
-			return nil, err
-		}
-		return client.GetAtespace(ctx, r)
-	case "GetActorTemplate":
-		r := &ate.GetActorTemplateRequest{}
-		if err := decodeRequest(c.Request, r); err != nil {
-			return nil, err
-		}
-		return client.GetActorTemplate(ctx, r)
-	case "DeleteActorTemplate":
-		r := &ate.DeleteActorTemplateRequest{}
-		if err := decodeRequest(c.Request, r); err != nil {
-			return nil, err
-		}
-		if !kabiroAtespace.MatchString(r.GetActorTemplate().GetAtespace()) || !kabiroDeletableTemplate.MatchString(r.GetActorTemplate().GetName()) || r.GetOptions().GetUid() == "" || r.GetOptions().GetVersion() < 1 {
-			return nil, invalidArg("owned runtime or Browser template with delete UID and version preconditions required")
-		}
-		return client.DeleteActorTemplate(ctx, r)
-	default:
-		return dispatchActorRPC(ctx, client, c)
-	}
-}
-
-func dispatchActorRPC(ctx context.Context, client ate.ControlClient, c command) (proto.Message, error) {
-	switch c.Method {
-	case "GetActor":
-		r := &ate.GetActorRequest{}
-		if err := decodeRequest(c.Request, r); err != nil {
-			return nil, err
-		}
-		return client.GetActor(ctx, r)
-	case "GetActorEgressPolicy":
-		r := &ate.GetActorEgressPolicyRequest{}
-		if err := decodeRequest(c.Request, r); err != nil {
-			return nil, err
-		}
-		return client.GetActorEgressPolicy(ctx, r)
-	case "CreateActorEgressPolicy":
-		r := &ate.CreateActorEgressPolicyRequest{}
-		if err := decodeRequest(c.Request, r); err != nil {
-			return nil, err
-		}
-		if !validActorIdentity(r.GetActor().GetAtespace(), r.GetActor().GetName()) ||
-			r.GetEgressPolicy().GetMetadata().GetAtespace() != r.GetActor().GetAtespace() ||
-			r.GetEgressPolicy().GetMetadata().GetName() != "default" {
-			return nil, invalidArg("deterministic Kabiro actor identity and default egress policy required")
-		}
-		return client.CreateActorEgressPolicy(ctx, r)
-	case "CreateActor":
-		r := &ate.CreateActorRequest{}
-		if err := decodeRequest(c.Request, r); err != nil {
-			return nil, err
-		}
-		if !validActorIdentity(r.GetActor().GetMetadata().GetAtespace(), r.GetActor().GetMetadata().GetName()) {
-			return nil, invalidArg("deterministic Kabiro atespace and actor name required")
-		}
-		if srcTag := r.GetActor().GetSourceTag(); srcTag != nil {
-			if !validActorIdentity(srcTag.GetAtespace(), srcTag.GetName()) {
-				return nil, invalidArg("deterministic Kabiro source tag atespace and name required")
+		return invokeRPC(ctx, c.Request, func(r *ate.CreateAtespaceRequest) error {
+			if !kabiroAtespace.MatchString(r.GetAtespace().GetMetadata().GetName()) {
+				return invalidArg("deterministic Kabiro atespace name required")
 			}
-		}
-		return client.CreateActor(ctx, r)
+			return nil
+		}, client.CreateAtespace)
+	case "GetAtespaceAccessPolicy":
+		return invokeRPC(ctx, c.Request, nil, client.GetAtespaceAccessPolicy)
+	case "CreateAtespaceAccessPolicy":
+		return invokeRPC(ctx, c.Request, func(r *ate.CreateAtespaceAccessPolicyRequest) error {
+			p := r.GetAccessPolicy()
+			if !kabiroAtespace.MatchString(r.GetAtespace().GetName()) || p.GetMetadata().GetName() != "default" || p.GetMetadata().GetAtespace() != "" || len(p.GetBindings()) != 1 || p.GetBindings()[0].GetRole() != "editor" || len(p.GetBindings()[0].GetMembers()) != 1 || !kabiroEditor.MatchString(p.GetBindings()[0].GetMembers()[0]) {
+				return invalidArg("one deterministic Kabiro atespace editor grant required")
+			}
+			return nil
+		}, client.CreateAtespaceAccessPolicy)
+	case "CreateActorTemplate":
+		return invokeRPC(ctx, c.Request, func(r *ate.CreateActorTemplateRequest) error {
+			t := r.GetActorTemplate()
+			fidelity := t.GetSnapshotConfig().GetPreferredFidelity()
+			goldenMode := t.GetSnapshotConfig().GetGoldenSnapshotConfig().GetMode()
+			if !kabiroAtespace.MatchString(t.GetMetadata().GetAtespace()) || !kabiroTemplate.MatchString(t.GetMetadata().GetName()) || (fidelity != ate.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY && fidelity != ate.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS) || (goldenMode != ate.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED && goldenMode != ate.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_ENABLED) {
+				return invalidArg("Kabiro MEMORY or ROOTFS runtime template with explicit golden snapshot mode required")
+			}
+			return nil
+		}, client.CreateActorTemplate)
+	case "GetAtespace":
+		return invokeRPC(ctx, c.Request, nil, client.GetAtespace)
+	case "GetActorTemplate":
+		return invokeRPC(ctx, c.Request, nil, client.GetActorTemplate)
+	case "DeleteActorTemplate":
+		return invokeRPC(ctx, c.Request, func(r *ate.DeleteActorTemplateRequest) error {
+			if !kabiroAtespace.MatchString(r.GetActorTemplate().GetAtespace()) || !kabiroTemplate.MatchString(r.GetActorTemplate().GetName()) || r.GetOptions().GetUid() == "" || r.GetOptions().GetVersion() < 1 {
+				return invalidArg("owned runtime or Browser template with delete UID and version preconditions required")
+			}
+			return nil
+		}, client.DeleteActorTemplate)
+	case "GetActor":
+		return invokeRPC(ctx, c.Request, nil, client.GetActor)
+	case "GetActorEgressPolicy":
+		return invokeRPC(ctx, c.Request, nil, client.GetActorEgressPolicy)
+	case "CreateActorEgressPolicy":
+		return invokeRPC(ctx, c.Request, func(r *ate.CreateActorEgressPolicyRequest) error {
+			if !validActorIdentity(r.GetActor().GetAtespace(), r.GetActor().GetName()) ||
+				r.GetEgressPolicy().GetMetadata().GetAtespace() != r.GetActor().GetAtespace() ||
+				r.GetEgressPolicy().GetMetadata().GetName() != "default" {
+				return invalidArg("deterministic Kabiro actor identity and default egress policy required")
+			}
+			return nil
+		}, client.CreateActorEgressPolicy)
+	case "CreateActor":
+		return invokeRPC(ctx, c.Request, func(r *ate.CreateActorRequest) error {
+			if !validActorIdentity(r.GetActor().GetMetadata().GetAtespace(), r.GetActor().GetMetadata().GetName()) {
+				return invalidArg("deterministic Kabiro atespace and actor name required")
+			}
+			if srcTag := r.GetActor().GetSourceTag(); srcTag != nil && !validActorIdentity(srcTag.GetAtespace(), srcTag.GetName()) {
+				return invalidArg("deterministic Kabiro source tag atespace and name required")
+			}
+			return nil
+		}, client.CreateActor)
 	case "ResumeActor":
-		r := &ate.ResumeActorRequest{}
-		if err := decodeRequest(c.Request, r); err != nil {
-			return nil, err
-		}
-		if !validActorIdentity(r.GetActor().GetAtespace(), r.GetActor().GetName()) {
-			return nil, invalidArg("deterministic Kabiro atespace and actor name required")
-		}
-		return client.ResumeActor(ctx, r)
+		return invokeRPC(ctx, c.Request, func(r *ate.ResumeActorRequest) error {
+			if !validActorIdentity(r.GetActor().GetAtespace(), r.GetActor().GetName()) {
+				return invalidArg("deterministic Kabiro atespace and actor name required")
+			}
+			return nil
+		}, client.ResumeActor)
 	case "SuspendActor":
-		r := &ate.SuspendActorRequest{}
-		if err := decodeRequest(c.Request, r); err != nil {
-			return nil, err
-		}
-		if !validActorIdentity(r.GetActor().GetAtespace(), r.GetActor().GetName()) {
-			return nil, invalidArg("deterministic Kabiro atespace and actor name required")
-		}
-		mode := r.GetOptions().GetMode()
-		if mode != ate.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS && mode != ate.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS {
-			return nil, invalidArg("explicit synchronous or asynchronous durability mode required")
-		}
-		return client.SuspendActor(ctx, r)
-	case "RevertActor":
-		r := &ate.RevertActorRequest{}
-		if err := decodeRequest(c.Request, r); err != nil {
-			return nil, err
-		}
-		if !validActorIdentity(r.GetActor().GetAtespace(), r.GetActor().GetName()) {
-			return nil, invalidArg("deterministic Kabiro atespace and actor name required")
-		}
-		return client.RevertActor(ctx, r)
+		return invokeRPC(ctx, c.Request, func(r *ate.SuspendActorRequest) error {
+			if !validActorIdentity(r.GetActor().GetAtespace(), r.GetActor().GetName()) {
+				return invalidArg("deterministic Kabiro atespace and actor name required")
+			}
+			mode := r.GetOptions().GetMode()
+			if mode != ate.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS && mode != ate.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS {
+				return invalidArg("explicit synchronous or asynchronous durability mode required")
+			}
+			return nil
+		}, client.SuspendActor)
 	case "DeleteActor":
-		r := &ate.DeleteActorRequest{}
-		if err := decodeRequest(c.Request, r); err != nil {
-			return nil, err
-		}
-		if !validActorIdentity(r.GetActor().GetAtespace(), r.GetActor().GetName()) || r.GetOptions().GetUid() == "" || r.GetOptions().GetVersion() < 1 {
-			return nil, invalidArg("deterministic Kabiro actor identity with delete UID and version preconditions required")
-		}
-		return client.DeleteActor(ctx, r)
-	default:
-		return dispatchTagRPC(ctx, client, c)
-	}
-}
-
-func dispatchTagRPC(ctx context.Context, client ate.ControlClient, c command) (proto.Message, error) {
-	switch c.Method {
+		return invokeRPC(ctx, c.Request, func(r *ate.DeleteActorRequest) error {
+			if !validActorIdentity(r.GetActor().GetAtespace(), r.GetActor().GetName()) || r.GetOptions().GetUid() == "" || r.GetOptions().GetVersion() < 1 {
+				return invalidArg("deterministic Kabiro actor identity with delete UID and version preconditions required")
+			}
+			return nil
+		}, client.DeleteActor)
 	case "CreateTag":
-		r := &ate.CreateTagRequest{}
-		if err := decodeRequest(c.Request, r); err != nil {
-			return nil, err
-		}
-		tag := r.GetTag()
-		scope := tag.GetScope()
-		if !validActorIdentity(tag.GetMetadata().GetAtespace(), tag.GetMetadata().GetName()) ||
-			!validActorIdentity(tag.GetSourceActor().GetAtespace(), tag.GetSourceActor().GetName()) ||
-			tag.GetMetadata().GetAtespace() != tag.GetSourceActor().GetAtespace() ||
-			(scope != ate.TagScope_TAG_SCOPE_ATESPACE && scope != ate.TagScope_TAG_SCOPE_PUBLISHED) {
-			return nil, invalidArg("deterministic Kabiro tag identity, matching source actor, and explicit tag scope required")
-		}
-		return client.CreateTag(ctx, r)
+		return invokeRPC(ctx, c.Request, func(r *ate.CreateTagRequest) error {
+			tag := r.GetTag()
+			scope := tag.GetScope()
+			if !validActorIdentity(tag.GetMetadata().GetAtespace(), tag.GetMetadata().GetName()) ||
+				!validActorIdentity(tag.GetSourceActor().GetAtespace(), tag.GetSourceActor().GetName()) ||
+				tag.GetMetadata().GetAtespace() != tag.GetSourceActor().GetAtespace() ||
+				(scope != ate.TagScope_TAG_SCOPE_ATESPACE && scope != ate.TagScope_TAG_SCOPE_PUBLISHED) {
+				return invalidArg("deterministic Kabiro tag identity, matching source actor, and explicit tag scope required")
+			}
+			return nil
+		}, client.CreateTag)
 	case "GetTag":
-		r := &ate.GetTagRequest{}
-		if err := decodeRequest(c.Request, r); err != nil {
-			return nil, err
-		}
-		if !validActorIdentity(r.GetTag().GetAtespace(), r.GetTag().GetName()) {
-			return nil, invalidArg("deterministic Kabiro tag atespace and name required")
-		}
-		return client.GetTag(ctx, r)
-	case "ListTags":
-		r := &ate.ListTagsRequest{}
-		if err := decodeRequest(c.Request, r); err != nil {
-			return nil, err
-		}
-		if !kabiroAtespace.MatchString(r.GetAtespace()) {
-			return nil, invalidArg("deterministic Kabiro atespace required")
-		}
-		return client.ListTags(ctx, r)
-	case "DeleteTag":
-		r := &ate.DeleteTagRequest{}
-		if err := decodeRequest(c.Request, r); err != nil {
-			return nil, err
-		}
-		if !validActorIdentity(r.GetTag().GetAtespace(), r.GetTag().GetName()) || r.GetOptions().GetUid() == "" || r.GetOptions().GetVersion() < 1 {
-			return nil, invalidArg("deterministic Kabiro tag identity with delete UID and version preconditions required")
-		}
-		return client.DeleteTag(ctx, r)
+		return invokeRPC(ctx, c.Request, func(r *ate.GetTagRequest) error {
+			if !validActorIdentity(r.GetTag().GetAtespace(), r.GetTag().GetName()) {
+				return invalidArg("deterministic Kabiro tag atespace and name required")
+			}
+			return nil
+		}, client.GetTag)
 	default:
 		return nil, invalidArg("unsupported Kabiro native operation")
 	}

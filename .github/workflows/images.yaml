@@ -67,7 +67,8 @@ jobs:
       ARCH: ${{ matrix.arch }}
       IMAGE_ROOT: ghcr.io/${{ github.repository }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - &checkout-release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.release.tag_name || inputs.release_tag }}
           persist-credentials: false
@@ -196,7 +197,7 @@ jobs:
           done
       - name: Scan runtime-host image for fixable critical vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
-        env:
+        env: &trivy-env
           TRIVY_USERNAME: ${{ github.actor }}
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
           TRIVY_PLATFORM: linux/${{ matrix.arch }}
@@ -211,11 +212,7 @@ jobs:
           output: ${{ runner.temp }}/runtime-host-security-scan.json
       - name: Scan developer-ide image for fixable critical vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
-        env:
-          TRIVY_USERNAME: ${{ github.actor }}
-          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-          TRIVY_PLATFORM: linux/${{ matrix.arch }}
-          TRIVY_SHOW_SUPPRESSED: "true"
+        env: *trivy-env
         with:
           image-ref: ${{ steps.build.outputs.developer_ide }}
           scanners: vuln
@@ -226,11 +223,7 @@ jobs:
           output: ${{ runner.temp }}/developer-ide-security-scan.json
       - name: Scan browser-tools image for fixable critical vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
-        env:
-          TRIVY_USERNAME: ${{ github.actor }}
-          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-          TRIVY_PLATFORM: linux/${{ matrix.arch }}
-          TRIVY_SHOW_SUPPRESSED: "true"
+        env: *trivy-env
         with:
           image-ref: ${{ steps.build.outputs.browser_tools }}
           scanners: vuln
@@ -241,11 +234,7 @@ jobs:
           output: ${{ runner.temp }}/browser-tools-security-scan.json
       - name: Scan starter-work image for fixable critical vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
-        env:
-          TRIVY_USERNAME: ${{ github.actor }}
-          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-          TRIVY_PLATFORM: linux/${{ matrix.arch }}
-          TRIVY_SHOW_SUPPRESSED: "true"
+        env: *trivy-env
         with:
           image-ref: ${{ steps.build.outputs.starter_work }}
           scanners: vuln
@@ -256,11 +245,7 @@ jobs:
           output: ${{ runner.temp }}/starter-work-security-scan.json
       - name: Scan starter-postgres image for fixable critical vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
-        env:
-          TRIVY_USERNAME: ${{ github.actor }}
-          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-          TRIVY_PLATFORM: linux/${{ matrix.arch }}
-          TRIVY_SHOW_SUPPRESSED: "true"
+        env: *trivy-env
         with:
           image-ref: ${{ steps.build.outputs.starter_postgres }}
           scanners: vuln
@@ -309,10 +294,7 @@ jobs:
       RELEASE: ${{ needs.release.outputs.version }}
       IMAGE_ROOT: ghcr.io/${{ github.repository }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.event.release.tag_name || inputs.release_tag }}
-          persist-credentials: false
+      - *checkout-release
       - *install-cosign
       - name: Publish multi-architecture role manifests
         id: publish
@@ -355,10 +337,7 @@ jobs:
       ARCH: ${{ matrix.arch }}
       IMAGE_ROOT: ghcr.io/${{ github.repository }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.event.release.tag_name || inputs.release_tag }}
-          persist-credentials: false
+      - *checkout-release
       - *install-cosign
       - name: Build native Kabiro with exact runtime references
         id: build
@@ -417,11 +396,7 @@ jobs:
             > "$RUNNER_TEMP/framework-security-proof.json"
       - name: Scan Kabiro image for fixable critical vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
-        env:
-          TRIVY_USERNAME: ${{ github.actor }}
-          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-          TRIVY_PLATFORM: linux/${{ matrix.arch }}
-          TRIVY_SHOW_SUPPRESSED: "true"
+        env: *trivy-env
         with:
           image-ref: ${{ steps.build.outputs.ref }}
           scanners: vuln
@@ -459,10 +434,7 @@ jobs:
       RELEASE: ${{ needs.release.outputs.version }}
       IMAGE_ROOT: ghcr.io/${{ github.repository }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.event.release.tag_name || inputs.release_tag }}
-          persist-credentials: false
+      - *checkout-release
       - *install-cosign
       - name: Publish Kabiro manifest
         id: publish
@@ -499,10 +471,7 @@ jobs:
       KABIRO_IMAGE: ${{ needs.distribution.outputs.kabiro }}
       RUNTIME_ARTIFACTS: ${{ needs.manifests.outputs.artifacts }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.event.release.tag_name || inputs.release_tag }}
-          persist-credentials: false
+      - *checkout-release
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
         with:
           version: 2026.10.3

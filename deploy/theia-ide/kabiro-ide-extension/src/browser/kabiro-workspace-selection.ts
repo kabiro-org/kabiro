@@ -4,7 +4,7 @@ import URI from "@theia/core/lib/common/uri";
 import { inject, injectable } from "@theia/core/shared/inversify";
 import type { FileStat } from "@theia/filesystem/lib/common/files";
 import { WorkspaceService } from "@theia/workspace/lib/browser/workspace-service";
-import { authorizedKabiroOrigin } from "./kabiro-parent-context";
+import { authorizedKabiroOrigin, listenKabiroParentMessages } from "./kabiro-parent-context";
 import { kabiroRuntimeContext } from "./kabiro-runtime-context";
 import { workspaceResource, workspaceScheme } from "./kabiro-workspace-files";
 import { KabiroWorkspaceLabels } from "./kabiro-workspace-labels";
@@ -17,6 +17,7 @@ export class KabiroWorkspaceSelection extends WorkspaceService {
   private selection = 0;
   private navigatorWorkspace: string | undefined;
   private kabiroOrigin: string | undefined;
+  private unbindParentMessages: (() => void) | undefined;
   private readonly sourceReady = new Deferred<void>();
   @inject(KabiroWorkspaceLabels)
   protected readonly workspaceLabels!: KabiroWorkspaceLabels;
@@ -28,15 +29,7 @@ export class KabiroWorkspaceSelection extends WorkspaceService {
   override get roots(): Promise<FileStat[]> {
     return this.sourceReady.promise.then(() => super.roots);
   }
-  private readonly selected = (event: MessageEvent<unknown>): void => {
-    if (
-      window.parent === window ||
-      event.source !== window.parent ||
-      !this.kabiroOrigin ||
-      event.origin !== this.kabiroOrigin
-    )
-      return;
-    const value = event.data;
+  private readonly selected = (value: unknown): void => {
     if (
       typeof value !== "object" ||
       value === null ||
@@ -84,7 +77,10 @@ export class KabiroWorkspaceSelection extends WorkspaceService {
     ]);
     this.kabiroOrigin = origin;
     const workspaceID = requestedWorkspace(window.location.href);
-    window.addEventListener("message", this.selected);
+    this.unbindParentMessages?.();
+    this.unbindParentMessages = listenKabiroParentMessages((data) => this.selected(data), {
+      bufferEarly: true,
+    });
     // The embedded opener may have no Workspace query. Signal the parent below,
     // but keep roots/layout storage gated until select installs its first root.
     // Otherwise Theia restores _global_ editors and may wake a former Workspace.
@@ -135,6 +131,7 @@ export class KabiroWorkspaceSelection extends WorkspaceService {
 
   onStop(): void {
     this.selection++;
-    window.removeEventListener("message", this.selected);
+    this.unbindParentMessages?.();
+    this.unbindParentMessages = undefined;
   }
 }

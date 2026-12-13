@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Match, onCleanup, Show, Switch, untrack } from "solid-js";
+import { createMemo, createSignal, Match, Show, Switch } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
 import {
   isAgentSyncedWithRepo,
@@ -15,7 +15,7 @@ import {
   createProjectAgent,
   getProjectAgentsStudio,
   importProjectRepoAgent,
-} from "../../platform/server-functions/project-agents";
+} from "../../platform/server-functions/agents";
 import { serverCall } from "../../platform/server-functions/result";
 import { errorText } from "./agent-detail-helpers";
 import { AgentStudioDetail, type UnifiedAgentOption } from "./agent-studio-detail";
@@ -41,6 +41,7 @@ export interface AgentsWorkspaceProps {
   active?: boolean | undefined;
   initialTarget?: AgentsStudioTarget | undefined;
   orchestratorOpen?: boolean | undefined;
+  codingChatOpen?: boolean | undefined;
   personalWorkspaceID?: string | undefined;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
   onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
@@ -58,7 +59,6 @@ export interface AgentsWorkspaceProps {
   onOpenSystemSignals?: (() => void) | undefined;
   onOpenPreview?: (() => void) | undefined;
   onOpenIDE?: ((target?: { path: string; line?: number }) => void) | undefined;
-  onRequestCapability?: ((input: { title: string; description: string }) => void) | undefined;
   onCloseWindow?: (() => void) | undefined;
 }
 
@@ -77,65 +77,6 @@ function findWorkflowMatch(
 }
 
 const NEW_AGENT_KEY = "__new__";
-
-type EnrichedStudioSlice = Pick<
-  ProjectAgentsStudioSnapshot,
-  | "runs"
-  | "mastraRoots"
-  | "repoTargetFolders"
-  | "installedMastraPackages"
-  | "repoAgents"
-  | "repoWorkflows"
-  | "repoTools"
-  | "repoProcessors"
-  | "repoScorers"
->;
-
-const HYDRATED_SLICE_CACHE = new Map<string, EnrichedStudioSlice>();
-const HYDRATED_SLICE_CACHE_MAX = 24;
-
-function extractEnrichedSlice(snap: ProjectAgentsStudioSnapshot): EnrichedStudioSlice {
-  return {
-    runs: snap.runs,
-    mastraRoots: snap.mastraRoots,
-    repoTargetFolders: snap.repoTargetFolders,
-    installedMastraPackages: snap.installedMastraPackages,
-    repoAgents: snap.repoAgents,
-    repoWorkflows: snap.repoWorkflows,
-    repoTools: snap.repoTools,
-    repoProcessors: snap.repoProcessors,
-    repoScorers: snap.repoScorers,
-  };
-}
-
-function rememberEnrichedSlice(projectID: string, snap: ProjectAgentsStudioSnapshot): void {
-  if (HYDRATED_SLICE_CACHE.has(projectID)) HYDRATED_SLICE_CACHE.delete(projectID);
-  HYDRATED_SLICE_CACHE.set(projectID, extractEnrichedSlice(snap));
-  if (HYDRATED_SLICE_CACHE.size > HYDRATED_SLICE_CACHE_MAX) {
-    const oldest = HYDRATED_SLICE_CACHE.keys().next().value;
-    if (oldest !== undefined) {
-      HYDRATED_SLICE_CACHE.delete(oldest);
-    }
-  }
-}
-
-function mergeEnrichedSlice(
-  base: ProjectAgentsStudioSnapshot,
-  enriched: EnrichedStudioSlice,
-): ProjectAgentsStudioSnapshot {
-  return {
-    ...base,
-    runs: enriched.runs,
-    mastraRoots: enriched.mastraRoots,
-    repoTargetFolders: enriched.repoTargetFolders,
-    installedMastraPackages: enriched.installedMastraPackages,
-    repoAgents: enriched.repoAgents,
-    repoWorkflows: enriched.repoWorkflows,
-    repoTools: enriched.repoTools,
-    repoProcessors: enriched.repoProcessors,
-    repoScorers: enriched.repoScorers,
-  };
-}
 
 function buildUnifiedAgents(snap: ProjectAgentsStudioSnapshot | undefined): UnifiedAgentEntry[] {
   if (!snap) return [];
@@ -194,83 +135,24 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
     undefined,
   );
   const [creating, setCreating] = createSignal(false);
-  const [retainedSnapshot, setRetainedSnapshot] = createSignal<
-    ProjectAgentsStudioSnapshot | undefined
-  >(undefined);
-
-  let forceFullNextFetch = false;
-  let lastFetchWasFull = false;
-  let studioFetchInFlight = 0;
-  let enrichInFlight: AbortController | undefined;
-  let enrichProjectID: string | undefined;
-  let enrichPending = false;
   let personalCodingObservedKey = "";
-  let disposed = false;
 
-  const abortEnrichment = () => {
-    enrichInFlight?.abort();
-    enrichInFlight = undefined;
-    enrichProjectID = undefined;
-    enrichPending = false;
-  };
-
-  onCleanup(() => {
-    disposed = true;
-    abortEnrichment();
+  const studioQuery = createLiveQuery<ProjectAgentsStudioSnapshot>({
+    scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
+    readSource: (projectId) => ({ projectId, scope: "agents", resourceId: projectId }),
+    staleCacheKey: (projectId) => `agents-studio:${projectId}`,
+    fetch: (projectID, signal) =>
+      serverCall(
+        getProjectAgentsStudio({
+          data: [projectID, { includeRepo: true, includeRuns: true }],
+          ...(signal ? { signal } : {}),
+        }),
+      ),
+    fallbackError: "",
+    formatError: errorText,
+    onSuccess: () => setActionError(""),
+    onError: () => setActionError(""),
   });
-
-  function scheduleBackgroundEnrichment(projectID: string) {
-    if (disposed || !projectID) return;
-    if (enrichInFlight && enrichProjectID === projectID) {
-      enrichPending = true;
-      return;
-    }
-
-    abortEnrichment();
-    const controller = new AbortController();
-    enrichInFlight = controller;
-    enrichProjectID = projectID;
-    enrichPending = false;
-
-    void serverCall(
-      getProjectAgentsStudio({
-        data: [projectID, { includeRepo: true, includeRuns: true }],
-        signal: controller.signal,
-      }),
-    )
-      .then((full) => {
-        if (
-          disposed ||
-          controller.signal.aborted ||
-          enrichInFlight !== controller ||
-          untrack(() => props.projectID) !== projectID
-        ) {
-          return;
-        }
-        rememberEnrichedSlice(projectID, full);
-        const current = untrack(snapshot);
-        const merged =
-          current && current.projectId === projectID
-            ? mergeEnrichedSlice(current, extractEnrichedSlice(full))
-            : full;
-        setRetainedSnapshot(merged);
-        if (studioFetchInFlight === 0 && untrack(() => props.active !== false)) {
-          studioQuery.mutate(merged);
-        }
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (enrichInFlight === controller) {
-          const rerun = enrichPending;
-          enrichInFlight = undefined;
-          enrichProjectID = undefined;
-          enrichPending = false;
-          if (rerun && !disposed && untrack(() => props.projectID) === projectID) {
-            scheduleBackgroundEnrichment(projectID);
-          }
-        }
-      });
-  }
 
   observeKabiroRead(
     () => {
@@ -290,81 +172,19 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
         personalCodingObservedKey = key;
         return;
       }
-      scheduleBackgroundEnrichment(props.projectID);
-    },
-  );
-
-  const studioQuery = createLiveQuery<ProjectAgentsStudioSnapshot>({
-    scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
-    readSource: (projectId) => ({ projectId, scope: "agents", resourceId: projectId }),
-    staleCacheKey: (projectId) => `agents-studio:${projectId}`,
-    fetch: async (projectID, signal) => {
-      const full = forceFullNextFetch;
-      forceFullNextFetch = false;
-      lastFetchWasFull = full;
-      if (full) abortEnrichment();
-      studioFetchInFlight += 1;
-      try {
-        const snap = await serverCall(
-          getProjectAgentsStudio({
-            data: [
-              projectID,
-              full
-                ? { includeRepo: true, includeRuns: true }
-                : { includeRepo: false, includeRuns: false },
-            ],
-            ...(signal ? { signal } : {}),
-          }),
-        );
-        if (full) {
-          rememberEnrichedSlice(projectID, snap);
-          return snap;
-        }
-        const cached = HYDRATED_SLICE_CACHE.get(projectID);
-        if (cached) return mergeEnrichedSlice(snap, cached);
-        const current = untrack(retainedSnapshot);
-        if (current && current.projectId === projectID) {
-          return mergeEnrichedSlice(snap, extractEnrichedSlice(current));
-        }
-        return snap;
-      } finally {
-        studioFetchInFlight = Math.max(0, studioFetchInFlight - 1);
-      }
-    },
-    fallbackError: "",
-    formatError: errorText,
-    onSuccess: (_value, projectID) => {
-      setActionError("");
-      if (!lastFetchWasFull) scheduleBackgroundEnrichment(projectID);
-    },
-    onError: () => setActionError(""),
-  });
-
-  createChangeEffect(
-    () => studioQuery.data(),
-    (next) => {
-      if (next) setRetainedSnapshot(next);
+      await studioQuery.reload();
     },
   );
 
   const snapshot = createMemo(() => {
     const live = studioQuery.data();
-    if (live && live.projectId === props.projectID) return live;
-    const retained = retainedSnapshot();
-    return retained && retained.projectId === props.projectID ? retained : undefined;
+    return live && live.projectId === props.projectID ? live : undefined;
   });
   const error = () => actionError() || studioQuery.error();
   const refresh = () => {
     setActionError("");
-    abortEnrichment();
-    forceFullNextFetch = true;
     return studioQuery.reload();
   };
-
-  function mutateSnapshot(next: ProjectAgentsStudioSnapshot) {
-    setRetainedSnapshot(next);
-    studioQuery.mutate(next);
-  }
 
   function upsertAgentInSnapshot(next: ProjectAgentView) {
     const current = snapshot();
@@ -376,13 +196,12 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
     const agents = exists
       ? current.agents.map((a) => (a.id === next.id ? next : a))
       : [next, ...current.agents];
-    mutateSnapshot({ ...current, agents });
+    studioQuery.mutate({ ...current, agents });
   }
 
   createChangeEffect(
     () => props.projectID,
     () => {
-      abortEnrichment();
       setActionError("");
       setSelectedAgentKey(null);
       setReplayPrompt(undefined);
@@ -494,20 +313,13 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
       if (!target || !snap) return;
       const targetKey = `${target.kind}:${target.id}:${target.nonce ?? 0}`;
       if (targetKey === lastAppliedTargetKey) return;
+      lastAppliedTargetKey = targetKey;
       if (target.kind === "workflow") {
         const match = findWorkflowMatch(snap.repoWorkflows, target.id);
-        if (match?.path && props.onOpenIDE) {
-          lastAppliedTargetKey = targetKey;
-          props.onOpenIDE({ path: match.path });
-        } else if (
-          HYDRATED_SLICE_CACHE.has(snap.projectId) ||
-          (Boolean(match) && !props.onOpenIDE)
-        ) {
-          lastAppliedTargetKey = targetKey;
-          setSection("agents");
-        }
-      } else if (openAgentBySlugOrId(target.id) || HYDRATED_SLICE_CACHE.has(snap.projectId)) {
-        lastAppliedTargetKey = targetKey;
+        if (match?.path && props.onOpenIDE) props.onOpenIDE({ path: match.path });
+        else setSection("agents");
+      } else {
+        openAgentBySlugOrId(target.id);
       }
     },
   );
@@ -565,7 +377,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
   return (
     <section
       class="agents-workspace flex h-full min-h-0 flex-col overflow-hidden bg-transparent text-ink"
-      aria-label={t("desktop.agentsSpaceTitle")}
+      aria-label={t("desktop.agents")}
     >
       <Show when={showTopNav() && snapshot()}>
         <AgentsStudioTopNav
@@ -646,6 +458,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                       canPublishToRepo={snap().canPublishToRepo}
                       replayPrompt={replayPrompt()}
                       orchestratorOpen={props.orchestratorOpen}
+                      codingChatOpen={props.codingChatOpen}
                       personalWorkspaceID={props.personalWorkspaceID}
                       onOpenTicket={props.onOpenTicket}
                       onCloseWindow={props.onCloseWindow}
@@ -660,7 +473,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                         setSelectedAgentKey(null);
                         const current = snapshot();
                         if (current && deletedId) {
-                          mutateSnapshot({
+                          studioQuery.mutate({
                             ...current,
                             agents: current.agents.filter((a) => a.id !== deletedId),
                             evals: current.evals.filter((e) => e.agentId !== deletedId),
@@ -703,7 +516,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                       onOpenPreview={props.onOpenPreview}
                       onOpenSettings={props.onOpenSettings}
                       onOpenIDE={props.onOpenIDE}
-                      onRequestCapability={props.onRequestCapability}
                     />
                   )}
                 </Show>

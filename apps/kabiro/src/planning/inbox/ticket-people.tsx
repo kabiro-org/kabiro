@@ -8,7 +8,7 @@ import {
   getTicketAttention,
   setTicketFollowing,
   setTicketResponsibility,
-} from "../../platform/server-functions/inbox";
+} from "../../platform/server-functions/planning";
 import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
 import { useTicketSecondaryMenu } from "../tickets/ticket-secondary-menu";

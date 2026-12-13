@@ -82,7 +82,7 @@ export function ProjectSetupDialog(props: {
           open={props.open()}
           title={
             setup().draft()?.state === "created"
-              ? (setup().draft()?.name ?? t("desktop.projectSetupTitle"))
+              ? (setup().draft()?.name ?? t("common.projectSetup"))
               : t("desktop.newProjectTitle")
           }
           subtitle={
@@ -130,10 +130,13 @@ const DESKTOP_ERROR_TOAST_ID = "kabiro:desktop-error";
 
 function showInboxNotificationToast(
   item: InboxItem,
+  selectedProjectID: string | undefined,
   onOpenInboxItem?: ((item: InboxItem) => void | Promise<void>) | undefined,
 ) {
   const isReview = item.target === "review";
   const ref = item.ticketId ? ticketReference(item.ticketId) : undefined;
+  const isOtherProject = Boolean(selectedProjectID && item.projectId !== selectedProjectID);
+  const badge = isOtherProject ? (ref ? `${item.projectName} · ${ref}` : item.projectName) : ref;
   const title = item.title.trim() || item.ticketTitle.trim();
   const description =
     item.preview.trim() ||
@@ -151,7 +154,7 @@ function showInboxNotificationToast(
       : undefined,
     meta: {
       icon: isReview ? ("check" as const) : ("agent" as const),
-      badge: ref,
+      badge,
       role: "status" as const,
     },
   };
@@ -171,6 +174,7 @@ export function DesktopNotices(props: {
   onRetrySync: () => Promise<void>;
   needsYouItems?: (() => readonly InboxItem[]) | undefined;
   chatOpen?: (() => boolean) | undefined;
+  chatTargetKind?: (() => "orchestrator" | "ticket" | "coding") | undefined;
   assistantTicketID?: (() => string | undefined) | undefined;
   onOpenInboxItem?: ((item: InboxItem) => void | Promise<void>) | undefined;
 }) {
@@ -238,38 +242,31 @@ export function DesktopNotices(props: {
     },
   );
 
-  // Surface live agent changes / orchestrator input requests as non-intrusive toasts
-  // without replaying already-present items on initial project load or project switch.
-  let baselineProjectID: string | undefined;
+  // Surface live agent changes / orchestrator input requests across all projects
+  // without replaying already-present items on initial load.
   let baselinePrimed = false;
   const seenInboxKeys = new Set<string>();
 
   const emptyInboxItems: readonly InboxItem[] = [];
 
   createChangeEffect(
-    () =>
-      ({
-        projectID: props.selectedProjectID?.(),
-        items: props.needsYouItems?.() ?? emptyInboxItems,
-      }) as const,
-    ({ projectID, items }) => {
-      if (projectID !== baselineProjectID) {
-        baselineProjectID = projectID;
-        baselinePrimed = false;
-        seenInboxKeys.clear();
-      }
+    () => props.needsYouItems?.() ?? emptyInboxItems,
+    (items) => {
       if (!baselinePrimed) {
         for (const item of items) seenInboxKeys.add(`${item.id}:${item.eventId}`);
         baselinePrimed = true;
         return;
       }
+      const projectID = untrack(() => props.selectedProjectID?.());
       const fresh = selectNewInboxNotifications(items, seenInboxKeys, {
         chatOpen: untrack(() => props.chatOpen?.() ?? false),
         assistantTicketID: untrack(() => props.assistantTicketID?.()),
+        selectedProjectID: projectID,
+        chatTargetKind: untrack(() => props.chatTargetKind?.()),
       });
       for (const item of items) seenInboxKeys.add(`${item.id}:${item.eventId}`);
       for (const item of fresh.slice(0, 3)) {
-        showInboxNotificationToast(item, props.onOpenInboxItem);
+        showInboxNotificationToast(item, projectID, props.onOpenInboxItem);
       }
     },
   );

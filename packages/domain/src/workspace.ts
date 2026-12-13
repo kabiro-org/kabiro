@@ -1,5 +1,12 @@
 import { z } from "zod";
-import { gitCommitSha, nonEmpty, nonNegInt, safeNonNegInt, sha256Hex } from "./schema-primitives";
+import {
+  gitCommitSha,
+  nonEmpty,
+  nonNegInt,
+  safeNonNegInt,
+  sha256Hex,
+  UUID_RE,
+} from "./schema-primitives";
 
 export type DevelopmentWorkspaceKind = "personal" | "ticket";
 
@@ -32,13 +39,13 @@ export type WorkspaceCommandRead = z.infer<typeof workspaceCommandRead>;
 export const containerFilePath = nonEmpty(4096)
   .refine(
     (value) => value.startsWith("/") && !value.includes("\0") && !value.split("/").includes(".."),
-    "Use an absolute Dev Container path without traversal",
+    "Use an absolute Workspace container path without traversal",
   )
   .refine(
     (value) =>
       value === "/" ||
       (!value.endsWith("/") && !value.includes("//") && !value.split("/").includes(".")),
-    "Use a normalized absolute Dev Container path",
+    "Use a normalized absolute Workspace container path",
   );
 
 export const workspaceTransferInput = z
@@ -103,8 +110,6 @@ export const personalGitStatus = z.strictObject({
 
 export type DeveloperIDEState = "create-intended" | "preparing" | "ready" | "failed" | "stopped";
 
-const WORKSPACE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 const ALLOWED_SSH_KEY_TYPES = new Set([
   "ssh-ed25519",
   "ssh-rsa",
@@ -121,7 +126,7 @@ export const DEFAULT_NATIVE_WORKSPACE_FOLDER = "/var/lib/kabiro/source/project";
 
 export const DEFAULT_SSH_PORT = 2222;
 
-export type ParsedOpenSSHPublicKey = {
+type ParsedOpenSSHPublicKey = {
   keyType: string;
   keyDataBase64: string;
   comment: string;
@@ -140,7 +145,7 @@ export type UserSSHKeyView = {
 
 function normalizedWorkspaceUuid(workspaceID: string): string {
   const normalized = workspaceID.trim().toLowerCase();
-  if (!WORKSPACE_UUID.test(normalized)) throw new Error("Workspace identity must be a UUID");
+  if (!UUID_RE.test(normalized)) throw new Error("Workspace identity must be a UUID");
   return normalized;
 }
 
@@ -186,7 +191,7 @@ export const workspaceSSHUsername = (workspaceID: string): string =>
 export function parseWorkspaceSSHUsername(username: string): string | null {
   const trimmed = username.trim().toLowerCase();
   const candidate = trimmed.startsWith("ws-") ? trimmed.slice(3) : trimmed;
-  return WORKSPACE_UUID.test(candidate) ? candidate : null;
+  return UUID_RE.test(candidate) ? candidate : null;
 }
 
 export function workspaceSSHCommand(options: {
@@ -306,68 +311,4 @@ export function decodeUTF8Text(content: Uint8Array): string {
   } catch {
     throw new UTF8TextPageError(invalidEncoding);
   }
-}
-
-function utf8LeadByteWidth(first: number): number {
-  if (first < 0x80) return 1;
-  if (first >= 0xc2 && first <= 0xdf) return 2;
-  if (first >= 0xe0 && first <= 0xef) return 3;
-  if (first >= 0xf0 && first <= 0xf4) return 4;
-  return 0;
-}
-
-function isOverlongOrSurrogatePair(first: number, second: number): boolean {
-  if (first === 0xe0 && second < 0xa0) return true;
-  if (first === 0xed && second >= 0xa0) return true;
-  if (first === 0xf0 && second < 0x90) return true;
-  return first === 0xf4 && second >= 0x90;
-}
-
-function validatedUtf8SequenceWidth(bytes: Uint8Array, cursor: number): number {
-  const first = bytes[cursor] ?? 0;
-  const width = utf8LeadByteWidth(first);
-  if (!width || cursor + width > bytes.length) throw new UTF8TextPageError(invalidEncoding);
-  for (let index = 1; index < width; index++) {
-    if (((bytes[cursor + index] ?? 0) & 0xc0) !== 0x80)
-      throw new UTF8TextPageError(invalidEncoding);
-  }
-  if (width >= 3 && isOverlongOrSurrogatePair(first, bytes[cursor + 1] ?? 0)) {
-    throw new UTF8TextPageError(invalidEncoding);
-  }
-  return width;
-}
-
-function assertTextPageBounds(bytes: Uint8Array, offset: number, limit: number): void {
-  if (!Number.isSafeInteger(offset) || offset < 0 || offset > bytes.length)
-    throw new UTF8TextPageError("UTF-8 text page offset exceeds file size");
-  if (!Number.isSafeInteger(limit) || limit <= 0)
-    throw new UTF8TextPageError("UTF-8 text page limit must be positive");
-  if (offset > 0 && offset < bytes.length && ((bytes[offset] ?? 0) & 0xc0) === 0x80)
-    throw new UTF8TextPageError("UTF-8 text page offset must be a character boundary");
-}
-
-/**
- * Offsets and limits count bytes. An offset must start a character. Return only
- * complete UTF-8 characters within the requested window, deferring a split tail
- * to nextOffset. Reject malformed text, including a truncated character at EOF,
- * and a budget that cannot fit the next character. Never return a stalled page.
- * Validation needs at most three bytes beyond the requested end.
- */
-export function utf8TextPage(bytes: Uint8Array, offset: number, limit: number) {
-  assertTextPageBounds(bytes, offset, limit);
-  const end = offset + Math.min(limit, bytes.length - offset);
-  let cursor = offset;
-  while (cursor < end) {
-    const width = validatedUtf8SequenceWidth(bytes, cursor);
-    if (cursor + width > end) break;
-    cursor += width;
-  }
-  if (cursor === offset && offset < bytes.length)
-    throw new UTF8TextPageError(
-      "UTF-8 text page limit cannot fit the next character; increase limit",
-    );
-  return {
-    content: decodeUTF8Text(bytes.subarray(offset, cursor)),
-    nextOffset: cursor < bytes.length ? cursor : null,
-  };
 }

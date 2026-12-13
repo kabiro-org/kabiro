@@ -44,7 +44,7 @@ function kindLabel(kind: SystemNodeKind): string {
     case "service":
       return t("desktop.systemKindService");
     case "agent":
-      return t("desktop.systemKindAgent");
+      return t("desktop.agentsColAgent");
     case "workflow":
       return t("desktop.systemKindWorkflow");
     case "datastore":
@@ -434,7 +434,6 @@ export function NodeInspectorDrawer(props: {
   onOpenReleases?: (() => void) | undefined;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
   onOpenStudioOrchestrator?: ((handoff: StudioOrchestratorHandoff) => void) | undefined;
-  onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
 }) {
   return (
     <aside class="flex min-h-0 flex-col border-t border-line-subtle bg-card/85 lg:border-t-0 lg:border-l">
@@ -480,11 +479,11 @@ export function NodeInspectorDrawer(props: {
         <div class="grid gap-4">
           <dl class="m-0 grid grid-cols-2 gap-x-4 gap-y-2.5 border-b border-line-subtle pb-4 text-xs">
             <div>
-              <dt class="text-[11px] text-ink-faint">{t("desktop.systemFieldVersion")}</dt>
+              <dt class="text-[11px] text-ink-faint">{t("common.version")}</dt>
               <dd class="m-0 mt-0.5 font-mono font-medium text-ink">{props.node.version || "—"}</dd>
             </div>
             <div>
-              <dt class="text-[11px] text-ink-faint">{t("desktop.systemFieldEnv")}</dt>
+              <dt class="text-[11px] text-ink-faint">{t("common.environment")}</dt>
               <dd class="m-0 mt-0.5 font-mono font-medium text-ink">
                 {props.node.environment || "—"}
               </dd>
@@ -544,7 +543,7 @@ export function NodeInspectorDrawer(props: {
                           class="w-fit cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-river-deep hover:underline"
                           onClick={() => inc.ticketId && props.onOpenTicket?.(inc.ticketId)}
                         >
-                          {t("desktop.systemOpenTicket")} →
+                          {t("desktop.openTicket")} →
                         </button>
                       </Show>
                     </div>
@@ -597,17 +596,11 @@ export function NodeInspectorDrawer(props: {
             <button
               type="button"
               class="quiet-button h-7.5 px-2.5 text-xs font-medium"
-              onClick={() => {
-                const handoff = buildInspectNodeHandoff(props.projectName, props.node);
-                if (props.onOpenStudioOrchestrator) {
-                  props.onOpenStudioOrchestrator(handoff);
-                  return;
-                }
-                props.onBuildWithOrchestrator({
-                  title: `${t("desktop.systemInspectAiTitle")}: ${props.node.label}`,
-                  prompt: handoff.message ?? `Inspect ${props.node.label} in ${props.projectName}.`,
-                });
-              }}
+              onClick={() =>
+                props.onOpenStudioOrchestrator?.(
+                  buildInspectNodeHandoff(props.projectName, props.node),
+                )
+              }
             >
               <Icon name="agent" />
               <span>{t("desktop.systemInspectWithAi")}</span>

@@ -1,27 +1,9 @@
 import { expect, test } from "bun:test";
 import { is, SQL, StringChunk } from "drizzle-orm";
-import { getTableConfig, PgColumn, PgDialect, PgTable } from "drizzle-orm/pg-core";
-import { desktopBackgroundKeys } from "#domain/interface";
+import { getTableConfig, PgColumn, PgTable } from "drizzle-orm/pg-core";
 import { generateBaseline } from "./generate";
 import { baselineDigest } from "./migrations";
 import * as schema from "./schema";
-
-test("Project background guard accepts exactly the supported artwork catalog", () => {
-  const dialect = new PgDialect();
-  for (const table of [schema.project]) {
-    const config = getTableConfig(table);
-    const check = config.checks.find((check) =>
-      check.name.endsWith("_desktop_background_key_check"),
-    );
-    if (!check) throw new Error(`${config.name} is missing its artwork guard`);
-    const expression = dialect.sqlToQuery(check.value).sql;
-    const keys = [...expression.matchAll(/'([^']+)'::text/g)].map((match) => match[1]);
-    expect({ table: config.name, keys }).toEqual({
-      table: config.name,
-      keys: [...desktopBackgroundKeys],
-    });
-  }
-});
 
 test("Drizzle and native sources generate one reproducible sealed baseline", async () => {
   const first = await generateBaseline();
@@ -31,7 +13,6 @@ test("Drizzle and native sources generate one reproducible sealed baseline", asy
   expect(first.indexOf("CREATE TYPE")).toBeLessThan(first.indexOf("CREATE FUNCTION"));
   expect(first.indexOf("CREATE FUNCTION")).toBeLessThan(first.indexOf("CREATE TABLE"));
   expect(first.indexOf("CREATE TABLE")).toBeLessThan(first.indexOf("CREATE TRIGGER"));
-  expect(first).toContain("ALTER CONSTRAINT knowledge_page_parent_project DEFERRABLE");
 });
 
 test("schema checks and partial indexes bind column objects rather than bare SQL names", () => {

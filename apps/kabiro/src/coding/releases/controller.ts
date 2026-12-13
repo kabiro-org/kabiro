@@ -3,22 +3,22 @@ import {
   desc,
   eq,
   exists,
+  inArray,
   isNotNull,
   isNull,
   ne,
-  notInArray,
   or,
   sql as query,
 } from "drizzle-orm";
-import type { z } from "zod";
+import { z } from "zod";
 import { drizzleTransaction, isUniqueViolation } from "#db/client";
-import { notifyInvalidation } from "#db/invalidation";
 import { projectRelease, project as projectTable, runtimeAttempt } from "#db/schema";
 import {
   publishRelease,
+  type ReleaseSettingsView,
+  releaseArtifact,
   releaseContract,
   releasePackageOwner,
-  releaseSettingsView,
   versionSuggestions,
 } from "#domain/project";
 import type { ForgeRepository } from "#forge/contracts";
@@ -28,6 +28,7 @@ import { CommandError } from "../../shared/command-error";
 import { currentPromotionSubquery } from "../delivery/api";
 import {
   createReleaseAccessGrants,
+  notifyReleaseInvalidation,
   publicationWorkflow,
   type ReleaseControllerOptions,
   readProjectReleaseGrants,
@@ -35,12 +36,15 @@ import {
 } from "./access-grants";
 import { createReleaseCredentialsEndpoint, createReleaseReconciler } from "./reconciler";
 
+const UNCERTAIN_BACKOFF_MS = [60_000, 300_000, 900_000] as const;
+
 export function createReleaseController(options: ReleaseControllerOptions) {
   const { database, forge, publication, secrets } = options;
   const grants = createReleaseAccessGrants(options);
   const { access, authorize, cleanup, lock, project, record, revoke } = grants;
   const { reconcileOne } = createReleaseReconciler(options, grants);
   const { credentials } = createReleaseCredentialsEndpoint(options, grants);
+  const uncertainCooldowns = new Map<string, { failures: number; nextAt: number }>();
 
   async function configuration(repo: ForgeRepository, sha: string) {
     const [source, workflowResult] = await Promise.all([
@@ -118,11 +122,38 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     return forge.getDefaultBranch(repository);
   }
 
+  async function reconcileRecoveredRelease(row: {
+    id: string;
+    state: string;
+    endedAt: Date | null;
+  }): Promise<boolean> {
+    const isUncertain = row.state === "uncertain" && row.endedAt === null;
+    if (isUncertain) {
+      const cooldown = uncertainCooldowns.get(row.id);
+      if (cooldown && Date.now() < cooldown.nextAt) return false;
+    } else {
+      uncertainCooldowns.delete(row.id);
+    }
+    await reconcileOne(row.id).catch(reportFailure("Release reconciliation"));
+    if (!isUncertain) return true;
+    const [after] = await database.db
+      .select({ state: projectRelease.state, endedAt: projectRelease.endedAt })
+      .from(projectRelease)
+      .where(eq(projectRelease.id, row.id));
+    if (after?.state === "uncertain" && after.endedAt === null) {
+      const failures = (uncertainCooldowns.get(row.id)?.failures ?? 0) + 1;
+      const delay =
+        UNCERTAIN_BACKOFF_MS[Math.min(failures - 1, UNCERTAIN_BACKOFF_MS.length - 1)] ?? 900_000;
+      uncertainCooldowns.set(row.id, { failures, nextAt: Date.now() + delay });
+    } else {
+      uncertainCooldowns.delete(row.id);
+    }
+    return true;
+  }
+
   return {
     async view(userID: string, projectID: string) {
-      const projectAccess = await database.client.begin((tx) =>
-        projectAccessIn(tx, userID, projectID),
-      );
+      const projectAccess = await projectAccessIn(database.client, userID, projectID, false);
       const canPublish = projectAccess.develop;
       const canManageAccess = canPublish && projectAccess.manage;
 
@@ -182,7 +213,10 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       ]);
 
       const accessGrants = accessGrantRows
-        .filter((grant) => grant.scope !== "publish")
+        .filter(
+          (grant): grant is typeof grant & { scope: "git" | "packages" } =>
+            grant.scope !== "publish",
+        )
         .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
         .map((grant) => ({
           id: grant.id,
@@ -193,7 +227,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           username: grant.username,
         }));
       const lastVersion = lastPublished?.version;
-      return releaseSettingsView.parse({
+      return {
         canPublish,
         canManageAccess,
         configured: publication.configuredAccess && secrets.configured,
@@ -205,9 +239,12 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         packageOwner: releasePackageOwner(projectID),
         contract,
         configurationError,
-        releases,
+        releases: releases.map((row) => ({
+          ...row,
+          artifacts: z.array(releaseArtifact).parse(row.artifacts),
+        })),
         access: canManageAccess ? accessGrants : [],
-      });
+      } satisfies ReleaseSettingsView;
     },
     async publish(userID: string, projectID: string, input: z.input<typeof publishRelease>) {
       const command = publishRelease.parse(input);
@@ -281,10 +318,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
                 updatedAt: nowIso,
               },
             });
-            await notifyInvalidation(tx, [
-              { projectId: projectID, scope: "system" },
-              { projectId: projectID, scope: "releases" },
-            ]);
+            await notifyReleaseInvalidation(tx, projectID);
           });
         } catch (cause) {
           if (isUniqueViolation(cause))
@@ -303,6 +337,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       const row = await record(id);
       if (!row || row.projectID !== projectID)
         throw new CommandError("not-found", "Release not found");
+      uncertainCooldowns.delete(id);
       await reconcileOne(id);
     },
     async end(userID: string, projectID: string, id: string) {
@@ -313,6 +348,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           throw new CommandError("not-found", "Release not found");
         if (row.state === "published")
           throw new CommandError("conflict", "A published release cannot be withdrawn");
+        uncertainCooldowns.delete(id);
         await drizzleTransaction(sql)
           .update(projectRelease)
           .set({
@@ -321,10 +357,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
               "Publication ended by a human. Previously published content has not been rolled back; an unconfirmed outcome remains unconfirmed.",
           })
           .where(and(eq(projectRelease.id, id), ne(projectRelease.state, "published")));
-        await notifyInvalidation(sql, [
-          { projectId: projectID, scope: "system" },
-          { projectId: projectID, scope: "releases" },
-        ]);
+        await notifyReleaseInvalidation(sql, projectID);
         await cleanup(row);
       });
     },
@@ -333,15 +366,26 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     revokeAccess: grants.revokeAccess,
     resolvePackagePullCredential: grants.resolvePackagePullCredential,
     credentials,
-    async recover() {
+    async recover(): Promise<boolean> {
       const db = database.db;
       const rows = await db
-        .select({ id: projectRelease.id })
+        .select({
+          id: projectRelease.id,
+          state: projectRelease.state,
+          endedAt: projectRelease.endedAt,
+        })
         .from(projectRelease)
         .where(
           or(
             and(
-              notInArray(projectRelease.state, ["published", "failed"]),
+              inArray(projectRelease.state, [
+                "pending",
+                "dispatching",
+                "running",
+                "checking",
+                "publishing",
+                "uncertain",
+              ]),
               isNull(projectRelease.endedAt),
             ),
             and(
@@ -350,14 +394,21 @@ export function createReleaseController(options: ReleaseControllerOptions) {
             ),
           ),
         );
-      for (const row of rows)
-        await reconcileOne(row.id).catch(reportFailure("Release reconciliation"));
+      const activeIDs = new Set(rows.map((r) => r.id));
+      for (const id of uncertainCooldowns.keys()) {
+        if (!activeIDs.has(id)) uncertainCooldowns.delete(id);
+      }
+      let reconciledReleases = 0;
+      for (const row of rows) {
+        if (await reconcileRecoveredRelease(row)) reconciledReleases += 1;
+      }
       const pendingGrants = await database.client<{ id: string; projectID: string }[]>`
         SELECT g->>'id' AS id, p.id AS "projectID"
         FROM kabiro.project p, jsonb_array_elements(p.release_grants) AS g
         WHERE g->>'state' IN ('pending', 'revoking', 'uncertain')
           AND g->>'scope' <> 'publish'
       `;
+      let revokedGrants = 0;
       for (const grant of pendingGrants)
         await lock(grant.projectID, async (sql) => {
           const current = (
@@ -365,8 +416,12 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           ).find(
             (g) => g.id === grant.id && ["pending", "revoking", "uncertain"].includes(g.state),
           );
-          if (current) await revoke(grant.projectID, grant.id);
+          if (current) {
+            await revoke(grant.projectID, grant.id);
+            revokedGrants += 1;
+          }
         }).catch(reportFailure("Release access revocation"));
+      return reconciledReleases > 0 || revokedGrants > 0;
     },
   };
 }

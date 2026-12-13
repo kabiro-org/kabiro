@@ -508,34 +508,33 @@ function createWebSocketHandlers(options: {
     agentVoiceLiveHandler,
   } = application;
 
-  function dispatchSpecialized(
-    socket: ServerWebSocket<KabiroSocketData>,
-    event: "open" | "close",
-  ): boolean {
-    if (socket.data.kind === "voice-stream") {
-      voiceStreamHandler?.[event](socket as ServerWebSocket<VoiceStreamSocketData>);
-      return true;
-    }
-    if (socket.data.kind === "agent-voice-live") {
-      agentVoiceLiveHandler?.[event](socket as ServerWebSocket<AgentVoiceLiveSocketData>);
-      return true;
-    }
-    if (socket.data.kind === "desktop-vnc") {
-      desktopVncHandler?.[event](socket as ServerWebSocket<DesktopVncSocketData>);
-      return true;
-    }
-    if (socket.data.kind === "developer-editor") {
-      developerIDEEdge[event](socket as ServerWebSocket<DeveloperEditorSocketData>);
-      return true;
-    }
-    return false;
+  type SpecializedKind = "voice-stream" | "agent-voice-live" | "desktop-vnc" | "developer-editor";
+
+  type SpecializedSocketHandler = {
+    open(socket: ServerWebSocket<never>): void;
+    message(socket: ServerWebSocket<never>, message: string | Buffer<ArrayBuffer>): void;
+    close(socket: ServerWebSocket<never>): void;
+  };
+
+  const specializedHandlers: Record<SpecializedKind, SpecializedSocketHandler | undefined> = {
+    "voice-stream": voiceStreamHandler,
+    "agent-voice-live": agentVoiceLiveHandler,
+    "desktop-vnc": desktopVncHandler,
+    "developer-editor": developerIDEEdge,
+  };
+
+  function isSpecializedKind(kind: KabiroSocketData["kind"]): kind is SpecializedKind {
+    return Object.hasOwn(specializedHandlers, kind);
   }
 
   return {
     maxPayloadLength: 12 << 20,
     open(socket: ServerWebSocket<KabiroSocketData>) {
       onOpen();
-      if (dispatchSpecialized(socket, "open")) return;
+      if (isSpecializedKind(socket.data.kind)) {
+        specializedHandlers[socket.data.kind]?.open(socket as never);
+        return;
+      }
       if (
         socket.data.kind === "browser" &&
         socket.data.accessToken &&
@@ -547,30 +546,18 @@ function createWebSocketHandlers(options: {
       runtimeWriter.open(socket as ServerWebSocket<RuntimeSocketData>);
     },
     message(socket: ServerWebSocket<KabiroSocketData>, message: string | Buffer<ArrayBuffer>) {
-      if (socket.data.kind === "voice-stream") {
-        voiceStreamHandler?.message(socket as ServerWebSocket<VoiceStreamSocketData>, message);
-        return;
-      }
-      if (socket.data.kind === "agent-voice-live") {
-        agentVoiceLiveHandler?.message(
-          socket as ServerWebSocket<AgentVoiceLiveSocketData>,
-          message,
-        );
-        return;
-      }
-      if (socket.data.kind === "desktop-vnc") {
-        desktopVncHandler?.message(socket as ServerWebSocket<DesktopVncSocketData>, message);
-        return;
-      }
-      if (socket.data.kind === "developer-editor") {
-        developerIDEEdge.message(socket as ServerWebSocket<DeveloperEditorSocketData>, message);
+      if (isSpecializedKind(socket.data.kind)) {
+        specializedHandlers[socket.data.kind]?.message(socket as never, message);
         return;
       }
       runtimeWriter.message(socket as ServerWebSocket<RuntimeSocketData>, message);
     },
     close(socket: ServerWebSocket<KabiroSocketData>) {
       onClose();
-      if (dispatchSpecialized(socket, "close")) return;
+      if (isSpecializedKind(socket.data.kind)) {
+        specializedHandlers[socket.data.kind]?.close(socket as never);
+        return;
+      }
       runtimeWriter.close(socket as ServerWebSocket<RuntimeSocketData>);
       if (
         socket.data.kind === "browser" &&

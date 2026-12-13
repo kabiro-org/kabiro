@@ -71,7 +71,7 @@ export async function responsibleMembersIn(
   return new Map(rows.map((row) => [`${row.projectId}:${row.id}`, row]));
 }
 
-export function ticketFollowingExpression(db: InboxTransactionDB, userID: string) {
+function ticketFollowingExpression(db: InboxTransactionDB, userID: string) {
   const participated = or(
     eq(ticket.createdBy, userID),
     eq(ticket.responsibleUserId, userID),
@@ -173,9 +173,10 @@ export async function readTicketAttentionIn(
     )
     .for(write ? "update" : "share");
   if (!locked) throw new CommandError("not-found", "Ticket not found");
-  const ticketView = (await ticketsIn(transaction, userID, [foundTicket.projectId])).find(
-    (row) => row.id === ticketID,
-  );
+  const [followRow] = await db
+    .select({ following: ticketFollowingExpression(db, userID) })
+    .from(ticket)
+    .where(eq(ticket.id, ticketID));
   return {
     projectID: foundTicket.projectId,
     responsibilityEvents: Array.isArray(locked.responsibilityEvents)
@@ -184,7 +185,7 @@ export async function readTicketAttentionIn(
     view: ticketAttentionSchema.parse({
       responsibleId: locked.responsibleUserId,
       version: locked.version,
-      following: ticketView?.following ?? false,
+      following: followRow?.following ?? false,
       people: await peopleIn(transaction, foundTicket.projectId),
     }),
   };

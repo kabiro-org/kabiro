@@ -96,7 +96,7 @@ export function setCopyButtonState(button: HTMLButtonElement, state: FeedbackSta
 
 export type TooltipSpeed = "normal" | "quick";
 
-export interface TooltipTimingConfig {
+interface TooltipTimingConfig {
   readonly normalDelayMs: number;
   readonly quickDelayMs: number;
   readonly warmupWindowMs: number;
@@ -133,7 +133,7 @@ export function resolveTooltipDelay(
   return speed === "quick" ? config.quickDelayMs : config.normalDelayMs;
 }
 
-export interface TooltipRect {
+interface TooltipRect {
   readonly left: number;
   readonly top: number;
   readonly right: number;
@@ -142,7 +142,7 @@ export interface TooltipRect {
   readonly height: number;
 }
 
-export interface TooltipPlacement {
+interface TooltipPlacement {
   readonly left: number;
   readonly top: number;
   readonly side: "bottom" | "top";
@@ -192,6 +192,7 @@ export function computeTooltipPlacement(
 export interface InboxToastCandidate {
   readonly id: string;
   readonly eventId: string;
+  readonly projectId?: string | undefined;
   readonly ticketId: string | null;
   readonly ticketTitle: string;
   readonly title: string;
@@ -209,16 +210,26 @@ export function selectNewInboxNotifications<T extends InboxToastCandidate>(
   activeFocus: {
     readonly chatOpen: boolean;
     readonly assistantTicketID: string | undefined;
+    readonly selectedProjectID?: string | undefined;
+    readonly chatTargetKind?: "orchestrator" | "ticket" | "coding" | undefined;
   },
 ): T[] {
   const fresh: T[] = [];
   for (const item of items) {
     const key = `${item.id}:${item.eventId}`;
     if (seenKeys.has(key)) continue;
+    const sameProject =
+      !activeFocus.selectedProjectID ||
+      !item.projectId ||
+      item.projectId === activeFocus.selectedProjectID;
+    const viewingOrchestrator =
+      activeFocus.chatTargetKind === undefined || activeFocus.chatTargetKind === "orchestrator";
     const viewingExactThread =
       activeFocus.chatOpen &&
+      sameProject &&
       ((item.ticketId !== null && item.ticketId === activeFocus.assistantTicketID) ||
         (item.ticketId === null &&
+          viewingOrchestrator &&
           activeFocus.assistantTicketID === undefined &&
           item.target === "conversation"));
     if (viewingExactThread) continue;

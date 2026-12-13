@@ -87,10 +87,10 @@ export function sourceScope(context: SourceScopeContext, seed: SourceFile[] = []
   let bytes = seed.reduce((total, file) => total + Buffer.byteLength(file.content), 0);
   async function readFiles(paths: string[]) {
     activeSignal.throwIfAborted();
-    await input.authorize?.();
     const missing = [...new Set(paths)].filter((path) => !read.has(path));
     if (missing.some((path) => !known.has(path)) || read.size + missing.length > 48)
       throw new Error("Topic source count exceeded");
+    if (missing.length) await input.authorize?.();
     const files = missing.length ? await cachedFiles(missing) : [];
     for (const file of files) {
       bytes += Buffer.byteLength(file.content);

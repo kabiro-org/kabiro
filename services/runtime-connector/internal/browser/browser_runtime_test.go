@@ -195,16 +195,14 @@ func TestBrowserRuntimeCleanupRejectsForeignOwnerAndCannotRevive(t *testing.T) {
 func TestRecordingPresentationPositionDoesNotUseDelayedEncoderOutput(t *testing.T) {
 	w, scope := browserRuntimeFixture(t)
 	rt := w.runtime
+	rt.recordingDir = t.TempDir()
 	rt.pageID, rt.app, rt.recordingStarted = 1, "web", time.Now().Add(-7*time.Minute)
 	scope.Call = browserToolCall{Name: "browser_snapshot", Arguments: json.RawMessage(`{}`)}
-	reads := 0
+	mustOK(t, os.WriteFile(filepath.Join(rt.recordingDir, browserRecordingPosFile), []byte("1600\n"), 0600))
+	mustOK(t, os.WriteFile(filepath.Join(rt.recordingDir, browserRecordingProgFile), []byte("frame=1\nout_time_us=100000\nframe=2\nout_time_us=200999\n"), 0600))
 	w.command = func(_ context.Context, exe string, args ...string) ([]byte, error) {
-		check(t, exe == "/usr/local/bin/node" && len(args) == 2 && args[0] == "-e", "position probe changed command", exe, args)
-		reads++
-		if strings.Contains(args[len(args)-1], "kabiro-recording-position.txt") {
-			return []byte("1600"), nil
-		}
-		return []byte("200"), nil
+		t.Fatalf("unexpected subprocess for recording position read: %s %v", exe, args)
+		return nil, nil
 	}
 	w.observe = func(context.Context, browserRuntimeRequest, string) (*browserInspectionContext, error) {
 		return &browserInspectionContext{SessionID: scope.SessionID, TurnID: scope.TurnID, AttemptID: w.assignment.RuntimeAttemptID, Generation: w.assignment.Generation, App: "web", HeadCommit: strings.Repeat("c", 40)}, nil
@@ -219,15 +217,16 @@ func TestRecordingPresentationPositionDoesNotUseDelayedEncoderOutput(t *testing.
 	}
 	pos := observe(1)
 	check(t, pos != nil && *pos == 1600, "wrong presentation position", pos)
-	prog := readBrowserRecordingPosition(context.Background(), w.command, true)
-	check(t, prog != nil && *prog == 200 && reads == 2, "encoder progress mismatch", prog)
+	prog := readBrowserRecordingPosition(rt.recordingDir, true)
+	check(t, prog != nil && *prog == 200, "encoder progress mismatch", prog)
 	rt.recordingEnded = time.Now()
-	check(t, observe(2) == nil && reads == 2, "ended recording emitted position")
+	check(t, observe(2) == nil, "ended recording emitted position")
 }
 
 func TestRecordingFinishPollsOneNativeStopAndCancellationEndsIt(t *testing.T) {
 	w, scope := browserRuntimeFixture(t)
 	rt := w.runtime
+	rt.recordingDir = t.TempDir()
 	w.command = func(context.Context, string, ...string) ([]byte, error) { return nil, nil }
 	in := browserRecordingInput{started: make(chan struct{}, 10)}
 	rt.input, rt.pageID, rt.recordingStarted = in, 1, time.Now().Add(-time.Minute)
@@ -276,20 +275,28 @@ func TestRecordingDrainRequiresActualEncoderProgress(t *testing.T) {
 		t.Run(strconv.FormatBool(advancing), func(t *testing.T) {
 			w, _ := browserRuntimeFixture(t)
 			rt := w.runtime
+			rt.recordingDir = t.TempDir()
 			rt.input, rt.pageID, rt.recordingStarted = browserRecordingInput{started: make(chan struct{}, 10)}, 1, time.Now().Add(-time.Minute)
-			probes := 0
-			w.command = func(context.Context, string, ...string) ([]byte, error) {
-				probes++
-				if advancing {
-					if probes == 6 {
-						rt.responses <- browserMCPReply{ID: 1, Result: json.RawMessage(`{"content":[]}`)}
+			progPath := filepath.Join(rt.recordingDir, browserRecordingProgFile)
+			mustOK(t, os.WriteFile(progPath, []byte("out_time_us=0\n"), 0600))
+			done := make(chan struct{})
+			if advancing {
+				go func() {
+					defer close(done)
+					for step := 1; step <= 8; step++ {
+						time.Sleep(25 * time.Millisecond)
+						_ = os.WriteFile(progPath, []byte("out_time_us="+strconv.Itoa(step*1000)+"\n"), 0600)
+						if step == 6 {
+							rt.responses <- browserMCPReply{ID: 1, Result: json.RawMessage(`{"content":[]}`)}
+						}
 					}
-					return []byte(strconv.Itoa(probes)), nil
-				}
-				return []byte("0"), nil
+				}()
+			} else {
+				close(done)
 			}
 			started := time.Now()
-			data, err := stopBrowserRecording(rt, 120*time.Millisecond, w.command)
+			data, err := stopBrowserRecording(rt, 120*time.Millisecond)
+			<-done
 			if advancing {
 				check(t, err == nil && string(data) == `{"content":[]}` && time.Since(started) > 120*time.Millisecond, "advancing encoder cut off", string(data), err)
 			} else {
@@ -298,6 +305,66 @@ func TestRecordingDrainRequiresActualEncoderProgress(t *testing.T) {
 			check(t, rt.sequence == 1, "draining repeated stop command", rt.sequence)
 		})
 	}
+}
+
+func TestRecordingFinishAndChunksUseNativeFileIO(t *testing.T) {
+	w, scope := browserRuntimeFixture(t)
+	rt := w.runtime
+	rt.recordingDir = t.TempDir()
+	rt.pageID, rt.recordingStarted = 1, time.Now().Add(-10*time.Second)
+	rt.recordingEnded = time.Now()
+	recPath := filepath.Join(rt.recordingDir, browserRecordingFile)
+	indexedPath := filepath.Join(rt.recordingDir, browserRecordingIndexedFile)
+	payload := append(bytes.Repeat([]byte("A"), browserRecordingChunk), []byte("tail-bytes")...)
+	mustOK(t, os.WriteFile(recPath, []byte("raw-webm"), 0600))
+	mustOK(t, os.WriteFile(filepath.Join(rt.recordingDir, browserRecordingPosFile), []byte("1500\n"), 0600))
+
+	var seenExes []string
+	w.command = func(_ context.Context, exe string, args ...string) ([]byte, error) {
+		seenExes = append(seenExes, exe)
+		switch exe {
+		case "/usr/bin/ffmpeg":
+			mustOK(t, os.WriteFile(indexedPath, payload, 0600))
+			return nil, nil
+		case "/usr/bin/ffprobe":
+			return []byte("1.500\n"), nil
+		default:
+			t.Fatalf("unexpected non-media subprocess: %s %v", exe, args)
+			return nil, nil
+		}
+	}
+
+	raw, err := runBrowserRecordingOperation(rt, scope, "browser-recording-finish", w.command)
+	mustOK(t, err)
+	check(t, len(seenExes) == 2 && seenExes[0] == "/usr/bin/ffmpeg" && seenExes[1] == "/usr/bin/ffprobe", "expected only ffmpeg and ffprobe subprocesses", seenExes)
+	var meta struct {
+		Bytes      int64 `json:"bytes"`
+		DurationMS int64 `json:"durationMs"`
+	}
+	mustOK(t, json.Unmarshal([]byte(raw), &meta))
+	check(t, meta.Bytes == int64(len(payload)) && meta.DurationMS == 1500, "unexpected finish metadata", meta)
+
+	// Read both chunks purely via native Go I/O without invoking w.command.
+	w.command = func(_ context.Context, exe string, args ...string) ([]byte, error) {
+		t.Fatalf("chunk read spawned subprocess: %s %v", exe, args)
+		return nil, nil
+	}
+	var assembled []byte
+	for _, offset := range []int64{0, browserRecordingChunk} {
+		scope.Call.Arguments = json.RawMessage(`{"offset":` + strconv.FormatInt(offset, 10) + `}`)
+		chunkRaw, err := runBrowserRecordingOperation(rt, scope, "browser-recording-chunk", w.command)
+		mustOK(t, err)
+		var chunk struct {
+			Offset int64  `json:"offset"`
+			Data   string `json:"data"`
+		}
+		mustOK(t, json.Unmarshal([]byte(chunkRaw), &chunk))
+		decoded, err := base64.StdEncoding.DecodeString(chunk.Data)
+		mustOK(t, err)
+		check(t, chunk.Offset == offset, "chunk offset mismatch", chunk.Offset, offset)
+		assembled = append(assembled, decoded...)
+	}
+	check(t, bytes.Equal(assembled, payload), "reassembled recording bytes mismatch")
 }
 
 func TestBrowserAuthorityRejectsExpiredOverlongChangedAndUnknownScope(t *testing.T) {
@@ -336,7 +403,7 @@ func TestBrowserAuthorityEndsOnLeaseExpiryOrScopeReplacement(t *testing.T) {
 			if tc.replace {
 				writeAuthorityAtomic(t, path, "different-browser", time.Second)
 			}
-			awaitSig(t, ctx.Done(), time.Second, "authority survived expiry or replacement")
+			awaitSig(t, ctx.Done(), browserAuthorityPollInterval+time.Second, "authority survived expiry or replacement")
 		})
 	}
 }

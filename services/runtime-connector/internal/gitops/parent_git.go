@@ -151,19 +151,8 @@ func PrepareCommit(ctx context.Context, workspace string, message protocol.Messa
 		if _, err := GitOutput(ctx, workspace, "rev-parse", "--verify", "MERGE_HEAD"); err == nil {
 			return "", errors.New("another integration is already in progress")
 		}
-		if ctx.Value(nativeCommitGitKey{}) == true {
-			if err := fetchNativeIntegration(ctx, workspace, message); err != nil {
-				return "", err
-			}
-		} else {
-			environment, cleanup, err := commitGitEnvironment(message)
-			if err != nil {
-				return "", err
-			}
-			defer cleanup()
-			if _, err := gitOutputWithEnv(ctx, workspace, environment, "fetch", "--no-tags", "--", message.RepositoryURL, message.MergeParentSHA); err != nil {
-				return "", errors.New("integration source could not be fetched")
-			}
+		if err := fetchNativeIntegration(ctx, workspace, message); err != nil {
+			return "", err
 		}
 		_, mergeError := GitOutput(ctx, workspace,
 			"-c", "user.name="+message.AuthorName, "-c", "user.email="+message.AuthorEmail,

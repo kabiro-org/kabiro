@@ -27,19 +27,17 @@ export function productionBuildEnvironment(environment: Record<string, string | 
   return { ...environment, NODE_ENV: "production" };
 }
 
-export function needsTheiaTestBuild(source: string) {
+function needsTheiaTestBuild(source: string) {
   return scanImports(source).some(({ path }) =>
     /\/deploy\/theia-ide\/(?:node_modules\/|kabiro-ide-extension\/lib\/)/.test(path),
   );
 }
 
-export function needsOIDCTestCA(source: string) {
-  return scanImports(source).some(({ path }) =>
-    /\/fixtures\/(?:oidc-provider|auth-providers)$/.test(path),
-  );
+function needsOIDCTestCA(source: string) {
+  return scanImports(source).some(({ path }) => /\/fixtures\/auth-providers$/.test(path));
 }
 
-export async function appendOwnedTestCA(
+async function appendOwnedTestCA(
   env: Record<string, string | undefined>,
   certificate: string,
   directory: string,
@@ -57,13 +55,11 @@ export async function appendOwnedTestCA(
   env["NODE_EXTRA_CA_CERTS"] = path;
 }
 
-export function needsStarterTestDependencies(selected: readonly string[]) {
-  return selected.some((path) =>
-    ["/starter.test.ts", "/starter-preview-auth.test.ts"].some((suffix) => path.endsWith(suffix)),
-  );
+function needsStarterTestDependencies(selected: readonly string[]) {
+  return selected.some((path) => path.endsWith("/starter-preview-auth.test.ts"));
 }
 
-export function prerequisiteFingerprint(files: readonly { path: string; content: string }[]) {
+function prerequisiteFingerprint(files: readonly { path: string; content: string }[]) {
   const hash = new Bun.CryptoHasher("sha256");
   for (const file of [...files].sort((a, b) => a.path.localeCompare(b.path))) {
     hash.update(file.path).update("\0").update(file.content).update("\0");

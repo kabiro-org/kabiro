@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { agentViewSchema } from "./contracts";
 import type { AgentProjectedMessage } from "./message-projection";
-import { parseRetainedMessages } from "./session-archive";
+import { parseArchivedSessionFields, parseRetainedMessages } from "./session-archive";
 
 test("parseRetainedMessages normalizes compact transcript arrays and envelopes while dropping invalid entries", () => {
   const toolMessage: AgentProjectedMessage = {
@@ -54,4 +54,44 @@ test("parseRetainedMessages normalizes compact transcript arrays and envelopes w
   });
   expect(view.messages).toHaveLength(3);
   expect("transcriptArchive" in view).toBe(false);
+});
+
+test.each([
+  [
+    "null input",
+    null,
+    { opencodeSessionID: null, runtimeAttemptID: null, activeTurnID: null, confirmed: false },
+  ],
+  [
+    "native confirmed session",
+    {
+      opencode_session_id: "ses_1",
+      runtime_attempt_id: "att_1",
+      active_turn_id: "turn_1",
+      native_session_confirmed_at: "2026-01-01T00:00:00Z",
+    },
+    {
+      opencodeSessionID: "ses_1",
+      runtimeAttemptID: "att_1",
+      activeTurnID: "turn_1",
+      confirmed: true,
+    },
+  ],
+  [
+    "implementation confirmed session with non-string fields ignored",
+    {
+      opencode_session_id: 42,
+      runtime_attempt_id: "att_2",
+      active_turn_id: null,
+      implementation_session_confirmed_at: "2026-01-01T00:00:00Z",
+    },
+    {
+      opencodeSessionID: null,
+      runtimeAttemptID: "att_2",
+      activeTurnID: null,
+      confirmed: true,
+    },
+  ],
+] as const)("parseArchivedSessionFields: %s", (_label, raw, expected) => {
+  expect(parseArchivedSessionFields(raw)).toEqual(expected);
 });

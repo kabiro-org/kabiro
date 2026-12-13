@@ -136,10 +136,6 @@ export const project = kabiroSchema.table(
     unique("project_slug_key").on(table.slug),
     unique("project_delivery_queue_change_id_key").on(table.deliveryQueueChangeId),
     check(
-      "project_desktop_background_key_check",
-      sql`${table.desktopBackgroundKey} = ANY (ARRAY['seaport-at-sunrise'::text, 'the-harvesters'::text, 'vesuvius-from-portici'::text, 'gulf-of-marseille'::text, 'grand-canal-venice'::text, 'keelmen-by-moonlight'::text])`,
-    ),
-    check(
       "project_actor_template_path_check",
       sql`(${table.actorTemplatePath} <> ''::text) AND (${table.actorTemplatePath} !~ '(^/|(^|/)\\.\\.(/|$))'::text)`,
     ),
@@ -178,9 +174,5 @@ export const projectMembership = kabiroSchema.table(
       name: "project_membership_user_id_fkey",
     }).onDelete("cascade"),
     primaryKey({ columns: [table.projectId, table.userId], name: "project_membership_pkey" }),
-    check(
-      "project_membership_role_check",
-      sql`${table.role} = ANY (ARRAY['product-contributor'::text, 'developer'::text])`,
-    ),
   ],
 );

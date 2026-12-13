@@ -285,12 +285,7 @@ export function createSystemCanvasState(props: SystemCanvasWorkspaceProps) {
   });
 
   function openSystemChat(handoff: StudioOrchestratorHandoff) {
-    if (props.onOpenStudioOrchestrator) props.onOpenStudioOrchestrator(handoff);
-    else
-      props.onBuildWithOrchestrator({
-        title: handoff.focus.label,
-        prompt: handoff.message || handoff.focus.label,
-      });
+    props.onOpenStudioOrchestrator?.(handoff);
   }
 
   return {

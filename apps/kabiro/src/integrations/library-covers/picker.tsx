@@ -1,8 +1,8 @@
 import { createSignal, For, Show } from "solid-js";
 import {
   type LibraryCover,
-  libraryCoverCatalog,
   type LibraryCoverKey,
+  libraryCoverCatalog,
 } from "#domain/skills-and-mcp";
 import { t } from "../../app/i18n/client";
 import { libraryCoverURL } from "./catalog";

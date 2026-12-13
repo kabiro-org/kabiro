@@ -53,6 +53,36 @@ export type ChangeMeta = {
   committedAt?: string | null;
   commitSource?: "agent" | "workspace" | "integration" | null;
   integrationConflictBaseSha?: string | null;
+  pullRequest?: {
+    number: number;
+    url: string;
+    state: "succeeded";
+  } | null;
+  merge?: {
+    id: string;
+    approvalId: string;
+    commitSha: string;
+    baseSha: string;
+    pullRequestNumber: number;
+    mergeSha: string | null;
+    state: "pending" | "succeeded" | "failed";
+  } | null;
+  submission?: {
+    id: string;
+    workspaceId: string;
+    actorId: string;
+    attemptId: string;
+    expectedHead: string;
+    remoteHead: string;
+    message: string;
+    repositoryUrl: string;
+    state: "succeeded" | "failed";
+    commitSha: string | null;
+    error: string | null;
+    createdAt: string;
+    updatedAt: string;
+    completedAt: string | null;
+  } | null;
   sessionActiveInboxId?: string | null;
   sessionLastError?: string | null;
   sessionCreatedAt?: string | null;
@@ -103,6 +133,14 @@ export const change = kabiroSchema.table(
   (table): PgTableExtraConfigValue[] => [
     index("change_project_created_idx").on(table.projectId, table.createdAt),
     index("change_ticket_id_idx").using("btree", table.ticketId.asc().nullsLast()),
+    index("change_stop_pending_idx")
+      .on(table.sessionRuntimeAttemptId)
+      .where(sql`${table.sessionStopPending} = true`),
+    index("change_reconcilable_idx")
+      .on(table.createdAt, table.id)
+      .where(
+        sql`${table.headSha} IS NOT NULL AND ${table.state} NOT IN ('delivered'::text, 'cancelled'::text)`,
+      ),
     uniqueIndex("change_one_active_per_ticket")
       .using("btree", table.ticketId.asc().nullsLast())
       .where(
@@ -159,14 +197,6 @@ export const change = kabiroSchema.table(
     check(
       "change_branch_name_check",
       sql`${table.branchName} ~ '^kabiro/change-[0-9a-f]{12}$'::text`,
-    ),
-    check(
-      "change_state_check",
-      sql`${table.state} IN ('starting', 'active', 'cancelling', 'cancelled', 'failed', 'delivering', 'delivered')`,
-    ),
-    check(
-      "change_session_state_check",
-      sql`(${table.sessionState} IS NULL) OR (${table.sessionState} IN ('starting', 'working', 'waiting', 'stopped', 'failed', 'committed'))`,
     ),
     check("change_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
     check(
@@ -232,10 +262,6 @@ export const verification = kabiroSchema.table(
     ),
     unique("verification_change_id_commit_sha_key").on(table.changeId, table.commitSha),
     unique("verification_runtime_attempt_id_key").on(table.runtimeAttemptId),
-    check(
-      "verification_state_check",
-      sql`${table.state} IN ('pending', 'runner-starting', 'running', 'succeeded', 'failed', 'cancelled')`,
-    ),
     check("verification_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
   ],
 );

@@ -44,7 +44,6 @@ import {
 import {
   absentBoundNativeResource,
   applyActorEdgeConfiguration,
-  assertCurrentSubstrateDatabase,
   configuredSubstrateInstallation,
   createSubstrateControls,
   declaredAppName,
@@ -390,11 +389,6 @@ export async function classifyWorkspaceProvisionPhase(options: {
         allowRevokedEgress: true,
       })
     : resolvedDesired;
-  await assertCurrentSubstrateDatabase(
-    sql,
-    originalConfiguration.database,
-    "Native provisioning requires its explicitly owned database",
-  );
   let startRecorded = false;
   await sql.begin(async (tx) => {
     if (changeID) await projectAuthorityIn(tx, userID, originalConfiguration.projectID);
@@ -674,8 +668,6 @@ export function createSubstrateWorkspaces(
   shutdownCoding = createCodingRuntimeShutdown(database, hub),
 ) {
   const { config, editor, owner } = createSubstrateControls(input, editorCall, provisionerCall);
-  if (config.deployment === "owned-test" && !/^owned_[a-f0-9]{32}$/.test(config.database))
-    throw new Error("Owned native proof requires its explicitly owned database");
 
   const saved = (
     workspaceID: string,
@@ -729,18 +721,17 @@ export function createSubstrateWorkspaces(
       loadSaved: (id, gen, sql) => saved(id, gen, sql),
       stopProvision: (id, provision, sql) =>
         trackNativeOperation(
-          (async () => {
-            const bound = boundConfiguration(id, provision);
-            await assertCurrentSubstrateDatabase(
-              sql,
-              bound.database,
-              "Native adapter is limited to its explicitly owned database",
-            );
-            await stopIn(
-              createSubstrateExecContext(database, hub, secret, bound, shutdownCoding, editor),
-              sql,
-            );
-          })(),
+          stopIn(
+            createSubstrateExecContext(
+              database,
+              hub,
+              secret,
+              boundConfiguration(id, provision),
+              shutdownCoding,
+              editor,
+            ),
+            sql,
+          ),
         ),
     });
 
@@ -783,12 +774,9 @@ export function createSubstrateWorkspaces(
           phase.config.editorPrincipal,
           phase.provision.intent.templateSHA256,
           phase.provision,
-          {
-            sharedAtespace: Boolean(phase.config.atespace),
-            ...(phase.provision.template?.metadata.name
-              ? { templateName: phase.provision.template.metadata.name }
-              : {}),
-          },
+          phase.provision.template?.metadata.name
+            ? { templateName: phase.provision.template.metadata.name }
+            : undefined,
         );
         return { provision: phase.provision, reused: true as const };
       }

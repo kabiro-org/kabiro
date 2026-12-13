@@ -21,7 +21,7 @@ import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { AttachmentPendingProvider } from "../../app/ui/attachment-pending";
 import { Feedback } from "../../app/ui/feedback";
 import { Icon } from "../../app/ui/icon";
-import { getAttachmentMetadata } from "../../platform/server-functions/attachments";
+import { getAttachmentMetadata } from "../../platform/server-functions/planning";
 import { serverCall } from "../../platform/server-functions/result";
 import {
   readAttachmentContent,
@@ -31,6 +31,7 @@ import {
 import {
   ACCEPTED_ATTACHMENTS,
   ACCEPTED_IMAGES,
+  type AttachmentLimits,
   type AttachmentPrivacy,
   createUploadDraftRegistry,
   draftError,
@@ -41,7 +42,6 @@ import {
   formatFileSize,
   formatFileUsage,
   isDraftBusy,
-  type LimitsState,
   type UploadDraftRegistry,
 } from "./mention-text";
 import { bindAttachmentFormEvents, executeAttachmentUpload } from "./upload-runner";
@@ -97,19 +97,14 @@ function useOptionalAttachmentScope(): AttachmentScopeValue | undefined {
   }
 }
 
-function localizedSizeRestrictions(state: LimitsState, isMessage: boolean): string {
-  if (state.kind === "ready") {
-    const fileSize = formatFileSize(state.limits.fileBytes);
-    return isMessage
-      ? t("common.attachmentSizePerFileTotal", {
-          fileSize,
-          totalSize: formatFileSize(state.limits.messageBytes),
-        })
-      : t("common.attachmentSizePerFile", { fileSize });
-  }
-  return state.kind === "unavailable"
-    ? t("common.attachmentSizeUnavailable")
-    : t("common.attachmentSizeLoading");
+function localizedSizeRestrictions(limits: AttachmentLimits, isMessage: boolean): string {
+  const fileSize = formatFileSize(limits.fileBytes);
+  return isMessage
+    ? t("common.attachmentSizePerFileTotal", {
+        fileSize,
+        totalSize: formatFileSize(limits.messageBytes),
+      })
+    : t("common.attachmentSizePerFile", { fileSize });
 }
 
 function localizedPrivacyNotice(
@@ -137,7 +132,7 @@ function localizedSelectionSummary(input: {
   count: number;
   queuedCount: number;
   uploaded: AttachmentSummary[];
-  limitsState: LimitsState;
+  limits: AttachmentLimits;
   sizeRestrictions: string;
 }): string {
   if (!input.count) {
@@ -146,13 +141,10 @@ function localizedSelectionSummary(input: {
       : input.sizeRestrictions.replace(/^ · /, "");
   }
   const bytes = input.uploaded.reduce((sum, file) => sum + file.bytes, 0);
-  const maximum = input.limitsState.kind === "ready" ? input.limitsState.limits : undefined;
   const details =
     input.uploaded.length < input.count
       ? t("common.attachmentLoadingDetails")
-      : maximum
-        ? formatFileUsage(bytes, maximum.messageBytes)
-        : formatFileSize(bytes);
+      : formatFileUsage(bytes, input.limits.messageBytes);
   const countLabel = formatPlural(input.count, {
     one: "common.attachmentFileOne",
     other: "common.attachmentFileOther",
@@ -204,21 +196,18 @@ export function AttachmentPicker(props: {
   const ids = () => attachmentIDs(props.content ?? "");
   const uploaded = () => draft().files.filter((file) => ids().includes(file.id));
   const prepared = () => (props.compact ? draft().queued : [...uploaded(), ...draft().queued]);
-  const limitsState = (): LimitsState => ({
-    kind: "ready",
-    limits: bootstrapAttachmentLimits(),
-  });
+  const limits = () => bootstrapAttachmentLimits();
   const [dragging, setDragging] = createSignal(false);
 
   const isMessage = () => ["send", "personal", "feedback"].includes(props.privacy ?? "save");
-  const sizeRestrictions = () => localizedSizeRestrictions(limitsState(), isMessage());
+  const sizeRestrictions = () => localizedSizeRestrictions(limits(), isMessage());
   const privacy = () => localizedPrivacyNotice(props.privacy, props.draftId);
   const selectionSummary = () =>
     localizedSelectionSummary({
       count: ids().length,
       queuedCount: draft().queued.length,
       uploaded: uploaded(),
-      limitsState: limitsState(),
+      limits: limits(),
       sizeRestrictions: sizeRestrictions(),
     });
 
@@ -848,7 +837,7 @@ function AttachmentPickerToolbar(props: {
 function transferMessage(kind: FileTransferState["kind"]): string {
   switch (kind) {
     case "queued":
-      return t("common.attachmentTransferQueued");
+      return t("common.chatActivityQueued");
     case "preparing":
       return t("common.attachmentTransferPreparing");
     case "uploading":

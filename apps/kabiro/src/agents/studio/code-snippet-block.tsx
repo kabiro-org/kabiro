@@ -99,7 +99,7 @@ export function CodeSnippetBlock(props: {
             class="inline-flex cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-2 py-1 text-[11px] font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink"
             onClick={() => void copyCode()}
           >
-            {copied() ? `${t("desktop.agentsCodeCopied")} ✓` : t("desktop.agentsCodeCopy")}
+            {copied() ? `${t("common.copied")} ✓` : t("common.copy")}
           </button>
           <Show when={props.onOpenIDE}>
             <button

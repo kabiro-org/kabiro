@@ -1,3 +1,5 @@
+import { expect, test } from "bun:test";
+import { hasParentCycle } from "./schema-primitives";
 import {
   assignTicketEpicInput,
   canPlanTicket,
@@ -5,7 +7,6 @@ import {
   createTicketInput,
   dependencyWouldCycle,
   epicFamilyIds,
-  epicParentWouldCycle,
   mentionedPeople,
   mentionText,
   prerequisiteIsDelivered,
@@ -13,7 +14,6 @@ import {
   ticketDependencyInput,
   updateEpicInput,
 } from "./ticket";
-import { expect, test } from "bun:test";
 
 const uid = () => crypto.randomUUID();
 
@@ -49,10 +49,10 @@ test("Ticket, Epic, Dependency, and Attention domain rules", () => {
     { id: "other", parentId: null },
   ];
   expect([
-    epicParentWouldCycle(epics, "root", "leaf"),
-    epicParentWouldCycle(epics, "leaf", "root"),
-    epicParentWouldCycle(epics, "root", null),
-    epicParentWouldCycle([{ id: "a", parentId: "a" }], "other", "a"),
+    hasParentCycle(epics, "root", "leaf"),
+    hasParentCycle(epics, "leaf", "root"),
+    hasParentCycle(epics, "root", null),
+    hasParentCycle([{ id: "a", parentId: "a" }], "other", "a"),
   ]).toEqual([true, false, false, true]);
   expect([...epicFamilyIds(epics, "root")].sort()).toEqual(["child", "leaf", "root"]);
   expect([...epicFamilyIds(epics, "child")].sort()).toEqual(["child", "leaf"]);

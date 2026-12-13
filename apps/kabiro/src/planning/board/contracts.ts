@@ -1,11 +1,16 @@
 import { z } from "zod";
-import { desktopBackgroundKeys } from "#domain/interface";
-import { knowledgeIcons, knowledgePageIconInput, moveKnowledgePageInput } from "#domain/knowledge";
+import { type DesktopBackgroundKey, desktopBackgroundKeys } from "#domain/interface";
+import {
+  type knowledgeIcons,
+  knowledgePageIconInput,
+  moveKnowledgePageInput,
+} from "#domain/knowledge";
 import { posInt } from "#domain/schema-primitives";
 import {
   assignTicketEpicInput,
   createEpicInput,
   createTicketInput,
+  type TicketState,
   ticketDependencyInput,
   updateEpicInput,
 } from "#domain/ticket";
@@ -61,147 +66,119 @@ export const planningKnowledgePageQueryInput = z.strictObject({
   pageId: z.uuid(),
 });
 
-export const planningProjectSchema = z.object({
-  id: z.uuid(),
-  slug: z.string(),
-  name: z.string(),
-  repositoryUrl: z.string(),
-  defaultBranch: z.string(),
-  actorTemplatePath: z.string(),
-  createdAt: z.number(),
-  updatedAt: z.number(),
-  desktopBackgroundKey: z.enum(desktopBackgroundKeys),
-});
+export interface PlanningProject {
+  id: string;
+  slug: string;
+  name: string;
+  repositoryUrl: string;
+  defaultBranch: string;
+  actorTemplatePath: string;
+  createdAt: number;
+  updatedAt: number;
+  desktopBackgroundKey: DesktopBackgroundKey;
+}
 
-export type PlanningProject = z.infer<typeof planningProjectSchema>;
+export interface PlanningMembership {
+  projectId: string;
+  userId: string;
+  role: "developer" | "product-contributor";
+  manageProject: boolean;
+}
 
-export const planningMembershipSchema = z.object({
-  projectId: z.uuid(),
-  userId: z.uuid(),
-  role: z.enum(["developer", "product-contributor"]),
-  manageProject: z.boolean(),
-});
+export interface PlanningEpic {
+  id: string;
+  projectId: string;
+  parentId: string | null;
+  title: string;
+  description: string;
+  version: number;
+  createdBy: string;
+  createdAt: number;
+  updatedAt: number;
+}
 
-export type PlanningMembership = z.infer<typeof planningMembershipSchema>;
+export interface PlanningTicket {
+  id: string;
+  projectId: string;
+  title: string;
+  description: string;
+  state: TicketState;
+  version: number;
+  createdBy: string;
+  createdAt: number;
+  updatedAt: number;
+  epicId: string | null;
+  trashedAt: number | null;
+  trashStopPending: boolean;
+  trashError: string | null;
+  convertedToEpicId: string | null;
+  responsibleUserId: string | null;
+  approvedRequirementRevisionId: string | null;
+  approvedTechnicalDesignRevisionId: string | null;
+  requirementApprovedBy: string | null;
+  requirementApprovedAt: number | null;
+}
 
-export const planningEpicSchema = z.object({
-  id: z.uuid(),
-  projectId: z.uuid(),
-  parentId: z.uuid().nullable(),
-  title: z.string(),
-  description: z.string(),
-  version: z.number(),
-  createdBy: z.uuid(),
-  createdAt: z.number(),
-  updatedAt: z.number(),
-});
+export interface PlanningDependency {
+  projectId: string;
+  ticketId: string;
+  prerequisiteId: string;
+  createdBy: string;
+  createdAt: number;
+}
 
-export type PlanningEpic = z.infer<typeof planningEpicSchema>;
+export interface PlanningKnowledgePageOutline {
+  id: string;
+  projectId: string;
+  slug: string;
+  title: string;
+  state: "active" | "archived";
+  version: number;
+  currentRevisionId: string | null;
+  createdAt: number;
+  updatedAt: number;
+  parentId: string | null;
+  sortOrder: number;
+  icon: (typeof knowledgeIcons)[number];
+}
 
-export const planningTicketSchema = z.object({
-  id: z.uuid(),
-  projectId: z.uuid(),
-  title: z.string(),
-  description: z.string(),
-  state: z.enum(["inbox", "backlog", "ready", "in-progress", "cancelled", "done"]),
-  version: z.number(),
-  createdBy: z.uuid(),
-  createdAt: z.number(),
-  updatedAt: z.number(),
-  epicId: z.uuid().nullable(),
-  trashedAt: z.number().nullable(),
-  trashStopPending: z.boolean(),
-  trashError: z.string().nullable(),
-  convertedToEpicId: z.uuid().nullable(),
-  responsibleUserId: z.uuid().nullable(),
-  approvedRequirementRevisionId: z.uuid().nullable(),
-  approvedTechnicalDesignRevisionId: z.uuid().nullable(),
-  requirementApprovedBy: z.uuid().nullable(),
-  requirementApprovedAt: z.number().nullable(),
-});
+export interface PlanningKnowledgeRevision {
+  id: string;
+  pageId: string;
+  ordinal: number;
+  title: string;
+  body: string;
+  createdAt: number;
+}
 
-export type PlanningTicket = z.infer<typeof planningTicketSchema>;
+export interface PlanningKnowledgePage extends PlanningKnowledgePageOutline {
+  currentRevision?: PlanningKnowledgeRevision | undefined;
+}
 
-export const planningDependencySchema = z.object({
-  projectId: z.uuid(),
-  ticketId: z.uuid(),
-  prerequisiteId: z.uuid(),
-  createdBy: z.uuid(),
-  createdAt: z.number(),
-});
+export interface PlanningProjectsSnapshot {
+  projects: PlanningProject[];
+  memberships: PlanningMembership[];
+}
 
-export type PlanningDependency = z.infer<typeof planningDependencySchema>;
+export interface PlanningProjectBoardSnapshot {
+  activeTickets: PlanningTicket[];
+  historyTickets: PlanningTicket[];
+  prerequisiteTickets: PlanningTicket[];
+  epics: PlanningEpic[];
+  dependencies: PlanningDependency[];
+}
 
-export const planningKnowledgePageOutlineSchema = z.object({
-  id: z.uuid(),
-  projectId: z.uuid(),
-  slug: z.string(),
-  title: z.string(),
-  state: z.enum(["active", "archived"]),
-  version: z.number(),
-  currentRevisionId: z.uuid().nullable(),
-  createdAt: z.number(),
-  updatedAt: z.number(),
-  parentId: z.uuid().nullable(),
-  sortOrder: z.number(),
-  icon: z.enum(knowledgeIcons),
-});
+export interface PlanningTrashSnapshot {
+  tickets: PlanningTicket[];
+}
 
-export type PlanningKnowledgePageOutline = z.infer<typeof planningKnowledgePageOutlineSchema>;
+export interface PlanningFindTicketsSnapshot {
+  tickets: PlanningTicket[];
+}
 
-export const planningKnowledgeRevisionSchema = z.object({
-  id: z.uuid(),
-  pageId: z.uuid(),
-  ordinal: z.number(),
-  title: z.string(),
-  body: z.string(),
-  createdAt: z.number(),
-});
-
-export type PlanningKnowledgeRevision = z.infer<typeof planningKnowledgeRevisionSchema>;
-
-export const planningKnowledgePageSchema = planningKnowledgePageOutlineSchema.extend({
-  currentRevision: planningKnowledgeRevisionSchema.optional(),
-});
-
-export type PlanningKnowledgePage = z.infer<typeof planningKnowledgePageSchema>;
-
-export const planningProjectsSnapshotSchema = z.object({
-  projects: z.array(planningProjectSchema),
-  memberships: z.array(planningMembershipSchema),
-});
-
-export type PlanningProjectsSnapshot = z.infer<typeof planningProjectsSnapshotSchema>;
-
-export const planningProjectBoardSnapshotSchema = z.object({
-  activeTickets: z.array(planningTicketSchema),
-  historyTickets: z.array(planningTicketSchema),
-  prerequisiteTickets: z.array(planningTicketSchema),
-  epics: z.array(planningEpicSchema),
-  dependencies: z.array(planningDependencySchema),
-});
-
-export type PlanningProjectBoardSnapshot = z.infer<typeof planningProjectBoardSnapshotSchema>;
-
-export const planningTrashSnapshotSchema = z.object({
-  tickets: z.array(planningTicketSchema),
-});
-
-export type PlanningTrashSnapshot = z.infer<typeof planningTrashSnapshotSchema>;
-
-export const planningFindTicketsSnapshotSchema = z.object({
-  tickets: z.array(planningTicketSchema),
-});
-
-export type PlanningFindTicketsSnapshot = z.infer<typeof planningFindTicketsSnapshotSchema>;
-
-export const planningKnowledgeOutlineSnapshotSchema = z.object({
-  pages: z.array(planningKnowledgePageOutlineSchema),
-});
-
-export type PlanningKnowledgeOutlineSnapshot = z.infer<
-  typeof planningKnowledgeOutlineSnapshotSchema
->;
+export interface PlanningKnowledgeOutlineSnapshot {
+  pages: PlanningKnowledgePageOutline[];
+}
 
 export type TicketSearchToken = {
   readonly pattern: string;

@@ -3,14 +3,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
-import {
-  agentTurn,
-  authUser,
-  change,
-  developmentWorkspace,
-  project,
-  runtimeAttempt,
-} from "#db/schema";
+import { authUser, change, developmentWorkspace, project, runtimeAttempt } from "#db/schema";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
@@ -20,6 +13,7 @@ import {
   workspaceWriteAuthorityIn,
 } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
+import { createKeyedQueue } from "../../shared/singleflight";
 import type { RuntimeHub } from "../runtime/api";
 import { personalGitStatus } from "./personal-git";
 
@@ -72,22 +66,9 @@ export function createWorkspaceSubmission(
   },
 ) {
   const pending = new Set<Promise<unknown>>();
-  const queues = new Map<string, Promise<void>>();
+  const queue = createKeyedQueue();
+  const inFlightChanges = new Map<string, number>();
   let closing = false;
-
-  function enqueue<T>(changeID: string, run: () => Promise<T>): Promise<T> {
-    const previous = queues.get(changeID) ?? Promise.resolve();
-    const next = previous.then(run);
-    const tail = next.then(
-      () => undefined,
-      () => undefined,
-    );
-    queues.set(changeID, tail);
-    void tail.finally(() => {
-      if (queues.get(changeID) === tail) queues.delete(changeID);
-    });
-    return next;
-  }
 
   async function scope(userID: string, workspaceID: string): Promise<Saved> {
     await database.client.begin((sql) => workspaceAuthorityIn(sql, workspaceID, userID));
@@ -216,31 +197,6 @@ export function createWorkspaceSubmission(
       throw new CommandError("conflict", "Submission destination changed before dispatch");
   }
 
-  async function assertCanSubmit(saved: Saved, userID: string) {
-    await database.client.begin(async (sql) => {
-      const locked = await lockChangeIn(sql, saved.changeID);
-      await workspaceWriteAuthorityIn(sql, saved.workspaceID, userID);
-      if (!locked.available)
-        throw new CommandError("conflict", "Ticket execution is no longer active");
-      const db = drizzleTransaction(sql);
-      const [work] = await db
-        .select({ id: agentTurn.id })
-        .from(agentTurn)
-        .where(
-          and(
-            eq(agentTurn.changeId, saved.changeID),
-            inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
-          ),
-        )
-        .limit(1);
-      if (work)
-        throw new CommandError(
-          "conflict",
-          "Wait for admitted work to settle before shared submission",
-        );
-    });
-  }
-
   async function pushPreparedCommit(
     saved: Saved,
     userID: string,
@@ -249,14 +205,14 @@ export function createWorkspaceSubmission(
     commitSHA: string,
   ) {
     const repository = forgeRepositoryFromURL(cloneURL);
-    let remote = await forge.getBranch(repository, saved.branch);
-    if (remote?.headSha !== commitSHA) {
-      if (remote?.headSha !== input.expectedRemoteHead)
+    let remoteHead = (await forge.getBranch(repository, saved.branch))?.headSha;
+    if (remoteHead !== commitSHA) {
+      if (remoteHead !== input.expectedRemoteHead)
         throw new CommandError(
           "conflict",
           "Ticket branch changed outside this submission. Nothing was force-pushed.",
         );
-      await hub.parentOperation(
+      const pushed = await hub.parentOperation(
         saved.attemptID,
         {
           operationId: input.requestID,
@@ -272,7 +228,6 @@ export function createWorkspaceSubmission(
           authorEmail: saved.authorEmail,
         },
         async (send) => {
-          await database.client.begin((sql) => authorize(sql, saved, userID, cloneURL));
           await writing.protect(saved.changeID, [credentials.username]);
           await database.client.begin(async (sql) => {
             await authorize(sql, saved, userID, cloneURL);
@@ -280,9 +235,12 @@ export function createWorkspaceSubmission(
           });
         },
       );
-      remote = await forge.getBranch(repository, saved.branch);
+      remoteHead =
+        pushed.remoteSHA === commitSHA
+          ? pushed.remoteSHA
+          : (await forge.getBranch(repository, saved.branch))?.headSha;
     }
-    if (remote?.headSha !== commitSHA)
+    if (remoteHead !== commitSHA)
       throw new CommandError(
         "unavailable",
         "Exact submitted commit is not confirmed on the Ticket branch",
@@ -401,13 +359,14 @@ export function createWorkspaceSubmission(
     userID: string,
     input: z.infer<typeof workspaceSubmissionInput>,
     cloneURL: string,
+    existing: RecordedSubmission | null,
+    waited: boolean,
   ) {
-    const replayed = await findSubmission(input.requestID);
+    const replayed = existing ?? (waited ? await findSubmission(input.requestID) : null);
     if (replayed) {
       sameInput(replayed, userID, input);
       if (replayed.state === "succeeded" || replayed.state === "failed") return view(replayed);
     }
-    await assertCanSubmit(saved, userID);
     try {
       const prepared = await hub.parentOperation(
         saved.attemptID,
@@ -494,7 +453,18 @@ export function createWorkspaceSubmission(
         }
         const saved = await scope(userID, input.workspaceID);
         const cloneURL = substrateRepositoryCloneURL(saved.repositoryURL, saved.nativeIntent);
-        return enqueue(saved.changeID, () => executeSubmission(saved, userID, input, cloneURL));
+        const count = inFlightChanges.get(saved.changeID) ?? 0;
+        const waited = count > 0;
+        inFlightChanges.set(saved.changeID, count + 1);
+        try {
+          return await queue.run(saved.changeID, () =>
+            executeSubmission(saved, userID, input, cloneURL, existing, waited),
+          );
+        } finally {
+          const next = (inFlightChanges.get(saved.changeID) ?? 1) - 1;
+          if (next <= 0) inFlightChanges.delete(saved.changeID);
+          else inFlightChanges.set(saved.changeID, next);
+        }
       })();
       pending.add(task);
       try {

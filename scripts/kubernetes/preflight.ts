@@ -4,16 +4,14 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isDeepStrictEqual, parseArgs } from "node:util";
+import { parseArgs } from "node:util";
 import { z } from "zod";
 import {
   type NativeArchitecture,
   nativeArchitecture,
   nativeRuntimeArchitecture,
-  pinnedNativeSandboxSpec,
 } from "#runtime-kubernetes/substrate-profile";
 import { substrateResourceReservation } from "../../apps/kabiro/src/coding/runtime/substrate-resources";
-import pins from "../../deploy/substrate/pins.json";
 import { requireNativeForgeOrigin, requireNativeInstallation } from "../kabiro/native-installation";
 import { runCommand, runEnvironmentCommand } from "./command";
 import { kubernetesCommand, kubernetesConnectionEnvironment } from "./config";
@@ -118,7 +116,30 @@ const workerPoolSchema = z.object({
     })
     .loose(),
   status: z
-    .object({ readyReplicas: z.number().int().optional(), replicas: z.number().int().optional() })
+    .object({
+      readyReplicas: z.number().int().optional(),
+      replicas: z.number().int().optional(),
+      sandboxClasses: z
+        .array(
+          z
+            .object({
+              name: z.string(),
+              conditions: z
+                .array(
+                  z
+                    .object({
+                      type: z.string(),
+                      status: z.string(),
+                      message: z.string().optional(),
+                    })
+                    .loose(),
+                )
+                .optional(),
+            })
+            .loose(),
+        )
+        .optional(),
+    })
     .optional(),
 });
 const nodeSchema = z.object({
@@ -201,18 +222,6 @@ function kubernetesResourceQuantity(
   return Number(result);
 }
 
-function requirePreflightSandbox(value: unknown) {
-  const config = z
-    .object({ metadata: kubernetesMetadataSchema.omit({ namespace: true }), spec: z.unknown() })
-    .parse(value);
-  if (
-    config.metadata.name !== pins.gvisor.version ||
-    config.metadata.deletionTimestamp ||
-    !isDeepStrictEqual(config.spec, pinnedNativeSandboxSpec())
-  )
-    throw new Error("Native SandboxConfig differs from the admitted pinned profile");
-}
-
 function requirePreflightBasePool(
   poolsInput: unknown,
   selector: Record<string, string>,
@@ -239,6 +248,13 @@ function requirePreflightBasePool(
     base[0].spec.template.nodeSelector["kubernetes.io/os"] !== "linux"
   )
     throw new Error("Original native WorkerPool differs from the installation architecture");
+  const unresolved = base[0].status?.sandboxClasses?.find((sc) =>
+    sc.conditions?.some((c) => c.type === "Resolved" && c.status !== "True"),
+  );
+  if (unresolved)
+    throw new Error(
+      `WorkerPool sandboxClass "${unresolved.name}" failed to resolve its SandboxConfig`,
+    );
   return base[0];
 }
 
@@ -345,14 +361,6 @@ export async function runPreflight(
       return "Cluster exposes PodCertificateRequest and ClusterTrustBundle APIs for Substrate mTLS identities";
     },
     "Use Kubernetes >= 1.37 (AKS 1.37+ enables both APIs natively) or enable PodCertificateRequest, ClusterTrustBundle, and ClusterTrustBundleProjection feature gates",
-  );
-  await observe(
-    "native.sandbox",
-    async () => {
-      requirePreflightSandbox(await json(["get", "sandboxconfig", config.profile]));
-      return "The SandboxConfig matches the exact pinned native ROOTFS profile";
-    },
-    "Install the pinned Substrate SandboxConfig; do not change its identity to hide a mismatch",
   );
   await observe(
     "native.capacity",

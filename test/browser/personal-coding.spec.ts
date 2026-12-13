@@ -9,12 +9,7 @@ import { developerIDEOrigin } from "../../apps/kabiro/src/coding/workspace/devel
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { test } from "../fixtures/browser-test";
-import {
-  browserBootstrap,
-  compiledKabiroEndpoint,
-  kabiroFunctionMatcher,
-  mockKabiroFunctions,
-} from "../fixtures/server-functions";
+import { browserBootstrap, mockKabiroFunctions } from "../fixtures/server-functions";
 import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
 
 test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
@@ -37,7 +32,7 @@ const expectReturn = <T>(actual: string, expected: string, value: T): T => {
 const failCompute = async () => {
   throw new CommandError("unavailable", "Compute is outside this UI fixture.");
 };
-const unavailableCompute = { ensurePersonalSource: failCompute, ensureEditor: failCompute };
+const unavailableCompute = { ensurePersonalSource: failCompute };
 const readyAttempt = (projectId: string, workspaceId: string) => ({
   id: crypto.randomUUID(),
   projectId,
@@ -86,7 +81,9 @@ async function openSystemPanel(page: Page, projectID: string) {
   });
   await page.locator(".dock-orchestrator-button").click();
   await expect(page.locator(".stage-pane-chat")).toBeVisible();
-  return page.locator(".agent-panel");
+  const panel = page.locator(".agent-panel");
+  await panel.getByRole("button", { name: /Open System/ }).click();
+  return panel;
 }
 const mockIDEHtml = (parentOrigin: string) =>
   `<!doctype html><html><body><div id="mock-ide-status" data-select-count="0">Mock IDE Ready</div><script>const p=${JSON.stringify(parentOrigin)};let n=0;const el=document.getElementById("mock-ide-status");window.addEventListener("message",(e)=>{if(e.origin!==p)return;const d=e.data;if(!d||typeof d!=="object"||d.type!=="kabiro:select-workspace")return;n+=1;if(el){el.dataset.selectCount=String(n);el.textContent="select-workspace:"+n;}if(n>=2)window.parent.postMessage({type:"kabiro:workspace-selected",workspaceID:d.workspaceID},p);});window.parent.postMessage({type:"kabiro:ide-ready"},p);</script></body></html>`;
@@ -135,6 +132,10 @@ async function mountCodingStore(
   let calls = 0;
   const prompts: PromptLog[] = [];
   const workspaces = {
+    listPersonalCodingSessions: async (_a: string, id: string) => {
+      expect(id).toBe(workspaceID);
+      return structuredClone(view.sessions);
+    },
     personalCodingView: async (_a: string, id: string, q?: QueryOpts) => {
       expect(id).toBe(workspaceID);
       calls += 1;
@@ -157,44 +158,7 @@ async function mountCodingStore(
     },
     ...opts.extra,
   } as unknown as KabiroServices["workspaces"];
-
-  const fnNames = [
-    "getPersonalCodingView",
-    "sendPersonalCodingPrompt",
-    ...Object.keys(opts.extra ?? {}),
-  ];
-  const matchers = await Promise.all(fnNames.map((name) => kabiroFunctionMatcher(name)));
-  let cachedOrigin = "";
-  let endpoint: ((request: Request) => Promise<Response>) | undefined;
-  await page.route("**/_server/**", async (route) => {
-    const req = route.request();
-    const url = new URL(req.url());
-    if (!matchers.some((match) => match(url))) return route.fallback();
-    if (!endpoint || cachedOrigin !== url.origin) {
-      cachedOrigin = url.origin;
-      endpoint = await compiledKabiroEndpoint({
-        origin: url.origin,
-        services: { workspaces } as KabiroServices,
-        session: async () => ({
-          user: { id: "owned-browser-fixture" },
-          session: { id: "owned-browser-session" },
-        }),
-        maintenance: async () => false,
-        requireFresh: async () => {},
-      });
-    }
-    const headers = new Headers(req.headers());
-    headers.delete("x-single-flight");
-    const raw = req.postDataBuffer();
-    const init = { method: req.method(), headers, body: raw ? new Uint8Array(raw).buffer : null };
-    const res = await endpoint(new Request(url, init));
-    const buf = Buffer.from(await res.arrayBuffer());
-    await route.fulfill({
-      status: res.status,
-      headers: Object.fromEntries(res.headers),
-      body: buf,
-    });
-  });
+  await mockKabiroFunctions(page, { workspaces });
   const set = (p: Partial<PersonalCodingView>) => {
     view = { ...view, ...p };
   };
@@ -340,15 +304,15 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
   await expect(text("main", true)).toBeVisible();
   await expect(text("2 files", true)).toBeVisible();
   await btn("Diff").click();
-  await expect(btn(/infra\/index\.ts/)).toBeVisible();
-  await expect(btn(/infra\/otel\.ts/)).toBeVisible();
-  await btn(/infra\/index\.ts/).click();
+  await expect(btn(/^[+~-]\s*infra\/index\.ts$/)).toBeVisible();
+  await expect(btn(/^[+~-]\s*infra\/otel\.ts$/)).toBeVisible();
+  await btn(/^[+~-]\s*infra\/index\.ts$/).click();
   await expect(
     panel.locator("pre").filter({ hasText: "+export const otelEnabled = true;" }),
   ).toBeVisible();
   expect(diffedPaths).toEqual(["infra/index.ts"]);
   await btn("Undo last").click();
-  await expect(text("1 files", true)).toBeVisible();
+  await expect(text("1 file", true)).toBeVisible();
   await expect(btn("Undo last")).toHaveCount(0);
   expect(undoCalls).toBe(1);
   await btn("Ship to Review").click();
@@ -455,13 +419,10 @@ test("Developer IDE self-heals a dropped kabiro:select-workspace postMessage han
     epoch: 1,
     failure: null,
   };
-  const editorView = { serviceID: "ide-test", epoch: 1, state: "ready" as const, failure: null };
   await mockReadyStart(page, projectID, workspaceID, {
     ensurePersonalSource: async (_a, id) => expectReturn(id, projectID, sourceView),
     ensureSource: async (_a, id) => expectReturn(id, workspaceID, sourceView),
     getSource: async (_a, id) => expectReturn(id, workspaceID, sourceView),
-    ensureEditor: async (_a, id) => expectReturn(id, projectID, editorView),
-    getEditor: async () => editorView,
   });
   let accessRequests = 0;
   const mockIDEURL = `${editorOrigin}/editor/${userID}/1/mock-ide`;

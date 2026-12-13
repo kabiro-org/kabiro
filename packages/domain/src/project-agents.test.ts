@@ -1,3 +1,4 @@
+import { expect, test } from "bun:test";
 import {
   discoverRepoTargetFolders,
   isAgentSyncedWithRepo,
@@ -9,7 +10,6 @@ import {
 } from "./project-agents";
 import { generateMastraAgentFiles, validateMastraRoot } from "./project-agents-files";
 import { parseMastraRepoFiles } from "./project-agents-repo";
-import { expect, test } from "bun:test";
 
 type AgentIn = Parameters<typeof generateMastraAgentFiles>[0];
 

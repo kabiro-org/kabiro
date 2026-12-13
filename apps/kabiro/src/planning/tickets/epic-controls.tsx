@@ -35,7 +35,7 @@ export function EpicEditor(props: {
         initialFocus='input[name="title"]'
       >
         <WindowHeading
-          eyebrow={t("tickets.epicEditorEyebrow")}
+          eyebrow={t("common.planning")}
           title={props.current ? t("tickets.epicEditorEditTitle") : t("tickets.epicEditorNewTitle")}
           titleID="epic-editor-title"
           onClose={props.onClose}
@@ -77,7 +77,7 @@ export function EpicEditor(props: {
             />
           </label>
           <label class="grid gap-1">
-            {t("tickets.descriptionLabel")}
+            {t("common.description")}
             <Textarea
               name="description"
               defaultValue={props.current?.description ?? ""}

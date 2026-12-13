@@ -5,7 +5,7 @@ import { project } from "#db/schema";
 import {
   type ProjectSetupView,
   type projectSetupCreate,
-  type projectSetupSave,
+  type projectSetupRetry,
   type SetupInspectionView,
   type SetupTask,
   setupReadiness,
@@ -32,46 +32,31 @@ export function createSetupService(options: {
   database: ReturnType<typeof createDatabase>;
   drafts: ReturnType<typeof createProjectSetupController>;
   inspection: ReturnType<typeof createSetupInspection>;
-  readiness: ReturnType<typeof createSetupReadiness>;
+  readiness: Omit<ReturnType<typeof createSetupReadiness>, "markConfigurationReady">;
   access?: Pick<ReturnType<typeof createAccessController>, "requireProject">;
 }) {
   const access = options.access ?? createAccessController(options.database);
   return {
     draft: options.drafts.view,
-    begin: options.drafts.begin,
-    startAnother: async (userID: string, id: string) =>
-      confirmed(await options.drafts.startAnother(userID, id)),
-    save: async (userID: string, input: z.output<typeof projectSetupSave>) =>
-      confirmed(await options.drafts.save(userID, input)),
     create: async (userID: string, input: z.output<typeof projectSetupCreate>) =>
       confirmed(await options.drafts.create(userID, input)),
     check: async (userID: string, id: string) => confirmed(await options.drafts.check(userID, id)),
-    retry: async (userID: string, id: string) => confirmed(await options.drafts.retry(userID, id)),
-    async inspection(userID: string, projectID: string) {
-      await access.requireProject(userID, projectID);
-      return options.inspection.view(projectID, userID);
-    },
-    async inspect(
+    retry: async (userID: string, input: z.output<typeof projectSetupRetry>) =>
+      confirmed(await options.drafts.retry(userID, input)),
+    reset: (userID: string, id?: string) => options.drafts.reset(userID, id),
+    inspection: (userID: string, projectID: string) => options.inspection.view(projectID, userID),
+    inspect: async (
       userID: string,
       projectID: string,
       id: string,
       continuation: Parameters<typeof options.inspection.start>[3],
-    ) {
-      await access.requireProject(userID, projectID);
-      return confirmed(await options.inspection.start(projectID, userID, id, continuation));
-    },
-    async confirm(userID: string, projectID: string, id: string) {
-      await access.requireProject(userID, projectID);
-      return confirmed(await options.inspection.confirm(projectID, userID, id));
-    },
-    async stop(userID: string, projectID: string, id: string) {
-      await access.requireProject(userID, projectID);
-      return confirmed(await options.inspection.stop(projectID, userID, id));
-    },
-    async readiness(userID: string, projectID: string) {
-      await access.requireProject(userID, projectID);
-      return setupReadiness.parse(await options.readiness.status(projectID, userID));
-    },
+    ) => confirmed(await options.inspection.start(projectID, userID, id, continuation)),
+    confirm: async (userID: string, projectID: string, id: string) =>
+      confirmed(await options.inspection.confirm(projectID, userID, id)),
+    stop: async (userID: string, projectID: string, id: string) =>
+      confirmed(await options.inspection.stop(projectID, userID, id)),
+    readiness: async (userID: string, projectID: string) =>
+      setupReadiness.parse(await options.readiness.status(projectID, userID)),
     scanAdoption: scanRepositoryAdoption,
     validateFiles: validateAdoptionFiles,
     async retryTask(userID: string, projectID: string, task: SetupTask) {

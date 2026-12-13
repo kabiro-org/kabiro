@@ -3,7 +3,6 @@ import type { createDatabase } from "#db/client";
 import { change, developmentWorkspace, runtimeAttempt, ticket } from "#db/schema";
 import { CommandError } from "../../shared/command-error";
 import {
-  administratorIn,
   projectAccessIn,
   projectAuthorityIn,
   projectDevelopmentAuthorityIn,
@@ -16,26 +15,20 @@ type Database = ReturnType<typeof createDatabase>;
 
 export function createAccessController(database: Database) {
   async function isSystemManager(userID: string) {
-    return database.client.begin(async (transaction) => {
-      await requireActiveAccountIn(transaction, userID);
-      return administratorIn(transaction, userID);
-    });
+    const { systemManager } = await requireActiveAccountIn(database.client, userID, false);
+    return systemManager;
   }
   async function requireSystemManager(userID: string) {
-    await database.client.begin((transaction) => requireSystemManagerIn(transaction, userID));
+    await requireSystemManagerIn(database.client, userID, undefined, false);
   }
   async function requireProject(userID: string, projectID: string, manage = false) {
-    await database.client.begin((transaction) =>
-      projectAuthorityIn(transaction, userID, projectID, manage),
-    );
+    await projectAuthorityIn(database.client, userID, projectID, manage, false);
   }
   async function requireDevelopment(userID: string, projectID: string) {
-    await database.client.begin((sql) => projectDevelopmentAuthorityIn(sql, userID, projectID));
+    await projectDevelopmentAuthorityIn(database.client, userID, projectID, false);
   }
   async function canDevelop(userID: string, projectID: string) {
-    return database.client.begin(
-      async (transaction) => (await projectAccessIn(transaction, userID, projectID)).develop,
-    );
+    return (await projectAccessIn(database.client, userID, projectID, false)).develop;
   }
   async function requireRuntime(userID: string, attemptID: string, channel?: "app" | "ide") {
     const rows = await database.db

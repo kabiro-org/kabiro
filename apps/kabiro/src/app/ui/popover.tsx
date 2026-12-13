@@ -27,30 +27,50 @@ export function PopoverContent(props: ComponentProps<typeof PrimitivePopoverCont
   );
 }
 
-function nextFocusableButton(
-  available: readonly HTMLElement[],
-  index: number,
-  key: string,
-): HTMLElement | undefined {
-  if (key === "ArrowDown") return available[(index + 1) % available.length];
-  if (key === "ArrowUp") return available[(index - 1 + available.length) % available.length];
-  if (key === "Home") return available[0];
-  if (key === "End") return available.at(-1);
+const SURFACE_FOCUSABLE_SELECTOR = "button:not(:disabled), a[href]";
+
+export function focusableMenuElements(container: HTMLElement, selector: string): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(selector)).filter(
+    (element) =>
+      !element.hasAttribute("disabled") &&
+      element.getAttribute("aria-disabled") !== "true" &&
+      element.getClientRects().length > 0,
+  );
+}
+
+function nextListIndex(index: number, length: number, key: string): number | undefined {
+  if (length <= 0) return undefined;
+  if (key === "Home") return 0;
+  if (key === "End") return length - 1;
+  if (key === "ArrowDown") return index < 0 ? 0 : (index + 1) % length;
+  if (key === "ArrowUp") return index < 0 ? length - 1 : (index - 1 + length) % length;
   return undefined;
 }
 
-function handlePopoverInputArrowDown(
-  element: HTMLElement,
+export function navigatePopoverList(
+  container: HTMLElement | undefined,
+  selector: string,
   event: KeyboardEvent,
-  available: readonly HTMLElement[],
-) {
-  if (event.key !== "ArrowDown" || !(event.target instanceof HTMLInputElement)) return;
+  options?: { allowFromInput?: boolean },
+): boolean {
+  if (!container) return false;
+  const items = focusableMenuElements(container, selector);
+  if (!items.length) return false;
+  const fromInput = event.target instanceof HTMLInputElement;
+  if (
+    fromInput &&
+    (!options?.allowFromInput || (event.key !== "ArrowDown" && event.key !== "ArrowUp"))
+  ) {
+    return false;
+  }
+  const index =
+    !fromInput && event.target instanceof HTMLElement ? items.indexOf(event.target) : -1;
+  if (!fromInput && options?.allowFromInput && index < 0) return false;
+  const next = nextListIndex(index, items.length, event.key);
+  if (next === undefined) return false;
   event.preventDefault();
-  const preferred = element.querySelector<HTMLElement>(
-    '[aria-current="true"], [aria-current="page"], [data-popover-option]:not(:disabled)',
-  );
-  const fallback = event.target.hasAttribute("data-popover-search") ? undefined : available[0];
-  (preferred ?? fallback)?.focus({ preventScroll: true });
+  items[next]?.focus({ preventScroll: true });
+  return true;
 }
 
 /**
@@ -69,10 +89,6 @@ export function bindSurfaceLayer(
   },
 ) {
   let disposed = false;
-  const focusableButtons = () =>
-    Array.from(element.querySelectorAll<HTMLElement>("button:not(:disabled), a[href]")).filter(
-      (button) => button.getClientRects().length > 0,
-    );
 
   const unbindLayer = bindLayer(element, {
     contains: (target) =>
@@ -84,17 +100,19 @@ export function bindSurfaceLayer(
   });
 
   const onKeyDown = (event: KeyboardEvent) => {
-    const available = focusableButtons();
-    const index = event.target instanceof HTMLElement ? available.indexOf(event.target) : -1;
-    if (index < 0) {
-      handlePopoverInputArrowDown(element, event, available);
+    if (event.target instanceof HTMLInputElement) {
+      if (event.key !== "ArrowDown") return;
+      event.preventDefault();
+      const preferred = element.querySelector<HTMLElement>(
+        '[aria-current="true"], [aria-current="page"], [data-popover-option]:not(:disabled)',
+      );
+      const fallback = event.target.hasAttribute("data-popover-search")
+        ? undefined
+        : focusableMenuElements(element, SURFACE_FOCUSABLE_SELECTOR)[0];
+      (preferred ?? fallback)?.focus({ preventScroll: true });
       return;
     }
-    const next = nextFocusableButton(available, index, event.key);
-    if (next) {
-      event.preventDefault();
-      next.focus({ preventScroll: true });
-    }
+    navigatePopoverList(element, SURFACE_FOCUSABLE_SELECTOR, event, { allowFromInput: true });
   };
 
   const onFocusOut = () => {
@@ -123,7 +141,7 @@ export function bindSurfaceLayer(
         element.querySelector<HTMLElement>(
           '[aria-current="true"], [aria-current="page"], [aria-pressed="true"]:not(.background-option)',
         ) ??
-        focusableButtons()[0]
+        focusableMenuElements(element, SURFACE_FOCUSABLE_SELECTOR)[0]
       )?.focus({ preventScroll: true });
     });
   }
@@ -134,50 +152,4 @@ export function bindSurfaceLayer(
     element.removeEventListener("keydown", onKeyDown);
     element.removeEventListener("focusout", onFocusOut);
   };
-}
-
-export function focusableMenuElements(container: HTMLElement, selector: string): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(selector)).filter(
-    (element) =>
-      !element.hasAttribute("disabled") &&
-      element.getAttribute("aria-disabled") !== "true" &&
-      element.getClientRects().length > 0,
-  );
-}
-
-function nextMenuOptionIndex(index: number, length: number, key: string): number | undefined {
-  if (length <= 0) return undefined;
-  if (key === "Home") return 0;
-  if (key === "End") return length - 1;
-  if (key === "ArrowDown") return index < 0 ? 0 : (index + 1) % length;
-  if (key === "ArrowUp") return index < 0 ? length - 1 : (index - 1 + length) % length;
-  return undefined;
-}
-
-export function navigatePopoverList(
-  container: HTMLElement | undefined,
-  selector: string,
-  event: KeyboardEvent,
-  options?: { allowFromInput?: boolean },
-): boolean {
-  if (!container || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return false;
-  const items = focusableMenuElements(container, selector);
-  if (!items.length) return false;
-  if (event.target instanceof HTMLInputElement) {
-    if (!options?.allowFromInput || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) {
-      return false;
-    }
-    const next = nextMenuOptionIndex(-1, items.length, event.key);
-    if (next === undefined) return false;
-    event.preventDefault();
-    items[next]?.focus({ preventScroll: true });
-    return true;
-  }
-  const index = event.target instanceof HTMLElement ? items.indexOf(event.target) : -1;
-  if (options?.allowFromInput && index < 0) return false;
-  const next = nextMenuOptionIndex(index, items.length, event.key);
-  if (next === undefined) return false;
-  event.preventDefault();
-  items[next]?.focus({ preventScroll: true });
-  return true;
 }

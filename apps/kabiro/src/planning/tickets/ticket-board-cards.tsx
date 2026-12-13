@@ -1,5 +1,10 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import { type BoardStage, boardStages } from "#domain/interface";
+import {
+  BOARD_STATUS_LABELS,
+  type BoardStage,
+  boardStages,
+  type TicketBoardStatusCode,
+} from "#domain/interface";
 import { epicFamilyIds, type PrerequisiteView } from "#domain/ticket";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
@@ -517,45 +522,52 @@ export function EpicFolderDialog(props: {
 }
 
 export const BOARD_STAGE_KEYS: Readonly<Record<BoardStage, TranslationKey>> = {
-  ideas: "tickets.stageIdeas",
-  requirements: "tickets.stageRequirements",
-  implementation: "tickets.stageImplementation",
-  review: "tickets.stageReview",
+  ideas: "common.ideas",
+  requirements: "common.specs",
+  implementation: "common.building",
+  review: "common.review",
 };
 
-const BOARD_STATUS_KEYS: Readonly<Record<string, TranslationKey>> = {
-  Delivered: "tickets.statusDelivered",
-  Cancelled: "tickets.statusCancelled",
-  Completed: "tickets.statusCompleted",
-  Delivering: "tickets.statusDelivering",
-  Cancelling: "tickets.statusCancelling",
-  "Review needs attention": "tickets.statusReviewNeedsAttention",
-  "Preparing independent review": "tickets.statusPreparingReview",
-  "Independent review": "tickets.statusIndependentReview",
-  "Change starting": "tickets.statusChangeStarting",
-  "Change failed": "tickets.statusChangeFailed",
-  "Needs attention": "tickets.statusNeedsAttention",
-  Implementation: "tickets.statusImplementation",
-  "Implementation paused": "tickets.statusImplementationPaused",
-  Stopped: "tickets.statusStopped",
-  Verified: "tickets.statusVerified",
-  "Verification failed": "tickets.statusVerificationFailed",
-  "Verification running": "tickets.statusVerificationRunning",
-  "Verification starting": "tickets.statusVerificationStarting",
-  "Verification pending": "tickets.statusVerificationPending",
-  Requirements: "tickets.statusRequirements",
-  Idea: "tickets.statusIdea",
+const BOARD_STATUS_CODE_KEYS: Readonly<Record<TicketBoardStatusCode, TranslationKey>> = {
+  delivered: "common.published",
+  cancelled: "common.cancelled",
+  completed: "tickets.statusCompleted",
+  delivering: "common.publishing",
+  cancelling: "tickets.statusCancelling",
+  "review-needs-attention": "tickets.statusReviewNeedsAttention",
+  "preparing-review": "tickets.statusPreparingReview",
+  "independent-review": "tickets.statusIndependentReview",
+  "change-starting": "tickets.statusChangeStarting",
+  "change-failed": "tickets.statusChangeFailed",
+  "needs-attention": "common.actionNeeded",
+  implementation: "common.building",
+  "implementation-paused": "tickets.statusImplementationPaused",
+  stopped: "common.stopped",
+  verified: "tickets.statusVerified",
+  "verification-failed": "tickets.statusVerificationFailed",
+  "verification-running": "tickets.statusVerificationRunning",
+  "verification-starting": "tickets.statusVerificationStarting",
+  "verification-pending": "tickets.statusVerificationPending",
+  requirements: "tickets.statusRequirements",
+  idea: "tickets.statusIdea",
 };
+
+const LEGACY_BOARD_STATUS_KEYS: ReadonlyMap<string, TranslationKey> = new Map(
+  (Object.entries(BOARD_STATUS_LABELS) as [TicketBoardStatusCode, string][]).map(
+    ([code, label]) => [label, BOARD_STATUS_CODE_KEYS[code]],
+  ),
+);
 
 export function formatLocalizedBoardStatus(status: string): string {
-  const key = BOARD_STATUS_KEYS[status];
+  const key =
+    BOARD_STATUS_CODE_KEYS[status as TicketBoardStatusCode] ?? LEGACY_BOARD_STATUS_KEYS.get(status);
   return key ? t(key) : status;
 }
 
 function needsYouCta(item: InboxItem): string {
-  if (item.target === "review" || item.target === "ticket") return t("tickets.ctaReview");
-  if (item.target === "coding") return t("tickets.ctaCheckBuild");
-  return t("tickets.ctaReply");
+  if (item.target === "review" || item.target === "ticket") return t("common.ctaReview");
+  if (item.target === "coding") return t("common.ctaCheckBuild");
+  return t("common.ctaReply");
 }
 
 export function indexNeedsYouByTicketID(

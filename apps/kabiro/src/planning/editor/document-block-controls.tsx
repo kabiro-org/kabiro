@@ -4,7 +4,12 @@ import { createChangeEffect } from "../../app/realtime/reads";
 import { CopyButton } from "../../app/ui/feedback";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
 import { ChoiceSelect } from "../../app/ui/select";
-import type { DocumentBlockState, DocumentEditor, TableCommand } from "./document-model";
+import {
+  type DocumentBlockState,
+  type DocumentEditor,
+  findScrollContainer,
+  type TableCommand,
+} from "./document-model";
 import { codeLanguages } from "./markdown";
 
 const tableActions = [
@@ -17,18 +22,6 @@ const tableActions = [
   ["deleteRow", "tickets.editorTableDeleteRow"],
   ["deleteTable", "tickets.editorTableDelete"],
 ] as const satisfies ReadonlyArray<readonly [TableCommand, TranslationKey]>;
-
-function findScrollContainer(element: HTMLElement): HTMLElement | null {
-  let current = element.parentElement;
-  while (current && current !== document.documentElement) {
-    const style = getComputedStyle(current);
-    if (/(?:auto|scroll|overlay)/.test(`${style.overflowY} ${style.overflowX} ${style.overflow}`)) {
-      return current;
-    }
-    current = current.parentElement;
-  }
-  return null;
-}
 
 export function DocumentBlockControls(props: {
   state: DocumentBlockState | undefined;

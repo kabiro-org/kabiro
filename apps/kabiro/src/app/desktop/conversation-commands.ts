@@ -17,7 +17,7 @@ import {
   sendConversationMessage as commissionConversationMessage,
   getConversation,
   stopConversationTurn,
-} from "../../platform/server-functions/conversations";
+} from "../../platform/server-functions/agents";
 import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
 import { resolvedLocale, t } from "../i18n/client";

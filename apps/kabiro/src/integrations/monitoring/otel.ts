@@ -1,5 +1,4 @@
-import { createHmac } from "node:crypto";
-import type { ProjectAgentRunStepRecord } from "#db/schema";
+import type { ProjectAgentRunStep } from "#domain/project-agents";
 import type { ObservedOtelEdge, ObservedOtelService } from "#domain/system-topology-discovery";
 import { type MonitoringSignal, monitoringDigest } from "./payload";
 
@@ -314,7 +313,7 @@ export type OtelAgentTrace = {
   environment: string | null;
   promptVersion: string | null;
   feedbackScore: number | null;
-  steps: ProjectAgentRunStepRecord[];
+  steps: ProjectAgentRunStep[];
 };
 
 function asRecord(value: unknown): RawRecord | null {
@@ -391,17 +390,6 @@ export function redactOtelText(raw: string): string {
     .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[redacted-email]")
     .replace(/\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){3,6}(?:\s?[A-Z0-9]{1,4})?\b/g, "[redacted-iban]")
     .replace(/(https?:\/\/[^\s?#]+)\?[^\s#]+/gi, "$1?[redacted-query]");
-}
-
-export function deriveDeployOtelToken(input: {
-  signingKey: string;
-  projectId: string;
-  hookId: string;
-  hookVersion: number;
-}): string {
-  return createHmac("sha256", input.signingKey)
-    .update(`kabiro-deploy-otel-v1:${input.projectId}:${input.hookId}:${input.hookVersion}`)
-    .digest("base64url");
 }
 
 function spanDurationMs(span: RawRecord): number {
@@ -575,13 +563,13 @@ function buildTraceSteps(
   spans: readonly ParsedSpan[],
   rootSpanId: string,
   capturePayloads: boolean,
-): ProjectAgentRunStepRecord[] {
+): ProjectAgentRunStep[] {
   return spans
     .filter((s) => s.spanId !== rootSpanId || spans.length === 1)
     .slice(0, 20)
     .map((s) => {
       const op = firstString(s.attrs, "gen_ai.operation.name", "openinference.span.kind") ?? "";
-      const kind: ProjectAgentRunStepRecord["kind"] =
+      const kind: ProjectAgentRunStep["kind"] =
         op === "execute_tool" || op.toLowerCase().includes("tool") || s.attrs["gen_ai.tool.name"]
           ? "tool"
           : op.toLowerCase().includes("workflow")

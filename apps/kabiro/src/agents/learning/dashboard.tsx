@@ -94,7 +94,7 @@ function LearningSummaryStrip(props: {
             <dt>{t("knowledge.learningFlowAdoptedChanges")}</dt>
             <dd>
               {activeCount() > 0
-                ? t("knowledge.learningFlowActiveCount", { count: formatNumber(activeCount()) })
+                ? t("common.chatActivityGroupActive", { count: formatNumber(activeCount()) })
                 : t("knowledge.learningFlowNoneActive")}
             </dd>
           </div>
@@ -237,7 +237,7 @@ function WorkQualitySummaryCard(props: {
             <dd>
               {total("reworkKnown")
                 ? `${formatNumber(total("avoidable"))} / ${formatNumber(total("reworkKnown"))}`
-                : t("knowledge.learningUnknown")}
+                : t("common.unknown")}
               <small> {reworkNote(total("reworkKnown"))}</small>
             </dd>
           </div>

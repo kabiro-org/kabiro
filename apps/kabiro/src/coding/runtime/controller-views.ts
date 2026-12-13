@@ -41,7 +41,60 @@ type ForgeBinding = {
   owner: string;
 };
 
+const VERIFIED_REVISIONS_MAX = 256;
+
 export function createProjectRepositoryReader(forge: ForgeClient, forgeOwner: string) {
+  const verifiedRevisions = new Map<string, Set<string>>();
+  const pendingRevisionChecks = new Map<string, Promise<Set<string>>>();
+
+  async function verifyForgeRevision(
+    repository: ReturnType<typeof forgeRepositoryFromURL>,
+    revision: string,
+  ): Promise<Set<string>> {
+    const key = `${repository.owner}/${repository.name}@${revision}`;
+    const existing = verifiedRevisions.get(key);
+    if (existing) {
+      verifiedRevisions.delete(key);
+      verifiedRevisions.set(key, existing);
+      return existing;
+    }
+    let pending = pendingRevisionChecks.get(key);
+    if (!pending) {
+      pending = (async () => {
+        const entries = await forge.listFiles(repository, revision);
+        const paths = new Set(entries.map((entry) => entry.path));
+        verifiedRevisions.delete(key);
+        verifiedRevisions.set(key, paths);
+        if (verifiedRevisions.size > VERIFIED_REVISIONS_MAX) {
+          const oldest = verifiedRevisions.keys().next().value;
+          if (oldest !== undefined) verifiedRevisions.delete(oldest);
+        }
+        return paths;
+      })().finally(() => {
+        pendingRevisionChecks.delete(key);
+      });
+      pendingRevisionChecks.set(key, pending);
+    }
+    return pending;
+  }
+
+  async function readForgeWorkspaceFile(
+    repositoryURL: string,
+    revision: string,
+    path: string,
+  ): Promise<string | null> {
+    const repository = forgeRepositoryFromURL(
+      repositoryURL,
+      () => new SystemContractError("Project repository URL is invalid"),
+    );
+    if (repository.owner !== forgeOwner) throw new Error("Project Forge owner is not allowed");
+    const content = await forge.getOptionalFile(repository, path, revision);
+    if (content !== null) return content;
+    const files = await verifyForgeRevision(repository, revision);
+    if (files.has(path)) throw new Error(`Declared ${path} is unavailable`);
+    return null;
+  }
+
   async function readWorkspaceFile(
     repositoryURL: string,
     revision: string,
@@ -74,19 +127,7 @@ export function createProjectRepositoryReader(forge: ForgeClient, forgeOwner: st
           ? await readRepositoryFileAtRevision(repositoryURL, revision, path)
           : null;
       } else {
-        const repository = forgeRepositoryFromURL(
-          repositoryURL,
-          () => new SystemContractError("Project repository URL is invalid"),
-        );
-        if (repository.owner !== forgeOwner) throw new Error("Project Forge owner is not allowed");
-        content = await forge.getOptionalFile(repository, path, revision);
-        // A contents 404 can also mean an inaccessible repository or revision.
-        // Confirm absence in its exact tree instead of admitting an unknown read.
-        if (
-          content === null &&
-          (await forge.listFiles(repository, revision)).some((file) => file.path === path)
-        )
-          throw new Error(`Declared ${path} is unavailable`);
+        content = await readForgeWorkspaceFile(repositoryURL, revision, path);
       }
     } catch (cause) {
       throw new SystemContractError(

@@ -39,13 +39,8 @@ export type MonitoringScreen =
       revealed: boolean;
     };
 
-export type MonitoringCommandState =
-  | { kind: "idle"; notice?: string }
-  | { kind: "running"; operation: MonitoringOperation }
-  | { kind: "failed"; message: string; retryable?: MonitoringOperation };
-
 const incidentStateKeys: Record<MonitoringView["incidents"][number]["state"], TranslationKey> = {
-  queued: "settingsOps.monitoringIncidentQueued",
+  queued: "settingsOps.releaseStatePending",
   diagnosing: "settingsOps.monitoringIncidentDiagnosing",
   prepared: "settingsOps.monitoringIncidentPrepared",
   "insufficient-context": "settingsOps.monitoringIncidentInsufficientContext",

@@ -5,6 +5,7 @@ import { inject, injectable, optional } from "@theia/core/shared/inversify";
 import { FileNavigatorContribution } from "@theia/navigator/lib/browser/navigator-contribution";
 import {
   type KabiroRuntimeReference,
+  type KabiroRuntimeState,
   kabiroProcessActionPath,
   kabiroRuntimeContext,
   kabiroRuntimePath,
@@ -50,6 +51,82 @@ export function processLabel(process: Pick<RuntimeProcess, "name" | "label">) {
         ? "Primary app"
         : process.name.replace(/^app-/, "").replaceAll("-", " "))
   );
+}
+
+export function computeLifecycleAction(state: KabiroRuntimeState, canWrite: boolean) {
+  const checking =
+    state.state === "pause-uncertain" ||
+    (["pausing", "resuming"].includes(state.state) && Boolean(state.failure));
+  const pending = !checking && ["pausing", "resuming"].includes(state.state);
+  const label = checking
+    ? state.state === "pause-uncertain"
+      ? "Check Pause status"
+      : "Check compute status"
+    : state.state === "pausing"
+      ? "Pausing workspace…"
+      : state.state === "resuming"
+        ? "Resuming workspace…"
+        : state.state === "failed"
+          ? "Retry workspace"
+          : state.state === "paused"
+            ? "Resume workspace"
+            : "Start workspace";
+  return {
+    checking,
+    pending,
+    label,
+    icon: checking ? "sync" : "play",
+    disabled: pending || (label !== "Check compute status" && !canWrite),
+    run: () =>
+      void (checking
+        ? state.state === "pause-uncertain"
+          ? kabiroRuntimeContext.pause()
+          : kabiroRuntimeContext.observe()
+        : kabiroRuntimeContext.prepare()),
+  };
+}
+
+export function mountFloatingMenu(
+  menu: HTMLElement,
+  position: { anchor: HTMLElement | null } | { x: number; y: number },
+  onClose: () => void,
+): HTMLElement {
+  document.body.append(menu);
+  const menuRect = menu.getBoundingClientRect();
+  let left: number;
+  let top: number;
+  let anchor: HTMLElement | null = null;
+  if ("anchor" in position) {
+    anchor = position.anchor;
+    const anchorRect = anchor?.getBoundingClientRect();
+    left = Math.max(8, Math.min(anchorRect?.left ?? 8, window.innerWidth - menuRect.width - 8));
+    top = Math.max(8, (anchorRect?.top ?? window.innerHeight - 28) - menuRect.height - 6);
+  } else {
+    left = Math.max(8, Math.min(position.x, window.innerWidth - menuRect.width - 8));
+    top = Math.max(8, Math.min(position.y, window.innerHeight - menuRect.height - 8));
+  }
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+
+  const dismiss = (event: Event) => {
+    if (event instanceof KeyboardEvent && event.key !== "Escape") return;
+    if (
+      event.target instanceof Node &&
+      (menu.contains(event.target) || anchor?.contains(event.target))
+    )
+      return;
+    onClose();
+  };
+  window.addEventListener("pointerdown", dismiss, true);
+  window.addEventListener("keydown", dismiss, true);
+  menu.dataset.dismissBound = "true";
+  const originalRemove = menu.remove.bind(menu);
+  menu.remove = () => {
+    window.removeEventListener("pointerdown", dismiss, true);
+    window.removeEventListener("keydown", dismiss, true);
+    originalRemove();
+  };
+  return menu;
 }
 
 function stateLabel(process: RuntimeProcess) {
@@ -588,37 +665,10 @@ export class KabiroRuntimeWidget extends BaseWidget {
         state.state,
       )
     ) {
-      const checking =
-        state.state === "pause-uncertain" ||
-        (["pausing", "resuming"].includes(state.state) && Boolean(state.failure));
-      const label = checking
-        ? state.state === "pause-uncertain"
-          ? "Check Pause"
-          : "Check compute status"
-        : state.state === "pausing"
-          ? "Pausing workspace…"
-          : state.state === "resuming"
-            ? "Resuming workspace…"
-            : state.state === "failed"
-              ? "Retry workspace"
-              : state.state === "paused"
-                ? "Resume workspace"
-                : "Start workspace";
-      const pending = !checking && ["pausing", "resuming"].includes(state.state);
-      const start = textButton(
-        label,
-        () =>
-          void (checking
-            ? state.state === "pause-uncertain"
-              ? kabiroRuntimeContext.pause()
-              : kabiroRuntimeContext.observe()
-            : kabiroRuntimeContext.prepare()),
-        "compute-lifecycle",
-      );
-      start.disabled =
-        pending ||
-        (label !== "Check compute status" && !kabiroWriteContext.allows(state.workspaceID));
-      start.setAttribute("aria-busy", String(pending));
+      const action = computeLifecycleAction(state, kabiroWriteContext.allows(state.workspaceID));
+      const start = textButton(action.label, action.run, "compute-lifecycle");
+      start.disabled = action.disabled;
+      start.setAttribute("aria-busy", String(action.pending));
       this.#statusBanner.append(start);
       this.#statusBanner.hidden = false;
     }
@@ -664,43 +714,6 @@ export class KabiroRuntimeWidget extends BaseWidget {
         left.append(title);
       }
     }
-
-    // Compact switcher shown only when sidebar collapses on narrow widths (< 640px).
-    const compactSwitcher = document.createElement("select");
-    compactSwitcher.className = "kabiro-console-compact-select";
-    compactSwitcher.setAttribute("aria-label", "Switch terminal or service");
-    const currentSelection = this.#selection;
-    for (const process of this.#processes) {
-      const option = document.createElement("option");
-      option.value = `service:${process.name}`;
-      option.textContent = `${processLabel(process)} · ${stateLabel(process)}`;
-      option.selected =
-        currentSelection.kind === "service" && currentSelection.name === process.name;
-      compactSwitcher.append(option);
-    }
-    for (const terminal of this.#terminals) {
-      const option = document.createElement("option");
-      option.value = `terminal:${terminal.id}`;
-      option.textContent = `>_ ${terminal.name}`;
-      option.selected = currentSelection.kind === "terminal" && currentSelection.id === terminal.id;
-      compactSwitcher.append(option);
-    }
-    compactSwitcher.addEventListener("change", () => {
-      const value = compactSwitcher.value;
-      if (value.startsWith("service:")) {
-        this.#selection = { kind: "service", name: value.slice("service:".length) };
-        this.#render();
-      } else if (value.startsWith("terminal:")) {
-        const id = value.slice("terminal:".length);
-        this.#selection = { kind: "terminal", id };
-        this.#saveTerminals();
-        this.#render();
-        const view = this.#views.get(id);
-        view?.reconnect();
-        view?.focus();
-      }
-    });
-    if (compactSwitcher.options.length > 0) left.append(compactSwitcher);
 
     const actions = document.createElement("div");
     actions.className = "kabiro-console-header-actions";
@@ -1069,26 +1082,7 @@ export class KabiroRuntimeWidget extends BaseWidget {
       this.#render();
     });
 
-    document.body.append(menu);
-    const rect = menu.getBoundingClientRect();
-    menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))}px`;
-    menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - rect.height - 8))}px`;
-    this.#contextMenu = menu;
-
-    const dismiss = (event: Event) => {
-      if (event instanceof KeyboardEvent && event.key !== "Escape") return;
-      if (event.target instanceof Node && menu.contains(event.target)) return;
-      this.#closeContextMenu();
-    };
-    window.addEventListener("pointerdown", dismiss, true);
-    window.addEventListener("keydown", dismiss, true);
-    menu.dataset.dismissBound = "true";
-    const originalRemove = menu.remove.bind(menu);
-    menu.remove = () => {
-      window.removeEventListener("pointerdown", dismiss, true);
-      window.removeEventListener("keydown", dismiss, true);
-      originalRemove();
-    };
+    this.#contextMenu = mountFloatingMenu(menu, { x, y }, () => this.#closeContextMenu());
   }
 
   #closeContextMenu() {

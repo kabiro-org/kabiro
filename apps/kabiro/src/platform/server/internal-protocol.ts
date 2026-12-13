@@ -17,7 +17,6 @@ type InternalServices = Pick<
   | "releaseController"
   | "runtimeBootstrapEndpoint"
   | "runtimeEnvironmentByActorEndpoint"
-  | "runtimeEnvironmentEndpoint"
   | "kabiroOrigin"
 > & {
   forgeConfig?: KabiroApplication["forgeConfig"];
@@ -35,7 +34,6 @@ export function createInternalProtocol(services: InternalServices) {
     releaseController,
     runtimeBootstrapEndpoint,
     runtimeEnvironmentByActorEndpoint,
-    runtimeEnvironmentEndpoint,
     kabiroOrigin,
   } = services;
 
@@ -88,8 +86,6 @@ export function createInternalProtocol(services: InternalServices) {
     if (pathname === "/internal/runtime-bootstrap") return runtimeBootstrapEndpoint(request);
     if (pathname === "/internal/runtime-environment/by-actor")
       return runtimeEnvironmentByActorEndpoint(request);
-    const runtimeEnvironment = pathname.match(/^\/internal\/runtime-environment\/([0-9a-f-]{36})$/);
-    if (runtimeEnvironment?.[1]) return runtimeEnvironmentEndpoint(request, runtimeEnvironment[1]);
     const browserTool = pathname.match(/^\/internal\/build-browser\/([0-9a-f-]+)\/([0-9a-f-]+)$/);
     if (browserTool?.[1] && browserTool[2])
       return buildBrowserEndpoint(request, { attemptID: browserTool[1], turnID: browserTool[2] });

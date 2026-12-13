@@ -97,7 +97,7 @@ func TestNativeSkillsCommandCancellationReapsInstaller(t *testing.T) {
 }
 
 func TestNativeSkillsOutputIsBounded(t *testing.T) {
-	var output nativeSkillsOutput
+	output := newNativeSkillsOutput()
 	for range 10 {
 		if count, err := output.Write([]byte(strings.Repeat("x", 3000))); count != 3000 || err != nil {
 			t.Fatalf("output was not drained: %d, %v", count, err)

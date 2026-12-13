@@ -10,23 +10,17 @@ import { z } from "zod";
 import { type MCPDefinition, mcpReviewInput } from "#domain/skills-and-mcp";
 import { generateProjectResponse } from "../../agents/orchestrator/adapter";
 import { scanRepositoryAdoption, validateAdoptionFiles } from "../../platform/setup/configuration";
+import { createSettingsAction } from "../../shared/settings-action";
 import { canonicalMCPJSON, mcpDigest } from "./controller-library";
 import { createExternalKabiroMCP } from "./external";
 import {
   activeMCPDraft,
   applyMCPConnectResult,
-  beginMCPLoad,
   createMCPNavigation,
-  finishMCPLoad,
-  finishMCPMutation,
-  initialMCPActivity,
   initialMCPDetailInteraction,
   initialMCPDraftState,
-  isMCPBusy,
-  isMCPLoading,
   type MCPEntry,
   mcpAuthorizationUrl,
-  mcpStatusText,
   openMCPDraft,
   patchMCPDraftContent,
   patchMCPDraftScope,
@@ -251,7 +245,6 @@ describe("MCP planning, sources, network egress, canonical digests, and OAuth ca
             id: crypto.randomUUID(),
             revision: 1,
             digest: "a".repeat(64),
-            published: true,
             content: {
               key: "payload-override",
               name: "Payload override",
@@ -589,7 +582,7 @@ describe("remote MCP cancellation", () => {
 });
 
 describe("MCP library state and navigation", () => {
-  test("draft save idempotency, OAuth detail sync, activity transitions, and setup navigation isolation", () => {
+  test("draft save idempotency, OAuth detail sync, activity transitions, and setup navigation isolation", async () => {
     const def: MCPDefinition = {
       name: "Sentry",
       description: "Read issues",
@@ -663,27 +656,20 @@ describe("MCP library state and navigation", () => {
     ).toBe(true);
     expect(mcpReviewInput.safeParse({ expectedVersion: 1, tools: [] }).success).toBe(false);
 
-    const idle = initialMCPActivity();
-    expect(beginMCPLoad(idle, true)).toBe(idle);
-    const loading = beginMCPLoad(idle, false);
-    expect(isMCPLoading(loading)).toBe(true);
-    expect(mcpStatusText(loading)).toBe("Loading connections…");
-    expect(finishMCPLoad(loading, false).kind).toBe("idle");
-    const mutating = {
-      kind: "mutating" as const,
-      refreshing: false,
-      message: "Saved",
-      error: "",
-      readError: "",
-    };
-    expect(isMCPBusy(mutating)).toBe(true);
-    const refreshing = beginMCPLoad(mutating, false);
-    expect(isMCPLoading(refreshing)).toBe(true);
-    expect(finishMCPMutation(finishMCPLoad(refreshing, false))).toEqual({
-      kind: "idle",
-      message: "Saved",
-      error: "",
-      readError: "",
+    await createRoot(async (dispose) => {
+      const action = createSettingsAction({ fallbackError: "Fallback" });
+      expect(action.busy()).toBe(false);
+      await action.run(async () => {}, { notice: "Saved" });
+      expect(action.notice()).toBe("Saved");
+      expect(action.error()).toBe("");
+      await action.run(async () => {
+        throw new Error("boom");
+      });
+      expect(action.error()).toBe("boom");
+      expect(action.notice()).toBe("");
+      action.reset();
+      expect(action.error()).toBe("");
+      dispose();
     });
 
     createRoot((dispose) => {

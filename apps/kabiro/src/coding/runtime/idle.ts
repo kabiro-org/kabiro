@@ -10,8 +10,10 @@ import {
   isNull,
   lt,
   ne,
+  not,
   notExists,
   or,
+  type SQL,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
@@ -118,7 +120,105 @@ export function rankIdlePreemptionCandidates<T extends IdlePreemptionCandidate>(
     });
 }
 
-function idlePreemptionPredicate(db: Database["db"] | ReturnType<typeof drizzleTransaction>) {
+type IdleDB = Database["db"] | ReturnType<typeof drizzleTransaction>;
+
+export function createExponentialBackoffMap(options?: {
+  baseMS?: number;
+  maxMS?: number;
+  now?: () => number;
+}) {
+  const baseMS = options?.baseMS ?? 30_000;
+  const maxMS = options?.maxMS ?? 600_000;
+  const now = options?.now ?? (() => Date.now());
+  const entries = new Map<string, { attempts: number; retryAt: number }>();
+  return {
+    isBlocked: (id: string, at = now()) => {
+      const entry = entries.get(id);
+      return entry !== undefined && at < entry.retryAt;
+    },
+    blockedIDs: (at = now()) =>
+      [...entries].filter(([, entry]) => entry.retryAt > at).map(([id]) => id),
+    recordFailure(id: string) {
+      const attempts = (entries.get(id)?.attempts ?? 0) + 1;
+      const delayMS = Math.min(maxMS, baseMS * 2 ** Math.min(attempts - 1, 5));
+      entries.set(id, { attempts, retryAt: now() + delayMS });
+    },
+    clear(id: string) {
+      entries.delete(id);
+    },
+    prune(keep: (id: string, retryAt: number) => boolean) {
+      for (const [id, entry] of entries) {
+        if (!keep(id, entry.retryAt)) entries.delete(id);
+      }
+    },
+  };
+}
+
+function activeTurnExists(db: IdleDB) {
+  return exists(
+    db
+      .select({ id: agentTurn.id })
+      .from(agentTurn)
+      .where(
+        and(
+          eq(agentTurn.changeId, runtimeAttempt.changeId),
+          inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
+        ),
+      ),
+  );
+}
+
+function activeChangeSessionExists(db: IdleDB, includeSessionAttempt = false) {
+  return exists(
+    db
+      .select({ id: change.id })
+      .from(change)
+      .where(
+        and(
+          includeSessionAttempt
+            ? or(
+                eq(change.id, runtimeAttempt.changeId),
+                eq(change.sessionRuntimeAttemptId, runtimeAttempt.id),
+              )
+            : eq(change.id, runtimeAttempt.changeId),
+          or(
+            inArray(change.sessionState, ["starting", "working"]),
+            eq(change.sessionStopPending, true),
+          ),
+        ),
+      ),
+  );
+}
+
+function activeVerificationExists(db: IdleDB, extra?: SQL) {
+  const activeStates = inArray(verification.state, ["pending", "runner-starting", "running"]);
+  return exists(
+    db
+      .select({ id: verification.id })
+      .from(verification)
+      .where(
+        and(
+          eq(verification.changeId, runtimeAttempt.changeId),
+          extra ? or(activeStates, extra) : activeStates,
+        ),
+      ),
+  );
+}
+
+async function restorePausingAttempt(database: Database, attemptID: string): Promise<boolean> {
+  const restored = await database.db
+    .update(runtimeAttempt)
+    .set({ state: "ready", failure: null, updatedAt: expression`now()` })
+    .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.state, "pausing")))
+    .returning({ id: runtimeAttempt.id });
+  if (restored.length > 0) {
+    await notifyRuntimeAttemptById(database.db, attemptID);
+    return true;
+  }
+  return false;
+}
+
+function idlePreemptionPredicate(db: IdleDB) {
   return or(
     // Tier 1: Idle personal workspace (no active workspace_coding_session prompt in flight)
     and(
@@ -170,45 +270,9 @@ function idlePreemptionPredicate(db: Database["db"] | ReturnType<typeof drizzleT
     // Tier 3: Idle ticket workspace (no active agent_turn, change session, verification, or candidate_review)
     and(
       eq(developmentWorkspace.kind, "ticket"),
-      notExists(
-        db
-          .select({ id: agentTurn.id })
-          .from(agentTurn)
-          .where(
-            and(
-              eq(agentTurn.changeId, runtimeAttempt.changeId),
-              inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
-            ),
-          ),
-      ),
-      notExists(
-        db
-          .select({ id: change.id })
-          .from(change)
-          .where(
-            and(
-              or(
-                eq(change.id, runtimeAttempt.changeId),
-                eq(change.sessionRuntimeAttemptId, runtimeAttempt.id),
-              ),
-              or(
-                inArray(change.sessionState, ["starting", "working"]),
-                eq(change.sessionStopPending, true),
-              ),
-            ),
-          ),
-      ),
-      notExists(
-        db
-          .select({ id: verification.id })
-          .from(verification)
-          .where(
-            and(
-              eq(verification.changeId, runtimeAttempt.changeId),
-              inArray(verification.state, ["pending", "runner-starting", "running"]),
-            ),
-          ),
-      ),
+      not(activeTurnExists(db)),
+      not(activeChangeSessionExists(db, true)),
+      not(activeVerificationExists(db)),
       notExists(
         db
           .select({ id: candidateReview.id })
@@ -265,7 +329,10 @@ type CapacityPreemptionHub = Pick<RuntimeHub, "claimIdle" | "releaseIdle"> &
   Partial<Pick<RuntimeHub, "connected">>;
 
 export type CapacityPreemptionController = {
-  pause(attemptID: string): Promise<unknown>;
+  pause(
+    attemptID: string,
+    options?: { durability?: "asynchronous" | "synchronous" },
+  ): Promise<unknown>;
 };
 
 export type CapacityPreemptionOptions = {
@@ -435,17 +502,12 @@ export async function preemptIdleAttemptForCapacity(
 
     const wasConnected = hub?.connected ? hub.connected(candidate.id) : false;
     try {
-      await controller.pause(candidate.id);
+      await controller.pause(candidate.id, { durability: "asynchronous" });
       return true;
     } catch (cause) {
       try {
         if (wasConnected && hub?.connected?.(candidate.id)) {
-          const restored = await database.db
-            .update(runtimeAttempt)
-            .set({ state: "ready", failure: null, updatedAt: expression`now()` })
-            .where(and(eq(runtimeAttempt.id, candidate.id), eq(runtimeAttempt.state, "pausing")))
-            .returning({ id: runtimeAttempt.id });
-          if (restored.length > 0) await notifyRuntimeAttemptById(database.db, candidate.id);
+          await restorePausingAttempt(database, candidate.id);
         }
       } finally {
         if (claimResult.claimed) hub?.releaseIdle(candidate.id);
@@ -459,7 +521,8 @@ export async function preemptIdleAttemptForCapacity(
 // Activity stays in memory. Restart starts a new grace; it never stores user heartbeats.
 export function createIdleCompute(
   database: Database,
-  hub: Pick<RuntimeHub, "claimIdle" | "releaseIdle"> & Partial<Pick<RuntimeHub, "connected">>,
+  hub: Pick<RuntimeHub, "claimIdle" | "releaseIdle"> &
+    Partial<Pick<RuntimeHub, "connected" | "isIdleCandidate">>,
   runtimes: {
     pause(attemptID: string): Promise<unknown>;
     recoverAttempt?(attemptID: string): Promise<unknown>;
@@ -467,11 +530,11 @@ export function createIdleCompute(
   idleMS = executionIdleMS(process.env),
   quietMS = Math.min(executionQuietMS(process.env), idleMS),
   reviewMS = executionReviewMS(process.env),
-  onSweep?: () => Promise<void>,
+  onSweep?: () => Promise<unknown>,
 ) {
   const verificationRuntime = alias(runtimeAttempt, "verification_runtime");
-  const stalledPauseBackoff = new Map<string, { attempts: number; retryAt: number }>();
-  let running: Promise<void> | null = null;
+  const stalledPauseBackoff = createExponentialBackoffMap();
+  let running: Promise<boolean> | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
   let closed = false;
   let after: string | null = null;
@@ -512,36 +575,8 @@ export function createIdleCompute(
           const [work] = await db
             .select({
               active: expression<boolean>`${or(
-                exists(
-                  db
-                    .select({ id: agentTurn.id })
-                    .from(agentTurn)
-                    .where(
-                      and(
-                        eq(agentTurn.changeId, runtimeAttempt.changeId),
-                        inArray(agentTurn.state, [
-                          "pending",
-                          "dispatching",
-                          "running",
-                          "uncertain",
-                        ]),
-                      ),
-                    ),
-                ),
-                exists(
-                  db
-                    .select({ changeID: change.id })
-                    .from(change)
-                    .where(
-                      and(
-                        eq(change.id, runtimeAttempt.changeId),
-                        or(
-                          inArray(change.sessionState, ["starting", "working"]),
-                          change.sessionStopPending,
-                        ),
-                      ),
-                    ),
-                ),
+                activeTurnExists(db),
+                activeChangeSessionExists(db),
               )}`,
               verificationWaiting: expression<boolean>`${exists(
                 db
@@ -563,22 +598,12 @@ export function createIdleCompute(
               reviewing: expression<boolean>`${and(
                 expression`${reviewMS} > 0`,
                 or(
-                  exists(
-                    db
-                      .select({ id: verification.id })
-                      .from(verification)
-                      .where(
-                        and(
-                          eq(verification.changeId, runtimeAttempt.changeId),
-                          or(
-                            inArray(verification.state, ["pending", "runner-starting", "running"]),
-                            gt(
-                              verification.updatedAt,
-                              expression`now() - make_interval(secs => ${reviewMS / 1000})`,
-                            ),
-                          ),
-                        ),
-                      ),
+                  activeVerificationExists(
+                    db,
+                    gt(
+                      verification.updatedAt,
+                      expression`now() - make_interval(secs => ${reviewMS / 1000})`,
+                    ),
                   ),
                   exists(
                     db
@@ -633,25 +658,21 @@ export function createIdleCompute(
     // otherwise leave state = 'pausing' so recovery can finish the pause.
     const revoked = hub.connected ? !hub.connected(attemptID) : true;
     if (revoked) return;
-    const restored = await database.db
-      .update(runtimeAttempt)
-      .set({ state: "ready", failure: null, updatedAt: expression`now()` })
-      .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.state, "pausing")))
-      .returning({ id: runtimeAttempt.id });
-    if (restored.length > 0) {
-      hub.releaseIdle(attemptID);
-      await notifyRuntimeAttemptById(database.db, attemptID);
-    }
+    if (await restorePausingAttempt(database, attemptID)) hub.releaseIdle(attemptID);
   }
 
-  async function pauseIdleCandidate(attempt: IdleCandidate) {
+  async function pauseIdleCandidate(attempt: IdleCandidate): Promise<boolean> {
+    if (hub.isIdleCandidate && !hub.isIdleCandidate(attempt.id, idleMS, quietMS)) {
+      return false;
+    }
     const { claimed, recorded } = await recordIdlePause(attempt);
     if (!recorded) {
       if (claimed) hub.releaseIdle(attempt.id);
-      return;
+      return false;
     }
     try {
       await runtimes.pause(attempt.id);
+      return true;
     } catch (cause) {
       await rollbackUnconfirmedPause(attempt.id);
       throw cause;
@@ -671,7 +692,9 @@ export function createIdleCompute(
     return probe.acquired && probe.value;
   }
 
-  async function reconcileStalledPauses(recordError: (label: string, cause: unknown) => void) {
+  async function reconcileStalledPauses(
+    recordError: (label: string, cause: unknown) => void,
+  ): Promise<boolean> {
     // Finish interrupted workspace/staging pauses (e.g. control-plane restart mid-checkpoint)
     // that rollbackUnconfirmedPause intentionally left in 'pausing'. Use a 3-minute
     // grace window (above legitimate ~50s gVisor checkpoints), non-blocking try-lock
@@ -695,30 +718,56 @@ export function createIdleCompute(
       .orderBy(asc(runtimeAttempt.updatedAt))
       .limit(16);
     const activeIDs = new Set(stalled.map((item) => item.id));
-    for (const id of stalledPauseBackoff.keys()) {
-      if (!activeIDs.has(id)) stalledPauseBackoff.delete(id);
-    }
+    stalledPauseBackoff.prune((id) => activeIDs.has(id));
     const now = Date.now();
+    let worked = false;
     for (const attempt of stalled) {
-      if (closed) return;
-      const prior = stalledPauseBackoff.get(attempt.id);
-      if (prior && now < prior.retryAt) continue;
+      if (closed) return worked;
+      if (stalledPauseBackoff.isBlocked(attempt.id, now)) continue;
       if (!(await isAttemptStillStalled(attempt.id, attempt.ownerID))) continue;
+      worked = true;
       try {
         if (runtimes.recoverAttempt) await runtimes.recoverAttempt(attempt.id);
         else await runtimes.pause(attempt.id);
-        stalledPauseBackoff.delete(attempt.id);
+        stalledPauseBackoff.clear(attempt.id);
       } catch (cause) {
-        const attempts = (prior?.attempts ?? 0) + 1;
-        const delayMS = Math.min(30_000 * 2 ** Math.min(attempts - 1, 5), 600_000);
-        stalledPauseBackoff.set(attempt.id, { attempts, retryAt: Date.now() + delayMS });
+        stalledPauseBackoff.recordFailure(attempt.id);
         recordError("Interrupted pause reconciliation failed", cause);
       }
     }
+    return worked;
   }
 
-  async function reconcile() {
-    if (!idleMS || closed) return;
+  async function pauseIdleCandidates(
+    candidates: readonly IdleCandidate[],
+    recordError: (label: string, cause: unknown) => void,
+  ): Promise<boolean> {
+    let worked = false;
+    for (const attempt of candidates) {
+      if (closed) return worked;
+      try {
+        if (await pauseIdleCandidate(attempt)) worked = true;
+      } catch (cause) {
+        recordError("Idle compute candidate failed", cause);
+      }
+    }
+    return worked;
+  }
+
+  async function runOptionalSweep(
+    recordError: (label: string, cause: unknown) => void,
+  ): Promise<boolean> {
+    if (!onSweep || closed) return false;
+    try {
+      return (await onSweep()) === true;
+    } catch (cause) {
+      recordError("Periodic compute cleanup sweep failed", cause);
+      return false;
+    }
+  }
+
+  async function reconcile(): Promise<boolean> {
+    if (!idleMS || closed) return false;
     const candidates = await database.db
       .select({
         id: runtimeAttempt.id,
@@ -746,25 +795,13 @@ export function createIdleCompute(
         firstError = cause;
       }
     };
-    for (const attempt of candidates) {
-      if (closed) return;
-      try {
-        await pauseIdleCandidate(attempt);
-      } catch (cause) {
-        recordError("Idle compute candidate failed", cause);
-      }
-    }
-    await reconcileStalledPauses(recordError);
-    if (onSweep && !closed) {
-      try {
-        await onSweep();
-      } catch (cause) {
-        recordError("Periodic compute cleanup sweep failed", cause);
-      }
-    }
+    const pausedAny = await pauseIdleCandidates(candidates, recordError);
+    const stalledAny = closed ? false : await reconcileStalledPauses(recordError);
+    const sweepAny = await runOptionalSweep(recordError);
     if (hasError) throw firstError;
+    return pausedAny || stalledAny || sweepAny;
   }
-  function sweep() {
+  function sweep(): Promise<boolean> {
     if (running) return running;
     running = reconcile().finally(() => {
       running = null;

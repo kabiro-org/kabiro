@@ -50,24 +50,20 @@ export function createConversationService(options: {
     return fn();
   };
   return {
-    get: (userID: string, projectID: string, input: z.output<typeof conversationReadInput>) =>
-      withProject(userID, projectID, async () =>
-        dto(await controller.get(projectID, input.ticketId, userID, input.contextId, input.space)),
-      ),
-    newConversation: (
+    get: async (userID: string, projectID: string, input: z.output<typeof conversationReadInput>) =>
+      dto(await controller.get(projectID, input.ticketId, userID, input.contextId, input.space)),
+    newConversation: async (
       userID: string,
       projectID: string,
       input: z.output<typeof newConversationInput>,
     ) =>
-      withProject(userID, projectID, async () =>
-        required(
-          await controller.newConversation(
-            projectID,
-            input.ticketId,
-            userID,
-            input.commandId,
-            input.space,
-          ),
+      required(
+        await controller.newConversation(
+          projectID,
+          input.ticketId,
+          userID,
+          input.commandId,
+          input.space,
         ),
       ),
     message: (
@@ -121,24 +117,22 @@ export function createConversationService(options: {
           signal,
         ),
       ),
-    answer: (
+    answer: async (
       userID: string,
       projectID: string,
       input: z.output<typeof interviewAnswerCommandInput>,
     ) =>
-      withProject(userID, projectID, async () =>
-        required(
-          await controller.answer(
-            projectID,
-            input.ticketId,
-            input.questionEntryId,
-            input.answer,
-            userID,
-            input.commandId,
-            input.contextId,
-            input.space,
-            input.locale,
-          ),
+      required(
+        await controller.answer(
+          projectID,
+          input.ticketId,
+          input.questionEntryId,
+          input.answer,
+          userID,
+          input.commandId,
+          input.contextId,
+          input.space,
+          input.locale,
         ),
       ),
     confirmEpic: (
@@ -146,21 +140,20 @@ export function createConversationService(options: {
       projectID: string,
       entryID: string,
       input: z.output<typeof confirmEpicProposalInput>,
+    ) => controller.confirmEpic(projectID, entryID, userID, input),
+    stop: async (
+      userID: string,
+      projectID: string,
+      input: z.output<typeof conversationStopInput>,
     ) =>
-      withProject(userID, projectID, () =>
-        controller.confirmEpic(projectID, entryID, userID, input),
-      ),
-    stop: (userID: string, projectID: string, input: z.output<typeof conversationStopInput>) =>
-      withProject(userID, projectID, async () =>
-        required(
-          await controller.stop(
-            projectID,
-            input.turnId,
-            input.ticketId,
-            input.contextId,
-            userID,
-            input.space,
-          ),
+      required(
+        await controller.stop(
+          projectID,
+          input.turnId,
+          input.ticketId,
+          input.contextId,
+          userID,
+          input.space,
         ),
       ),
   };

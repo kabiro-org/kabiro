@@ -241,7 +241,7 @@ const formatMessageTime = (value: string) =>
 
 function feedbackThreadStatus(item: ReviewFeedback): string | undefined {
   if (item.state === "implemented") return t("workspace.feedbackStatusReadyToRecheck");
-  if (item.state === "resolved") return t("workspace.feedbackStatusResolved");
+  if (item.state === "resolved") return t("common.resolved");
   if (item.correctionState === "running") return t("workspace.feedbackStatusRevisionRunning");
   if (item.correctionState === "sent") return t("workspace.feedbackStatusRevisionSent");
   if (item.correctionState === "retry") return t("workspace.feedbackStatusRevisionRetry");

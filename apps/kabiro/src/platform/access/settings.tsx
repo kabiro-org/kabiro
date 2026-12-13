@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { Checkbox } from "../../app/ui/checkbox";
@@ -6,7 +6,7 @@ import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import { Menu, MenuContent, MenuItem, MenuItemIcon, MenuTrigger } from "../../app/ui/menu";
 import { ChoiceSelect } from "../../app/ui/select";
-import { plainErrorMessage } from "../../shared/command-error";
+import { createSettingsAction } from "../../shared/settings-action";
 import {
   createAccount,
   endAccountSessions,
@@ -16,7 +16,7 @@ import {
   removeProjectMember,
   saveProjectMember,
   setAccountAccess,
-} from "../server-functions/access";
+} from "../server-functions/platform";
 import { type ServerValue, serverCall } from "../server-functions/result";
 import { memberInput } from "./commands";
 import { FreshAuthentication } from "./fresh-authentication";
@@ -127,9 +127,7 @@ export function AccessSettings(props: {
   const companySignIn = () => query.data()?.companySignIn ?? false;
   const loaded = () => query.data() !== undefined;
   const [pendingManagement, setPendingManagement] = createSignal<Record<string, boolean>>({});
-  const [mutating, setMutating] = createSignal(false);
-  const [actionError, setActionError] = createSignal("");
-  const [notice, setNotice] = createSignal("");
+  const action = createSettingsAction({ fallbackError: t("settingsCore.accessUpdateFailed") });
   const [removing, setRemoving] = createSignal<string>();
   const [addAccountOpen, setAddAccountOpen] = createSignal(false);
   const [addMemberOpen, setAddMemberOpen] = createSignal(false);
@@ -138,30 +136,16 @@ export function AccessSettings(props: {
     id: string;
     kind: "disable" | "sessions";
   }>();
-  const busy = () => mutating() || query.loading();
-  const error = () => actionError() || query.error();
-  let disposed = false;
-  onCleanup(() => {
-    disposed = true;
-  });
+  const busy = () => action.busy() || query.loading();
+  const error = () => action.error() || query.error();
+  const notice = action.notice;
+  const setActionError = (message: string) =>
+    message ? action.setError(message) : action.clearError();
+  const setNotice = action.setNotice;
 
   async function act(operation: () => Promise<void>) {
     if (busy()) return;
-    setMutating(true);
-    setActionError("");
-    setNotice("");
-    try {
-      await operation();
-    } catch (cause) {
-      if (!disposed)
-        setActionError(
-          cause instanceof Error
-            ? plainErrorMessage(cause.message)
-            : t("settingsCore.accessUpdateFailed"),
-        );
-    } finally {
-      if (!disposed) setMutating(false);
-    }
+    await action.run(operation);
   }
   async function addAccount(form: HTMLFormElement) {
     const data = new FormData(form);
@@ -176,27 +160,27 @@ export function AccessSettings(props: {
         ],
       }),
     );
-    if (disposed) return;
+    if (action.disposed()) return;
     form.reset();
     setAddAccountOpen(false);
     await query.reload();
-    if (!disposed && !query.error()) setNotice(t("settingsCore.accessAccountCreated"));
+    if (!action.disposed() && !query.error()) setNotice(t("settingsCore.accessAccountCreated"));
   }
   async function setMember(email: string, role: Member["role"], manageProject = false) {
     const projectID = props.project?.id;
     if (!projectID) return;
     await serverCall(saveProjectMember({ data: [projectID, { email, role, manageProject }] }));
     await query.reload();
-    if (!disposed && !query.error()) setNotice(t("settingsCore.accessProjectSaved"));
+    if (!action.disposed() && !query.error()) setNotice(t("settingsCore.accessProjectSaved"));
   }
   async function removeMember(member: Member) {
     const projectID = props.project?.id;
     if (!projectID) return;
     await serverCall(removeProjectMember({ data: [projectID, member.userId] }));
-    if (disposed) return;
+    if (action.disposed()) return;
     setRemoving(undefined);
     await query.reload();
-    if (!disposed && !query.error())
+    if (!action.disposed() && !query.error())
       setNotice(t("settingsCore.accessMemberRemoved", { name: member.name }));
   }
   async function changeAccount(userID: string, kind: "access" | "sessions", disabled = true) {
@@ -205,10 +189,10 @@ export function AccessSettings(props: {
         ? setAccountAccess({ data: [userID, disabled] })
         : endAccountSessions({ data: [userID] }),
     );
-    if (disposed) return;
+    if (action.disposed()) return;
     setAccountAction(undefined);
     await query.reload();
-    if (!disposed && !query.error()) {
+    if (!action.disposed() && !query.error()) {
       setNotice(
         kind === "sessions"
           ? t("settingsCore.accessSessionsEnded")
@@ -225,8 +209,7 @@ export function AccessSettings(props: {
       setAccountAction(undefined);
       setAddAccountOpen(false);
       setAddMemberOpen(false);
-      setNotice("");
-      setActionError("");
+      action.reset();
     },
     { defer: true },
   );
@@ -287,7 +270,7 @@ export function AccessSettings(props: {
               >
                 <div class="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
                   <label class="control-field">
-                    {t("settingsCore.accessNameLabel")}
+                    {t("common.name")}
                     <Input
                       name="name"
                       required
@@ -297,7 +280,7 @@ export function AccessSettings(props: {
                     />
                   </label>
                   <label class="control-field">
-                    {t("settingsCore.accessEmailLabel")}
+                    {t("common.email")}
                     <Input
                       name="email"
                       type="email"
@@ -387,7 +370,7 @@ export function AccessSettings(props: {
                           disabled={busy()}
                           onClick={() => setAccountAction(undefined)}
                         >
-                          {t("settingsCore.accessKeepAccess")}
+                          {t("common.keepAccess")}
                         </button>
                         <button
                           type="button"
@@ -421,7 +404,7 @@ export function AccessSettings(props: {
               <div class="settings-section-header">
                 <div>
                   <h3 class="m-0 text-md font-semibold tracking-[-0.01em]">
-                    {t("settingsCore.accessProjectMembersTitle")}
+                    {t("common.projectMembers")}
                   </h3>
                   <p>{t("settingsCore.accessProjectMembersDescription")}</p>
                 </div>
@@ -454,7 +437,7 @@ export function AccessSettings(props: {
                         memberInput.shape.role.parse(data.get("role")),
                         data.get("manageProject") === "on",
                       );
-                      if (!disposed) {
+                      if (!action.disposed()) {
                         form.reset();
                         setAddMemberOpen(false);
                       }
@@ -481,7 +464,7 @@ export function AccessSettings(props: {
                         value={inviteRole()}
                         disabled={busy()}
                         options={[
-                          { value: "developer", label: t("settingsCore.accessRoleDeveloper") },
+                          { value: "developer", label: t("common.roleDeveloper") },
                           {
                             value: "product-contributor",
                             label: t("settingsCore.accessRoleContributor"),
@@ -537,7 +520,7 @@ export function AccessSettings(props: {
                               options={[
                                 {
                                   value: "developer",
-                                  label: t("settingsCore.accessRoleDeveloper"),
+                                  label: t("common.roleDeveloper"),
                                 },
                                 {
                                   value: "product-contributor",
@@ -597,7 +580,7 @@ export function AccessSettings(props: {
                             disabled={busy()}
                             onClick={() => setRemoving(undefined)}
                           >
-                            {t("settingsCore.accessKeepAccess")}
+                            {t("common.keepAccess")}
                           </button>
                           <button
                             type="button"
@@ -605,7 +588,7 @@ export function AccessSettings(props: {
                             disabled={busy()}
                             onClick={() => void act(() => removeMember(member))}
                           >
-                            {t("settingsCore.accessConfirmRemovalButton")}
+                            {t("common.confirmRemoval")}
                           </button>
                         </div>
                       </Show>

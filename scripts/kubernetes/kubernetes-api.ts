@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
 
@@ -15,14 +14,6 @@ export function inClusterKubernetesBaseURL(
   const num = Number(port);
   if (num < 1 || num > 65535) return null;
   return `https://${isIP(host) === 6 ? `[${host}]` : host}:${port}`;
-}
-
-export function isInClusterKubernetes(
-  env: Record<string, string | undefined> = process.env,
-  caFile = CA_FILE,
-  tokenFile = TOKEN_FILE,
-): boolean {
-  return inClusterKubernetesBaseURL(env) !== null && existsSync(caFile) && existsSync(tokenFile);
 }
 
 export type KubernetesRESTResult = {
@@ -114,23 +105,5 @@ export function serviceAccountConfiguration(env: Record<string, string | undefin
     users: [{ name: "kabiro", user: { tokenFile: TOKEN_FILE } }],
     contexts: [{ name: "kabiro", context: { cluster: "kabiro", user: "kabiro" } }],
     "current-context": "kabiro",
-  };
-}
-
-export function runtimeVolumeClaimSpec(
-  size = "8Gi",
-  env: Record<string, string | undefined> = process.env,
-) {
-  const storageClass = env["KABIRO_STORAGE_CLASS"] ?? "";
-  if (
-    storageClass &&
-    (storageClass.length > 253 ||
-      !storageClass.split(".").every((part) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part)))
-  )
-    throw new Error("Invalid Kabiro runtime StorageClass");
-  return {
-    accessModes: ["ReadWriteOnce"],
-    ...(storageClass ? { storageClassName: storageClass } : {}),
-    resources: { requests: { storage: size } },
   };
 }

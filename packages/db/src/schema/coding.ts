@@ -137,10 +137,6 @@ END) text_ops`,
       "agent_turn_authority_check",
       sql`(jsonb_typeof(${table.authority}) = 'object'::text) AND (${table.authority} ? 'mode'::text) AND (octet_length((${table.authority})::text) <= 2000)`,
     ),
-    check(
-      "agent_turn_state_check",
-      sql`${table.state} IN ('pending', 'dispatching', 'running', 'completed', 'failed', 'stopped', 'uncertain')`,
-    ),
     check("agent_turn_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
   ],
 );

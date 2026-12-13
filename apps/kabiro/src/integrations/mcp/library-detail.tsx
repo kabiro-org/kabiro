@@ -31,7 +31,7 @@ function availabilityHeading(scope: MCPScope, projectName: string | undefined) {
   }
   if (scope === "project") {
     return t("settingsOps.availabilityProjectDefaults", {
-      project: projectName ?? t("settingsOps.scopeThisProjectLower"),
+      project: projectName ?? t("common.thisProjectLower"),
     });
   }
   return t("settingsOps.availabilityKabiroDefaults");
@@ -168,7 +168,7 @@ function MCPToolSelectionSection(props: {
   return (
     <section
       class="mcp-tool-review mx-auto mt-6 grid w-full max-w-[65ch] gap-3"
-      aria-label={t("settingsOps.mcpToolReviewAria")}
+      aria-label={t("settingsOps.mcpToolsTitle")}
     >
       <h4>{t("settingsOps.mcpToolsTitle")}</h4>
       <p>{t("settingsOps.mcpToolReviewDesc")}</p>
@@ -461,7 +461,7 @@ export function MCPLibraryDetail(props: {
         >
           <h4>
             {t("settingsOps.mcpAccessForProject", {
-              project: props.projectName ?? t("settingsOps.scopeThisProjectLower"),
+              project: props.projectName ?? t("common.thisProjectLower"),
             })}
           </h4>
           <p>{t("settingsOps.mcpGrantAccessDesc")}</p>

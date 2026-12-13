@@ -209,7 +209,6 @@
   --duration-hitstop: 120ms;
   --duration-fast: 140ms;
   --duration-normal: 220ms;
-  --duration-slow: 360ms;
   --duration-activity: 1500ms;
   --ease-standard: cubic-bezier(0.2, 0.75, 0.2, 1);
   --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
@@ -550,7 +549,6 @@
     --duration-hitstop: var(--duration-reduced);
     --duration-fast: var(--duration-reduced);
     --duration-normal: var(--duration-reduced);
-    --duration-slow: var(--duration-reduced);
     --glass-lift-scale: 1;
     --glass-press-scale: 1;
   }

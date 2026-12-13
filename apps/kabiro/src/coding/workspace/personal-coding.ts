@@ -17,7 +17,9 @@ import {
   createPersonalCodingStream,
   deriveSessionTitle,
   ensureOpenCodeSession,
+  loadAllPersonalSessions,
   loadPersonalSessions,
+  loadSessionCachedMessages,
   newPromptID,
   newSessionID,
   parseDirtyFiles,
@@ -26,7 +28,6 @@ import {
   personalCodingPromptInput,
   personalCodingShipInput,
   personalCodingViewInput,
-  readCachedMessages,
   readPendingForm,
   readPersonalGitStatus,
   resolveCodingModel,
@@ -65,13 +66,23 @@ type PersonalCodingContext = {
     workspaceID: string,
     space: PersonalCodingSpace,
   ) => Promise<Awaited<ReturnType<typeof loadPersonalSessions>>>;
+  loadAllSessions: (
+    database: Database,
+    workspaceID: string,
+  ) => Promise<Awaited<ReturnType<typeof loadAllPersonalSessions>>>;
   readGitStatus: typeof readPersonalGitStatus;
 };
 
 export type PersonalCodingDeps = Partial<
   Pick<
     PersonalCodingContext,
-    "clientFor" | "resolveWorkspace" | "resolveModel" | "loadSessions" | "readGitStatus" | "stream"
+    | "clientFor"
+    | "resolveWorkspace"
+    | "resolveModel"
+    | "loadSessions"
+    | "loadAllSessions"
+    | "readGitStatus"
+    | "stream"
   >
 >;
 
@@ -98,7 +109,7 @@ async function resolveConnectedSession(
   forceSync: boolean,
 ) {
   const state: "idle" | "working" | "failed" = activeRow?.state ?? "idle";
-  const messages = activeRow ? await readCachedMessages(activeRow.cachedMessages) : [];
+  const messages = activeRow ? await loadSessionCachedMessages(ctx.database, activeRow) : [];
   const checkpoint = activeRow?.lastCheckpointTree ?? null;
   if (!activeRow || (!forceSync && state !== "working" && messages.length > 0)) {
     return { state, messages, checkpoint };
@@ -160,7 +171,7 @@ async function readPersonalCodingView(
       workspaceState,
       state: activeRow?.state ?? "idle",
       lastError: activeRow?.lastError ?? null,
-      messages: activeRow ? await readCachedMessages(activeRow.cachedMessages) : [],
+      messages: activeRow ? await loadSessionCachedMessages(ctx.database, activeRow) : [],
       pendingForm: null,
       dirtyFiles: [],
       branch: null,
@@ -218,20 +229,23 @@ async function ensureSessionReadyForPrompt(
       // Fall back to full session creation when the session is absent or restarted.
     }
   }
-  let location: { directory: string };
-  try {
-    location = (await readOpenCodeWorkspace(client)).location;
-  } catch {
+  const [workspaceResult, openCodeModelID] = await Promise.all([
+    readOpenCodeWorkspace(client).then(
+      (ws) => ({ ok: true as const, location: ws.location }),
+      () => ({ ok: false as const }),
+    ),
+    resolveOpenCodeModelID(client, params.modelId),
+  ]);
+  if (!workspaceResult.ok) {
     throw new CommandError(
       "unavailable",
       "Coding Agent is starting in your Personal Workspace. Retry in a moment.",
     );
   }
-  const openCodeModelID = await resolveOpenCodeModelID(client, params.modelId);
   await ensureOpenCodeSession(client, {
     sessionID: params.sessionID,
     title: params.title,
-    location,
+    location: workspaceResult.location,
     modelID: openCodeModelID,
     mode: params.mode,
   });
@@ -270,6 +284,27 @@ async function promptPersonalCoding(
   const promptID = newPromptID();
   const client = ctx.clientFor(target.attemptID);
 
+  // Mid-turn steer into an already-working session: inject without clobbering in-flight cached messages
+  // or flipping the running session to "failed" on transient transport errors.
+  if (existing?.state === "working" && input.delivery === "steer") {
+    try {
+      await client.session.prompt(
+        {
+          sessionID,
+          id: promptID,
+          text: `${buildFocusPrefix(input.studioFocus)}${input.text}`,
+          delivery: "steer",
+          resume: true,
+        },
+        { signal: AbortSignal.timeout(10_000) },
+      );
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "Could not steer coding session";
+      throw new CommandError("unavailable", message);
+    }
+    return readPersonalCodingView(ctx, userID, workspaceID, { space, sessionId: rowID }, true);
+  }
+
   await ensureSessionReadyForPrompt(client, {
     hasExistingSession: Boolean(existing?.opencodeSessionId),
     sessionID,
@@ -278,7 +313,7 @@ async function promptPersonalCoding(
     mode: input.mode,
   });
 
-  const prevCached = existing ? await readCachedMessages(existing.cachedMessages) : [];
+  const prevCached = existing ? await loadSessionCachedMessages(ctx.database, existing) : [];
   const nextCached = [
     ...prevCached,
     {
@@ -311,7 +346,7 @@ async function promptPersonalCoding(
         sessionID,
         id: promptID,
         text: `${buildFocusPrefix(input.studioFocus)}${input.text}`,
-        delivery: "queue",
+        delivery: input.delivery ?? "queue",
         resume: true,
       },
       { signal: AbortSignal.timeout(10_000) },
@@ -380,7 +415,7 @@ async function resumeAfterFormInteraction(
     session: Awaited<ReturnType<typeof loadPersonalSessions>>[number];
   },
 ): Promise<PersonalCodingView> {
-  const prevCached = await readCachedMessages(params.session.cachedMessages);
+  const prevCached = await loadSessionCachedMessages(ctx.database, params.session);
   await ctx.database.db
     .update(workspaceCodingSession)
     .set({ state: "working", lastError: null, updatedAt: query`now()` })
@@ -502,7 +537,7 @@ async function stopPersonalCodingSession(
       } catch (cause) {
         console.debug("personal-coding: interrupt ignored for idle session", cause);
       }
-      const prevCached = await readCachedMessages(session.cachedMessages);
+      const prevCached = await loadSessionCachedMessages(ctx.database, session);
       await syncSessionMessages(
         ctx.database,
         ctx.clientFor(target.attemptID),
@@ -649,10 +684,25 @@ export function createPersonalCoding(
     resolveWorkspace: deps?.resolveWorkspace ?? resolvePersonalWorkspace,
     resolveModel: deps?.resolveModel ?? resolveCodingModel,
     loadSessions: deps?.loadSessions ?? loadPersonalSessions,
+    loadAllSessions: deps?.loadAllSessions ?? loadAllPersonalSessions,
     readGitStatus: deps?.readGitStatus ?? readPersonalGitStatus,
   };
 
   return {
+    listSessions: async (
+      userID: string,
+      workspaceID: string,
+    ): Promise<PersonalCodingSessionSummary[]> => {
+      await ctx.resolveWorkspace(database, workspaceID, userID, false);
+      const rows = await ctx.loadAllSessions(database, workspaceID);
+      return rows.map((s) => ({
+        id: s.id,
+        space: s.space,
+        title: s.title || "New session",
+        state: s.state,
+        updatedAt: s.updatedAt.toISOString(),
+      }));
+    },
     view: (
       userID: string,
       workspaceID: string,

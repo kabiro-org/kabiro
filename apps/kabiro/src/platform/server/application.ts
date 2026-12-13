@@ -1,12 +1,26 @@
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import { createDatabase } from "#db/client";
-import { createReadInvalidationHub } from "../../app/realtime/invalidation-hub";
+import { createChangeController } from "../../coding/change/controller";
+import { createTicketDocumentController } from "../../coding/change/document";
+import { createTicketTrashController } from "../../coding/change/trash";
+import { createDeliveryController } from "../../coding/delivery/controller";
+import { createChangeIntegration } from "../../coding/delivery/integration";
 import { configuredSubstrateInstallation } from "../../coding/runtime/substrate-workspaces";
+import { CommandError } from "../../shared/command-error";
 import { usageCatalogue } from "../usage/contract-rates";
 import { readServerConfig } from "./config";
+import { createReadInvalidationHub } from "./invalidation-hub";
+import {
+  createPlanningBroadcast,
+  wireCodingAgent,
+  wireOrchestratorTriggers,
+  wireProjectAgent,
+} from "./wiring-agents";
 import { createWiringHooks } from "./wiring-hooks";
-import { wireProduct, wireServices } from "./wiring-product";
+import { wireMonitoring } from "./wiring-integrations";
+import { wireKnowledge, wireProjectLifecycle } from "./wiring-planning";
 import { wirePlatform, wireRuntime } from "./wiring-runtime";
+import { wireServerServices } from "./wiring-services";
 
 export async function createKabiroApplication() {
   const config = readServerConfig();
@@ -28,19 +42,119 @@ export async function createKabiroApplication() {
     platform,
     hooks,
   });
-  const product = await wireProduct({
+
+  const { resolvePlanningModelRefIn, resolvePlanningConnection, broadcastPhraser } =
+    createPlanningBroadcast({ database, platform });
+
+  const protectChange = async (
+    changeID: string,
+    writers: readonly string[],
+    unavailableMessage: string,
+  ) => {
+    if (!platform.forgeAccess) throw new CommandError("unavailable", unavailableMessage);
+    await platform.forgeAccess.protectChange(changeID, writers);
+  };
+
+  const ticketDocuments = createTicketDocumentController(database, (tx, input) =>
+    hooks.admitTechnical(tx, input),
+  );
+  const changeController = createChangeController(
+    database,
+    runtime.runtimeController,
+    (changeID) => hooks.dispatchPendingCoding(changeID),
+    // Native branch creation itself is a protected write. Only the existing
+    // Kabiro control identity may create it; developers remain excluded.
+    (changeID) =>
+      protectChange(changeID, [config.forge.owner], "Forge protection is not configured"),
+    platform.forgeClient,
+  );
+  await Promise.all([changeController.recover(), runtime.buildBrowserController.recover()]);
+
+  const agentController = await wireCodingAgent({
+    config,
+    database,
+    platform,
+    runtime,
+    hooks,
+    broadcastPhraser,
+  });
+
+  const deliveryController = createDeliveryController(
+    database,
+    runtime.runtimeController,
+    agentController,
+    (changeID) => protectChange(changeID, [], "Forge branch retirement is not configured"),
+    { client: platform.forgeClient, owner: config.forge.owner },
+    createChangeIntegration(
+      database,
+      runtime.runtimeHub,
+      agentController,
+      runtime.runtimeController,
+    ),
+    { access: platform.accessController, broadcastPhraser },
+  );
+  const ticketTrash = createTicketTrashController(
+    database,
+    runtime.runtimeController,
+    agentController,
+    deliveryController,
+  );
+  const knowledgeController = wireKnowledge({ config, database, platform });
+  await Promise.all([ticketTrash.recover(), knowledgeController.recover()]);
+
+  const projectAgentController = await wireProjectAgent({
+    config,
+    database,
+    platform,
+    hooks,
+    knowledgeController,
+    agentController,
+    broadcastPhraser,
+  });
+  const monitoring = await wireMonitoring({
     config,
     database,
     runtimeSecret,
     platform,
     runtime,
     hooks,
+    knowledgeController,
+    broadcastPhraser,
   });
-  const services = await wireServices({
+  const { orchestratorTriggers, hookEvents } = wireOrchestratorTriggers({
+    config,
+    database,
+    agentController,
+    broadcastPhraser,
+  });
+  const lifecycle = await wireProjectLifecycle({
     config,
     database,
     runtimeSecret,
-    ...(config.planningCacheEpoch ? { planningCacheEpoch: config.planningCacheEpoch } : {}),
+    platform,
+    runtime,
+    hooks,
+    knowledgeController,
+    hookEvents,
+    onRepositoryEvent: (event) => orchestratorTriggers.handleForgeEvent(event),
+    resolvePlanningModelRefIn,
+    resolvePlanningConnection,
+  });
+
+  const product = {
+    ticketDocuments,
+    changeController,
+    agentController,
+    deliveryController,
+    ticketTrash,
+    knowledgeController,
+    projectAgentController,
+    ...monitoring,
+    ...lifecycle,
+  };
+  const services = await wireServerServices({
+    config,
+    database,
     platform,
     runtime,
     product,
@@ -48,22 +162,17 @@ export async function createKabiroApplication() {
   });
 
   return {
-    accessController: platform.accessController,
-    agentController: product.agentController,
-    attachmentRoutes: runtime.attachmentRoutes,
-    attachmentStore: runtime.attachmentStore,
-    buildBrowserController: runtime.buildBrowserController,
-    buildBrowserEndpoint: runtime.buildBrowserEndpoint,
+    ...platform,
+    ...runtime,
+    ...product,
+    ...services,
     database,
-    demandRuntime: runtime.demandRuntime,
-    developerIDEEdge: runtime.developerIDEEdge,
-    deliveryController: product.deliveryController,
-    environmentController: platform.environmentController,
-    environmentSecrets: platform.environmentSecrets,
-    kabiroAuth: platform.kabiroAuth,
+    readInvalidationHub,
+    readInvalidationRoutes: readInvalidationHub.handleRoute,
     kabiroHost: config.kabiroHost,
     kabiroPort: config.kabiroPort,
     kabiroOrigin: config.kabiroOrigin,
+    startupID: config.startupID,
     forgeConfig: {
       apiURL: config.forge.apiURL,
       token: config.forge.token,
@@ -71,56 +180,6 @@ export async function createKabiroApplication() {
       publicURL: config.forge.publicOrigin,
     },
     ...(config.helmRelease ? { helmRelease: config.helmRelease } : {}),
-    forgeIdentityRoutes: runtime.forgeIdentityRoutes,
-    idleCompute: runtime.idleCompute,
-    knowledgeController: product.knowledgeController,
-    learningWorker: platform.learningWorker,
-    mcpConnections: platform.mcpConnections,
-    mcpOAuthCallback: platform.mcpOAuthCallback,
-    mcpSourceEndpoint: runtime.mcpSourceEndpoint,
-    externalMCP: services.externalMCP,
-    userSSHKeys: runtime.userSSHKeys,
-    workspaceTransferRoutes: runtime.workspaceTransferRoutes,
-    workspaceSSHGateway: runtime.workspaceSSHGateway,
-    monitoringRoutes: product.monitoringRoutes,
-    monitoringWorker: product.monitoringWorker,
-    observeRecoveredRuntimes: runtime.observeRecoveredRuntimes,
-    projectAgentController: product.projectAgentController,
-    projectAgentRoutes: services.projectAgentRoutes,
-    agentVoiceLiveHandler: services.agentVoiceLiveHandler,
-    projectSetup: product.projectSetup,
-    readInvalidationHub,
-    readInvalidationRoutes: readInvalidationHub.handleRoute,
-    setupReadiness: product.setupReadiness,
-    relayModel: runtime.relayModel,
-    releaseController: runtime.releaseController,
-    requireSession: platform.requireSession,
-    reviewMedia: runtime.reviewMedia,
-    reviewMediaRoutes: runtime.reviewMediaRoutes,
-    desktopVncHandler: runtime.desktopVncHandler,
-    sweepDesktopVnc: runtime.sweepDesktopVnc,
-    sweepVoiceStreams: services.sweepVoiceStreams,
-    runtimeAccess: runtime.runtimeAccess,
-    runtimeBootstrapEndpoint: runtime.runtimeBootstrapEndpoint,
-    runtimeController: runtime.runtimeController,
-    runtimeEnvironmentByActorEndpoint: runtime.runtimeEnvironmentByActorEndpoint,
-    runtimeEnvironmentEndpoint: runtime.runtimeEnvironmentEndpoint,
-    runtimeHub: runtime.runtimeHub,
-    runtimeReady: runtime.runtimeReady,
-    sameRuntimeOrigin: runtime.sameRuntimeOrigin,
-    serverFunctionEndpoint: services.serverFunctionEndpoint,
-    sourceProtocol: runtime.sourceProtocol,
-    startupID: config.startupID,
-    staticAssets: services.staticAssets,
-    startFetch: services.startFetch,
-    voiceRoutes: services.voiceRoutes,
-    voiceStreamHandler: services.voiceStreamHandler,
-    wikiSourceUpdates: product.wikiSourceUpdates,
-    workspaceSources: runtime.workspaceSources,
-    workspaceCommands: runtime.workspaceCommands,
-    accessRevocation: runtime.accessRevocation,
-    workspaceSubmission: runtime.workspaceSubmission,
-    workspaceFiles: runtime.workspaceFiles,
   };
 }
 export type KabiroApplication = Awaited<ReturnType<typeof createKabiroApplication>>;

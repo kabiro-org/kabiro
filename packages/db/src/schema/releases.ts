@@ -1,8 +1,8 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
-  check,
   foreignKey,
+  index,
   jsonb,
   type PgTableExtraConfigValue,
   text,
@@ -55,6 +55,15 @@ export const projectRelease = kabiroSchema.table(
       .where(
         sql`((${table.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'checking'::text, 'publishing'::text, 'uncertain'::text])) AND (${table.endedAt} IS NULL))`,
       ),
+    index("project_release_active_attempt_idx")
+      .on(table.id)
+      .where(sql`${table.attempt} IS NOT NULL AND (${table.attempt}->>'completedAt') IS NULL`),
+    index("project_release_project_published_idx").using(
+      "btree",
+      table.projectId.asc().nullsLast(),
+      table.publishedAt.desc().nullsFirst(),
+      table.id.desc().nullsFirst(),
+    ),
     foreignKey({
       columns: [table.createdBy],
       foreignColumns: [authUser.id],
@@ -67,9 +76,5 @@ export const projectRelease = kabiroSchema.table(
     }),
     unique("project_release_project_id_version_key").on(table.projectId, table.version),
     unique("project_release_command_id_key").on(table.commandId),
-    check(
-      "project_release_state_check",
-      sql`${table.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'checking'::text, 'publishing'::text, 'published'::text, 'failed'::text, 'uncertain'::text])`,
-    ),
   ],
 );

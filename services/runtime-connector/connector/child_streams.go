@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 const (
@@ -82,7 +85,7 @@ func (stream *wsStream) writeLoop(onFailure func()) {
 	}
 }
 
-func (runtime *childRuntime) openWebSocket(ctx context.Context, message Message) {
+func (runtime *childRuntime) openWebSocket(ctx context.Context, message protocol.Message) {
 	if message.StreamID == "" {
 		return
 	}
@@ -91,7 +94,7 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message Message)
 	// any non-App capability (notably the separately routed terminal).
 	if message.AppAuthorization != "" && (!ok || channel.Kind != "app" ||
 		message.Channel == "terminal" || message.Channel == "language" || message.Channel == "ssh" ||
-		!validAppAuthorization(message.AppAuthorization)) {
+		!protocol.ValidAppAuthorization(message.AppAuthorization)) {
 		runtime.sendError(message.StreamID, "invalid App authorization")
 		return
 	}
@@ -139,8 +142,12 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message Message)
 		if host != "" {
 			headers.Set("Host", host)
 		}
+		if err := runtime.ensureLazyChannelReady(ctx, runtime.currentAssignment(), channel); err != nil {
+			runtime.sendError(message.StreamID, "channel WebSocket failed")
+			return
+		}
 	}
-	dialer := websocket.Dialer{HandshakeTimeout: controlHandshakeTimeout}
+	dialer := websocket.Dialer{HandshakeTimeout: procutil.ControlHandshakeTimeout}
 	if message.Protocol != "" {
 		dialer.Subprotocols = []string{message.Protocol}
 	}
@@ -152,7 +159,7 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message Message)
 		runtime.sendError(message.StreamID, "channel WebSocket failed")
 		return
 	}
-	connection.SetReadLimit(maxMessageBytes)
+	connection.SetReadLimit(protocol.MaxMessageBytes)
 	stream := newWSStream(connection)
 	runtime.streamLock.Lock()
 	if runtime.streams == nil {
@@ -175,7 +182,7 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message Message)
 		runtime.closeWebSocketStream(message.StreamID, stream)
 		<-writeDone
 	}()
-	if err := runtime.send(Message{Type: "websocket-ready", StreamID: message.StreamID, Protocol: connection.Subprotocol()}); err != nil {
+	if err := runtime.send(protocol.Message{Type: "websocket-ready", StreamID: message.StreamID, Protocol: connection.Subprotocol()}); err != nil {
 		return
 	}
 	for {
@@ -183,10 +190,10 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message Message)
 		if err != nil {
 			break
 		}
-		if len(data) > maxMessageBytes {
+		if len(data) > protocol.MaxMessageBytes {
 			break
 		}
-		if err := runtime.send(Message{
+		if err := runtime.send(protocol.Message{
 			Type:        "websocket-message",
 			StreamID:    message.StreamID,
 			MessageType: messageType,
@@ -197,10 +204,10 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message Message)
 	}
 	runtime.closeWebSocketStream(message.StreamID, stream)
 	<-writeDone
-	_ = runtime.send(Message{Type: "stream-close", StreamID: message.StreamID})
+	_ = runtime.send(protocol.Message{Type: "stream-close", StreamID: message.StreamID})
 }
 
-func (runtime *childRuntime) writeWebSocket(message Message) {
+func (runtime *childRuntime) writeWebSocket(message protocol.Message) {
 	if languages := runtime.currentLanguages(); languages != nil {
 		if language, err := languages.Write(message); language {
 			if err != nil {
@@ -228,7 +235,7 @@ func (runtime *childRuntime) writeWebSocket(message Message) {
 		}
 	}
 	data, err := base64.StdEncoding.DecodeString(message.Data)
-	if err != nil || len(data) > maxMessageBytes || (message.MessageType != websocket.TextMessage && message.MessageType != websocket.BinaryMessage) {
+	if err != nil || len(data) > protocol.MaxMessageBytes || (message.MessageType != websocket.TextMessage && message.MessageType != websocket.BinaryMessage) {
 		runtime.sendError(message.StreamID, "invalid WebSocket message")
 		return
 	}

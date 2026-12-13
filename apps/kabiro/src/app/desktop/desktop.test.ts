@@ -16,44 +16,84 @@ import {
   publishProvisionalUserMessage,
 } from "./conversation-state";
 import {
-  type ChatDock,
   type ChatTarget,
   clampSplitRatio,
+  closePane,
   countRuntimeContextChoices,
+  createInitialDesktopLayout,
   type DesktopSpaceKind,
+  defaultStageSlot,
   desktopSpaceLabel,
+  dockChat,
+  dockChatIfExpanded,
   isSplitSwappable,
+  openBeside,
+  openSolo,
+  openStageSpace,
   planSplitDrop,
   popChatHistory,
   pushChatHistory,
   type RuntimeContextOption,
   resolveDesktopSpace,
+  resolvePaneLayout,
   resolvePersonalDraftOpen,
   resolveSelectedRuntimeContext,
-  resolveSplitLayout,
   resolveTimelineItemChapter,
-  shouldSwapForLeftSlot,
+  swapPanes,
 } from "./desktop-space-state";
 import {
+  type DesktopContext,
   DesktopWorkspaceProvider,
-  type KabiroViewModels,
   selectOpenTicketPills,
   useDesktopWorkspace,
 } from "./kabiro-view-models";
 import {
-  createBackgroundPickerState,
   createDesktopCommandState,
   createDesktopLifecycleGuard,
-  createInitialDesktopChromeState,
+  createKabiroWindowState,
   deferEffect,
-  resolveDesktopTitle,
-  selectWorkspaceFocusSelector,
-  shouldCancelWorkspaceFocusHandoff,
-  shouldRestoreWorkspaceFocus,
-  transitionDesktopChrome,
-  updateBackgroundPickerExpanded,
+  resolveBesideCompanion,
 } from "./kabiro-window-state";
 import { createKabiroWorkspaceActions } from "./kabiro-workspace-actions";
+
+const noop = () => {};
+
+function withRoot<T>(fn: () => T): T {
+  return createRoot((dispose) => {
+    try {
+      return fn();
+    } finally {
+      dispose();
+    }
+  });
+}
+
+function makeConversationView(overrides: Record<string, unknown> = {}): ConversationView {
+  return {
+    projectId: "project-one",
+    ticketId: null,
+    contextId: "original",
+    entries: [],
+    ...overrides,
+  } as unknown as ConversationView;
+}
+
+function makeWindowState(
+  projectID: Parameters<typeof createKabiroWindowState>[0]["selectedProjectID"],
+  overrides: Partial<Parameters<typeof createKabiroWindowState>[0]> = {},
+) {
+  return createKabiroWindowState({
+    currentWorkspaceState: () => undefined,
+    selectedProjectID: projectID,
+    selectedProject: () => undefined,
+    setProjectMenuOpen: noop as never,
+    canManageProject: () => true,
+    defaultBackgroundKey: () => "the-harvesters",
+    planningStore: {} as never,
+    setError: noop as never,
+    ...overrides,
+  });
+}
 
 function withConversationState<T>(
   fn: (ctx: {
@@ -71,7 +111,7 @@ function withConversationState<T>(
       projectID: project,
       ticketID: ticket,
       selection,
-      onEntry() {},
+      onEntry: noop,
     });
     return { dispose, state, selection, setProject };
   });
@@ -96,15 +136,38 @@ async function runFixtureScript(scriptRelPath: string, scenario: string, passPre
   expect(stdout).toContain(`PASS ${passPrefix} ${scenario}`);
 }
 
+const SOLID_JSX_MOCK = `
+import { mock } from "bun:test";
+const solidWeb = await import("@solidjs/web");
+mock.module("@solidjs/web/jsx-dev-runtime", () => ({ ...solidWeb, jsxDEV: () => null, Fragment: () => null }));
+`;
+
+async function runBrowserEval(
+  code: string,
+  opts: { env?: Record<string, string>; mockJsx?: boolean } = {},
+): Promise<string> {
+  const script = opts.mockJsx ? `${SOLID_JSX_MOCK}\n${code}` : code;
+  const child = Bun.spawn(
+    [process.execPath, "--conditions=browser", "--no-env-file", "-e", script],
+    {
+      stdout: "pipe",
+      stderr: "pipe",
+      ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
+    },
+  );
+  const [stdout, stderr, codeExit] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  expect({ code: codeExit, stderr }).toEqual({ code: 0, stderr: "" });
+  return stdout;
+}
+
 describe("conversation-state and selection", () => {
   test("owns read fences, provisional turns/messages, streaming flags, liveProgress, and RAF coalescing", () => {
     withConversationState(({ state, selection, setProject, dispose }) => {
-      const view = {
-        projectId: "project-one",
-        ticketId: null,
-        contextId: "original",
-        entries: [],
-      } as unknown as ConversationView;
+      const view = makeConversationView();
       const read = state.beginRead();
       state.publish(view);
       flush();
@@ -122,8 +185,7 @@ describe("conversation-state and selection", () => {
       expect(untrack(state.provisional)).toBeUndefined();
 
       expect(untrack(() => state.isStreamingTurn("turn-live"))).toBe(false);
-      const streamAbort = new AbortController();
-      const detach = state.trackStream(streamAbort, () => "turn-live");
+      const detach = state.trackStream(new AbortController(), () => "turn-live");
       flush();
       expect(untrack(() => state.isStreamingTurn("turn-live"))).toBe(true);
       expect(untrack(state.activeStreamTurnId)).toBe("turn-live");
@@ -168,42 +230,35 @@ describe("conversation-state and selection", () => {
       expect(untrack(() => state.isStreamingTurn("turn-live"))).toBe(false);
       expect(untrack(state.activeStreamTurnId)).toBeUndefined();
 
-      publishProvisionalUserMessage(scope, {
+      const optimistic = {
         commandId: "cmd-optimistic",
         text: "Plan the onboarding flow",
         createdAt: "2026-12-03T10:00:00.000Z",
-        state: "sending",
-      });
+        state: "sending" as const,
+      };
+      publishProvisionalUserMessage(scope, optimistic);
       flush();
-      expect(untrack(state.provisionalUserMessages)).toEqual([
-        {
-          commandId: "cmd-optimistic",
-          text: "Plan the onboarding flow",
-          createdAt: "2026-12-03T10:00:00.000Z",
-          state: "sending",
-        },
-      ]);
+      expect(untrack(state.provisionalUserMessages)).toEqual([optimistic]);
       markProvisionalUserMessageFailed(scope, "cmd-optimistic");
       flush();
       expect(untrack(state.provisionalUserMessages)[0]?.state).toBe("failed");
-      state.publish({
-        projectId: "project-one",
-        ticketId: null,
-        contextId: "original",
-        entries: [
-          {
-            id: "entry-1",
-            ordinal: 1,
-            kind: "user-message",
-            actor: "user",
-            mode: "plan",
-            body: "Plan the onboarding flow",
-            payload: { commandId: "cmd-optimistic" },
-            citations: [],
-            createdAt: "2026-12-03T10:00:01.000Z",
-          },
-        ],
-      } as unknown as ConversationView);
+      state.publish(
+        makeConversationView({
+          entries: [
+            {
+              id: "entry-1",
+              ordinal: 1,
+              kind: "user-message",
+              actor: "user",
+              mode: "plan",
+              body: "Plan the onboarding flow",
+              payload: { commandId: "cmd-optimistic" },
+              citations: [],
+              createdAt: "2026-12-03T10:00:01.000Z",
+            },
+          ],
+        }),
+      );
       flush();
       expect(untrack(state.provisionalUserMessages)).toEqual([]);
       publishProvisionalUserMessage(scope, {
@@ -241,21 +296,19 @@ describe("conversation-state and selection", () => {
         flush();
         expect(untrack(state.provisional)?.text).toBe("Partial text");
         expect(controller.signal.aborted).toBe(false);
-        state.publish({
-          projectId: "project-one",
-          ticketId: null,
-          contextId: "original",
-          entries: [],
-          turn: {
-            id: turnId,
-            commandId: "cmd-1",
-            state: terminalState,
-            engine: "mastra",
-            mode: "plan",
-            modelId: "test-model",
-            skills: [],
-          },
-        } as unknown as ConversationView);
+        state.publish(
+          makeConversationView({
+            turn: {
+              id: turnId,
+              commandId: "cmd-1",
+              state: terminalState,
+              engine: "mastra",
+              mode: "plan",
+              modelId: "test-model",
+              skills: [],
+            },
+          }),
+        );
         flush();
         expect(controller.signal.aborted).toBe(true);
         expect(untrack(state.provisional)).toBeUndefined();
@@ -276,6 +329,13 @@ describe("conversation-state and selection", () => {
     globalThis.cancelAnimationFrame = ((id: number) => {
       frames.delete(id);
     }) as typeof cancelAnimationFrame;
+    const drainFrames = (ts: number) => {
+      for (const [id, cb] of [...frames.entries()]) {
+        frames.delete(id);
+        cb(ts);
+      }
+      flush();
+    };
     try {
       withConversationState(({ state, selection }) => {
         const scope = untrack(selection.key);
@@ -285,19 +345,11 @@ describe("conversation-state and selection", () => {
         flush();
         expect(frames.size).toBe(1);
         expect(untrack(state.provisional)).toBeUndefined();
-        for (const [id, cb] of [...frames.entries()]) {
-          frames.delete(id);
-          cb(16);
-        }
-        flush();
+        drainFrames(16);
         expect(untrack(state.provisional)).toEqual({ turnId: "turn-1", text: "Chunk 1 + 2 + 3" });
         state.publishProvisional(scope, "turn-1", "Stale chunk");
         state.clearProvisional(scope, "turn-1");
-        for (const [id, cb] of [...frames.entries()]) {
-          frames.delete(id);
-          cb(32);
-        }
-        flush();
+        drainFrames(32);
         expect(untrack(state.provisional)).toBeUndefined();
       });
     } finally {
@@ -321,26 +373,22 @@ describe("conversation-state and selection", () => {
     ])
       expect(splitInlineCode(plain)).toEqual([{ code: false, text: plain }]);
 
-    createRoot((dispose) => {
-      try {
-        const [project] = createSignal<string | undefined>("project-1");
-        const [ticket] = createSignal<string | undefined>(undefined);
-        const [space, setSpace] = createSignal<"project" | "system" | "agents">("project");
-        const sel = createConversationSelection("user-1", project, ticket, space);
-        expect(untrack(sel.scope)).toBe("project-1:none");
-        sel.setSelections({ [untrack(sel.scope)]: "ctx-main" });
-        setSpace("system");
-        expect(untrack(sel.scope)).toBe("project-1:space:system");
-        expect(untrack(sel.selected)).toBeUndefined();
-        sel.setSelections((prev) => ({ ...prev, [untrack(sel.scope)]: "ctx-sys" }));
-        setSpace("agents");
-        expect(untrack(sel.scope)).toBe("project-1:space:agents");
-        expect(untrack(sel.selected)).toBeUndefined();
-        setSpace("project");
-        expect(untrack(sel.selected)).toBe("ctx-main");
-      } finally {
-        dispose();
-      }
+    withRoot(() => {
+      const [project] = createSignal<string | undefined>("project-1");
+      const [ticket] = createSignal<string | undefined>(undefined);
+      const [space, setSpace] = createSignal<"project" | "system" | "agents">("project");
+      const sel = createConversationSelection("user-1", project, ticket, space);
+      expect(untrack(sel.scope)).toBe("project-1:none");
+      sel.setSelections({ [untrack(sel.scope)]: "ctx-main" });
+      setSpace("system");
+      expect(untrack(sel.scope)).toBe("project-1:space:system");
+      expect(untrack(sel.selected)).toBeUndefined();
+      sel.setSelections((prev) => ({ ...prev, [untrack(sel.scope)]: "ctx-sys" }));
+      setSpace("agents");
+      expect(untrack(sel.scope)).toBe("project-1:space:agents");
+      expect(untrack(sel.selected)).toBeUndefined();
+      setSpace("project");
+      expect(untrack(sel.selected)).toBe("ctx-main");
     });
   });
 
@@ -357,115 +405,86 @@ describe("conversation-state and selection", () => {
   ] as const)(
     "fences conversation-state current() by space (%s stored while %s active -> visible=%s)",
     (storedSpace, activeSpace, visible) => {
-      createRoot((dispose) => {
-        try {
-          const [project] = createSignal<string | undefined>("project-one");
-          const [ticket] = createSignal<string | undefined>(undefined);
-          const [space, setSpace] = createSignal<NonTicketConversationSpace>(storedSpace);
-          const selection = createConversationSelection("user-1", project, ticket, space);
-          const state = createConversationState({
-            projectID: project,
-            ticketID: ticket,
-            space,
-            selection,
-            onEntry() {},
-          });
-          const view = {
-            projectId: "project-one",
-            ticketId: null,
-            space: storedSpace,
-            contextId: "original",
-            entries: [],
-          } as unknown as ConversationView;
-          state.publish(view);
-          flush();
-          expect(untrack(state.current)).toBe(view);
+      withRoot(() => {
+        const [project] = createSignal<string | undefined>("project-one");
+        const [ticket] = createSignal<string | undefined>(undefined);
+        const [space, setSpace] = createSignal<NonTicketConversationSpace>(storedSpace);
+        const selection = createConversationSelection("user-1", project, ticket, space);
+        const state = createConversationState({
+          projectID: project,
+          ticketID: ticket,
+          space,
+          selection,
+          onEntry: noop,
+        });
+        const view = makeConversationView({ space: storedSpace });
+        state.publish(view);
+        flush();
+        expect(untrack(state.current)).toBe(view);
 
-          setSpace(activeSpace);
-          flush();
-          expect(untrack(state.current)).toBe(visible ? view : undefined);
-        } finally {
-          dispose();
-        }
+        setSpace(activeSpace);
+        flush();
+        expect(untrack(state.current)).toBe(visible ? view : undefined);
       });
     },
   );
 
   test("preserves cached threads and ready state across Orchestrator <-> Ticket switches", () => {
-    createRoot((dispose) => {
-      try {
-        const [project] = createSignal<string | undefined>("project-one");
-        const [ticket, setTicket] = createSignal<string | undefined>(undefined);
-        const selection = createConversationSelection("user-cache", project, ticket);
-        const state = createConversationState({
-          projectID: project,
-          ticketID: ticket,
-          selection,
-          onEntry() {},
-        });
-        const orchestratorView = {
-          id: "conv-orch",
-          projectId: "project-one",
-          ticketId: null,
-          space: "project",
-          contextId: "original",
-          entries: [],
-        } as unknown as ConversationView;
-        const ticketView = {
-          id: "conv-t1",
-          projectId: "project-one",
-          ticketId: "ticket-1",
-          space: "project",
-          contextId: "original",
-          entries: [],
-        } as unknown as ConversationView;
+    withRoot(() => {
+      const [project] = createSignal<string | undefined>("project-one");
+      const [ticket, setTicket] = createSignal<string | undefined>(undefined);
+      const selection = createConversationSelection("user-cache", project, ticket);
+      const state = createConversationState({
+        projectID: project,
+        ticketID: ticket,
+        selection,
+        onEntry: noop,
+      });
+      const orchestratorView = makeConversationView({ id: "conv-orch", space: "project" });
+      const ticketView = makeConversationView({
+        id: "conv-t1",
+        ticketId: "ticket-1",
+        space: "project",
+      });
 
-        expect(untrack(() => selection.isReady())).toBe(false);
-        state.publish(orchestratorView);
-        flush();
-        expect(untrack(() => selection.isReady())).toBe(true);
-        expect(untrack(state.current)).toBe(orchestratorView);
+      expect(untrack(() => selection.isReady())).toBe(false);
+      state.publish(orchestratorView);
+      flush();
+      expect(untrack(() => selection.isReady())).toBe(true);
+      expect(untrack(state.current)).toBe(orchestratorView);
 
-        // Switch to unvisited ticket -> not ready yet, current is undefined
-        setTicket("ticket-1");
-        flush();
-        expect(untrack(() => selection.isReady())).toBe(false);
-        expect(untrack(state.current)).toBeUndefined();
+      setTicket("ticket-1");
+      flush();
+      expect(untrack(() => selection.isReady())).toBe(false);
+      expect(untrack(state.current)).toBeUndefined();
 
-        state.publish(ticketView);
-        flush();
-        expect(untrack(() => selection.isReady())).toBe(true);
-        expect(untrack(state.current)).toBe(ticketView);
+      state.publish(ticketView);
+      flush();
+      expect(untrack(() => selection.isReady())).toBe(true);
+      expect(untrack(state.current)).toBe(ticketView);
 
-        // Switch back to Orchestrator -> 0ms instant hit from per-thread cache & still ready!
-        setTicket(undefined);
-        flush();
-        expect(untrack(() => selection.isReady())).toBe(true);
-        expect(untrack(state.current)).toBe(orchestratorView);
+      setTicket(undefined);
+      flush();
+      expect(untrack(() => selection.isReady())).toBe(true);
+      expect(untrack(state.current)).toBe(orchestratorView);
 
-        // Switch back to Ticket -> also 0ms instant hit from cache!
-        setTicket("ticket-1");
-        flush();
-        expect(untrack(() => selection.isReady())).toBe(true);
-        expect(untrack(state.current)).toBe(ticketView);
-      } finally {
-        dispose();
-      }
+      setTicket("ticket-1");
+      flush();
+      expect(untrack(() => selection.isReady())).toBe(true);
+      expect(untrack(state.current)).toBe(ticketView);
     });
   });
 });
 
 describe("desktop-space-state and workspace provider", () => {
-  const split = (overrides: Partial<Parameters<typeof resolveSplitLayout>[0]>) =>
-    resolveSplitLayout({
-      space: "ticket",
-      chatDock: "closed",
-      runtimeSplit: "none",
-      ticketArtifactMode: "document",
-      ...overrides,
-    });
+  const ticketTab = (n: number, label = `T${n}`): WorkspaceTab => ({
+    id: `ticket:t${n}`,
+    view: "ticket",
+    label,
+    ticketID: `t${n}`,
+  });
 
-  test("maps tabs to spaces, resolves split layouts/drops, clamps ratios, resolves chapters, and wires provider", () => {
+  test("maps tabs to spaces, resolves canonical 1-or-2-pane layouts/transitions/drops, clamps ratios, resolves chapters, and wires provider", () => {
     for (const [visible, tab, expected] of [
       [false, undefined, "board"],
       [false, { id: "knowledge", view: "knowledge" as const, label: "Wiki" }, "board"],
@@ -496,65 +515,94 @@ describe("desktop-space-state and workspace provider", () => {
         },
         "live-app",
       ],
-      [true, { id: "chat:p1", view: "chat" as const, label: "Chat" }, "board"],
-      [true, { id: "ticket:t1", view: "ticket" as const, label: "T1", ticketID: "t1" }, "ticket"],
+      [true, ticketTab(1), "ticket"],
       [true, { id: "settings:p1", view: "settings" as const, label: "Settings" }, "settings"],
     ] as const) {
       expect(resolveDesktopSpace(visible, tab)).toBe(expected);
     }
 
-    for (const [opts, expected] of [
-      [
-        { space: "my-ide", runtimeSplit: "ide-preview" },
-        { split: true, primary: "ide", secondary: "preview" },
-      ],
-      [{ chatDock: "expanded" }, { split: false, primary: "chat", secondary: null }],
-      [{ chatDock: "docked" }, { split: true, primary: "chat", secondary: "document" }],
-      [
-        { ticketArtifactMode: "preview", chatDock: "docked" },
-        { split: true, primary: "chat", secondary: "preview" },
-      ],
-      [
-        { ticketArtifactMode: "split-ide-preview", chatDock: "closed" },
-        { split: true, primary: "ide", secondary: "preview" },
-      ],
-      [{}, { split: false, primary: "document", secondary: null }],
-      [
-        { space: "wiki", chatDock: "docked", panesSwapped: true },
-        { split: true, primary: "chat", secondary: "document" },
-      ],
-      [
-        { space: "board", secondaryPane: "board" },
-        { split: false, primary: "board", secondary: null },
-      ],
-      [
-        { space: "board", chatDock: "docked", panesSwapped: true },
-        {
-          split: true,
-          primary: "chat",
-          secondary: "board",
-          primaryLabel: "Assistant",
-          secondaryLabel: "Home",
-        },
-      ],
-      [
-        { secondaryPane: "ide", panesSwapped: true, ticketLabel: "TCK-123456" },
-        {
-          split: true,
-          primary: "ide",
-          secondary: "document",
-          primaryLabel: "Branch IDE",
-          secondaryLabel: "TCK-123456",
-        },
-      ],
-    ] as const) {
-      expect(split(opts)).toMatchObject(expected);
+    const init = createInitialDesktopLayout();
+    expect(resolvePaneLayout(init, "board")).toMatchObject({
+      split: false,
+      primary: "board",
+      secondary: null,
+    });
+
+    const idePreview = openBeside(init, "ide", "preview", { workspaceVisible: true });
+    expect(resolvePaneLayout(idePreview, "my-ide")).toMatchObject({
+      split: true,
+      primary: "ide",
+      secondary: "preview",
+      defaultRatio: 54,
+    });
+    expect(resolvePaneLayout(swapPanes(idePreview), "my-ide")).toMatchObject({
+      split: true,
+      primary: "preview",
+      secondary: "ide",
+      defaultRatio: 46,
+    });
+
+    const ticketSolo = openStageSpace(init, "document", true);
+    expect(resolvePaneLayout(ticketSolo, "ticket")).toMatchObject({
+      split: false,
+      primary: "document",
+      secondary: null,
+    });
+
+    const chatDockedTicket = dockChat(ticketSolo, "document");
+    expect(resolvePaneLayout(chatDockedTicket, "ticket")).toMatchObject({
+      split: true,
+      primary: "chat",
+      secondary: "document",
+      defaultRatio: 36,
+    });
+    expect(swapPanes(chatDockedTicket)).toEqual(chatDockedTicket);
+    expect(openBeside(ticketSolo, "document", "chat")).toMatchObject({
+      primary: "chat",
+      secondary: "document",
+    });
+
+    const chatExpanded = openSolo(openSolo(ticketSolo, "preview"), "chat");
+    expect(resolvePaneLayout(chatExpanded, "ticket")).toMatchObject({
+      split: false,
+      primary: "chat",
+      secondary: null,
+    });
+    expect(resolvePaneLayout(dockChat(chatExpanded, "document"), "ticket")).toMatchObject({
+      split: true,
+      primary: "chat",
+      secondary: "preview",
+    });
+    expect(resolvePaneLayout(closePane(chatExpanded, "chat", "document"), "ticket")).toMatchObject({
+      split: false,
+      primary: "preview",
+      secondary: null,
+    });
+    expect(dockChatIfExpanded(chatExpanded, "document")).toMatchObject({
+      primary: "chat",
+      secondary: "document",
+    });
+    expect(closePane(chatDockedTicket, "document", "document")).toMatchObject({
+      workspaceVisible: false,
+      primary: "chat",
+      secondary: "board",
+    });
+
+    expect(openBeside(init, "board", "board")).toMatchObject({ primary: "board", secondary: null });
+    for (const space of ["board", "my-ide", "live-app"] as const) {
+      expect(
+        resolvePaneLayout(openBeside(init, defaultStageSlot(space), "document"), space),
+      ).toMatchObject({ split: false, secondary: null });
     }
-    for (const space of ["board", "my-ide", "live-app"] as const)
-      expect(split({ space, secondaryPane: "document" })).toMatchObject({
-        split: false,
-        secondary: null,
-      });
+
+    const ticketIdeSwapped = swapPanes(openBeside(ticketSolo, "document", "ide"));
+    expect(resolvePaneLayout(ticketIdeSwapped, "ticket", "TCK-123456")).toMatchObject({
+      split: true,
+      primary: "ide",
+      secondary: "document",
+      primaryLabel: "Branch IDE",
+      secondaryLabel: "TCK-123456",
+    });
 
     expect(clampSplitRatio(10, 1010, 320, 10)).toBeCloseTo(32, 1);
     expect(clampSplitRatio(90, 1010, 320, 10)).toBeCloseTo(68, 1);
@@ -576,78 +624,84 @@ describe("desktop-space-state and workspace provider", () => {
       ),
     ).toBe("Review & revisions");
 
-    const soloBoard = split({ space: "board" });
-    expect(planSplitDrop(soloBoard, "document", "left")).toEqual({
-      companion: "board",
-      desiredLeft: "document",
-      desiredRight: "board",
+    const soloBoard = resolvePaneLayout(init, "board");
+    const chatBoard = resolvePaneLayout(dockChat(init, "board"), "board");
+    expect(chatBoard).toMatchObject({
+      split: true,
+      primary: "chat",
+      secondary: "board",
+      primaryLabel: "Assistant",
+      secondaryLabel: "Home",
     });
-    expect(planSplitDrop(soloBoard, "document", "right")).toEqual({
-      companion: "board",
-      desiredLeft: "board",
-      desiredRight: "document",
-    });
-    const chatBoard = split({ space: "board", chatDock: "docked" });
-    expect(planSplitDrop(chatBoard, "document", "left")).toEqual({
-      companion: "board",
-      desiredLeft: "document",
-      desiredRight: "board",
-    });
-    expect(planSplitDrop(chatBoard, "document", "right")).toEqual({
-      companion: "chat",
-      desiredLeft: "chat",
-      desiredRight: "document",
-    });
-    expect(planSplitDrop(chatBoard, "chat", "right")).toEqual({
-      companion: "board",
-      desiredLeft: "chat",
-      desiredRight: "board",
-    });
-    expect(planSplitDrop(chatBoard, "board", "left")).toEqual({
-      companion: "chat",
-      desiredLeft: "chat",
-      desiredRight: "board",
-    });
+    for (const [layout, slot, side, expected] of [
+      [
+        soloBoard,
+        "document",
+        "left",
+        { companion: "board", desiredLeft: "document", desiredRight: "board" },
+      ],
+      [
+        soloBoard,
+        "document",
+        "right",
+        { companion: "board", desiredLeft: "board", desiredRight: "document" },
+      ],
+      [
+        chatBoard,
+        "document",
+        "left",
+        { companion: "board", desiredLeft: "document", desiredRight: "board" },
+      ],
+      [
+        chatBoard,
+        "document",
+        "right",
+        { companion: "chat", desiredLeft: "chat", desiredRight: "document" },
+      ],
+      [
+        chatBoard,
+        "chat",
+        "right",
+        { companion: "board", desiredLeft: "chat", desiredRight: "board" },
+      ],
+      [
+        chatBoard,
+        "board",
+        "left",
+        { companion: "chat", desiredLeft: "chat", desiredRight: "board" },
+      ],
+    ] as const) {
+      expect(planSplitDrop(layout, slot, side)).toEqual(expected);
+    }
+
     expect(isSplitSwappable(soloBoard)).toBe(false);
     expect(isSplitSwappable(chatBoard)).toBe(false);
-    const wikiBoard = split({
-      space: "wiki",
-      secondaryPane: "board",
-      panesSwapped: false,
-    });
+    const wikiBoard = resolvePaneLayout(
+      openBeside(init, "document", "board", { workspaceVisible: true }),
+      "wiki",
+    );
     expect(isSplitSwappable(wikiBoard)).toBe(true);
-    expect(shouldSwapForLeftSlot(chatBoard, "board")).toBe(false);
-    expect(shouldSwapForLeftSlot(wikiBoard, "document")).toBe(false);
-    expect(shouldSwapForLeftSlot(wikiBoard, "board")).toBe(true);
+    expect(resolveBesideCompanion(openBeside(init, "chat", "board"))).toBe("chat");
+    expect(resolveBesideCompanion(openBeside(init, "ide", "board"))).toBe("ide");
+    expect(resolveBesideCompanion(openBeside(init, "board", "preview"))).toBe("preview");
+    expect(resolveBesideCompanion(init)).toBe("board");
 
-    expect(() =>
-      createRoot((dispose) => {
-        try {
-          useDesktopWorkspace();
-        } finally {
-          dispose();
-        }
-      }),
-    ).toThrow("useDesktopWorkspace must be used within a DesktopWorkspaceProvider");
-    const viewModels = {
-      documentWindowModel: { tag: "doc" },
-      assistantPanelModel: { tag: "assistant" },
-      projectBoardModel: { tag: "board" },
-      topDockModel: { tag: "dock" },
-    } as unknown as KabiroViewModels;
-    let observed: KabiroViewModels | undefined;
-    createRoot((dispose) => {
+    expect(() => withRoot(() => useDesktopWorkspace())).toThrow(
+      "useDesktopWorkspace must be used within a DesktopWorkspaceProvider",
+    );
+    const desktopCtx = { tag: "desktop-context" } as unknown as DesktopContext;
+    let observed: DesktopContext | undefined;
+    withRoot(() => {
       const provided = DesktopWorkspaceProvider({
-        value: viewModels,
+        value: desktopCtx,
         get children() {
           observed = useDesktopWorkspace();
           return null;
         },
       });
       if (typeof provided === "function") (provided as () => unknown)();
-      dispose();
     });
-    expect(observed).toBe(viewModels);
+    expect(observed).toBe(desktopCtx);
   });
 
   test.each([
@@ -660,39 +714,28 @@ describe("desktop-space-state and workspace provider", () => {
     ["my-ide", "ide", "IDE", "IDE"],
     ["live-app", "preview", "Preview", "Preview"],
   ] as const)(
-    "chatDock (closed | docked | expanded) and desktopSpaceLabel stay orthogonal for %s stage",
+    "canonical chat pane (closed | docked | expanded) and desktopSpaceLabel stay orthogonal for %s stage",
     (space, stageSlot, expectedStageLabel, expectedProjectTitle) => {
-      const closed = resolveSplitLayout({
-        space,
-        chatDock: "closed",
-        runtimeSplit: "none",
-        ticketArtifactMode: "document",
+      const base = openStageSpace(createInitialDesktopLayout(), stageSlot, space !== "board");
+      expect(resolvePaneLayout(base, space)).toMatchObject({
+        split: false,
+        primary: stageSlot,
+        secondary: null,
       });
-      expect(closed).toMatchObject({ split: false, primary: stageSlot, secondary: null });
-
-      const docked = resolveSplitLayout({
-        space,
-        chatDock: "docked",
-        runtimeSplit: "none",
-        ticketArtifactMode: "document",
+      const docked = dockChat(base, stageSlot);
+      expect(resolvePaneLayout(docked, space)).toMatchObject({
+        split: true,
+        primary: "chat",
+        secondary: stageSlot,
       });
-      expect(docked).toMatchObject({ split: true, primary: "chat", secondary: stageSlot });
-
-      const expanded = resolveSplitLayout({
-        space,
-        chatDock: "expanded",
-        runtimeSplit: "none",
-        ticketArtifactMode: "document",
+      expect(resolvePaneLayout(openSolo(docked, "chat"), space)).toMatchObject({
+        split: false,
+        primary: "chat",
+        secondary: null,
       });
-      expect(expanded).toMatchObject({ split: false, primary: "chat", secondary: null });
-
-      expect(
-        desktopSpaceLabel(space, {
-          ticketRef: "TCK-111111",
-          draftTitle: "My Draft",
-        }),
-      ).toBe(expectedStageLabel);
-
+      expect(desktopSpaceLabel(space, { ticketRef: "TCK-111111", draftTitle: "My Draft" })).toBe(
+        expectedStageLabel,
+      );
       expect(
         desktopSpaceLabel(space, {
           ticketRef: "TCK-111111",
@@ -709,10 +752,10 @@ describe("desktop-space-state and workspace provider", () => {
       "draft tab stays visible alongside 3+ open tickets",
       [
         { id: "ticket-draft:p1", view: "ticket-draft", label: "Auth redesign" },
-        { id: "ticket:t1", view: "ticket", label: "One", ticketID: "t1" },
-        { id: "ticket:t2", view: "ticket", label: "Two", ticketID: "t2" },
-        { id: "ticket:t3", view: "ticket", label: "Three", ticketID: "t3" },
-        { id: "ticket:t4", view: "ticket", label: "Four", ticketID: "t4" },
+        ticketTab(1, "One"),
+        ticketTab(2, "Two"),
+        ticketTab(3, "Three"),
+        ticketTab(4, "Four"),
       ] satisfies WorkspaceTab[],
       "ticket-draft" as DesktopSpaceKind,
       { id: "ticket-draft:p1", view: "ticket-draft", label: "Auth redesign" } as WorkspaceTab,
@@ -722,11 +765,11 @@ describe("desktop-space-state and workspace provider", () => {
     [
       "ticket pill active while draft remains accessible",
       [
-        { id: "ticket:t1", view: "ticket", label: "One", ticketID: "t1" },
+        ticketTab(1, "One"),
         { id: "ticket-draft:p1", view: "ticket-draft", label: "New ticket" },
       ] satisfies WorkspaceTab[],
       "ticket" as DesktopSpaceKind,
-      { id: "ticket:t1", view: "ticket", label: "One", ticketID: "t1" } as WorkspaceTab,
+      ticketTab(1, "One"),
       ["ticket:t1", "ticket-draft:p1"],
       "ticket:t1",
     ],
@@ -741,8 +784,7 @@ describe("desktop-space-state and workspace provider", () => {
       });
       expect(pills.map((pill) => pill.id)).toEqual(expectedIDs);
       expect(pills.find((pill) => pill.active)?.id).toBe(expectedActiveID);
-      const draftPill = pills.find((pill) => pill.kind === "draft");
-      expect(draftPill).toBeDefined();
+      expect(pills.find((pill) => pill.kind === "draft")).toBeDefined();
     },
   );
 
@@ -780,14 +822,16 @@ describe("desktop-space-state and workspace provider", () => {
     },
   );
 
+  const threeTabs: WorkspaceTab[] = [
+    { id: "agents:p1", view: "agents", label: "Agents" },
+    ticketTab(1),
+    ticketTab(2),
+  ];
+
   test.each([
     [
       "closing active tab returns directly to Board instead of cascading into previous tabs",
-      [
-        { id: "agents:p1", view: "agents", label: "Agents" },
-        { id: "ticket:t1", view: "ticket", label: "T1", ticketID: "t1" },
-        { id: "ticket:t2", view: "ticket", label: "T2", ticketID: "t2" },
-      ] satisfies WorkspaceTab[],
+      threeTabs,
       "ticket:t2",
       undefined,
       false,
@@ -795,11 +839,7 @@ describe("desktop-space-state and workspace provider", () => {
     ],
     [
       "closing inactive tab keeps active window open",
-      [
-        { id: "agents:p1", view: "agents", label: "Agents" },
-        { id: "ticket:t1", view: "ticket", label: "T1", ticketID: "t1" },
-        { id: "ticket:t2", view: "ticket", label: "T2", ticketID: "t2" },
-      ] satisfies WorkspaceTab[],
+      threeTabs,
       "ticket:t1",
       "ticket:t2",
       true,
@@ -807,84 +847,70 @@ describe("desktop-space-state and workspace provider", () => {
     ],
     [
       "closing last remaining tab falls back to Board",
-      [{ id: "ticket:t1", view: "ticket", label: "T1", ticketID: "t1" }] satisfies WorkspaceTab[],
+      [ticketTab(1)],
       "ticket:t1",
       undefined,
       false,
       [],
     ],
-  ])(
+  ] as const)(
     "closeWorkspaceTab behavior: %s",
     (_label, openOrder, closeID, expectedNextTabID, expectedVisible, expectedRemainingTabIDs) => {
-      createRoot((dispose) => {
-        try {
-          const [projectID, setProjectID] = createSignal<string | undefined>("p1");
-          const [selectedTicketID, setSelectedTicketID] = createSignal<string | undefined>();
-          const [workspaceVisible, setWorkspaceVisible] = createSignal(false);
-          const workspaces = createWorkspaceState(projectID);
-          const activeTab = () => {
-            if (!workspaceVisible()) return undefined;
-            const current = workspaces.current();
-            return current?.tabs.find((t) => t.id === current.activeTabID) ?? current?.tabs[0];
-          };
-          const [chatDock, setChatDock] = createSignal<ChatDock>("expanded");
-          const actions = createKabiroWorkspaceActions({
+      withRoot(() => {
+        const [projectID, setProjectID] = createSignal<string | undefined>("p1");
+        const [selectedTicketID, setSelectedTicketID] = createSignal<string | undefined>();
+        const workspaces = createWorkspaceState(projectID);
+        const windowState = makeWindowState(projectID, {
+          currentWorkspaceState: workspaces.current,
+        });
+        windowState.openSolo("chat");
+        const actions = createKabiroWorkspaceActions({
+          core: {
             workspaces,
-            workspaceTabs: workspaces.tabs,
-            activeWorkspaceTab: activeTab,
-            workspaceVisible,
-            setWorkspaceVisible,
-            setWorkspaceFocusTarget: (() => {}) as never,
-            setRuntimeSplit: (() => {}) as never,
-            setTicketArtifactMode: (() => {}) as never,
-            dockChatIfExpanded: () => {
-              if (untrack(chatDock) === "expanded") setChatDock("docked");
-            },
-            setNarrowSplitPane: (() => {}) as never,
-            captureWorkspaceOpener: () => {},
-            captureReopenOpener: () => {},
-            closeMenus: () => {},
+            windowState,
+            signals: {
+              selectedProjectID: projectID,
+              setSelectedProjectID: setProjectID,
+              selectedTicketID,
+              setSelectedTicketID,
+              assistantTicketID: () => undefined,
+              setChatTarget: noop as never,
+              setChatHistory: noop as never,
+              setDetail: noop as never,
+              setDelivery: noop as never,
+              epicProposals: (() => ({})) as never,
+              setSyncError: noop as never,
+            } as never,
+            board: { selectedProject: () => undefined, ticketList: () => [] } as never,
+            conversationState: { replace: noop } as never,
             projectSetup: undefined,
             setupVisible: () => false,
-            selectedProject: () => undefined,
-            selectedProjectID: projectID,
-            setSelectedProjectID: setProjectID,
-            selectedTicketID,
-            setSelectedTicketID,
-            assistantTicketID: () => undefined,
-            setChatTarget: (() => {}) as never,
-            setChatHistory: (() => {}) as never,
-            setDetail: (() => {}) as never,
-            setDelivery: (() => {}) as never,
-            setConversation: () => {},
-            resetAgentView: () => {},
-            resetKnowledge: () => {},
-            epicProposals: (() => ({})) as never,
-            ticketList: () => [],
-            setSyncError: (() => {}) as never,
-            bumpTicketReadGeneration: () => {},
-            clearInboxNavigation: () => {},
-            setInboxFeedbackID: () => {},
-            refreshTicketDetail: async () => undefined,
-            refreshConversation: async () => undefined,
-            publishWorkspaceLocation: () => {},
-            publishLocation: () => {},
-          });
+            lifecycle: createDesktopLifecycleGuard(),
+          },
+          agentState: { resetAgentView: noop },
+          resetKnowledge: noop,
+          clearInboxNavigation: noop,
+          setInboxFeedbackID: noop,
+          refreshTicketDetail: async () => undefined,
+          refreshConversation: async () => undefined,
+          publishWorkspaceLocation: noop,
+          publishLocation: noop,
+        });
 
-          for (const tab of openOrder) actions.openWorkspaceTab(tab, false);
-          flush();
-          // Central rule: opening a stage tab docks an expanded chat instead of closing it.
-          expect(untrack(chatDock)).toBe("docked");
-          actions.closeWorkspaceTab(closeID);
-          flush();
+        for (const tab of openOrder) actions.openWorkspaceTab(tab, false);
+        flush();
+        expect(untrack(windowState.layoutState)).toMatchObject({
+          primary: "chat",
+          secondary: "document",
+        });
+        actions.closeWorkspaceTab(closeID);
+        flush();
 
-          expect(untrack(workspaceVisible)).toBe(expectedVisible);
-          expect(untrack(activeTab)?.id).toBe(expectedNextTabID);
-          expect(untrack(workspaces.tabs).map((tab) => tab.id)).toEqual(expectedRemainingTabIDs);
-          expect(untrack(chatDock)).toBe("docked");
-        } finally {
-          dispose();
-        }
+        expect(untrack(windowState.workspaceVisible)).toBe(expectedVisible);
+        expect(untrack(windowState.activeWorkspaceTab)?.id).toBe(expectedNextTabID);
+        expect(untrack(workspaces.tabs).map((tab) => tab.id)).toEqual([...expectedRemainingTabIDs]);
+        expect(untrack(windowState.agentOpen)).toBe(true);
+        expect(untrack(windowState.chatExpanded)).toBe(false);
       });
     },
   );
@@ -897,15 +923,13 @@ describe("desktop-space-state and workspace provider", () => {
       expect(h1).toEqual([{ kind: "orchestrator" }]);
       const h2 = pushChatHistory(h1, { kind: "ticket", ticketID: "t1" }, codingTarget);
       expect(h2).toEqual([{ kind: "orchestrator" }, { kind: "ticket", ticketID: "t1" }]);
-      // Jumping back to ticket t1 removes cycle
       const h3 = pushChatHistory(h2, codingTarget, { kind: "ticket", ticketID: "t1" });
       expect(h3).toEqual([{ kind: "orchestrator" }, codingTarget]);
       const popped1 = popChatHistory(h3);
       expect(popped1.target).toEqual(codingTarget);
       const popped2 = popChatHistory(popped1.rest);
       expect(popped2.target).toEqual({ kind: "orchestrator" });
-      const poppedEmpty = popChatHistory(popped2.rest);
-      expect(poppedEmpty.target).toEqual({ kind: "orchestrator" });
+      expect(popChatHistory(popped2.rest).target).toEqual({ kind: "orchestrator" });
     },
   );
 
@@ -948,7 +972,7 @@ describe("desktop-space-state and workspace provider", () => {
       "done",
       [],
       false,
-      { resolved: true, showCta: false, tagKey: "desktop.statusDelivered" },
+      { resolved: true, showCta: false, tagKey: "common.published" },
     ],
   ])(
     "resolveWorkerBroadcastState: %s",
@@ -983,39 +1007,35 @@ describe("desktop-space-state and workspace provider", () => {
   test.each([
     [
       "matches nested child app inside multi-app environment",
-      twoLevelOptions,
       "staging:p1:forms",
       false,
       { optionID: "env:staging", childID: "staging:p1:forms", total: 3 },
     ],
     [
       "matches single-app environment by parent id and exposes its sole child",
-      twoLevelOptions,
       "env:attempt:a1",
       false,
       { optionID: "env:attempt:a1", childID: "app:a1:app", total: 3 },
     ],
     [
       "falls back to first option + first child when unknown and no fallback label",
-      twoLevelOptions,
       "unknown-id",
       false,
       { optionID: "env:staging", childID: "staging:p1:web", total: 3 },
     ],
     [
       "returns undefined when unknown and fallback label is provided",
-      twoLevelOptions,
       "unknown-id",
       true,
       { optionID: undefined, childID: undefined, total: 3 },
     ],
   ] as const)(
     "resolveSelectedRuntimeContext & countRuntimeContextChoices: %s",
-    (_label, options, selectedID, hasFallback, expected) => {
-      const resolved = resolveSelectedRuntimeContext(options, selectedID, hasFallback);
+    (_label, selectedID, hasFallback, expected) => {
+      const resolved = resolveSelectedRuntimeContext(twoLevelOptions, selectedID, hasFallback);
       expect(resolved?.option.id).toBe(expected.optionID);
       expect(resolved?.child?.id).toBe(expected.childID);
-      expect(countRuntimeContextChoices(options)).toBe(expected.total);
+      expect(countRuntimeContextChoices(twoLevelOptions)).toBe(expected.total);
     },
   );
 });
@@ -1024,36 +1044,19 @@ describe("assistant-presentation", () => {
   const ticketA = "00000000-0000-4000-8000-00000000000a";
   const ticketB = "00000000-0000-4000-8000-00000000000b";
   const changeBId = "00000000-0000-4000-8000-0000000000bb";
+  const buildExpected = {
+    selectedChangeID: undefined,
+    threadChangeID: changeBId,
+    conversationMode: "build" as const,
+    agentViewLoaded: true,
+    agentCanRun: true,
+    canPromptBuild: true,
+    visibleCount: 1,
+  };
 
   test.each([
-    [
-      "Home -> Build ticket thread",
-      undefined,
-      ticketB,
-      {
-        selectedChangeID: undefined,
-        threadChangeID: changeBId,
-        conversationMode: "build",
-        agentViewLoaded: true,
-        agentCanRun: true,
-        canPromptBuild: true,
-        visibleCount: 1,
-      },
-    ],
-    [
-      "Ticket A viewed while Chat stays on Build Ticket B",
-      ticketA,
-      ticketB,
-      {
-        selectedChangeID: undefined,
-        threadChangeID: changeBId,
-        conversationMode: "build",
-        agentViewLoaded: true,
-        agentCanRun: true,
-        canPromptBuild: true,
-        visibleCount: 1,
-      },
-    ],
+    ["Home -> Build ticket thread", undefined, ticketB, buildExpected],
+    ["Ticket A viewed while Chat stays on Build Ticket B", ticketA, ticketB, buildExpected],
     [
       "Build Ticket B viewed while Chat stays on Main Orchestrator",
       ticketB,
@@ -1078,7 +1081,6 @@ describe("assistant-presentation", () => {
         branchName: `ticket/${ticketB.slice(0, 6)}`,
         baseSha: "a".repeat(40),
         state: "active",
-        branchState: "ready",
         runtimeState: "ready",
       };
       const agent: AgentView = {
@@ -1099,66 +1101,61 @@ describe("assistant-presentation", () => {
         stopPending: false,
         stopId: null,
       };
-      const conversation = {
+      const conversation = makeConversationView({
         id: "conv-b",
         projectId: "proj-1",
         ticketId: assistantTicketID ?? null,
         mode: assistantTicketID === ticketB ? "build" : "plan",
         version: 1,
-        entries: [],
         contexts: [],
         isActiveCoding: assistantTicketID === ticketB,
         activeCodingContextId: null,
         contextId: null,
         turn: null,
-      } as unknown as ConversationView;
+      });
 
-      const observed = createRoot((dispose) => {
-        try {
-          const [selTicket] = createSignal(selectedTicketID);
-          const [obsChange] = createSignal<string | undefined>(changeB.id);
-          const [prep] = createSignal<undefined>(undefined);
-          const [proj] = createSignal<string | undefined>("proj-1");
-          const [corr] = createSignal<string | undefined>(undefined);
-          const [ans] = createSignal<undefined>(undefined);
-          const [open] = createSignal(true);
-          const p = createAssistantPresentation({
-            selectedTicketID: selTicket,
-            changeFor: (id) => (id === ticketB ? changeB : undefined),
-            observedAgentChangeID: obsChange,
-            implementationPreparation: prep,
-            selectedProjectID: proj,
-            assistantTicketID: () => assistantTicketID,
-            detail: () => undefined,
-            canDevelopProject: () => true,
-            conversation: () => conversation,
-            correctionTarget: corr,
-            pendingInterviewAnswer: ans,
-            assistantKey: () => `proj-1:${assistantTicketID ?? "none"}:original`,
-            assistantPending: () => false,
-            agentOpen: open,
-            agent: () => agent,
-            agentCommandScope: (kind, id) => `${kind}:${id ?? "none"}`,
-            messageDrafts: new Map(),
-            userID: "user-1",
-            agentCommandIds: {
-              forInput: () => "cmd-1",
-              latest: () => undefined,
-              forget: () => false,
-            },
-          });
-          return {
-            selectedChangeID: p.selectedChange()?.id,
-            threadChangeID: p.threadChange()?.id,
-            conversationMode: p.conversationMode(),
-            agentViewLoaded: p.agentViewLoaded(),
-            agentCanRun: p.agentCanRun(),
-            canPromptBuild: p.canPromptBuild(),
-            visibleCount: p.visibleConversation().length,
-          };
-        } finally {
-          dispose();
-        }
+      const observed = withRoot(() => {
+        const [selTicket] = createSignal(selectedTicketID);
+        const [obsChange] = createSignal<string | undefined>(changeB.id);
+        const [prep] = createSignal<undefined>(undefined);
+        const [proj] = createSignal<string | undefined>("proj-1");
+        const [corr] = createSignal<string | undefined>(undefined);
+        const [ans] = createSignal<undefined>(undefined);
+        const [open] = createSignal(true);
+        const p = createAssistantPresentation({
+          selectedTicketID: selTicket,
+          changeFor: (id) => (id === ticketB ? changeB : undefined),
+          observedAgentChangeID: obsChange,
+          implementationPreparation: prep,
+          selectedProjectID: proj,
+          assistantTicketID: () => assistantTicketID,
+          detail: () => undefined,
+          canDevelopProject: () => true,
+          conversation: () => conversation,
+          correctionTarget: corr,
+          pendingInterviewAnswer: ans,
+          assistantKey: () => `proj-1:${assistantTicketID ?? "none"}:original`,
+          assistantPending: () => false,
+          agentOpen: open,
+          agent: () => agent,
+          agentCommandScope: (kind, id) => `${kind}:${id ?? "none"}`,
+          messageDrafts: new Map(),
+          userID: "user-1",
+          agentCommandIds: {
+            forInput: () => "cmd-1",
+            latest: () => undefined,
+            forget: () => false,
+          },
+        });
+        return {
+          selectedChangeID: p.selectedChange()?.id,
+          threadChangeID: p.threadChange()?.id,
+          conversationMode: p.conversationMode(),
+          agentViewLoaded: p.agentViewLoaded(),
+          agentCanRun: p.agentCanRun(),
+          canPromptBuild: p.canPromptBuild(),
+          visibleCount: p.visibleConversation().length,
+        };
       });
       expect(observed).toEqual(expected);
     },
@@ -1166,66 +1163,33 @@ describe("assistant-presentation", () => {
 });
 
 describe("window-state-machine, command-state, and board-projection", () => {
-  test("chrome overlays, focus handoff, titles, background picker, deferEffect, and lifecycle guard", () => {
-    const init = createInitialDesktopChromeState();
-    expect(init).toEqual({ activeMenu: "none", narrowViewport: false });
-    const proj = transitionDesktopChrome(init, { type: "toggle-menu", menu: "project-menu" });
-    expect(proj.activeMenu).toBe("project-menu");
-    const prof = transitionDesktopChrome(proj, { type: "toggle-menu", menu: "profile-menu" });
-    expect(prof.activeMenu).toBe("profile-menu");
-    expect(
-      transitionDesktopChrome(prof, { type: "toggle-menu", menu: "profile-menu" }).activeMenu,
-    ).toBe("none");
-    const wall = transitionDesktopChrome(init, { type: "set-menu", menu: "wallpaper-menu" });
-    const narrow = transitionDesktopChrome(wall, { type: "viewport-changed", narrow: true });
-    expect(narrow).toEqual({ activeMenu: "none", narrowViewport: true });
-    const closed = transitionDesktopChrome(
-      transitionDesktopChrome(narrow, { type: "set-menu", menu: "project-menu" }),
-      { type: "close-menus" },
-    );
-    expect(closed).toEqual({ activeMenu: "none", narrowViewport: true });
+  test("window state menus, layout transitions, deferEffect, and lifecycle guard", () => {
+    withRoot(() => {
+      const [projectID] = createSignal<string | undefined>("p1");
+      let projectMenuSynced = false;
+      const win = makeWindowState(projectID, {
+        setProjectMenuOpen: ((v: boolean) => {
+          projectMenuSynced = v;
+          return v;
+        }) as never,
+      });
+      expect(untrack(win.activeMenu)).toBe("none");
+      win.toggleMenu("project-menu");
+      expect(untrack(win.activeMenu)).toBe("project-menu");
+      expect(projectMenuSynced).toBe(true);
+      win.toggleMenu("profile-menu");
+      expect(untrack(win.activeMenu)).toBe("profile-menu");
+      expect(projectMenuSynced).toBe(false);
+      win.toggleMenu("profile-menu");
+      expect(untrack(win.activeMenu)).toBe("none");
+      win.setActiveMenu("wallpaper-menu");
+      win.closeMenus();
+      expect(untrack(win.activeMenu)).toBe("none");
 
-    expect(shouldRestoreWorkspaceFocus(false, true, true)).toBe(true);
-    expect(shouldRestoreWorkspaceFocus(false, false, true)).toBe(false);
-    expect(shouldRestoreWorkspaceFocus(true, false, true)).toBe(false);
-    expect(shouldRestoreWorkspaceFocus(false, true, false)).toBe(false);
-    expect(selectWorkspaceFocusSelector("ticket-draft")).toBe(
-      '.ticket-inline-title, [aria-label="Ticket title"]',
-    );
-    expect(selectWorkspaceFocusSelector("ticket")).toBe("article.ticket-document:not([hidden])");
-    expect(selectWorkspaceFocusSelector("knowledge")).toBeNull();
-    expect(selectWorkspaceFocusSelector(undefined)).toBeNull();
-    expect(
-      shouldCancelWorkspaceFocusHandoff({
-        panelContainsActive: false,
-        activeMenu: "none",
-        activeIsExternalControl: false,
-      }),
-    ).toBe(false);
-    expect(
-      shouldCancelWorkspaceFocusHandoff({
-        panelContainsActive: false,
-        activeMenu: "project-menu",
-        activeIsExternalControl: false,
-      }),
-    ).toBe(true);
-    expect(
-      shouldCancelWorkspaceFocusHandoff({
-        panelContainsActive: true,
-        activeMenu: "none",
-        activeIsExternalControl: false,
-      }),
-    ).toBe(true);
-
-    expect(resolveDesktopTitle("Ticket A", "Alpha")).toBe("Ticket A · Alpha · Kabiro");
-    expect(resolveDesktopTitle(undefined, "Alpha")).toBe("Alpha · Kabiro");
-    expect(resolveDesktopTitle(undefined, undefined)).toBe("Kabiro");
-
-    const picker = createBackgroundPickerState("the-harvesters");
-    expect(picker).toEqual({ firstKey: "the-harvesters", expanded: false });
-    const expanded = updateBackgroundPickerExpanded(picker, (v) => !v);
-    expect(expanded).toEqual({ firstKey: "the-harvesters", expanded: true });
-    expect(updateBackgroundPickerExpanded(expanded, true)).toBe(expanded);
+      expect(untrack(win.backgroundPickerExpanded)).toBe(false);
+      win.setBackgroundPickerExpanded((v) => !v);
+      expect(untrack(win.backgroundPickerExpanded)).toBe(true);
+    });
 
     const queue: Array<() => void> = [];
     const schedule = (cb: () => void) => void queue.push(cb);
@@ -1305,49 +1269,37 @@ describe("window-state-machine, command-state, and board-projection", () => {
   });
 
   test("Board projections initialize inside reactive computation and update prerequisites", async () => {
-    const child = Bun.spawn(
-      [
-        process.execPath,
-        "--conditions=browser",
-        "--no-env-file",
-        "-e",
-        `
-        import assert from "node:assert/strict";
-        import { createRoot, createMemo, createSignal, flush } from "solid-js";
-        import { createBoardProjection } from "./apps/kabiro/src/app/desktop/board-projection";
-        const empty = { data: () => [], completeness: () => "complete", error: () => undefined, retry() {} };
-        createRoot((dispose) => {
-          const [tickets, setTickets] = createSignal([{ id: "prerequisite", title: "First", state: "inbox" }]);
-          const [edges, setEdges] = createSignal([]);
-          const [changes, setChanges] = createSignal([]);
-          const view = createMemo(() => createBoardProjection({
-            changes, dependencies: { ...empty, data: edges }, attempts: () => [],
-            projects: empty, selectedProjectID: () => undefined, projectSearchQuery: () => "",
-            tickets: { ...empty, data: tickets }, ticketLimit: () => 200, history: empty,
-            historyLimit: () => 50, prerequisiteTickets: empty, foundTickets: empty,
-            trashTickets: empty, detail: () => undefined, epics: empty, boardHistoryOpen: () => false,
-          }));
-          const projection = view();
-          assert.deepEqual(projection.blockersFor("next"), []);
-          setEdges([{ ticketId: "next", prerequisiteId: "prerequisite" }]);
-          flush();
-          assert.equal(view(), projection);
-          assert.equal(projection.blockersFor("next")[0].title, "First");
-          setTickets([{ id: "prerequisite", title: "Finished", state: "done" }]);
-          setChanges([{ ticketId: "prerequisite", state: "delivered", verificationState: "succeeded",
-            mergeState: "succeeded", promotionState: "succeeded" }]);
-          flush();
-          assert.deepEqual(projection.blockersFor("next"), []);
-          assert.equal(projection.prerequisitesFor("next")[0].title, "Finished");
-          dispose();
-        });
-        `,
-      ],
-      { stdout: "pipe", stderr: "pipe" },
-    );
-    const [status, error] = await Promise.all([child.exited, new Response(child.stderr).text()]);
-    expect(error).toBe("");
-    expect(status).toBe(0);
+    await runBrowserEval(`
+      import assert from "node:assert/strict";
+      import { createRoot, createMemo, createSignal, flush } from "solid-js";
+      import { createBoardProjection } from "./apps/kabiro/src/app/desktop/board-projection";
+      const empty = { data: () => [], loading: () => false, error: () => undefined, retry() {} };
+      createRoot((dispose) => {
+        const [tickets, setTickets] = createSignal([{ id: "prerequisite", title: "First", state: "inbox" }]);
+        const [edges, setEdges] = createSignal([]);
+        const [changes, setChanges] = createSignal([]);
+        const view = createMemo(() => createBoardProjection({
+          changes, dependencies: { ...empty, data: edges }, attempts: () => [],
+          projects: empty, selectedProjectID: () => undefined, projectSearchQuery: () => "",
+          tickets: { ...empty, data: tickets }, ticketLimit: () => 200, history: empty,
+          historyLimit: () => 50, prerequisiteTickets: empty, foundTickets: empty,
+          trashTickets: empty, detail: () => undefined, epics: empty, boardHistoryOpen: () => false,
+        }));
+        const projection = view();
+        assert.deepEqual(projection.blockersFor("next"), []);
+        setEdges([{ ticketId: "next", prerequisiteId: "prerequisite" }]);
+        flush();
+        assert.equal(view(), projection);
+        assert.equal(projection.blockersFor("next")[0].title, "First");
+        setTickets([{ id: "prerequisite", title: "Finished", state: "done" }]);
+        setChanges([{ ticketId: "prerequisite", state: "delivered", verificationState: "succeeded",
+          mergeState: "succeeded", promotionState: "succeeded" }]);
+        flush();
+        assert.deepEqual(projection.blockersFor("next"), []);
+        assert.equal(projection.prerequisitesFor("next")[0].title, "Finished");
+        dispose();
+      });
+    `);
   });
 });
 
@@ -1394,13 +1346,8 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
     title: string,
     state: PersonalCodingSessionSummary["state"] = "idle",
     updatedAt = "2026-12-09T10:00:00.000Z",
-  ): PersonalCodingSessionSummary => ({
-    id,
-    space,
-    title,
-    state,
-    updatedAt,
-  });
+  ): PersonalCodingSessionSummary => ({ id, space, title, state, updatedAt });
+
   const sysOlder = mkSession(
     "s1",
     "system",
@@ -1417,15 +1364,24 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
   );
   const agentRecent = mkSession("a1", "agents", "Support Bot", "idle", "2026-12-09T11:00:00.000Z");
 
+  const spaceMeta = {
+    system: { space: "system", label: "System", keywords: "system topologie" },
+    agents: { space: "agents", label: "Agents", keywords: "agents workflows" },
+    ide: { space: "ide", label: "IDE", keywords: "ide code" },
+  } as const;
+  const mkSpace = (
+    space: keyof typeof spaceMeta,
+    sessions: PersonalCodingSessionSummary[] = [],
+  ) => ({
+    ...spaceMeta[space],
+    sessions,
+  });
+
   const flatCases = [
     [
       "hides empty studio spaces when idle and not active",
       {
-        spaces: [
-          { space: "system", label: "System", keywords: "system topologie", sessions: [] },
-          { space: "agents", label: "Agents", keywords: "agents workflows", sessions: [] },
-          { space: "ide", label: "IDE", keywords: "ide code", sessions: [] },
-        ],
+        spaces: [mkSpace("system"), mkSpace("agents"), mkSpace("ide")],
         activeSpace: undefined,
         activeSessionId: undefined,
         query: "",
@@ -1435,10 +1391,7 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
     [
       "shows currently open empty studio space so active target stays visible",
       {
-        spaces: [
-          { space: "system", label: "System", keywords: "system topologie", sessions: [] },
-          { space: "agents", label: "Agents", keywords: "agents workflows", sessions: [] },
-        ],
+        spaces: [mkSpace("system"), mkSpace("agents")],
         activeSpace: "agents",
         activeSessionId: undefined,
         query: "",
@@ -1449,19 +1402,9 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
       "lists only used sessions flat, sorted by working first then updatedAt desc",
       {
         spaces: [
-          {
-            space: "system",
-            label: "System",
-            keywords: "system topologie",
-            sessions: [sysOlder, sysWorking],
-          },
-          {
-            space: "agents",
-            label: "Agents",
-            keywords: "agents workflows",
-            sessions: [agentRecent],
-          },
-          { space: "ide", label: "IDE", keywords: "ide code", sessions: [] },
+          mkSpace("system", [sysOlder, sysWorking]),
+          mkSpace("agents", [agentRecent]),
+          mkSpace("ide"),
         ],
         activeSpace: "system",
         activeSessionId: "s1",
@@ -1488,20 +1431,7 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
     [
       "search matches session titles across spaces",
       {
-        spaces: [
-          {
-            space: "system",
-            label: "System",
-            keywords: "system topologie",
-            sessions: [sysOlder, sysWorking],
-          },
-          {
-            space: "agents",
-            label: "Agents",
-            keywords: "agents workflows",
-            sessions: [agentRecent],
-          },
-        ],
+        spaces: [mkSpace("system", [sysOlder, sysWorking]), mkSpace("agents", [agentRecent])],
         activeSpace: undefined,
         activeSessionId: undefined,
         query: "redis",
@@ -1519,10 +1449,7 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
     [
       "search reveals empty space by localized keyword so users can jump straight in",
       {
-        spaces: [
-          { space: "system", label: "System", keywords: "system topologie", sessions: [] },
-          { space: "agents", label: "Agents", keywords: "agents workflows", sessions: [] },
-        ],
+        spaces: [mkSpace("system"), mkSpace("agents")],
         activeSpace: undefined,
         activeSessionId: undefined,
         query: "topologie",
@@ -1543,13 +1470,18 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
     ["plan", "build"],
   ] as const;
 
+  const keyEvt = (
+    key: string,
+    mods: Partial<{ shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey: boolean }> = {},
+  ) => ({ key, shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, ...mods });
+
   const shortcutCases = [
-    [{ key: "Tab", shiftKey: true, altKey: false, ctrlKey: false, metaKey: false }, true],
-    [{ key: "Tab", shiftKey: false, altKey: false, ctrlKey: false, metaKey: false }, false],
-    [{ key: "Tab", shiftKey: true, altKey: false, ctrlKey: true, metaKey: false }, false],
-    [{ key: "Tab", shiftKey: true, altKey: false, ctrlKey: false, metaKey: true }, false],
-    [{ key: "Tab", shiftKey: true, altKey: true, ctrlKey: false, metaKey: false }, false],
-    [{ key: "Enter", shiftKey: true, altKey: false, ctrlKey: false, metaKey: false }, false],
+    [keyEvt("Tab", { shiftKey: true }), true],
+    [keyEvt("Tab"), false],
+    [keyEvt("Tab", { shiftKey: true, ctrlKey: true }), false],
+    [keyEvt("Tab", { shiftKey: true, metaKey: true }), false],
+    [keyEvt("Tab", { shiftKey: true, altKey: true }), false],
+    [keyEvt("Enter", { shiftKey: true }), false],
   ] as const;
 
   type EvaluatedBundle = {
@@ -1577,46 +1509,24 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
         shortcutInputs: shortcutCases.map(([event]) => event),
       });
       const moduleURL = new URL("./window-header.tsx", import.meta.url).pathname;
-      evaluated = (async () => {
-        const child = Bun.spawn(
-          [
-            process.execPath,
-            "--conditions=browser",
-            "--no-env-file",
-            "-e",
-            `
-            import { mock } from "bun:test";
-            const solidWeb = await import("@solidjs/web");
-            mock.module("@solidjs/web/jsx-dev-runtime", () => ({ ...solidWeb, jsxDEV: () => null, Fragment: () => null }));
-            const mod = await import(${JSON.stringify(moduleURL)});
-            const input = JSON.parse(process.env.TREE_TEST_INPUT);
-            const out = {
-              flat: input.flatInputs.map((item) =>
-                mod.resolveFlatCodingThreads(item).map((entry) => ({
-                  id: entry.id,
-                  space: entry.space,
-                  title: entry.title,
-                  state: entry.state,
-                  active: entry.active,
-                })),
-              ),
-              text: input.textInputs.map((item) => mod.matchesSwitcherText(item.query, ...item.fields)),
-              modes: input.modeInputs.map((mode) => mod.toggleCodingMode(mode)),
-              shortcuts: input.shortcutInputs.map((event) => mod.isCodingModeShortcut(event)),
-            };
-            process.stdout.write(JSON.stringify(out));
-            `,
-          ],
-          { stdout: "pipe", stderr: "pipe", env: { ...process.env, TREE_TEST_INPUT: payload } },
-        );
-        const [stdout, stderr, code] = await Promise.all([
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-          child.exited,
-        ]);
-        expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
-        return JSON.parse(stdout) as EvaluatedBundle;
-      })();
+      evaluated = runBrowserEval(
+        `
+        const mod = await import(${JSON.stringify(moduleURL)});
+        const input = JSON.parse(process.env.TREE_TEST_INPUT);
+        const out = {
+          flat: input.flatInputs.map((item) =>
+            mod.resolveFlatCodingThreads(item).map((e) => ({
+              id: e.id, space: e.space, title: e.title, state: e.state, active: e.active,
+            })),
+          ),
+          text: input.textInputs.map((item) => mod.matchesSwitcherText(item.query, ...item.fields)),
+          modes: input.modeInputs.map((mode) => mod.toggleCodingMode(mode)),
+          shortcuts: input.shortcutInputs.map((event) => mod.isCodingModeShortcut(event)),
+        };
+        process.stdout.write(JSON.stringify(out));
+        `,
+        { env: { TREE_TEST_INPUT: payload }, mockJsx: true },
+      ).then((stdout) => JSON.parse(stdout) as EvaluatedBundle);
     }
     return evaluated;
   }
@@ -1624,31 +1534,27 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
   test.each(flatCases.map(([label, _input, expected], index) => [label, index, expected] as const))(
     "resolveFlatCodingThreads: %s",
     async (_label, index, expected) => {
-      const results = await loadEvaluated();
-      expect(results.flat[index]).toEqual([...expected]);
+      expect((await loadEvaluated()).flat[index]).toEqual([...expected]);
     },
   );
 
   test.each(
     switcherTextCases.map(([query, _fields, expected], index) => [query, index, expected] as const),
   )("matchesSwitcherText(%j)", async (_query, index, expected) => {
-    const results = await loadEvaluated();
-    expect(results.text[index]).toBe(expected);
+    expect((await loadEvaluated()).text[index]).toBe(expected);
   });
 
   test.each(modeCases.map(([current, expected], index) => [current, expected, index] as const))(
     "toggleCodingMode(%s) -> %s",
     async (_current, expected, index) => {
-      const results = await loadEvaluated();
-      expect(results.modes[index]).toBe(expected);
+      expect((await loadEvaluated()).modes[index]).toBe(expected);
     },
   );
 
   test.each(shortcutCases.map(([event, expected], index) => [event, expected, index] as const))(
     "isCodingModeShortcut(%o) -> %s",
     async (_event, expected, index) => {
-      const results = await loadEvaluated();
-      expect(results.shortcuts[index]).toBe(expected);
+      expect((await loadEvaluated()).shortcuts[index]).toBe(expected);
     },
   );
 });
@@ -1657,18 +1563,23 @@ describe("desktop localStorage persistence", () => {
   const userID = "00000000-0000-4000-8000-000000000001";
   const projectID = "00000000-0000-4000-8000-000000000002";
   const ticketID = "00000000-0000-4000-8000-000000000003";
+  const defaultState = { chatOpen: false, activeThreadTicketId: null, completedReceipts: [] };
+  const sampleReceipt = {
+    id: "r1",
+    ticketId: ticketID,
+    ref: "TCK-1",
+    label: "Done",
+    completedAt: "2026-12-12T00:00:00.000Z",
+  };
+  const validStored = {
+    chatOpen: true,
+    activeThreadTicketId: ticketID,
+    completedReceipts: [sampleReceipt],
+  };
 
   const readCases = [
-    [
-      "missing key falls back to default state",
-      undefined,
-      { chatOpen: false, activeThreadTicketId: null, completedReceipts: [] },
-    ],
-    [
-      "corrupt JSON falls back to default state",
-      "{not-json",
-      { chatOpen: false, activeThreadTicketId: null, completedReceipts: [] },
-    ],
+    ["missing key falls back to default state", undefined, defaultState],
+    ["corrupt JSON falls back to default state", "{not-json", defaultState],
     [
       "invalid schema payload falls back to default state",
       JSON.stringify({
@@ -1676,37 +1587,9 @@ describe("desktop localStorage persistence", () => {
         activeThreadTicketId: "not-a-uuid",
         completedReceipts: [],
       }),
-      { chatOpen: false, activeThreadTicketId: null, completedReceipts: [] },
+      defaultState,
     ],
-    [
-      "valid persisted state hydrates cleanly",
-      JSON.stringify({
-        chatOpen: true,
-        activeThreadTicketId: ticketID,
-        completedReceipts: [
-          {
-            id: "r1",
-            ticketId: ticketID,
-            ref: "TCK-1",
-            label: "Done",
-            completedAt: "2026-12-12T00:00:00.000Z",
-          },
-        ],
-      }),
-      {
-        chatOpen: true,
-        activeThreadTicketId: ticketID,
-        completedReceipts: [
-          {
-            id: "r1",
-            ticketId: ticketID,
-            ref: "TCK-1",
-            label: "Done",
-            completedAt: "2026-12-12T00:00:00.000Z",
-          },
-        ],
-      },
-    ],
+    ["valid persisted state hydrates cleanly", JSON.stringify(validStored), validStored],
   ] as const;
 
   let evaluated:
@@ -1729,78 +1612,49 @@ describe("desktop localStorage persistence", () => {
         ticketID,
         rawInputs: readCases.map(([, raw]) => raw ?? null),
       });
-      evaluated = (async () => {
-        const child = Bun.spawn(
-          [
-            process.execPath,
-            "--conditions=browser",
-            "--no-env-file",
-            "-e",
-            `
-            const mod = await import(${JSON.stringify(moduleURL)});
-            const input = JSON.parse(process.env.PERSIST_TEST_INPUT);
-            const store = new Map();
-            let throwMode = false;
-            Object.defineProperty(globalThis, "localStorage", {
-              configurable: true,
-              value: {
-                getItem(k) {
-                  if (throwMode) throw new Error("blocked");
-                  return store.has(k) ? store.get(k) : null;
-                },
-                setItem(k, v) {
-                  if (throwMode) throw new Error("quota");
-                  store.set(k, v);
-                },
-              },
-            });
-            const key = mod.desktopStateStorageKey(input.userID, input.projectID);
-            const reads = input.rawInputs.map((raw) => {
-              store.clear();
-              if (raw !== null) store.set(key, raw);
-              return mod.readStoredDesktopState(input.userID, input.projectID);
-            });
-            store.clear();
-            const receipts = Array.from({ length: 15 }, (_, index) => ({
-              id: "receipt-" + index,
-              ticketId: input.ticketID,
-              ref: "TCK-" + index,
-              label: "Receipt " + index,
-              completedAt: "2026-12-12T00:00:00.000Z",
-            }));
-            mod.writeStoredDesktopState(input.userID, input.projectID, {
-              chatOpen: true,
-              activeThreadTicketId: input.ticketID,
-              completedReceipts: receipts,
-            });
-            const roundTrip = mod.readStoredDesktopState(input.userID, input.projectID);
-            throwMode = true;
-            mod.writeStoredDesktopState(input.userID, input.projectID, {
-              chatOpen: false,
-              activeThreadTicketId: null,
-              completedReceipts: [],
-            });
-            const errorFallback = mod.readStoredDesktopState(input.userID, input.projectID);
-            process.stdout.write(JSON.stringify({
-              key,
-              reads,
-              writtenCount: roundTrip.completedReceipts.length,
-              writtenChatOpen: roundTrip.chatOpen,
-              writtenTicketId: roundTrip.activeThreadTicketId,
-              errorFallback,
-            }));
-            `,
-          ],
-          { stdout: "pipe", stderr: "pipe", env: { ...process.env, PERSIST_TEST_INPUT: payload } },
-        );
-        const [stdout, stderr, code] = await Promise.all([
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-          child.exited,
-        ]);
-        expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
-        return JSON.parse(stdout);
-      })();
+      evaluated = runBrowserEval(
+        `
+        const mod = await import(${JSON.stringify(moduleURL)});
+        const input = JSON.parse(process.env.PERSIST_TEST_INPUT);
+        const store = new Map();
+        let throwMode = false;
+        Object.defineProperty(globalThis, "localStorage", {
+          configurable: true,
+          value: {
+            getItem(k) { if (throwMode) throw new Error("blocked"); return store.has(k) ? store.get(k) : null; },
+            setItem(k, v) { if (throwMode) throw new Error("quota"); store.set(k, v); },
+          },
+        });
+        const key = mod.desktopStateStorageKey(input.userID, input.projectID);
+        const reads = input.rawInputs.map((raw) => {
+          store.clear();
+          if (raw !== null) store.set(key, raw);
+          return mod.readStoredDesktopState(input.userID, input.projectID);
+        });
+        store.clear();
+        const receipts = Array.from({ length: 15 }, (_, index) => ({
+          id: "receipt-" + index, ticketId: input.ticketID, ref: "TCK-" + index,
+          label: "Receipt " + index, completedAt: "2026-12-12T00:00:00.000Z",
+        }));
+        mod.writeStoredDesktopState(input.userID, input.projectID, {
+          chatOpen: true, activeThreadTicketId: input.ticketID, completedReceipts: receipts,
+        });
+        const roundTrip = mod.readStoredDesktopState(input.userID, input.projectID);
+        throwMode = true;
+        mod.writeStoredDesktopState(input.userID, input.projectID, {
+          chatOpen: false, activeThreadTicketId: null, completedReceipts: [],
+        });
+        const errorFallback = mod.readStoredDesktopState(input.userID, input.projectID);
+        process.stdout.write(JSON.stringify({
+          key, reads,
+          writtenCount: roundTrip.completedReceipts.length,
+          writtenChatOpen: roundTrip.chatOpen,
+          writtenTicketId: roundTrip.activeThreadTicketId,
+          errorFallback,
+        }));
+        `,
+        { env: { PERSIST_TEST_INPUT: payload } },
+      ).then((stdout) => JSON.parse(stdout));
     }
     return evaluated;
   }
@@ -1819,11 +1673,7 @@ describe("desktop localStorage persistence", () => {
     expect(results.writtenChatOpen).toBe(true);
     expect(results.writtenTicketId).toBe(ticketID);
     expect(results.writtenCount).toBe(12);
-    expect(results.errorFallback).toEqual({
-      chatOpen: false,
-      activeThreadTicketId: null,
-      completedReceipts: [],
-    });
+    expect(results.errorFallback).toEqual(defaultState);
   });
 
   test("proposal draft markdown, createdTicketId resolution, and calm preview cold-boot helpers", async () => {
@@ -1836,68 +1686,34 @@ describe("desktop localStorage persistence", () => {
       "../../../../../packages/db/src/ticket-authoring.ts",
       import.meta.url,
     ).pathname;
-    const child = Bun.spawn(
-      [
-        process.execPath,
-        "--conditions=browser",
-        "--no-env-file",
-        "-e",
-        `
-        import { mock } from "bun:test";
-        const solidWeb = await import("@solidjs/web");
-        mock.module("@solidjs/web/jsx-dev-runtime", () => ({ ...solidWeb, jsxDEV: () => null, Fragment: () => null }));
-        const assistant = await import(${JSON.stringify(assistantURL)});
-        const preview = await import(${JSON.stringify(previewURL)});
-        const authoring = await import(${JSON.stringify(authoringURL)});
-        const markdown = assistant.buildProposalDraftMarkdown("Add CSV export", {
-          summary: "Add CSV export",
-          acceptanceCriteria: ["Downloads UTF-8 CSV", "Includes header row"],
-          nonGoals: ["PDF export"],
-        });
-        const parsed = authoring.parseInitialRequirementMarkdown(markdown);
-        const createdFromPayload = assistant.resolveProposalCreatedTicketID(
-          { id: "entry-1", payload: { ticketId: "ticket-99" } },
-          [],
-        );
-        const createdFromBoard = assistant.resolveProposalCreatedTicketID(
-          { id: "entry-2", payload: {} },
-          [{ id: "entry-2" }],
-        );
-        const notCreated = assistant.resolveProposalCreatedTicketID(
-          { id: "entry-3", payload: {} },
-          [{ id: "other" }],
-        );
-        const coldBootResults = [
-          preview.shouldKeepCalmColdBootLoading({ hasLoadedOnce: false, retryable: true, autoFrameRetries: 0 }),
-          preview.shouldKeepCalmColdBootLoading({ hasLoadedOnce: false, retryable: true, autoFrameRetries: 2 }),
-          preview.shouldKeepCalmColdBootLoading({ hasLoadedOnce: false, retryable: true, autoFrameRetries: 3 }),
-          preview.shouldKeepCalmColdBootLoading({ hasLoadedOnce: true, retryable: true, autoFrameRetries: 0 }),
-          preview.shouldKeepCalmColdBootLoading({ hasLoadedOnce: false, retryable: false, autoFrameRetries: 0 }),
-          preview.shouldKeepCalmColdBootLoading({
-            hasLoadedOnce: false,
-            retryable: true,
-            autoFrameRetries: 0,
-            process: { state: "failed", exitCode: 1 },
-          }),
-        ];
-        process.stdout.write(JSON.stringify({
-          markdown,
-          parsedRequirement: parsed?.requirement,
-          createdFromPayload,
-          createdFromBoard,
-          notCreated,
-          coldBootResults,
-        }));
-        `,
-      ],
-      { stdout: "pipe", stderr: "pipe" },
+    const stdout = await runBrowserEval(
+      `
+      const assistant = await import(${JSON.stringify(assistantURL)});
+      const preview = await import(${JSON.stringify(previewURL)});
+      const authoring = await import(${JSON.stringify(authoringURL)});
+      const markdown = assistant.buildProposalDraftMarkdown("Add CSV export", {
+        summary: "Add CSV export",
+        acceptanceCriteria: ["Downloads UTF-8 CSV", "Includes header row"],
+        nonGoals: ["PDF export"],
+      });
+      const parsed = authoring.parseInitialRequirementMarkdown(markdown);
+      const createdFromPayload = assistant.resolveProposalCreatedTicketID({ id: "entry-1", payload: { ticketId: "ticket-99" } }, []);
+      const createdFromBoard = assistant.resolveProposalCreatedTicketID({ id: "entry-2", payload: {} }, [{ id: "entry-2" }]);
+      const notCreated = assistant.resolveProposalCreatedTicketID({ id: "entry-3", payload: {} }, [{ id: "other" }]);
+      const coldBootResults = [
+        preview.shouldKeepCalmColdBootLoading({ hasLoadedOnce: false, retryable: true, autoFrameRetries: 0 }),
+        preview.shouldKeepCalmColdBootLoading({ hasLoadedOnce: false, retryable: true, autoFrameRetries: 2 }),
+        preview.shouldKeepCalmColdBootLoading({ hasLoadedOnce: false, retryable: true, autoFrameRetries: 3 }),
+        preview.shouldKeepCalmColdBootLoading({ hasLoadedOnce: true, retryable: true, autoFrameRetries: 0 }),
+        preview.shouldKeepCalmColdBootLoading({ hasLoadedOnce: false, retryable: false, autoFrameRetries: 0 }),
+        preview.shouldKeepCalmColdBootLoading({ hasLoadedOnce: false, retryable: true, autoFrameRetries: 0, process: { state: "failed", exitCode: 1 } }),
+      ];
+      process.stdout.write(JSON.stringify({
+        markdown, parsedRequirement: parsed?.requirement, createdFromPayload, createdFromBoard, notCreated, coldBootResults,
+      }));
+      `,
+      { mockJsx: true },
     );
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
     const result = JSON.parse(stdout) as {
       markdown: string;
       parsedRequirement: { summary: string; acceptanceCriteria: string[]; nonGoals: string[] };

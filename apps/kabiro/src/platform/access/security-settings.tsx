@@ -19,7 +19,7 @@ import { Input, Textarea } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import { SettingsCard, SettingsCardSkeleton } from "../../app/ui/settings-controls";
 import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
-import { plainErrorMessage } from "../../shared/command-error";
+import { createSettingsAction, readableSettingsError } from "../../shared/settings-action";
 import {
   activateIdentityConfiguration,
   addSSHKey,
@@ -32,19 +32,10 @@ import {
   listSSHKeys,
   removeSSHKey,
   saveIdentityConfiguration,
-} from "../server-functions/access";
+} from "../server-functions/platform";
 import { type ServerValue, serverCall } from "../server-functions/result";
 import { FreshAuthentication } from "./fresh-authentication";
 import { ProfileSettings, type UserProfileSnapshot } from "./profile-settings";
-
-function readableError(cause: unknown, fallback: string) {
-  return cause instanceof Error ? plainErrorMessage(cause.message) : fallback;
-}
-
-const actionMessage = (
-  state: { readonly kind: string; readonly message?: string },
-  kind: "error" | "notice" = "error",
-) => (state.kind === kind ? (state.message ?? "") : "");
 
 const patchStore =
   <T extends object>(setter: (fn: (draft: T) => void) => void) =>
@@ -56,7 +47,7 @@ const patchStore =
 function LanguageSettings() {
   return (
     <SettingsCard
-      title={t("settingsCore.preferencesLanguageTitle")}
+      title={t("common.languageLabel")}
       description={t("settingsCore.preferencesLanguageDescription")}
     >
       <div class="control-field max-w-[18rem]">
@@ -68,7 +59,7 @@ function LanguageSettings() {
           aria-labelledby="settings-language-label"
           value={localePreference()}
           options={[
-            { value: "system", label: t("common.languageSystem") },
+            { value: "system", label: t("common.system") },
             { value: "en", label: t("common.languageEn") },
             { value: "de", label: t("common.languageDe") },
           ]}
@@ -89,7 +80,10 @@ function PasswordChange(props: { fresh: boolean }) {
   const [state, setState] = createSignal<PasswordChangeState>({ kind: "closed" });
   const open = () => state().kind !== "closed" && state().kind !== "done";
   const busy = () => state().kind === "submitting";
-  const error = () => actionMessage(state());
+  const error = () => {
+    const current = state();
+    return current.kind === "error" ? current.message : "";
+  };
   const done = () => state().kind === "done";
   const reasonID = "password-change-reason";
   async function submit(form: HTMLFormElement) {
@@ -113,7 +107,7 @@ function PasswordChange(props: { fresh: boolean }) {
       form.querySelector<HTMLInputElement>('input[name="currentPassword"]')?.select();
       setState({
         kind: "error",
-        message: readableError(cause, t("settingsCore.passwordChangeFailed")),
+        message: readableSettingsError(cause, t("settingsCore.passwordChangeFailed")),
       });
     }
   }
@@ -238,11 +232,6 @@ function PasswordChange(props: { fresh: boolean }) {
   );
 }
 
-type SSHKeyActionState =
-  | { readonly kind: "idle" | "saving" }
-  | { readonly kind: "removing"; readonly keyID: string }
-  | { readonly kind: "error"; readonly message: string };
-
 function SSHKeysSettings(props: { userKey: string }) {
   const query = createLiveQuery<UserSSHKeyView[], string>({
     scope: () => props.userKey,
@@ -255,31 +244,15 @@ function SSHKeysSettings(props: { userKey: string }) {
   const loaded = () => query.data() !== undefined;
   const [draft, setDraft] = createStore({ adding: false, title: "", publicKey: "" });
   const patchDraft = patchStore(setDraft);
-  const [action, setAction] = createSignal<SSHKeyActionState>({ kind: "idle" });
-  const busy = () => action().kind === "saving" || action().kind === "removing";
-  const error = () => actionMessage(action()) || query.error();
-
-  async function runKeyAction(
-    pending: { readonly kind: "saving" } | { readonly kind: "removing"; readonly keyID: string },
-    operation: () => Promise<void>,
-    fallback: string,
-  ) {
-    if (busy()) return;
-    setAction(pending);
-    try {
-      await operation();
-      setAction({ kind: "idle" });
-    } catch (cause) {
-      setAction({ kind: "error", message: readableError(cause, fallback) });
-    }
-  }
+  const action = createSettingsAction();
+  const busy = action.busy;
+  const error = () => action.error() || query.error();
 
   async function saveKey(event: SubmitEvent) {
     event.preventDefault();
     const rawKey = draft.publicKey.trim();
     if (!rawKey) return;
-    await runKeyAction(
-      { kind: "saving" },
+    await action.run(
       async () => {
         const saved = await serverCall(
           addSSHKey({ data: [{ title: draft.title.trim() || undefined, publicKey: rawKey }] }),
@@ -287,18 +260,17 @@ function SSHKeysSettings(props: { userKey: string }) {
         query.mutate([saved, ...keys()]);
         patchDraft({ title: "", publicKey: "", adding: false });
       },
-      t("settingsCore.sshKeysSaveFailed"),
+      { fallbackError: t("settingsCore.sshKeysSaveFailed") },
     );
   }
 
   const deleteKey = (keyID: string) =>
-    runKeyAction(
-      { kind: "removing", keyID },
+    action.run(
       async () => {
         await serverCall(removeSSHKey({ data: [keyID] }));
         query.mutate(keys().filter((item) => item.id !== keyID));
       },
-      t("settingsCore.sshKeysRemoveFailed"),
+      { fallbackError: t("settingsCore.sshKeysRemoveFailed") },
     );
 
   return (
@@ -312,7 +284,7 @@ function SSHKeysSettings(props: { userKey: string }) {
             class="quiet-button"
             disabled={busy()}
             onClick={() => {
-              setAction({ kind: "idle" });
+              action.reset();
               patchDraft({ adding: true });
             }}
           >
@@ -363,10 +335,10 @@ function SSHKeysSettings(props: { userKey: string }) {
                 disabled={busy()}
                 onClick={() => {
                   patchDraft({ adding: false });
-                  setAction({ kind: "idle" });
+                  action.reset();
                 }}
               >
-                {t("settingsCore.sshKeysCancel")}
+                {t("common.cancel")}
               </button>
               <button
                 type="submit"
@@ -408,7 +380,7 @@ function SSHKeysSettings(props: { userKey: string }) {
                     disabled={busy()}
                     onClick={() => void deleteKey(item.id)}
                   >
-                    {t("settingsCore.sshKeysRemoveAction")}
+                    {t("common.remove")}
                   </button>
                 </div>
               )}
@@ -426,11 +398,6 @@ type SecurityOverview = {
 };
 
 type IdentityConfigView = ServerValue<ReturnType<typeof getIdentityConfiguration>>;
-
-type SessionActionState = (
-  | { readonly kind: "idle" | "busy" }
-  | { readonly kind: "error"; readonly message: string }
-) & { readonly confirmEndAll: boolean };
 
 export function SecuritySettings(props: {
   company: boolean;
@@ -457,36 +424,29 @@ export function SecuritySettings(props: {
   const policy = () => overview.data()?.policy;
   const canChangePassword = () => overview.data()?.canChangePassword ?? false;
   const loadError = overview.error;
-  const [sessionAction, setSessionAction] = createSignal<SessionActionState>({
-    kind: "idle",
-    confirmEndAll: false,
-  });
+  const sessionAction = createSettingsAction();
+  const [confirm, setConfirm] = createSignal(false);
   const [fresh, setFresh] = createSignal(true);
-  const busy = () => sessionAction().kind === "busy";
-  const confirm = () => sessionAction().confirmEndAll;
-  const error = () => actionMessage(sessionAction());
-  async function runSessionAction(operation: () => Promise<void>, fallback: string) {
-    if (busy()) return;
-    const confirmEndAll = sessionAction().confirmEndAll;
-    setSessionAction({ kind: "busy", confirmEndAll });
-    try {
-      await operation();
-    } catch (cause) {
-      setSessionAction({ kind: "error", message: readableError(cause, fallback), confirmEndAll });
-    }
-  }
+  const busy = sessionAction.busy;
+  const error = sessionAction.error;
   const endAll = () =>
-    runSessionAction(async () => {
-      await serverCall(endOwnSessions({ data: [] }));
-      location.reload();
-    }, t("settingsCore.securityEndSessionsFailed"));
+    sessionAction.run(
+      async () => {
+        await serverCall(endOwnSessions({ data: [] }));
+        location.reload();
+      },
+      { fallbackError: t("settingsCore.securityEndSessionsFailed") },
+    );
   const signOut = () =>
-    runSessionAction(async () => {
-      const destination = await serverCall(getSignOutDestination({ data: [] }));
-      await protocolRequest(emptyResponseSchema, "/api/auth/sign-out", { method: "POST" });
-      if (destination.forgeLogoutURL) location.assign(destination.forgeLogoutURL);
-      else location.reload();
-    }, t("settingsCore.securitySignOutFailed"));
+    sessionAction.run(
+      async () => {
+        const destination = await serverCall(getSignOutDestination({ data: [] }));
+        await protocolRequest(emptyResponseSchema, "/api/auth/sign-out", { method: "POST" });
+        if (destination.forgeLogoutURL) location.assign(destination.forgeLogoutURL);
+        else location.reload();
+      },
+      { fallbackError: t("settingsCore.securitySignOutFailed") },
+    );
   return (
     <section
       class="access-settings model-settings-body access-settings-body grid gap-5"
@@ -553,7 +513,7 @@ export function SecuritySettings(props: {
                     type="button"
                     class="quiet-button"
                     disabled={busy()}
-                    onClick={() => setSessionAction((prev) => ({ ...prev, confirmEndAll: true }))}
+                    onClick={() => setConfirm(true)}
                   >
                     {t("settingsCore.securityEndAllSessions")}
                   </button>
@@ -563,7 +523,7 @@ export function SecuritySettings(props: {
                   type="button"
                   class="quiet-button"
                   disabled={busy()}
-                  onClick={() => setSessionAction((prev) => ({ ...prev, confirmEndAll: false }))}
+                  onClick={() => setConfirm(false)}
                 >
                   {t("settingsCore.securityKeepSessions")}
                 </button>
@@ -599,10 +559,6 @@ export function SecuritySettings(props: {
   );
 }
 
-type IdentityActionState =
-  | { readonly kind: "idle" | "mutating" }
-  | { readonly kind: "notice" | "error"; readonly message: string };
-
 function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefined }) {
   const query = createLiveQuery<IdentityConfigView, "system">({
     scope: () => "system",
@@ -622,10 +578,10 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
     formEdited: false,
   });
   const patchForm = patchStore(setForm);
-  const [action, setAction] = createSignal<IdentityActionState>({ kind: "idle" });
-  const busy = () => action().kind === "mutating" || query.loading();
-  const notice = () => actionMessage(action(), "notice");
-  const error = () => actionMessage(action()) || query.error();
+  const action = createSettingsAction({ fallbackError: t("settingsCore.identityUpdateFailed") });
+  const busy = () => action.busy() || query.loading();
+  const notice = action.notice;
+  const error = () => action.error() || query.error();
   let pendingCommandID = crypto.randomUUID();
   let lastInput = "";
   let hydrated = Boolean(initial);
@@ -653,18 +609,9 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
     if (!view) return;
     if (!hydrated || !untrack(isDirty)) syncFromView(view);
   });
-  async function act(operation: () => Promise<string | undefined>) {
+  function act(operation: () => Promise<string | undefined>) {
     if (busy()) return;
-    setAction({ kind: "mutating" });
-    try {
-      const message = await operation();
-      setAction(message ? { kind: "notice", message } : { kind: "idle" });
-    } catch (cause) {
-      setAction({
-        kind: "error",
-        message: readableError(cause, t("settingsCore.identityUpdateFailed")),
-      });
-    }
+    return action.run(operation, { notice: (message) => message });
   }
   async function save(formElement: HTMLFormElement) {
     const values = new FormData(formElement);
@@ -935,7 +882,7 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
           class="quiet-button mt-2"
           disabled={busy()}
           onClick={() => {
-            setAction({ kind: "idle" });
+            action.reset();
             void query.reload().then(() => {
               const fresh = query.data();
               if (fresh && !query.error()) syncFromView(fresh);

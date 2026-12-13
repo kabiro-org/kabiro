@@ -13,19 +13,10 @@ import {
 import {
   applySourceChecked,
   applySourceObserved,
-  attachEditorFrame,
-  beginSourceCheck,
-  beginSourceObservation,
   createDeveloperIDESession,
   editorFrameOverlayMessage,
-  initialEditorPhase,
-  initialSourcePhase,
-  markEditorReadyMessage,
-  markEditorWorkspaceSelected,
   postWorkspaceSelection,
-  restartEditorFrame,
-  setEditorFrameReconnecting,
-  setEditorSlowPhase,
+  type SourcePhase,
   sourceWaitDetailMessage,
 } from "./ide-messages";
 import { selectWorkspaceState } from "./personal-coding";
@@ -34,23 +25,23 @@ import { createWorkspaceSourceProtocol } from "./source-protocol";
 
 describe("developer IDE state, session, origin, and workspace ID derivation", () => {
   test("editor/source phase machines, session slots, wait timers, selection messages, origin, and workspace IDs", async () => {
-    const idle = initialEditorPhase();
-    expect(idle.kind).toBe("idle");
-    const loaded = attachEditorFrame(idle);
-    expect(loaded.kind).toBe("loading-frame");
-    expect(attachEditorFrame(loaded)).toBe(loaded);
-    expect(editorFrameOverlayMessage(loaded)).toBe("Opening your editor…");
-    expect(editorFrameOverlayMessage(setEditorFrameReconnecting(loaded, true))).toBe(
-      "Reconnecting…",
-    );
-    const slow = setEditorSlowPhase(loaded, true);
-    expect(editorFrameOverlayMessage(slow)).toContain("still opening");
-    const ready = markEditorWorkspaceSelected(markEditorReadyMessage(slow), "ws-1");
-    expect(ready.kind === "ready" && ready.selectedWorkspaceID).toBe("ws-1");
-    expect(restartEditorFrame(ready).kind).toBe("loading-frame");
+    expect(
+      editorFrameOverlayMessage({ kind: "loading-frame", slow: false, reconnecting: false }),
+    ).toBe("Opening your editor…");
+    expect(
+      editorFrameOverlayMessage({ kind: "loading-frame", slow: false, reconnecting: true }),
+    ).toBe("Reconnecting…");
+    expect(
+      editorFrameOverlayMessage({ kind: "loading-frame", slow: true, reconnecting: false }),
+    ).toContain("still opening");
 
-    const obs = beginSourceObservation(initialSourcePhase(), "ws-1", true);
-    expect(obs.kind).toBe("observing");
+    const obs: SourcePhase = {
+      kind: "observing",
+      workspaceID: "ws-1",
+      reconnecting: false,
+      checks: 0,
+      checkMessage: "",
+    };
     const paused = applySourceObserved(obs, "ws-1", {
       workspaceID: "ws-1",
       serviceID: "src-1",
@@ -63,9 +54,6 @@ describe("developer IDE state, session, origin, and workspace ID derivation", ()
       kind: "available",
     });
     expect(sourceWaitDetailMessage("paused")).toContain("resume compute");
-    const checking = beginSourceCheck(obs, "ws-1", 1);
-    expect(checking.kind).toBe("checking");
-    expect(checking.checkMessage).toContain("check 1");
     const checked = applySourceChecked(
       "ws-1",
       { workspaceID: "ws-1", serviceID: "src-1", epoch: 1, state: "preparing", failure: null },
@@ -332,16 +320,6 @@ describe("workspace self-healing startup transitions", () => {
         sends: expectedSends,
         stalled: expectedStalled,
         recordedDelays: [...expectedDelays],
-      });
-
-      const ready = markEditorWorkspaceSelected(
-        markEditorReadyMessage(attachEditorFrame(initialEditorPhase())),
-        "ws-1",
-      );
-      expect(ready).toMatchObject({
-        kind: "ready",
-        attachment: { epoch: 1 },
-        selectedWorkspaceID: "ws-1",
       });
     },
   );

@@ -146,15 +146,27 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
   return async (request: Request): Promise<Response> => {
     if (request.headers.has("origin") && request.headers.get("origin") !== kabiroOrigin)
       return json({ error: "MCP browser origin is not allowed" }, 403);
-    let initialActor: ExternalMCPActor;
+    let actor: ExternalMCPActor;
     try {
-      initialActor = await kabiroAuth.mcpSession(request);
+      actor = await kabiroAuth.mcpSession(request);
     } catch {
       return json({ error: "Kabiro MCP authentication required" }, 401, {
         "www-authenticate": `Bearer resource_metadata="${kabiroOrigin}/.well-known/oauth-protected-resource/api/mcp"`,
         "cache-control": "no-store",
       });
     }
+    const call: ExternalCallContext = {
+      userID: actor.userID,
+      scopes: actor.scopes,
+      requireWorkScope() {
+        if (!actor.scopes.includes("kabiro:work")) {
+          throw new CommandError(
+            "forbidden",
+            "This action requires Kabiro development scope (kabiro:work)",
+          );
+        }
+      },
+    };
     const handler = createMcpHandler(
       () => {
         const server = new McpServer(
@@ -177,22 +189,6 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
             },
             async (args) => {
               try {
-                const verified = await kabiroAuth.mcpSession(request);
-                if (verified.userID !== initialActor.userID) {
-                  throw new CommandError("forbidden", "MCP authority changed");
-                }
-                const call: ExternalCallContext = {
-                  userID: verified.userID,
-                  scopes: verified.scopes,
-                  requireWorkScope() {
-                    if (!verified.scopes.includes("kabiro:work")) {
-                      throw new CommandError(
-                        "forbidden",
-                        "This action requires Kabiro development scope (kabiro:work)",
-                      );
-                    }
-                  },
-                };
                 const result = await execute(schema.parse(args), call);
                 return {
                   content: [{ type: "text" as const, text: JSON.stringify(result ?? null) }],

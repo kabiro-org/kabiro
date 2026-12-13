@@ -8,7 +8,6 @@
   --duration-hitstop: 0s;
   --duration-fast: 0s;
   --duration-normal: 0s;
-  --duration-slow: 0s;
 }
 
 @keyframes glass-materialize {
@@ -107,34 +106,6 @@
   backdrop-filter: var(--backdrop-chrome);
 }
 
-@utility glass-popover {
-  padding: var(--popover-padding);
-  border: 1px solid var(--glass-border);
-  border-radius: var(--popover-radius);
-  color: var(--color-ink);
-  background-color: var(--material-popover);
-  background-image: var(--glass-sheen);
-  box-shadow: var(--shadow-float);
-  backdrop-filter: var(--backdrop-popover);
-  &:not([data-slot]) {
-    animation: glass-materialize var(--duration-fast) var(--ease-enter);
-  }
-}
-
-@utility glass-menu {
-  padding: var(--menu-padding);
-  border: 1px solid var(--glass-border);
-  border-radius: var(--menu-radius);
-  color: var(--color-ink);
-  background-color: var(--material-popover);
-  background-image: var(--glass-sheen);
-  box-shadow: var(--shadow-float);
-  backdrop-filter: var(--backdrop-popover);
-  &:not([data-slot]) {
-    animation: glass-materialize var(--duration-fast) var(--ease-enter);
-  }
-}
-
 @utility glass-document-popover {
   border: 1px solid var(--glass-border);
   background-color: var(--material-document-popover);
@@ -143,14 +114,30 @@
   backdrop-filter: var(--backdrop-popover);
 }
 
-@utility glass-dialog {
-  border: 1px solid var(--glass-border-strong);
+@utility glass-popover {
+  @apply glass-document-popover;
+  padding: var(--popover-padding);
   border-radius: var(--popover-radius);
   color: var(--color-ink);
   background-color: var(--material-popover);
-  background-image: var(--glass-sheen);
+  &:not([data-slot]) {
+    animation: glass-materialize var(--duration-fast) var(--ease-enter);
+  }
+}
+
+@utility glass-menu {
+  @apply glass-popover;
+  padding: var(--menu-padding);
+  border-radius: var(--menu-radius);
+}
+
+@utility glass-dialog {
+  @apply glass-document-popover;
+  border-color: var(--glass-border-strong);
+  border-radius: var(--popover-radius);
+  color: var(--color-ink);
+  background-color: var(--material-popover);
   box-shadow: var(--shadow-window);
-  backdrop-filter: var(--backdrop-popover);
 }
 
 @utility glass-window {
@@ -182,15 +169,11 @@
   .chat-object-picker,
   .chat-thread-switcher,
   .running-tasks-popover {
-    border: 1px solid var(--glass-border);
+    @apply glass-document-popover;
     background-color: var(--material-popover);
-    background-image: var(--glass-sheen);
-    box-shadow: var(--shadow-float);
-    backdrop-filter: var(--backdrop-popover);
   }
 
   .selection-toolbar,
-  .ticket-editor-voice-anchor,
   .editor-source-status,
   .runtime-app-notice,
   .editor-recovery,
@@ -199,11 +182,7 @@
   .page-organization-menu,
   .document-table-menu,
   .knowledge-navigation[data-navigation-open="true"] {
-    border: 1px solid var(--glass-border);
-    background-color: var(--material-document-popover);
-    background-image: var(--glass-sheen);
-    box-shadow: var(--shadow-float);
-    backdrop-filter: var(--backdrop-popover);
+    @apply glass-document-popover;
   }
 
   /* 2. Native Modal Dialogs — luminous Liquid Glass sheets */
@@ -243,7 +222,6 @@
   }
 
   /* 4. Windows, Cards & Workspace Surfaces — calm optical Liquid Glass */
-  .workspace-window,
   .tiled-split-pane:not(.is-solo-board),
   .signin-form,
   .ticket-archive {
@@ -269,20 +247,22 @@
 /* 5. Subtle Liquid Glass Interactive Motion (HIG Lift + Whisper Specular Sheen)
    Unlayered so gentle pointer-following sheen and magnetic lift compose cleanly
    over @layer utilities without overpowering content, cards, or dropdown menus. */
-[data-glass-interactive="lift"],
-.dock-icon-pill,
-.dock-project-trigger,
-.dock-avatar-trigger,
-.dock-ticket-pill,
-.home-dump-send,
-.home-dump-spotlight-chip,
-.board-utility-button,
-.lane-add-ticket,
-.primary-button,
-.quiet-button,
-.danger-button,
-.stage-drop-pill,
-.chat-starter-chip {
+:is(
+  [data-glass-interactive="lift"],
+  .dock-icon-pill,
+  .dock-project-trigger,
+  .dock-avatar-trigger,
+  .dock-ticket-pill,
+  .home-dump-send,
+  .home-dump-spotlight-chip,
+  .board-utility-button,
+  .lane-add-ticket,
+  .primary-button,
+  .quiet-button,
+  .danger-button,
+  .stage-drop-pill,
+  .chat-starter-chip
+) {
   transition:
     translate 260ms var(--ease-glass-spring),
     scale 260ms var(--ease-glass-spring),
@@ -291,10 +271,59 @@
     color var(--duration-fast) var(--ease-standard),
     box-shadow var(--duration-fast) var(--ease-standard),
     opacity var(--duration-fast) var(--ease-standard);
+
+  @media (hover: hover) and (pointer: fine) {
+    &[data-glass-hover="true"]:not(
+        :disabled,
+        [aria-disabled="true"],
+        [role="menuitem"],
+        .translate-none
+      ) {
+      translate: var(--glass-mx, 0px) calc(var(--glass-my, 0px) - 0.5px);
+      scale: var(--glass-lift-scale);
+      transition:
+        translate 65ms ease-out,
+        scale 180ms var(--ease-glass-spring),
+        background-color var(--duration-fast) var(--ease-standard),
+        border-color var(--duration-fast) var(--ease-standard),
+        color var(--duration-fast) var(--ease-standard),
+        box-shadow 120ms ease-out,
+        opacity var(--duration-fast) var(--ease-standard);
+
+      &:not(
+          .home-dump-send,
+          .lane-add-ticket,
+          .primary-button,
+          .stage-drop-pill,
+          [data-active="true"]
+        ) {
+        border-color: var(--glass-border-strong);
+        background-image:
+          radial-gradient(
+            var(--glass-sheen-size) circle at var(--glass-px, 50%) var(--glass-py, 20%),
+            var(--glass-specular-glow-strong) 0%,
+            transparent 68%
+          ),
+          var(--glass-sheen-hover);
+      }
+    }
+  }
+
+  &:active:not(:disabled, [aria-disabled="true"], .stage-drop-pill) {
+    translate: calc(var(--glass-mx, 0px) * 0.35) calc(var(--glass-my, 0px) * 0.35);
+    scale: var(--glass-press-scale);
+    transition-duration: 70ms;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &:is(:hover, :active, [data-glass-hover="true"]) {
+      translate: none;
+      scale: 1;
+    }
+  }
 }
 
-.ticket-card,
-.epic-stack {
+:is(.ticket-card, .epic-stack) {
   transition:
     translate 220ms var(--ease-glass-spring),
     scale 220ms var(--ease-glass-spring),
@@ -302,64 +331,24 @@
     border-color var(--duration-fast) var(--ease-standard),
     box-shadow 180ms var(--ease-standard),
     opacity var(--duration-fast) var(--ease-standard);
+
+  @media (hover: hover) and (pointer: fine) {
+    &[data-glass-hover="true"]:not([data-dragging="true"]) {
+      translate: 0 -1px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &:is(:hover, :active, [data-glass-hover="true"]) {
+      translate: none;
+      scale: 1;
+    }
+  }
 }
 
 @media (hover: hover) and (pointer: fine) {
-  :is(
-    [data-glass-interactive="lift"],
-    .dock-icon-pill,
-    .dock-project-trigger,
-    .dock-avatar-trigger,
-    .dock-ticket-pill,
-    .home-dump-send,
-    .home-dump-spotlight-chip,
-    .board-utility-button,
-    .lane-add-ticket,
-    .primary-button,
-    .quiet-button,
-    .danger-button,
-    .stage-drop-pill,
-    .chat-starter-chip
-  )[data-glass-hover="true"]:not(:disabled):not([aria-disabled="true"]):not([role="menuitem"]):not(
-    .translate-none
-  ) {
-    translate: var(--glass-mx, 0px) calc(var(--glass-my, 0px) - 0.5px);
-    scale: var(--glass-lift-scale);
-    transition:
-      translate 65ms ease-out,
-      scale 180ms var(--ease-glass-spring),
-      background-color var(--duration-fast) var(--ease-standard),
-      border-color var(--duration-fast) var(--ease-standard),
-      color var(--duration-fast) var(--ease-standard),
-      box-shadow 120ms ease-out,
-      opacity var(--duration-fast) var(--ease-standard);
-  }
-
-  :is(
-    [data-glass-interactive="lift"],
-    .dock-icon-pill,
-    .dock-project-trigger,
-    .dock-avatar-trigger,
-    .dock-ticket-pill,
-    .home-dump-spotlight-chip,
-    .board-utility-button,
-    .quiet-button,
-    .danger-button,
-    .chat-starter-chip
-  )[data-glass-hover="true"]:not(:disabled):not([aria-disabled="true"]):not(
-    [data-active="true"]
-  ):not([role="menuitem"]):not(.translate-none) {
-    border-color: var(--glass-border-strong);
-    background-image:
-      radial-gradient(
-        var(--glass-sheen-size) circle at var(--glass-px, 50%) var(--glass-py, 20%),
-        var(--glass-specular-glow-strong) 0%,
-        transparent 68%
-      ),
-      var(--glass-sheen-hover);
-  }
-
-  :is(.primary-button, .home-dump-send)[data-glass-hover="true"]:not(:disabled):not(
+  :is(.primary-button, .home-dump-send)[data-glass-hover="true"]:not(
+    :disabled,
     [aria-disabled="true"]
   ) {
     background-image:
@@ -388,55 +377,9 @@
       ),
       var(--glass-sheen);
   }
-
-  :is(.ticket-card, .epic-stack)[data-glass-hover="true"]:not([data-dragging="true"]) {
-    translate: 0 -1px;
-  }
-}
-
-:is(
-  [data-glass-interactive="lift"],
-  .dock-icon-pill,
-  .dock-project-trigger,
-  .dock-avatar-trigger,
-  .dock-ticket-pill,
-  .home-dump-send,
-  .home-dump-spotlight-chip,
-  .board-utility-button,
-  .lane-add-ticket,
-  .primary-button,
-  .quiet-button,
-  .danger-button,
-  .chat-starter-chip
-):active:not(:disabled):not([aria-disabled="true"]) {
-  translate: calc(var(--glass-mx, 0px) * 0.35) calc(var(--glass-my, 0px) * 0.35);
-  scale: var(--glass-press-scale);
-  transition-duration: 70ms;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :is(
-    [data-glass-interactive="lift"],
-    .dock-icon-pill,
-    .dock-project-trigger,
-    .dock-avatar-trigger,
-    .dock-ticket-pill,
-    .home-dump-send,
-    .home-dump-spotlight-chip,
-    .board-utility-button,
-    .lane-add-ticket,
-    .primary-button,
-    .quiet-button,
-    .danger-button,
-    .stage-drop-pill,
-    .chat-starter-chip,
-    .ticket-card,
-    .epic-stack
-  ):is(:hover, :active, [data-glass-hover="true"]) {
-    translate: none;
-    scale: 1;
-  }
-
   [data-impact] {
     animation: none;
   }

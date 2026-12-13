@@ -721,7 +721,7 @@ export class RuntimeChannelState {
     return true;
   }
 
-  claimIdle(
+  isIdleCandidate(
     attemptID: string,
     idleMS: number,
     quietMS: number,
@@ -731,7 +731,7 @@ export class RuntimeChannelState {
     const record = this.#attempts.get(attemptID);
     const activity = record?.activity;
     const graceMS = attended ? idleMS : Math.min(quietMS, idleMS);
-    if (
+    return !(
       // Native PTY Resume currently fails to reopen /dev/tty. Do not admit
       // automatic Pause of an open terminal, including a detached idle shell.
       !record ||
@@ -743,8 +743,19 @@ export class RuntimeChannelState {
       !this.connected(attemptID) ||
       record.idleClaimed ||
       hasActiveWork
-    )
-      return false;
+    );
+  }
+
+  claimIdle(
+    attemptID: string,
+    idleMS: number,
+    quietMS: number,
+    attended: boolean,
+    hasActiveWork: boolean,
+  ) {
+    if (!this.isIdleCandidate(attemptID, idleMS, quietMS, attended, hasActiveWork)) return false;
+    const record = this.#attempts.get(attemptID);
+    if (!record) return false;
     record.idleClaimed = true;
     return true;
   }

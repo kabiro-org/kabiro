@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js";
 
 export type ThemePreference = "system" | "light" | "dark";
-export type ResolvedTheme = "light" | "dark";
+type ResolvedTheme = "light" | "dark";
 
 export const THEME_STORAGE_KEY = "kabiro:theme";
 const LIGHT_THEME_COLOR = "#f7f5ef";
@@ -141,16 +141,16 @@ export function setThemePreference(preference: ThemePreference): void {
  */
 export const PREPAINT_THEME_SCRIPT = `(function(){try{var p=localStorage.getItem(${JSON.stringify(THEME_STORAGE_KEY)});if(p!=="light"&&p!=="dark")p="system";var d=p==="dark"||(p==="system"&&window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);var r=d?"dark":"light";document.documentElement.dataset.theme=r;document.documentElement.dataset.themePreference=p;var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=d?${JSON.stringify(DARK_THEME_COLOR)}:${JSON.stringify(LIGHT_THEME_COLOR)};}catch(e){}})();`;
 
-export type GlassMotionMode = "lift" | "highlight" | "sheen";
+type GlassMotionMode = "lift" | "highlight" | "sheen";
 
-export interface GlassRect {
+interface GlassRect {
   readonly left: number;
   readonly top: number;
   readonly width: number;
   readonly height: number;
 }
 
-export interface GlassPointerState {
+interface GlassPointerState {
   readonly px: number;
   readonly py: number;
   readonly mx: number;

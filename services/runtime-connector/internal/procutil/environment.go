@@ -47,20 +47,6 @@ func ValidateEnvironmentName(name string) bool {
 	return true
 }
 
-// ValidateRuntimeValues checks child values arriving on the private stdin
-// channel, never in the saved assignment.
-func ValidateRuntimeValues(values map[string]string) error {
-	if len(values) > 128 {
-		return errors.New("Invalid Connector child environment")
-	}
-	for name, value := range values {
-		if !ValidateEnvironmentName(name) || len(value) > 65536 || strings.ContainsRune(value, 0) {
-			return errors.New("Invalid Connector child environment")
-		}
-	}
-	return nil
-}
-
 func (environment RuntimeEnvironment) Validate(version uint64) error {
 	invalid := errors.New("Runtime environment configuration is invalid")
 	if environment.Version != version || len(environment.Bundle.Variables) > 128 {

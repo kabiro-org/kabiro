@@ -91,7 +91,7 @@ export async function prepareTechnicalDesignRenders(
   renders: (string | null)[],
 ): Promise<(string | null)[]> {
   const storedRenders = await storeJsonBlob("diagram-renders", renders);
-  // Keep meta->'diagramRenders' a JSON array to satisfy ticket_revision_technical_design_check.
+  // Keep meta->'diagramRenders' a JSON array.
   return (isBlobRef(storedRenders) ? [storedRenders] : storedRenders) as (string | null)[];
 }
 

@@ -3,7 +3,7 @@ import { createRoot } from "solid-js";
 import { parseInitialRequirementMarkdown } from "#db/ticket-authoring";
 import type { TechnicalDesignContent } from "#domain/requirement";
 import type { TicketDocumentRevision } from "../../coding/change/contracts";
-import { filterDocumentBlocks } from "../editor/document-model";
+import { filterDocumentBlocks, localizedDocumentBlocks } from "../editor/document-model";
 import {
   activeTechnicalDesignState,
   appendEmptyDiagram,
@@ -22,7 +22,6 @@ import {
   approvedDocument,
   documentChangedSinceImplementation,
   effectiveOpenReviewThreads,
-  formatAgentEvalGateLine,
   hasSuppressedTicketCheckAlert,
   isActiveTurnState,
   localizePromotionState,
@@ -47,10 +46,42 @@ import {
   parseRequirementMarkdown,
   resolveTicketWorkflowSteps,
 } from "./ticket-workspace-draft";
-import { getTicketSlashItems } from "./ticket-workspace-slash";
 import type { TicketWorkspaceProps } from "./ticket-workspace-types";
 
 const noop = () => {};
+const BASE_SHA = "a".repeat(40);
+
+function withRoot<T>(fn: () => T): T {
+  return createRoot((dispose) => {
+    try {
+      return fn();
+    } finally {
+      dispose();
+    }
+  });
+}
+
+function makeChange(
+  overrides: Partial<NonNullable<TicketWorkspaceProps["change"]>> = {},
+): NonNullable<TicketWorkspaceProps["change"]> {
+  return {
+    id: "c-1",
+    state: "active",
+    baseSha: BASE_SHA,
+    branchName: "kabiro/t-1",
+    ...overrides,
+  };
+}
+
+function makeRevision(count: number, disabled: boolean, disabledReason?: string) {
+  return {
+    count,
+    disabled,
+    sending: false,
+    request: noop,
+    ...(disabledReason !== undefined ? { disabledReason } : {}),
+  };
+}
 
 function makeWorkspaceProps(overrides: Partial<TicketWorkspaceProps> = {}): TicketWorkspaceProps {
   return {
@@ -112,6 +143,17 @@ function makeWorkspaceProps(overrides: Partial<TicketWorkspaceProps> = {}): Tick
   };
 }
 
+function withTicket(
+  ticketOverrides: Partial<TicketWorkspaceProps["current"]["ticket"]>,
+  extra: Partial<TicketWorkspaceProps> = {},
+): Partial<TicketWorkspaceProps> {
+  const base = makeWorkspaceProps().current;
+  return {
+    ...extra,
+    current: { ...base, ticket: { ...base.ticket, ...ticketOverrides } },
+  };
+}
+
 function makeActions(
   propOverrides: Partial<TicketWorkspaceProps> = {},
   ctrlOverrides: Partial<Parameters<typeof createTicketWorkspaceActions>[0]> = {},
@@ -154,147 +196,103 @@ describe("ticket workspace actions", () => {
       pool = pool.filter((a) => a.id !== expected);
     }
 
-    expect(
-      selectPrimaryHeaderActionId([{ id: "interview" }, { id: "implement" }], {
-        ...ctx,
-        continueTechnical: true,
-        technicalPlanningPending: true,
-      }),
-    ).toBe("implement");
-    expect(
-      selectPrimaryHeaderActionId([{ id: "interview" }, { id: "implement" }], {
-        ...ctx,
-        technicalPlanningPending: true,
-      }),
-    ).toBe("implement");
-    expect(
-      selectPrimaryHeaderActionId([{ id: "interview" }], {
-        ...ctx,
-        continueTechnical: true,
-        technicalPlanningPending: true,
-      }),
-    ).toBe("interview");
-    expect(
-      selectPrimaryHeaderActionId([{ id: "interview" }], { ...ctx, ticketState: "inbox" }),
-    ).toBe("interview");
-    expect(
-      selectPrimaryHeaderActionId([{ id: "interview" }], { ...ctx, ticketState: "backlog" }),
-    ).toBe("interview");
-    expect(selectPrimaryHeaderActionId([{ id: "epic" }], ctx)).toBe("epic");
+    for (const [ids, overrides, expected] of [
+      [
+        ["interview", "implement"],
+        { continueTechnical: true, technicalPlanningPending: true },
+        "implement",
+      ],
+      [["interview", "implement"], { technicalPlanningPending: true }, "implement"],
+      [["interview"], { continueTechnical: true, technicalPlanningPending: true }, "interview"],
+      [["interview"], { ticketState: "inbox" as const }, "interview"],
+      [["interview"], { ticketState: "backlog" as const }, "interview"],
+      [["epic"], {}, "epic"],
+    ] as const) {
+      expect(
+        selectPrimaryHeaderActionId(
+          ids.map((id) => ({ id })),
+          { ...ctx, ...overrides },
+        ),
+      ).toBe(expected);
+    }
   });
 
   test("createTicketWorkspaceActions keeps header bar clean of stop/retry buttons while preserving IDE visibility, single primary, and non-blocking technical planning", () => {
-    createRoot((dispose) => {
-      try {
-        const busy = makeActions({
-          change: {
-            id: "chg-1",
-            state: "active",
-            baseSha: "a".repeat(40),
-            branchName: "kabiro/t-1",
-            implementationState: "working",
-            buildTurnState: "running",
+    withRoot(() => {
+      const busy = makeActions({
+        change: makeChange({
+          id: "chg-1",
+          implementationState: "working",
+          buildTurnState: "running",
+        }),
+      }).headerActions();
+      expect(busy.some((a) => a.id === "stop")).toBe(false);
+      expect(busy.filter((a) => a.primary)).toHaveLength(0);
+      expect(busy.some((a) => a.id === "ide")).toBe(true);
+
+      const delivering = makeActions({
+        change: makeChange({ id: "chg-2", state: "delivering", implementationState: "committed" }),
+      }).headerActions();
+      expect(delivering.some((a) => a.id === "ide")).toBe(false);
+
+      const multiRecovery = makeActions(
+        {
+          change: makeChange({ id: "chg-3", implementationState: "committed" }),
+          delivery: {
+            verificationState: "failed",
+            checksStopId: "stop-1",
+            reviewState: "incomplete",
           },
-        }).headerActions();
-        expect(busy.some((a) => a.id === "stop")).toBe(false);
-        expect(busy.filter((a) => a.primary)).toHaveLength(0);
-        expect(busy.some((a) => a.id === "ide")).toBe(true);
+        },
+        {
+          openReviewThreads: () => 2,
+          reviewActions: () => ({
+            addFeedback: noop,
+            reload: noop,
+            revision: makeRevision(2, false),
+          }),
+        },
+      ).headerActions();
+      expect(multiRecovery.some((a) => a.id === "resume-checks")).toBe(false);
+      expect(multiRecovery.some((a) => a.id === "retry-review")).toBe(false);
+      expect(multiRecovery.filter((a) => a.primary).map((a) => a.id)).toEqual(["revision"]);
 
-        const delivering = makeActions({
-          change: {
-            id: "chg-2",
-            state: "delivering",
-            baseSha: "a".repeat(40),
-            branchName: "kabiro/t-1",
-            implementationState: "committed",
-          },
-        }).headerActions();
-        expect(delivering.some((a) => a.id === "ide")).toBe(false);
+      const pendingTechCurrent = {
+        ...makeWorkspaceProps().current,
+        technicalPlanningPending: true,
+      };
+      const nonBlocking = makeActions({ current: pendingTechCurrent }).headerActions();
+      expect(nonBlocking.find((a) => a.id === "implement")).toMatchObject({
+        primary: true,
+        disabled: false,
+      });
+      const continueTech = nonBlocking.find((a) => a.id === "interview");
+      expect(continueTech).toMatchObject({ label: "Create technical design", disabled: false });
+      expect(continueTech?.primary).toBeUndefined();
 
-        const multiRecovery = makeActions(
-          {
-            change: {
-              id: "chg-3",
-              state: "active",
-              baseSha: "a".repeat(40),
-              branchName: "kabiro/t-1",
-              implementationState: "committed",
-            },
-            delivery: {
-              verificationState: "failed",
-              checksStopId: "stop-1",
-              reviewState: "incomplete",
-            },
-          },
-          {
-            openReviewThreads: () => 2,
-            reviewActions: () => ({
-              addFeedback: noop,
-              reload: noop,
-              revision: { count: 2, sending: false, disabled: false, request: noop },
-            }),
-          },
-        ).headerActions();
-        expect(multiRecovery.some((a) => a.id === "resume-checks")).toBe(false);
-        expect(multiRecovery.some((a) => a.id === "retry-review")).toBe(false);
-        expect(multiRecovery.filter((a) => a.primary).map((a) => a.id)).toEqual(["revision"]);
+      const dirty = makeActions({ current: pendingTechCurrent }, { technicalDirty: () => true });
+      expect(dirty.implementationDisabled()).toBe(true);
+      expect(dirty.visibleDisabledReason()).toBe("Save or discard your technical design edits.");
 
-        const pendingTechCurrent = {
-          ...makeWorkspaceProps().current,
-          technicalPlanningPending: true,
-        };
-        const nonBlocking = makeActions({ current: pendingTechCurrent }).headerActions();
-        expect(nonBlocking.find((a) => a.id === "implement")).toMatchObject({
-          primary: true,
-          disabled: false,
-        });
-        const continueTech = nonBlocking.find((a) => a.id === "interview");
-        expect(continueTech).toMatchObject({
-          label: "Continue technical planning",
-          disabled: false,
-        });
-        expect(continueTech?.primary).toBeUndefined();
-
-        const dirty = makeActions({ current: pendingTechCurrent }, { technicalDirty: () => true });
-        expect(dirty.implementationDisabled()).toBe(true);
-        expect(dirty.visibleDisabledReason()).toBe("Save or discard your technical design edits.");
-
-        const activePlan = makeActions({ current: pendingTechCurrent, planningBusy: true });
-        expect(activePlan.implementationDisabled()).toBe(true);
-        expect(activePlan.visibleDisabledReason()).toBe("Wait for planning to finish.");
-      } finally {
-        dispose();
-      }
+      const activePlan = makeActions({ current: pendingTechCurrent, planningBusy: true });
+      expect(activePlan.implementationDisabled()).toBe(true);
+      expect(activePlan.visibleDisabledReason()).toBe("Wait for planning to finish.");
     });
   });
+
+  const runningChange = makeChange({ implementationState: "working", buildTurnState: "running" });
+  const committedChange = makeChange({ implementationState: "committed" });
 
   test.each([
     ["hidden when idle without change", { implementationBusy: false }, undefined],
     [
       "hidden when trashed",
-      {
-        implementationBusy: true,
-        trashed: true,
-        change: {
-          id: "c-1",
-          state: "starting",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
-      },
+      { implementationBusy: true, trashed: true, change: makeChange({ state: "starting" }) },
       undefined,
     ],
     [
       "hidden for delivered change",
-      {
-        implementationBusy: false,
-        change: {
-          id: "c-1",
-          state: "delivered",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
-      },
+      { implementationBusy: false, change: makeChange({ state: "delivered" }) },
       undefined,
     ],
     [
@@ -302,44 +300,20 @@ describe("ticket workspace actions", () => {
       {
         implementationBusy: true,
         computeWait: "waiting-for-capacity",
-        change: {
-          id: "c-1",
-          state: "starting",
-          runtimeState: "starting",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
+        change: makeChange({ state: "starting", runtimeState: "starting" }),
       },
       { activePhase: "workspace", activityKey: "tickets.buildActivityComputeWait" },
     ],
     [
       "code phase during implementation",
-      {
-        implementationBusy: true,
-        change: {
-          id: "c-1",
-          state: "active",
-          implementationState: "working",
-          buildTurnState: "running",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
-      },
+      { implementationBusy: true, change: runningChange },
       { activePhase: "code", activityKey: "tickets.buildActivityWritingCode" },
     ],
     [
       "code phase addressing review feedback",
       {
         implementationBusy: true,
-        change: {
-          id: "c-1",
-          state: "active",
-          implementationState: "working",
-          buildTurnState: "running",
-          buildTurnPurpose: "review",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
+        change: { ...runningChange, buildTurnPurpose: "review" as const },
       },
       { activePhase: "code", activityKey: "tickets.buildActivityAddressingReview" },
     ],
@@ -347,18 +321,12 @@ describe("ticket workspace actions", () => {
       "checks phase while verifying",
       {
         implementationBusy: false,
-        change: {
-          id: "c-1",
+        change: makeChange({
           state: "verifying",
           implementationState: "committed",
           verificationState: "running",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
-        delivery: {
-          verificationState: "running",
-          verificationSummary: "Running unit tests (3/5)",
-        },
+        }),
+        delivery: { verificationState: "running", verificationSummary: "Running unit tests (3/5)" },
       },
       {
         activePhase: "checks",
@@ -370,13 +338,7 @@ describe("ticket workspace actions", () => {
       "review phase with criteria progress",
       {
         implementationBusy: false,
-        change: {
-          id: "c-1",
-          state: "active",
-          implementationState: "committed",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
+        change: committedChange,
         delivery: {
           verificationState: "succeeded",
           reviewState: "running",
@@ -386,25 +348,13 @@ describe("ticket workspace actions", () => {
           ],
         },
       },
-      {
-        activePhase: "review",
-        activityKey: "tickets.buildActivityRunningReview",
-        criteriaPassed: 1,
-        criteriaTotal: 2,
-      },
+      { activePhase: "review", activityKey: "tickets.buildActivityRunningReview" },
     ],
     [
       "code phase surfaces live tool activity and todo plan steps",
       {
         implementationBusy: true,
-        change: {
-          id: "c-1",
-          state: "active",
-          implementationState: "working",
-          buildTurnState: "running",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
+        change: runningChange,
         buildActivity: "  Updated src/auth.ts  ",
         buildTodos: [
           { id: "1", content: "Update auth handler", status: "completed" as const },
@@ -423,19 +373,7 @@ describe("ticket workspace actions", () => {
     ],
     [
       "empty todos and blank activity normalize to undefined",
-      {
-        implementationBusy: true,
-        change: {
-          id: "c-1",
-          state: "active",
-          implementationState: "working",
-          buildTurnState: "running",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
-        buildActivity: "   ",
-        buildTodos: [],
-      },
+      { implementationBusy: true, change: runningChange, buildActivity: "   ", buildTodos: [] },
       {
         activePhase: "code",
         activityKey: "tickets.buildActivityWritingCode",
@@ -445,40 +383,24 @@ describe("ticket workspace actions", () => {
     ],
   ])("resolveBuildStatus: %s", (_label, input, expected) => {
     const result = resolveBuildStatus(input);
-    if (!expected) {
-      expect(result).toBeUndefined();
-      return;
-    }
-    expect(result).toMatchObject(expected);
+    if (!expected) expect(result).toBeUndefined();
+    else expect(result).toMatchObject(expected);
   });
 
-  test.each<
-    [
-      string,
-      Partial<TicketWorkspaceProps>,
-      boolean,
-      boolean,
-      (
-        | "retry-promotion"
-        | "resume-checks"
-        | "retry-review"
-        | "coding-failed"
-        | "checks-failed"
-        | "changes-requested"
-        | undefined
-      ),
-    ]
-  >([
+  type RecoveryKind =
+    | "retry-promotion"
+    | "resume-checks"
+    | "retry-review"
+    | "coding-failed"
+    | "checks-failed"
+    | "changes-requested"
+    | undefined;
+
+  test.each<[string, Partial<TicketWorkspaceProps>, boolean, boolean, RecoveryKind]>([
     [
       "none when healthy",
       {
-        change: {
-          id: "c-1",
-          state: "active",
-          implementationState: "committed",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
+        change: committedChange,
         delivery: { verificationState: "succeeded", reviewState: "passed" },
       },
       false,
@@ -488,13 +410,7 @@ describe("ticket workspace actions", () => {
     [
       "promotion failure offers retry-promotion",
       {
-        change: {
-          id: "c-1",
-          state: "delivering",
-          implementationState: "committed",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
+        change: makeChange({ state: "delivering", implementationState: "committed" }),
         delivery: {
           mergeState: "succeeded",
           promotionState: "failed",
@@ -509,13 +425,7 @@ describe("ticket workspace actions", () => {
     [
       "paused checks offer resume-checks",
       {
-        change: {
-          id: "c-1",
-          state: "active",
-          implementationState: "committed",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
+        change: committedChange,
         delivery: { verificationState: "failed", checksStopId: "stop-1" },
       },
       false,
@@ -525,13 +435,7 @@ describe("ticket workspace actions", () => {
     [
       "interrupted review offers retry-review",
       {
-        change: {
-          id: "c-1",
-          state: "active",
-          implementationState: "committed",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
+        change: committedChange,
         delivery: { verificationState: "succeeded", reviewState: "failed" },
       },
       false,
@@ -540,31 +444,14 @@ describe("ticket workspace actions", () => {
     ],
     [
       "coding turn failure offers coding-failed recovery banner",
-      {
-        change: {
-          id: "c-1",
-          state: "active",
-          buildTurnState: "failed",
-          failure: "Model exited with error",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
-      },
+      { change: makeChange({ buildTurnState: "failed", failure: "Model exited with error" }) },
       false,
       false,
       "coding-failed",
     ],
     [
       "coding turn stopped offers coding-failed recovery banner",
-      {
-        change: {
-          id: "c-1",
-          state: "active",
-          buildTurnState: "stopped",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
-      },
+      { change: makeChange({ buildTurnState: "stopped" }) },
       false,
       false,
       "coding-failed",
@@ -572,13 +459,7 @@ describe("ticket workspace actions", () => {
     [
       "failed CI verification offers checks-failed recovery banner",
       {
-        change: {
-          id: "c-1",
-          state: "active",
-          implementationState: "committed",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
+        change: committedChange,
         delivery: {
           verificationState: "failed",
           verificationSummary: "Unit tests failed",
@@ -592,13 +473,7 @@ describe("ticket workspace actions", () => {
     [
       "review changes-requested offers changes-requested recovery banner",
       {
-        change: {
-          id: "c-1",
-          state: "active",
-          implementationState: "committed",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
+        change: committedChange,
         delivery: {
           verificationState: "succeeded",
           reviewState: "changes-requested",
@@ -612,17 +487,8 @@ describe("ticket workspace actions", () => {
     [
       "suppressed during active correction turn",
       {
-        change: {
-          id: "c-1",
-          state: "active",
-          implementationState: "committed",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
-        delivery: {
-          verificationState: "failed",
-          correctionState: "running",
-        },
+        change: committedChange,
+        delivery: { verificationState: "failed", correctionState: "running" },
       },
       false,
       false,
@@ -631,13 +497,7 @@ describe("ticket workspace actions", () => {
     [
       "suppressed during active build",
       {
-        change: {
-          id: "c-1",
-          state: "active",
-          implementationState: "working",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
+        change: makeChange({ implementationState: "working" }),
         delivery: { verificationState: "failed", checksStopId: "stop-1" },
       },
       true,
@@ -698,11 +558,7 @@ describe("ticket section state, header planning badges, and check alerts", () =>
     expect(resolveTicketSaveError(errBase)).toEqual({ kind: "hidden" });
     expect(
       resolveTicketSaveError({ ...errBase, editorError: "Changed elsewhere", conflict: true }),
-    ).toEqual({
-      kind: "conflict",
-      message: "Changed elsewhere",
-      saving: false,
-    });
+    ).toEqual({ kind: "conflict", message: "Changed elsewhere", saving: false });
     expect(resolveTicketSaveError({ ...errBase, editorError: "Network error" })).toEqual({
       kind: "retryable",
       message: "Network error",
@@ -710,10 +566,7 @@ describe("ticket section state, header planning badges, and check alerts", () =>
     });
     expect(
       resolveTicketSaveError({ ...errBase, editorError: "Title required", title: "   " }),
-    ).toEqual({
-      kind: "error",
-      message: "Title required",
-    });
+    ).toEqual({ kind: "error", message: "Title required" });
 
     const ws = makeWorkspaceProps({ planningBusy: false, awaitingAnswer: false });
     const bannerBase = {
@@ -747,7 +600,7 @@ describe("ticket section state, header planning badges, and check alerts", () =>
         technical: undefined,
         technicalDirty: false,
       }),
-    ).toEqual({ kind: "planning-required", label: "Technical design pending" });
+    ).toEqual({ kind: "planning-required", labelKey: "tickets.badgeDesignPending" });
     expect(
       resolveTicketProgressBanner({
         ...bannerBase,
@@ -759,6 +612,11 @@ describe("ticket section state, header planning badges, and check alerts", () =>
     ).toMatchObject({ kind: "incomplete", hasActionReasonId: true });
   });
 
+  const liveTechBadge = {
+    technicalBadge: { labelKey: "tickets.badgeTechPlanningInProgress", live: true },
+    clarificationStatus: undefined,
+  } as const;
+
   test.each([
     [
       "planningBusy during pending technical planning",
@@ -766,10 +624,7 @@ describe("ticket section state, header planning badges, and check alerts", () =>
         planningBusy: true,
         clarificationAction: { label: "Clarification in progress", status: true },
       },
-      {
-        technicalBadge: { label: "Technical planning in progress", live: true },
-        clarificationStatus: undefined,
-      },
+      liveTechBadge,
     ],
     [
       "assistantPending status during pending technical planning",
@@ -777,16 +632,13 @@ describe("ticket section state, header planning badges, and check alerts", () =>
         planningBusy: false,
         clarificationAction: { label: "Clarification in progress", status: true },
       },
-      {
-        technicalBadge: { label: "Technical planning in progress", live: true },
-        clarificationStatus: undefined,
-      },
+      liveTechBadge,
     ],
     [
       "idle pending technical planning",
       { planningBusy: false, clarificationAction: { label: "Ask AI to clarify", status: false } },
       {
-        technicalBadge: { label: "Technical design pending", live: false },
+        technicalBadge: { labelKey: "tickets.badgeDesignPending", live: false },
         clarificationStatus: undefined,
       },
     ],
@@ -796,10 +648,7 @@ describe("ticket section state, header planning badges, and check alerts", () =>
         planningBusy: false,
         clarificationAction: { label: "Klärung läuft", status: true, working: true },
       },
-      {
-        technicalBadge: { label: "Technical planning in progress", live: true },
-        clarificationStatus: undefined,
-      },
+      liveTechBadge,
     ],
     [
       "product requirements interview preserves clarification status",
@@ -811,9 +660,9 @@ describe("ticket section state, header planning badges, and check alerts", () =>
       },
       { technicalBadge: undefined, clarificationStatus: "Clarification in progress" },
     ],
-  ])("resolveHeaderPlanningBadges: %s", (_label, overrides, expected) => {
+  ] as const)("resolveHeaderPlanningBadges: %s", (_label, overrides, expected) => {
     const base: Parameters<typeof resolveHeaderPlanningBadges>[0] = {
-      technicalBadge: { kind: "planning-required", label: "Technical design pending" },
+      technicalBadge: { kind: "planning-required", labelKey: "tickets.badgeDesignPending" },
       hasChange: false,
       hasProposal: false,
       technicalPlanningPending: true,
@@ -824,8 +673,9 @@ describe("ticket section state, header planning badges, and check alerts", () =>
     expect(resolveHeaderPlanningBadges({ ...base, ...overrides })).toEqual(expected);
   });
 
-  test("hasSuppressedTicketCheckAlert, localizePromotionState, and formatAgentEvalGateLine", () => {
-    const alertCases: Array<[Parameters<typeof hasSuppressedTicketCheckAlert>[0], boolean]> = [
+  test("hasSuppressedTicketCheckAlert and localizePromotionState", () => {
+    type AlertDetails = Parameters<typeof hasSuppressedTicketCheckAlert>[0];
+    const alertCases: Array<[AlertDetails, boolean]> = [
       [{ checksStopId: "stop-1" }, true],
       [{ verificationState: "pending", verificationComputeWait: true }, true],
       [
@@ -835,18 +685,8 @@ describe("ticket section state, header planning badges, and check alerts", () =>
         },
         true,
       ],
-      [
-        { promotionState: "failed", promotionFailure: "healthcheck failed" } as Parameters<
-          typeof hasSuppressedTicketCheckAlert
-        >[0],
-        true,
-      ],
-      [
-        { promotionState: "succeeded", cleanupError: "volume retained" } as Parameters<
-          typeof hasSuppressedTicketCheckAlert
-        >[0],
-        true,
-      ],
+      [{ promotionState: "failed", promotionFailure: "healthcheck failed" } as AlertDetails, true],
+      [{ promotionState: "succeeded", cleanupError: "volume retained" } as AlertDetails, true],
       [{ verificationState: "succeeded", reviewState: "passed" }, false],
       [{ verificationState: "running" }, false],
     ];
@@ -857,25 +697,6 @@ describe("ticket section state, header planning badges, and check alerts", () =>
     expect(localizePromotionState("starting")).toBe("starting");
     expect(localizePromotionState("succeeded")).toBe("live");
     expect(localizePromotionState("unexpected-backend-state")).toBe("in progress");
-
-    for (const [summary, expected] of [
-      [undefined, undefined],
-      [{ total: 0, passed: 0, failed: 0, pending: 0 }, undefined],
-      [
-        { total: 4, passed: 4, failed: 0, pending: 0 },
-        { tone: "pass", text: "Agent tests: 4/4 passed" },
-      ],
-      [
-        { total: 4, passed: 2, failed: 1, pending: 1 },
-        { tone: "fail", text: "Agent tests: 1 of 4 failed" },
-      ],
-      [
-        { total: 3, passed: 1, failed: 0, pending: 2 },
-        { tone: "pending", text: "Agent tests: 2 of 3 not run yet" },
-      ],
-    ] as const) {
-      expect(formatAgentEvalGateLine(summary)).toEqual(expected);
-    }
   });
 });
 
@@ -1058,8 +879,6 @@ describe("planning state, document notice, markdown, HTML citations, and state h
         expect(draft.summary()).toBe(
           "Customers need CSV exports.\n\n- [ ] Personal checklist item",
         );
-        expect(draft.acceptance().map((b) => b.value())).toEqual(["CSV downloads in under 2s"]);
-        expect(draft.nonGoals().map((b) => b.value())).toEqual(["PDF generation"]);
         expect(draft.hasChanges()).toBe(false);
 
         draft.beginEditing();
@@ -1079,11 +898,7 @@ describe("planning state, document notice, markdown, HTML citations, and state h
     ["summary only", { summary: "Add dark mode toggle.", acceptanceCriteria: [], nonGoals: [] }],
     [
       "summary with personal checklist and no acceptance criteria",
-      {
-        summary: "Notes:\n- [ ] Check design tokens",
-        acceptanceCriteria: [],
-        nonGoals: [],
-      },
+      { summary: "Notes:\n- [ ] Check design tokens", acceptanceCriteria: [], nonGoals: [] },
     ],
     [
       "summary with personal checklist plus structured acceptance criteria and out of scope",
@@ -1103,11 +918,7 @@ describe("planning state, document notice, markdown, HTML citations, and state h
     ],
     [
       "criteria without summary",
-      {
-        summary: "",
-        acceptanceCriteria: ["Returns HTTP 200"],
-        nonGoals: [],
-      },
+      { summary: "", acceptanceCriteria: ["Returns HTTP 200"], nonGoals: [] },
     ],
   ])("unified requirement markdown round-trips %s without data loss", (_label, requirement) => {
     const markdown = formatRequirementMarkdown(requirement);
@@ -1138,11 +949,7 @@ describe("planning state, document notice, markdown, HTML citations, and state h
     [
       "empty acceptance placeholder stays empty",
       "Beschreibung.\n\n## Acceptance criteria\n\n- [ ] ",
-      {
-        summary: "Beschreibung.",
-        acceptanceCriteria: [],
-        nonGoals: [],
-      },
+      { summary: "Beschreibung.", acceptanceCriteria: [], nonGoals: [] },
     ],
   ])("unified parser handles %s", (_label, markdown, expected) => {
     expect(parseRequirementMarkdown(markdown, { includeStandaloneCheckboxes: false })).toEqual(
@@ -1151,113 +958,58 @@ describe("planning state, document notice, markdown, HTML citations, and state h
   });
 
   type WorkflowStepId = "ideas" | "requirements" | "implementation" | "review" | "delivered";
-  test.each<
-    [
-      string,
-      Partial<TicketWorkspaceProps>,
-      boolean,
-      (
-        | { currentId: WorkflowStepId; doneIds: readonly WorkflowStepId[]; complete?: boolean }
-        | undefined
-      ),
-    ]
-  >([
+  type WorkflowExpected =
+    | { currentId: WorkflowStepId; doneIds: readonly WorkflowStepId[]; complete?: boolean }
+    | undefined;
+  const allPrior: readonly WorkflowStepId[] = ["ideas", "requirements", "implementation", "review"];
+
+  test.each<[string, Partial<TicketWorkspaceProps>, boolean, WorkflowExpected]>([
     [
       "inbox idea without revision maps to ideas",
-      {
-        current: {
-          ...makeWorkspaceProps().current,
-          ticket: { ...makeWorkspaceProps().current.ticket, state: "inbox" },
-        },
-        latestRevision: undefined,
-      },
+      withTicket({ state: "inbox" }, { latestRevision: undefined }),
       false,
       { currentId: "ideas", doneIds: [] },
     ],
     [
       "backlog idea without revision maps to ideas",
-      {
-        current: {
-          ...makeWorkspaceProps().current,
-          ticket: { ...makeWorkspaceProps().current.ticket, state: "backlog" },
-        },
-        latestRevision: undefined,
-      },
+      withTicket({ state: "backlog" }, { latestRevision: undefined }),
       false,
       { currentId: "ideas", doneIds: [] },
     ],
     [
       "inbox ticket with elaborated revision maps to requirements",
-      {
-        current: {
-          ...makeWorkspaceProps().current,
-          ticket: { ...makeWorkspaceProps().current.ticket, state: "inbox" },
-        },
-      },
+      withTicket({ state: "inbox" }),
       false,
       { currentId: "requirements", doneIds: ["ideas"] },
     ],
     [
       "ready ticket maps to requirements",
-      {
-        current: {
-          ...makeWorkspaceProps().current,
-          ticket: { ...makeWorkspaceProps().current.ticket, state: "ready" },
-        },
-        latestRevision: undefined,
-      },
+      withTicket({ state: "ready" }, { latestRevision: undefined }),
       false,
       { currentId: "requirements", doneIds: ["ideas"] },
     ],
     [
       "in-progress ticket without change maps to implementation",
-      {
-        current: {
-          ...makeWorkspaceProps().current,
-          ticket: { ...makeWorkspaceProps().current.ticket, state: "in-progress" },
-        },
-      },
+      withTicket({ state: "in-progress" }),
       false,
       { currentId: "implementation", doneIds: ["ideas", "requirements"] },
     ],
     [
       "active change building maps to implementation",
-      {
-        change: {
-          id: "c-1",
-          state: "active",
-          implementationState: "working",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
-      },
+      { change: makeChange({ implementationState: "working" }) },
       true,
       { currentId: "implementation", doneIds: ["ideas", "requirements"] },
     ],
     [
       "committed change maps to review",
-      {
-        change: {
-          id: "c-1",
-          state: "active",
-          implementationState: "committed",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
-      },
+      { change: makeChange({ implementationState: "committed" }) },
       false,
       { currentId: "review", doneIds: ["ideas", "requirements", "implementation"] },
     ],
     [
       "committed change running correction maps back to implementation",
       {
-        change: {
-          id: "c-1",
-          state: "active",
-          implementationState: "committed",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
+        change: makeChange({ implementationState: "committed" }),
         delivery: { correctionState: "running" },
       },
       false,
@@ -1265,73 +1017,26 @@ describe("planning state, document notice, markdown, HTML citations, and state h
     ],
     [
       "delivering change maps to delivered",
-      {
-        change: {
-          id: "c-1",
-          state: "delivering",
-          implementationState: "committed",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
-      },
+      { change: makeChange({ state: "delivering", implementationState: "committed" }) },
       false,
-      {
-        currentId: "delivered",
-        doneIds: ["ideas", "requirements", "implementation", "review"],
-      },
+      { currentId: "delivered", doneIds: allPrior },
     ],
     [
       "delivered change marks delivered complete",
-      {
-        change: {
-          id: "c-1",
-          state: "delivered",
-          implementationState: "committed",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
-        },
-      },
+      { change: makeChange({ state: "delivered", implementationState: "committed" }) },
       false,
-      {
-        currentId: "delivered",
-        doneIds: ["ideas", "requirements", "implementation", "review"],
-        complete: true,
-      },
+      { currentId: "delivered", doneIds: allPrior, complete: true },
     ],
     [
       "done ticket marks delivered complete",
-      {
-        current: {
-          ...makeWorkspaceProps().current,
-          ticket: { ...makeWorkspaceProps().current.ticket, state: "done" },
-        },
-      },
+      withTicket({ state: "done" }),
       false,
-      {
-        currentId: "delivered",
-        doneIds: ["ideas", "requirements", "implementation", "review"],
-        complete: true,
-      },
+      { currentId: "delivered", doneIds: allPrior, complete: true },
     ],
-    [
-      "cancelled ticket hides stepper",
-      {
-        current: {
-          ...makeWorkspaceProps().current,
-          ticket: { ...makeWorkspaceProps().current.ticket, state: "cancelled" },
-        },
-      },
-      false,
-      undefined,
-    ],
+    ["cancelled ticket hides stepper", withTicket({ state: "cancelled" }), false, undefined],
     [
       "trashed ticket hides stepper",
-      {
-        current: {
-          ...makeWorkspaceProps().current,
-          ticket: { ...makeWorkspaceProps().current.ticket, trashedAt: "2026-01-01T00:00:00Z" },
-        },
-      },
+      withTicket({ trashedAt: "2026-01-01T00:00:00Z" }),
       false,
       undefined,
     ],
@@ -1354,19 +1059,17 @@ describe("planning state, document notice, markdown, HTML citations, and state h
         "delivered",
       ]);
       expect(steps?.map((step) => step.labelKey)).toEqual([
-        "tickets.workflowIdeas",
-        "tickets.workflowRequirements",
-        "tickets.workflowImplementation",
-        "tickets.workflowReview",
-        "tickets.workflowDelivered",
+        "common.ideas",
+        "common.specs",
+        "common.building",
+        "common.review",
+        "common.published",
       ]);
       expect(steps?.find((step) => step.state === "current")?.id).toBe(expected.currentId);
       expect(steps?.filter((step) => step.state === "done").map((step) => step.id)).toEqual([
         ...expected.doneIds,
       ]);
-      if (expected.complete) {
-        expect(steps?.every((step) => step.complete)).toBe(true);
-      }
+      if (expected.complete) expect(steps?.every((step) => step.complete)).toBe(true);
     },
   );
 
@@ -1434,7 +1137,7 @@ describe("planning state, document notice, markdown, HTML citations, and state h
     ["ausschluss", ["non-goal"]],
     ["", ["acceptance", "non-goal"]],
   ] as const)("ticket slash items match query %j", (query, expectedIds) => {
-    const items = getTicketSlashItems();
+    const items = localizedDocumentBlocks("ticket");
     expect(items.every((item) => item.section === "ticket")).toBe(true);
     expect(filterDocumentBlocks(items, query).map((item) => item.id)).toEqual([...expectedIds]);
   });
@@ -1477,68 +1180,50 @@ describe("planning state, document notice, markdown, HTML citations, and state h
     expect(parseInitialRequirementMarkdown(markdown)?.requirement).toEqual(expected);
   });
 
-  test.each([
-    [
-      "explicit disabledReason from canSendCorrections=false",
-      {
-        count: 2,
-        disabled: true,
-        disabledReason:
-          "Wait for the current build or revision run to finish before requesting more changes.",
-        sending: false,
-        request: noop,
-      },
-      "Wait for the current build or revision run to finish before requesting more changes.",
-    ],
-    [
-      "disabled without explicit reason falls back to busy tooltip",
-      { count: 1, disabled: true, sending: false, request: noop },
-      "Wait for the current build or revision run to finish before requesting more changes.",
-    ],
-    [
-      "enabled revision action shows standard thread tooltip",
-      { count: 1, disabled: false, sending: false, request: noop },
-      "Send 1 open thread back for changes. General notes and threads awaiting a recheck aren't included.",
-    ],
-  ])("buildRevisionAction tooltip: %s", (_label, revision, expectedTitle) => {
-    createRoot((dispose) => {
-      try {
-        const actions = makeActions(
-          {
-            change: {
-              id: "c-1",
-              state: "active",
-              implementationState: "committed",
-              baseSha: "a".repeat(40),
-              branchName: "kabiro/t-1",
-            },
-          },
-          {
-            reviewActions: () => ({ revision, addFeedback: noop, reload: noop }),
-          },
-        );
-        const button = actions.headerActions().find((item) => item.id === "revision");
-        expect(button?.disabled).toBe(revision.disabled);
-        expect(button?.title).toBe(expectedTitle);
-      } finally {
-        dispose();
-      }
-    });
-  });
+  const busyTooltip =
+    "Wait for the current build or revision run to finish before requesting more changes.";
 
   test.each([
     [
+      "explicit disabledReason from canSendCorrections=false",
+      makeRevision(2, true, busyTooltip),
+      busyTooltip,
+    ],
+    [
+      "disabled without explicit reason falls back to busy tooltip",
+      makeRevision(1, true),
+      busyTooltip,
+    ],
+    [
+      "enabled revision action shows standard thread tooltip",
+      makeRevision(1, false),
+      "Send 1 open thread back for changes. General notes and threads awaiting a recheck aren't included.",
+    ],
+  ])("buildRevisionAction tooltip: %s", (_label, revision, expectedTitle) => {
+    withRoot(() => {
+      const actions = makeActions(
+        { change: makeChange({ implementationState: "committed" }) },
+        { reviewActions: () => ({ revision, addFeedback: noop, reload: noop }) },
+      );
+      const button = actions.headerActions().find((item) => item.id === "revision");
+      expect(button?.disabled).toBe(revision.disabled);
+      expect(button?.title).toBe(expectedTitle);
+    });
+  });
+
+  test.each<
+    [string, Partial<TicketWorkspaceProps>, ReturnType<typeof makeRevision> | undefined, boolean]
+  >([
+    [
       "hidden during initial cold boot when headSha is null and no review/feedback exists",
       {
-        change: {
+        change: makeChange({
           id: "c-boot",
           state: "starting",
-          baseSha: "a".repeat(40),
           headSha: null,
-          branchName: "kabiro/t-1",
           implementationState: "starting",
           buildTurnState: "pending",
-        },
+        }),
       },
       undefined,
       false,
@@ -1546,14 +1231,11 @@ describe("planning state, document notice, markdown, HTML citations, and state h
     [
       "hidden during first build before any commit exists when headSha is undefined",
       {
-        change: {
+        change: makeChange({
           id: "c-first-build",
-          state: "active",
-          baseSha: "a".repeat(40),
-          branchName: "kabiro/t-1",
           implementationState: "working",
           buildTurnState: "running",
-        },
+        }),
       },
       undefined,
       false,
@@ -1561,14 +1243,11 @@ describe("planning state, document notice, markdown, HTML citations, and state h
     [
       "visible once change.headSha is set after first commit",
       {
-        change: {
+        change: makeChange({
           id: "c-committed",
-          state: "active",
-          baseSha: "a".repeat(40),
           headSha: "b".repeat(40),
-          branchName: "kabiro/t-1",
           implementationState: "committed",
-        },
+        }),
       },
       undefined,
       true,
@@ -1576,14 +1255,7 @@ describe("planning state, document notice, markdown, HTML citations, and state h
     [
       "visible when headSha is null if an existing open review thread exists",
       {
-        change: {
-          id: "c-thread",
-          state: "active",
-          baseSha: "a".repeat(40),
-          headSha: null,
-          branchName: "kabiro/t-1",
-          implementationState: "working",
-        },
+        change: makeChange({ id: "c-thread", headSha: null, implementationState: "working" }),
         delivery: { openReviewThreads: 1 },
       },
       undefined,
@@ -1592,13 +1264,7 @@ describe("planning state, document notice, markdown, HTML citations, and state h
     [
       "visible when headSha is null if an existing review state is recorded",
       {
-        change: {
-          id: "c-review",
-          state: "active",
-          baseSha: "a".repeat(40),
-          headSha: null,
-          branchName: "kabiro/t-1",
-        },
+        change: makeChange({ id: "c-review", headSha: null }),
         delivery: { reviewState: "passed" },
       },
       undefined,
@@ -1606,59 +1272,34 @@ describe("planning state, document notice, markdown, HTML citations, and state h
     ],
     [
       "visible when headSha is null if deep-linked to an existing feedback thread",
-      {
-        change: {
-          id: "c-feedback-link",
-          state: "active",
-          baseSha: "a".repeat(40),
-          headSha: null,
-          branchName: "kabiro/t-1",
-        },
-        feedbackID: "fb-1",
-      },
+      { change: makeChange({ id: "c-feedback-link", headSha: null }), feedbackID: "fb-1" },
       undefined,
       true,
     ],
     [
       "visible when headSha is null if reviewActions reports open revision threads",
-      {
-        change: {
-          id: "c-rev-thread",
-          state: "active",
-          baseSha: "a".repeat(40),
-          headSha: null,
-          branchName: "kabiro/t-1",
-        },
-      },
-      { count: 1, disabled: false, sending: false, request: noop },
+      { change: makeChange({ id: "c-rev-thread", headSha: null }) },
+      makeRevision(1, false),
       true,
     ],
-  ] as const)(
+  ])(
     "feedback action & review panel gating: %s",
     (_label, propOverrides, revision, expectedVisible) => {
-      createRoot((dispose) => {
-        try {
-          const actions = makeActions(propOverrides, {
-            reviewActions: () => ({
-              revision,
-              addFeedback: noop,
-              reload: noop,
-            }),
-          });
-          expect(actions.headerActions().some((item) => item.id === "feedback")).toBe(
-            expectedVisible,
-          );
-          expect(
-            canShowReviewFeedback({
-              change: propOverrides.change,
-              delivery: "delivery" in propOverrides ? propOverrides.delivery : undefined,
-              feedbackID: "feedbackID" in propOverrides ? propOverrides.feedbackID : undefined,
-              hasRevisionThreads: Boolean(revision),
-            }),
-          ).toBe(expectedVisible);
-        } finally {
-          dispose();
-        }
+      withRoot(() => {
+        const actions = makeActions(propOverrides, {
+          reviewActions: () => ({ revision, addFeedback: noop, reload: noop }),
+        });
+        expect(actions.headerActions().some((item) => item.id === "feedback")).toBe(
+          expectedVisible,
+        );
+        expect(
+          canShowReviewFeedback({
+            change: propOverrides.change,
+            delivery: propOverrides.delivery,
+            feedbackID: propOverrides.feedbackID,
+            hasRevisionThreads: Boolean(revision),
+          }),
+        ).toBe(expectedVisible);
       });
     },
   );

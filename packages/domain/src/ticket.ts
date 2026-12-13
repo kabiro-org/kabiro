@@ -1,5 +1,5 @@
-import { hasParentCycle, posInt, trimmed } from "./schema-primitives";
 import { z } from "zod";
+import { posInt, trimmed, UUID_PATTERN } from "./schema-primitives";
 
 export type TicketState = "inbox" | "backlog" | "ready" | "in-progress" | "cancelled" | "done";
 
@@ -49,12 +49,6 @@ export const assignTicketEpicInput = z.strictObject({
   epicId: z.uuid().nullable(),
 });
 
-export const epicParentWouldCycle = (
-  epics: readonly { id: string; parentId?: string | null }[],
-  epicId: string,
-  parentId: string | null,
-) => hasParentCycle(epics, epicId, parentId);
-
 export function epicFamilyIds(
   epics: readonly { id: string; parentId?: string | null }[],
   epicId: string,
@@ -84,7 +78,7 @@ export const ticketDependencyInput = z
   })
   .refine((value) => value.ticketId !== value.prerequisiteId, "A Ticket cannot depend on itself");
 
-export type TicketDependency = { ticketId: string; prerequisiteId: string };
+type TicketDependency = { ticketId: string; prerequisiteId: string };
 
 export type PrerequisiteView = {
   id: string;
@@ -158,8 +152,6 @@ export function receivesAttention(input: {
   return true;
 }
 
-const identity = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
-
 export function mentionText(person: { id: string; name: string }) {
   const label = person.name.replace(/[\r\n[\]\\]/g, " ").trim() || "Member";
   return `[@${label}](kabiro-person:${person.id})`;
@@ -174,7 +166,9 @@ export function mentionedPeople(body: string): string[] {
   return [
     ...new Set(
       [
-        ...prose.matchAll(new RegExp(`\\[@[^\\]\\n]+\\]\\(kabiro-person:(${identity})\\)`, "gi")),
+        ...prose.matchAll(
+          new RegExp(`\\[@[^\\]\\n]+\\]\\(kabiro-person:(${UUID_PATTERN})\\)`, "gi"),
+        ),
       ].flatMap((match) => (match[1] ? [match[1].toLowerCase()] : [])),
     ),
   ];

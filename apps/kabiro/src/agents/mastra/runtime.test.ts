@@ -4,10 +4,9 @@ import { z } from "zod";
 import { shutdownMastraRuntime } from "./api";
 import { createMastraRuntime, getKabiroMastraRuntime } from "./runtime";
 
-test("createMastraRuntime runs workflows in-memory when storage is disabled and shuts down cleanly", async () => {
-  const runtime = createMastraRuntime({ connectionString: null, cleanupTimeoutMs: 1_000 });
+test("createMastraRuntime runs workflows in-memory and shuts down cleanly", async () => {
+  const runtime = createMastraRuntime();
   try {
-    expect(await runtime.getStorage()).toBeUndefined();
     const step = createStep({
       id: "echo",
       inputSchema: z.object({ value: z.string() }),

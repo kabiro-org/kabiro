@@ -57,7 +57,7 @@ export function VersionHistory(props: {
       aria-busy={props.loading ? "true" : "false"}
     >
       <header class="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle px-3 py-2">
-        <h3 class="m-0 text-sm font-medium">{t("tickets.history")}</h3>
+        <h3 class="m-0 text-sm font-medium">{t("common.history")}</h3>
         <button
           type="button"
           class="bare-icon"

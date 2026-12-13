@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
-export async function verifyFrameworkVersion(directory: string) {
+async function verifyFrameworkVersion(directory: string) {
   const bytes = await readFile(join(directory, "package.json"));
   const metadata = JSON.parse(bytes.toString());
   assert.equal(metadata.name, "@tanstack/start-server-core");

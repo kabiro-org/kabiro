@@ -38,6 +38,7 @@ export type SystemCanvasWorkspaceProps = {
   sharedTopology: SystemTopologySnapshot | null;
   sharedLoading?: boolean | undefined;
   orchestratorOpen?: boolean | undefined;
+  codingChatOpen?: boolean | undefined;
   personalWorkspaceID?: string | undefined;
   onFocusForOrchestrator?: ((focus: StudioFocus | undefined) => void) | undefined;
   onOpenStudioOrchestrator?: ((input: StudioOrchestratorHandoff) => void) | undefined;
@@ -46,7 +47,6 @@ export type SystemCanvasWorkspaceProps = {
   onOpenSettings?: ((category?: "monitoring" | "releases" | "environment") => void) | undefined;
   onOpenAgents?: ((target?: { kind: "agent" | "workflow"; id: string }) => void) | undefined;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
-  onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
   onCloseWindow?: (() => void) | undefined;
 };
 
@@ -257,6 +257,7 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
               projectID={props.projectID}
               space="system"
               active={props.active}
+              chatOpen={props.codingChatOpen}
               personalWorkspaceID={props.personalWorkspaceID}
               agentName={props.projectName}
               hasMastraInRepo={true}
@@ -391,7 +392,6 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
               }
               onOpenTicket={props.onOpenTicket}
               onOpenStudioOrchestrator={(handoff) => s.openSystemChat(handoff)}
-              onBuildWithOrchestrator={props.onBuildWithOrchestrator}
             />
           )}
         </Show>

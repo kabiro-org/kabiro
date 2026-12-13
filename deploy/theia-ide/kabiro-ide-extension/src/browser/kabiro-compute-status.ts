@@ -8,8 +8,10 @@ import {
   readyRuntime,
 } from "./kabiro-runtime-context";
 import {
+  computeLifecycleAction,
   KabiroRuntimeContribution,
   kabiroProcessHub,
+  mountFloatingMenu,
   processLabel,
   type RuntimeProcess,
 } from "./kabiro-runtime-widget";
@@ -219,62 +221,15 @@ export class KabiroComputeStatusContribution implements FrontendApplicationContr
         }
       }
     } else {
-      const checking =
-        state.state === "pause-uncertain" ||
-        (["pausing", "resuming"].includes(state.state) && Boolean(state.failure));
-      const pending = !checking && ["pausing", "resuming"].includes(state.state);
-      const label = checking
-        ? state.state === "pause-uncertain"
-          ? "Check Pause status"
-          : "Check compute status"
-        : state.state === "paused"
-          ? "Resume workspace"
-          : state.state === "failed"
-            ? "Retry workspace"
-            : "Start workspace";
-      addItem(
-        label,
-        checking ? "sync" : "play",
-        pending || (!checking && !canWrite),
-        () =>
-          void (checking
-            ? state.state === "pause-uncertain"
-              ? kabiroRuntimeContext.pause()
-              : kabiroRuntimeContext.observe()
-            : kabiroRuntimeContext.prepare()),
-      );
+      const action = computeLifecycleAction(state, canWrite);
+      addItem(action.label, action.icon, action.disabled, action.run);
     }
 
-    document.body.append(menu);
-    const anchor = document.getElementById(`status-bar-${STATUS_BAR_ID}`);
-    const anchorRect = anchor?.getBoundingClientRect();
-    const menuRect = menu.getBoundingClientRect();
-    const left = Math.max(
-      8,
-      Math.min(anchorRect?.left ?? 8, window.innerWidth - menuRect.width - 8),
+    this.#menu = mountFloatingMenu(
+      menu,
+      { anchor: document.getElementById(`status-bar-${STATUS_BAR_ID}`) },
+      () => this.#closeMenu(),
     );
-    const top = Math.max(8, (anchorRect?.top ?? window.innerHeight - 28) - menuRect.height - 6);
-    menu.style.left = `${left}px`;
-    menu.style.top = `${top}px`;
-    this.#menu = menu;
-
-    const dismiss = (event: Event) => {
-      if (event instanceof KeyboardEvent && event.key !== "Escape") return;
-      if (
-        event.target instanceof Node &&
-        (menu.contains(event.target) || anchor?.contains(event.target))
-      )
-        return;
-      this.#closeMenu();
-    };
-    window.addEventListener("pointerdown", dismiss, true);
-    window.addEventListener("keydown", dismiss, true);
-    const originalRemove = menu.remove.bind(menu);
-    menu.remove = () => {
-      window.removeEventListener("pointerdown", dismiss, true);
-      window.removeEventListener("keydown", dismiss, true);
-      originalRemove();
-    };
   }
 
   #closeMenu() {

@@ -77,6 +77,8 @@ export const monitoringView = z.object({
   ),
 });
 
+export type MonitoringView = z.infer<typeof monitoringView>;
+
 export function monitoringSourceAvailable(
   entry: MCPLibraryView["entries"][number],
   projectId: string,

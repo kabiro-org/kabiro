@@ -57,7 +57,7 @@ const configurationInput = z.strictObject({
   }),
   caFile: z.string().startsWith("/"),
   credentialFile: z.string().startsWith("/"),
-  atespace: z.string().regex(/^fa-[a-f0-9]{32}$/),
+  atespace: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
   actorName: z.string(),
   actorUID: z.uuid(),
   runtimeAttemptId: z.uuid(),

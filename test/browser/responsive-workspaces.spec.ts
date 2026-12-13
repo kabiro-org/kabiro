@@ -5,6 +5,7 @@ import { repositoryDocumentsSchema } from "../../apps/kabiro/src/planning/knowle
 import { chooseSettingsPage, openProjectMenu, test } from "../fixtures/browser-test";
 import { kabiroFunctionMatcher, mockKabiroFunctions } from "../fixtures/server-functions";
 import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+import { seedBrowserProject } from "./support/browser-seed";
 
 const evidence = ".kabiro/test-results/responsive-workspaces";
 const commit = "a".repeat(40);
@@ -92,11 +93,12 @@ for (const touch of [false, true]) {
           SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL LIMIT 1
         `;
         if (!admin) throw new Error("Owned responsive fixture has no administrator.");
-        await database.client`
-          INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-          VALUES(${projectId},${slug},${projectName},'https://example.invalid/responsive.git',
-            'main','.kabiro/actor-template.json',${admin.id})
-        `;
+        await seedBrowserProject(database.client, admin.id, {
+          id: projectId,
+          slug,
+          name: projectName,
+          repositoryUrl: "https://example.invalid/responsive.git",
+        });
         await database.client.begin(async (sql) => {
           for (const [index, title] of ["Product guide", "Review guide"].entries()) {
             const id = crypto.randomUUID();

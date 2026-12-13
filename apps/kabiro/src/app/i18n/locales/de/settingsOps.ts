@@ -3,14 +3,8 @@ import type { settingsOpsEn } from "../en/settingsOps";
 
 export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   // Shared ops labels
-  rolePlanning: "Planung",
-  roleBuild: "Build",
   scopeOnlyMe: "Nur ich",
-  scopePersonal: "Persönlich",
-  scopeProject: "Projekt",
   scopeThisProject: "Dieses Projekt",
-  scopeThisProjectLower: "dieses Projekt",
-  scopeKabiro: "Kabiro",
   backToLibrary: "Zurück zur Bibliothek",
   resumeDraft: "Entwurf fortsetzen",
   discardDraft: "Entwurf verwerfen",
@@ -20,9 +14,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   filterAllOwners: "Alle Eigentümer",
   filterWorkType: "Arbeitstyp",
   filterAllWorkTypes: "Alle Arbeitstypen",
-  clearFilters: "Filter zurücksetzen",
-  scopeProjectNamed: "Projekt · {{ name }}",
-  scopeProjectHint: "Gemeinsame Standards für dieses Projekt",
   authorityKabiroLabel: "Kabiro-Standards verwalten",
   authorityKabiroDetail: "Änderungen gelten für alle in Kabiro, sofern nicht überschrieben.",
   authorityProjectLabel: "Projektstandards verwalten",
@@ -37,23 +28,19 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   optionDisable: "Deaktivieren",
   optionRequired: "Erforderlich",
   viewHistory: "Verlauf ansehen",
-  fieldName: "Name",
   fieldWhenToUse: "Wann verwenden",
   details: "Details",
 
   // Skills
-  skillsTitle: "Skills",
   skillsCountOne: "{{ count }} Skill",
   skillsCountOther: "{{ count }} Skills",
   skillsLibraryActionsAria: "Aktionen der Skill-Bibliothek",
-  skillsImportBtn: "Importieren",
   skillsImportDraftBlockedTitle: "Schließe deinen Entwurf ab oder verwirf ihn vor dem Import",
   skillsAddBtn: "Skill hinzufügen",
   skillsSearchAria: "Skills durchsuchen",
   skillsSearchPlaceholder: "Skill finden",
   skillsFilterAvailability: "Verfügbarkeit",
   skillsFilterAnyAvailability: "Jede Verfügbarkeit",
-  skillsFilterUpdatesAvailable: "Updates verfügbar",
   skillsReloadLibrary: "Bibliothek neu laden",
   skillsLoadError: "Bibliothek konnte nicht geladen werden. Lade sie erneut.",
   skillsRefreshError:
@@ -81,13 +68,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   skillsAvailabilityOnDefault: "Ein · {{ scope }}-Standard",
   skillsAvailabilityOffPersonal: "Aus · Deine Auswahl",
   skillsAvailabilityOff: "Aus",
-  skillsVersionForNewWork: "Version {{ version }} für neue Arbeit",
-  skillsUpdateAvailable: "Update verfügbar · v{{ version }}",
-  skillsUpdateSubtitle: "Prüfe die Änderungen, bevor du diese Version für {{ role }} übernimmst.",
-  skillsUpdateBody:
-    "Prüfe die Änderungen, bevor du diese Version für {{ role }} übernimmst. Bestehende Arbeit behält ihre ursprüngliche Version.",
-  skillsUpdateLocked: "Die verantwortliche Stelle muss dieses Update übernehmen.",
-  skillsUseVersionForRole: "v{{ version }} für {{ role }} verwenden",
 
   // Skills gallery & detail
   skillsScopePersonalLabel: "Meine Skills",
@@ -98,10 +78,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   skillsEmptyTitle: "Keine passenden Skills",
   skillsEmptyBody:
     "Versuche eine andere Suche oder setze die Filter zurück. Du kannst auch einen Skill erstellen oder importieren.",
-  skillsSharedHistoryTitle: "In gemeinsamer Arbeit verwendete Versionen",
-  skillsSharedHistoryDesc:
-    "Nur diese exakten persönlichen Versionen sind sichtbar. Andere private Versionen bleiben privat.",
-  skillsViewVersionsBtn: "Versionen ansehen ({{ count }})",
   skillsDetailAria: "Skill-Details",
   skillsActionsAria: "Skill-Aktionen",
   skillsEditDraftBlockedTitle: "Setze deinen bestehenden Entwurf zuerst fort oder verwirf ihn.",
@@ -114,7 +90,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   skillsPersonalLibrary: "Persönliche Bibliothek",
   skillsScopeLibrary: "{{ scope }}-Bibliothek",
   skillsRequiredRoleStatus: "{{ role }} · {{ status }}",
-  skillsReadVersionFor: "Version lesen für",
   skillsAvailabilityAria: "Skill-Verfügbarkeit",
   skillsSelectProjectHint:
     "Wähle ein Projekt aus, um Skills zu aktivieren. Deine persönliche Bibliothek gilt projektübergreifend.",
@@ -122,13 +97,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
     "Nur manuell. Rufe /{{ key }} explizit auf, um ihn zu laden. Änderungen gelten nur für neue Arbeit.",
   skillsHelpAutomatic:
     "Aktivierte Skills stehen bei Bedarf zur Verfügung, werden aber nicht garantiert geladen. Änderungen gelten nur für neue Arbeit.",
-  skillsVersionHistoryTitle: "Versionsverlauf",
-  skillsVersionHistoryDesc:
-    "{{ count }} unveränderliche Versionen. Das Ansehen des Verlaufs übernimmt keine Version.",
-  skillsVersionHistoryDialogTitle: "Versionsverlauf · {{ count }} Versionen",
-  skillsVersionHistoryDialogSubtitle:
-    "Veröffentlichte Versionen sind unveränderlich. Das Ansehen des Verlaufs übernimmt keine Version.",
-  skillsVersionHeading: "Version {{ version }}",
 
   // Skills import
   skillsImportPreviewError: "Vorschau für dieses Paket konnte nicht geladen werden",
@@ -150,13 +118,10 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   skillsImportExactCommit: "Exakter Commit",
   skillsImportCommitPlaceholder: "40-stelliger Commit-SHA",
   skillsImportSkillPath: "Skill-Pfad",
-  skillsImportPreviewBtn: "Import-Vorschau",
   skillsImportPreparing: "Vorschau wird vorbereitet…",
 
   // Skills revision details & editor
-  skillsInstructionsAndSource: "Anweisungen & Quelle",
   skillsInstructionsAria: "Skill-Anweisungen",
-  skillsInstructionsTitle: "Anweisungen",
   skillsSourceFilesVersionTitle: "Quelle, Dateien & Version",
   skillsSourceFilesVersionSubtitle: "Version {{ version }} · /{{ key }}",
   skillsInspectSourceBtn: "Quelle & Dateien prüfen",
@@ -174,7 +139,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
     "Übermittelte Version gespeichert. Speichere erneut, um deine späteren Änderungen und Anhänge einzubeziehen.",
   skillsErrSaveFailed: "Skill konnte nicht gespeichert werden",
   skillsEditorAria: "Skill-Editor",
-  skillsAvailableTo: "Verfügbar für",
   skillsScopeEveryone: "Alle in Kabiro",
   skillsSaveVersionNote:
     "Beim Speichern entsteht eine exakte Version. Aktiviere sie danach für neue Arbeit. Eine persönliche Version, die in gemeinsamer Projektarbeit genutzt wird, kann von Mitarbeitenden eingesehen werden.",
@@ -214,7 +178,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
     "Entwicklungstools erlauben, einschließlich Dateien, Befehlen und gemeinsamer Compute-Steuerung.",
   mcpAuthNoSessionTransfer:
     "Deine lokalen Browser-Sitzungen und Zugangsdaten werden nicht übertragen.",
-  mcpAuthConnecting: "Verbindet…",
   mcpAuthConnectBtn: "Client verbinden",
 
   // MCP library & detail
@@ -223,9 +186,7 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mcpStateReady: "Verbunden",
   mcpStateReconnect: "Erneute Verbindung erforderlich",
   mcpStateRevoked: "Getrennt",
-  mcpLoadingConnections: "Verbindungen werden geladen…",
   mcpHeaderChooseSource: "Quelle auswählen",
-  mcpHeaderTitle: "MCP-Verbindungen",
   mcpSourcesCountOne: "{{ count }} Quelle",
   mcpSourcesCountOther: "{{ count }} Quellen",
   mcpLibraryActionsAria: "Aktionen der MCP-Bibliothek",
@@ -254,7 +215,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
     "Diese Einrichtung gehört zu {{ project }}. Kehre zu diesem Projekt zurück, um fortzufahren, oder gehe zurück zu den Inputs des aktuellen Projekts. Dein Entwurf wurde nicht verschoben.",
   mcpMonitoringSetupNoAccess:
     "Projektverwaltungsrechte sind erforderlich, um eine gemeinsame Quelle zu verbinden.",
-  mcpRetryLoading: "Erneut laden",
   mcpDetailAria: "MCP-Details",
   mcpActionsAria: "MCP-Aktionen",
   mcpEditDefinition: "Definition bearbeiten",
@@ -276,7 +236,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mcpRefreshStatus: "Status aktualisieren",
   mcpFinishSignInHint:
     "Schließe die Anmeldung im Tab des Anbieters ab und kehre dann hierher zurück, um die Verbindung zu aktualisieren.",
-  mcpToolReviewAria: "Aktivierte Tools",
   mcpToolsTitle: "Aktivierte Tools",
   mcpToolReviewDesc:
     "Alle erkannten Tools sind standardmäßig aktiviert. Deaktiviere einzelne Tools, um sie vor Agents zu verbergen.",
@@ -345,11 +304,9 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mcpEditorKabiroLibrary: "Kabiro-Bibliothek",
   mcpEditorMonitoringSharedHelp:
     "Mit {{ project }} zum Ausarbeiten und Bauen geteilt. Andere Arbeit bleibt unverändert.",
-  mcpEditorSaveConnection: "Verbindung speichern",
   mcpEditorSaveDefinition: "Definition speichern",
 
   // Monitoring / Inputs
-  monitoringIncidentQueued: "In Warteschlange",
   monitoringIncidentDiagnosing: "Anforderungen werden vorbereitet",
   monitoringIncidentPrepared: "Ticket vorbereitet",
   monitoringIncidentInsufficientContext: "Mehr Kontext erforderlich",
@@ -364,11 +321,7 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   monitoringSectionAria: "Projekt-Inputs",
   monitoringRetryLoading: "Inputs erneut laden",
   monitoringSaving: "Input wird gespeichert…",
-  monitoringUnconfirmedRetryDesc:
-    "Das Ergebnis ist unbestätigt. Wiederhole denselben Befehl in {{ project }}; erstelle keinen Ersatz.",
-  monitoringRetrySameCommand: "Befehl wiederholen",
   monitoringLoading: "Inputs werden geladen…",
-  monitoringTitle: "Signale & Veröffentlichung",
   monitoringActionsAria: "Endpunkt-Aktionen",
   monitoringAddInputBtn: "Endpunkt hinzufügen",
   monitoringSubtitle:
@@ -383,7 +336,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   monitoringCopySnippet: "Variable kopieren",
   monitoringCopySnippetSuccess: "Umgebungsvariable kopiert.",
   monitoringBadgeManager: "Projektmanager",
-  monitoringBadgeReadOnly: "Nur Ansicht",
   monitoringBadgeManagerDetail: "Webhooks konfigurieren und eingehende Anfragen prüfen.",
   monitoringBadgeReadOnlyDetail: "Projektmanager-Zugriff erforderlich, um Inputs zu konfigurieren.",
   monitoringEditInput: "Input bearbeiten",
@@ -394,9 +346,7 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   monitoringDraftWrongProject:
     "Dieser Entwurf gehört zu {{ project }}. Kehre zu diesem Projekt zurück, um ihn zu speichern.",
   monitoringNamePlaceholder: "Produktfeedback",
-  monitoringFieldTask: "Aufgabe",
   monitoringConnectedSources: "Verbundene Quellen",
-  monitoringRemoveSourceAria: "{{ name }} entfernen",
   monitoringAddSourceBtn: "Quelle hinzufügen",
   monitoringAvailableSourcesAria: "Verfügbare gemeinsame Quellen",
   monitoringSourceScopeConnection: "{{ scope }}-Verbindung",
@@ -410,7 +360,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
     "Eine ausgewählte Quelle ist nicht verfügbar. Verbinde sie erneut oder entferne ihren Eintrag vor dem Speichern.",
   monitoringSaveAndEnableBtn: "Speichern & aktivieren",
   monitoringCreateInputBtn: "Input erstellen",
-  monitoringRowActionsAria: "Aktionen für {{ name }}",
   monitoringLastReceived: "Zuletzt empfangen {{ time }}",
   monitoringWaitingFirstRequest: "Wartet auf die erste Anfrage",
   monitoringViewerHint:
@@ -443,7 +392,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   monitoringInputFallbackName: "Input",
   monitoringDeliveriesOne: "{{ count }} Zustellung",
   monitoringDeliveriesOther: "{{ count }} Zustellungen",
-  monitoringOpenTicketBtn: "Ticket öffnen",
   monitoringNoAutoRetry: "Es wurde kein automatischer Modell-Wiederholungsversuch gestartet.",
   monitoringSecretAria: "Neue Webhook-URL",
   monitoringSecretRotatedTitle: "Neuer Schlüssel erstellt. Dein Input ist deaktiviert.",
@@ -460,7 +408,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
     "OpenTelemetry (OTLP/HTTP JSON): Setze OTEL_EXPORTER_OTLP_ENDPOINT direkt auf diese URL — SDKs und OTel-Collectors senden automatisch an /v1/traces.",
   monitoringHideUrl: "URL verbergen",
   monitoringRevealUrl: "URL anzeigen",
-  monitoringCopyUrl: "URL kopieren",
   monitoringCopyUrlSuccess: "Webhook-URL kopiert. Halte sie vertraulich.",
   monitoringCopyUrlError: "Zeige die URL an und kopiere sie manuell.",
   monitoringSecretRotatedHelp:
@@ -473,9 +420,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   releaseStateDispatching: "Wird gestartet",
   releaseStateRunning: "Artefakte werden erstellt",
   releaseStateChecking: "Artefakte werden geprüft",
-  releaseStatePublishing: "Wird veröffentlicht",
-  releaseStatePublished: "Veröffentlicht",
-  releaseStateFailed: "Fehlgeschlagen",
   releaseStateUncertain: "Ergebnis unbestätigt",
   releaseStatusEnded: "Beendet · {{ status }}",
   releaseSectionAria: "Projekt-Releases",
@@ -497,13 +441,11 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   releaseArtifactSource: "Quellcode",
   releaseArtifactImage: "Image",
   releaseArtifactChart: "Helm-Chart",
-  releaseArtifactFile: "Datei",
   releaseConfigErrorSuffix:
     "{{ error }} Korrigiere die Release-Konfiguration in einem geprüften Ticket.",
   releaseArtifactUnconfigured:
     "Für die Veröffentlichung von Artefakten müssen der Git-Server-Administrator und der verschlüsselte Zugangsdatenspeicher konfiguriert sein.",
   releaseDeveloperRequired: "Zum Veröffentlichen sind Entwicklerrechte erforderlich.",
-  releaseVersionLabel: "Version",
   releaseSuggestedBumpsAria: "Vorgeschlagene Versionssprünge",
   releaseBumpPatch: "Patch {{ version }}",
   releaseBumpMinor: "Minor {{ version }}",
@@ -568,7 +510,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   releaseRevokeConfirmDesc:
     "Externe Systeme, die diese Zugangsdaten verwenden, können keinen Quellcode und keine Artefakte mehr abrufen. Bereits heruntergeladene Inhalte können nicht zurückgeholt werden.",
   releaseConfirmRevocationBtn: "Widerruf bestätigen",
-  releaseKeepAccessBtn: "Zugriff behalten",
   releaseExternalAccessTitle: "Externer Zugriff",
   releaseExternalAccessDesc:
     "Gib einem externen System Lesezugriff auf dieses Projekt. Verwende für jeden Verbraucher eigene Zugangsdaten.",
@@ -584,8 +525,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
     "Noch kein externer Zugriff. Erstelle Zugangsdaten, sobald ein Verbraucher sie benötigt.",
   releaseScopeGit: "Repository-Lesezugriff",
   releaseScopePackages: "Paket-Lesezugriff",
-  releaseGrantStatePending: "ausstehend",
-  releaseGrantStateActive: "aktiv",
   releaseGrantStateRevoking: "wird widerrufen",
   releaseGrantStateRevoked: "widerrufen",
   releaseGrantStateUncertain: "unklar",
@@ -619,7 +558,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mirrorRemoveWarning:
     "Zukünftige Pushes an dieses Ziel werden gestoppt. Das externe Repository und sein Code werden nicht gelöscht.",
   mirrorKeepBtn: "Mirror behalten",
-  mirrorConfirmRemoveBtn: "Entfernen bestätigen",
   mirrorAddFormTitle: "Mirror hinzufügen",
   mirrorAddFormDesc:
     "Erstelle zuerst ein privates, dediziertes Repository und deaktiviere dortige Automatisierungen. Verwende ein auf dieses Repository beschränktes Token mit Git-Schreibzugriff.",
@@ -642,16 +580,9 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mirrorSyncNowBtn: "Jetzt synchronisieren",
   mirrorLoading: "Mirrors werden geladen…",
   mirrorRefreshToLoad: "Aktualisieren, um den Mirror-Status zu laden.",
-  mirrorPendingStatus:
-    "Ein Mirror-Vorgang ist unbestätigt. Aktualisiere, um das Ergebnis zu prüfen. Kabiro wiederholt ihn nicht automatisch.",
-  mirrorPendingHelp:
-    "Behalte nach der Prüfung am Git-Server die beobachtete Konfiguration bei und schließe diesen Hinweis. Der Vorgang wird dabei nicht wiederholt.",
-  mirrorAcknowledgedNotice: "Hinweis bestätigt. Der Vorgang wurde nicht wiederholt.",
-  mirrorKeepObservedBtn: "Beobachtete Konfiguration behalten",
   mirrorNoneConfigured: "Für dieses Projekt ist kein externer Mirror konfiguriert.",
   mirrorProjectsLoadError:
     "Projekte konnten nicht geladen werden. Prüfe deine Verbindung und versuche es erneut.",
-  mirrorSectionAria: "Repository-Mirrors",
   mirrorIntro1:
     "Kopiere gepushte Branches, Tags und die Historie in ein externes Git-Repository. Wird nach Pushes automatisch synchronisiert und stündlich geprüft.",
   mirrorIntro2:

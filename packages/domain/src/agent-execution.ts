@@ -152,14 +152,6 @@ export function assertAgentTurnAuthority(
     throw new Error("Review command and exact candidate authority do not match");
 }
 
-export function agentTurnBoundary(command: AgentTurnCommand) {
-  if (!("changeId" in command) && command.contextId)
-    return `agent-turn:${command.projectId}:context:${command.contextId}`;
-  return command.ticketId
-    ? `agent-turn:${command.projectId}:ticket:${command.ticketId}`
-    : `agent-turn:${command.projectId}:draft:${command.createdBy}`;
-}
-
 const uid = z.string().regex(/^[0-9]{1,12}_[0-9]{1,12}$/);
 
 const appName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);

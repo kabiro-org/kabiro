@@ -3,7 +3,7 @@ import { localAgentPrompt, workspaceSSHCommand } from "#domain/workspace";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
-import { getSSHGatewayInfo } from "../../platform/server-functions/access";
+import { getSSHGatewayInfo } from "../../platform/server-functions/platform";
 import { serverCall } from "../../platform/server-functions/result";
 
 export type LocalConnectTarget = {
@@ -117,9 +117,7 @@ export function LocalIDEDialog(props: {
             class="primary-button min-h-8 w-full justify-center rounded-pill px-4 py-1.5 text-xs font-medium"
             onClick={() => void copy("prompt", agentPrompt())}
           >
-            {copiedKey() === "prompt"
-              ? t("workspace.localAgentPromptCopied")
-              : t("workspace.localAgentCopyPrompt")}
+            {copiedKey() === "prompt" ? t("common.copied") : t("workspace.localAgentCopyPrompt")}
           </button>
         </div>
 
@@ -132,9 +130,7 @@ export function LocalIDEDialog(props: {
               class="workspace-action min-h-7 flex-none rounded-pill border border-line-default bg-card px-3 py-0.5 text-xs font-medium text-ink hover:bg-card-hover"
               onClick={() => void copy("url", mcpURL())}
             >
-              {copiedKey() === "url"
-                ? t("workspace.localAgentCopied")
-                : t("workspace.localAgentCopyUrl")}
+              {copiedKey() === "url" ? t("common.copied") : t("common.copyUrl")}
             </button>
           </div>
           <p class="m-0 text-xs leading-[var(--leading-body)] text-ink-muted">
@@ -153,9 +149,7 @@ export function LocalIDEDialog(props: {
                   class="workspace-action min-h-7 flex-none rounded-pill border border-line-default bg-card px-3 py-0.5 text-xs font-medium text-ink hover:bg-card-hover"
                   onClick={() => void copy("ssh", command())}
                 >
-                  {copiedKey() === "ssh"
-                    ? t("workspace.localAgentCopied")
-                    : t("workspace.localAgentCopySsh")}
+                  {copiedKey() === "ssh" ? t("common.copied") : t("workspace.localAgentCopySsh")}
                 </button>
               </div>
               <p class="m-0 text-xs leading-[var(--leading-body)] text-ink-muted">

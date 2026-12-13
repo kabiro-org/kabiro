@@ -18,6 +18,7 @@ import {
   type AgentUsageJournal,
   type Database,
   type MonitorTurn,
+  markSessionFailed,
   type ReconcileStop,
   type RenewExecution,
   readAgentRow,
@@ -118,18 +119,14 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     { status: "continue" } | { status: "return" } | { status: "outcome"; outcome: TurnOutcome }
   > {
     const { client, intent, sessionID, turnID, ownerToken } = ctx;
-    let outcome = validateTerminalMessages(checkpoint, intent, messagesData);
+    validateTerminalMessages(checkpoint, intent, messagesData);
+    const recordedShells = new Set(checkpoint.shells.map((s) => `${s.id}\0${s.sessionID}`));
     if (
       work.unknownShell ||
-      work.shells.some(
-        (shell) =>
-          !checkpoint.shells.some(
-            (recorded) =>
-              recorded.id === shell.id && recorded.sessionID === shell.metadata.sessionID,
-          ),
-      )
-    )
+      work.shells.some((shell) => !recordedShells.has(`${shell.id}\0${shell.metadata.sessionID}`))
+    ) {
       throw new Error("Terminal cleanup found an unknown or newly created native shell");
+    }
     await checkTerminalOpenCodeInbox(client, sessionID, checkpoint.shells);
     if (work.running) {
       // Only the checkpoint phase may interrupt post-terminal native
@@ -142,8 +139,6 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       return { status: "continue" };
     }
     await checkTerminalOpenCodeInbox(client, sessionID, checkpoint.shells, true);
-    if (!(await confirmSettledOpenCodeInput(client, sessionID, intent.promptID)))
-      throw new Error("OpenCode terminal input and its execution tree are not settled");
     // A new input can have been promoted during cleanup. Quiescence
     // alone does not establish that the exact input still owns history.
     const settledMessages = await readOpenCodeInputMessages(
@@ -152,7 +147,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       intent.promptID,
       AbortSignal.any([activity.signal, AbortSignal.timeout(5_000)]),
     );
-    outcome = validateTerminalMessages(checkpoint, intent, settledMessages.data);
+    const outcome = validateTerminalMessages(checkpoint, intent, settledMessages.data);
     if (!(await confirmSettledOpenCodeInput(client, sessionID, intent.promptID)))
       throw new Error("OpenCode work changed during the terminal history confirmation");
     return activity.isClosed() ? { status: "return" } : { status: "outcome", outcome };
@@ -187,34 +182,24 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     await usageJournal.settle(turnID, "failed");
     const summary = bounded(readableError(error), 2_000);
     await turns.settle(turnID, ownerToken, "failed", summary);
-    const failedSession = await database.db
-      .update(change)
-      .set({
-        sessionState: "failed",
-        meta: expression`${change.meta} || jsonb_build_object('sessionLastError', ${summary}::text)`,
-        sessionUpdatedAt: expression`now()`,
-      })
-      .where(
-        and(
-          workingSessionWhere(changeID, turnID, activeInboxID),
-          exists(
-            database.db
-              .select({ id: agentTurn.id })
-              .from(agentTurn)
-              .where(and(eq(agentTurn.id, turnID), eq(agentTurn.state, "failed"))),
-          ),
+    await markSessionFailed(
+      database,
+      changeID,
+      summary,
+      and(
+        workingSessionWhere(changeID, turnID, activeInboxID),
+        exists(
+          database.db
+            .select({ id: agentTurn.id })
+            .from(agentTurn)
+            .where(and(eq(agentTurn.id, turnID), eq(agentTurn.state, "failed"))),
         ),
-      )
-      .returning({ id: change.id });
-    if (failedSession.length > 0) await notifyChangeById(database.db, changeID);
+      ),
+    );
   }
 
   async function settleSucceededTurn(ctx: StepContext, summaryText?: string) {
-    const { changeID, turnID, ownerToken, session, sessionID, intent, client } = ctx;
-    if (!(await confirmSettledOpenCodeInput(client, sessionID, intent.promptID)))
-      throw new Error(
-        "OpenCode reported a final answer but its execution tree or queued input is not settled",
-      );
+    const { changeID, turnID, ownerToken, session } = ctx;
     // Shutdown can start during the final native settlement reads.
     // Join that observation without publishing its late result.
     if (activity.isClosed()) return;
@@ -309,6 +294,15 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     | { status: "wait" }
     | { status: "observe"; session: AgentRow; sessionID: string }
   > {
+    if (!(await renewExecution(turnID, ownerToken))) {
+      const stopped = await readAgentRow(database, changeID);
+      if (stopped?.state === "stopped" && stopped.activeTurnID === turnID) {
+        activity.run(reconcileStop(changeID));
+        return { status: "stop" };
+      }
+      await handleOwnershipRefusal(changeID, turnID, ownerToken);
+      return { status: "stop" };
+    }
     const session = await readAgentRow(database, changeID);
     if (!session?.sessionID || session.activeTurnID !== turnID) return { status: "stop" };
     if (session.state === "stopped") {
@@ -316,13 +310,6 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       return { status: "stop" };
     }
     if (session.state !== "working") return { status: "stop" };
-    if (!(await renewExecution(turnID, ownerToken))) {
-      await handleOwnershipRefusal(changeID, turnID, ownerToken);
-      return { status: "stop" };
-    }
-    const latestSession = await readAgentRow(database, changeID);
-    if (latestSession?.state !== "working" || latestSession.activeTurnID !== turnID)
-      return { status: "stop" };
     if (["failed", "stopped"].includes(session.runtimeState)) {
       throw new Error("The Ticket Workspace stopped during implementation");
     }
@@ -338,10 +325,6 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
   }
 
   async function settleObservedOutcome(outcome: TurnOutcome, ctx: StepContext): Promise<boolean> {
-    // History can observe a terminal outcome after the earlier log watermark.
-    // Drain again before settlement so the last paid step cannot be missed.
-    if (outcome.state === "failed" || outcome.state === "succeeded")
-      await usageJournal.drain(ctx.turnID, ctx.client, ctx.sessionID);
     if (outcome.state === "failed") {
       await settleFailedTurn(
         ctx.changeID,
@@ -402,15 +385,14 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         await admission.checkpointTerminal(intent, ownerToken, captured);
         return "continue";
       }
-    }
-    let outcome: TurnOutcome = { state: "pending" };
-    if (checkpoint) {
+    } else {
       const verified = await verifyTerminalCheckpoint(ctx, checkpoint, work, messages.data);
       if (verified.status !== "outcome") return verified.status;
-      outcome = verified.outcome;
+      if (activity.isClosed() || (await settleObservedOutcome(verified.outcome, ctx))) {
+        return "return";
+      }
     }
     if (activity.isClosed()) return "return";
-    if (await settleObservedOutcome(outcome, ctx)) return "return";
     // A single active/history pair can straddle upstream promotion or
     // completion. A second inactive observation, one interval later,
     // cannot justify renewing a stranded turn indefinitely. Keep the

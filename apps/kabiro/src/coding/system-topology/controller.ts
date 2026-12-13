@@ -51,6 +51,7 @@ export function createSystemTopologyController(dependencies: {
 }) {
   const { database, forge, forgeOwner, mcpConnections, runtimeHub } = dependencies;
   const repoScanCache = new Map<string, CachedRepoScan>();
+  const inFlightRepoScans = new Map<string, Promise<CachedRepoScan>>();
 
   function getCachedRepoScan(key: string): CachedRepoScan | undefined {
     const hit = repoScanCache.get(key);
@@ -69,9 +70,7 @@ export function createSystemTopologyController(dependencies: {
   }
 
   async function requireSystemAuthority(userID: string, projectID: string) {
-    const access = await database.client.begin(async (tx) =>
-      projectAccessIn(tx, userID, projectID),
-    );
+    const access = await projectAccessIn(database.client, userID, projectID, false);
     if (!access.develop && !access.manage) {
       throw new CommandError(
         "forbidden",
@@ -111,21 +110,32 @@ export function createSystemTopologyController(dependencies: {
       const cacheKey = `${forgeOwner}/${repoName}@${defaultBranch.headSha}`;
       const cached = getCachedRepoScan(cacheKey);
       if (cached) return { repoPaths: [...cached.repoPaths], repoFiles: [...cached.repoFiles] };
-      const entries = await forge.listFiles(repository, defaultBranch.headSha);
-      const scannedPaths = entries.map((e) => e.path);
-      const candidates = entries
-        .filter((entry) => isTopologyCandidatePath(entry.path) && entry.size <= 128_000)
-        .slice(0, 75);
-      const loaded = await Promise.all(
-        candidates.map(async (entry) => ({
-          path: entry.path,
-          content:
-            (await forge.getOptionalFile(repository, entry.path, defaultBranch.headSha)) ?? "",
-        })),
-      );
-      const scannedFiles = loaded.filter((f) => f.content.length > 0);
-      setCachedRepoScan(cacheKey, { repoPaths: scannedPaths, repoFiles: scannedFiles });
-      return { repoPaths: [...scannedPaths], repoFiles: [...scannedFiles] };
+      let pending = inFlightRepoScans.get(cacheKey);
+      if (!pending) {
+        pending = (async (): Promise<CachedRepoScan> => {
+          const entries = await forge.listFiles(repository, defaultBranch.headSha);
+          const scannedPaths = entries.map((e) => e.path);
+          const candidates = entries
+            .filter((entry) => isTopologyCandidatePath(entry.path) && entry.size <= 128_000)
+            .slice(0, 75);
+          const loaded = await Promise.all(
+            candidates.map(async (entry) => ({
+              path: entry.path,
+              content:
+                (await forge.getOptionalFile(repository, entry.path, defaultBranch.headSha)) ?? "",
+            })),
+          );
+          const scannedFiles = loaded.filter((f) => f.content.length > 0);
+          const result = { repoPaths: scannedPaths, repoFiles: scannedFiles };
+          setCachedRepoScan(cacheKey, result);
+          return result;
+        })().finally(() => {
+          inFlightRepoScans.delete(cacheKey);
+        });
+        inFlightRepoScans.set(cacheKey, pending);
+      }
+      const scanned = await pending;
+      return { repoPaths: [...scanned.repoPaths], repoFiles: [...scanned.repoFiles] };
     } catch {
       /* Repository may still be initializing; never block the System view. */
       return { repoPaths: [], repoFiles: [] };

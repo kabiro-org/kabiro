@@ -11,18 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/trust"
 	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
-
-type bootstrap struct {
-	Version         int                           `json:"version,omitempty"`
-	ProjectTemplate *nativeProjectTemplate        `json:"projectTemplate,omitempty"`
-	Assignment      Assignment                    `json:"assignment"`
-	Source          workspacefiles.Initialization `json:"source"`
-	ParentToken     string                        `json:"parentToken"`
-	ChildToken      string                        `json:"childToken"`
-	KabiroCA        string                        `json:"kabiroCA"`
-}
 
 // dynamicBootstrap is the version: 2 parent bootstrap payload injected into
 // shared Project ActorTemplates with zero per-attempt tokens or source refs.
@@ -40,118 +32,64 @@ type runtimeBootstrapResponse struct {
 	AttemptID       string                        `json:"attemptId"`
 	Generation      uint64                        `json:"generation"`
 	ParentToken     string                        `json:"parentToken"`
-	Assignment      Assignment                    `json:"assignment"`
+	Assignment      protocol.Assignment           `json:"assignment"`
 	Source          workspacefiles.Initialization `json:"source"`
-	ProjectTemplate *nativeProjectTemplate        `json:"projectTemplate,omitempty"`
+	ProjectTemplate *trust.ProjectTemplate        `json:"projectTemplate,omitempty"`
 }
 
-func decodeSubstrateBootstrap(text string) (*bootstrap, *dynamicBootstrap, error) {
+func decodeSubstrateBootstrap(text string) (dynamicBootstrap, error) {
 	if len(text) > 1<<20 {
-		return nil, nil, errors.New("invalid native bootstrap assignment")
+		return dynamicBootstrap{}, errors.New("invalid native bootstrap assignment")
 	}
-	var probe struct {
-		Version int `json:"version"`
+	var b dynamicBootstrap
+	d := json.NewDecoder(strings.NewReader(text))
+	d.DisallowUnknownFields()
+	if d.Decode(&b) != nil || d.Decode(new(any)) != io.EOF {
+		return dynamicBootstrap{}, errors.New("invalid native bootstrap assignment")
 	}
-	if err := json.Unmarshal([]byte(text), &probe); err != nil {
-		return nil, nil, errors.New("invalid native bootstrap assignment")
+	if b.Version != 2 {
+		return dynamicBootstrap{}, errors.New("unsupported native bootstrap version")
 	}
-	switch probe.Version {
-	case 0, 1:
-		var b bootstrap
-		d := json.NewDecoder(strings.NewReader(text))
-		d.DisallowUnknownFields()
-		if d.Decode(&b) != nil || d.Decode(new(any)) != io.EOF {
-			return nil, nil, errors.New("invalid native bootstrap assignment")
-		}
-		if err := b.Assignment.Validate(); err != nil {
-			return nil, nil, err
-		}
-		if b.Assignment.WorkspaceFolder != "/var/lib/kabiro/source/project" || b.Assignment.ConnectorStateDir != nativeBootstrapStateDirectory || !b.Assignment.PreserveWorkspace ||
-			b.Source.ProjectID != b.Assignment.RepositoryIdentity || b.Source.Revision != b.Assignment.Revision || b.Source.RepositoryURL != b.Assignment.RepositoryURL || b.ParentToken == "" || b.ChildToken == "" {
-			return nil, nil, errors.New("native Source and runtime assignment differ")
-		}
-		return &b, nil, nil
-	case 2:
-		var b dynamicBootstrap
-		d := json.NewDecoder(strings.NewReader(text))
-		d.DisallowUnknownFields()
-		if d.Decode(&b) != nil || d.Decode(new(any)) != io.EOF {
-			return nil, nil, errors.New("invalid native bootstrap assignment")
-		}
-		if b.Version != 2 || !identityPattern.MatchString(b.ProjectID) ||
-			b.BootstrapToken == "" || strings.ContainsAny(b.BootstrapToken, "\x00\r\n ") ||
-			b.WorkspaceFolder != "/var/lib/kabiro/source/project" ||
-			b.ConnectorStateDir != nativeBootstrapStateDirectory {
-			return nil, nil, errors.New("invalid native dynamic bootstrap assignment")
-		}
-		if _, err := controlHTTPOrigin(b.ControlURL); err != nil {
-			return nil, nil, errors.New("invalid native dynamic bootstrap control URL")
-		}
-		return nil, &b, nil
-	default:
-		return nil, nil, errors.New("unsupported native bootstrap version")
+	if !protocol.IdentityPattern.MatchString(b.ProjectID) ||
+		b.BootstrapToken == "" || strings.ContainsAny(b.BootstrapToken, "\x00\r\n ") ||
+		b.WorkspaceFolder != "/var/lib/kabiro/source/project" ||
+		b.ConnectorStateDir != trust.BootstrapStateDirectory {
+		return dynamicBootstrap{}, errors.New("invalid native dynamic bootstrap assignment")
 	}
+	if _, err := controlHTTPOrigin(b.ControlURL); err != nil {
+		return dynamicBootstrap{}, errors.New("invalid native dynamic bootstrap control URL")
+	}
+	return b, nil
 }
 
 func fetchRuntimeBootstrap(ctx context.Context, cfg dynamicBootstrap, actorUID string, client *http.Client) (runtimeBootstrapResponse, error) {
-	origin, err := controlHTTPOrigin(cfg.ControlURL)
-	if err != nil || !nativeProjectActorUID.MatchString(actorUID) || !identityPattern.MatchString(cfg.ProjectID) {
+	if _, err := controlHTTPOrigin(cfg.ControlURL); err != nil || !nativeProjectActorUID.MatchString(actorUID) || !protocol.IdentityPattern.MatchString(cfg.ProjectID) {
 		return runtimeBootstrapResponse{}, errors.New("native bootstrap identity is invalid")
 	}
-	origin.Path = "/internal/runtime-bootstrap"
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, origin.String(), nil)
+	result, err := fetchControlJSON[runtimeBootstrapResponse](
+		ctx,
+		client,
+		cfg.ControlURL,
+		"/internal/runtime-bootstrap",
+		map[string]string{
+			"Authorization":              "Bearer " + cfg.BootstrapToken,
+			"X-Kabiro-Project-ID":        cfg.ProjectID,
+			"X-Kabiro-Runtime-Actor-UID": actorUID,
+		},
+		controlJSONMessages{
+			boundExceeded: "native bootstrap response exceeds its bound",
+			invalid:       "native bootstrap response is invalid",
+			unauthorized:  "native bootstrap request was not authorized",
+			unavailable:   "native bootstrap control endpoint is unavailable",
+		},
+	)
 	if err != nil {
 		return runtimeBootstrapResponse{}, err
 	}
-	request.Header.Set("Authorization", "Bearer "+cfg.BootstrapToken)
-	request.Header.Set("X-Kabiro-Project-ID", cfg.ProjectID)
-	request.Header.Set("X-Kabiro-Runtime-Actor-UID", actorUID)
-	delay := 100 * time.Millisecond
-	for {
-		if err := ctx.Err(); err != nil {
-			return runtimeBootstrapResponse{}, err
-		}
-		response, err := client.Do(request.Clone(ctx))
-		if err == nil {
-			if response.StatusCode == http.StatusOK {
-				content, readErr := io.ReadAll(io.LimitReader(response.Body, (2<<20)+1))
-				response.Body.Close()
-				if readErr != nil || len(content) > 2<<20 {
-					return runtimeBootstrapResponse{}, errors.New("native bootstrap response exceeds its bound")
-				}
-				var result runtimeBootstrapResponse
-				decoder := json.NewDecoder(strings.NewReader(string(content)))
-				decoder.DisallowUnknownFields()
-				decodeErr := decoder.Decode(&result)
-				if decodeErr == nil && decoder.Decode(new(any)) != io.EOF {
-					decodeErr = errors.New("native bootstrap response contains trailing data")
-				}
-				if decodeErr != nil {
-					return runtimeBootstrapResponse{}, errors.New("native bootstrap response is invalid")
-				}
-				if err := validateRuntimeBootstrapResponse(cfg, result); err != nil {
-					return runtimeBootstrapResponse{}, err
-				}
-				return result, nil
-			}
-			response.Body.Close()
-			if response.StatusCode != http.StatusConflict && response.StatusCode != http.StatusNotFound &&
-				response.StatusCode != http.StatusBadGateway && response.StatusCode != http.StatusServiceUnavailable &&
-				response.StatusCode != http.StatusGatewayTimeout {
-				return runtimeBootstrapResponse{}, errors.New("native bootstrap request was not authorized")
-			}
-		} else if !retryRuntimeEnvironmentRead(err) {
-			return runtimeBootstrapResponse{}, errors.New("native bootstrap control endpoint is unavailable")
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return runtimeBootstrapResponse{}, ctx.Err()
-		case <-timer.C:
-		}
-		delay = min(2*delay, 500*time.Millisecond)
+	if err := validateRuntimeBootstrapResponse(cfg, result); err != nil {
+		return runtimeBootstrapResponse{}, err
 	}
+	return result, nil
 }
 
 func validateRuntimeBootstrapResponse(cfg dynamicBootstrap, result runtimeBootstrapResponse) error {
@@ -165,7 +103,6 @@ func validateRuntimeBootstrapResponse(cfg dynamicBootstrap, result runtimeBootst
 	}
 	if result.Assignment.WorkspaceFolder != cfg.WorkspaceFolder ||
 		result.Assignment.ConnectorStateDir != cfg.ConnectorStateDir ||
-		!result.Assignment.PreserveWorkspace ||
 		result.Source.ProjectID != cfg.ProjectID ||
 		result.Source.ProjectID != result.Assignment.RepositoryIdentity ||
 		result.Source.Revision != result.Assignment.Revision ||
@@ -191,8 +128,8 @@ func writeSavedActorUID(connectorStateDir, uid string) error {
 	return os.WriteFile(activeActorUIDFile(connectorStateDir), []byte(uid+"\n"), 0600)
 }
 
-func handleSourceUpdate(ctx context.Context, assignment Assignment, message Message) Message {
-	response := Message{Type: "operation-response", OperationID: message.OperationID, Action: message.Action}
+func handleSourceUpdate(ctx context.Context, assignment protocol.Assignment, message protocol.Message) protocol.Message {
+	response := protocol.Message{Type: "operation-response", OperationID: message.OperationID, Action: message.Action}
 	if message.OperationID == "" {
 		response.Error = "operation identity is required"
 		return response

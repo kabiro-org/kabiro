@@ -11,8 +11,12 @@ import { ProblemManager } from "@theia/markers/lib/browser";
 import { ProtocolToMonacoConverter } from "@theia/monaco/lib/browser/protocol-to-monaco-converter";
 import * as monaco from "@theia/monaco-editor-core";
 import type { MessageConnection } from "#kabiro-jsonrpc";
-import { type KabiroLanguage, languagePreset } from "./kabiro-language";
-import { languageConnection, languageRequest } from "./kabiro-language-connection";
+import {
+  type KabiroLanguage,
+  languageConnection,
+  languagePreset,
+  languageRequest,
+} from "./kabiro-language-connection";
 import { kabiroRuntimeContext, kabiroRuntimePath, readyRuntime } from "./kabiro-runtime-context";
 import { workspaceResource, workspaceScheme } from "./kabiro-workspace-files";
 import { kabiroWriteContext } from "./kabiro-write-context";

@@ -287,6 +287,30 @@ export function createBrowserRelay(
   };
 }
 
+type BrowserLifecyclePatch = {
+  templateUid?: string;
+  actorUid?: string;
+  resumeConfirmedAt?: string;
+  state?: "active";
+};
+
+export type StartBrowserActor = (opts: {
+  scope: BrowserExecutionScope;
+  atespace: string;
+  actorName: string;
+  parentActorUID: string;
+  workerSelector: Record<string, string>;
+  installation: BrowserInstallation;
+  resources: ComputeSize;
+  apps: BrowserAppSpec[];
+  authorize?: BrowserExecutionAuthority | undefined;
+  signal?: AbortSignal | undefined;
+  verifyRunning?: boolean | undefined;
+  existing?: { templateUid?: string | null; actorUid?: string | null; resumed?: boolean };
+  onPatch?(patch: BrowserLifecyclePatch): Promise<void>;
+  onOom?(): Promise<void>;
+}) => Promise<{ templateUid: string; actorUid: string; client: BrowserConnection["client"] }>;
+
 export async function loadWorkspaceContractApps(
   db: ReturnType<typeof drizzleTransaction> | BrowserDatabase["db"],
   workspaceId: string,
@@ -326,18 +350,25 @@ type PreviewSessionEntry = {
   templateUid: string;
 };
 
-const optStr = (obj: Record<string, unknown>, key: string) =>
-  typeof obj[key] === "string" ? (obj[key] as string) : undefined;
+const computeSizeSchema = z.object({
+  cpuMilli: z.number().positive(),
+  memoryMiB: z.number().positive(),
+});
+
+const previewDesktopFields = z.object({
+  sessionId: z.string().catch(""),
+  atespace: z.string().catch(""),
+  actorName: z.string().catch(""),
+  templateName: z.string().optional().catch(undefined),
+  actorUid: z.string().optional().catch(undefined),
+  templateUid: z.string().optional().catch(undefined),
+  actorDeletedAt: z.string().optional().catch(undefined),
+  templateDeletedAt: z.string().optional().catch(undefined),
+});
 
 const readSize = (v: unknown): ComputeSize | null => {
-  if (!v || typeof v !== "object") return null;
-  const { cpuMilli, memoryMiB } = v as Record<string, unknown>;
-  return typeof cpuMilli === "number" &&
-    cpuMilli > 0 &&
-    typeof memoryMiB === "number" &&
-    memoryMiB > 0
-    ? { cpuMilli, memoryMiB }
-    : null;
+  const parsed = computeSizeSchema.safeParse(v);
+  return parsed.success ? parsed.data : null;
 };
 
 function extractLastOomSize(existing: Record<string, unknown> | null): ComputeSize | null {
@@ -381,11 +412,10 @@ export function createPreviewDesktopController(deps: {
   installation: SubstrateInstallationConfiguration;
   browser?: BrowserInstallation | undefined;
   call: SubstrateCall;
-  connect: typeof connectSubstrateBrowser;
-  token: (id: string) => string;
+  startActor: StartBrowserActor;
   connections: Map<string, BrowserConnection>;
 }) {
-  const { database, hub, secret, installation, call, connect, token, connections } = deps;
+  const { database, hub, secret, installation, call, startActor, connections } = deps;
   const previewSessions = new Map<string, PreviewSessionEntry>();
   const previewInFlight = new Map<
     string,
@@ -433,15 +463,15 @@ export function createPreviewDesktopController(deps: {
       cur["sessionId"] === sessionId ? { ...cur, ...patch } : null,
     );
 
-  const cleanupPayload = (payload: Record<string, unknown>) =>
+  const cleanupPayload = (p: z.infer<typeof previewDesktopFields>) =>
     deleteBrowserActorAndTemplate(call, {
-      atespace: optStr(payload, "atespace") ?? "",
-      actorName: optStr(payload, "actorName") ?? "",
-      templateName: optStr(payload, "templateName"),
-      actorUid: optStr(payload, "actorUid"),
-      templateUid: optStr(payload, "templateUid"),
-      actorDone: optStr(payload, "actorDeletedAt") !== undefined,
-      templateDone: optStr(payload, "templateDeletedAt") !== undefined,
+      atespace: p.atespace,
+      actorName: p.actorName,
+      templateName: p.templateName,
+      actorUid: p.actorUid,
+      templateUid: p.templateUid,
+      actorDone: p.actorDeletedAt !== undefined,
+      templateDone: p.templateDeletedAt !== undefined,
     });
 
   async function launchPreview(input: {
@@ -470,17 +500,6 @@ export function createPreviewDesktopController(deps: {
         .update(`preview-desktop:${attemptID}:${userID}:${sessionId}`)
         .digest("hex"),
     };
-    const rendered = renderBrowserTemplate(
-      parent.atespace,
-      selected.image,
-      frozen.actorSelector,
-      allocated,
-      scope,
-      token(sessionId),
-      apps,
-      actorName,
-    );
-    const ref = { atespace: parent.atespace, name: actorName };
     const staleCleanup = await deleteBrowserActorAndTemplate(call, {
       atespace: parent.atespace,
       actorName,
@@ -488,6 +507,26 @@ export function createPreviewDesktopController(deps: {
     if (!staleCleanup.completed) {
       throw new Error("Previous Preview Desktop cleanup did not complete");
     }
+    // Persist confirmed stale actor deletion before admission so admitComputeIn does not
+    // double-count the deleted preview desktop or leave a phantom reservation if admission fails.
+    await database.db
+      .update(runtimeAttempt)
+      .set({
+        previewDesktop: query`${runtimeAttempt.previewDesktop} || ${JSON.stringify({
+          state: "completed",
+          actorDeletedAt: staleCleanup.now,
+          templateDeletedAt: staleCleanup.now,
+          completedAt: staleCleanup.now,
+        })}::jsonb`,
+        updatedAt: query`clock_timestamp()`,
+      })
+      .where(
+        and(
+          eq(runtimeAttempt.id, attemptID),
+          isNotNull(runtimeAttempt.previewDesktop),
+          query`(${runtimeAttempt.previewDesktop}->>'actorDeletedAt') IS NULL`,
+        ),
+      );
     await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
       const [existing] = await db
@@ -495,14 +534,7 @@ export function createPreviewDesktopController(deps: {
         .from(runtimeAttempt)
         .where(eq(runtimeAttempt.id, attemptID))
         .for("no key update");
-      const prev = existing?.previewDesktop ?? null;
-      const lastOomSize = extractLastOomSize(prev);
-      if (prev && !optStr(prev, "actorDeletedAt")) {
-        await db
-          .update(runtimeAttempt)
-          .set({ previewDesktop: null })
-          .where(eq(runtimeAttempt.id, attemptID));
-      }
+      const lastOomSize = extractLastOomSize(existing?.previewDesktop ?? null);
       const reserved = await admitComputeIn(sql, parent.projectID, allocated, { burstable: true });
       await db
         .update(runtimeAttempt)
@@ -533,44 +565,33 @@ export function createPreviewDesktopController(deps: {
     let actorUid: string | undefined;
     let client: BrowserConnection["client"] | undefined;
     try {
-      templateUid = (
-        (await call("CreateActorTemplate", { actorTemplate: rendered })) as {
-          metadata: { uid: string };
-        }
-      ).metadata.uid;
-      await updatePreview(attemptID, sessionId, { templateUid });
-      actorUid = (
-        (await call("CreateActor", {
-          actor: {
-            metadata: ref,
-            actorTemplate: ref,
-            workerSelector: { matchLabels: frozen.actorSelector },
-          },
-        })) as { metadata: { uid: string } }
-      ).metadata.uid;
-      await updatePreview(attemptID, sessionId, { actorUid });
-      await call("ResumeActor", { actor: ref });
-      client = await connect(
-        buildBrowserConnectInput(
-          selected,
-          parent.atespace,
-          actorName,
-          actorUid,
-          scope,
-          token(sessionId),
-          apps,
-        ),
-        createBrowserRelay(hub, scope, parent.uid, apps),
-        AbortSignal.timeout(30_000),
-      );
+      const started = await startActor({
+        scope,
+        atespace: parent.atespace,
+        actorName,
+        parentActorUID: parent.uid,
+        workerSelector: frozen.actorSelector,
+        installation: selected,
+        resources: allocated,
+        apps,
+        signal: AbortSignal.timeout(30_000),
+        onPatch: (patch) => {
+          if (patch.templateUid) templateUid = patch.templateUid;
+          if (patch.actorUid) actorUid = patch.actorUid;
+          return patch.templateUid || patch.actorUid
+            ? updatePreview(attemptID, sessionId, patch)
+            : Promise.resolve();
+        },
+      });
+      client = started.client;
       await updatePreview(attemptID, sessionId, { state: "active" });
-      connections.set(sessionId, { scope, actorUID: actorUid, client });
+      connections.set(sessionId, { scope, actorUID: started.actorUid, client });
       previewSessions.set(attemptID, {
         sessionId,
         atespace: parent.atespace,
         actorName,
-        uid: actorUid,
-        templateUid,
+        uid: started.actorUid,
+        templateUid: started.templateUid,
       });
       return { ok: true, sessionId };
     } catch (cause) {
@@ -654,17 +675,16 @@ export function createPreviewDesktopController(deps: {
     workspaceId: string | null,
     payload: Record<string, unknown>,
   ) {
-    const sessionId = optStr(payload, "sessionId");
+    const p = previewDesktopFields.parse(payload);
     if (
-      !sessionId ||
-      connections.has(sessionId) ||
-      (optStr(payload, "actorDeletedAt") && optStr(payload, "templateDeletedAt"))
+      !p.sessionId ||
+      connections.has(p.sessionId) ||
+      (p.actorDeletedAt !== undefined && p.templateDeletedAt !== undefined)
     )
       return;
-    const needsUidlessActorDelete =
-      !optStr(payload, "actorDeletedAt") && !optStr(payload, "actorUid");
+    const needsUidlessActorDelete = p.actorDeletedAt === undefined && p.actorUid === undefined;
     const needsUidlessTemplateDelete =
-      !optStr(payload, "templateDeletedAt") && !optStr(payload, "templateUid");
+      p.templateDeletedAt === undefined && p.templateUid === undefined;
     if ((needsUidlessActorDelete || needsUidlessTemplateDelete) && workspaceId) {
       const [successor] = await database.db
         .select({ id: runtimeAttempt.id })
@@ -681,9 +701,9 @@ export function createPreviewDesktopController(deps: {
         .limit(1);
       if (successor) return;
     }
-    const { patch, completed, now } = await cleanupPayload(payload);
+    const { patch, completed, now } = await cleanupPayload(p);
     if (Object.keys(patch).length > 0 || completed)
-      await updatePreview(attemptID, sessionId, {
+      await updatePreview(attemptID, p.sessionId, {
         state: completed ? "completed" : "intended",
         completedAt: completed ? now : null,
         ...patch,

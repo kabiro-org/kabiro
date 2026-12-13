@@ -37,7 +37,6 @@ describe("Kabiro architecture boundaries", () => {
       "@napi-rs/canvas",
       "mammoth",
       "pdfjs-dist",
-      "stream-json",
       "@modelcontextprotocol/client",
       "node:fs",
       "#db/nonexistent",

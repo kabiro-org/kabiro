@@ -7,7 +7,7 @@ import {
   nativeSnapshot,
   SubstrateRPCError,
 } from "./substrate-control";
-import { nativeRuntimeArchitecture, pinnedNativeSandboxSpec } from "./substrate-profile";
+import { nativeRuntimeArchitecture } from "./substrate-profile";
 import {
   parseSubstrateProjectTemplate,
   substrateProjectSource,
@@ -301,7 +301,94 @@ describe("Project native ActorTemplate and Substrate runtime profile", () => {
     expect(() => parseSubstrateProjectTemplate(" ".repeat(65537))).toThrow(/64 KiB/);
   });
 
-  test("extracts amd64/arm64 architecture, rejects unknown/ambiguous, and pins distinct hashes", () => {
+  test("accepts immutable OCI image volumes and rejects mutable, reserved, unmounted, or source image volumes", () => {
+    const depImage = `registry.test/deps-store@sha256:${"e".repeat(64)}`;
+    const withImage = proj();
+    withImage.volumes.push({
+      name: "deps-store",
+      image: { reference: depImage },
+    } as unknown as (typeof withImage.volumes)[number]);
+    withImage.containers[0]?.volumeMounts.push({
+      name: "deps-store",
+      mountPath: "/opt/deps-store",
+    });
+    withImage.containers[1]?.volumeMounts.push({
+      name: "deps-store",
+      mountPath: "/opt/deps-store",
+    });
+    const parsed = parse(withImage);
+    expect(parsed.volumes).toContainEqual({
+      name: "deps-store",
+      image: { reference: depImage },
+    });
+
+    // Mutable tag, empty image object, combining durableDir+image, source as image, reserved name, and unmounted image all fail closed.
+    for (const mutate of [
+      (p: Record<string, unknown>) => {
+        (p["volumes"] as Array<Record<string, unknown>>).push({
+          name: "deps-store",
+          image: { reference: "registry.test/deps-store:latest" },
+        });
+        (
+          (
+            p["containers"] as Array<{ volumeMounts: Array<{ name: string; mountPath: string }> }>
+          )[0]?.volumeMounts ?? []
+        ).push({ name: "deps-store", mountPath: "/opt/deps-store" });
+      },
+      (p: Record<string, unknown>) => {
+        (p["volumes"] as Array<Record<string, unknown>>).push({
+          name: "deps-store",
+          image: {},
+        });
+        (
+          (
+            p["containers"] as Array<{ volumeMounts: Array<{ name: string; mountPath: string }> }>
+          )[0]?.volumeMounts ?? []
+        ).push({ name: "deps-store", mountPath: "/opt/deps-store" });
+      },
+      (p: Record<string, unknown>) => {
+        (p["volumes"] as Array<Record<string, unknown>>).push({
+          name: "deps-store",
+          durableDir: {},
+          image: { reference: depImage },
+        });
+        (
+          (
+            p["containers"] as Array<{ volumeMounts: Array<{ name: string; mountPath: string }> }>
+          )[0]?.volumeMounts ?? []
+        ).push({ name: "deps-store", mountPath: "/opt/deps-store" });
+      },
+      (p: Record<string, unknown>) => {
+        (p["volumes"] as Array<Record<string, unknown>>)[0] = {
+          name: "source",
+          image: { reference: depImage },
+        };
+      },
+      (p: Record<string, unknown>) => {
+        (p["volumes"] as Array<Record<string, unknown>>).push({
+          name: "kabiro-tools",
+          image: { reference: depImage },
+        });
+        (
+          (
+            p["containers"] as Array<{ volumeMounts: Array<{ name: string; mountPath: string }> }>
+          )[0]?.volumeMounts ?? []
+        ).push({ name: "kabiro-tools", mountPath: "/opt/deps-store" });
+      },
+      (p: Record<string, unknown>) => {
+        (p["volumes"] as Array<Record<string, unknown>>).push({
+          name: "deps-store",
+          image: { reference: depImage },
+        });
+      },
+    ]) {
+      const p = proj() as unknown as Record<string, unknown>;
+      mutate(p);
+      expect(() => parse(p)).toThrow();
+    }
+  });
+
+  test("extracts amd64/arm64 architecture and rejects unknown/ambiguous", () => {
     for (const value of ["amd64", "arm64"] as const) {
       const rt = {
         version: {
@@ -329,13 +416,5 @@ describe("Project native ActorTemplate and Substrate runtime profile", () => {
       ],
     ])
       expect(() => nativeRuntimeArchitecture({ version: { attributes: attrs } })).toThrow();
-
-    const spec = pinnedNativeSandboxSpec();
-    const assets = spec.versions[0]?.assets;
-    expect(Object.keys(assets ?? {}).sort()).toEqual(["amd64", "arm64"]);
-    expect(assets?.arm64.gvisor.url).toContain("/aarch64/");
-    expect(assets?.amd64.gvisor.url).toContain("/x86_64/");
-    expect(assets?.arm64.gvisor.sha256).not.toBe(assets?.amd64.gvisor.sha256);
-    expect(spec).toEqual(pinnedNativeSandboxSpec());
   });
 });

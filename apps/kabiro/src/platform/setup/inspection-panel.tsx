@@ -12,7 +12,6 @@ import { Textarea } from "../../app/ui/input";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { APIRequestError } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
-import { serverCall } from "../server-functions/result";
 import {
   confirmSetupInspection,
   getSetupInspection,
@@ -20,7 +19,8 @@ import {
   retrySetupTask,
   startSetupInspection,
   stopSetupInspection,
-} from "../server-functions/setup";
+} from "../server-functions/platform";
+import { serverCall } from "../server-functions/result";
 
 const retainedCommandSchema = z
   .object({
@@ -93,6 +93,7 @@ export function SetupInspection(props: {
   const [actionError, setActionError] = createSignal("");
   const [answers, setAnswers] = createSignal<Record<string, string>>({});
   const [pending, setPending] = createSignal<RetainedCommand>();
+  const [statusChecked, setStatusChecked] = createSignal(false);
   const [correcting, setCorrecting] = createSignal(false);
   const [filesOpen, setFilesOpen] = createSignal(false);
   let disposed = false;
@@ -101,6 +102,7 @@ export function SetupInspection(props: {
 
   function clearPending() {
     setPending(undefined);
+    setStatusChecked(false);
     writeSession(commandKey(), undefined);
   }
 
@@ -142,6 +144,7 @@ export function SetupInspection(props: {
           (cmd.operation === "stop" && next.state === "superseded"))
       )
         clearPending();
+      else if (cmd) setStatusChecked(true);
       if (!pending()) setActionError("");
     },
     onError: () => setActionError(""),
@@ -156,8 +159,9 @@ export function SetupInspection(props: {
   const blocked = () => busy() || Boolean(pending()) || readFailed();
 
   createChangeEffect(commandKey, (key) => {
-    const saved = readSession(key, retainedCommandSchema);
-    if (saved) setPending(saved);
+    setPending(readSession(key, retainedCommandSchema));
+    setStatusChecked(false);
+    setActionError("");
   });
   onCleanup(() => {
     disposed = true;
@@ -171,6 +175,7 @@ export function SetupInspection(props: {
     inspection.reset();
     const command = pending() ?? buildCommand(operation, value(), answers());
     setPending(command);
+    setStatusChecked(false);
     writeSession(commandKey(), command);
     try {
       const next = await dispatchCommand(projectID, command);
@@ -178,7 +183,6 @@ export function SetupInspection(props: {
       inspection.mutate(next);
       syncDraft(next);
       clearPending();
-      if (next.state === "inspecting") void inspection.reload();
     } catch (cause) {
       if (disposed) return;
       if (cause instanceof APIRequestError && cause.status >= 400 && cause.status < 500) {
@@ -198,7 +202,7 @@ export function SetupInspection(props: {
   return (
     <section
       class="setup-inspection [&>.quiet-button]:mt-3"
-      aria-label={t("settingsCore.setupProjectConfigAria")}
+      aria-label={t("settingsCore.setupTaskConfiguration")}
     >
       <Show when={value()?.state !== "complete" && value()?.state !== "confirmed"}>
         <Show when={value()?.state === "inspecting"}>
@@ -397,6 +401,18 @@ export function SetupInspection(props: {
           >
             {t("settingsCore.setupRetrySubmitted")}
           </button>
+          <Show when={statusChecked()}>
+            <button
+              type="button"
+              class="quiet-button"
+              onClick={() => {
+                clearPending();
+                setActionError("");
+              }}
+            >
+              {t("common.dismiss")}
+            </button>
+          </Show>
         </div>
       </Show>
       <Show when={error()}>
@@ -431,10 +447,10 @@ const taskLabelKeys: Record<SetupTask, TranslationKey> = {
 };
 
 const taskStateKeys: Record<SetupTaskView["state"], TranslationKey> = {
-  pending: "settingsCore.setupTaskStatePending",
+  pending: "common.statePending",
   running: "settingsCore.setupTaskStateRunning",
   ready: "settingsCore.setupTaskStateReady",
-  failed: "settingsCore.setupTaskStateFailed",
+  failed: "common.stateFailed",
 };
 
 export function SetupReadiness(props: {
@@ -467,7 +483,6 @@ export function SetupReadiness(props: {
       const value = await serverCall(retrySetupTask({ data: [projectID, task] }));
       if (props.projectID === projectID) {
         readiness.mutate(value);
-        void readiness.reload();
       }
     } catch {
       setRetryError(t("settingsCore.setupReadinessRetryFailed"));

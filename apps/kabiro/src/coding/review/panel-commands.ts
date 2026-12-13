@@ -1,32 +1,28 @@
 import { z } from "zod";
-import type { ReviewFeedback, VisualReview } from "#domain/review";
+import {
+  feedbackCreateInput,
+  feedbackDispatchInput,
+  feedbackUpdateInput,
+  type ReviewFeedback,
+  type VisualReview,
+} from "#domain/review";
 import { t } from "../../app/i18n/client";
-import { serverCall } from "../../platform/server-functions/result";
 import {
   createReviewFeedback,
   sendReviewRevision,
   updateReviewFeedback,
-} from "../../platform/server-functions/review";
+} from "../../platform/server-functions/coding";
+import { serverCall } from "../../platform/server-functions/result";
 import { APIRequestError, protocolRequest } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
 import {
   buildFeedbackAnnotation,
   type ComposerPhase,
-  clearPendingCommand,
   getRetainedReviewView,
-  hasConflictingStoredCommand,
-  initialComposerPhase,
-  initialDraftState,
-  matchesPendingCommand,
-  pendingCommand,
-  persistPendingCommand,
   type ReviewBannerState,
-  type ReviewCommandState,
+  type ReviewBusyAction,
   type ReviewDraftState,
   type ReviewSessionTracker,
-  resetComposerAfterSave,
-  restoreComposerPhase,
-  restorePendingCommand,
   saveRetainedReviewView,
 } from "./panel-state";
 import type { RecordingStageHandle } from "./player-controls";
@@ -55,78 +51,19 @@ async function uploadReviewStill(
 export type PanelCommandContext = {
   changeID: () => string;
   compact: () => boolean;
-  commandKey: () => string;
   tracker: ReviewSessionTracker;
   getDraft: () => ReviewDraftState;
   setDraft: (updater: (prev: ReviewDraftState) => ReviewDraftState) => void;
   getComposerPhase: () => ComposerPhase;
   setComposerPhase: (updater: (prev: ComposerPhase) => ComposerPhase) => void;
-  setCommandState: (
-    next: ReviewCommandState | ((prev: ReviewCommandState) => ReviewCommandState),
-  ) => void;
+  setBusyAction: (next: ReviewBusyAction | ((prev: ReviewBusyAction) => ReviewBusyAction)) => void;
   setBanner: (next: ReviewBannerState | ((prev: ReviewBannerState) => ReviewBannerState)) => void;
   refresh: (fresh?: boolean) => Promise<void>;
   onCaptureCleared: () => void;
 };
 
-function restoreScopeState(options: {
-  key: string;
-  commandKey: string;
-  compact: boolean;
-  tracker: ReviewSessionTracker;
-}) {
-  const retained = getRetainedReviewView(options.key);
-  let draft = retained
-    ? { body: retained.body, kind: retained.kind, replies: retained.replies }
-    : initialDraftState();
-  const composerPhase = retained
-    ? restoreComposerPhase(retained)
-    : initialComposerPhase(options.compact);
-  const selectedScenario = retained?.scenario ?? "";
-  let commandState: ReviewCommandState = { kind: "idle" };
-  let error = "";
-
-  const restored = restorePendingCommand(options.commandKey);
-  if (restored.status === "ok") {
-    options.tracker.setPending(restored.command);
-    commandState = { kind: "unconfirmed", command: restored.command };
-    if (restored.command.action === "feedback") {
-      const saved = restored.command.input;
-      draft = { ...draft, body: saved.body, kind: saved.kind };
-    }
-    error = t("workspace.reviewEarlierSaveUnconfirmed");
-  } else if (restored.status === "corrupt") {
-    error = t("workspace.reviewSavedRequestCorrupt");
-  }
-
-  return { draft, composerPhase, selectedScenario, commandState, error };
-}
-
-function persistScopeState(options: {
-  key: string;
-  draft: ReviewDraftState;
-  composerPhase: ComposerPhase;
-  selectedScenario: string;
-  recordingID: string | undefined;
-  currentTime: number;
-}) {
-  saveRetainedReviewView(options.key, {
-    body: options.draft.body,
-    kind: options.draft.kind,
-    ...(options.composerPhase.capture ? { capture: options.composerPhase.capture } : {}),
-    time: options.currentTime,
-    ...(options.recordingID ? { recordingID: options.recordingID } : {}),
-    scenario: options.selectedScenario,
-    composing: options.composerPhase.kind === "open",
-    marking: options.composerPhase.kind === "marking",
-    position: options.composerPhase.position,
-    replies: options.draft.replies,
-  });
-}
-
 export function mountReviewScope(options: {
   key: string;
-  commandKey: string;
   changeID: string;
   compact: boolean;
   isActive: () => boolean;
@@ -137,8 +74,7 @@ export function mountReviewScope(options: {
   setComposerPhase: (next: ComposerPhase) => void;
   getSelectedScenario: () => string;
   setSelectedScenario: (next: string) => void;
-  setLoadState: (next: { kind: "loading" }) => void;
-  setCommandState: (next: ReviewCommandState) => void;
+  setBusyAction: (next: ReviewBusyAction) => void;
   setBanner: (next: ReviewBannerState | ((prev: ReviewBannerState) => ReviewBannerState)) => void;
   setResolvedOpen: (open: boolean) => void;
   getRecordingID: () => string | undefined;
@@ -148,19 +84,27 @@ export function mountReviewScope(options: {
 }) {
   const scopeEpoch = options.tracker.advanceScope();
   options.clearStage();
-  options.setLoadState({ kind: "loading" });
   options.setResolvedOpen(false);
-  const restored = restoreScopeState({
-    key: options.key,
-    commandKey: options.commandKey,
-    compact: options.compact,
-    tracker: options.tracker,
-  });
-  options.setDraft(restored.draft);
-  options.setComposerPhase(restored.composerPhase);
-  options.setSelectedScenario(restored.selectedScenario);
-  options.setCommandState(restored.commandState);
-  options.setBanner({ error: restored.error, notice: "" });
+  const retained = getRetainedReviewView(options.key);
+  options.setDraft(
+    retained
+      ? { body: retained.body, kind: retained.kind, replies: retained.replies }
+      : { body: "", kind: "thread", replies: {} },
+  );
+  options.setComposerPhase(
+    retained
+      ? retained.marking && retained.capture
+        ? { kind: "marking", position: retained.position, capture: retained.capture }
+        : {
+            kind: retained.composing ? "open" : "closed",
+            position: retained.position,
+            capture: retained.capture,
+          }
+      : { kind: options.compact ? "open" : "closed", position: { x: 12, y: 12 } },
+  );
+  options.setSelectedScenario(retained?.scenario ?? "");
+  options.setBusyAction(null);
+  options.setBanner({ error: "", notice: "" });
 
   void options.refresh(false, options.changeID).catch(() => {
     if (options.tracker.isCurrent(scopeEpoch))
@@ -175,13 +119,20 @@ export function mountReviewScope(options: {
   };
   window.addEventListener("kabiro-review-changed", changed);
   return () => {
-    persistScopeState({
-      key: options.key,
-      draft: options.getDraft(),
-      composerPhase: options.getComposerPhase(),
-      selectedScenario: options.getSelectedScenario(),
-      recordingID: options.getRecordingID(),
-      currentTime: options.getStage()?.currentTime() ?? 0,
+    const draft = options.getDraft();
+    const composerPhase = options.getComposerPhase();
+    const recordingID = options.getRecordingID();
+    saveRetainedReviewView(options.key, {
+      body: draft.body,
+      kind: draft.kind,
+      ...(composerPhase.capture ? { capture: composerPhase.capture } : {}),
+      time: options.getStage()?.currentTime() ?? 0,
+      ...(recordingID ? { recordingID } : {}),
+      scenario: options.getSelectedScenario(),
+      composing: composerPhase.kind === "open",
+      marking: composerPhase.kind === "marking",
+      position: composerPhase.position,
+      replies: draft.replies,
     });
     options.tracker.invalidateScope();
     options.getStage()?.pause();
@@ -189,89 +140,42 @@ export function mountReviewScope(options: {
   };
 }
 
-async function dispatchReviewCommand(
-  changeID: string,
-  current: ReturnType<typeof pendingCommand.parse>,
-) {
-  if (current.action === "feedback") {
-    await serverCall(createReviewFeedback({ data: [changeID, current.input] }));
-    return;
-  }
-  if (current.action === "update") {
-    await serverCall(updateReviewFeedback({ data: [changeID, current.input] }));
-    return;
-  }
-  await serverCall(sendReviewRevision({ data: [changeID, current.input] }));
-}
-
-function handleReviewCommandError(
-  ctx: PanelCommandContext,
-  key: string,
-  epoch: number,
-  cause: unknown,
-) {
-  if (!ctx.tracker.isCurrent(epoch)) return;
-  // A confirmed rejection did not admit work. Unknown transport outcomes
-  // keep their exact command identity, including across a page reload.
-  if (cause instanceof APIRequestError && cause.status >= 400 && cause.status < 500) {
-    ctx.tracker.setPending(undefined);
-    clearPendingCommand(key);
-    ctx.setCommandState({ kind: "idle" });
-    void ctx.refresh(true).catch(() => {});
-  } else {
-    const retainedCommand = ctx.tracker.pending();
-    ctx.setCommandState(
-      retainedCommand ? { kind: "unconfirmed", command: retainedCommand } : { kind: "idle" },
-    );
-  }
-  ctx.setBanner((prev) => ({
-    ...prev,
-    error:
-      cause instanceof Error
-        ? plainErrorMessage(cause.message)
-        : t("workspace.reviewSaveFailedRetry"),
-  }));
-}
-
 export async function executeReviewCommand(
   ctx: PanelCommandContext,
-  action: string,
+  action: "feedback" | "update" | "send",
   input: unknown,
 ): Promise<boolean> {
-  if (ctx.tracker.isInFlight()) return false;
-  const key = ctx.commandKey();
-  const existing = ctx.tracker.pending();
+  if (!ctx.tracker.beginFlight()) return false;
   const setError = (error: string) => ctx.setBanner((prev) => ({ ...prev, error }));
   const setNotice = (notice: string) => ctx.setBanner((prev) => ({ ...prev, notice }));
-
-  if (hasConflictingStoredCommand(key, existing)) {
-    setError(t("workspace.reviewOtherViewUnconfirmed"));
-    return false;
-  }
-  if (existing && !matchesPendingCommand(existing, action, input)) {
-    setError(t("workspace.reviewCheckUnconfirmedFirst"));
-    return false;
-  }
-  if (!ctx.tracker.beginFlight()) return false;
   ctx.setBanner({ error: "", notice: "" });
   const epoch = ctx.tracker.epoch();
+  ctx.setBusyAction(action);
   try {
-    const current = existing ?? pendingCommand.parse({ action, input });
-    ctx.tracker.setPending(current);
-    ctx.setCommandState({ kind: "submitting", command: current });
-    persistPendingCommand(key, current);
     const changeID = ctx.changeID();
-    await dispatchReviewCommand(changeID, current);
-    clearPendingCommand(key);
+    if (action === "feedback") {
+      await serverCall(
+        createReviewFeedback({ data: [changeID, feedbackCreateInput.parse(input)] }),
+      );
+    } else if (action === "update") {
+      await serverCall(
+        updateReviewFeedback({ data: [changeID, feedbackUpdateInput.parse(input)] }),
+      );
+    } else {
+      await serverCall(
+        sendReviewRevision({ data: [changeID, feedbackDispatchInput.parse(input)] }),
+      );
+    }
     if (!ctx.tracker.isCurrent(epoch)) return false;
-    ctx.tracker.setPending(undefined);
-    ctx.setCommandState({ kind: "idle" });
-    if (current.action === "feedback") {
+    if (action === "feedback") {
       ctx.setDraft((prev) => ({ ...prev, body: "", kind: "thread" }));
-      ctx.setComposerPhase((prev) => resetComposerAfterSave(prev, ctx.compact()));
+      ctx.setComposerPhase((prev) => ({
+        kind: ctx.compact() ? "open" : "closed",
+        position: prev.position,
+      }));
       ctx.onCaptureCleared();
       setNotice(t("workspace.reviewFeedbackSavedNotice"));
-    } else if (current.action === "send") {
+    } else if (action === "send") {
       setNotice(t("workspace.reviewRevisionRequestedNotice"));
     }
     await ctx.refresh(true).catch(() => {
@@ -280,10 +184,19 @@ export async function executeReviewCommand(
     window.dispatchEvent(new CustomEvent("kabiro-review-changed", { detail: changeID }));
     return true;
   } catch (cause) {
-    handleReviewCommandError(ctx, key, epoch, cause);
+    if (ctx.tracker.isCurrent(epoch)) {
+      if (cause instanceof APIRequestError && cause.status >= 400 && cause.status < 500)
+        void ctx.refresh(true).catch(() => {});
+      setError(
+        cause instanceof Error
+          ? plainErrorMessage(cause.message)
+          : t("workspace.reviewSaveFailedRetry"),
+      );
+    }
     return false;
   } finally {
     ctx.tracker.endFlight(epoch);
+    if (ctx.tracker.isCurrent(epoch)) ctx.setBusyAction(null);
   }
 }
 
@@ -314,7 +227,7 @@ async function prepareCapturedAnnotation(
   frozen: NonNullable<ComposerPhase["capture"]>,
 ): Promise<{ ok: true; annotation: unknown } | { ok: false }> {
   if (!ctx.tracker.beginFlight()) return { ok: false };
-  ctx.setCommandState({ kind: "uploading" });
+  ctx.setBusyAction("uploading");
   try {
     const media = await uploadCapturedStill(ctx, frozen);
     if (!ctx.tracker.isCurrent(epoch)) return { ok: false };
@@ -332,7 +245,7 @@ async function prepareCapturedAnnotation(
   } finally {
     ctx.tracker.endFlight(epoch);
     if (ctx.tracker.isCurrent(epoch))
-      ctx.setCommandState((prev) => (prev.kind === "uploading" ? { kind: "idle" } : prev));
+      ctx.setBusyAction((prev) => (prev === "uploading" ? null : prev));
   }
 }
 
@@ -342,7 +255,7 @@ export async function submitReviewFeedback(ctx: PanelCommandContext, event: Subm
   const epoch = ctx.tracker.epoch();
   const frozen = ctx.getComposerPhase().capture;
   let annotation: unknown;
-  if (frozen && !ctx.tracker.pending()) {
+  if (frozen) {
     const prepared = await prepareCapturedAnnotation(ctx, epoch, frozen);
     if (!prepared.ok) return;
     annotation = prepared.annotation;

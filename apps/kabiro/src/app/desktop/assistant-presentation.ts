@@ -29,10 +29,8 @@ interface AssistantPresentationDependencies {
         branchName: string;
         baseSha: string;
         state: string;
-        branchState: string;
         approvedRequirementRevisionId?: string | undefined;
         version?: number | undefined;
-        branchHeadSha?: string | undefined;
         runtimeAttemptId?: string | undefined;
         runtimeState?: string | undefined;
         verificationState?: string | undefined;
@@ -67,7 +65,7 @@ interface AssistantPresentationDependencies {
   >;
   assistantKey: () => string;
   assistantPending: () => boolean;
-  agentOpen: SourceAccessor<boolean>;
+  agentOpen: Accessor<boolean>;
   agent: Accessor<AgentView>;
   agentCommandScope: (
     kind: string,
@@ -308,14 +306,14 @@ export function resolveWorkerBroadcastState(
   tone: string;
   dot: string;
   tagKey:
-    | "desktop.statusDelivered"
+    | "common.published"
     | "desktop.statusReadyForReview"
     | "desktop.statusReviewed"
-    | "desktop.statusNeedsAttention"
-    | "desktop.statusResolved"
+    | "common.actionNeeded"
+    | "common.resolved"
     | "desktop.statusNeedsYourReply"
     | "desktop.statusAnswered";
-  ctaKey?: "desktop.ctaReview" | "desktop.ctaCheckBuild" | "desktop.ctaReply";
+  ctaKey?: "common.ctaReview" | "common.ctaCheckBuild" | "common.ctaReply";
 } {
   const ticketInbox = needsYouItems.filter((item) => item.ticketId === payload.ticketId);
   if (payload.gate === "delivered" || ticketState === "done") {
@@ -324,7 +322,7 @@ export function resolveWorkerBroadcastState(
       showCta: false,
       tone: "is-done",
       dot: "is-ready",
-      tagKey: "desktop.statusDelivered",
+      tagKey: "common.published",
     };
   }
   if (payload.gate === "ready-for-review") {
@@ -335,7 +333,7 @@ export function resolveWorkerBroadcastState(
       tone: active ? "is-ready" : "is-done",
       dot: "is-ready",
       tagKey: active ? "desktop.statusReadyForReview" : "desktop.statusReviewed",
-      ...(active ? { ctaKey: "desktop.ctaReview" as const } : {}),
+      ...(active ? { ctaKey: "common.ctaReview" as const } : {}),
     };
   }
   if (payload.gate === "blocked") {
@@ -347,8 +345,8 @@ export function resolveWorkerBroadcastState(
       showCta: active && !hasLaterMessages,
       tone: active ? "is-attention" : "is-done",
       dot: active ? "is-amber" : "is-ready",
-      tagKey: active ? "desktop.statusNeedsAttention" : "desktop.statusResolved",
-      ...(active ? { ctaKey: "desktop.ctaCheckBuild" as const } : {}),
+      tagKey: active ? "common.actionNeeded" : "common.resolved",
+      ...(active ? { ctaKey: "common.ctaCheckBuild" as const } : {}),
     };
   }
   const stillWaiting = ticketInbox.some(
@@ -360,6 +358,6 @@ export function resolveWorkerBroadcastState(
     tone: stillWaiting ? "is-attention" : "is-done",
     dot: stillWaiting ? "is-amber" : "is-ready",
     tagKey: stillWaiting ? "desktop.statusNeedsYourReply" : "desktop.statusAnswered",
-    ...(stillWaiting ? { ctaKey: "desktop.ctaReply" as const } : {}),
+    ...(stillWaiting ? { ctaKey: "common.ctaReply" as const } : {}),
   };
 }

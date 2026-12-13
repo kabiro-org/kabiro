@@ -85,7 +85,6 @@ export function makeApplicationRecord(input: {
   proposalId: string;
   target: LearningTarget;
   editDigest: string;
-  activation: unknown[];
   appliedRevisionId: string;
   appliedVersion: number;
   appliedBy: string;
@@ -229,25 +228,15 @@ export async function lockProposalWithReview(
   return row;
 }
 
-export async function tryAuthorizeTarget(
+export async function tryAuthorizeTargets(
   database: LearningDatabase,
   targets: LearningTargets,
-  target: LearningTarget,
+  targetList: readonly LearningTarget[],
   userId: string,
-  projectId: string,
-): Promise<
-  | { ok: true; scope: "personal" | "project" | "system"; label: string }
-  | { ok: false; reason: string }
-> {
-  try {
-    const result = await database.client.begin((sql) =>
-      targets.authorize(sql, target, userId, projectId),
-    );
-    return { ok: true, scope: result.scope, label: result.label };
-  } catch (cause) {
-    if (!(cause instanceof CommandError)) throw cause;
-    return { ok: false, reason: cause.message };
-  }
+  projectId: string | null,
+) {
+  if (!projectId || !targetList.length) return new Map();
+  return database.client.begin((sql) => targets.authorizeMany(sql, targetList, userId, projectId));
 }
 
 export async function learningAuthorityIn(
@@ -321,19 +310,16 @@ export async function retainLearningArtifactsIn(
     .from(agentTurn)
     .where(eq(agentTurn.id, turn.id));
   const loadedIds = turnRow?.loadedIds ?? [];
+  const skillRevId = typedSQL<string>`${libraryItem.revisions}->0->>'id'`;
   const [personal] = loadedIds.length
     ? await db
-        .select({ id: typedSQL<string>`rev.value->>'id'` })
+        .select({ id: skillRevId })
         .from(libraryItem)
-        .innerJoin(
-          typedSQL`LATERAL jsonb_array_elements(${libraryItem.revisions}) rev(value)`,
-          typedSQL`true`,
-        )
         .where(
           and(
             eq(libraryItem.kind, "skill"),
             eq(libraryItem.scope, "personal"),
-            inArray(typedSQL<string>`rev.value->>'id'`, loadedIds),
+            inArray(skillRevId, loadedIds),
           ),
         )
         .limit(1)

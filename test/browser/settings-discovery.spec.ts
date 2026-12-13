@@ -1,49 +1,30 @@
 import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
-import { createDatabase } from "#db/client";
-import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { test } from "../fixtures/browser-test";
-import {
-  browserBootstrap,
-  kabiroFunctionMatcher,
-  mockKabiroFunctions,
-} from "../fixtures/server-functions";
-import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+import { kabiroFunctionMatcher } from "../fixtures/server-functions";
+import { createBrowserSession } from "./support/browser-seed";
 
-let database: ReturnType<typeof createDatabase>;
+let session: Awaited<ReturnType<typeof createBrowserSession>>;
 let projectID: string;
 test.setTimeout(60_000);
 test.use({ actionTimeout: 10_000 });
 test.beforeEach(async ({ page }) => {
-  database = createDatabase(2);
-  projectID = crypto.randomUUID();
-  await signIn(page);
-  await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
-  const { session } = await browserBootstrap(page);
-  await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-    VALUES(${projectID},${`settings-discovery-${projectID.slice(0, 8)}`},'Settings discovery','https://example.invalid/settings.git','main','.kabiro/actor-template.json',${session.user.id})`;
-  await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
-    VALUES(${projectID},${session.user.id},'developer',true,${session.user.id})`;
-  await mockKabiroFunctions(page, {
-    workspaces: {
-      ensurePersonalSource: async () => {
-        throw new CommandError("unavailable", "This Settings fixture starts no runtime");
-      },
-      ensureEditor: async () => {
-        throw new CommandError("unavailable", "This Settings fixture starts no runtime");
-      },
-    },
+  session = await createBrowserSession(page, {
+    maxConnections: 2,
+    mockNoRuntime: "This Settings fixture starts no runtime",
   });
+  await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
+  ({ projectId: projectID } = await session.addProject({
+    name: "Settings discovery",
+    slugPrefix: "settings-discovery",
+    repositoryUrl: "https://example.invalid/settings.git",
+    membership: { role: "developer", manageProject: true },
+  }));
   await page.goto(`/projects/${projectID}/settings`);
   await expect(page.getByRole("navigation", { name: "Settings navigation" })).toBeVisible();
 });
 test.afterEach(async ({ page }) => {
-  await page.close();
-  try {
-    await deleteKabiroProject(projectID, database);
-  } finally {
-    await database.client.end();
-  }
+  await session?.dispose(page);
 });
 
 for (const destination of ["Skills", "MCP connections"])

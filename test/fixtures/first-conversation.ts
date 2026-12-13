@@ -68,7 +68,7 @@ function switchContext() {
   current = { ...initial, contextId: otherContextID };
   key = `assistant:${projectID}:${ticketID}:${otherContextID}`;
 }
-mock.module("../../apps/kabiro/src/platform/server-functions/conversations", () => ({
+mock.module("../../apps/kabiro/src/platform/server-functions/agents", () => ({
   sendConversationMessage: async (args: {
     data: [string, { contextId?: string; commandId: string }];
   }) => {

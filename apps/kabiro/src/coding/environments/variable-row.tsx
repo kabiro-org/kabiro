@@ -103,7 +103,7 @@ function EnvironmentVariableRow(props: {
           <button
             type="button"
             class="bare-icon environment-actions-trigger justify-self-end hover:not-disabled:bg-chrome-hover max-[1100px]:col-[3] max-[1100px]:row-[1/3] max-[600px]:col-[2] max-[600px]:row-[1/4] max-[600px]:w-[var(--touch-target)]! max-[600px]:h-[var(--touch-target)]!"
-            aria-label={t("settingsCore.envActionsForAria", {
+            aria-label={t("common.actionsForNamed", {
               name: props.variable.name || t("settingsCore.envNewVariableLower"),
             })}
             aria-haspopup="menu"
@@ -164,7 +164,7 @@ export function EnvironmentVariableList(props: {
               autocomplete="off"
               spellcheck={false}
               disabled={!props.canEditDraft}
-              aria-label={t("settingsCore.envNameLabel")}
+              aria-label={t("common.name")}
               placeholder={t("settingsCore.envQuickAddKeyPlaceholder")}
               value={quickName()}
               onValueChange={setQuickName}
@@ -189,7 +189,7 @@ export function EnvironmentVariableList(props: {
               spellcheck={false}
               disabled={!props.canEditDraft}
               aria-label={t("settingsCore.envValueLabel")}
-              placeholder={t("settingsCore.envQuickAddValuePlaceholder")}
+              placeholder={t("settingsCore.envValueLabel")}
               value={quickValue()}
               onValueChange={setQuickValue}
               onKeyDown={(event) => {
@@ -205,7 +205,7 @@ export function EnvironmentVariableList(props: {
               disabled={!props.canEditDraft || !quickName().trim()}
               onClick={submitQuickAdd}
             >
-              {t("settingsCore.envQuickAddButton")}
+              {t("common.add")}
             </button>
           </div>
           <small class="text-xs text-ink-muted">{t("settingsCore.envQuickAddHint")}</small>
@@ -238,7 +238,7 @@ export function EnvironmentVariableList(props: {
                   >
                     <div class="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
                       <label class="control-field grid gap-1.5 text-xs min-w-0">
-                        {t("settingsCore.envNameLabel")}
+                        {t("common.name")}
                         <Input
                           ref={(element) =>
                             queueMicrotask(() => {
@@ -277,7 +277,7 @@ export function EnvironmentVariableList(props: {
                         class="environment-grants flex flex-wrap gap-3 items-center self-center border-0 p-0 m-0 min-w-0"
                         aria-describedby={props.variableAccessID}
                       >
-                        <legend class="sr-only">{t("settingsCore.envAvailableTo")}</legend>
+                        <legend class="sr-only">{t("common.availableTo")}</legend>
                         <For each={grants}>
                           {(grant) => (
                             <label class="control-check flex items-center gap-2 text-xs min-w-0">
@@ -321,7 +321,7 @@ export function EnvironmentVariableList(props: {
             {t("settingsCore.envEmptyTitle", {
               environment:
                 props.environment === "development"
-                  ? t("settingsCore.envDevelopment")
+                  ? t("common.development")
                   : t("settingsCore.envMainPreview"),
             })}
           </p>
@@ -340,7 +340,7 @@ export function EnvironmentVariableList(props: {
             class="quiet-button justify-self-start"
             onClick={props.onClearFilters}
           >
-            {t("settingsCore.envClearFilters")}
+            {t("common.clearFilters")}
           </button>
         </div>
       </Show>

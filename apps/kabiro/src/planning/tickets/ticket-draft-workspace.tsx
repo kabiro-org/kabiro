@@ -3,9 +3,11 @@ import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import { TicketActionBar } from "../../app/ui/ticket-action-bar";
 import type { PersonalTicketDraft } from "../../coding/change/contracts";
-import type { DocumentEditor as DocumentEditorHandle } from "../editor/client";
+import {
+  type DocumentEditor as DocumentEditorHandle,
+  localizedDocumentBlocks,
+} from "../editor/client";
 import { DocumentEditor, DocumentTitle } from "../editor/markdown-editor";
-import { getTicketSlashItems } from "./ticket-workspace-slash";
 
 export function TicketDraftWorkspace(props: {
   storageKey: string;
@@ -100,7 +102,7 @@ export function TicketDraftWorkspace(props: {
             editable={!props.pending}
             surfaceClass="ticket-inline-description ticket-description -mx-1.5 p-1.5"
             placeholder={t("tickets.draftDescriptionPlaceholder")}
-            extraSlashItems={getTicketSlashItems()}
+            extraSlashItems={localizedDocumentBlocks("ticket")}
             slashMenuAriaLabel={t("tickets.specBlocksAria")}
             onHandle={(handle) => {
               editor = handle;

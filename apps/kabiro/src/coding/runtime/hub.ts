@@ -463,6 +463,16 @@ export class RuntimeHub {
     this.#failAttemptStreams(attemptID, "Runtime stopped");
   }
 
+  isIdleCandidate(attemptID: string, idleMS: number, quietMS = idleMS): boolean {
+    return this.#channels.isIdleCandidate(
+      attemptID,
+      idleMS,
+      quietMS,
+      this.attended(attemptID),
+      this.#streams.hasAwakeHTTP(attemptID) || this.#operations.hasPendingForAttempt(attemptID),
+    );
+  }
+
   claimIdle(attemptID: string, idleMS: number, quietMS = idleMS) {
     return this.#channels.claimIdle(
       attemptID,

@@ -3,12 +3,14 @@ package connector
 import (
 	"errors"
 	"net/url"
+
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 // Kabiro strips client forwarding headers, then reconstructs this pair from
 // the authenticated App URL. Keep that browser authority without changing the
 // admitted loopback dial target. Internal requests have no proxy context.
-func appProxyHost(channel Channel, headers map[string]string) (string, error) {
+func appProxyHost(channel protocol.Channel, headers map[string]string) (string, error) {
 	if channel.Kind != "app" {
 		return "", nil
 	}

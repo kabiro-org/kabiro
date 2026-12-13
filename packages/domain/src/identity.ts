@@ -1,5 +1,5 @@
-import { nonNegInt, trimmed } from "./schema-primitives";
 import { z } from "zod";
+import { nonNegInt, trimmed } from "./schema-primitives";
 
 const identityMode = z.enum(["local", "oidc"]);
 
@@ -49,29 +49,29 @@ export function identityMetadata(configuration: IdentityConfiguration) {
   return { ...metadata, directoryEnabled: Boolean(directoryToken) };
 }
 
-export const identityConfigurationView = z.object({
-  version: nonNegInt,
-  mode: identityMode,
-  sessionDays: z.int().min(1).max(30),
-  issuer: z.string().nullable(),
-  clientID: z.string().nullable(),
-  domain: z.string().nullable(),
-  directoryEnabled: z.boolean(),
-  storeConfigured: z.boolean(),
-  candidates: z.array(
-    z.object({
-      commandID: z.uuid(),
-      mode: identityMode,
-      issuer: z.string().nullable(),
-      state: z.enum(["write-intended", "saved", "active", "superseded"]),
-      tested: z.boolean(),
-    }),
-  ),
-});
+type IdentityMode = z.output<typeof identityMode>;
+
+export type IdentityConfigurationView = {
+  version: number;
+  mode: IdentityMode;
+  sessionDays: number;
+  issuer: string | null;
+  clientID: string | null;
+  domain: string | null;
+  directoryEnabled: boolean;
+  storeConfigured: boolean;
+  candidates: Array<{
+    commandID: string;
+    mode: IdentityMode;
+    issuer: string | null;
+    state: "write-intended" | "saved" | "active" | "superseded";
+    tested: boolean;
+  }>;
+};
 
 export const passwordPolicy = { minLength: 12, maxLength: 128 } as const;
 
-export type PasswordChangeRefusal =
+type PasswordChangeRefusal =
   | "current-required"
   | "mismatch"
   | "too-short"

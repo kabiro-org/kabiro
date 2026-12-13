@@ -24,7 +24,7 @@ type GroupableTicket = { id: string; epicId?: string | null };
 
 type EpicLabel = { id: string; title: string; parentId?: string | null };
 
-export type BoardGroup<T> =
+type BoardGroup<T> =
   | { kind: "ticket"; ticket: T }
   | { kind: "epic"; epic: EpicLabel; tickets: T[] };
 
@@ -82,19 +82,66 @@ const ACTIVE_REVIEW_CHANGE_STATES = new Set(["active", "starting", "failed"]);
 
 const ACTIVE_TURN_STATES = new Set(["pending", "dispatching", "running"]);
 
-const TERMINAL_CHANGE_LABELS: Record<string, string> = {
+export type TicketBoardStatusCode =
+  | "delivered"
+  | "cancelled"
+  | "completed"
+  | "delivering"
+  | "cancelling"
+  | "review-needs-attention"
+  | "preparing-review"
+  | "independent-review"
+  | "change-starting"
+  | "change-failed"
+  | "needs-attention"
+  | "implementation"
+  | "implementation-paused"
+  | "stopped"
+  | "verified"
+  | "verification-failed"
+  | "verification-running"
+  | "verification-starting"
+  | "verification-pending"
+  | "requirements"
+  | "idea";
+
+export const BOARD_STATUS_LABELS: Readonly<Record<TicketBoardStatusCode, string>> = {
   delivered: "Delivered",
   cancelled: "Cancelled",
+  completed: "Completed",
   delivering: "Delivering",
   cancelling: "Cancelling",
+  "review-needs-attention": "Review needs attention",
+  "preparing-review": "Preparing independent review",
+  "independent-review": "Independent review",
+  "change-starting": "Change starting",
+  "change-failed": "Change failed",
+  "needs-attention": "Needs attention",
+  implementation: "Implementation",
+  "implementation-paused": "Implementation paused",
+  stopped: "Stopped",
+  verified: "Verified",
+  "verification-failed": "Verification failed",
+  "verification-running": "Verification running",
+  "verification-starting": "Verification starting",
+  "verification-pending": "Verification pending",
+  requirements: "Requirements",
+  idea: "Idea",
 };
 
-const VERIFICATION_STATUS_LABELS: Record<string, string> = {
-  succeeded: "Verified",
-  failed: "Verification failed",
-  running: "Verification running",
-  "runner-starting": "Verification starting",
-  pending: "Verification pending",
+const TERMINAL_CHANGE_CODES: Record<string, TicketBoardStatusCode> = {
+  delivered: "delivered",
+  cancelled: "cancelled",
+  delivering: "delivering",
+  cancelling: "cancelling",
+};
+
+const VERIFICATION_STATUS_CODES: Record<string, TicketBoardStatusCode> = {
+  succeeded: "verified",
+  failed: "verification-failed",
+  running: "verification-running",
+  "runner-starting": "verification-starting",
+  pending: "verification-pending",
 };
 
 function hasCurrentImplementation(input: TicketBoardInput) {
@@ -132,49 +179,56 @@ export function ticketBoardStage(input: TicketBoardInput): BoardStage | "history
   return input.ticketState === "ready" ? "requirements" : "ideas";
 }
 
-function reviewTurnStatus(input: TicketBoardInput, allowPreparing: boolean): string | undefined {
+function reviewTurnStatusCode(
+  input: TicketBoardInput,
+  allowPreparing: boolean,
+): TicketBoardStatusCode | undefined {
   if (input.buildTurnPurpose !== "review" || input.buildTurnState === "completed") return undefined;
-  if (REVIEW_ATTENTION_STATES.has(input.buildTurnState ?? "")) return "Review needs attention";
-  if (allowPreparing && input.changeState === "starting") return "Preparing independent review";
-  return "Independent review";
+  if (REVIEW_ATTENTION_STATES.has(input.buildTurnState ?? "")) return "review-needs-attention";
+  if (allowPreparing && input.changeState === "starting") return "preparing-review";
+  return "independent-review";
 }
 
-function implementationStatus(input: TicketBoardInput): string {
-  if (input.buildTurnState === "uncertain") return "Needs attention";
-  if (ACTIVE_TURN_STATES.has(input.buildTurnState ?? "")) return "Implementation";
+function implementationStatusCode(input: TicketBoardInput): TicketBoardStatusCode {
+  if (input.buildTurnState === "uncertain") return "needs-attention";
+  if (ACTIVE_TURN_STATES.has(input.buildTurnState ?? "")) return "implementation";
   if (input.buildTurnState === "failed" || input.implementationState === "failed")
-    return "Implementation paused";
+    return "implementation-paused";
   if (input.buildTurnState === "stopped" || input.implementationState === "stopped")
-    return "Stopped";
-  return "Implementation";
+    return "stopped";
+  return "implementation";
 }
 
-export function ticketBoardStatus(input: TicketBoardInput): string {
+export function ticketBoardStatusCode(input: TicketBoardInput): TicketBoardStatusCode {
   const terminal =
-    (input.changeState && TERMINAL_CHANGE_LABELS[input.changeState]) ||
+    (input.changeState && TERMINAL_CHANGE_CODES[input.changeState]) ||
     (input.ticketState === "cancelled"
-      ? "Cancelled"
+      ? "cancelled"
       : input.ticketState === "done"
-        ? "Completed"
+        ? "completed"
         : undefined);
   if (terminal) return terminal;
   if (ACTIVE_REVIEW_CHANGE_STATES.has(input.changeState ?? "")) {
-    const activeReview = reviewTurnStatus(input, true);
+    const activeReview = reviewTurnStatusCode(input, true);
     if (activeReview) return activeReview;
   }
-  if (input.changeState === "starting") return "Change starting";
-  if (input.changeState === "failed") return "Change failed";
-  const review = reviewTurnStatus(input, false);
+  if (input.changeState === "starting") return "change-starting";
+  if (input.changeState === "failed") return "change-failed";
+  const review = reviewTurnStatusCode(input, false);
   if (review) return review;
-  if (hasCurrentImplementation(input)) return implementationStatus(input);
-  const verificationLabel =
-    input.verificationState && VERIFICATION_STATUS_LABELS[input.verificationState];
-  if (verificationLabel) return verificationLabel;
-  if (input.changeState || input.ticketState === "in-progress") return "Implementation";
-  return input.ticketState === "ready" ? "Requirements" : "Idea";
+  if (hasCurrentImplementation(input)) return implementationStatusCode(input);
+  const verificationCode =
+    input.verificationState && VERIFICATION_STATUS_CODES[input.verificationState];
+  if (verificationCode) return verificationCode;
+  if (input.changeState || input.ticketState === "in-progress") return "implementation";
+  return input.ticketState === "ready" ? "requirements" : "idea";
 }
 
-export type DeliveryBlockReason = "promotion-failed" | "merge-unconfirmed" | "in-progress";
+export function ticketBoardStatus(input: TicketBoardInput): string {
+  return BOARD_STATUS_LABELS[ticketBoardStatusCode(input)];
+}
+
+type DeliveryBlockReason = "promotion-failed" | "merge-unconfirmed" | "in-progress";
 
 export type DeliveryBlock = { title: string; reason: DeliveryBlockReason };
 

@@ -1,9 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  environmentBundle,
-  type EnvironmentSettingsView,
-  type EnvironmentWrite,
-} from "#domain/project";
+import { type EnvironmentSettingsView, environmentBundle } from "#domain/project";
 import { createOpenBaoEnvironmentSecrets } from "./openbao";
 import { selectRuntimeEnvironment } from "./runtime";
 import {
@@ -16,7 +12,6 @@ import {
   isEnvironmentDirty,
   isVariableChanged,
   mergeImportedVariables,
-  pendingEnvironmentRetry,
   previewEnvironmentImport,
 } from "./settings-state";
 
@@ -27,24 +22,14 @@ describe("environments settings, OpenBao validation, and runtime selection", () 
       version: 2,
       canManage: true,
       storeConfigured: true,
-      pending: false,
-      pendingCommandID: null,
       variables: [
         { name: "ALPHA", runtime: true, verification: false },
         { name: "BETA", runtime: false, verification: true },
       ],
     };
-    const retry: EnvironmentWrite = {
-      commandID: "cmd-1",
-      version: 2,
-      variables: [{ name: "ALPHA", runtime: true, verification: false }],
-    };
     expect(isEnvironmentBusy({ kind: "loading" })).toBe(true);
-    expect(isEnvironmentBusy({ kind: "saving", retry })).toBe(true);
-    expect(isEnvironmentBusy({ kind: "discarding", pendingRetry: retry })).toBe(true);
+    expect(isEnvironmentBusy({ kind: "saving" })).toBe(true);
     expect(isEnvironmentBusy({ kind: "ready" })).toBe(false);
-    expect(pendingEnvironmentRetry({ kind: "saving", retry })).toEqual(retry);
-    expect(pendingEnvironmentRetry({ kind: "ready", pendingRetry: retry })).toEqual(retry);
     expect(environmentError({ kind: "load-error", message: "boom" })).toBe("boom");
     expect(environmentError({ kind: "ready", error: "save failed" })).toBe("save failed");
     expect(environmentNotice({ kind: "ready", notice: "Saved." })).toBe("Saved.");

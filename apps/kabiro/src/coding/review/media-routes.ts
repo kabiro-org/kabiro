@@ -1,38 +1,34 @@
 import { z } from "zod";
-import { json } from "../../platform/server/http";
+import { json, readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import type { createReviewMedia } from "./media";
 
-export async function reviewRequestBody(request: Request, limit: number) {
-  if (Number(request.headers.get("content-length")) > limit)
-    throw new CommandError("conflict", "Review request exceeds its size limit");
-  const reader = request.body?.getReader();
-  if (!reader) throw new CommandError("conflict", "Review request body is required");
-  const parts: Uint8Array[] = [];
-  let bytes = 0,
-    expired = false;
-  const timer = setTimeout(() => {
-    expired = true;
-    void reader.cancel().catch(() => {});
-  }, 5_000);
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      bytes += chunk.value.byteLength;
-      if (bytes > limit) {
-        await reader.cancel();
-        throw new CommandError("conflict", "Review request exceeds its size limit");
-      }
-      parts.push(chunk.value);
-    }
-    if (expired)
+async function parseStillUpload(request: Request) {
+  const body = await readBoundedRequestBody(request, { maxBytes: 2_162_688, timeoutMs: 5_000 });
+  if (!body.ok) {
+    if (body.reason === "too-large")
+      throw new CommandError("conflict", "Review request exceeds its size limit");
+    if (body.reason === "timeout")
       throw new CommandError("conflict", "Review upload timed out. No correction was started.");
-    return Buffer.concat(parts);
-  } finally {
-    clearTimeout(timer);
-    reader.releaseLock();
+    throw new CommandError("conflict", "Review request body is required");
   }
+  const form = await new Response(body.bytes, {
+    headers: { "content-type": request.headers.get("content-type") ?? "" },
+  }).formData();
+  const file = form.get("frame");
+  if (!(file instanceof File) || file.size > 2_097_152)
+    throw new CommandError("conflict", "Annotation frame exceeds the 2 MiB limit");
+  let context: unknown;
+  try {
+    context = JSON.parse(String(form.get("context")));
+  } catch {
+    throw new CommandError("conflict", "Annotation context is not valid JSON");
+  }
+  return {
+    id: z.uuid().parse(form.get("id")),
+    context,
+    bytes: new Uint8Array(await file.arrayBuffer()),
+  };
 }
 
 export function createReviewMediaRoutes(
@@ -47,26 +43,9 @@ export function createReviewMediaRoutes(
     if (route[3] && request.method === "GET")
       return media.read(changeID, userID, z.uuid().parse(route[3]), request.headers.get("range"));
     if (route[2] === "stills" && request.method === "POST") {
-      const form = await new Response(await reviewRequestBody(request, 2_162_688), {
-        headers: { "content-type": request.headers.get("content-type") ?? "" },
-      }).formData();
-      const file = form.get("frame");
-      if (!(file instanceof File) || file.size > 2_097_152)
-        throw new CommandError("conflict", "Annotation frame exceeds the 2 MiB limit");
-      let context: unknown;
-      try {
-        context = JSON.parse(String(form.get("context")));
-      } catch {
-        throw new CommandError("conflict", "Annotation context is not valid JSON");
-      }
+      const upload = await parseStillUpload(request);
       return json(
-        await media.still(
-          changeID,
-          userID,
-          context,
-          new Uint8Array(await file.arrayBuffer()),
-          z.uuid().parse(form.get("id")),
-        ),
+        await media.still(changeID, userID, upload.context, upload.bytes, upload.id),
         201,
       );
     }

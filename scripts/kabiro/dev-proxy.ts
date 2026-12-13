@@ -19,7 +19,7 @@ async function backendFunctionPaths() {
 // Start intentionally uses file/export IDs in dev and opaque compiled IDs in
 // production. Forward to the existing host using its compiler-produced identity.
 // Never import a path supplied in a request or derive a production function hash.
-export function developmentFunctionPath(path: string, functions: ReadonlyMap<string, string>) {
+function developmentFunctionPath(path: string, functions: ReadonlyMap<string, string>) {
   const match = path.match(/^\/_server\/data\/([^/?#]+)(.*)$/);
   if (!match?.[1]) return path;
   try {
