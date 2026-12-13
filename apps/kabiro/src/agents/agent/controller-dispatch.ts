@@ -427,6 +427,11 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     if (!(await turns.validateExecution(turnID, ownerToken)))
       throw new CommandError("conflict", "Build authority changed before runtime startup");
     const initial = await readCurrentChange(database, changeID);
+    if (initial.changeState === "starting" && !initial.runtimeAttemptID) {
+      await turns.releasePending(turnID, ownerToken);
+      clearCapacityRetry(turnID);
+      return null;
+    }
     if (intent.attemptID && intent.attemptID !== initial.runtimeAttemptID) {
       throw new Error("The recorded runtime generation changed before Build dispatch");
     }

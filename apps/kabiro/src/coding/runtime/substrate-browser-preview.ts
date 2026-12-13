@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { and, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
@@ -387,7 +387,18 @@ export function createPreviewDesktopController(deps: {
 }) {
   const { database, hub, secret, installation, call, connect, token, connections } = deps;
   const previewSessions = new Map<string, PreviewSessionEntry>();
-  const previewInFlight = new Map<string, Promise<string | undefined>>();
+  const previewInFlight = new Map<
+    string,
+    { attemptID: string; promise: Promise<string | undefined> }
+  >();
+
+  async function loadPreviewKey(attemptID: string): Promise<string> {
+    const [row] = await database.db
+      .select({ workspaceId: runtimeAttempt.workspaceId })
+      .from(runtimeAttempt)
+      .where(eq(runtimeAttempt.id, attemptID));
+    return row?.workspaceId ?? attemptID;
+  }
 
   async function mutatePreview(
     attemptID: string,
@@ -638,7 +649,11 @@ export function createPreviewDesktopController(deps: {
     }
   }
 
-  async function reconcilePreviewRow(attemptID: string, payload: Record<string, unknown>) {
+  async function reconcilePreviewRow(
+    attemptID: string,
+    workspaceId: string | null,
+    payload: Record<string, unknown>,
+  ) {
     const sessionId = optStr(payload, "sessionId");
     if (
       !sessionId ||
@@ -646,6 +661,26 @@ export function createPreviewDesktopController(deps: {
       (optStr(payload, "actorDeletedAt") && optStr(payload, "templateDeletedAt"))
     )
       return;
+    const needsUidlessActorDelete =
+      !optStr(payload, "actorDeletedAt") && !optStr(payload, "actorUid");
+    const needsUidlessTemplateDelete =
+      !optStr(payload, "templateDeletedAt") && !optStr(payload, "templateUid");
+    if ((needsUidlessActorDelete || needsUidlessTemplateDelete) && workspaceId) {
+      const [successor] = await database.db
+        .select({ id: runtimeAttempt.id })
+        .from(runtimeAttempt)
+        .where(
+          and(
+            eq(runtimeAttempt.workspaceId, workspaceId),
+            ne(runtimeAttempt.id, attemptID),
+            isNull(runtimeAttempt.deletedAt),
+            isNotNull(runtimeAttempt.previewDesktop),
+            query`(${runtimeAttempt.previewDesktop}->>'actorDeletedAt') IS NULL`,
+          ),
+        )
+        .limit(1);
+      if (successor) return;
+    }
     const { patch, completed, now } = await cleanupPayload(payload);
     if (Object.keys(patch).length > 0 || completed)
       await updatePreview(attemptID, sessionId, {
@@ -664,14 +699,21 @@ export function createPreviewDesktopController(deps: {
     ) {
       const existing = findExisting();
       if (existing) return existing;
-      const inflight = previewInFlight.get(attemptID);
-      if (inflight) return inflight;
-      const task = createPreviewDesktop(attemptID, userID);
-      previewInFlight.set(attemptID, task);
+      const key = await loadPreviewKey(attemptID);
+      for (;;) {
+        const current = findExisting();
+        if (current) return current;
+        const inflight = previewInFlight.get(key);
+        if (!inflight) break;
+        if (inflight.attemptID === attemptID) return inflight.promise;
+        await inflight.promise.catch(() => {});
+      }
+      const promise = createPreviewDesktop(attemptID, userID);
+      previewInFlight.set(key, { attemptID, promise });
       try {
-        return await task;
+        return await promise;
       } finally {
-        previewInFlight.delete(attemptID);
+        if (previewInFlight.get(key)?.promise === promise) previewInFlight.delete(key);
       }
     },
     async closePreviewDesktop(attemptID: string) {
@@ -694,7 +736,11 @@ export function createPreviewDesktopController(deps: {
     },
     async reconcilePreviewDesktops() {
       const rows = await database.db
-        .select({ id: runtimeAttempt.id, previewDesktop: runtimeAttempt.previewDesktop })
+        .select({
+          id: runtimeAttempt.id,
+          workspaceId: runtimeAttempt.workspaceId,
+          previewDesktop: runtimeAttempt.previewDesktop,
+        })
         .from(runtimeAttempt)
         .where(
           and(
@@ -703,9 +749,10 @@ export function createPreviewDesktopController(deps: {
           ),
         );
       for (const row of rows) {
-        if (previewInFlight.has(row.id) || !row.previewDesktop) continue;
+        const key = row.workspaceId ?? row.id;
+        if (previewInFlight.has(key) || !row.previewDesktop) continue;
         try {
-          await reconcilePreviewRow(row.id, row.previewDesktop);
+          await reconcilePreviewRow(row.id, row.workspaceId, row.previewDesktop);
         } catch (cause) {
           reportFailure("Preview Desktop reconciliation skipped an attempt", { attemptId: row.id })(
             cause,

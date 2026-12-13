@@ -127,7 +127,7 @@ type ClassifiedBrowserFailure = {
 };
 
 const NATIVE_BROWSER_TRANSIENT_PATTERN =
-  /\b(?:Resume|identity|TLS|timed out|connection ended|frame could not be sent)\b/;
+  /^Native Browser (?:Resume is unconfirmed|identity was not confirmed|TLS connection was not confirmed|operation timed out|connection ended|frame could not be sent)\b/;
 
 const RUNTIME_PARENT_REOPENABLE_PATTERN =
   /^browser (?:session|execution authority ended|control connection ended|tool exceeded)/;
@@ -267,7 +267,7 @@ export async function confirmBrowserSessionActive(
   return newlyConfirmed;
 }
 
-export async function readBrowserSession(
+async function readBrowserSession(
   database: BrowserControllerDatabase,
   id: string,
 ): Promise<BrowserSession | undefined> {

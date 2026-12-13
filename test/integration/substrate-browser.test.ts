@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { SubstrateBrowserRelay } from "#runtime-kubernetes/substrate-browser-client";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { createBuildBrowserController } from "../../apps/kabiro/src/agents/agent/browser-controller";
+import { classifyBrowserFailure } from "../../apps/kabiro/src/agents/agent/browser-controller-session";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createSubstrateBrowsers } from "../../apps/kabiro/src/coding/runtime/api";
@@ -235,6 +236,7 @@ async function ownedBrowser() {
       makeNative,
       grant,
       turn,
+      ownerToken,
       calls,
       tweaks,
       emitted,
@@ -417,5 +419,84 @@ run(
     expect(f.count("DeleteActor")).toBe(3);
     expect(f.count("DeleteActorTemplate")).toBe(3);
     expect(await alloc()).toEqual(baseline);
+
+    // A stale attempt with null actorUid must not cross-delete a live successor Preview Desktop for the same workspace.
+    delete f.tweaks.before;
+    expect(await f.native.ensurePreviewDesktop(f.attemptID, f.userID)).toBeTruthy();
+    const liveUid = f.actor()?.metadata.uid;
+    const staleAttemptID = uid();
+    await f.sql`INSERT INTO kabiro.runtime_attempt(id, project_id, change_id, workspace_id, generation, revision, state, created_by, atespace, preview_desktop)
+      VALUES(${staleAttemptID}, ${f.projectID}, ${f.changeID}, ${f.workspaceID}, 99, ${"a".repeat(40)}, 'stopped', ${f.userID}, ${f.atespace}, ${JSON.stringify(
+        {
+          sessionId: uid(),
+          state: "intended",
+          atespace: f.atespace,
+          actorName: expectedActorName,
+          templateName: expectedActorName,
+          actorUid: null,
+          templateUid: null,
+          actorDeletedAt: null,
+          templateDeletedAt: null,
+        },
+      )}::jsonb)`;
+    const deletesBefore = f.count("DeleteActor");
+    await f.native.reconcilePreviewDesktops();
+    expect(f.count("DeleteActor")).toBe(deletesBefore);
+    expect(f.actor()?.metadata.uid).toBe(liveUid);
+    await f.native.closePreviewDesktop(f.attemptID);
+  },
+);
+
+test.each([
+  { message: "Native Browser identity changed", category: "reopenable" },
+  { message: "Native Browser running identity is unconfirmed", category: "reopenable" },
+  { message: "Native Browser identity was not confirmed", category: "transient" },
+] as const)("classifyBrowserFailure classifies %s cleanly", ({ message, category }) => {
+  expect(classifyBrowserFailure(new Error(message))).toEqual({ category, message });
+});
+
+run(
+  "closeSession persists cleanupIntendedAt before native close, fences concurrent operations, and skips renewTurn",
+  async (f) => {
+    await f.open();
+    const [enteredDelete, releaseDelete] = [
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+    ];
+    f.tweaks.before = async (method) => {
+      if (method === "DeleteActor") {
+        enteredDelete.resolve();
+        await releaseDelete.promise;
+      }
+    };
+    const closing = f.controller.closeTurn(f.turn.id);
+    try {
+      await enteredDelete.promise;
+      const [row] = await f.sql<{ intended: string | null; state: string }[]>`
+        SELECT meta->>'cleanupIntendedAt' AS intended, state
+        FROM kabiro.browser_session WHERE id=${f.grant.sessionID}`;
+      expect(row?.state).toBe("active");
+      expect(row?.intended).toBeTruthy();
+
+      const emittedBefore = f.emitted.length;
+      expect(
+        await f.controller.authorize(f.grant.sessionID, `Bearer ${f.grant.bearer}`),
+      ).toBeNull();
+      await f.controller.renewTurn(f.turn.id, f.ownerToken);
+      expect(f.emitted.slice(emittedBefore)).toEqual([]);
+
+      const blockedOpen = f.open();
+      void blockedOpen.catch(() => {});
+      await Bun.sleep(20);
+      expect(f.emitted.slice(emittedBefore)).toEqual([]);
+      releaseDelete.resolve();
+      await expect(blockedOpen).rejects.toMatchObject({ code: "conflict" });
+    } finally {
+      releaseDelete.resolve();
+    }
+    await closing;
+    const [closed] = await f.sql<{ state: string }[]>`
+      SELECT state FROM kabiro.browser_session WHERE id=${f.grant.sessionID}`;
+    expect(closed?.state).toBe("closed");
   },
 );

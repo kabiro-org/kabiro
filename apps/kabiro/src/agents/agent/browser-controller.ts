@@ -33,7 +33,6 @@ import {
   ownerIdentity,
   prepareBrowserSession,
   READ_ONLY_OBSERVATION_CALLS,
-  readBrowserSession,
   reopenBrowserSession,
   toBrowserSession,
   validateBrowserAuthorityIn,
@@ -553,6 +552,7 @@ async function renewTurnBrowser(
           eq(browserSession.turnId, turnID),
           eq(browserSession.ownerId, ownerID),
           eq(browserSession.state, "active"),
+          query`(${browserSession.meta}->>'cleanupIntendedAt') IS NULL`,
         ),
       )
       .limit(1);
@@ -590,15 +590,26 @@ export function createBuildBrowserController(
     const resolveOutcomeSummary = (
       current: { meta: { outcomeSummary?: string | null } },
       fallback: string,
-    ) => {
-      const existing = summary ?? current.meta.outcomeSummary;
-      return typeof existing === "string" && existing.startsWith("Inspection ended: ")
-        ? existing
+    ) =>
+      typeof current.meta.outcomeSummary === "string" &&
+      current.meta.outcomeSummary.startsWith("Inspection ended: ")
+        ? current.meta.outcomeSummary
         : fallback;
-    };
     const work = (async () => {
-      const session = await readBrowserSession(database, id);
-      if (!session || session.state === "closed") return;
+      const fenced = await mutateBrowserSessionById(database, id, (current, now) => {
+        if (current.state === "closed" || current.meta.cleanupIntendedAt) return undefined;
+        return {
+          state: current.state,
+          meta: {
+            ...current.meta,
+            reopenAllowed: current.meta.reopenAllowed ?? reopenAllowed,
+            cleanupIntendedAt: now,
+            outcomeSummary: current.meta.outcomeSummary ?? summary ?? null,
+          },
+        };
+      });
+      if (!fenced || fenced.state === "closed") return;
+      const session = toBrowserSession(fenced);
       await interruptRecordings(
         database,
         { kind: "session", sessionID: id },

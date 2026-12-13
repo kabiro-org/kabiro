@@ -63,7 +63,7 @@ test(
       const creds = new Map<string, ImportCredential>();
       let repo: unknown;
       let creates = 0;
-      let removed = 0;
+      let secretWrites = 0;
       let ready = 0;
       let loseRes = true;
       const forge = createForgejoClient({
@@ -99,10 +99,10 @@ test(
           configured: true,
           read: async (k) => creds.get(k),
           create: async (k, v) => {
+            secretWrites++;
             creds.set(k, v);
           },
           remove: async (k) => {
-            removed++;
             creds.delete(k);
           },
         },
@@ -154,7 +154,7 @@ test(
       >`SELECT id,desktop_background_key AS key FROM kabiro.project`;
       expect(createdProj?.id ?? null).toBe(finished?.projectID ?? null);
       expect(isDesktopBackgroundKey(createdProj?.key ?? "")).toBe(true);
-      expect([creates, creds.size, removed, ready]).toEqual([1, 0, 1, 1]);
+      expect([creates, creds.size, secretWrites, ready]).toEqual([1, 0, 0, 1]);
       expect(
         (
           await db.client`SELECT role,manage_project FROM kabiro.project_membership WHERE user_id=${mgr}`

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { hashPassword } from "better-auth/crypto";
 import { emergencyAdministratorID } from "#auth/policy";
@@ -1104,6 +1104,9 @@ test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback ap
   const dir = await mkdtemp(join(tmpdir(), "kabiro-ssh-live-e2e-"));
   const workspaceDir = join(dir, "workspace");
   const binPath = join(dir, "kabiro-runtime-connector");
+  const childBinPath = join(dir, "kabiro-runtime-child");
+  const childMainPath = join(dir, "child_main.go");
+  const overlayPath = join(dir, "overlay.json");
   const assignPath = join(dir, "assignment.json");
   const [devKeyPath, rogueKeyPath] = [join(dir, "dev_ed25519"), join(dir, "rogue_ed25519")];
   const childToken = "e2e-live-child-token";
@@ -1117,8 +1120,56 @@ test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback ap
     await Bun.$`mkdir -p ${workspaceDir}`.quiet();
     await writeFile(join(workspaceDir, "app.ts"), "export const version = 1;\n");
     await writeFile(join(workspaceDir, "notes.md"), "initial note\n");
+    await writeFile(
+      childMainPath,
+      [
+        "package main",
+        "",
+        "import (",
+        '\t"context"',
+        '\t"fmt"',
+        '\t"os"',
+        '\t"os/signal"',
+        '\t"syscall"',
+        '\t"kabiro.dev/services/runtime-connector/connector"',
+        ")",
+        "",
+        "func main() {",
+        "\tif len(os.Args) != 2 {",
+        '\t\tfmt.Fprintln(os.Stderr, "usage: kabiro-runtime-child <assignment.json>")',
+        "\t\tos.Exit(1)",
+        "\t}",
+        '\ttoken := os.Getenv("KABIRO_CONNECTOR_TOKEN")',
+        '\t_ = os.Unsetenv("KABIRO_CONNECTOR_TOKEN")',
+        "\tassignment, err := connector.ReadAssignment(os.Args[1])",
+        "\tif err != nil {",
+        "\t\tfmt.Fprintln(os.Stderr, err)",
+        "\t\tos.Exit(1)",
+        "\t}",
+        "\tctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)",
+        "\tdefer cancel()",
+        "\tif err := connector.RunChild(ctx, assignment, token); err != nil {",
+        "\t\tfmt.Fprintln(os.Stderr, err)",
+        "\t\tos.Exit(1)",
+        "\t}",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    await writeFile(
+      overlayPath,
+      JSON.stringify({
+        Replace: {
+          [resolve("services/runtime-connector/cmd/kabiro-runtime-connector/main.go")]:
+            childMainPath,
+        },
+      }),
+    );
     await Promise.all([
       Bun.$`go build -o ${binPath} ./cmd/kabiro-runtime-connector`
+        .cwd("services/runtime-connector")
+        .quiet(),
+      Bun.$`go build -overlay ${overlayPath} -o ${childBinPath} ./cmd/kabiro-runtime-connector`
         .cwd("services/runtime-connector")
         .quiet(),
       Bun.$`ssh-keygen -q -t ed25519 -N "" -C "dev@kabiro.test" -f ${devKeyPath}`.quiet(),
@@ -1228,7 +1279,7 @@ test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback ap
         processes: [],
       }),
     );
-    connector = Bun.spawn([binPath, "child", "--assignment", assignPath], {
+    connector = Bun.spawn([childBinPath, assignPath], {
       env: { ...process.env, KABIRO_CONNECTOR_TOKEN: childToken },
       stdout: "pipe",
       stderr: "pipe",

@@ -20,12 +20,17 @@ type RuntimeController = {
   stop(attemptID: string): Promise<RuntimeAttemptView | null>;
 };
 
+const DEFAULT_BRANCH_RETRY_DELAYS_MS = [2_000, 5_000, 10_000] as const;
+
 export function createChangeController(
   database: Database,
   runtime: RuntimeController,
   onReady: ((changeID: string) => Promise<void>) | undefined,
   protectNewBranch: ((changeID: string) => Promise<void>) | undefined,
   forge: ReturnType<typeof createForgejoClient>,
+  options?: {
+    retryDelaysMS?: readonly number[];
+  },
 ) {
   const { KABIRO_FORGEJO_API_URL, KABIRO_FORGEJO_PUBLIC_URL, KABIRO_FORGEJO_OWNER } = process.env;
   if (!KABIRO_FORGEJO_API_URL || !KABIRO_FORGEJO_OWNER) {
@@ -35,8 +40,41 @@ export function createChangeController(
     new URL(KABIRO_FORGEJO_API_URL).origin,
     ...(KABIRO_FORGEJO_PUBLIC_URL ? [new URL(KABIRO_FORGEJO_PUBLIC_URL).origin] : []),
   ]);
+  const retryDelaysMS = options?.retryDelaysMS ?? DEFAULT_BRANCH_RETRY_DELAYS_MS;
   const running = new Set<string>();
+  const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const retryAttempts = new Map<string, number>();
+  let closed = false;
   const cancellation = createChangeCancellation(database, runtime);
+
+  function clearBranchRetry(changeID: string, resetAttempts = true) {
+    const existing = retryTimers.get(changeID);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+      retryTimers.delete(changeID);
+    }
+    if (resetAttempts) retryAttempts.delete(changeID);
+  }
+
+  function scheduleBranchRetry(changeID: string) {
+    if (closed || retryTimers.has(changeID)) return;
+    const attempt = retryAttempts.get(changeID) ?? 0;
+    const delayMS = retryDelaysMS[attempt];
+    if (delayMS === undefined) {
+      retryAttempts.delete(changeID);
+      return;
+    }
+    retryAttempts.set(changeID, attempt + 1);
+    const timer = setTimeout(() => {
+      retryTimers.delete(changeID);
+      if (closed) return;
+      void ensureChangeBranch(changeID)
+        .then((activated) => (activated && !closed ? onReady?.(changeID) : undefined))
+        .catch(reportFailure("Change branch retry"));
+    }, delayMS);
+    timer.unref?.();
+    retryTimers.set(changeID, timer);
+  }
 
   async function ensureProtectedBranch(
     changeID: string,
@@ -74,7 +112,8 @@ export function createChangeController(
   }
 
   async function ensureChangeBranch(changeID: string): Promise<boolean> {
-    if (running.has(changeID)) return false;
+    if (closed || running.has(changeID)) return false;
+    clearBranchRetry(changeID, false);
     running.add(changeID);
     try {
       const [row] = await database.db
@@ -88,7 +127,10 @@ export function createChangeController(
         .from(changeTable)
         .innerJoin(project, eq(project.id, changeTable.projectId))
         .where(eq(changeTable.id, changeID));
-      if (row?.state !== "starting" || row.runtimeAttemptID) return false;
+      if (row?.state !== "starting" || row.runtimeAttemptID) {
+        clearBranchRetry(changeID, true);
+        return false;
+      }
       await ensureProtectedBranch(changeID, row.repositoryURL, row.branchName, row.baseSha);
       const [activated] = await database.db
         .update(changeTable)
@@ -101,10 +143,15 @@ export function createChangeController(
           ),
         )
         .returning({ projectId: changeTable.projectId, ticketId: changeTable.ticketId });
+      clearBranchRetry(changeID, true);
       if (activated) await notifyChange(changeID, activated);
       return Boolean(activated);
     } catch (cause) {
-      if (cause instanceof ForgeAmbiguousWriteError) return false;
+      if (cause instanceof ForgeAmbiguousWriteError) {
+        scheduleBranchRetry(changeID);
+        return false;
+      }
+      clearBranchRetry(changeID, true);
       const message = cause instanceof Error ? cause.message : "branch creation failed";
       const [failed] = await database.db
         .update(changeTable)
@@ -136,11 +183,13 @@ export function createChangeController(
         // Runtime recovery observes the recorded attempt itself. Reopening a
         // Change cannot commission a replacement generation after Stop/failure.
         if (change.state === "starting" && !change.runtimeAttemptID) {
+          clearBranchRetry(change.id, true);
           void ensureChangeBranch(change.id)
-            .then((activated) => (activated ? onReady?.(change.id) : undefined))
+            .then((activated) => (activated && !closed ? onReady?.(change.id) : undefined))
             .catch(reportFailure("Change branch recovery"));
         }
         if (change.state === "cancelling") {
+          clearBranchRetry(change.id, true);
           if (change.runtimeAttemptID) {
             void runtime
               .stop(change.runtimeAttemptID)
@@ -162,6 +211,7 @@ export function createChangeController(
       return change;
     },
     async cancel(changeID: string) {
+      clearBranchRetry(changeID, true);
       await cancellation.cancel(changeID);
       return this.get(changeID);
     },
@@ -170,6 +220,12 @@ export function createChangeController(
     },
     async list(projectID: string | undefined, userID: string) {
       return listChangeViews(database, projectID, userID);
+    },
+    close() {
+      closed = true;
+      for (const timer of retryTimers.values()) clearTimeout(timer);
+      retryTimers.clear();
+      retryAttempts.clear();
     },
   };
 }

@@ -503,7 +503,10 @@ async function loadApprovedTicketBranch(
       and(
         eq(change.id, changeID),
         eq(change.projectId, projectID),
-        inArray(change.state, ["starting", "active", "failed"]),
+        or(
+          inArray(change.state, ["active", "failed"]),
+          and(eq(change.state, "starting"), isNotNull(change.runtimeAttemptId)),
+        ),
         isNull(change.cancelRequestedAt),
         isNull(ticketModel.trashedAt),
       ),

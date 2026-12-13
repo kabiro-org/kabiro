@@ -9,6 +9,7 @@ import {
   isNotNull,
   ne,
   not,
+  or,
 } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
@@ -159,22 +160,24 @@ function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
     for (let observation = 0; observation < 60 && !activity.isClosed(); observation += 1) {
       const owned = await turns.claimExternalRecovery(turnID);
       if (owned) return owned;
-      const current = await turns.get(turnID);
-      if (
-        !current ||
-        !("changeId" in current.command) ||
-        !["dispatching", "running", "uncertain"].includes(current.state)
-      ) {
+      const [current] = await database.db
+        .select({
+          state: agentTurn.state,
+          changeId: agentTurn.changeId,
+          ownerToken: agentTurn.ownerToken,
+          ownerExpiresAt: agentTurn.ownerExpiresAt,
+          expired: expression<boolean>`${agentTurn.ownerExpiresAt} <= clock_timestamp()`,
+          remainingMs: expression<number>`EXTRACT(EPOCH FROM (${agentTurn.ownerExpiresAt} - clock_timestamp()))::float8 * 1000`,
+        })
+        .from(agentTurn)
+        .where(eq(agentTurn.id, turnID));
+      if (!current?.changeId || !["dispatching", "running", "uncertain"].includes(current.state)) {
         return null;
       }
-      if (!current.ownerToken || !current.ownerExpiresAt) {
+      if (!current.ownerToken || !current.ownerExpiresAt || current.expired) {
         return turns.claimExternalRecovery(turnID);
       }
-      const remainingMs = Date.parse(current.ownerExpiresAt) - Date.now();
-      if (remainingMs <= -2_000) {
-        return turns.claimExternalRecovery(turnID);
-      }
-      await Bun.sleep(remainingMs <= 0 ? 100 : Math.min(remainingMs + 50, 1_000));
+      await Bun.sleep(Math.min(Math.max(current.remainingMs, 0) + 50, 1_000));
     }
     return null;
   }
@@ -545,8 +548,24 @@ async function reconcileFailedSessionProjections(database: Database): Promise<vo
       and(
         eq(changeTable.sessionActiveTurnId, agentTurn.id),
         eq(agentTurn.state, "failed"),
+        inArray(changeTable.state, ["starting", "active"]),
         inArray(changeTable.sessionState, ["starting", "working"]),
         not(changeTable.sessionStopPending),
+        eq(agentTurn.changeId, changeTable.id),
+        eq(changeTable.runtimeAttemptId, changeTable.sessionRuntimeAttemptId),
+        isNotNull(agentTurn.codingPromptId),
+        eq(agentTurn.codingSessionId, changeTable.opencodeSessionId),
+        eq(agentTurn.codingRuntimeAttemptId, changeTable.sessionRuntimeAttemptId),
+        or(
+          and(
+            eq(changeTable.sessionState, "starting"),
+            expression`(${changeTable.meta}->>'sessionActiveInboxId') IS NULL`,
+          ),
+          and(
+            eq(changeTable.sessionState, "working"),
+            expression`(${changeTable.meta}->>'sessionActiveInboxId') = ${agentTurn.codingPromptId}`,
+          ),
+        ),
       ),
     )
     .returning({ id: changeTable.id });

@@ -859,39 +859,74 @@ run(
   },
 );
 
-run(
-  "a pending merge fails cleanly and releases the queue when the default branch moves beyond its basis",
-  async (f) => {
-    const other = await additionalTicket(f, true);
-    try {
-      await passingReview(f);
-      await retainedPR(f);
-      await seedApprovalAndMerge(f.database.client, f, "pending", "moved-base");
-      await f.database.client`UPDATE kabiro.change SET state='delivering' WHERE id=${f.changeID}`;
-      const controller = makeController(f, {
-        forge: {
-          getPullRequest: async () => ({ number: 1, headSha: f.commit, merged: false }),
-          getDefaultBranch: async () => ({ headSha: main }),
-          mergeFastForward: async () => {
-            throw new Error("A stale merge must not be executed against a moved branch");
+test.each(["unmerged", "already-merged"] as const)(
+  "pending merge handles moved default branch based on Forgejo PR merged state (%s)",
+  (prState) =>
+    withFixture(async (f) => {
+      const other = await additionalTicket(f, true);
+      try {
+        await passingReview(f);
+        await retainedPR(f);
+        await seedApprovalAndMerge(f.database.client, f, "pending", `moved-base-${prState}`);
+        await f.database.client`UPDATE kabiro.change SET state='delivering' WHERE id=${f.changeID}`;
+        const promotionStarts: string[] = [];
+        const controller = makeController(f, {
+          forge: {
+            getPullRequest: async () => ({
+              number: 1,
+              headSha: f.commit,
+              merged: prState === "already-merged",
+            }),
+            getDefaultBranch: async () => ({ headSha: main }),
+            mergeFastForward: async () => {
+              throw new Error("A moved-base pending merge must not call mergeFastForward");
+            },
           },
-        },
-        runtime: {
-          pause: async () => {
-            throw new Error("A failed merge must not pause Coding compute");
+          runtime: {
+            startStagingReplacement: async (promotionID) => {
+              promotionStarts.push(promotionID);
+              return null;
+            },
+            pause: async () => {
+              throw new Error("Pending merge reconciliation must not pause Coding compute");
+            },
           },
-        },
-      });
-      await controller.reconcile(f.changeID);
-      const [row] = await f.database.client<{ state: string; changeState: string }[]>`
-      SELECT meta->'merge'->>'state' AS state, state AS "changeState"
-      FROM kabiro.change WHERE id=${f.changeID}`;
-      expect(row).toEqual({ state: "failed", changeState: "active" });
-      expect(await createDeliveryCoordination(f.database).claim(f.projectID, other.changeID)).toBe(
-        true,
-      );
-    } finally {
-      await other.dispose();
-    }
-  },
+        });
+        await controller.reconcile(f.changeID);
+        const [row] = await f.database.client<
+          {
+            state: string;
+            mergeSha: string | null;
+            changeState: string;
+          }[]
+        >`
+        SELECT meta->'merge'->>'state' AS state,
+          meta->'merge'->>'mergeSha' AS "mergeSha",
+          state AS "changeState"
+        FROM kabiro.change WHERE id=${f.changeID}`;
+        if (prState === "unmerged") {
+          expect(row).toEqual({ state: "failed", mergeSha: null, changeState: "active" });
+          expect(promotionStarts).toHaveLength(0);
+          expect(
+            await createDeliveryCoordination(f.database).claim(f.projectID, other.changeID),
+          ).toBe(true);
+        } else {
+          expect(row).toEqual({
+            state: "succeeded",
+            mergeSha: f.commit,
+            changeState: "delivering",
+          });
+          expect(promotionStarts).toHaveLength(1);
+          const promotions = await f.database.client`
+            SELECT el->>'commitSha' AS commit_sha
+            FROM kabiro.change, jsonb_array_elements(staging_promotions) AS el
+            WHERE id=${f.changeID}`;
+          expect(promotions).toHaveLength(1);
+          expect(promotions[0]?.["commit_sha"]).toBe(f.commit);
+        }
+      } finally {
+        await other.dispose();
+      }
+    }),
+  60_000,
 );

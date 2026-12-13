@@ -258,14 +258,22 @@ export async function reconcileMerge(
         .where(and(eq(changeTable.id, change.id), eq(changeTable.state, "delivering")));
     });
   };
-  const pullRequest = await forge.getPullRequest(
-    repository,
-    change.defaultBranch,
-    change.branchName,
-  );
+  let pullRequest = await forge.getPullRequest(repository, change.defaultBranch, change.branchName);
   const base = await forge.getDefaultBranch(repository);
   if (
     base.headSha !== operation.commitSHA &&
+    !pullRequest?.merged &&
+    (!pullRequest ||
+      pullRequest.headSha !== operation.commitSHA ||
+      base.headSha !== operation.baseSHA)
+  ) {
+    pullRequest = await forge.getPullRequest(repository, change.defaultBranch, change.branchName);
+  }
+  const alreadyMerged =
+    base.headSha === operation.commitSHA ||
+    Boolean(pullRequest?.merged && pullRequest.headSha === operation.commitSHA);
+  if (
+    !alreadyMerged &&
     (!pullRequest ||
       pullRequest.headSha !== operation.commitSHA ||
       base.headSha !== operation.baseSHA)
@@ -274,15 +282,26 @@ export async function reconcileMerge(
     return;
   }
   try {
-    const merged =
-      base.headSha === operation.commitSHA
-        ? { headSha: base.headSha }
-        : await forge.mergeFastForward(
-            repository,
-            Number(operation.pullRequestNumber),
-            operation.commitSHA,
-            change.defaultBranch,
-          );
+    const mergeCommitSha =
+      pullRequest?.merged &&
+      "mergeCommitSha" in pullRequest &&
+      typeof pullRequest.mergeCommitSha === "string" &&
+      pullRequest.mergeCommitSha
+        ? pullRequest.mergeCommitSha
+        : null;
+    const merged = alreadyMerged
+      ? {
+          headSha:
+            base.headSha === operation.commitSHA
+              ? base.headSha
+              : (mergeCommitSha ?? operation.commitSHA),
+        }
+      : await forge.mergeFastForward(
+          repository,
+          Number(operation.pullRequestNumber),
+          operation.commitSHA,
+          change.defaultBranch,
+        );
     await database.client.begin(async (transaction) => {
       const tx = drizzleTransaction(transaction);
       // Lock project before change to match promotion.ts lock order.

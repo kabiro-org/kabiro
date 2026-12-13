@@ -1,4 +1,3 @@
-import { createHmac } from "node:crypto";
 import { and, eq, sql as expression, isNotNull, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
@@ -92,20 +91,6 @@ function resolveSourceURL(draft: { kind: string; sourceURL: string }, origins: r
     );
   }
 }
-
-const credentialFingerprint = (signingKey: string, draft: ProjectSetupView, token: string) =>
-  createHmac("sha256", signingKey)
-    .update(
-      JSON.stringify({
-        setupID: draft.id,
-        name: draft.name,
-        slug: draft.slug,
-        kind: draft.kind,
-        sourceURL: draft.sourceURL,
-        token,
-      }),
-    )
-    .digest("hex");
 
 function initialDraft(): ProjectSetupDraftRecord {
   const now = new Date().toISOString();
@@ -332,16 +317,8 @@ export function createProjectSetupController(options: {
   ) {
     if (!draft.projectID || !draft.commandID || activeRegistrations.has(draft.id)) return;
     activeRegistrations.add(draft.id);
-    const credentialKey = params.importToken ? `imports/${draft.id}/${draft.commandID}` : null;
     try {
       await access.requireSystemManager(userID);
-      if (credentialKey && params.importToken) {
-        await options.secrets.create(credentialKey, {
-          commandID: draft.commandID,
-          fingerprint: credentialFingerprint(options.signingKey, draft, params.importToken),
-          token: params.importToken,
-        });
-      }
       const branch = await ensureRepository(userID, draft, params);
       if (branch) await commitProject(userID, draft, branch);
     } catch (error) {
@@ -359,11 +336,6 @@ export function createProjectSetupController(options: {
         expression`${accountAccess.setupDraft}->>'state' <> 'created'`,
       );
     } finally {
-      if (credentialKey) {
-        await options.secrets
-          .remove(credentialKey)
-          .catch(reportFailure("Setup repository credential cleanup failed"));
-      }
       activeRegistrations.delete(draft.id);
     }
   }

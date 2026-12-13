@@ -631,17 +631,16 @@ export function createIdleCompute(
   async function rollbackUnconfirmedPause(attemptID: string) {
     // Only roll back pausing -> ready if connector revocation did not happen;
     // otherwise leave state = 'pausing' so recovery can finish the pause.
-    try {
-      const revoked = hub.connected ? !hub.connected(attemptID) : true;
-      if (revoked) return;
-      const restored = await database.db
-        .update(runtimeAttempt)
-        .set({ state: "ready", failure: null, updatedAt: expression`now()` })
-        .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.state, "pausing")))
-        .returning({ id: runtimeAttempt.id });
-      if (restored.length > 0) await notifyRuntimeAttemptById(database.db, attemptID);
-    } finally {
+    const revoked = hub.connected ? !hub.connected(attemptID) : true;
+    if (revoked) return;
+    const restored = await database.db
+      .update(runtimeAttempt)
+      .set({ state: "ready", failure: null, updatedAt: expression`now()` })
+      .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.state, "pausing")))
+      .returning({ id: runtimeAttempt.id });
+    if (restored.length > 0) {
       hub.releaseIdle(attemptID);
+      await notifyRuntimeAttemptById(database.db, attemptID);
     }
   }
 

@@ -2,10 +2,15 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
 import { createChangeController } from "../../apps/kabiro/src/coding/change/controller";
 import { createTicketDocumentController } from "../../apps/kabiro/src/coding/change/document";
+import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
+import { createSubstrateWorkspaces } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
 import { envForgejoClient } from "../fixtures/forge";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
+import { nativeInstallationFixture } from "../fixtures/native-project";
 import { fixtureValue } from "../fixtures/value";
 
 test("Implement atomically freezes requirements and Build before branch create; duplicates and lost outcome never re-admit", async () => {
@@ -158,6 +163,7 @@ test("Implement atomically freezes requirements and Build before branch create; 
     const first = await changes.start(ticketID, userID, commission);
     if (!first) throw new Error("Owned Change missing");
     expect((await changes.get(first.id))?.state).toBe("starting");
+    expect((await changes.get(first.id))?.branchState).toBe("pending");
     expect(branchCreates).toBe(0);
     expect(ready).toHaveLength(0);
     await changes.recover();
@@ -185,6 +191,7 @@ test("Implement atomically freezes requirements and Build before branch create; 
       "Owned branch outcome not recovered",
       30_000,
     );
+    expect((await changes.get(first.id))?.branchState).toBe("succeeded");
     expect(branchCreates).toBe(1);
     expect(protectionAttempts).toBe(2);
     expect(
@@ -203,6 +210,7 @@ test("Implement atomically freezes requirements and Build before branch create; 
     await expect(
       changes.start(ticketID, userID, { ...commission, revisionID: crypto.randomUUID() }),
     ).rejects.toMatchObject({ code: "conflict" });
+    changes.close();
   } finally {
     releaseCreate.resolve();
     for (const [key, value] of Object.entries(savedEnvironment)) {
@@ -212,5 +220,181 @@ test("Implement atomically freezes requirements and Build before branch create; 
     await forge.stop(true);
     await database.client.end();
     await process.dispose();
+  }
+}, 60_000);
+
+test("starting Change gates coding/workspace startup and auto-retries transient branch failures", async () => {
+  const proc = await kabiroProcess();
+  const database = proc.connect();
+  const savedEnvironment = {
+    KABIRO_FORGEJO_API_URL: globalThis.process.env["KABIRO_FORGEJO_API_URL"],
+    KABIRO_FORGEJO_TOKEN: globalThis.process.env["KABIRO_FORGEJO_TOKEN"],
+    KABIRO_FORGEJO_OWNER: globalThis.process.env["KABIRO_FORGEJO_OWNER"],
+  };
+  const branches = new Set<string>();
+  const sha = "b".repeat(40);
+  let protectionAttempts = 0;
+  let allowProtection = false;
+  const ready: string[] = [];
+  let runtimeStarts = 0;
+  const forge = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/v1/repos/owned/starter")
+        return Response.json({
+          owner: { login: "owned" },
+          name: "starter",
+          default_branch: "main",
+        });
+      if (path.endsWith("/branches") && request.method === "POST") {
+        const input = (await request.json()) as { new_branch_name: string };
+        branches.add(input.new_branch_name);
+        return Response.json({ name: input.new_branch_name, commit: { id: sha } }, { status: 201 });
+      }
+      const branch = decodeURIComponent(path.split("/branches/")[1] ?? "");
+      if (branch === "main" || branches.has(branch))
+        return Response.json({ name: branch, commit: { id: sha } });
+      return new Response(null, { status: 404 });
+    },
+  });
+  let changes: ReturnType<typeof createChangeController> | undefined;
+  let agent: ReturnType<typeof createAgentController> | undefined;
+  let source: ReturnType<typeof createWorkspaceSourceController> | undefined;
+  try {
+    await proc.start();
+    const userID = crypto.randomUUID();
+    await database.client`INSERT INTO auth."user"(id, name, email, email_verified)
+      VALUES (${userID}, 'Owned Developer', ${`starting-gate-${userID}@kabiro.local`}, true)`;
+    const projectID = crypto.randomUUID();
+    const ticketID = crypto.randomUUID();
+    const revisionID = crypto.randomUUID();
+    const canonical = canonicalRequirementContent({
+      summary: "Gate starting change until branch exists",
+      acceptanceCriteria: ["Wait for branch creation before starting compute"],
+      nonGoals: [],
+    });
+    await database.client`INSERT INTO kabiro.project(id, slug, name, repository_url, default_branch, actor_template_path, created_by)
+      VALUES (${projectID}, ${`starting-gate-${projectID}`}, 'Gate', ${`http://127.0.0.1:${forge.port}/owned/starter.git`}, 'main', '.kabiro/actor-template.json', ${userID})`;
+    await database.client`INSERT INTO kabiro.ticket(id, project_id, title, state, created_by)
+      VALUES (${ticketID}, ${projectID}, 'Gate', 'ready', ${userID})`;
+    await database.client`INSERT INTO kabiro.project_membership(project_id, user_id, role, updated_by)
+      VALUES (${projectID}, ${userID}, 'developer', ${userID})`;
+    await database.client`INSERT INTO kabiro.ticket_revision(id, ticket_id, kind, ordinal, canonical_content, content_digest, created_by)
+      VALUES (${revisionID}, ${ticketID}, 'requirement', 1, ${canonical}, ${createHash("sha256").update(canonical).digest("hex")}, ${userID})`;
+    Object.assign(globalThis.process.env, {
+      KABIRO_FORGEJO_API_URL: `http://127.0.0.1:${forge.port}/api/v1/`,
+      KABIRO_FORGEJO_TOKEN: "owned-test-token",
+      KABIRO_FORGEJO_OWNER: "owned",
+    });
+    const admission = createChangeAdmission(database, "kabiro-coding-model");
+    const hub = new RuntimeHub(async () => {});
+    agent = createAgentController(database, hub, {
+      startPersisted: async () => {
+        runtimeStarts++;
+        return null;
+      },
+    });
+    source = createWorkspaceSourceController(database, hub);
+    const [dbNameRow] = await database.client<
+      Array<{ name: string }>
+    >`SELECT current_database() AS name`;
+    const workspaces = createSubstrateWorkspaces(
+      database,
+      hub,
+      "owned-secret",
+      {
+        ...nativeInstallationFixture(),
+        database: fixtureValue(dbNameRow, "database").name,
+        projectID,
+      },
+      async () => {
+        throw new Error("Substrate editor must not be called while Change is starting");
+      },
+      async () => {
+        throw new Error("Substrate provisioner must not be called while Change is starting");
+      },
+    );
+    changes = createChangeController(
+      database,
+      { stop: async () => null },
+      async (id) => {
+        ready.push(id);
+      },
+      async () => {
+        protectionAttempts++;
+        if (!allowProtection) throw new Error("Transient Forgejo protection timeout");
+      },
+      envForgejoClient(),
+      { retryDelaysMS: [150, 150, 150] },
+    );
+    const commandID = crypto.randomUUID();
+    const first = await changes.start(ticketID, userID, {
+      commandID,
+      revisionID,
+      admitBuild: (sql, changeID) =>
+        admission.admitIn(sql, changeID, userID, { kind: "change-start", commandId: commandID }),
+    });
+    if (!first) throw new Error("Owned Change missing");
+    expect(first.state).toBe("starting");
+    expect(first.branchState).toBe("pending");
+    expect(ready).toEqual([]);
+
+    // 1. Standalone admission rejects while branch creation is still pending.
+    await expect(
+      admission.admit(first.id, userID, { kind: "change-start", commandId: crypto.randomUUID() }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      admission.admit(first.id, userID, {
+        kind: "change-prompt",
+        commandId: crypto.randomUUID(),
+        text: "Premature prompt",
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    // 2. Source controller rejects workspace creation while Change is starting.
+    await expect(source.ensureChange(first.id, userID)).rejects.toMatchObject({
+      code: "unavailable",
+    });
+
+    // 3. Substrate workspace provisioning rejects while Change is starting.
+    await expect(workspaces.start(userID, first.id)).rejects.toMatchObject({
+      code: "conflict",
+    });
+
+    // 4. Dispatcher does not start runtime while Change is starting and keeps turn pending.
+    await agent.dispatchPending(first.id);
+    await Bun.sleep(50);
+    expect(runtimeStarts).toBe(0);
+    const [pendingTurn] = await database.client<
+      Array<{ state: string; ownerToken: string | null }>
+    >`
+      SELECT state, owner_token AS "ownerToken" FROM kabiro.agent_turn WHERE change_id = ${first.id}`;
+    expect(pendingTurn).toEqual({ state: "pending", ownerToken: null });
+
+    // Allow protection to succeed: bounded auto-retry activates Change and calls onReady without recover().
+    allowProtection = true;
+    const activeChanges = changes;
+    await eventually(
+      () => activeChanges.get(first.id),
+      (view) =>
+        view?.state === "active" && view.branchState === "succeeded" && ready.includes(first.id),
+      "Bounded branch retry did not activate Change",
+      10_000,
+    );
+    expect(protectionAttempts).toBeGreaterThanOrEqual(2);
+    expect(ready).toEqual([first.id]);
+  } finally {
+    changes?.close();
+    await source?.close();
+    await agent?.shutdown();
+    for (const [key, value] of Object.entries(savedEnvironment)) {
+      if (value === undefined) delete globalThis.process.env[key];
+      else globalThis.process.env[key] = value;
+    }
+    await forge.stop(true);
+    await database.client.end();
+    await proc.dispose();
   }
 }, 60_000);

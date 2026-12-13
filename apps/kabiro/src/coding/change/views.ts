@@ -190,7 +190,7 @@ function changeViewQuery(db: Database["db"], filter?: SQL) {
       version: query<number>`${changeTable.version}`,
       runtimeAttemptId: changeTable.runtimeAttemptId,
       failure: changeTable.failure,
-      branchState: query<string>`CASE WHEN ${changeTable.state} = 'failed' THEN 'failed' ELSE 'succeeded' END`,
+      branchState: query<string>`CASE WHEN ${changeTable.state} = 'failed' THEN 'failed' WHEN ${changeTable.state} = 'starting' THEN 'pending' ELSE 'succeeded' END`,
       branchHeadSha: changeTable.baseSha,
       runtimeState: runtimeAttempt.state,
       verificationState: query<string | null>`CASE WHEN ${isNotNull(failedVerification.id)}

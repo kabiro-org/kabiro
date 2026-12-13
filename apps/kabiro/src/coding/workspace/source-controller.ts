@@ -82,7 +82,7 @@ async function ensureWorkspaceRecord(
           .where(
             and(
               eq(sourceChange.id, selection.changeID),
-              inArray(sourceChange.state, ["starting", "active", "failed"]),
+              inArray(sourceChange.state, ["active", "failed"]),
               isNull(sourceChange.cancelRequestedAt),
               isNull(ticket.trashedAt),
             ),

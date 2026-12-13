@@ -123,7 +123,7 @@ async function factoryHarness(
       if ("spec" in incoming || !incoming["actorTemplate"])
         throw new Error('proto: unknown field "spec" or missing "actorTemplate" on CreateActor');
       const meta = incoming["metadata"] as { name: string; atespace: string };
-      const created: MockResource = !meta.name.startsWith("browser-")
+      const created: MockResource = !/^(?:browser|preview-browser)-/.test(meta.name)
         ? ((await f.createdActor()) as unknown as MockResource)
         : {
             ...incoming,
@@ -299,13 +299,13 @@ async function factoryHarness(
         );
       return { turn, grant, openCall };
     };
-    const templateLimits = (id: string) =>
+    const templateLimits = (id: string, prefix: "browser" | "preview-browser" = "browser") =>
       (
         calls.find(
           (c) =>
             c.method === "CreateActorTemplate" &&
             (c.input["actorTemplate"] as MockResource).metadata.name ===
-              `browser-${id.replaceAll("-", "")}`,
+              `${prefix}-${id.replaceAll("-", "")}`,
         )?.input["actorTemplate"] as MockResource | undefined
       )?.resources?.limits;
     return {
@@ -391,7 +391,10 @@ run(
     await h.browserController.closeTurn(qa.turn.id);
     const previewId = await h.native.ensurePreviewDesktop(h.attemptID, h.userID);
     if (!previewId) throw new Error("Preview desktop ID missing");
-    expect(h.templateLimits(previewId)).toEqual({ cpuMillicores: "1500", memoryBytes: mib(1536) });
+    expect(h.templateLimits(h.workspaceID, "preview-browser")).toEqual({
+      cpuMillicores: "1500",
+      memoryBytes: mib(1536),
+    });
     await h.native.closePreviewDesktop(h.attemptID);
   },
   { preStartPolicy: () => ({ ...defaultExecutionPolicy(), computeTier: "medium" }) },
@@ -431,10 +434,11 @@ run(
   "Pattern 2 E2E: OOM auto-step-up recovers Preview Desktop inline and escalates retried QA Browser Actors",
   async (h) => {
     const baseline = await h.allocation();
+    const previewName = `preview-browser-${h.workspaceID.replaceAll("-", "")}`;
     let previewResumes = 0;
     h.tweaks.before = async (method, input) => {
       const name = (input["actor"] as { name?: string } | undefined)?.name ?? "";
-      if (method === "ResumeActor" && name.startsWith("browser-") && ++previewResumes === 1)
+      if (method === "ResumeActor" && name.startsWith("preview-browser-") && ++previewResumes === 1)
         throw new Error("Actor exited: OOMKilled (exit code 137)");
     };
     const previewId = await h.native.ensurePreviewDesktop(h.attemptID, h.userID);
@@ -442,7 +446,7 @@ run(
     expect(previewResumes).toBe(2);
     expect(h.calls.filter((c) => c.method === "DeleteActor")).toHaveLength(1);
     expect(h.calls.filter((c) => c.method === "DeleteActorTemplate")).toHaveLength(1);
-    expect(h.templates.get(`browser-${previewId.replaceAll("-", "")}`)?.resources?.limits).toEqual({
+    expect(h.templates.get(previewName)?.resources?.limits).toEqual({
       cpuMillicores: "1500",
       memoryBytes: mib(1536),
     });
@@ -457,9 +461,10 @@ run(
       h.userID,
     );
     if (!restartedPreviewId) throw new Error("Restarted preview desktop ID missing");
-    expect(
-      h.templates.get(`browser-${restartedPreviewId.replaceAll("-", "")}`)?.resources?.limits,
-    ).toEqual({ cpuMillicores: "1500", memoryBytes: mib(1536) });
+    expect(h.templates.get(previewName)?.resources?.limits).toEqual({
+      cpuMillicores: "1500",
+      memoryBytes: mib(1536),
+    });
     await postRestartBrowsers.closePreviewDesktop(h.attemptID);
     expect(await h.allocation()).toEqual(baseline);
 

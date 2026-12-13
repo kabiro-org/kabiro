@@ -173,6 +173,7 @@ async function loadLockedChangeContextIn(
   sql: DatabaseTransaction,
   changeID: string,
   userID: string,
+  allowCommissioningStart: boolean,
 ): Promise<ChangeContext> {
   // Acquire locks before reading the approved revision. A joined statement
   // retains its pre-wait snapshot even after a concurrent writer commits.
@@ -208,11 +209,15 @@ async function loadLockedChangeContextIn(
       AND revision.kind = 'requirement'
     LEFT JOIN kabiro.ticket_conversation conversation ON conversation.ticket_id = ticket.id
     WHERE change.id = ${changeID}
-      AND (change.state IN ('starting', 'active') OR (
-        change.state='failed'
-        AND (change.session_state IS NULL OR (change.session_state IN ('failed','stopped') AND NOT change.session_stop_pending))
-        AND EXISTS(SELECT 1 FROM kabiro.runtime_attempt WHERE id=change.runtime_attempt_id AND state IN ('failed','stopped'))
-      ))
+      AND (
+        change.state = 'active'
+        OR (change.state = 'starting' AND (change.runtime_attempt_id IS NOT NULL OR ${allowCommissioningStart}))
+        OR (
+          change.state='failed'
+          AND (change.session_state IS NULL OR (change.session_state IN ('failed','stopped') AND NOT change.session_stop_pending))
+          AND EXISTS(SELECT 1 FROM kabiro.runtime_attempt WHERE id=change.runtime_attempt_id AND state IN ('failed','stopped'))
+        )
+      )
       AND change.cancel_requested_at IS NULL AND ticket.trashed_at IS NULL
       AND revision.id = (SELECT id FROM kabiro.ticket_revision WHERE ticket_id = ticket.id AND kind = 'requirement' ORDER BY ordinal DESC LIMIT 1)
   `;
@@ -646,16 +651,17 @@ export function createChangeAdmission(
   const turns = createAgentTurnStore(database);
   const skills = createSkillController(database);
 
-  async function admitIn(
+  async function admitWithOptions(
     sql: DatabaseTransaction,
     changeID: string,
     userID: string,
     input: ChangeAgentInput,
+    allowCommissioningStart: boolean,
   ) {
     parseChangeAgentInput(input);
     const replayed = await replayExistingCommandIn(sql, turns, changeID, userID, input);
     if (replayed) return replayed;
-    const current = await loadLockedChangeContextIn(sql, changeID, userID);
+    const current = await loadLockedChangeContextIn(sql, changeID, userID, allowCommissioningStart);
     const replayedAfterLock = await replayExistingCommandIn(sql, turns, changeID, userID, input);
     if (replayedAfterLock) return replayedAfterLock;
     const policy = await resolveAdmissionPolicyIn(
@@ -704,13 +710,24 @@ export function createChangeAdmission(
     );
   }
 
+  function admitIn(
+    sql: DatabaseTransaction,
+    changeID: string,
+    userID: string,
+    input: ChangeAgentInput,
+  ) {
+    return admitWithOptions(sql, changeID, userID, input, input.kind === "change-start");
+  }
+
   return {
     admitIn,
     terminalObservation: (input: TerminalInput) => readTerminalObservation(database, input),
     checkpointTerminal: (input: TerminalInput, ownerToken: string, value: TerminalOutcome) =>
       saveTerminalCheckpoint(turns, input, ownerToken, value),
     admit: async (changeID: string, userID: string, input: ChangeAgentInput) => {
-      const result = await database.client.begin((sql) => admitIn(sql, changeID, userID, input));
+      const result = await database.client.begin((sql) =>
+        admitWithOptions(sql, changeID, userID, input, false),
+      );
       if (!result.replayed) await offloadTurnMetaBlobs(database, result.turn.id);
       return result;
     },
