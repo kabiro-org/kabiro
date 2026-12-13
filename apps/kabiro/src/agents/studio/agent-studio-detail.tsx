@@ -15,8 +15,24 @@ import {
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
-import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
+import {
+  HEADER_SWITCHER_TRIGGER_CLASS,
+  HEADER_TRIGGER_CHEVRON_CLASS,
+  MENU_ACTIVE_ITEM_CLASS,
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuSeparator,
+  MenuTrigger,
+} from "../../app/ui/menu";
 import { ChoiceSelect } from "../../app/ui/select";
+import {
+  type StudioWindowChrome,
+  WINDOW_HEADER_TAB_CLASS,
+  WINDOW_HEADER_TAB_INDICATOR_CLASS,
+  WindowChromeBar,
+  WindowControlCluster,
+} from "../../app/ui/workspace-chrome";
 import { AgentCoreSection, AgentRepoInventorySection } from "./agent-detail-capabilities";
 import { AgentIntegrateDialog } from "./agent-detail-dialogs";
 import { buildIntegratePrompt, newChatThreadId } from "./agent-detail-helpers";
@@ -66,7 +82,7 @@ export interface AgentStudioDetailProps {
   codingChatOpen?: boolean | undefined;
   personalWorkspaceID?: string | undefined;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
-  onCloseWindow?: (() => void) | undefined;
+  windowChrome?: StudioWindowChrome | undefined;
   onBack: () => void;
   onChanged: () => Promise<void>;
   onAgentUpdated?: ((agent: ProjectAgentView) => void) | undefined;
@@ -111,9 +127,6 @@ function mapRepoPreviewEvals(
   }));
 }
 
-const HEADER_MENU_ITEM =
-  "flex w-full cursor-pointer items-center gap-2.5 rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-ink transition-colors hover:bg-code [&_svg]:size-3.5 [&_svg]:flex-none";
-
 function AgentDetailHeader(props: {
   detail: AgentStudioDetailProps;
   draft: AgentDraftState;
@@ -129,7 +142,6 @@ function AgentDetailHeader(props: {
   const dp = () => props.detail;
   const draft = () => props.draft;
   const hasMastraInRepo = () => dp().mastraRoots.length > 0;
-  const [menuOpen, setMenuOpen] = createSignal(false);
 
   const tabs = (): ReadonlyArray<{
     id: DetailTab;
@@ -143,230 +155,264 @@ function AgentDetailHeader(props: {
 
   return (
     <>
-      <header
-        class={`flex h-11 flex-none items-center justify-between gap-2 border-b border-line-subtle bg-transparent px-3.5 ${
-          dp().orchestratorOpen ? "" : "lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]"
-        }`}
-      >
-        <div class="flex min-w-0 items-center gap-2">
-          <button
-            type="button"
-            aria-label={t("desktop.agentsBackToStudio")}
-            data-tip={t("desktop.agentsBackToStudio")}
-            data-tip-speed="quick"
-            class="inline-grid size-7 flex-none cursor-pointer place-items-center rounded-sm border border-transparent bg-transparent text-ink-muted transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink [&_svg]:size-4"
-            onClick={() => dp().onBack()}
-          >
-            <Icon name="arrow-left" />
-          </button>
-          <span class="flex-none">
-            <AgentOrb seed={slugifyAgentName(draft().state.name || "new-agent")} size={18} />
-          </span>
-          <Show
-            when={dp().switcherOptions.length > 1 && dp().activeOptionKey !== "__new__"}
-            fallback={
-              <h1 class="m-0 truncate font-sans text-[13px] font-semibold text-ink">
-                {draft().state.name || t("desktop.agentsUntitled")}
-              </h1>
-            }
-          >
-            <h1 class="sr-only">{draft().state.name || t("desktop.agentsUntitled")}</h1>
-            <ChoiceSelect
-              aria-label={t("desktop.agents")}
-              class="min-h-7 max-w-[180px] min-w-0 py-0.5 text-xs font-semibold"
-              value={dp().activeOptionKey}
-              options={dp().switcherOptions.map((opt) => ({ value: opt.key, label: opt.name }))}
-              onChange={(next) => dp().onSelectOption(next)}
-            />
-          </Show>
-          <span
-            class={`inline-flex flex-none items-center gap-1.5 rounded-pill px-2 py-0.5 text-[11px] font-medium ${
-              props.isPublished
-                ? "bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] text-ink"
-                : "bg-card-subtle text-ink-muted"
+      <WindowChromeBar
+        class={
+          dp().orchestratorOpen
+            ? undefined
+            : "lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]"
+        }
+        draggable={dp().windowChrome?.draggable}
+        onDragStart={dp().windowChrome?.onDragStart}
+        onContextMenu={dp().windowChrome?.onContextMenu}
+        start={
+          <>
+            <Button
+              variant="icon"
+              size="sm"
+              class="rounded-pill"
+              aria-label={t("desktop.agentsBackToStudio")}
+              data-tip={t("desktop.agentsBackToStudio")}
+              data-tip-speed="quick"
+              onClick={() => dp().onBack()}
+            >
+              <Icon name="arrow-left" />
+            </Button>
+            <Show
+              when={dp().switcherOptions.length > 1 && dp().activeOptionKey !== "__new__"}
+              fallback={
+                <div class="inline-flex min-w-0 items-center gap-1.5">
+                  <span class="flex-none">
+                    <AgentOrb
+                      seed={slugifyAgentName(draft().state.name || "new-agent")}
+                      size={18}
+                    />
+                  </span>
+                  <h1 class="m-0 truncate font-sans text-sm font-semibold text-ink">
+                    {draft().state.name || t("desktop.agentsUntitled")}
+                  </h1>
+                </div>
+              }
+            >
+              <h1 class="sr-only">{draft().state.name || t("desktop.agentsUntitled")}</h1>
+              <Menu>
+                <MenuTrigger
+                  type="button"
+                  aria-label={t("desktop.agents")}
+                  class={`${HEADER_SWITCHER_TRIGGER_CLASS} max-w-[200px] font-semibold`}
+                >
+                  <span class="flex-none">
+                    <AgentOrb
+                      seed={slugifyAgentName(draft().state.name || "new-agent")}
+                      size={16}
+                    />
+                  </span>
+                  <span class="min-w-0 truncate">
+                    {draft().state.name || t("desktop.agentsUntitled")}
+                  </span>
+                  <span class={HEADER_TRIGGER_CHEVRON_CLASS} aria-hidden="true">
+                    <Icon name="chevron" />
+                  </span>
+                </MenuTrigger>
+                <MenuContent align="start" class="min-w-[220px]" aria-label={t("desktop.agents")}>
+                  <For each={dp().switcherOptions}>
+                    {(opt) => {
+                      const selected = () => opt.key === dp().activeOptionKey;
+                      return (
+                        <MenuItem
+                          value={opt.key}
+                          class={MENU_ACTIVE_ITEM_CLASS}
+                          data-selected={selected() ? "true" : undefined}
+                          onSelect={() => dp().onSelectOption(opt.key)}
+                        >
+                          <span class="inline-grid size-4 flex-none place-items-center">
+                            <AgentOrb seed={opt.slug} size={14} />
+                          </span>
+                          <span class="min-w-0 flex-1 truncate">{opt.name}</span>
+                          <Show when={selected()}>
+                            <span
+                              class="ms-auto inline-grid size-3.5 flex-none place-items-center text-river-deep [&_svg]:size-[13px]"
+                              aria-hidden="true"
+                            >
+                              <Icon name="check" />
+                            </span>
+                          </Show>
+                        </MenuItem>
+                      );
+                    }}
+                  </For>
+                </MenuContent>
+              </Menu>
+            </Show>
+            <span
+              class={`inline-flex flex-none items-center gap-1.5 rounded-pill px-2 py-0.5 text-[11px] font-medium ${
+                props.isPublished
+                  ? "bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] text-ink"
+                  : "bg-card-subtle text-ink-muted"
+              }`}
+            >
+              <span
+                class={`size-1.5 rounded-full ${
+                  props.isPublished ? "bg-[var(--color-success)]" : "bg-ink-faint"
+                }`}
+              />
+              <span>{props.isPublished ? t("desktop.agentsStatusLive") : t("common.draft")}</span>
+            </span>
+            <Show when={draft().state.saveState !== "idle"}>
+              <span class="hidden flex-none text-[11px] text-ink-faint sm:inline">
+                {draft().state.saveState === "saving"
+                  ? t("desktop.agentsSaving")
+                  : t("desktop.agentsSaved")}
+              </span>
+            </Show>
+          </>
+        }
+        center={
+          <nav
+            aria-label={t("desktop.agentsTabConfigure")}
+            class={`flex h-[42px] min-w-0 flex-none items-stretch ${
+              dp().orchestratorOpen ? "gap-3.5" : "gap-5"
             }`}
           >
-            <span
-              class={`size-1.5 rounded-full ${
-                props.isPublished ? "bg-[var(--color-success)]" : "bg-ink-faint"
-              }`}
-            />
-            <span>{props.isPublished ? t("desktop.agentsStatusLive") : t("common.draft")}</span>
-          </span>
-          <Show when={draft().state.saveState !== "idle"}>
-            <span class="hidden flex-none text-[11px] text-ink-faint sm:inline">
-              {draft().state.saveState === "saving"
-                ? t("desktop.agentsSaving")
-                : t("desktop.agentsSaved")}
-            </span>
-          </Show>
-        </div>
-
-        <nav
-          aria-label={t("desktop.agentsTabConfigure")}
-          class={`flex h-11 min-w-0 flex-none items-stretch ${
-            dp().orchestratorOpen ? "gap-3.5" : "gap-5"
-          }`}
-        >
-          <For each={tabs()}>
-            {(tab) => {
-              const active = () => props.activeTab === tab.id;
-              return (
-                <button
-                  type="button"
-                  aria-current={active() ? "page" : undefined}
-                  class="relative -mb-px inline-flex flex-none cursor-pointer items-center gap-1.5 rounded-none border-0 bg-transparent px-0 text-xs font-medium text-ink-muted shadow-none transition-colors hover:text-ink aria-[current=page]:text-ink"
-                  onClick={() => props.onSelectTab(tab.id)}
-                >
-                  <span>{tab.label()}</span>
-                  <Show when={tab.count !== undefined && tab.count() > 0}>
-                    <span class="font-mono text-[10.5px] tabular-nums text-ink-faint">
-                      {tab.count?.()}
-                    </span>
-                  </Show>
-                  <Show when={active()}>
-                    <span class="pointer-events-none absolute right-0 bottom-0 left-0 h-[1.5px] bg-ink" />
-                  </Show>
-                </button>
-              );
-            }}
-          </For>
-        </nav>
-
-        <div class="flex flex-none items-center justify-end gap-1.5">
-          <Show when={dp().canPublishToRepo && props.hasRepoDrift && Boolean(dp().agent)}>
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              class="h-7.5 px-2.5 text-xs text-ink-muted hover:text-ink"
-              title={t("desktop.agentsRevertDraftTitle")}
-              disabled={props.repoActions.syncingRepo()}
-              onClick={() => void props.repoActions.syncFromRepo()}
-            >
-              <Icon name="history" />
-              <span>{t("desktop.agentsRevertDraft")}</span>
-            </Button>
-          </Show>
-          <AgentSessionAction
-            projectID={dp().projectID}
-            active={dp().active}
-            chatOpen={dp().codingChatOpen}
-            personalWorkspaceID={dp().personalWorkspaceID}
-            agentName={draft().state.name}
-            hasMastraInRepo={hasMastraInRepo()}
-            canPublishToRepo={dp().canPublishToRepo}
-            hasDraftChanges={!props.isPublished || props.hasRepoDrift}
-            publishing={props.repoActions.publishing()}
-            evalSummary={
-              props.evalCount > 0
-                ? { passed: props.evalPassedCount, total: props.evalCount }
-                : undefined
-            }
-            onPublishFastPath={props.repoActions.publishFastPath}
-            onOpenIntegrate={props.onOpenIntegrate}
-            onViewOrchestrator={dp().onViewOrchestrator}
-            onOpenTicket={dp().onOpenTicket}
-          />
-          <Popover open={menuOpen()} onOpenChange={setMenuOpen}>
-            <PopoverTrigger
-              type="button"
-              aria-label={t("desktop.agentsMoreActionsAria")}
-              class="inline-grid size-7 cursor-pointer place-items-center rounded-sm border border-transparent bg-transparent text-ink-muted transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink [&_svg]:size-4"
-            >
-              <Icon name="more" />
-            </PopoverTrigger>
-            <PopoverContent
-              align="end"
-              class="z-50 grid w-64 gap-0.5 rounded-xl border border-line-subtle bg-card p-1.5 shadow-float"
-            >
-              <Show when={draft().state.lastPrUrl}>
-                {(url) => (
-                  <a
-                    href={url()}
-                    target="_blank"
-                    rel="noreferrer"
-                    class={`${HEADER_MENU_ITEM} text-river-deep no-underline`}
-                    onClick={() => setMenuOpen(false)}
+            <For each={tabs()}>
+              {(tab) => {
+                const active = () => props.activeTab === tab.id;
+                return (
+                  <button
+                    type="button"
+                    aria-current={active() ? "page" : undefined}
+                    class={WINDOW_HEADER_TAB_CLASS}
+                    onClick={() => props.onSelectTab(tab.id)}
                   >
-                    <Icon name="external" />
-                    <span>{t("desktop.agentsOpenPr")}</span>
-                  </a>
-                )}
-              </Show>
-              <Show when={dp().onOpenIDE && dp().repoAgent?.path}>
-                <button
-                  type="button"
-                  class={HEADER_MENU_ITEM}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    const filePath = dp().repoAgent?.path;
-                    if (filePath) dp().onOpenIDE?.({ path: filePath });
-                  }}
-                >
-                  <Icon name="ide" />
-                  <span>{t("desktop.agentsOpenAgentInIde")}</span>
-                </button>
-              </Show>
-              <button
+                    <span>{tab.label()}</span>
+                    <Show when={tab.count !== undefined && tab.count() > 0}>
+                      <span class="font-mono text-[10.5px] tabular-nums text-ink-faint">
+                        {tab.count?.()}
+                      </span>
+                    </Show>
+                    <Show when={active()}>
+                      <span class={WINDOW_HEADER_TAB_INDICATOR_CLASS} />
+                    </Show>
+                  </button>
+                );
+              }}
+            </For>
+          </nav>
+        }
+        actions={
+          <>
+            <Show when={dp().canPublishToRepo && props.hasRepoDrift && Boolean(dp().agent)}>
+              <Button
                 type="button"
-                class={HEADER_MENU_ITEM}
-                onClick={() => {
-                  setMenuOpen(false);
-                  dp().onIntegrateWithAI({
-                    title: `${draft().state.name || "Agent"}`,
-                    prompt: `Help me evolve agent "${draft().state.name}" (slug: \`${dp().agent?.slug ?? slugifyAgentName(draft().state.name)}\`) in \`${dp().repoAgent?.mastraRoot || dp().mastraRoots[0] || "src/mastra"}\`. Ask what code, tools, or workflow behavior I want to add.`,
-                  });
-                }}
+                variant="ghost"
+                size="xs"
+                class="h-7 px-2.5 text-xs text-ink-muted hover:text-ink"
+                title={t("desktop.agentsRevertDraftTitle")}
+                disabled={props.repoActions.syncingRepo()}
+                onClick={() => void props.repoActions.syncFromRepo()}
               >
-                <Icon name="agent" />
-                <span>{t("desktop.agentsContinueWithOrchestrator")}</span>
-              </button>
-              <Show when={dp().onOpenSystem}>
-                <button
-                  type="button"
-                  class={HEADER_MENU_ITEM}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    dp().onOpenSystem?.();
-                  }}
-                >
-                  <Icon name="system" />
-                  <span>{t("desktop.agentsOpenInSystem")}</span>
-                </button>
-              </Show>
-              <Show when={dp().canPublishToRepo && Boolean(dp().agent)}>
-                <hr class="my-1 border-0 border-t border-line-subtle" />
-                <button
-                  type="button"
-                  disabled={props.repoActions.deleting()}
-                  class={`${HEADER_MENU_ITEM} text-[var(--color-danger)] disabled:opacity-50`}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    void props.repoActions.handleDelete();
-                  }}
-                >
-                  <Icon name="trash" />
-                  <span>{t("desktop.agentsDeleteAgent")}</span>
-                </button>
-              </Show>
-            </PopoverContent>
-          </Popover>
-          <Show when={dp().onCloseWindow}>
-            {(close) => (
-              <button
+                <Icon name="history" />
+                <span>{t("desktop.agentsRevertDraft")}</span>
+              </Button>
+            </Show>
+            <AgentSessionAction
+              projectID={dp().projectID}
+              active={dp().active}
+              chatOpen={dp().codingChatOpen}
+              personalWorkspaceID={dp().personalWorkspaceID}
+              agentName={draft().state.name}
+              hasMastraInRepo={hasMastraInRepo()}
+              canPublishToRepo={dp().canPublishToRepo}
+              hasDraftChanges={!props.isPublished || props.hasRepoDrift}
+              publishing={props.repoActions.publishing()}
+              evalSummary={
+                props.evalCount > 0
+                  ? { passed: props.evalPassedCount, total: props.evalCount }
+                  : undefined
+              }
+              onPublishFastPath={props.repoActions.publishFastPath}
+              onOpenIntegrate={props.onOpenIntegrate}
+              onViewOrchestrator={dp().onViewOrchestrator}
+              onOpenTicket={dp().onOpenTicket}
+            />
+            <Menu>
+              <MenuTrigger
                 type="button"
-                class="inline-grid size-7 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
-                aria-label={t("desktop.closeWindow")}
-                title={t("desktop.closeWindow")}
-                onClick={() => close()()}
+                aria-label={t("desktop.agentsMoreActionsAria")}
+                class="inline-grid size-7 cursor-pointer place-items-center rounded-pill border border-transparent bg-transparent text-ink-muted transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink data-[open]:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] [&_svg]:size-3.5"
               >
-                <Icon name="close" />
-              </button>
-            )}
-          </Show>
-        </div>
-      </header>
+                <Icon name="more" />
+              </MenuTrigger>
+              <MenuContent align="end" class="w-60" aria-label={t("desktop.agentsMoreActionsAria")}>
+                <Show when={draft().state.lastPrUrl}>
+                  {(url) => (
+                    <MenuItem
+                      value="open-pr"
+                      class="text-river-deep"
+                      onSelect={() => {
+                        window.open(url(), "_blank", "noopener,noreferrer");
+                      }}
+                    >
+                      <Icon name="external" />
+                      <span>{t("desktop.agentsOpenPr")}</span>
+                    </MenuItem>
+                  )}
+                </Show>
+                <Show when={dp().onOpenIDE && dp().repoAgent?.path}>
+                  <MenuItem
+                    value="open-ide"
+                    onSelect={() => {
+                      const filePath = dp().repoAgent?.path;
+                      if (filePath) dp().onOpenIDE?.({ path: filePath });
+                    }}
+                  >
+                    <Icon name="ide" />
+                    <span>{t("desktop.agentsOpenAgentInIde")}</span>
+                  </MenuItem>
+                </Show>
+                <MenuItem
+                  value="continue-orchestrator"
+                  onSelect={() => {
+                    dp().onIntegrateWithAI({
+                      title: `${draft().state.name || "Agent"}`,
+                      prompt: `Help me evolve agent "${draft().state.name}" (slug: \`${dp().agent?.slug ?? slugifyAgentName(draft().state.name)}\`) in \`${dp().repoAgent?.mastraRoot || dp().mastraRoots[0] || "src/mastra"}\`. Ask what code, tools, or workflow behavior I want to add.`,
+                    });
+                  }}
+                >
+                  <Icon name="agent" />
+                  <span>{t("desktop.agentsContinueWithOrchestrator")}</span>
+                </MenuItem>
+                <Show when={dp().onOpenSystem}>
+                  <MenuItem value="open-system" onSelect={() => dp().onOpenSystem?.()}>
+                    <Icon name="system" />
+                    <span>{t("desktop.agentsOpenInSystem")}</span>
+                  </MenuItem>
+                </Show>
+                <Show when={dp().canPublishToRepo && Boolean(dp().agent)}>
+                  <MenuSeparator />
+                  <MenuItem
+                    value="delete-agent"
+                    data-danger="true"
+                    destructive
+                    disabled={props.repoActions.deleting()}
+                    onSelect={() => void props.repoActions.handleDelete()}
+                  >
+                    <Icon name="trash" />
+                    <span>{t("desktop.agentsDeleteAgent")}</span>
+                  </MenuItem>
+                </Show>
+              </MenuContent>
+            </Menu>
+          </>
+        }
+        windowControls={
+          <WindowControlCluster
+            hasActions
+            onSwap={dp().windowChrome?.onSwap}
+            onClose={dp().windowChrome?.onClose}
+            closeLabel={dp().windowChrome?.closeLabel}
+          />
+        }
+      />
 
       <Show when={draft().state.error}>
         {(msg) => (

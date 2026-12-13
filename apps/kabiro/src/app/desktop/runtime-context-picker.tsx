@@ -2,15 +2,15 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { t } from "../i18n/client";
 import { Icon } from "../ui/icon";
 import {
+  HEADER_SWITCHER_TRIGGER_CLASS,
+  HEADER_TRIGGER_CHEVRON_CLASS,
+  MENU_ACTIVE_ITEM_CLASS,
   Menu,
   MenuContent,
   MenuGroup,
   MenuGroupLabel,
   MenuItem,
   MenuSeparator,
-  MenuSub,
-  MenuSubContent,
-  MenuSubTrigger,
   MenuTrigger,
 } from "../ui/menu";
 
@@ -24,7 +24,6 @@ import {
 
 export interface RuntimeContextPickerProps {
   ariaLabel: string;
-  subMenuAriaLabel?: string | undefined;
   options: readonly RuntimeContextOption[];
   selectedID: string;
   fallbackLabel?: string | undefined;
@@ -36,9 +35,12 @@ export interface RuntimeContextPickerProps {
 }
 
 interface GroupedSection {
-  key: RuntimeContextGroup;
+  key: string;
   label: string;
-  items: RuntimeContextOption[];
+  badge?: string | undefined;
+  kind: "options" | "env-children";
+  items?: readonly RuntimeContextOption[] | undefined;
+  parent?: RuntimeContextOption | undefined;
 }
 
 const STATUS_DOT_CLASS: Record<RuntimeContextStatusTone, string> = {
@@ -47,30 +49,44 @@ const STATUS_DOT_CLASS: Record<RuntimeContextStatusTone, string> = {
   danger: "bg-danger",
 };
 
-const ACTIVE_ITEM_CLASS =
-  "data-[selected=true]:bg-[color-mix(in_srgb,var(--material-accent)_72%,transparent)] data-[selected=true]:text-river-deep data-[selected=true]:data-[highlighted]:bg-accent-strong";
-
-function StatusDot(props: { tone: RuntimeContextStatusTone | undefined }) {
+function StatusDot(props: { tone: RuntimeContextStatusTone | undefined; slot?: boolean }) {
   return (
-    <Show when={props.tone}>
+    <Show
+      when={props.tone}
+      fallback={
+        <Show when={props.slot}>
+          <span class="inline-grid size-4 flex-none place-items-center" aria-hidden="true">
+            <span class="size-[7px] rounded-full bg-ink-faint/45" />
+          </span>
+        </Show>
+      }
+    >
       {(tone) => (
         <span
-          class={`size-1.5 flex-none rounded-pill ${STATUS_DOT_CLASS[tone()]}`}
+          class={
+            props.slot
+              ? "inline-grid size-4 flex-none place-items-center"
+              : "inline-grid flex-none place-items-center"
+          }
           aria-hidden="true"
-        />
+        >
+          <span class={`size-[7px] rounded-full ${STATUS_DOT_CLASS[tone()]}`} />
+        </span>
       )}
     </Show>
   );
 }
 
-function OptionCheckmark(props: { selected: boolean; offset?: boolean | undefined }) {
+function OptionCheckmark(props: { selected: boolean }) {
   return (
-    <span
-      class={`runtime-context-option-check ${props.offset ? "mt-0.5 " : ""}inline-grid h-4 w-3.5 flex-none place-items-center text-river-deep [&_svg]:size-[13px] ${props.selected ? "opacity-100" : "opacity-0"}`}
-      aria-hidden="true"
-    >
-      <Icon name="check" />
-    </span>
+    <Show when={props.selected}>
+      <span
+        class="runtime-context-option-check inline-grid size-3.5 flex-none place-items-center text-river-deep [&_svg]:size-[13px]"
+        aria-hidden="true"
+      >
+        <Icon name="check" />
+      </span>
+    </Show>
   );
 }
 
@@ -78,7 +94,7 @@ function OptionPortBadge(props: { badge: string | undefined }) {
   return (
     <Show when={props.badge}>
       {(port) => (
-        <span class="ms-auto flex-none rounded-xs bg-metadata px-1 py-0.5 font-mono text-[10px] font-medium leading-[1.2] text-ink-muted">
+        <span class="flex-none font-mono text-[10.5px] font-normal tabular-nums text-ink-faint">
           {port()}
         </span>
       )}
@@ -86,22 +102,31 @@ function OptionPortBadge(props: { badge: string | undefined }) {
   );
 }
 
-function RuntimeContextOptionBody(props: {
+function SingleOptionRow(props: {
   item: RuntimeContextOption;
   selected: boolean;
-  statusTone?: RuntimeContextStatusTone | undefined;
-  portBadge?: string | undefined;
-  chevron?: boolean | undefined;
+  onChoose: (id: string) => void;
 }) {
+  const singleChild = () =>
+    props.item.children?.length === 1 ? props.item.children[0] : undefined;
+  const statusTone = () => singleChild()?.statusTone ?? props.item.statusTone;
+  const portBadge = () => singleChild()?.badge;
+  const itemTitle = () =>
+    props.item.badge ? `${props.item.badge} · ${props.item.label}` : props.item.label;
+
   return (
-    <>
-      <OptionCheckmark selected={props.selected} offset />
+    <MenuItem
+      class={`runtime-context-option ${MENU_ACTIVE_ITEM_CLASS}`}
+      data-selected={props.selected ? "true" : undefined}
+      title={itemTitle()}
+      onSelect={() => props.onChoose(singleChild()?.id ?? props.item.id)}
+    >
+      <StatusDot tone={statusTone()} slot />
       <span class="runtime-context-option-copy grid min-w-0 flex-1 gap-0.5">
         <span class="runtime-context-option-row flex min-w-0 items-center gap-1.5">
-          <StatusDot tone={props.statusTone} />
           <Show when={props.item.badge}>
             {(badge) => (
-              <span class="runtime-context-option-badge flex-none rounded-xs bg-accent px-1 py-0.5 font-mono text-[10px] font-semibold leading-[1.25] tracking-[0.02em] text-river-deep">
+              <span class="runtime-context-option-badge flex-none font-mono text-[10.5px] font-semibold leading-none text-river-deep">
                 {badge()}
               </span>
             )}
@@ -111,7 +136,6 @@ function RuntimeContextOptionBody(props: {
           >
             {props.item.label}
           </span>
-          <OptionPortBadge badge={props.portBadge} />
         </span>
         <Show when={props.item.detail}>
           {(detail) => (
@@ -121,134 +145,68 @@ function RuntimeContextOptionBody(props: {
           )}
         </Show>
       </span>
-      <Show when={props.chevron}>
-        <span
-          class="inline-grid size-3.5 flex-none -rotate-90 place-items-center text-ink-faint [&_svg]:size-3"
-          aria-hidden="true"
-        >
-          <Icon name="chevron" />
-        </span>
-      </Show>
-    </>
-  );
-}
-
-function RuntimeContextOptionRow(props: {
-  item: RuntimeContextOption;
-  selectedOptionID: string | undefined;
-  selectedID: string;
-  subMenuAriaLabel: string | undefined;
-  onChoose: (id: string) => void;
-}) {
-  const isOptionSelected = () => props.selectedOptionID === props.item.id;
-  const singleChild = () =>
-    props.item.children?.length === 1 ? props.item.children[0] : undefined;
-  const itemTitle = () =>
-    props.item.badge ? `${props.item.badge} · ${props.item.label}` : props.item.label;
-
-  return (
-    <Show
-      when={(props.item.children?.length ?? 0) > 1}
-      fallback={
-        <MenuItem
-          class={`runtime-context-option ${ACTIVE_ITEM_CLASS}`}
-          data-selected={isOptionSelected() ? "true" : undefined}
-          title={itemTitle()}
-          onSelect={() => props.onChoose(singleChild()?.id ?? props.item.id)}
-        >
-          <RuntimeContextOptionBody
-            item={props.item}
-            selected={isOptionSelected()}
-            statusTone={singleChild()?.statusTone ?? props.item.statusTone}
-            portBadge={singleChild()?.badge}
-          />
-        </MenuItem>
-      }
-    >
-      <MenuSub>
-        <MenuSubTrigger
-          class={`runtime-context-option ${ACTIVE_ITEM_CLASS}`}
-          data-selected={isOptionSelected() ? "true" : undefined}
-          title={itemTitle()}
-        >
-          <RuntimeContextOptionBody item={props.item} selected={isOptionSelected()} chevron />
-        </MenuSubTrigger>
-        <MenuSubContent
-          class="runtime-context-popover min-w-[208px] max-w-[min(300px,calc(100vw-16px))]"
-          aria-label={props.subMenuAriaLabel ?? props.item.label}
-        >
-          <For each={props.item.children ?? []} keyed={(child) => child.id}>
-            {(child) => {
-              const isChildSelected = () => child().id === props.selectedID;
-              return (
-                <MenuItem
-                  class={`runtime-context-option ${ACTIVE_ITEM_CLASS}`}
-                  data-selected={isChildSelected() ? "true" : undefined}
-                  title={child().badge ? `${child().label} (${child().badge})` : child().label}
-                  onSelect={() => props.onChoose(child().id)}
-                >
-                  <OptionCheckmark selected={isChildSelected()} />
-                  <StatusDot tone={child().statusTone} />
-                  <span class="grid min-w-0 flex-1 gap-0.5">
-                    <span
-                      class={`min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-sm ${isChildSelected() ? "font-semibold" : "font-medium"}`}
-                    >
-                      {child().label}
-                    </span>
-                    <Show when={child().detail}>
-                      {(detail) => (
-                        <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-xs leading-[1.25] text-ink-faint">
-                          {detail()}
-                        </span>
-                      )}
-                    </Show>
-                  </span>
-                  <OptionPortBadge badge={child().badge} />
-                </MenuItem>
-              );
-            }}
-          </For>
-        </MenuSubContent>
-      </MenuSub>
-    </Show>
+      <span class="ms-auto flex flex-none items-center gap-1.5">
+        <OptionPortBadge badge={portBadge()} />
+        <OptionCheckmark selected={props.selected} />
+      </span>
+    </MenuItem>
   );
 }
 
 export function RuntimeContextPicker(props: RuntimeContextPickerProps) {
   const [open, setOpen] = createSignal(false);
 
+  // Flatten multi-app environments into first-class sections so Preview matches
+  // IDE & Chat pickers without cascading hover flyouts.
   const sections = createMemo<GroupedSection[]>(() => {
-    const project: RuntimeContextOption[] = [];
-    const ticket: RuntimeContextOption[] = [];
-    const other: RuntimeContextOption[] = [];
+    const byGroup: Record<RuntimeContextGroup, RuntimeContextOption[]> = {
+      project: [],
+      ticket: [],
+      other: [],
+    };
     for (const option of props.options) {
-      if (option.group === "project") project.push(option);
-      else if (option.group === "ticket") ticket.push(option);
-      else other.push(option);
+      byGroup[option.group ?? "other"].push(option);
     }
-    const grouped: GroupedSection[] = [];
-    if (project.length > 0) {
-      grouped.push({
-        key: "project",
-        label: props.projectGroupLabel ?? t("desktop.runtimeGroupProject"),
-        items: project,
-      });
+
+    const groupLabels: Record<RuntimeContextGroup, string> = {
+      project: props.projectGroupLabel ?? t("desktop.runtimeGroupProject"),
+      ticket: props.ticketGroupLabel ?? t("desktop.runtimeGroupTickets"),
+      other: props.otherGroupLabel ?? t("desktop.runtimeGroupOther"),
+    };
+
+    const result: GroupedSection[] = [];
+    for (const groupKey of ["project", "ticket", "other"] as const) {
+      const entries = byGroup[groupKey];
+      if (entries.length === 0) continue;
+      const singles: RuntimeContextOption[] = [];
+      const flushSingles = (suffix: number) => {
+        if (singles.length === 0) return;
+        result.push({
+          key: `${groupKey}:${suffix}`,
+          label: groupLabels[groupKey],
+          kind: "options",
+          items: [...singles],
+        });
+        singles.length = 0;
+      };
+      let chunk = 0;
+      for (const option of entries) {
+        if ((option.children?.length ?? 0) > 1) {
+          flushSingles(chunk++);
+          result.push({
+            key: `env:${option.id}`,
+            label: option.label,
+            badge: option.badge,
+            kind: "env-children",
+            parent: option,
+          });
+        } else {
+          singles.push(option);
+        }
+      }
+      flushSingles(chunk);
     }
-    if (ticket.length > 0) {
-      grouped.push({
-        key: "ticket",
-        label: props.ticketGroupLabel ?? t("desktop.runtimeGroupTickets"),
-        items: ticket,
-      });
-    }
-    if (other.length > 0) {
-      grouped.push({
-        key: "other",
-        label: props.otherGroupLabel ?? t("desktop.runtimeGroupOther"),
-        items: other,
-      });
-    }
-    return grouped;
+    return result;
   });
 
   const selected = createMemo(() =>
@@ -296,7 +254,7 @@ export function RuntimeContextPicker(props: RuntimeContextPickerProps) {
   }
 
   return (
-    <div class="runtime-context-picker order-2 relative inline-flex max-w-[min(300px,100%)] min-w-0 flex-[0_1_auto] items-center max-[480px]:max-w-[min(220px,100%)]">
+    <div class="runtime-context-picker relative inline-flex max-w-[min(300px,100%)] min-w-0 flex-[0_1_auto] items-center max-[480px]:max-w-[min(220px,100%)]">
       <Menu
         open={open()}
         onOpenChange={(next) => {
@@ -305,7 +263,7 @@ export function RuntimeContextPicker(props: RuntimeContextPickerProps) {
         }}
       >
         <MenuTrigger
-          class="runtime-context-trigger group inline-flex h-7 min-h-7 max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--material-card)_82%,transparent)] pr-2 pl-2.5 text-left font-sans text-xs font-medium leading-none text-ink shadow-card [backdrop-filter:var(--backdrop-chrome)] transition-[background-color,border-color,color,box-shadow] duration-150 ease-standard hover:not-disabled:border-line-default hover:not-disabled:bg-card-hover data-[open]:border-line-accent data-[open]:bg-accent data-[open]:text-river-deep data-[open]:shadow-selection-ring pointer-coarse:h-auto pointer-coarse:min-h-9 pointer-coarse:py-1 pointer-coarse:pr-2.5 pointer-coarse:pl-3"
+          class={`runtime-context-trigger ${HEADER_SWITCHER_TRIGGER_CLASS}`}
           draggable={false}
           aria-label={props.ariaLabel}
           data-selected={props.selectedID}
@@ -319,7 +277,7 @@ export function RuntimeContextPicker(props: RuntimeContextPickerProps) {
           <StatusDot tone={activeStatusTone()} />
           <Show when={triggerBadge()}>
             {(badge) => (
-              <span class="runtime-context-trigger-badge flex-none rounded-xs bg-accent px-1 py-0.5 font-mono text-[10px] font-semibold leading-[1.1] tracking-[0.02em] text-river-deep group-data-[open]:bg-[color-mix(in_srgb,var(--color-river-deep)_16%,transparent)] max-[480px]:hidden">
+              <span class="runtime-context-trigger-badge flex-none font-mono text-[11px] font-semibold leading-none text-river-deep max-[480px]:hidden">
                 {badge()}
               </span>
             )}
@@ -333,14 +291,14 @@ export function RuntimeContextPicker(props: RuntimeContextPickerProps) {
                 <span class="flex-none text-ink-faint" aria-hidden="true">
                   ·
                 </span>
-                <span class="max-w-[112px] flex-none overflow-hidden text-ellipsis whitespace-nowrap font-semibold">
+                <span class="max-w-[112px] flex-none overflow-hidden text-ellipsis whitespace-nowrap text-xs font-normal text-ink-muted">
                   {sub().label}
                 </span>
               </>
             )}
           </Show>
           <span
-            class="runtime-context-trigger-chevron inline-grid size-3 flex-none place-items-center text-ink-muted transition-transform duration-150 ease-spring group-data-[open]:rotate-180 group-data-[open]:text-river-deep group-data-[single=true]:opacity-48 [&_svg]:size-3"
+            class={`runtime-context-trigger-chevron ${HEADER_TRIGGER_CHEVRON_CLASS}`}
             aria-hidden="true"
           >
             <Icon name="chevron" />
@@ -348,7 +306,7 @@ export function RuntimeContextPicker(props: RuntimeContextPickerProps) {
         </MenuTrigger>
 
         <MenuContent
-          class="runtime-context-popover min-w-[248px] max-w-[min(340px,calc(100vw-16px))]"
+          class="runtime-context-popover min-w-[260px] max-w-[min(340px,calc(100vw-16px))]"
           align="start"
           aria-label={props.ariaLabel}
         >
@@ -359,20 +317,70 @@ export function RuntimeContextPicker(props: RuntimeContextPickerProps) {
                   <MenuSeparator class="runtime-context-separator" />
                 </Show>
                 <MenuGroup class="runtime-context-group m-0 grid min-w-0 gap-0.5 border-0 p-0">
-                  <MenuGroupLabel class="runtime-context-group-label">
-                    {section().label}
+                  <MenuGroupLabel class="runtime-context-group-label flex items-center gap-1.5">
+                    <Show when={section().badge}>
+                      {(badge) => (
+                        <span class="font-mono text-[10px] font-semibold text-river-deep">
+                          {badge()}
+                        </span>
+                      )}
+                    </Show>
+                    <span class="truncate">{section().label}</span>
                   </MenuGroupLabel>
-                  <For each={section().items} keyed={(item) => item.id}>
-                    {(item) => (
-                      <RuntimeContextOptionRow
-                        item={item()}
-                        selectedOptionID={selected()?.option.id}
-                        selectedID={props.selectedID}
-                        subMenuAriaLabel={props.subMenuAriaLabel}
-                        onChoose={choose}
-                      />
+                  <Show
+                    when={section().kind === "env-children" ? section().parent : undefined}
+                    fallback={
+                      <For each={section().items ?? []} keyed={(item) => item.id}>
+                        {(item) => (
+                          <SingleOptionRow
+                            item={item()}
+                            selected={selected()?.option.id === item().id}
+                            onChoose={choose}
+                          />
+                        )}
+                      </For>
+                    }
+                  >
+                    {(parent) => (
+                      <For each={parent().children ?? []} keyed={(child) => child.id}>
+                        {(child) => {
+                          const isChildSelected = () => child().id === props.selectedID;
+                          return (
+                            <MenuItem
+                              class={`runtime-context-option ${MENU_ACTIVE_ITEM_CLASS}`}
+                              data-selected={isChildSelected() ? "true" : undefined}
+                              title={
+                                child().badge
+                                  ? `${child().label} (${child().badge})`
+                                  : child().label
+                              }
+                              onSelect={() => choose(child().id)}
+                            >
+                              <StatusDot tone={child().statusTone} slot />
+                              <span class="grid min-w-0 flex-1 gap-0.5">
+                                <span
+                                  class={`min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-sm ${isChildSelected() ? "font-semibold" : "font-medium"}`}
+                                >
+                                  {child().label}
+                                </span>
+                                <Show when={child().detail}>
+                                  {(detail) => (
+                                    <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-xs leading-[1.25] text-ink-faint">
+                                      {detail()}
+                                    </span>
+                                  )}
+                                </Show>
+                              </span>
+                              <span class="ms-auto flex flex-none items-center gap-1.5">
+                                <OptionPortBadge badge={child().badge} />
+                                <OptionCheckmark selected={isChildSelected()} />
+                              </span>
+                            </MenuItem>
+                          );
+                        }}
+                      </For>
                     )}
-                  </For>
+                  </Show>
                 </MenuGroup>
               </>
             )}

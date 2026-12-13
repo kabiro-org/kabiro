@@ -11,6 +11,7 @@ import {
 } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect, createLiveQuery, observeKabiroRead } from "../../app/realtime/reads";
+import type { StudioWindowChrome } from "../../app/ui/workspace-chrome";
 import {
   createProjectAgent,
   getProjectAgentsStudio,
@@ -59,7 +60,7 @@ export interface AgentsWorkspaceProps {
   onOpenSystemSignals?: (() => void) | undefined;
   onOpenPreview?: (() => void) | undefined;
   onOpenIDE?: ((target?: { path: string; line?: number }) => void) | undefined;
-  onCloseWindow?: (() => void) | undefined;
+  windowChrome?: StudioWindowChrome | undefined;
 }
 
 function findWorkflowMatch(
@@ -393,7 +394,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
             setSection("agents");
             setSelectedAgentKey(NEW_AGENT_KEY);
           }}
-          onCloseWindow={props.onCloseWindow}
+          windowChrome={props.windowChrome}
         />
       </Show>
 
@@ -409,7 +410,10 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
           )}
         </Show>
 
-        <Show when={snapshot()} fallback={<AgentsStudioSkeleton />}>
+        <Show
+          when={snapshot()}
+          fallback={<AgentsStudioSkeleton windowChrome={props.windowChrome} />}
+        >
           {(snap) => (
             <Switch>
               <Match when={section() === "agents"}>
@@ -461,7 +465,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                       codingChatOpen={props.codingChatOpen}
                       personalWorkspaceID={props.personalWorkspaceID}
                       onOpenTicket={props.onOpenTicket}
-                      onCloseWindow={props.onCloseWindow}
+                      windowChrome={props.windowChrome}
                       onBack={() => {
                         setSelectedAgentKey(null);
                         setReplayPrompt(undefined);

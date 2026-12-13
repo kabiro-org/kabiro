@@ -3,6 +3,7 @@ import { ticketReference } from "../../planning/projects/contracts";
 import { ensureI18nNamespaces, t } from "../i18n/client";
 import { CopyButton, PaneBoundary } from "../ui/feedback";
 import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../ui/menu";
+import type { StudioWindowChrome } from "../ui/workspace-chrome";
 import { DesktopRuntimePanes } from "./desktop-runtime-panes";
 import {
   desktopSpaceLabel,
@@ -14,7 +15,7 @@ import {
 import { DocumentWindowPanels, prefetchTicketWorkspace } from "./document-window-panels";
 import { useDesktopWorkspace } from "./kabiro-view-models";
 import { ProjectBoard } from "./project-board";
-import { DOCK_DRAG_MIME, readDockDragPayload } from "./top-dock";
+import { DOCK_DRAG_MIME, readDockDragPayload, writeDockDragPayload } from "./top-dock";
 import { TiledDesktopSplit, WindowHeader } from "./window-header";
 
 const AssistantPanel = lazy(async () => ({
@@ -51,7 +52,7 @@ export function DesktopStage() {
     userProfile,
     onProfileSaved,
     refreshModelAvailability,
-    core: { signals, permissions, board, windowState, planning, workspaces },
+    core: { signals, permissions, windowState, planning, workspaces },
     presentation,
     controllers: { workspaceActions, urlSync },
     commands: { runtimeNavigation, spaceActions, openWikiSpace },
@@ -154,7 +155,6 @@ export function DesktopStage() {
     );
   const hasTicketIDE = () =>
     Boolean(presentation.selectedChange() && permissions.canDevelopProject());
-  const projectName = () => board.selectedProject()?.name ?? t("common.project");
 
   function expandRuntimePane(slot: "ide" | "preview") {
     const isCurrent = slot === "ide" ? space() === "my-ide" : space() === "live-app";
@@ -392,8 +392,10 @@ export function DesktopStage() {
   const documentTitle = () =>
     desktopSpaceLabel(space(), {
       ticketRef: ticketRef(),
-      projectName: projectName(),
-      includeProject: true,
+      draftTitle:
+        windowState.activeWorkspaceTab()?.view === "ticket-draft"
+          ? windowState.activeWorkspaceTab()?.label
+          : undefined,
     });
 
   const documentIcon = () => {
@@ -419,6 +421,17 @@ export function DesktopStage() {
     (layout().primary === "board" && (!layout().split || layout().secondary === "chat")) ||
     (layout().primary === "chat" && layout().secondary === "board");
   const canSwapSplit = () => isSplitSwappable(layout()) && !windowState.narrowViewport();
+  const studioWindowChrome = (): StudioWindowChrome => ({
+    draggable: canSwapSplit(),
+    onDragStart: (event) => writeDockDragPayload(event, { kind: "pane", slot: "document" }),
+    onContextMenu: (event) => openHeaderContextMenu(event, "document"),
+    onSwap: canSwapSplit() ? windowState.swapPanes : undefined,
+    onClose: () => closePane("document"),
+    closeLabel: t("desktop.closeWindow"),
+  });
+  const isStudioView = () =>
+    windowState.workspaceView() === "agents" || windowState.workspaceView() === "system";
+  const hasDocumentShareAction = () => Boolean(space() !== "ticket" && urlSync.shareableURL());
 
   return (
     /* biome-ignore lint/a11y/noStaticElementInteractions: Desktop stage acts as a drop target for drag-to-split tiles; keyboard users split via actions and shortcuts. */
@@ -483,7 +496,7 @@ export function DesktopStage() {
             <WindowHeader
               slot="board"
               icon="home"
-              title={t("desktop.homeProjectTitle", { project: projectName() })}
+              title={t("desktop.home")}
               split={canSwapSplit()}
               draggable={canSwapSplit()}
               onSwap={canSwapSplit() ? windowState.swapPanes : undefined}
@@ -508,12 +521,7 @@ export function DesktopStage() {
           hidden={!paneVisible("document")}
           inert={!paneVisible("document")}
         >
-          <Show
-            when={
-              layout().split ||
-              (windowState.workspaceView() !== "agents" && windowState.workspaceView() !== "system")
-            }
-          >
+          <Show when={!isStudioView()}>
             <WindowHeader
               slot="document"
               icon={documentIcon()}
@@ -532,6 +540,7 @@ export function DesktopStage() {
                   )}
                 </Show>
               }
+              hasActions={hasDocumentShareAction()}
               split={layout().split && !windowState.narrowViewport()}
               draggable={canSwapSplit()}
               onSwap={canSwapSplit() ? windowState.swapPanes : undefined}
@@ -544,9 +553,7 @@ export function DesktopStage() {
           </Show>
 
           <div class="workspace-view-body" id="workspace-view-panel" tabindex="-1">
-            <DocumentWindowPanels
-              onCloseWindow={layout().split ? undefined : () => closePane("document")}
-            />
+            <DocumentWindowPanels studioWindowChrome={studioWindowChrome()} />
             <For
               each={workspaces.tabs().filter((tab) => tab.view === "settings")}
               keyed={(tab) => tab.id}

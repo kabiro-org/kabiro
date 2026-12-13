@@ -8,6 +8,13 @@ import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
+import {
+  type StudioWindowChrome,
+  WINDOW_HEADER_TAB_CLASS,
+  WINDOW_HEADER_TAB_INDICATOR_CLASS,
+  WindowChromeBar,
+  WindowControlCluster,
+} from "../../app/ui/workspace-chrome";
 import { AgentOrb } from "./agent-orb";
 
 export const AGENT_STARTER_PRESETS: ReadonlyArray<{
@@ -295,17 +302,30 @@ export function AgentsCatalogHome(props: {
   );
 }
 
-export function AgentsStudioSkeleton() {
+export function AgentsStudioSkeleton(props: { windowChrome?: StudioWindowChrome | undefined }) {
   return (
     <div class="flex h-full min-h-0 flex-col">
-      <div class="flex h-11 flex-none items-center justify-between border-b border-line-subtle px-5">
-        <div class="flex items-center gap-5">
-          <div class="h-3.5 w-16 animate-pulse rounded-xs bg-code" />
-          <div class="h-3.5 w-24 animate-pulse rounded-xs bg-code" />
-          <div class="h-3.5 w-20 animate-pulse rounded-xs bg-code" />
-        </div>
-        <div class="h-7 w-24 animate-pulse rounded-sm bg-code" />
-      </div>
+      <WindowChromeBar
+        draggable={props.windowChrome?.draggable}
+        onDragStart={props.windowChrome?.onDragStart}
+        onContextMenu={props.windowChrome?.onContextMenu}
+        start={
+          <div class="flex items-center gap-4">
+            <div class="h-3.5 w-16 animate-pulse rounded-xs bg-code" />
+            <div class="h-3.5 w-24 animate-pulse rounded-xs bg-code" />
+            <div class="h-3.5 w-20 animate-pulse rounded-xs bg-code" />
+          </div>
+        }
+        actions={<div class="h-7 w-24 animate-pulse rounded-sm bg-code" />}
+        windowControls={
+          <WindowControlCluster
+            hasActions
+            onSwap={props.windowChrome?.onSwap}
+            onClose={props.windowChrome?.onClose}
+            closeLabel={props.windowChrome?.closeLabel}
+          />
+        }
+      />
       <div class="divide-y divide-line-subtle border-b border-line-subtle">
         <For each={[0, 1, 2]}>
           {() => (
@@ -333,7 +353,7 @@ export function AgentsStudioTopNav(props: {
   failedActivityCount: number;
   onSelectSection: (section: StudioSection) => void;
   onOpenCreateAgent: () => void;
-  onCloseWindow?: (() => void) | undefined;
+  windowChrome?: StudioWindowChrome | undefined;
 }) {
   const tabs = (): ReadonlyArray<{
     id: StudioSection;
@@ -359,62 +379,71 @@ export function AgentsStudioTopNav(props: {
     },
   ];
 
-  return (
-    <header class="flex h-11 flex-none items-center justify-between gap-3 border-b border-line-subtle bg-transparent px-5">
-      <nav
-        class="flex h-11 min-w-0 items-stretch gap-5 overflow-x-auto [scrollbar-width:none]"
-        aria-label="Agents Studio"
-      >
-        <For each={tabs()}>
-          {(item) => {
-            const active = () => props.section === item.id;
-            return (
-              <button
-                type="button"
-                aria-current={active() ? "page" : undefined}
-                class="relative -mb-px inline-flex flex-none cursor-pointer items-center gap-1.5 rounded-none border-0 bg-transparent px-0 text-xs font-medium text-ink-muted shadow-none transition-colors hover:text-ink aria-[current=page]:text-ink"
-                onClick={() => props.onSelectSection(item.id)}
-              >
-                <span>{item.label()}</span>
-                <Show when={item.count() > 0}>
-                  <span
-                    class={`font-mono text-[10.5px] tabular-nums ${
-                      item.danger ? "font-semibold text-danger" : "text-ink-faint"
-                    }`}
-                  >
-                    {item.count()}
-                  </span>
-                </Show>
-                <Show when={active()}>
-                  <span class="pointer-events-none absolute right-0 bottom-0 left-0 h-[1.5px] bg-ink" />
-                </Show>
-              </button>
-            );
-          }}
-        </For>
-      </nav>
+  const hasCreateAction = () => props.section === "agents";
 
-      <div class="flex flex-none items-center gap-2">
-        <Show when={props.section === "agents"}>
+  return (
+    <WindowChromeBar
+      draggable={props.windowChrome?.draggable}
+      onDragStart={props.windowChrome?.onDragStart}
+      onContextMenu={props.windowChrome?.onContextMenu}
+      start={
+        <>
+          <span
+            class="desktop-pane-icon inline-grid size-4 flex-none place-items-center text-ink-muted [&_svg]:size-[15px]"
+            aria-hidden="true"
+          >
+            <Icon name="agents" />
+          </span>
+          <nav
+            class="ms-1 flex h-[42px] min-w-0 items-stretch gap-4 overflow-x-auto [scrollbar-width:none]"
+            aria-label={t("desktop.agents")}
+          >
+            <For each={tabs()}>
+              {(item) => {
+                const active = () => props.section === item.id;
+                return (
+                  <button
+                    type="button"
+                    aria-current={active() ? "page" : undefined}
+                    class={WINDOW_HEADER_TAB_CLASS}
+                    onClick={() => props.onSelectSection(item.id)}
+                  >
+                    <span>{item.label()}</span>
+                    <Show when={item.count() > 0}>
+                      <span
+                        class={`font-mono text-[10.5px] tabular-nums ${
+                          item.danger ? "font-semibold text-danger" : "text-ink-faint"
+                        }`}
+                      >
+                        {item.count()}
+                      </span>
+                    </Show>
+                    <Show when={active()}>
+                      <span class={WINDOW_HEADER_TAB_INDICATOR_CLASS} />
+                    </Show>
+                  </button>
+                );
+              }}
+            </For>
+          </nav>
+        </>
+      }
+      actions={
+        <Show when={hasCreateAction()}>
           <Button variant="primary" size="sm" onClick={props.onOpenCreateAgent}>
             <Icon name="plus" />
             <span>{t("desktop.agentsNewAgent")}</span>
           </Button>
         </Show>
-        <Show when={props.onCloseWindow}>
-          {(close) => (
-            <button
-              type="button"
-              class="inline-grid size-7 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
-              aria-label={t("desktop.closeWindow")}
-              title={t("desktop.closeWindow")}
-              onClick={() => close()()}
-            >
-              <Icon name="close" />
-            </button>
-          )}
-        </Show>
-      </div>
-    </header>
+      }
+      windowControls={
+        <WindowControlCluster
+          hasActions={hasCreateAction()}
+          onSwap={props.windowChrome?.onSwap}
+          onClose={props.windowChrome?.onClose}
+          closeLabel={props.windowChrome?.closeLabel}
+        />
+      }
+    />
   );
 }

@@ -140,6 +140,18 @@ function InboxItemActions(props: {
   );
 }
 
+function localizeInboxText(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed === "Confirm proposed requirements") return t("common.inboxConfirmRequirements");
+  if (trimmed === "Answer the Agent’s question") return t("common.inboxAnswerQuestion");
+  if (trimmed === "Review the technical design") return t("common.inboxReviewDesign");
+  if (
+    trimmed === "Technical planning is complete. Review the design before approving implementation."
+  )
+    return t("common.inboxReviewDesignPreview");
+  return value;
+}
+
 function InboxListRow(props: {
   item: InboxItem;
   pending: boolean;
@@ -194,14 +206,17 @@ function InboxListRow(props: {
             </time>
           </span>
           <span class="inbox-preview line-clamp-2 [overflow-wrap:anywhere] max-w-[72ch] text-sm leading-[var(--leading-body)] text-ink-muted">
-            {props.item.preview.replace(/\[@([^\]]+)\]\(kabiro-person:[^)]+\)/g, "@$1")}
+            {localizeInboxText(props.item.preview).replace(
+              /\[@([^\]]+)\]\(kabiro-person:[^)]+\)/g,
+              "@$1",
+            )}
           </span>
           <span class="inbox-item-meta flex items-center gap-x-3 gap-y-1 min-w-0 text-xs leading-[var(--leading-body)] text-ink-muted tabular-nums max-[600px]:group-data-[needs-action=false]/item:min-h-11 max-[600px]:group-data-[needs-action=false]/item:pe-[calc(2*var(--touch-target)+var(--space-3))]">
             <span
               class="inbox-item-context flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-xs leading-[var(--leading-body)] text-ink-muted"
-              title={`${props.item.projectName} · ${props.item.title}`}
+              title={`${props.item.projectName} · ${localizeInboxText(props.item.title)}`}
             >
-              {props.item.projectName} · {props.item.title}
+              {props.item.projectName} · {localizeInboxText(props.item.title)}
             </span>
             <Show when={props.item.updates > 1}>
               <span class="flex-none whitespace-nowrap">

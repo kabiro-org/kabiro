@@ -155,13 +155,13 @@ export function DockProjectMenu(props: { desktop: DesktopContext }) {
                   <article
                     class={
                       signals.selectedProjectID() === project().id
-                        ? "project-row selected rounded-popover-item bg-input px-2.5 py-2 transition-colors duration-150 ease-standard hover:bg-accent"
-                        : "project-row rounded-popover-item px-2.5 py-2 transition-colors duration-150 ease-standard hover:bg-accent"
+                        ? "project-row selected rounded-menu-item bg-[color-mix(in_srgb,var(--material-accent)_72%,transparent)] px-2 py-1.5 text-river-deep transition-colors duration-150 ease-standard hover:bg-accent-strong"
+                        : "project-row rounded-menu-item px-2 py-1.5 transition-colors duration-150 ease-standard hover:bg-accent"
                     }
                   >
                     <button
                       type="button"
-                      class="project-choice flex w-full items-center justify-between bg-transparent text-left hover:bg-transparent"
+                      class="project-choice flex w-full items-center justify-between gap-2 bg-transparent text-left hover:bg-transparent"
                       data-popover-option
                       aria-current={
                         signals.selectedProjectID() === project().id ? "true" : undefined
@@ -174,9 +174,9 @@ export function DockProjectMenu(props: { desktop: DesktopContext }) {
                         workspaceActions.selectProject(project().id);
                       }}
                     >
-                      <span class="grid min-w-0 gap-1">
-                        <strong class="font-medium">{project().name}</strong>
-                        <small class="overflow-hidden text-ellipsis whitespace-nowrap normal-case">
+                      <span class="grid min-w-0 gap-0.5">
+                        <strong class="text-sm font-medium text-ink">{project().name}</strong>
+                        <small class="overflow-hidden text-ellipsis whitespace-nowrap text-xs font-normal text-ink-faint normal-case">
                           {project().slug}
                         </small>
                       </span>
@@ -187,7 +187,12 @@ export function DockProjectMenu(props: { desktop: DesktopContext }) {
                           </span>
                         </Show>
                         <Show when={signals.selectedProjectID() === project().id}>
-                          <span class="selection-dot block size-[0.35rem] rounded-full bg-river shadow-selection-ring" />
+                          <span
+                            class="inline-grid size-3.5 flex-none place-items-center text-river-deep [&_svg]:size-[13px]"
+                            aria-hidden="true"
+                          >
+                            <Icon name="check" />
+                          </span>
                         </Show>
                       </span>
                     </button>

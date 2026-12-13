@@ -44,14 +44,11 @@ export interface SplitLayout {
   readonly defaultRatio: number;
 }
 
-const PROJECT_TITLE_SPACES = {
-  board: { plain: "desktop.home", withProject: "desktop.homeProjectTitle" },
-  agents: { plain: "desktop.agents", withProject: "desktop.agentsProjectTitle" },
-  system: { plain: "common.system", withProject: "desktop.systemProjectTitle" },
-  wiki: { plain: "common.wiki", withProject: "desktop.wikiProjectTitle" },
-} as const;
-
 const STATIC_SPACE_LABELS = {
+  board: "desktop.home",
+  agents: "desktop.agents",
+  system: "common.system",
+  wiki: "common.wiki",
   "my-ide": "desktop.ide",
   "live-app": "common.preview",
   "epic-proposal": "desktop.epicProposal",
@@ -65,17 +62,10 @@ export function desktopSpaceLabel(
   options?: {
     ticketRef?: string | undefined;
     draftTitle?: string | undefined;
-    projectName?: string | undefined;
-    includeProject?: boolean | undefined;
   },
 ): string {
   if (space === "ticket") return options?.ticketRef || t("desktop.ticket");
   if (space === "ticket-draft") return options?.draftTitle?.trim() || t("common.newTicket");
-  if (space in PROJECT_TITLE_SPACES) {
-    const entry = PROJECT_TITLE_SPACES[space as keyof typeof PROJECT_TITLE_SPACES];
-    const project = options?.includeProject ? options.projectName : undefined;
-    return project ? t(entry.withProject, { project }) : t(entry.plain);
-  }
   return t(STATIC_SPACE_LABELS[space as keyof typeof STATIC_SPACE_LABELS]);
 }
 

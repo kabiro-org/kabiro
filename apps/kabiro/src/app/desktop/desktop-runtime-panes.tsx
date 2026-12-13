@@ -119,7 +119,6 @@ function RuntimePaneShell(props: {
   mounted: boolean;
   title: string;
   pickerAriaLabel: string;
-  pickerSubMenuAriaLabel?: string | undefined;
   options: readonly RuntimeContextOption[];
   selectedID: string;
   fallbackLabel: string | undefined;
@@ -148,11 +147,10 @@ function RuntimePaneShell(props: {
         slot={props.slot}
         icon={props.slot}
         title={props.title}
-        leading={
+        context={
           <Show when={props.options.length > 0}>
             <RuntimeContextPicker
               ariaLabel={props.pickerAriaLabel}
-              subMenuAriaLabel={props.pickerSubMenuAriaLabel}
               options={props.options}
               selectedID={props.selectedID}
               fallbackLabel={props.fallbackLabel}
@@ -164,6 +162,7 @@ function RuntimePaneShell(props: {
         actions={
           <ExternalLinkAction href={props.externalURL} ariaLabel={props.externalAriaLabel} />
         }
+        hasActions={Boolean(props.externalURL)}
         split={props.isSplit}
         draggable={props.isSplit}
         onSwap={props.isSplit ? props.onSwap : undefined}
@@ -511,10 +510,6 @@ export function DesktopRuntimePanes(props: {
     const target = agentState.ideTargets().find((candidate) => candidate.id === targetID);
     if (!target) return;
     void openPinnedIDETarget(target);
-    if (target.changeId) {
-      const change = signals.changes().find((candidate) => candidate.id === target.changeId);
-      if (change) workspaceActions.selectTicket(change.ticketId);
-    }
   }
 
   function selectPreviewTarget(targetID: string) {
@@ -631,7 +626,6 @@ export function DesktopRuntimePanes(props: {
         mounted={previewMount.mounted()}
         title={t("common.preview")}
         pickerAriaLabel={t("desktop.previewContextAria")}
-        pickerSubMenuAriaLabel={t("desktop.previewAppsAria")}
         options={previewContextOptions()}
         selectedID={selectedPreviewTargetID()}
         fallbackLabel={stripPaneLabelPrefix(

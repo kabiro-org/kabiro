@@ -9,7 +9,9 @@ import { createChangeEffect } from "../realtime/reads";
 import { Button } from "../ui/button";
 import { Icon, type IconName } from "../ui/icon";
 import { Toggle, ToggleGroup } from "../ui/tabs";
+import { WindowChromeBar, WindowControlCluster } from "../ui/workspace-chrome";
 import {
+  type ChatTarget,
   clampSplitRatio,
   MIN_SPLIT_PANE_PX,
   SPLIT_DIVIDER_PX,
@@ -22,8 +24,10 @@ export interface WindowHeaderProps {
   icon?: IconName | undefined;
   title: string;
   subtitle?: string | undefined;
-  leading?: JSX.Element;
+  /** Optional breadcrumb context switcher rendered after the title with a subtle `/` separator. */
+  context?: JSX.Element;
   actions?: JSX.Element;
+  hasActions?: boolean | undefined;
   split?: boolean | undefined;
   draggable?: boolean | undefined;
   onSwap?: (() => void) | undefined;
@@ -33,96 +37,64 @@ export interface WindowHeaderProps {
 }
 
 /**
- * Universal draggable frosted-glass window titlebar shared across every OS window
+ * Universal draggable frosted-glass window titlebar shared across OS windows
  * (Board, Ticket, Wiki, IDE, Preview, Settings, Trash).
  */
 export function WindowHeader(props: WindowHeaderProps) {
   const canDrag = () => Boolean(props.split) && props.draggable !== false;
   return (
-    /* biome-ignore lint/a11y/noStaticElementInteractions: Window titlebar acts as a drag handle and context menu target; Swap and Close buttons provide keyboard parity. */
-    <header
-      class="desktop-pane-header flex h-[42px] min-h-[42px] flex-none items-center justify-between gap-2 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_52%,transparent)] px-3 data-[draggable-header=true]:cursor-grab data-[draggable-header=true]:active:cursor-grabbing pointer-coarse:h-auto pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:py-0.5"
-      data-draggable-header={canDrag() ? "true" : "false"}
-      draggable={canDrag() ? "true" : "false"}
-      onDragStart={(event) => {
-        if (!canDrag()) return;
-        if (
-          event.target instanceof HTMLElement &&
-          event.target.closest("button, a, select, input, textarea")
-        ) {
-          event.preventDefault();
-          return;
-        }
-        writeDockDragPayload(event, { kind: "pane", slot: props.slot });
-      }}
-      onContextMenu={(event) => props.onContextMenu?.(event)}
-    >
-      <div class="desktop-pane-header-start flex min-w-0 items-center gap-1.5">
-        <Show when={props.icon}>
-          {(icon) => (
-            <span
-              class="desktop-pane-icon order-0 inline-grid size-4 flex-none place-items-center text-ink-muted [&_svg]:size-[15px]"
-              aria-hidden="true"
-            >
-              <Icon name={icon()} />
-            </span>
-          )}
-        </Show>
-        <Show when={props.leading}>{props.leading}</Show>
-        <div class="desktop-pane-title-group order-1 flex min-w-0 items-baseline gap-2">
-          <strong
-            class="desktop-pane-title min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-sm font-semibold text-ink"
-            title={props.title}
-          >
-            {props.title}
-          </strong>
-          <Show when={props.subtitle}>
-            {(subtitle) => (
+    <WindowChromeBar
+      draggable={canDrag()}
+      onDragStart={(event) => writeDockDragPayload(event, { kind: "pane", slot: props.slot })}
+      onContextMenu={props.onContextMenu}
+      start={
+        <>
+          <Show when={props.icon}>
+            {(icon) => (
               <span
-                class="desktop-pane-subtitle min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-xs text-ink-muted"
-                title={subtitle()}
+                class="desktop-pane-icon inline-grid size-4 flex-none place-items-center text-ink-muted [&_svg]:size-[15px]"
+                aria-hidden="true"
               >
-                {subtitle()}
+                <Icon name={icon()} />
               </span>
             )}
           </Show>
-        </div>
-      </div>
-
-      <div class="desktop-pane-header-actions flex flex-none items-center gap-1.5">
-        {props.actions}
-        <Show when={props.split && props.onSwap}>
-          {(onSwap) => (
-            <Button
-              variant="icon"
-              size="sm"
-              class="window-swap-button rounded-pill"
-              aria-label={t("desktop.swapLeftRight")}
-              data-tip={t("desktop.swapLeftRight")}
-              data-tip-speed="quick"
-              onClick={() => onSwap()()}
+          <div class="desktop-pane-title-group flex min-w-0 items-baseline gap-2">
+            <strong
+              class="desktop-pane-title min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-sm font-semibold text-ink"
+              title={props.title}
             >
-              <span aria-hidden="true" class="text-[13px] leading-none font-medium">
-                ⇄
-              </span>
-            </Button>
-          )}
-        </Show>
-        <Show when={Boolean(props.onClose)}>
-          <Button
-            variant="icon"
-            size="sm"
-            class="window-close-button rounded-pill"
-            aria-label={props.closeLabel ?? t("desktop.closeTarget", { title: props.title })}
-            data-tip={props.closeLabel ?? t("common.close")}
-            data-tip-speed="quick"
-            onClick={() => props.onClose?.()}
-          >
-            <Icon name="close" />
-          </Button>
-        </Show>
-      </div>
-    </header>
+              {props.title}
+            </strong>
+            <Show when={props.subtitle}>
+              {(subtitle) => (
+                <span
+                  class="desktop-pane-subtitle min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-xs text-ink-muted"
+                  title={subtitle()}
+                >
+                  {subtitle()}
+                </span>
+              )}
+            </Show>
+          </div>
+          <Show when={props.context}>
+            <span class="flex-none text-xs text-ink-faint/60 select-none" aria-hidden="true">
+              /
+            </span>
+            {props.context}
+          </Show>
+        </>
+      }
+      actions={props.actions}
+      windowControls={
+        <WindowControlCluster
+          hasActions={props.hasActions ?? Boolean(props.actions)}
+          onSwap={props.split && props.onSwap ? props.onSwap : undefined}
+          onClose={props.onClose}
+          closeLabel={props.closeLabel ?? t("desktop.closeTarget", { title: props.title })}
+        />
+      }
+    />
   );
 }
 
@@ -413,8 +385,99 @@ export function resolveFlatCodingThreads(input: FlatCodingThreadsInput): FlatCod
   return entries;
 }
 
+export interface ChatHeaderIdentityInput {
+  readonly target: ChatTarget;
+  readonly companionVisible: boolean;
+  readonly sessionTitle?: string | null | undefined;
+  readonly branch?: string | null | undefined;
+  readonly ticketRef?: string | undefined;
+  readonly ticketTitle?: string | undefined;
+  readonly ticketImplementationSelected?: boolean | undefined;
+}
+
+export interface ChatHeaderIdentity {
+  readonly icon: IconName;
+  readonly ref?: string | undefined;
+  readonly title: string;
+  readonly subtitle?: string | undefined;
+  readonly subtitleMono?: boolean | undefined;
+}
+
+/**
+ * Resolves a context-aware Chat header identity so the Chat pane never mirrors
+ * the icon & title of an already-visible companion workspace (e.g. IDE + IDE Chat,
+ * Agents Studio + Agents Chat, System Studio + System Chat, or Ticket + Ticket Chat).
+ */
+export function resolveChatHeaderIdentity(input: ChatHeaderIdentityInput): ChatHeaderIdentity {
+  if (input.target.kind === "orchestrator") {
+    return {
+      icon: "agent",
+      title: t("desktop.orchestrator"),
+    };
+  }
+
+  if (input.target.kind === "coding") {
+    const spaceLabel = spaceLabelFor(input.target.space);
+    const rawSessionTitle = input.sessionTitle?.trim();
+    const meaningfulTitle =
+      rawSessionTitle && rawSessionTitle.toLowerCase() !== spaceLabel.toLowerCase()
+        ? rawSessionTitle
+        : undefined;
+    const branch = input.branch?.trim() || undefined;
+
+    if (meaningfulTitle) {
+      if (input.companionVisible) {
+        return {
+          icon: "agent",
+          title: meaningfulTitle,
+          subtitle: branch,
+          subtitleMono: Boolean(branch),
+        };
+      }
+      return {
+        icon: "agent",
+        title: meaningfulTitle,
+        subtitle: branch ? `${spaceLabel} · ${branch}` : spaceLabel,
+      };
+    }
+
+    if (input.companionVisible) {
+      return {
+        icon: "agent",
+        title: t("desktop.workspaceNewSession"),
+        subtitle: branch,
+        subtitleMono: Boolean(branch),
+      };
+    }
+
+    return {
+      icon: "agent",
+      title: t("desktop.spaceChatTitle", { space: spaceLabel }),
+      subtitle: branch ?? t("desktop.liveWorkspace"),
+      subtitleMono: Boolean(branch),
+    };
+  }
+
+  const roleTitle = input.ticketImplementationSelected
+    ? t("desktop.codingAgent")
+    : t("desktop.ticketChat");
+  if (input.companionVisible) {
+    return {
+      icon: "agent",
+      title: roleTitle,
+    };
+  }
+  const ticketTitle = input.ticketTitle?.trim() || undefined;
+  return {
+    icon: "agent",
+    ref: input.ticketRef,
+    title: ticketTitle ?? roleTitle,
+    subtitle: ticketTitle && input.ticketImplementationSelected ? roleTitle : undefined,
+  };
+}
+
 export const THREAD_ROW_CLASS =
-  "chat-thread-row flex-auto flex items-center gap-2 min-w-0 py-1.5 px-2 rounded-popover-item text-ink text-left cursor-pointer data-[active=true]:bg-river-soft data-[active=true]:border-line-accent";
+  "chat-thread-row flex-auto flex items-center gap-2 min-w-0 py-1.5 px-2 rounded-menu-item text-ink text-left cursor-pointer hover:bg-accent data-[active=true]:bg-[color-mix(in_srgb,var(--material-accent)_72%,transparent)] data-[active=true]:text-river-deep";
 
 export const THREAD_META_CLASS =
   "chat-thread-meta flex flex-col gap-0.5 min-w-0 flex-auto text-left [&>strong]:flex [&>strong]:items-center [&>strong]:gap-1.5 [&>strong]:min-w-0 [&>strong]:text-sm [&>strong]:font-medium [&>strong]:text-ink [&>strong>span:last-child]:truncate [&>small]:truncate [&>small]:text-xs [&>small]:text-ink-faint [&>small]:font-normal [&>small]:normal-case [&>small]:tracking-normal";
@@ -439,7 +502,7 @@ export function SpaceRowButton(props: {
       onClick={props.onClick}
     >
       <span
-        class={`chat-thread-icon inline-grid place-items-center flex-none ${props.iconClass} [&_svg]:size-[14px]`}
+        class={`chat-thread-icon inline-grid size-4 place-items-center flex-none ${props.iconClass} [&_svg]:size-[14px]`}
         aria-hidden="true"
       >
         <Icon name={props.icon} />
@@ -451,7 +514,7 @@ export function SpaceRowButton(props: {
       <Show when={props.trailing}>{props.trailing}</Show>
       <Show when={props.showCheck ?? props.active}>
         <span
-          class="chat-thread-check ms-auto text-river-deep [&_svg]:size-[14px]"
+          class="chat-thread-check ms-auto inline-grid size-3.5 flex-none place-items-center text-river-deep [&_svg]:size-[13px]"
           aria-hidden="true"
         >
           <Icon name="check" />

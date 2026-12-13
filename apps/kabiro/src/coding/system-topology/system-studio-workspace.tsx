@@ -4,7 +4,12 @@ import type { SystemTopologySnapshot } from "#domain/system-topology-discovery";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect, createLiveQuery, type LiveQuery } from "../../app/realtime/reads";
 import { Icon, type IconName } from "../../app/ui/icon";
-import { KeepMounted } from "../../app/ui/workspace-chrome";
+import {
+  KeepMounted,
+  type StudioWindowChrome,
+  WINDOW_HEADER_TAB_CLASS,
+  WINDOW_HEADER_TAB_INDICATOR_CLASS,
+} from "../../app/ui/workspace-chrome";
 import { getProjectSystemTopology } from "../../platform/server-functions/coding";
 import { serverCall } from "../../platform/server-functions/result";
 import { SystemCanvasWorkspace, type SystemStudioTab } from "./system-canvas-workspace";
@@ -33,7 +38,7 @@ export type SystemStudioWorkspaceProps = {
   onOpenAgents?: ((target?: { kind: "agent" | "workflow"; id: string }) => void) | undefined;
   onOpenTicket?: ((ticketID: string, projectID?: string) => void) | undefined;
   onBuildWithOrchestrator?: ((input: { title: string; prompt: string }) => void) | undefined;
-  onCloseWindow?: (() => void) | undefined;
+  windowChrome?: StudioWindowChrome | undefined;
 };
 
 const TABS: ReadonlyArray<{
@@ -96,45 +101,59 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
   }
 
   const renderTabBar = () => (
-    <nav
-      aria-label={t("desktop.systemNavAria")}
-      class={`flex h-11 min-w-0 items-stretch overflow-x-auto [scrollbar-width:none] ${
-        props.orchestratorOpen ? "gap-3.5" : "gap-5"
-      }`}
-    >
-      <For each={TABS}>
-        {(tab) => {
-          const active = () => activeTab() === tab.id;
-          const badge = () => tabBadge(tab.id);
-          return (
-            <button
-              type="button"
-              aria-current={active() ? "page" : undefined}
-              data-active={active() ? "true" : "false"}
-              class="relative -mb-px inline-flex flex-none cursor-pointer items-center gap-1.5 rounded-none border-0 bg-transparent px-0 text-xs font-medium text-ink-muted shadow-none transition-colors hover:text-ink aria-[current=page]:text-ink [&_svg]:size-3.5"
-              onClick={() => setActiveTab(tab.id)}
-            >
-              <Icon name={tab.icon} />
-              <span>{t(tab.labelKey)}</span>
-              <Show when={badge()}>
-                {(b) => (
-                  <span
-                    class={`font-mono text-[10.5px] tabular-nums ${
-                      b().danger ? "font-semibold text-danger" : "text-ink-faint"
-                    }`}
-                  >
-                    {b().count}
-                  </span>
-                )}
-              </Show>
-              <Show when={active()}>
-                <span class="pointer-events-none absolute right-0 bottom-0 left-0 h-[1.5px] bg-ink" />
-              </Show>
-            </button>
-          );
-        }}
-      </For>
-    </nav>
+    <div class="flex min-w-0 items-center gap-2">
+      <span class="inline-flex flex-none items-center gap-1.5">
+        <span
+          class="desktop-pane-icon inline-grid size-4 flex-none place-items-center text-ink-muted [&_svg]:size-[15px]"
+          aria-hidden="true"
+        >
+          <Icon name="system" />
+        </span>
+        <strong class="hidden text-sm font-semibold text-ink sm:inline">
+          {t("common.system")}
+        </strong>
+      </span>
+      <span class="hidden h-3.5 w-px flex-none bg-line-subtle sm:inline-block" aria-hidden="true" />
+      <nav
+        aria-label={t("desktop.systemNavAria")}
+        class={`flex h-[42px] min-w-0 items-stretch overflow-x-auto [scrollbar-width:none] ${
+          props.orchestratorOpen ? "gap-3.5" : "gap-4"
+        }`}
+      >
+        <For each={TABS}>
+          {(tab) => {
+            const active = () => activeTab() === tab.id;
+            const badge = () => tabBadge(tab.id);
+            return (
+              <button
+                type="button"
+                aria-current={active() ? "page" : undefined}
+                data-active={active() ? "true" : "false"}
+                class={WINDOW_HEADER_TAB_CLASS}
+                onClick={() => setActiveTab(tab.id)}
+              >
+                <Icon name={tab.icon} />
+                <span>{t(tab.labelKey)}</span>
+                <Show when={badge()}>
+                  {(b) => (
+                    <span
+                      class={`font-mono text-[10.5px] tabular-nums ${
+                        b().danger ? "font-semibold text-danger" : "text-ink-faint"
+                      }`}
+                    >
+                      {b().count}
+                    </span>
+                  )}
+                </Show>
+                <Show when={active()}>
+                  <span class={WINDOW_HEADER_TAB_INDICATOR_CLASS} />
+                </Show>
+              </button>
+            );
+          }}
+        </For>
+      </nav>
+    </div>
   );
 
   return (
@@ -162,7 +181,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
           onOpenSettings={props.onOpenSettings}
           onOpenAgents={props.onOpenAgents}
           onOpenTicket={(ticketID) => props.onOpenTicket?.(ticketID, props.projectID)}
-          onCloseWindow={props.onCloseWindow}
+          windowChrome={props.windowChrome}
         />
       </KeepMounted>
 
@@ -178,7 +197,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
           sharedTopology={topology()}
           onRefresh={() => refresh()}
           onOpenSignals={() => setActiveTab("signals")}
-          onCloseWindow={props.onCloseWindow}
+          windowChrome={props.windowChrome}
         />
       </KeepMounted>
 
@@ -196,7 +215,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
           onOpenStudioOrchestrator={props.onOpenStudioOrchestrator}
           onOpenMCP={() => props.onOpenSettings?.()}
           onOpenTicket={(ticketID, projectID) => props.onOpenTicket?.(ticketID, projectID)}
-          onCloseWindow={props.onCloseWindow}
+          windowChrome={props.windowChrome}
         />
       </KeepMounted>
     </div>

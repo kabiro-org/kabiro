@@ -692,17 +692,17 @@ describe("desktop-space-state and workspace provider", () => {
   });
 
   test.each([
-    ["agents", "document", "Agents", "Alpha · Agents"],
-    ["system", "document", "System", "Alpha · System"],
-    ["ticket-draft", "document", "My Draft", "My Draft"],
-    ["ticket", "document", "TCK-111111", "TCK-111111"],
-    ["wiki", "document", "Wiki", "Wiki · Alpha"],
-    ["board", "board", "Home", "Home · Alpha"],
-    ["my-ide", "ide", "IDE", "IDE"],
-    ["live-app", "preview", "Preview", "Preview"],
+    ["agents", "document", "Agents"],
+    ["system", "document", "System"],
+    ["ticket-draft", "document", "My Draft"],
+    ["ticket", "document", "TCK-111111"],
+    ["wiki", "document", "Wiki"],
+    ["board", "board", "Home"],
+    ["my-ide", "ide", "IDE"],
+    ["live-app", "preview", "Preview"],
   ] as const)(
     "canonical chat pane (closed | docked | expanded) and desktopSpaceLabel stay orthogonal for %s stage",
-    (space, stageSlot, expectedStageLabel, expectedProjectTitle) => {
+    (space, stageSlot, expectedStageLabel) => {
       const base = openStageSpace(createInitialDesktopLayout(), stageSlot, space !== "board");
       expect(resolvePaneLayout(base, space)).toMatchObject({
         split: false,
@@ -723,14 +723,6 @@ describe("desktop-space-state and workspace provider", () => {
       expect(desktopSpaceLabel(space, { ticketRef: "TCK-111111", draftTitle: "My Draft" })).toBe(
         expectedStageLabel,
       );
-      expect(
-        desktopSpaceLabel(space, {
-          ticketRef: "TCK-111111",
-          draftTitle: "My Draft",
-          projectName: "Alpha",
-          includeProject: true,
-        }),
-      ).toBe(expectedProjectTitle);
     },
   );
 
@@ -1810,6 +1802,92 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
     [keyEvt("Enter", { shiftKey: true }), false],
   ] as const;
 
+  const chatHeaderCases = [
+    [
+      "orchestrator default",
+      { target: { kind: "orchestrator" }, companionVisible: false },
+      { icon: "agent", title: "Orchestrator" },
+    ],
+    [
+      "IDE chat beside open IDE avoids duplicate IDE title on fresh session",
+      { target: { kind: "coding", space: "ide" }, companionVisible: true, branch: "main" },
+      { icon: "agent", title: "New session", subtitle: "main", subtitleMono: true },
+    ],
+    [
+      "IDE chat beside open IDE shows active session title + branch without repeating IDE",
+      {
+        target: { kind: "coding", space: "ide" },
+        companionVisible: true,
+        sessionTitle: "Fix header layout",
+        branch: "feat/headers",
+      },
+      { icon: "agent", title: "Fix header layout", subtitle: "feat/headers", subtitleMono: true },
+    ],
+    [
+      "IDE chat ignores generic session title matching the space label",
+      {
+        target: { kind: "coding", space: "ide" },
+        companionVisible: true,
+        sessionTitle: "IDE",
+        branch: "main",
+      },
+      { icon: "agent", title: "New session", subtitle: "main", subtitleMono: true },
+    ],
+    [
+      "IDE chat without IDE pane beside it includes IDE context",
+      { target: { kind: "coding", space: "ide" }, companionVisible: false, branch: "main" },
+      { icon: "agent", title: "IDE chat", subtitle: "main", subtitleMono: true },
+    ],
+    [
+      "titled Agents chat without Agents pane shows space + branch subtitle",
+      {
+        target: { kind: "coding", space: "agents" },
+        companionVisible: false,
+        sessionTitle: "Add support agent",
+        branch: "main",
+      },
+      { icon: "agent", title: "Add support agent", subtitle: "Agents · main" },
+    ],
+    [
+      "ticket chat beside same open ticket avoids repeating ticket ref",
+      {
+        target: { kind: "ticket", ticketID: "t1" },
+        companionVisible: true,
+        ticketRef: "TCK-111111",
+        ticketTitle: "Unify window headers",
+        ticketImplementationSelected: false,
+      },
+      { icon: "agent", title: "Ticket chat" },
+    ],
+    [
+      "ticket coding agent beside same open ticket shows Coding Agent role",
+      {
+        target: { kind: "ticket", ticketID: "t1" },
+        companionVisible: true,
+        ticketRef: "TCK-111111",
+        ticketTitle: "Unify window headers",
+        ticketImplementationSelected: true,
+      },
+      { icon: "agent", title: "Coding Agent" },
+    ],
+    [
+      "ticket chat without open ticket pane shows ref and title",
+      {
+        target: { kind: "ticket", ticketID: "t1" },
+        companionVisible: false,
+        ticketRef: "TCK-111111",
+        ticketTitle: "Unify window headers",
+        ticketImplementationSelected: true,
+      },
+      {
+        icon: "agent",
+        ref: "TCK-111111",
+        title: "Unify window headers",
+        subtitle: "Coding Agent",
+      },
+    ],
+  ] as const;
+
   type EvaluatedBundle = {
     flat: Array<
       Array<{
@@ -1823,6 +1901,13 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
     text: boolean[];
     modes: string[];
     shortcuts: boolean[];
+    chatHeaders: Array<{
+      readonly icon: string;
+      readonly ref?: string | undefined;
+      readonly title: string;
+      readonly subtitle?: string | undefined;
+      readonly subtitleMono?: boolean | undefined;
+    }>;
   };
 
   let evaluated: Promise<EvaluatedBundle> | undefined;
@@ -1833,6 +1918,7 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
         textInputs: switcherTextCases.map(([query, fields]) => ({ query, fields })),
         modeInputs: modeCases.map(([current]) => current),
         shortcutInputs: shortcutCases.map(([event]) => event),
+        chatHeaderInputs: chatHeaderCases.map(([, input]) => input),
       });
       const moduleURL = new URL("./window-header.tsx", import.meta.url).pathname;
       evaluated = runBrowserEval(
@@ -1848,6 +1934,7 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
           text: input.textInputs.map((item) => mod.matchesSwitcherText(item.query, ...item.fields)),
           modes: input.modeInputs.map((mode) => mod.toggleCodingMode(mode)),
           shortcuts: input.shortcutInputs.map((event) => mod.isCodingModeShortcut(event)),
+          chatHeaders: input.chatHeaderInputs.map((item) => mod.resolveChatHeaderIdentity(item)),
         };
         process.stdout.write(JSON.stringify(out));
         `,
@@ -1883,6 +1970,12 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
       expect((await loadEvaluated()).shortcuts[index]).toBe(expected);
     },
   );
+
+  test.each(
+    chatHeaderCases.map(([label, _input, expected], index) => [label, index, expected] as const),
+  )("resolveChatHeaderIdentity: %s", async (_label, index, expected) => {
+    expect((await loadEvaluated()).chatHeaders[index]).toEqual(expected);
+  });
 });
 
 describe("desktop localStorage persistence", () => {

@@ -70,6 +70,7 @@ export interface PersonalCodingHeaderControls {
   readonly space: () => PersonalCodingSpace;
   readonly sessions: () => readonly PersonalCodingSessionSummary[];
   readonly activeSessionId: () => string | null | undefined;
+  readonly sessionTitle: () => string | null | undefined;
   readonly branch: () => string | null | undefined;
   readonly activeToolLabel: () => string | undefined;
   readonly sessionFailed: () => boolean;
@@ -552,6 +553,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     space,
     sessions,
     activeSessionId: () => view()?.sessionId,
+    sessionTitle: () => view()?.sessionTitle,
     branch: () => view()?.branch,
     activeToolLabel,
     sessionFailed: () => view()?.state === "failed",

@@ -8,6 +8,11 @@ import type {
 import { formatTime, t } from "../../app/i18n/client";
 import { PaneBoundary } from "../../app/ui/feedback";
 import { Icon } from "../../app/ui/icon";
+import {
+  type StudioWindowChrome,
+  WindowChromeBar,
+  WindowControlCluster,
+} from "../../app/ui/workspace-chrome";
 import type { StudioOrchestratorHandoff } from "./system-studio-workspace";
 
 const MonitoringSettings = lazy(() =>
@@ -75,7 +80,7 @@ export function SystemReleasesPanel(props: {
   sharedTopology: SystemTopologySnapshot | null;
   onRefresh: () => Promise<void> | void;
   onOpenSignals?: (() => void) | undefined;
-  onCloseWindow?: (() => void) | undefined;
+  windowChrome?: StudioWindowChrome | undefined;
 }) {
   const envGroups = createMemo(() => groupObservedByEnvironment(props.sharedTopology));
 
@@ -86,43 +91,41 @@ export function SystemReleasesPanel(props: {
 
   return (
     <div class="flex h-full min-h-0 flex-col bg-transparent text-ink">
-      <header class="flex h-11 flex-none items-center justify-between gap-3 border-b border-line-subtle px-5">
-        <div class="flex min-w-0 items-center gap-2.5">
+      <WindowChromeBar
+        draggable={props.windowChrome?.draggable}
+        onDragStart={props.windowChrome?.onDragStart}
+        onContextMenu={props.windowChrome?.onContextMenu}
+        start={
           <Show
             when={props.headerNav}
             fallback={
-              <h1 class="m-0 flex-none font-sans text-[13px] font-semibold tracking-[var(--tracking-tight)] text-ink">
+              <h1 class="m-0 flex-none font-sans text-sm font-semibold tracking-[var(--tracking-tight)] text-ink">
                 {t("common.releases")}
               </h1>
             }
           >
             {props.headerNav}
           </Show>
-        </div>
-        <div class="flex flex-none items-center gap-1.5">
+        }
+        actions={
           <button
             type="button"
-            class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-[6px] border-0 bg-transparent px-2 text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+            class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent px-2 text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink [&_svg]:size-3.5"
             onClick={() => void refresh()}
           >
             <Icon name="refresh" />
             <span>{t("desktop.systemRefresh")}</span>
           </button>
-          <Show when={props.onCloseWindow}>
-            {(close) => (
-              <button
-                type="button"
-                class="inline-grid size-7 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
-                aria-label={t("desktop.closeWindow")}
-                title={t("desktop.closeWindow")}
-                onClick={() => close()()}
-              >
-                <Icon name="close" />
-              </button>
-            )}
-          </Show>
-        </div>
-      </header>
+        }
+        windowControls={
+          <WindowControlCluster
+            hasActions
+            onSwap={props.windowChrome?.onSwap}
+            onClose={props.windowChrome?.onClose}
+            closeLabel={props.windowChrome?.closeLabel}
+          />
+        }
+      />
 
       <div class="min-h-0 flex-1 overflow-y-auto">
         <div class="grid w-full">
@@ -212,7 +215,7 @@ export function SystemSignalsPanel(props: {
   onOpenStudioOrchestrator?: ((handoff: StudioOrchestratorHandoff) => void) | undefined;
   onOpenMCP: () => void;
   onOpenTicket?: ((ticketID: string, projectID: string) => void) | undefined;
-  onCloseWindow?: (() => void) | undefined;
+  windowChrome?: StudioWindowChrome | undefined;
 }) {
   const incidents = createMemo(() => props.sharedIncidents ?? []);
 
@@ -222,7 +225,7 @@ export function SystemSignalsPanel(props: {
         active={props.active}
         embedded
         headerNav={props.headerNav}
-        onCloseWindow={props.onCloseWindow}
+        windowChrome={props.windowChrome}
         project={{ id: props.projectID, name: props.projectName }}
         onOpenMCP={props.onOpenMCP}
         onOpenTicket={props.onOpenTicket}

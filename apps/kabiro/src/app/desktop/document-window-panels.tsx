@@ -10,7 +10,7 @@ import {
 import { serverCall } from "../../platform/server-functions/result";
 import { ensureI18nNamespaces, t } from "../i18n/client";
 import { PaneBoundary } from "../ui/feedback";
-import { KeepMounted } from "../ui/workspace-chrome";
+import { KeepMounted, type StudioWindowChrome } from "../ui/workspace-chrome";
 import { resolveLocalConnectContext } from "./desktop-modals";
 import { latestAgentToolActivity } from "./kabiro-agent-state";
 import { type DesktopContext, useDesktopWorkspace } from "./kabiro-view-models";
@@ -146,7 +146,9 @@ function latestBuildActivity(desktop: DesktopContext, ticketID: string): string 
   return latestAgentToolActivity(desktop.agentState.agent().messages);
 }
 
-export function DocumentWindowPanels(props: { onCloseWindow?: (() => void) | undefined }) {
+export function DocumentWindowPanels(props: {
+  studioWindowChrome?: StudioWindowChrome | undefined;
+}) {
   const desktop = useDesktopWorkspace();
   const {
     bootstrap,
@@ -478,7 +480,7 @@ export function DocumentWindowPanels(props: { onCloseWindow?: (() => void) | und
               signals.chatTarget().kind === "coding" &&
               (signals.chatTarget() as { space?: string }).space === "system"
             }
-            onCloseWindow={props.onCloseWindow}
+            windowChrome={props.studioWindowChrome}
             onFocusForOrchestrator={(focus) => studio.setActiveStudioFocus(focus)}
             onOpenStudioOrchestrator={(input) => void derived.openStudioOrchestrator(input)}
             onBuildWithOrchestrator={(input) =>
@@ -593,7 +595,7 @@ export function DocumentWindowPanels(props: { onCloseWindow?: (() => void) | und
               (signals.chatTarget() as { space?: string }).space === "agents"
             }
             personalWorkspaceID={derived.personalWorkspaceID()}
-            onCloseWindow={props.onCloseWindow}
+            windowChrome={props.studioWindowChrome}
             onOpenTicket={(ticketID) => workspaceActions.selectTicket(ticketID)}
             onBuildWithOrchestrator={(input) =>
               void derived.openStudioOrchestrator({

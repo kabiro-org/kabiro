@@ -12,6 +12,11 @@ import {
 } from "../../app/ui/settings-controls";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { WorkspaceActionBar } from "../../app/ui/workspace-actions";
+import {
+  type StudioWindowChrome,
+  WindowChromeBar,
+  WindowControlCluster,
+} from "../../app/ui/workspace-chrome";
 import { MonitoringHookList } from "./settings-hook-list";
 import { createMonitoringSettingsState, type MonitoringSettingsState } from "./settings-state";
 import type { MonitoringScreen } from "./settings-types";
@@ -347,7 +352,7 @@ export function MonitoringSettings(props: {
   active: boolean;
   embedded?: boolean | undefined;
   headerNav?: JSX.Element | undefined;
-  onCloseWindow?: (() => void) | undefined;
+  windowChrome?: StudioWindowChrome | undefined;
   topContent?: JSX.Element | undefined;
   footer?: ((projectID: string) => JSX.Element) | undefined;
   project: { id: string; name: string } | undefined;
@@ -381,34 +386,34 @@ export function MonitoringSettings(props: {
       aria-busy={state.loading() || state.running() ? "true" : "false"}
     >
       <Show when={props.embedded}>
-        <header class="flex h-11 flex-none items-center justify-between gap-3 border-b border-line-subtle px-5">
-          <div class="flex min-w-0 items-center gap-2.5">
-            {props.headerNav}
-            <h2 class="sr-only">{t("common.inputsAndPublishing")}</h2>
-          </div>
-          <div class="flex flex-none items-center gap-1.5">
+        <WindowChromeBar
+          draggable={props.windowChrome?.draggable}
+          onDragStart={props.windowChrome?.onDragStart}
+          onContextMenu={props.windowChrome?.onContextMenu}
+          start={
+            <>
+              {props.headerNav}
+              <h2 class="sr-only">{t("common.inputsAndPublishing")}</h2>
+            </>
+          }
+          actions={
             <Show when={!activeSecret()}>
               <AddInputAction
                 state={state}
-                buttonClass="h-7.5 flex-none px-3"
-                skeletonClass="h-7.5 w-24"
+                buttonClass="h-7 flex-none px-3"
+                skeletonClass="h-7 w-24"
               />
             </Show>
-            <Show when={props.onCloseWindow}>
-              {(close) => (
-                <button
-                  type="button"
-                  class="inline-grid size-7 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
-                  aria-label={t("desktop.closeWindow")}
-                  title={t("desktop.closeWindow")}
-                  onClick={() => close()()}
-                >
-                  <Icon name="close" />
-                </button>
-              )}
-            </Show>
-          </div>
-        </header>
+          }
+          windowControls={
+            <WindowControlCluster
+              hasActions={!activeSecret()}
+              onSwap={props.windowChrome?.onSwap}
+              onClose={props.windowChrome?.onClose}
+              closeLabel={props.windowChrome?.closeLabel}
+            />
+          }
+        />
       </Show>
 
       <div class={props.embedded ? "min-h-0 flex-1 overflow-y-auto" : ""}>

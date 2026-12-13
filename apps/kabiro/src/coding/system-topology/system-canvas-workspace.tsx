@@ -10,7 +10,20 @@ import { AgentSessionAction } from "../../agents/studio/agent-session-action";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
-import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
+import {
+  HEADER_SWITCHER_TRIGGER_CLASS,
+  HEADER_TRIGGER_CHEVRON_CLASS,
+  MENU_ACTIVE_ITEM_CLASS,
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuTrigger,
+} from "../../app/ui/menu";
+import {
+  type StudioWindowChrome,
+  WindowChromeBar,
+  WindowControlCluster,
+} from "../../app/ui/workspace-chrome";
 import { InfraBrandIcon } from "./infra-brand-icon";
 import {
   detectInfraBrand,
@@ -47,18 +60,16 @@ export type SystemCanvasWorkspaceProps = {
   onOpenSettings?: ((category?: "monitoring" | "releases" | "environment") => void) | undefined;
   onOpenAgents?: ((target?: { kind: "agent" | "workflow"; id: string }) => void) | undefined;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
-  onCloseWindow?: (() => void) | undefined;
+  windowChrome?: StudioWindowChrome | undefined;
 };
 
 type SystemCanvasToolbarProps = {
   headerNav?: JSX.Element | undefined;
-  onCloseWindow?: (() => void) | undefined;
+  windowChrome?: StudioWindowChrome | undefined;
   orchestratorOpen?: boolean | undefined;
   environments: readonly string[];
   envFilter: string;
   onSelectEnv: (env: string) => void;
-  addMenuOpen: boolean;
-  onToggleAddMenu: () => void;
   onAddComponent: (entry: SystemComponentCatalogItem) => void;
   onGenerateGitOps: () => void;
   loading: boolean;
@@ -68,16 +79,15 @@ type SystemCanvasToolbarProps = {
 
 function SystemCanvasToolbar(props: SystemCanvasToolbarProps) {
   return (
-    <header
-      class={`flex h-11 flex-none items-center justify-between gap-2 border-b border-line-subtle ${
-        props.orchestratorOpen ? "px-3.5" : "px-5"
-      }`}
-    >
-      <div class="flex min-w-0 items-center gap-2">
+    <WindowChromeBar
+      draggable={props.windowChrome?.draggable}
+      onDragStart={props.windowChrome?.onDragStart}
+      onContextMenu={props.windowChrome?.onContextMenu}
+      start={
         <Show
           when={props.headerNav}
           fallback={
-            <h1 class="m-0 flex-none font-sans text-[13px] font-semibold tracking-[var(--tracking-tight)] text-ink">
+            <h1 class="m-0 flex-none font-sans text-sm font-semibold tracking-[var(--tracking-tight)] text-ink">
               {t("desktop.systemTitle")}
             </h1>
           }
@@ -85,58 +95,77 @@ function SystemCanvasToolbar(props: SystemCanvasToolbarProps) {
           <h1 class="sr-only">{t("desktop.systemTitle")}</h1>
           {props.headerNav}
         </Show>
-      </div>
+      }
+      actions={
+        <>
+          <Show when={props.environments.length > 1 && !props.orchestratorOpen}>
+            <Menu>
+              <MenuTrigger
+                class={`${HEADER_SWITCHER_TRIGGER_CLASS} text-xs text-ink-muted hover:text-ink`}
+                title={t("desktop.systemEnvFilter")}
+              >
+                <span>
+                  {props.envFilter === "all" ? t("desktop.systemEnvAll") : props.envFilter}
+                </span>
+                <span class={HEADER_TRIGGER_CHEVRON_CLASS} aria-hidden="true">
+                  <Icon name="chevron" />
+                </span>
+              </MenuTrigger>
+              <MenuContent align="end" class="w-44" aria-label={t("desktop.systemEnvFilter")}>
+                <MenuItem
+                  value="all"
+                  class={MENU_ACTIVE_ITEM_CLASS}
+                  data-selected={props.envFilter === "all" ? "true" : undefined}
+                  onSelect={() => props.onSelectEnv("all")}
+                >
+                  <span class="min-w-0 flex-1 truncate">{t("desktop.systemEnvAll")}</span>
+                  <Show when={props.envFilter === "all"}>
+                    <span
+                      class="ms-auto inline-grid size-3.5 flex-none place-items-center text-river-deep [&_svg]:size-[13px]"
+                      aria-hidden="true"
+                    >
+                      <Icon name="check" />
+                    </span>
+                  </Show>
+                </MenuItem>
+                <For each={props.environments}>
+                  {(env) => (
+                    <MenuItem
+                      value={env}
+                      class={MENU_ACTIVE_ITEM_CLASS}
+                      data-selected={props.envFilter === env ? "true" : undefined}
+                      onSelect={() => props.onSelectEnv(env)}
+                    >
+                      <span class="min-w-0 flex-1 truncate">{env}</span>
+                      <Show when={props.envFilter === env}>
+                        <span
+                          class="ms-auto inline-grid size-3.5 flex-none place-items-center text-river-deep [&_svg]:size-[13px]"
+                          aria-hidden="true"
+                        >
+                          <Icon name="check" />
+                        </span>
+                      </Show>
+                    </MenuItem>
+                  )}
+                </For>
+              </MenuContent>
+            </Menu>
+          </Show>
 
-      <div class="flex flex-none items-center gap-1.5">
-        <Show when={props.environments.length > 1 && !props.orchestratorOpen}>
           <Menu>
             <MenuTrigger
-              class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border border-line-subtle bg-transparent px-2.5 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3"
-              title={t("desktop.systemEnvFilter")}
+              aria-label={t("desktop.systemAddComponent")}
+              title={t("desktop.systemAddComponent")}
+              class={`${HEADER_SWITCHER_TRIGGER_CLASS} text-xs text-ink-muted hover:text-ink [&_svg]:size-3.5 ${
+                props.orchestratorOpen ? "w-7 justify-center px-0 2xl:w-auto 2xl:px-2" : ""
+              }`}
             >
-              <span>{props.envFilter === "all" ? t("desktop.systemEnvAll") : props.envFilter}</span>
-              <Icon name="chevron" />
+              <Icon name="plus" />
+              <span class={props.orchestratorOpen ? "hidden 2xl:inline" : "hidden sm:inline"}>
+                {t("desktop.systemAddComponent")}
+              </span>
             </MenuTrigger>
-            <MenuContent align="end" class="w-44">
-              <MenuItem value="all" onSelect={() => props.onSelectEnv("all")}>
-                {props.envFilter === "all"
-                  ? `✓ ${t("desktop.systemEnvAll")}`
-                  : t("desktop.systemEnvAll")}
-              </MenuItem>
-              <For each={props.environments}>
-                {(env) => (
-                  <MenuItem value={env} onSelect={() => props.onSelectEnv(env)}>
-                    {props.envFilter === env ? `✓ ${env}` : env}
-                  </MenuItem>
-                )}
-              </For>
-            </MenuContent>
-          </Menu>
-        </Show>
-
-        <div class="relative">
-          <button
-            type="button"
-            aria-expanded={props.addMenuOpen ? "true" : "false"}
-            aria-label={t("desktop.systemAddComponent")}
-            title={t("desktop.systemAddComponent")}
-            class={`inline-flex h-7.5 cursor-pointer items-center justify-center gap-1 rounded-[6px] border-0 bg-transparent text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5 ${
-              props.orchestratorOpen ? "w-7.5 px-0 2xl:w-auto 2xl:px-2" : "px-2"
-            }`}
-            onClick={() => props.onToggleAddMenu()}
-          >
-            <Icon name="plus" />
-            <span class={props.orchestratorOpen ? "hidden 2xl:inline" : "hidden sm:inline"}>
-              {t("desktop.systemAddComponent")}
-            </span>
-          </button>
-
-          <Show when={props.addMenuOpen}>
-            <div
-              role="menu"
-              aria-label={t("desktop.systemAddComponentTitle")}
-              class="absolute top-[calc(100%+6px)] right-0 z-20 grid w-72 gap-1 rounded-[10px] border border-line-strong bg-[rgb(var(--surface-rgb))]/98 p-2 text-left shadow-float backdrop-blur-md"
-            >
+            <MenuContent align="end" class="w-72" aria-label={t("desktop.systemAddComponentTitle")}>
               <p class="m-0 px-2 pt-1 pb-1.5 text-[11px] leading-snug text-ink-faint">
                 {t("desktop.systemAddComponentMenuHint")}
               </p>
@@ -144,11 +173,10 @@ function SystemCanvasToolbar(props: SystemCanvasToolbarProps) {
                 {(entry) => {
                   const brand = detectInfraBrand(entry.id, entry.label);
                   return (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      class="flex cursor-pointer items-start gap-2.5 rounded-[6px] border-0 bg-transparent px-2 py-1.5 text-left shadow-none transition-colors hover:bg-code"
-                      onClick={() => props.onAddComponent(entry)}
+                    <MenuItem
+                      value={entry.id}
+                      class="items-start gap-2.5"
+                      onSelect={() => props.onAddComponent(entry)}
                     >
                       <span class="mt-0.5 inline-grid size-5.5 flex-none place-items-center rounded-[5px] bg-code text-ink-soft [&_svg]:size-3.5">
                         <Show when={brand} fallback={<Icon name={kindIcon(entry.kind)} />}>
@@ -157,58 +185,55 @@ function SystemCanvasToolbar(props: SystemCanvasToolbarProps) {
                       </span>
                       <span class="grid min-w-0">
                         <strong class="truncate text-xs font-medium text-ink">{entry.label}</strong>
-                        <span class="truncate text-[11px] text-ink-muted">{entry.description}</span>
+                        <span class="truncate text-[11px] font-normal text-ink-faint">
+                          {entry.description}
+                        </span>
                       </span>
-                    </button>
+                    </MenuItem>
                   );
                 }}
               </For>
-            </div>
-          </Show>
-        </div>
+            </MenuContent>
+          </Menu>
 
-        <Button
-          type="button"
-          class="quiet-button h-7.5 px-2.5 text-xs"
-          onClick={() => props.onGenerateGitOps()}
-        >
-          <Icon name="agent" />
-          <span class={props.orchestratorOpen ? "hidden 2xl:inline" : "hidden md:inline"}>
-            {t("desktop.systemGenerateGitOps")}
-          </span>
-        </Button>
-
-        <Menu>
-          <MenuTrigger
-            class="inline-grid size-7.5 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
-            aria-label={t("desktop.systemMoreActions")}
+          <Button
+            type="button"
+            class="quiet-button h-7 px-2.5 text-xs"
+            onClick={() => props.onGenerateGitOps()}
           >
-            <Icon name="more" />
-          </MenuTrigger>
-          <MenuContent align="end" class="w-48">
-            <MenuItem value="refresh" disabled={props.loading} onSelect={() => props.onRefresh()}>
-              {t("desktop.systemRefresh")}
-            </MenuItem>
-          </MenuContent>
-        </Menu>
+            <Icon name="agent" />
+            <span class={props.orchestratorOpen ? "hidden 2xl:inline" : "hidden md:inline"}>
+              {t("desktop.systemGenerateGitOps")}
+            </span>
+          </Button>
 
-        {props.sessionAction}
-
-        <Show when={props.onCloseWindow}>
-          {(close) => (
-            <button
-              type="button"
-              class="inline-grid size-7 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
-              aria-label={t("desktop.closeWindow")}
-              title={t("desktop.closeWindow")}
-              onClick={() => close()()}
+          <Menu>
+            <MenuTrigger
+              class="inline-grid size-7 cursor-pointer place-items-center rounded-pill border-0 bg-transparent text-ink-muted transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink data-[open]:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] [&_svg]:size-3.5"
+              aria-label={t("desktop.systemMoreActions")}
             >
-              <Icon name="close" />
-            </button>
-          )}
-        </Show>
-      </div>
-    </header>
+              <Icon name="more" />
+            </MenuTrigger>
+            <MenuContent align="end" class="w-48" aria-label={t("desktop.systemMoreActions")}>
+              <MenuItem value="refresh" disabled={props.loading} onSelect={() => props.onRefresh()}>
+                <Icon name="refresh" />
+                <span>{t("desktop.systemRefresh")}</span>
+              </MenuItem>
+            </MenuContent>
+          </Menu>
+
+          {props.sessionAction}
+        </>
+      }
+      windowControls={
+        <WindowControlCluster
+          hasActions
+          onSwap={props.windowChrome?.onSwap}
+          onClose={props.windowChrome?.onClose}
+          closeLabel={props.windowChrome?.closeLabel}
+        />
+      }
+    />
   );
 }
 
@@ -240,13 +265,11 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
     <div class="col-span-full flex h-full min-h-0 w-full flex-col bg-transparent text-ink">
       <SystemCanvasToolbar
         headerNav={props.headerNav}
-        onCloseWindow={props.onCloseWindow}
+        windowChrome={props.windowChrome}
         orchestratorOpen={props.orchestratorOpen}
         environments={s.snapshot()?.environments ?? []}
         envFilter={s.envFilter()}
         onSelectEnv={s.setEnvFilter}
-        addMenuOpen={s.addMenuOpen()}
-        onToggleAddMenu={() => s.setAddMenuOpen((open) => !open)}
         onAddComponent={s.handleAddComponent}
         onGenerateGitOps={openGitOpsHandoff}
         loading={s.loading()}

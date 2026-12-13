@@ -10,6 +10,8 @@ import { t } from "../i18n/client";
 import { createChangeEffect, createLiveQuery } from "../realtime/reads";
 import { Button } from "../ui/button";
 import { Icon } from "../ui/icon";
+import { HEADER_TRIGGER_CHEVRON_CLASS } from "../ui/menu";
+import { WindowChromeBar, WindowControlCluster } from "../ui/workspace-chrome";
 import { AssistantComposer } from "./assistant-composer";
 import { AssistantThread } from "./assistant-thread";
 import { desktopSpaceLabel } from "./desktop-space-state";
@@ -26,7 +28,11 @@ import {
   type PersonalCodingHeaderControls,
   PersonalCodingPanel,
 } from "./personal-coding-panel";
-import { type CodingSwitcherSessions, spaceIconFor, spaceLabelFor } from "./window-header";
+import {
+  type CodingSwitcherSessions,
+  resolveChatHeaderIdentity,
+  spaceLabelFor,
+} from "./window-header";
 
 function codingTriggerDot(controls: PersonalCodingHeaderControls): {
   className: string;
@@ -268,11 +274,25 @@ function ChatPanelHeader(props: {
     if (!id) return false;
     if (windowState.chatExpanded()) return false;
     if (windowState.narrowViewport()) return false;
-    return windowState.workspaceView() === "ticket" && signals.selectedTicketID() === id;
+    return (
+      windowState.hasPane("document") &&
+      windowState.workspaceView() === "ticket" &&
+      signals.selectedTicketID() === id
+    );
   };
   const activeCodingSpace = () => {
     const current = target();
     return current.kind === "coding" ? current.space : undefined;
+  };
+  const isCompanionVisible = () => {
+    if (!props.split || windowState.chatExpanded() || windowState.narrowViewport()) return false;
+    const current = target();
+    if (current.kind === "ticket") return isThreadTicketVisibleOnStage();
+    if (current.kind === "coding") {
+      if (current.space === "ide") return windowState.hasPane("ide");
+      return windowState.hasPane("document") && windowState.workspaceView() === current.space;
+    }
+    return false;
   };
 
   const reviewInboxForCurrentTicket = () => {
@@ -337,6 +357,23 @@ function ChatPanelHeader(props: {
     return controls.branch() || undefined;
   };
 
+  const activeCodingSessionTitle = () => {
+    const current = target();
+    if (current.kind !== "coding") return undefined;
+    const controls = props.codingControls;
+    if (controls && controls.space() === current.space) {
+      const liveTitle = controls.sessionTitle()?.trim();
+      if (liveTitle) return liveTitle;
+      const activeId = controls.activeSessionId();
+      if (activeId) {
+        const match = controls.sessions().find((s) => s.id === activeId);
+        if (match?.title.trim()) return match.title.trim();
+      }
+    }
+    const preloaded = props.codingSessions.sessionsFor(current.space);
+    return preloaded[0]?.title.trim() || undefined;
+  };
+
   const triggerStatusDot = (): { className: string; label: string } | undefined => {
     const current = target();
     if (current.kind === "coding" && props.codingControls) {
@@ -352,225 +389,214 @@ function ChatPanelHeader(props: {
     return undefined;
   };
 
-  const headerTitleContent = () => (
-    <>
-      <Show
-        when={target().kind === "ticket"}
-        fallback={
-          <>
-            <span
-              class="chat-header-sparkle inline-grid flex-none place-items-center text-river-deep [&_svg]:size-[15px]"
-              aria-hidden="true"
-            >
-              <Icon
-                name={(() => {
-                  const current = target();
-                  return current.kind === "coding" ? spaceIconFor(current.space) : "agent";
-                })()}
-              />
+  const headerIdentity = () =>
+    resolveChatHeaderIdentity({
+      target: target(),
+      companionVisible: isCompanionVisible(),
+      sessionTitle: activeCodingSessionTitle(),
+      branch: activeCodingBranch(),
+      ticketRef: threadTicketRef(),
+      ticketTitle: threadTicket()?.title,
+      ticketImplementationSelected: props.ticketImplementationSelected,
+    });
+
+  const headerTitleContent = () => {
+    const identity = headerIdentity();
+    return (
+      <>
+        <span
+          class="chat-header-sparkle inline-grid size-4 flex-none place-items-center text-river-deep [&_svg]:size-[15px]"
+          aria-hidden="true"
+        >
+          <Icon name={identity.icon} />
+        </span>
+        <Show when={identity.ref}>
+          {(ref) => (
+            <span class="chat-header-back-ref flex-none font-mono text-xs text-river-deep">
+              {ref()}
             </span>
-            <span class="chat-header-title inline-flex items-center gap-1 min-w-0 max-w-[260px]">
-              <span class="flex-none truncate">
-                {(() => {
-                  const current = target();
-                  return current.kind === "coding"
-                    ? spaceLabelFor(current.space)
-                    : t("desktop.orchestrator");
-                })()}
-              </span>
-              <Show when={target().kind === "coding"}>
+          )}
+        </Show>
+        <span class="chat-header-title inline-flex items-center gap-1 min-w-0 max-w-[260px]">
+          <span class="min-w-0 truncate">{identity.title}</span>
+          <Show when={identity.subtitle}>
+            {(subtitle) => (
+              <>
                 <span class="flex-none font-normal text-ink-faint" aria-hidden="true">
                   ·
                 </span>
-                <span class="min-w-0 truncate text-xs font-normal text-ink-muted">
-                  {activeCodingBranch() ? (
-                    <span class="font-mono text-[11px]">{activeCodingBranch()}</span>
-                  ) : (
-                    t("desktop.liveWorkspace")
-                  )}
+                <span
+                  class={`flex-none max-w-[120px] truncate font-normal text-ink-muted ${
+                    identity.subtitleMono ? "font-mono text-[11px]" : "text-xs"
+                  }`}
+                >
+                  {subtitle()}
                 </span>
-              </Show>
-            </span>
-          </>
-        }
-      >
-        <Show when={props.ticketImplementationSelected}>
-          <span class="flex-none text-xs font-semibold text-ink">{t("desktop.codingAgent")}</span>
-        </Show>
-        <span class="chat-header-back-ref flex-none font-mono text-xs text-river-deep">
-          {threadTicketRef()}
+              </>
+            )}
+          </Show>
         </span>
-        <Show when={threadTicket()?.title}>
-          {(title) => (
-            <span class="min-w-0 max-w-[180px] truncate text-xs font-medium text-ink-muted">
-              {title()}
-            </span>
+        <Show when={triggerStatusDot()}>
+          {(dot) => (
+            <span
+              class={`chat-thread-dot flex-none size-[7px] rounded-full ${dot().className}`}
+              title={dot().label}
+              aria-hidden="true"
+            />
           )}
         </Show>
-      </Show>
+      </>
+    );
+  };
 
-      <Show when={triggerStatusDot()}>
-        {(dot) => (
-          <span
-            class={`chat-thread-dot flex-none size-[7px] rounded-full ${dot().className}`}
-            title={dot().label}
-            aria-hidden="true"
-          />
-        )}
-      </Show>
-    </>
-  );
+  const canCreateCodingSession = () =>
+    Boolean(activeCodingSpace() && props.codingSessions.canCreateSession());
 
   return (
-    <div
-      class="desktop-pane-header chat-unified-header relative flex h-[42px] min-h-[42px] flex-none items-center justify-between gap-2 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_52%,transparent)] px-3 pointer-coarse:h-auto pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:py-0.5"
-      role="toolbar"
-      aria-label={t("desktop.chatControlsAria")}
-      draggable="false"
+    <WindowChromeBar
+      class="chat-unified-header relative"
       onContextMenu={props.onHeaderContextMenu}
-    >
-      <div class="chat-header-left inline-flex items-center gap-1.5 min-w-0">
-        <Show when={props.showExpandedSidebar}>
-          <Button
-            variant="icon"
-            size="sm"
-            class="chat-header-sidebar-toggle"
-            aria-label={t("desktop.toggleThreadsSidebarAria")}
-            aria-pressed={props.sidebarOpen ? "true" : "false"}
-            data-tip={t("desktop.toggleThreadsSidebarAria")}
-            data-tip-speed="quick"
-            onClick={props.onToggleSidebar}
-          >
-            <Icon name="agent-panel" />
-          </Button>
-        </Show>
-
-        <Show when={showBackButton() && !(props.showExpandedSidebar && props.sidebarOpen)}>
-          <Button
-            variant="icon"
-            size="sm"
-            class="chat-header-back"
-            aria-label={backTargetLabel()}
-            data-tip={backTargetLabel()}
-            data-tip-speed="quick"
-            onClick={() => {
-              props.onSwitcherOpenChange(false);
-              void spaceActions.goBackChat();
-            }}
-          >
-            <Icon name="arrow-left" />
-          </Button>
-        </Show>
-
-        <Show
-          when={
-            props.showExpandedSidebar &&
-            props.sidebarOpen &&
-            signals.chatHistory().length === 0 &&
-            signals.crossProjectReturn()
-              ? signals.crossProjectReturn()
-              : undefined
-          }
-        >
-          {(crossReturn) => (
+      start={
+        <>
+          <Show when={props.showExpandedSidebar}>
             <Button
-              variant="pill"
-              size="xs"
-              class="chat-header-cross-project-back flex-none text-river-deep"
+              variant="icon"
+              size="sm"
+              class="chat-header-sidebar-toggle"
+              aria-label={t("desktop.toggleThreadsSidebarAria")}
+              aria-pressed={props.sidebarOpen ? "true" : "false"}
+              data-tip={t("desktop.toggleThreadsSidebarAria")}
+              data-tip-speed="quick"
+              onClick={props.onToggleSidebar}
+            >
+              <Icon name="agent-panel" />
+            </Button>
+          </Show>
+
+          <Show when={showBackButton() && !(props.showExpandedSidebar && props.sidebarOpen)}>
+            <Button
+              variant="icon"
+              size="sm"
+              class="chat-header-back"
               aria-label={backTargetLabel()}
               data-tip={backTargetLabel()}
               data-tip-speed="quick"
-              onClick={() => void spaceActions.goBackChat()}
+              onClick={() => {
+                props.onSwitcherOpenChange(false);
+                void spaceActions.goBackChat();
+              }}
             >
               <Icon name="arrow-left" />
-              <span class="max-w-[120px] truncate">{crossReturn().projectName}</span>
             </Button>
-          )}
-        </Show>
+          </Show>
 
-        <Show
-          when={!(props.showExpandedSidebar && props.sidebarOpen)}
-          fallback={
-            <div class="inline-flex min-w-0 items-center gap-1.5 px-1 font-sans text-sm font-semibold text-ink">
-              {headerTitleContent()}
-            </div>
-          }
-        >
-          <OrchestratorThreadSwitcher
-            desktop={props.desktop}
-            codingSessions={props.codingSessions}
-            open={props.switcherOpen}
-            onOpenChange={props.onSwitcherOpenChange}
-            triggerAriaLabel={
-              target().kind === "orchestrator" ? undefined : t("desktop.openThreadSwitcherAria")
+          <Show
+            when={
+              props.showExpandedSidebar &&
+              props.sidebarOpen &&
+              signals.chatHistory().length === 0 &&
+              signals.crossProjectReturn()
+                ? signals.crossProjectReturn()
+                : undefined
             }
-            trigger={
-              <>
+          >
+            {(crossReturn) => (
+              <Button
+                variant="pill"
+                size="xs"
+                class="chat-header-cross-project-back flex-none text-river-deep"
+                aria-label={backTargetLabel()}
+                data-tip={backTargetLabel()}
+                data-tip-speed="quick"
+                onClick={() => void spaceActions.goBackChat()}
+              >
+                <Icon name="arrow-left" />
+                <span class="max-w-[120px] truncate">{crossReturn().projectName}</span>
+              </Button>
+            )}
+          </Show>
+
+          <Show
+            when={!(props.showExpandedSidebar && props.sidebarOpen)}
+            fallback={
+              <div class="inline-flex min-w-0 items-center gap-1.5 px-1 font-sans text-sm font-semibold text-ink">
                 {headerTitleContent()}
-                <Show when={otherAttentionCount() > 0}>
+              </div>
+            }
+          >
+            <OrchestratorThreadSwitcher
+              desktop={props.desktop}
+              codingSessions={props.codingSessions}
+              open={props.switcherOpen}
+              onOpenChange={props.onSwitcherOpenChange}
+              triggerAriaLabel={
+                target().kind === "orchestrator" ? undefined : t("desktop.openThreadSwitcherAria")
+              }
+              trigger={
+                <>
+                  {headerTitleContent()}
+                  <Show when={otherAttentionCount() > 0}>
+                    <span
+                      class="inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-pill bg-warning px-1 font-mono text-[10px] font-semibold leading-none text-ink-inverse"
+                      title={t("desktop.unreadAttentionCount", { count: otherAttentionCount() })}
+                      aria-hidden="true"
+                    >
+                      {otherAttentionCount() > 99 ? "99+" : otherAttentionCount()}
+                    </span>
+                  </Show>
                   <span
-                    class="inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-pill bg-warning px-1 font-mono text-[10px] font-semibold leading-none text-ink-inverse"
-                    title={t("desktop.unreadAttentionCount", { count: otherAttentionCount() })}
+                    class={`chat-header-chevron ${HEADER_TRIGGER_CHEVRON_CLASS}`}
                     aria-hidden="true"
                   >
-                    {otherAttentionCount() > 99 ? "99+" : otherAttentionCount()}
+                    <Icon name="chevron" />
                   </span>
-                </Show>
-                <span
-                  class="chat-header-chevron flex-none [&_svg]:size-3 [&_svg]:text-ink-faint"
-                  aria-hidden="true"
-                >
-                  <Icon name="chevron" />
-                </span>
-              </>
+                </>
+              }
+            />
+          </Show>
+
+          <Show when={reviewInboxForCurrentTicket()}>
+            {(reviewItem) => (
+              <Button
+                variant="pill"
+                size="xs"
+                class="flex-none border-success/40 bg-success-soft text-success hover:bg-success hover:text-ink-inverse"
+                onClick={() => void derived.openInboxFromHome(reviewItem(), false)}
+              >
+                <span>{t("desktop.reviewReadyShort")}</span>
+              </Button>
+            )}
+          </Show>
+
+          <Show
+            when={
+              threadTicketID() && !isThreadTicketVisibleOnStage() ? threadTicketID() : undefined
             }
-          />
-        </Show>
-
-        <Show when={reviewInboxForCurrentTicket()}>
-          {(reviewItem) => (
-            <Button
-              variant="pill"
-              size="xs"
-              class="flex-none border-success/40 bg-success-soft text-success hover:bg-success hover:text-ink-inverse"
-              onClick={() => void derived.openInboxFromHome(reviewItem(), false)}
-            >
-              <span>{t("desktop.reviewReadyShort")}</span>
-            </Button>
-          )}
-        </Show>
-
-        <Show
-          when={threadTicketID() && !isThreadTicketVisibleOnStage() ? threadTicketID() : undefined}
-        >
-          {(id) => (
-            <Button
-              variant="pill"
-              size="xs"
-              class="chat-header-spec-link flex-none text-ink-muted hover:text-ink"
-              aria-label={t("desktop.openTicketAria", { ref: threadTicketRef() ?? "" })}
-              data-tip={threadTicket()?.title ?? t("common.openTicket")}
-              data-tip-speed="quick"
-              onClick={() => workspaceActions.selectTicket(id())}
-            >
-              <span>{t("desktop.ticket")}</span>
-              <Icon name="arrow-up-right" />
-            </Button>
-          )}
-        </Show>
-
-        <Show
-          when={
-            activeCodingSpace() && props.codingSessions.canCreateSession()
-              ? activeCodingSpace()
-              : undefined
-          }
-        >
+          >
+            {(id) => (
+              <Button
+                variant="pill"
+                size="xs"
+                class="chat-header-spec-link flex-none text-ink-muted hover:text-ink"
+                aria-label={t("desktop.openTicketAria", { ref: threadTicketRef() ?? "" })}
+                data-tip={threadTicket()?.title ?? t("common.openTicket")}
+                data-tip-speed="quick"
+                onClick={() => workspaceActions.selectTicket(id())}
+              >
+                <span>{t("desktop.ticket")}</span>
+                <Icon name="arrow-up-right" />
+              </Button>
+            )}
+          </Show>
+        </>
+      }
+      actions={
+        <Show when={canCreateCodingSession() ? activeCodingSpace() : undefined}>
           {(space) => (
             <Button
               variant="icon"
-              size="xs"
-              class="chat-header-new-session flex-none text-ink-faint hover:text-ink"
+              size="sm"
+              class="chat-header-new-session rounded-pill text-ink-muted hover:text-ink"
               aria-label={t("desktop.workspaceNewSession")}
               data-tip={t("desktop.workspaceNewSession")}
               data-tip-speed="quick"
@@ -580,57 +606,52 @@ function ChatPanelHeader(props: {
             </Button>
           )}
         </Show>
-      </div>
-
-      <div class="chat-header-right inline-flex items-center gap-1.5 min-w-0 flex-none">
-        <Show
-          when={returnToStageLabel()}
-          fallback={
-            <Show when={props.split && props.onExpand}>
-              {(onExpand) => (
+      }
+      windowControls={
+        <WindowControlCluster
+          hasActions={canCreateCodingSession()}
+          extra={
+            <Show
+              when={returnToStageLabel()}
+              fallback={
+                <Show when={props.split && props.onExpand}>
+                  {(onExpand) => (
+                    <Button
+                      variant="icon"
+                      size="sm"
+                      class="window-utility-button rounded-pill"
+                      aria-label={t("desktop.expandChatAria")}
+                      data-tip={t("desktop.expandToFullWidth")}
+                      data-tip-speed="quick"
+                      onClick={() => onExpand()()}
+                    >
+                      <Icon name="expand-window" />
+                    </Button>
+                  )}
+                </Show>
+              }
+            >
+              {(label) => (
                 <Button
-                  variant="icon"
-                  size="sm"
-                  class="window-utility-button"
-                  aria-label={t("desktop.expandChatAria")}
-                  data-tip={t("desktop.expandToFullWidth")}
+                  variant="pill"
+                  size="xs"
+                  class="chat-header-return-stage"
+                  data-tip={label()}
                   data-tip-speed="quick"
-                  onClick={() => onExpand()()}
+                  onClick={() => props.onReturnToStage?.()}
                 >
-                  <Icon name="expand-window" />
+                  <Icon name="dock-window" />
+                  <span class="max-w-[140px] truncate">{label()}</span>
                 </Button>
               )}
             </Show>
           }
-        >
-          {(label) => (
-            <Button
-              variant="pill"
-              size="xs"
-              class="chat-header-return-stage"
-              data-tip={label()}
-              data-tip-speed="quick"
-              onClick={() => props.onReturnToStage?.()}
-            >
-              <Icon name="dock-window" />
-              <span class="max-w-[140px] truncate">{label()}</span>
-            </Button>
-          )}
-        </Show>
-
-        <Button
-          variant="icon"
-          size="sm"
-          class="window-utility-button"
-          aria-label={t("desktop.closeAssistant")}
-          data-tip={t("desktop.closeAssistant")}
-          data-tip-kbd="⌘J"
-          onClick={props.onClose}
-        >
-          <Icon name="close" />
-        </Button>
-      </div>
-    </div>
+          onClose={props.onClose}
+          closeLabel={t("desktop.closeAssistant")}
+          closeTipKbd="⌘J"
+        />
+      }
+    />
   );
 }
 

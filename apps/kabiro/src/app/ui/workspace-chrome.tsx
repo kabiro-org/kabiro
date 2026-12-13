@@ -1,7 +1,129 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import { t } from "../i18n/client";
+import { Button } from "./button";
 import { Icon } from "./icon";
+
+/**
+ * Window chrome callbacks forwarded from the desktop stage into Studio workspaces
+ * so Studios own a single unified 42px WindowChromeBar in both solo and split mode.
+ */
+export interface StudioWindowChrome {
+  readonly draggable?: boolean | undefined;
+  readonly onDragStart?: ((event: DragEvent) => void) | undefined;
+  readonly onContextMenu?: ((event: MouseEvent) => void) | undefined;
+  readonly onSwap?: (() => void) | undefined;
+  readonly onClose?: (() => void) | undefined;
+  readonly closeLabel?: string | undefined;
+}
+
+export const WINDOW_HEADER_TAB_CLASS =
+  "relative -mb-px inline-flex h-[42px] flex-none cursor-pointer items-center gap-1.5 rounded-none border-0 bg-transparent px-0 text-xs font-medium text-ink-muted shadow-none transition-colors hover:text-ink aria-[current=page]:text-ink [&_svg]:size-3.5";
+
+export const WINDOW_HEADER_TAB_INDICATOR_CLASS =
+  "pointer-events-none absolute right-0 bottom-0 left-0 h-[1.5px] bg-ink";
+
+/**
+ * Canonical right-side window control cluster (Swap / extra / Close), separated
+ * from view-specific actions by a crisp 1px vertical hairline when actions exist.
+ */
+export function WindowControlCluster(props: {
+  hasActions?: boolean | undefined;
+  onSwap?: (() => void) | undefined;
+  extra?: JSX.Element | undefined;
+  onClose?: (() => void) | undefined;
+  closeLabel?: string | undefined;
+  closeTipKbd?: string | undefined;
+}) {
+  const hasControls = () => Boolean(props.onSwap || props.extra || props.onClose);
+  return (
+    <Show when={hasControls()}>
+      <Show when={props.hasActions}>
+        <span class="mx-0.5 h-3.5 w-px flex-none bg-line-subtle" aria-hidden="true" />
+      </Show>
+      <div class="window-control-cluster flex flex-none items-center gap-1">
+        {props.extra}
+        <Show when={props.onSwap}>
+          {(onSwap) => (
+            <Button
+              variant="icon"
+              size="sm"
+              class="window-swap-button rounded-pill"
+              aria-label={t("desktop.swapLeftRight")}
+              data-tip={t("desktop.swapLeftRight")}
+              data-tip-speed="quick"
+              onClick={() => onSwap()()}
+            >
+              <span aria-hidden="true" class="text-[13px] leading-none font-medium">
+                ⇄
+              </span>
+            </Button>
+          )}
+        </Show>
+        <Show when={props.onClose}>
+          {(onClose) => (
+            <Button
+              variant="icon"
+              size="sm"
+              class="window-close-button rounded-pill pointer-coarse:size-9 pointer-coarse:min-h-[36px] pointer-coarse:min-w-[36px]"
+              aria-label={props.closeLabel ?? t("desktop.closeWindow")}
+              data-tip={props.closeLabel ?? t("common.close")}
+              data-tip-kbd={props.closeTipKbd}
+              data-tip-speed="quick"
+              onClick={() => onClose()()}
+            >
+              <Icon name="close" />
+            </Button>
+          )}
+        </Show>
+      </div>
+    </Show>
+  );
+}
+
+/**
+ * Single canonical 42px frosted-glass window titlebar surface shared across every
+ * desktop pane (Board, Ticket, Wiki, IDE, Preview, Chat, Agents Studio, System Studio, Settings, Trash).
+ */
+export function WindowChromeBar(props: {
+  class?: string | undefined;
+  draggable?: boolean | undefined;
+  onDragStart?: ((event: DragEvent) => void) | undefined;
+  onContextMenu?: ((event: MouseEvent) => void) | undefined;
+  start: JSX.Element;
+  center?: JSX.Element | undefined;
+  actions?: JSX.Element | undefined;
+  windowControls?: JSX.Element | undefined;
+}) {
+  const canDrag = () => Boolean(props.draggable && props.onDragStart);
+  return (
+    /* biome-ignore lint/a11y/noStaticElementInteractions: Window titlebar acts as a drag handle and context menu target; Swap and Close buttons provide keyboard parity. */
+    <header
+      class={`desktop-pane-header flex h-[42px] min-h-[42px] flex-none items-center justify-between gap-2 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_52%,transparent)] px-3 data-[draggable-header=true]:cursor-grab data-[draggable-header=true]:active:cursor-grabbing pointer-coarse:h-auto pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:py-0.5${props.class ? ` ${props.class}` : ""}`}
+      data-draggable-header={canDrag() ? "true" : "false"}
+      draggable={canDrag() ? "true" : "false"}
+      onDragStart={(event) => {
+        if (!canDrag()) return;
+        if (
+          event.target instanceof HTMLElement &&
+          event.target.closest("button, a, select, input, textarea")
+        ) {
+          event.preventDefault();
+          return;
+        }
+        props.onDragStart?.(event);
+      }}
+      onContextMenu={(event) => props.onContextMenu?.(event)}
+    >
+      <div class="desktop-pane-header-start flex min-w-0 items-center gap-1.5">{props.start}</div>
+      <Show when={props.center}>{props.center}</Show>
+      <div class="desktop-pane-header-actions flex flex-none items-center justify-end gap-1.5">
+        {props.actions}
+        {props.windowControls}
+      </div>
+    </header>
+  );
+}
 
 /**
  * Lazily mounts children on first `active === true`, then preserves their DOM & Solid state

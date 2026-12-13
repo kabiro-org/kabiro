@@ -9,6 +9,7 @@ import { createChangeEffect } from "../realtime/reads";
 import { Button } from "../ui/button";
 import { Icon } from "../ui/icon";
 import { Input } from "../ui/input";
+import { HEADER_SWITCHER_TRIGGER_CLASS } from "../ui/menu";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import type { ChatTarget } from "./desktop-space-state";
 import { type DesktopContext, isRunningProjectChange } from "./kabiro-view-models";
@@ -234,19 +235,42 @@ type ThreadListModel = ReturnType<typeof useThreadListModel>;
 function ThreadFilterInput(props: {
   value: string;
   onValueChange: (value: string) => void;
-  roundedClass: string;
+  variant: "menu" | "sidebar";
   ref?: ((element: HTMLInputElement) => void) | undefined;
 }) {
   return (
-    <Input
-      ref={props.ref}
-      type="search"
-      class={`w-full h-[30px] min-h-[30px] px-2.5 py-0 border border-line-subtle ${props.roundedClass} bg-input text-ink text-xs focus-visible:outline-2 focus-visible:outline-focus focus-visible:-outline-offset-1 focus-visible:border-line-accent`}
-      aria-label={t("desktop.filterThreadsAria")}
-      placeholder={t("desktop.filterThreadsPlaceholder")}
-      value={props.value}
-      onValueChange={props.onValueChange}
-    />
+    <Show
+      when={props.variant === "menu"}
+      fallback={
+        <Input
+          ref={props.ref}
+          type="search"
+          class="w-full h-[30px] min-h-[30px] px-2.5 py-0 border border-line-subtle rounded-pill bg-input text-ink text-xs focus-visible:outline-2 focus-visible:outline-focus focus-visible:-outline-offset-1 focus-visible:border-line-accent"
+          aria-label={t("desktop.filterThreadsAria")}
+          placeholder={t("desktop.filterThreadsPlaceholder")}
+          value={props.value}
+          onValueChange={props.onValueChange}
+        />
+      }
+    >
+      <div class="chat-thread-filter -mx-1.5 -mt-1.5 mb-0.5 flex items-center gap-1.5 border-b border-line-subtle px-3 py-1.5">
+        <span
+          class="inline-grid size-3.5 flex-none place-items-center text-ink-faint [&_svg]:size-3.5"
+          aria-hidden="true"
+        >
+          <Icon name="search" />
+        </span>
+        <Input
+          ref={props.ref}
+          type="search"
+          class="h-6 min-h-6 w-full border-0 bg-transparent px-0 py-0 text-xs text-ink shadow-none outline-none placeholder:text-ink-faint focus-visible:outline-none"
+          aria-label={t("desktop.filterThreadsAria")}
+          placeholder={t("desktop.filterThreadsPlaceholder")}
+          value={props.value}
+          onValueChange={props.onValueChange}
+        />
+      </div>
+    </Show>
   );
 }
 
@@ -313,7 +337,7 @@ export function OrchestratorThreadSwitcher(props: {
   return (
     <Popover open={props.open} onOpenChange={props.onOpenChange}>
       <PopoverTrigger
-        class="chat-header-switcher-trigger inline-flex items-center gap-1.5 min-w-0 max-w-full h-[30px] min-h-[30px] pointer-coarse:min-h-11 px-2 border border-transparent rounded-sm bg-transparent text-ink font-sans text-sm font-semibold leading-none cursor-pointer transition-[background-color,border-color] duration-[var(--duration-fast)] ease-standard hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:border-line-subtle data-[open]:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] data-[open]:border-line-subtle"
+        class={`chat-header-switcher-trigger ${HEADER_SWITCHER_TRIGGER_CLASS} font-semibold`}
         aria-label={props.triggerAriaLabel}
       >
         {props.trigger}
@@ -321,23 +345,21 @@ export function OrchestratorThreadSwitcher(props: {
       <PopoverContent
         side="bottom"
         align="start"
-        sideOffset={4}
+        sideOffset={6}
         initialFocus={model.showFilter() ? "input" : ".chat-thread-row"}
-        class="chat-thread-switcher flex w-[min(340px,calc(100vw-24px))] max-h-[min(65vh,460px)] flex-col gap-1 overflow-y-auto p-1.5 shadow-window normal-case tracking-normal [&_.chat-thread-meta>small:empty]:hidden"
+        class="chat-thread-switcher glass-menu flex w-[min(340px,calc(100vw-24px))] max-h-[min(65vh,460px)] flex-col gap-0.5 overflow-y-auto shadow-float normal-case tracking-normal [&_.chat-thread-meta>small:empty]:hidden"
         aria-label={t("desktop.threadsAndNotificationsAria")}
         onKeyDown={handleSwitcherKeyDown}
       >
         <Show when={model.showFilter()}>
-          <div class="chat-thread-filter">
-            <ThreadFilterInput
-              ref={(element) => {
-                filterRef = element;
-              }}
-              roundedClass="rounded-sm"
-              value={model.filterQuery()}
-              onValueChange={model.setFilterQuery}
-            />
-          </div>
+          <ThreadFilterInput
+            ref={(element) => {
+              filterRef = element;
+            }}
+            variant="menu"
+            value={model.filterQuery()}
+            onValueChange={model.setFilterQuery}
+          />
         </Show>
 
         <OrchestratorThreadSections
@@ -372,7 +394,7 @@ export function TelegramThreadsSidebar(props: {
     >
       <div class="flex flex-none items-center px-2.5 pt-2.5 pb-1.5">
         <ThreadFilterInput
-          roundedClass="rounded-pill"
+          variant="sidebar"
           value={model.filterQuery()}
           onValueChange={model.setFilterQuery}
         />
@@ -436,21 +458,13 @@ function ThreadRowButton(props: {
       data-active={props.active ? "true" : "false"}
       onClick={props.onClick}
     >
-      <span
-        class={`chat-thread-dot flex-none size-[7px] rounded-full ${props.dotClass}`}
-        aria-hidden="true"
-      />
+      <span class="inline-grid size-4 flex-none place-items-center" aria-hidden="true">
+        <span class={`chat-thread-dot size-[7px] rounded-full ${props.dotClass}`} />
+      </span>
       <span class={THREAD_META_CLASS}>
         <strong>
           <Show when={props.refCode}>{(ref) => <span class={THREAD_REF_CLASS}>{ref()}</span>}</Show>
           <span class="min-w-0 flex-1 truncate">{props.title}</span>
-          <Show when={props.stamp}>
-            {(stamp) => (
-              <span class="ms-auto flex-none font-sans text-[10px] font-normal tabular-nums text-ink-faint">
-                {stamp()}
-              </span>
-            )}
-          </Show>
         </strong>
         <Show when={props.subtitle}>
           {(sub) => (
@@ -458,12 +472,23 @@ function ThreadRowButton(props: {
           )}
         </Show>
       </span>
-      <Show when={props.active && !props.stamp}>
-        <span
-          class="chat-thread-check ms-auto flex-none text-river-deep [&_svg]:size-[14px]"
-          aria-hidden="true"
-        >
-          <Icon name="check" />
+      <Show when={props.stamp || props.active}>
+        <span class="ms-auto flex flex-none items-center gap-1.5">
+          <Show when={props.stamp}>
+            {(stamp) => (
+              <span class="flex-none font-sans text-[10px] font-normal tabular-nums text-ink-faint">
+                {stamp()}
+              </span>
+            )}
+          </Show>
+          <Show when={props.active}>
+            <span
+              class="chat-thread-check inline-grid size-3.5 flex-none place-items-center text-river-deep [&_svg]:size-[13px]"
+              aria-hidden="true"
+            >
+              <Icon name="check" />
+            </span>
+          </Show>
         </span>
       </Show>
     </Button>
@@ -494,7 +519,7 @@ function CodingSessionRow(props: { entry: FlatCodingThreadEntry; onSelect: () =>
             : "text-ink-muted"
       }
       active={props.entry.active}
-      showCheck={false}
+      showCheck={props.entry.active}
       title={props.entry.title}
       subtitle={subtitle()}
       trailing={

@@ -253,7 +253,6 @@ function createTopologyViewMemos(input: {
 }
 
 export function createSystemCanvasState(props: SystemCanvasWorkspaceProps) {
-  const [addMenuOpen, setAddMenuOpen] = createSignal(false);
   const [error, setError] = createSignal("");
   const [envFilter, setEnvFilter] = createSignal<string>("all");
   const [selectedNodeId, setSelectedNodeId] = createSignal<string | null>(null);
@@ -290,8 +289,6 @@ export function createSystemCanvasState(props: SystemCanvasWorkspaceProps) {
 
   return {
     ...data,
-    addMenuOpen,
-    setAddMenuOpen,
     error,
     envFilter,
     setEnvFilter,
@@ -316,7 +313,6 @@ export function createSystemCanvasState(props: SystemCanvasWorkspaceProps) {
       }
     },
     handleAddComponent(entry: SystemComponentCatalogItem) {
-      setAddMenuOpen(false);
       setSelectedNodeId(null);
       const handoff = buildAddComponentHandoff(entry);
       if (props.personalWorkspaceID && props.onOpenStudioOrchestrator) {
