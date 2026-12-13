@@ -86,7 +86,8 @@ func readPNG(reader io.Reader) ([]byte, error) {
 }
 
 func publishPosition(position int64) error {
-	if err := os.WriteFile(positionPath+".tmp", []byte(strconv.FormatInt(position, 10)), 0600); err != nil {
+	// Readable by UID 0 control process without CAP_DAC_OVERRIDE.
+	if err := os.WriteFile(positionPath+".tmp", []byte(strconv.FormatInt(position, 10)), 0644); err != nil {
 		return err
 	}
 	return os.Rename(positionPath+".tmp", positionPath)

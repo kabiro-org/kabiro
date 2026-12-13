@@ -153,25 +153,24 @@ func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, a
 			return "", errors.New("recording file exceeds its bound or is unavailable")
 		}
 		// Finalize a seekable index by remuxing without re-encoding.
+		// Serve indexedPath directly rather than renaming over UID 1000's raw file
+		// in sticky /tmp (which fails with EPERM when CAP_FOWNER is dropped).
 		if !worker.recordingIndexed {
 			if _, err := worker.command(bounded, "/usr/bin/ffmpeg",
 				"-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", recordingPath,
 				"-map", "0:v:0", "-c:v", "copy", "-an", indexedPath); err != nil {
 				return "", errors.New("recording index publication unavailable")
 			}
-			if err := os.Rename(indexedPath, recordingPath); err != nil {
-				return "", errors.New("recording index publication unavailable")
-			}
 			worker.recordingIndexed = true
 		}
-		info, err := os.Stat(recordingPath)
+		info, err := os.Stat(indexedPath)
 		if err != nil || info.Size() <= 0 || info.Size() > browserRecordingLimit {
 			return "", errors.New("recording file exceeds its bound or is unavailable")
 		}
 		size := info.Size()
 		worker.recordingBytes = size
 		duration, probeErr := worker.command(bounded, "/usr/bin/ffprobe", "-v", "error",
-			"-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", recordingPath)
+			"-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", indexedPath)
 		seconds, parsedDuration := strconv.ParseFloat(strings.TrimSpace(string(duration)), 64)
 		if probeErr != nil || parsedDuration != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 ||
 			seconds > worker.recordingEnded.Sub(worker.recordingStarted).Seconds()*2+2 {
@@ -194,7 +193,7 @@ func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, a
 			worker.recordingEnded.IsZero() || worker.recordingBytes == 0 {
 			return "", errors.New("invalid recording chunk")
 		}
-		file, err := os.Open(recordingPath)
+		file, err := os.Open(indexedPath)
 		if err != nil {
 			return "", err
 		}

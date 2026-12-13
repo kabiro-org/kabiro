@@ -113,7 +113,9 @@ func writeDesktopSessionState(path string, state desktopSessionState) error {
 			_ = os.Remove(tmpName)
 		}
 	}()
-	if err := tmp.Chmod(0600); err != nil {
+	// State contains only non-secret loopback display coordinates and must be readable
+	// by the UID 0 control process even when CAP_DAC_OVERRIDE is dropped.
+	if err := tmp.Chmod(0644); err != nil {
 		_ = tmp.Close()
 		return err
 	}
