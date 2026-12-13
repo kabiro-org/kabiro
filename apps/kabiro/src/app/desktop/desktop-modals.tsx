@@ -128,6 +128,18 @@ const NAV_PENDING_TOAST_ID = "kabiro:nav-pending";
 const NAV_FAILURE_TOAST_ID = "kabiro:nav-failure";
 const DESKTOP_ERROR_TOAST_ID = "kabiro:desktop-error";
 
+function localizeInboxSystemText(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed === "Confirm proposed requirements") return t("common.inboxConfirmRequirements");
+  if (trimmed === "Answer the Agent’s question") return t("common.inboxAnswerQuestion");
+  if (trimmed === "Review the technical design") return t("common.inboxReviewDesign");
+  if (
+    trimmed === "Technical planning is complete. Review the design before approving implementation."
+  )
+    return t("common.inboxReviewDesignPreview");
+  return trimmed;
+}
+
 function showInboxNotificationToast(
   item: InboxItem,
   selectedProjectID: string | undefined,
@@ -137,9 +149,9 @@ function showInboxNotificationToast(
   const ref = item.ticketId ? ticketReference(item.ticketId) : undefined;
   const isOtherProject = Boolean(selectedProjectID && item.projectId !== selectedProjectID);
   const badge = isOtherProject ? (ref ? `${item.projectName} · ${ref}` : item.projectName) : ref;
-  const title = item.title.trim() || item.ticketTitle.trim();
+  const title = localizeInboxSystemText(item.title) || item.ticketTitle.trim();
   const description =
-    item.preview.trim() ||
+    localizeInboxSystemText(item.preview) ||
     (isReview ? t("desktop.notificationReadyForReview") : t("desktop.notificationNeedsInput"));
   const options = {
     id: `kabiro:inbox:${item.id}`,
@@ -205,7 +217,9 @@ export function DesktopNotices(props: {
         notify.dismiss(NAV_FAILURE_TOAST_ID);
         return;
       }
-      notify.error(failure || unavailableLink, {
+      const message =
+        !failure || failure === unavailableLink ? t("desktop.unavailableLink") : failure;
+      notify.error(message, {
         id: NAV_FAILURE_TOAST_ID,
         duration: Infinity,
         dismissible: true,

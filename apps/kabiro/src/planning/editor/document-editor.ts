@@ -373,7 +373,7 @@ export function createDocumentEditor(input: {
       if (wrapper.hasAttribute("tabindex")) continue;
       wrapper.setAttribute("tabindex", "0");
       wrapper.setAttribute("role", "group");
-      wrapper.setAttribute("aria-label", "Table");
+      wrapper.setAttribute("aria-label", t("tickets.blockTable"));
     }
   }
   const tableObserver = new MutationObserver(markTableScroll);

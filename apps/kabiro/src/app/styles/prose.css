@@ -381,19 +381,18 @@
   .markdown-body .document-callout {
     margin: var(--space-3) 0;
     padding: var(--space-2-5) var(--space-3-5);
-    border: 1px solid var(--line-subtle);
-    border-inline-start: 3px solid var(--color-river-deep);
+    border: 1px solid color-mix(in srgb, var(--color-river-deep) 24%, var(--line-subtle));
     border-radius: var(--radius-sm);
     background: color-mix(in srgb, var(--color-river) 8%, var(--material-metadata));
   }
 
   .markdown-body .document-callout[data-callout="tip"] {
-    border-inline-start-color: var(--color-success);
+    border-color: color-mix(in srgb, var(--color-success) 26%, var(--line-subtle));
     background: color-mix(in srgb, var(--color-success) 8%, var(--material-metadata));
   }
 
   .markdown-body .document-callout[data-callout="warning"] {
-    border-inline-start-color: var(--color-warning);
+    border-color: color-mix(in srgb, var(--color-warning) 30%, var(--line-subtle));
     background: color-mix(in srgb, var(--color-warning) 10%, var(--material-metadata));
   }
 
@@ -787,6 +786,10 @@
     max-width: var(--document-width);
     margin: 0 auto;
     padding: var(--document-padding-block) var(--document-padding-inline) var(--document-tail-space);
+  }
+
+  .ticket-document.has-review {
+    max-width: 68rem;
   }
 
   .knowledge-document[hidden],

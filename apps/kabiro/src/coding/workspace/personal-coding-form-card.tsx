@@ -586,8 +586,18 @@ export function PersonalCodingQueuedStrip(props: {
   );
 }
 
+function diffLineClass(line: string): string {
+  if (line.startsWith("+") && !line.startsWith("+++"))
+    return "bg-[color-mix(in_srgb,var(--color-success)_12%,transparent)] text-success";
+  if (line.startsWith("-") && !line.startsWith("---"))
+    return "bg-[color-mix(in_srgb,var(--color-danger)_12%,transparent)] text-danger";
+  if (line.startsWith("@@")) return "text-river-deep bg-accent/40";
+  return "text-ink-soft";
+}
+
 export function PersonalCodingChangeReceipt(props: {
   dirtyFiles: readonly PersonalCodingDirtyFile[];
+  inlineDiff?: boolean | undefined;
   canUndoLast: boolean;
   diffOpen: boolean;
   activeDiff: { path: string; diff: string } | null;
@@ -600,6 +610,7 @@ export function PersonalCodingChangeReceipt(props: {
   onOpenFileDiff: (path: string) => void;
   onShipToReview: () => void;
 }) {
+  const showInlineDiff = () => props.inlineDiff !== false;
   const fileCountLabel = () =>
     formatPlural(props.dirtyFiles.length, {
       one: "common.attachmentFileOne",
@@ -609,24 +620,36 @@ export function PersonalCodingChangeReceipt(props: {
   return (
     <div class="border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-window)_55%,transparent)] text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
-        <button
-          type="button"
-          class="inline-flex items-center gap-1.5 border-0 bg-transparent p-0 text-xs font-medium text-ink cursor-pointer hover:text-river-deep focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus"
-          aria-expanded={props.diffOpen ? "true" : "false"}
-          onClick={() => props.onToggleDiff()}
+        <Show
+          when={showInlineDiff()}
+          fallback={
+            <span class="inline-flex items-center gap-1.5 text-xs font-medium text-ink">
+              <span class="size-1.5 flex-none rounded-full bg-success" aria-hidden="true" />
+              <span>{fileCountLabel()}</span>
+            </span>
+          }
         >
-          <span class="size-1.5 flex-none rounded-full bg-success" aria-hidden="true" />
-          <span>{fileCountLabel()}</span>
-        </button>
-
-        <div class="flex items-center gap-2">
           <button
             type="button"
-            class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-ink-muted hover:text-ink"
+            class="inline-flex items-center gap-1.5 border-0 bg-transparent p-0 text-xs font-medium text-ink cursor-pointer hover:text-river-deep focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus"
+            aria-expanded={props.diffOpen ? "true" : "false"}
             onClick={() => props.onToggleDiff()}
           >
-            {t("common.chatDiff")}
+            <span class="size-1.5 flex-none rounded-full bg-success" aria-hidden="true" />
+            <span>{fileCountLabel()}</span>
           </button>
+        </Show>
+
+        <div class="flex items-center gap-2">
+          <Show when={showInlineDiff()}>
+            <button
+              type="button"
+              class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-ink-muted hover:text-ink"
+              onClick={() => props.onToggleDiff()}
+            >
+              {t("common.chatDiff")}
+            </button>
+          </Show>
           <Show when={props.canUndoLast}>
             <button
               type="button"
@@ -648,7 +671,7 @@ export function PersonalCodingChangeReceipt(props: {
         </div>
       </div>
 
-      <Show when={props.diffOpen}>
+      <Show when={showInlineDiff() && props.diffOpen}>
         <div class="grid max-h-56 gap-1 overflow-y-auto border-t border-line-subtle bg-window/65 p-2">
           <div class="flex items-center justify-end px-1 pb-0.5">
             <button
@@ -682,11 +705,26 @@ export function PersonalCodingChangeReceipt(props: {
                   </button>
                 </div>
                 <Show when={props.activeDiff?.path === file.path}>
-                  <pre class="m-0 max-h-40 overflow-auto rounded-[6px] bg-code p-2 font-mono text-[10.5px] leading-snug text-ink-soft">
-                    {props.diffLoading
-                      ? t("desktop.workspaceLoadingDiff")
-                      : props.activeDiff?.diff || t("desktop.workspaceNoDiff")}
-                  </pre>
+                  <div class="max-h-44 overflow-auto rounded-[6px] border border-line-subtle bg-code py-1 font-mono text-[10.5px] leading-[1.45]">
+                    <Show
+                      when={!props.diffLoading && props.activeDiff?.diff}
+                      fallback={
+                        <div class="px-2.5 py-1 text-ink-muted">
+                          {props.diffLoading
+                            ? t("desktop.workspaceLoadingDiff")
+                            : t("desktop.workspaceNoDiff")}
+                        </div>
+                      }
+                    >
+                      <For each={(props.activeDiff?.diff ?? "").split("\n")}>
+                        {(line) => (
+                          <div class={`whitespace-pre px-2.5 ${diffLineClass(line)}`}>
+                            {line || " "}
+                          </div>
+                        )}
+                      </For>
+                    </Show>
+                  </div>
                 </Show>
               </div>
             )}

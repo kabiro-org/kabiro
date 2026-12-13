@@ -104,6 +104,8 @@ function buildEpicAction(ctx: HeaderActionContext): TicketHeaderAction | undefin
 
 function buildPreviewAction(ctx: HeaderActionContext): TicketHeaderAction | undefined {
   if (ctx.ticket.trashedAt || !ctx.props.change || !ctx.props.onOpenPreview) return undefined;
+  // In Review, the embedded Live Preview stage sits directly below the header, so omit the duplicate button.
+  if (ctx.canShowFeedback && ctx.props.livePreview) return undefined;
   return {
     id: "preview",
     label: t("tickets.actionOpenLivePreview"),
@@ -127,7 +129,12 @@ function buildIdeAction(ctx: HeaderActionContext): TicketHeaderAction | undefine
 
 function buildFeedbackAction(ctx: HeaderActionContext): TicketHeaderAction | undefined {
   if (ctx.ticket.trashedAt || !ctx.canShowFeedback || !ctx.review?.addFeedback) return undefined;
-  return { id: "feedback", label: t("common.addFeedback"), run: ctx.review.addFeedback };
+  return {
+    id: "feedback",
+    label: t("common.addFeedback"),
+    title: t("workspace.reviewFeedbackCtaTip"),
+    run: ctx.review.addFeedback,
+  };
 }
 
 function buildRestoreAction(ctx: HeaderActionContext): TicketHeaderAction | undefined {

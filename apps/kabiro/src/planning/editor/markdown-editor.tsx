@@ -330,7 +330,12 @@ export function DocumentEditor(props: DocumentEditorProps) {
     if (!href) return;
     const explicitFollow = event.metaKey || event.ctrlKey;
     const readOnlyFollow = !isEditable() && !event.shiftKey && !event.altKey;
-    if (!explicitFollow && !readOnlyFollow) return;
+    const internalWikiFollow =
+      /^#wiki\//i.test(href) &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !window.getSelection()?.toString();
+    if (!explicitFollow && !readOnlyFollow && !internalWikiFollow) return;
     if (props.onNavigate?.(href)) {
       event.preventDefault();
       return;

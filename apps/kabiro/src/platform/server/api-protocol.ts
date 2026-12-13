@@ -91,16 +91,22 @@ async function handleDeveloperIdeAccess(
   }
   const themeParam = url.searchParams.get("theme");
   const theme = themeParam === "dark" || themeParam === "light" ? themeParam : undefined;
-  return Response.redirect(
-    await developerIDEEdge.issue(
-      session.user.id,
-      session.session.id,
-      url.searchParams.get("embed") === "1",
-      workspaceID,
-      theme,
-    ),
-    302,
-  );
+  return new Response(null, {
+    status: 302,
+    headers: {
+      location: (
+        await developerIDEEdge.issue(
+          session.user.id,
+          session.session.id,
+          url.searchParams.get("embed") === "1",
+          workspaceID,
+          theme,
+        )
+      ).toString(),
+      "cache-control": "private, no-store",
+      "referrer-policy": "no-referrer",
+    },
+  });
 }
 
 async function handleRuntimeAccess(
@@ -140,7 +146,14 @@ async function handleRuntimeAccess(
   // the same customer path in the browser as the upstream server sees.
   destination.pathname = destination.pathname.slice(`/runtime/${attemptID}/${route}`.length) || "/";
   destination.searchParams.set("kabiro-grant", token);
-  return Response.redirect(destination, 302);
+  return new Response(null, {
+    status: 302,
+    headers: {
+      location: destination.toString(),
+      "cache-control": "private, no-store",
+      "referrer-policy": "no-referrer",
+    },
+  });
 }
 
 async function handleAuthenticatedApiRoute(

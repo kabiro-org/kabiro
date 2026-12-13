@@ -201,7 +201,12 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   reviewStageExitFullscreenTitle: "Vollbild beenden (Esc)",
   reviewStageFullscreen: "Vollbild",
   reviewStageExit: "Beenden",
-  reviewInlineGeneralPlaceholder: "Allgemeines Feedback schreiben… (Enter zum Senden)",
+  reviewFeedbackCtaTip:
+    "Direkt im Video oder in der Vorschau kommentieren und per KI ändern lassen",
+  reviewStageCommentCueRecording: "Auf Video klicken zum Kommentieren · KI setzt Änderungen um",
+  reviewStageCommentCuePreview: "In Vorschau kommentieren · KI setzt Änderungen um",
+  reviewInlineGeneralPlaceholder:
+    "Feedback schreiben oder KI-Änderung anfordern… (Enter zum Senden)",
   reviewCommentOnPreviewHeading: "Vorschau kommentieren",
   reviewNoOpenThreads: "Keine offenen Threads",
   reviewOpenThreadsBlockOne: "{{ count }} offener Thread blockiert die Veröffentlichung",
@@ -276,7 +281,14 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
     "Dieses QA-Video wurde entfernt. Ursprüngliche Kommentar-Frames und Feedback bleiben erhalten.",
   recordingEmptyCapturing:
     "Aktueller QA-Ablauf wird aufgezeichnet. Das Video ist nach Abschluss verfügbar.",
+  recordingEmptyUnavailable:
+    "QA-Aufnahme nicht verfügbar. Die Videoverfügbarkeit ändert das QA-Ergebnis nicht.",
   recordingEmptyNone: "Noch keine vollständige QA-Aufnahme vorhanden.",
+  recordingFrameNotLoaded:
+    "Dieser Frame wurde nicht geladen. Springe erneut an die Stelle, bevor du kommentierst.",
+  recordingWaitForVideo: "Warte, bis das Video geladen ist, bevor du kommentierst.",
+  recordingChanged:
+    "Die QA-Aufnahme hat sich geändert. Wähle einen Frame aus der aktuellen Aufnahme.",
   recordingLiveScenarioRunning: "QA läuft: {{ title }}",
   vncInteractiveDesktopAria: "Interaktive Remote-Desktop-Vorschau",
   vncInteractiveConnected: "Remote-Desktop verbunden",

@@ -15,11 +15,12 @@ const maximumStillFrames = 3
 const maximumPNGBytes = 8 << 20
 const positionPath = "/tmp/kabiro-recording-position.txt"
 
-// Puppeteer submits the same PNG repeatedly to represent elapsed time. Bound
-// only those byte-identical runs before decoding/encoding them. Every changed
-// frame stays in order at the original rate, including tiny text/focus changes.
-// The published counter is the next presentation position, not FFmpeg's
-// potentially delayed output progress and not elapsed model-thinking time.
+// The X11 virtual desktop grabber submits identical PNG frames while the screen
+// is idle. Bound only those byte-identical runs before decoding/encoding them.
+// Every changed frame stays in order at the original rate, including tiny
+// text/focus changes. The published counter is the next presentation position,
+// not FFmpeg's potentially delayed output progress and not elapsed
+// model-thinking time.
 func compactRecording(input io.Reader, output io.Writer, publish func(int64) error) error {
 	reader := bufio.NewReaderSize(input, 64<<10)
 	var previous []byte

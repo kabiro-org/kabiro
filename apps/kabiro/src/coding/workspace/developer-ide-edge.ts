@@ -9,7 +9,7 @@ import {
   buildGrantRedeemResponse,
   createGrantValidationCache,
   type RuntimeIdentityPolicyReader,
-  readGrantCookie,
+  readGrantCookies,
 } from "../../platform/access/runtime";
 import { logFailure } from "../../platform/server/failure-log";
 import { json, kabiroRequestURL } from "../../platform/server/http";
@@ -172,6 +172,31 @@ function createDeveloperIDEAccess(
     return rows.length > 0;
   }
 
+  async function authorizeToken(token: string, request: Request, url: URL, userID: string) {
+    const cached = cache.readCached(token, request, url);
+    if (cached) {
+      if (!grantMatches(cached.grant, url, userID)) {
+        cache.forget(token);
+        return undefined;
+      }
+      return { token, grant: cached.grant, ...(cached.meta ? { endpoint: cached.meta } : {}) };
+    }
+    const epochBefore = cache.epoch();
+    const grant = await load(token, userID, "access");
+    if (!grant || !grantMatches(grant, url, userID)) {
+      cache.forget(token);
+      return undefined;
+    }
+    const endpoint = await validEndpoint(grant);
+    if (!endpoint) {
+      await revoke(token, userID);
+      return undefined;
+    }
+    if (cache.epoch() === epochBefore) cache.markValidated(token, grant, endpoint);
+    else cache.set(token, grant);
+    return { token, grant, endpoint };
+  }
+
   return {
     async issue(grant: DeveloperIDEGrant, issueOptions?: { editorVerified?: boolean }) {
       const ok = issueOptions?.editorVerified
@@ -215,31 +240,14 @@ function createDeveloperIDEAccess(
       });
     },
     async authorize(request: Request, userID: string) {
-      const token = readGrantCookie(request, "kabiro_editor_access");
-      if (!token) return undefined;
+      const tokens = readGrantCookies(request, "kabiro_editor_access");
+      if (!tokens.length) return undefined;
       const url = kabiroRequestURL(request, kabiroOrigin);
-      const cached = cache.readCached(token, request, url);
-      if (cached) {
-        if (!grantMatches(cached.grant, url, userID)) {
-          cache.forget(token);
-          return undefined;
-        }
-        return { token, grant: cached.grant, ...(cached.meta ? { endpoint: cached.meta } : {}) };
+      for (const token of tokens) {
+        const result = await authorizeToken(token, request, url, userID);
+        if (result) return result;
       }
-      const epochBefore = cache.epoch();
-      const grant = await load(token, userID, "access");
-      if (!grant || !grantMatches(grant, url, userID)) {
-        cache.forget(token);
-        return undefined;
-      }
-      const endpoint = await validEndpoint(grant);
-      if (!endpoint) {
-        await revoke(token, userID);
-        return undefined;
-      }
-      if (cache.epoch() === epochBefore) cache.markValidated(token, grant, endpoint);
-      else cache.set(token, grant);
-      return { token, grant, endpoint };
+      return undefined;
     },
     has: cache.has,
     async revokeUser(userID: string) {

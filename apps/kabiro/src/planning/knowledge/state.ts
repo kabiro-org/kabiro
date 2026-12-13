@@ -86,11 +86,15 @@ export function createKnowledgeState(options: {
   // An explicit URL selection must not silently jump to a different Wiki page
   // while a partial planning projection is arriving.
   createChangeEffect(
-    () => ({
-      firstPageID: pages.data()?.[0]?.id,
-      id: selectedPageID(),
-      document: Boolean(document()),
-    }),
+    () => {
+      const list = pages.data() ?? [];
+      const rootPage = list.find((page) => !page.parentId) ?? list[0];
+      return {
+        firstPageID: rootPage?.id,
+        id: selectedPageID(),
+        document: Boolean(document()),
+      };
+    },
     (value) => {
       if (!value.document && !value.id && value.firstPageID) setSelectedPageID(value.firstPageID);
     },

@@ -317,7 +317,7 @@ function DockTicketPills(props: { desktop: DesktopContext; onPointerEnter: () =>
                 <Button
                   variant="icon"
                   size="xs"
-                  class="dock-ticket-pill-close size-5 min-h-0 min-w-0 rounded-full text-ink-faint [&_svg]:size-[11px]"
+                  class="dock-ticket-pill-close size-5 min-h-0 min-w-0 pointer-coarse:size-8 pointer-coarse:min-h-[32px] pointer-coarse:min-w-[32px] rounded-full text-ink-faint [&_svg]:size-[11px]"
                   aria-label={t("desktop.closeTicketPill", {
                     ref: isDraft() ? pill().title : pill().ref,
                   })}
@@ -410,7 +410,7 @@ function DockAppNav(props: { desktop: DesktopContext }) {
       aria-label={t("desktop.workspaceDockAria")}
     >
       <div
-        class="top-dock-pill relative inline-flex h-10 max-w-full items-center gap-0.5 overflow-x-auto rounded-pill border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] p-1 shadow-float [backdrop-filter:var(--backdrop-chrome)] [scrollbar-width:none] max-[640px]:h-9 max-[640px]:p-0.5 [&::-webkit-scrollbar]:hidden"
+        class="top-dock-pill relative inline-flex h-10 max-w-full items-center gap-0.5 overflow-x-auto rounded-pill border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] p-1 shadow-float [backdrop-filter:var(--backdrop-chrome)] [scrollbar-width:none] max-[640px]:h-10 max-[640px]:p-0.5 [&::-webkit-scrollbar]:hidden"
         onPointerLeave={hideHoverLens}
       >
         <span
@@ -425,7 +425,7 @@ function DockAppNav(props: { desktop: DesktopContext }) {
         <For each={dockApps}>
           {(app) => (
             <Button
-              class="dock-app-item relative z-10 inline-flex h-8 min-h-0 flex-none items-center justify-center gap-1.5 whitespace-nowrap rounded-pill border-0 bg-transparent px-3 text-sm font-medium text-ink-muted shadow-none transition-[background-color,color,scale] duration-150 ease-standard hover:not-disabled:text-ink focus-visible:outline-offset-0 active:not-disabled:scale-[var(--glass-press-scale)] disabled:opacity-38 data-[active=true]:bg-accent-strong data-[active=true]:font-semibold data-[active=true]:text-river-deep data-[active=true]:shadow-[inset_0_1px_0_var(--glass-specular-inner)] max-[820px]:w-[34px] max-[820px]:px-0 max-[640px]:size-[30px] motion-reduce:hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] [&_svg]:size-[15px] [&_svg]:flex-none"
+              class="dock-app-item relative z-10 inline-flex h-8 min-h-0 flex-none items-center justify-center gap-1.5 whitespace-nowrap rounded-pill border-0 bg-transparent px-3 text-sm font-medium text-ink-muted shadow-none transition-[background-color,color,scale] duration-150 ease-standard hover:not-disabled:text-ink focus-visible:outline-offset-0 active:not-disabled:scale-[var(--glass-press-scale)] disabled:opacity-38 data-[active=true]:bg-accent-strong data-[active=true]:font-semibold data-[active=true]:text-river-deep data-[active=true]:shadow-[inset_0_1px_0_var(--glass-specular-inner)] max-[820px]:w-[34px] max-[820px]:px-0 max-[640px]:size-9 motion-reduce:hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] [&_svg]:size-[15px] [&_svg]:flex-none"
               aria-label={app.label()}
               aria-current={app.active() ? "page" : undefined}
               data-active={app.active() ? "true" : "false"}

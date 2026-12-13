@@ -8,6 +8,8 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   closeMenu: "Menü schließen",
   openingLinkedView: "Verlinkte Ansicht wird geöffnet…",
   retryLink: "Link erneut laden",
+  unavailableLink:
+    "Dieser Link ist nicht verfügbar. Möglicherweise hast du keinen Zugriff oder der Eintrag wurde entfernt.",
   openingWorkspace: "Workspace wird geöffnet…",
 
   // Spaces & generic names
@@ -19,7 +21,7 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   ide: "IDE",
   ticket: "Ticket",
   orchestrator: "Orchestrator",
-  kabiroAssistant: "Kabiro Assistant",
+  kabiroAssistant: "Kabiro-Assistent",
   ticketChat: "Ticket-Chat",
   branchIde: "Branch-IDE",
   branchPreview: "Branch-Vorschau",
@@ -101,8 +103,8 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   paletteSwitchToProject: "Zu {{ name }} wechseln",
   paletteFooterNavigate: "↑↓ Navigieren",
   paletteFooterOpen: "↵ Öffnen",
-  paletteFooterQuickJump: "{{ modKey }}K Schnellzugriff",
-  paletteFooterAssistant: "{{ modKey }}J Assistent",
+  paletteFooterQuickJump: "{{ modKey }} Schnellzugriff",
+  paletteFooterAssistant: "{{ modKey }} Assistent",
   paletteKeywordsAssistant:
     "assistent assistant orchestrator chat unterhaltung fragen ki ai nachricht",
   paletteKeywordsNewTicket: "neues ticket idee notiz erstellen feature bug anfrage new create",
@@ -243,6 +245,7 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
 
   // Project board & context menus
   ticketBoardAria: "Ticket-Board",
+  boardStagesAria: "Ticket-Phasen",
   homeActionsAria: "Start-Aktionen",
   showHistory: "Historie anzeigen",
   openTicket: "Ticket öffnen",
@@ -372,7 +375,7 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   switchToThread: "Zum Thread wechseln →",
   switchToOrchestrator: "Orchestrator →",
   askAboutDraft: "Im Chat ausarbeiten →",
-  openSpaceThread: "{{ space }} öffnen →",
+  openSpaceThread: "Zum {{ space }}-Chat wechseln →",
   refineDraftPrefill: "Hilf mir, meinen Ticket-Entwurf „{{ title }}“ auszuarbeiten: ",
   checkStatus: "Status prüfen",
   messageRecoveryAria: "Nachrichten-Wiederherstellung",
@@ -719,7 +722,6 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   formCustomValueAria: "{{ label }} eigener Wert",
   formCustomSinglePlaceholder: "Oder eigene Option eingeben…",
   formCustomMultiPlaceholder: "Eigene Optionen hinzufügen (kommagetrennt)…",
-  codingToolStepsOne: "1 Schritt",
   codingToolStepsOther: "{{ count }} Schritte",
   agentsMoreActionsAria: "Weitere Agent-Aktionen",
   liveWorkspace: "Live-Workspace",

@@ -148,6 +148,12 @@ test("excerpts, snippets, language detection, and generation progress format cle
       snippet.length <= 182,
   ).toBe(true);
 
+  const linkSnippet = searchSnippet(
+    "See [authentication and sessions](#wiki/authentication-sessions) for cookie rules.",
+    ["sessions"],
+  );
+  expect(linkSnippet).toBe("See authentication and sessions for cookie rules.");
+
   const de =
     "Astro-/Preact-Plattform für ACME-Seiten, Anwendungen und Formulare. Die Produktion ist die aktuelle fachliche und visuelle Referenz. Die unter .references/ bereitgestellten alten Quellen sind Implementierungsreferenzen, aber keine Zielarchitektur. Vor jeder Änderung gilt AGENTS.md. Bei Portal-, Contentful-, Shell-, Modul- oder visueller Paritätsarbeit muss zusätzlich PORTAL_GUARD.md vollständig gelesen werden. Der Einstieg ist mise run setup, danach wird ein Issue ausgewählt.";
   const en =

@@ -196,7 +196,13 @@ export const commonEn = {
   chatViewDiff: "View diff",
   ticketCountOne: "{{ count }} Ticket",
   ticketCountOther: "{{ count }} Tickets",
+  chatMoreCriteriaOne: "+1 more criterion",
   chatMoreCriteria: "+{{ count }} more criteria",
+  inboxConfirmRequirements: "Confirm proposed requirements",
+  inboxAnswerQuestion: "Answer the Agent’s question",
+  inboxReviewDesign: "Review the technical design",
+  inboxReviewDesignPreview:
+    "Technical planning is complete. Review the design before approving implementation.",
   chatSpecChangesAria: "Specification changes",
   chatApproved: "Approved",
   chatSupersededRevision: "Superseded by a newer revision",

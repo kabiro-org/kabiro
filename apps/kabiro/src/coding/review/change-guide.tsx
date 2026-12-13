@@ -20,6 +20,25 @@ const PILL_TONE_CLASS = {
   neutral: "text-ink-muted",
 } as const;
 
+function renderInlineCode(text: string) {
+  const parts: Array<{ code: boolean; text: string }> = [];
+  let last = 0;
+  for (const match of text.matchAll(/`((?:\\`|[^`\n])+)`/g)) {
+    const start = match.index ?? 0;
+    if (start > last) parts.push({ code: false, text: text.slice(last, start) });
+    parts.push({ code: true, text: (match[1] ?? "").replaceAll("\\`", "`") });
+    last = start + match[0].length;
+  }
+  if (last < text.length) parts.push({ code: false, text: text.slice(last) });
+  return parts.map((part) =>
+    part.code ? (
+      <code class="px-1 py-0.5 rounded-[4px] bg-code font-mono text-[0.875em]">{part.text}</code>
+    ) : (
+      part.text
+    ),
+  );
+}
+
 const INLINE_STAT_CLASS =
   "change-guide-inline-stat text-ink-muted font-sans text-xs font-normal leading-[1.3] before:content-['·'] before:mr-2 before:text-ink-faint";
 
@@ -97,9 +116,15 @@ export function ChangeGuide(props: {
   });
 
   const badge = createMemo(() => (props.delivery ? reviewBadgeLabel(props.delivery) : undefined));
-  const summaryText = createMemo(
-    () => props.delivery?.reviewSummary || props.delivery?.verificationSummary || "",
-  );
+  const summaryText = createMemo(() => {
+    const d = props.delivery;
+    if (!d) return "";
+    const hasStructured =
+      (d.reviewCriteria?.length ?? 0) > 0 || (d.reviewFindings?.length ?? 0) > 0;
+    if (d.verificationState === "failed" && d.verificationSummary) return d.verificationSummary;
+    if (hasStructured) return "";
+    return d.verificationSummary || "";
+  });
 
   const criteria = createMemo(() =>
     buildCriteriaMatrix(
@@ -124,7 +149,7 @@ export function ChangeGuide(props: {
           class="change-guide group box-border w-full min-w-0 mb-3 border border-line-subtle rounded-sm bg-[color-mix(in_srgb,var(--material-card)_82%,transparent)] transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default data-[open]:border-line-default"
           aria-label={t("workspace.guideAria")}
         >
-          <div class="change-guide-row flex flex-wrap items-center justify-between gap-2 min-h-[36px] px-3 py-1.5 select-none">
+          <div class="change-guide-row flex flex-wrap items-center justify-between gap-2 min-h-[36px] px-3 py-1.5 select-none max-[540px]:flex-col max-[540px]:items-start">
             <CollapsibleTrigger class="change-guide-heading-group flex flex-1 flex-wrap items-center gap-2 min-w-0">
               <Show when={badge()}>
                 {(info) => (
@@ -243,21 +268,19 @@ export function ChangeGuide(props: {
                         </span>
                         <div class="change-guide-criterion-body grid gap-1 min-w-0">
                           <span class="change-guide-criterion-text text-ink leading-[1.45]">
-                            {item().text}
+                            {renderInlineCode(item().text)}
                           </span>
-                          <Show when={item().evidence}>
-                            {(evidence) => (
-                              <Collapsible class="change-guide-evidence-details text-xs">
-                                <CollapsibleTrigger class="text-ink-faint font-medium cursor-pointer select-none text-xs">
-                                  {t("workspace.guideEvidence")}
-                                </CollapsibleTrigger>
-                                <CollapsiblePanel>
-                                  <p class="change-guide-criterion-evidence m-0 mt-1 px-2.5 py-2 rounded-xs bg-chrome text-ink-muted text-xs leading-[1.5] [overflow-wrap:anywhere]">
-                                    {evidence()}
-                                  </p>
-                                </CollapsiblePanel>
-                              </Collapsible>
-                            )}
+                          <Show when={Boolean(item().evidence)}>
+                            <Collapsible class="change-guide-evidence-details text-xs">
+                              <CollapsibleTrigger class="text-ink-faint font-medium cursor-pointer select-none text-xs">
+                                {t("workspace.guideEvidence")}
+                              </CollapsibleTrigger>
+                              <CollapsiblePanel>
+                                <p class="change-guide-criterion-evidence m-0 mt-1 px-2.5 py-2 rounded-xs bg-chrome text-ink-muted text-xs leading-[1.5] [overflow-wrap:anywhere]">
+                                  {item().evidence}
+                                </p>
+                              </CollapsiblePanel>
+                            </Collapsible>
                           </Show>
                         </div>
                       </li>

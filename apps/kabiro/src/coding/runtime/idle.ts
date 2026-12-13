@@ -428,18 +428,21 @@ export async function resumeWithIdlePreemption(
   canPreempt: boolean,
   hub: RuntimeHub,
 ): Promise<void> {
-  try {
-    await call();
-  } catch (cause) {
-    const preemptIdle = hubIdlePreempters.get(hub);
-    if (
-      !canPreempt ||
-      !preemptIdle ||
-      !isResourceExhaustedError(cause) ||
-      !(await preemptIdle(attemptID).catch(() => false))
-    )
-      throw cause;
-    await call();
+  const preemptIdle = hubIdlePreempters.get(hub);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await call();
+      return;
+    } catch (cause) {
+      if (
+        attempt >= 2 ||
+        !canPreempt ||
+        !preemptIdle ||
+        !isResourceExhaustedError(cause) ||
+        !(await preemptIdle(attemptID).catch(() => false))
+      )
+        throw cause;
+    }
   }
 }
 

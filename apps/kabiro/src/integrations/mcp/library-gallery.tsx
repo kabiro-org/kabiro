@@ -432,7 +432,13 @@ export function MCPLibraryGallery(props: {
                   src={cover(suggestion.provider)}
                   name={suggestion.name}
                   endpoint={suggestion.endpoint}
-                  description={suggestion.description}
+                  description={
+                    suggestion.provider === "sentry"
+                      ? t("settingsOps.mcpRecommendedDescSentry")
+                      : suggestion.provider === "datadog"
+                        ? t("settingsOps.mcpRecommendedDescDatadog")
+                        : suggestion.description
+                  }
                   disabled={props.hasDraft || props.setupBlocked}
                   onClick={() => props.onSelectRecommendation(suggestion)}
                 />

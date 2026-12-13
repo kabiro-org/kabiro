@@ -189,7 +189,7 @@ export function TicketDocumentHeader(props: {
                   <For each={steps()} keyed={(step) => step.id}>
                     {(step) => (
                       <li
-                        class="ticket-workflow-step inline-flex items-center gap-1 whitespace-nowrap text-xs font-normal leading-[var(--leading-label)] text-ink-faint not-first:before:me-0.5 not-first:before:font-normal not-first:before:text-line-strong not-first:before:content-['›'] data-[state=done]:font-medium data-[state=done]:text-ink-muted data-[state=current]:font-semibold data-[state=current]:text-river-deep"
+                        class="ticket-workflow-step inline-flex items-center gap-1 whitespace-nowrap text-xs font-normal leading-[var(--leading-label)] text-ink-faint not-last:after:ms-0.5 not-last:after:font-normal not-last:after:text-line-strong not-last:after:content-['›'] data-[state=done]:font-medium data-[state=done]:text-ink-muted data-[state=current]:font-semibold data-[state=current]:text-river-deep"
                         data-state={step().state}
                         data-complete={step().complete ? "true" : undefined}
                         aria-current={step().state === "current" ? "step" : undefined}

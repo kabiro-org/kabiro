@@ -203,17 +203,9 @@ async function fetchPersonalUpstream(params: {
   ) {
     const errText = await response.text().catch(() => "");
     if (errText.includes("reasoning_effort") && errText.includes("'none'")) {
-      if (
-        errText.includes("does not support") ||
-        errText.includes("Unsupported value") ||
-        params.codingReasoning
-      ) {
-        params.parsedBodyForRetry["reasoning_effort"] = params.codingReasoning || "medium";
-        delete params.parsedBodyForRetry["temperature"];
-        delete params.parsedBodyForRetry["top_p"];
-      } else {
-        params.parsedBodyForRetry["reasoning_effort"] = "none";
-      }
+      params.parsedBodyForRetry["reasoning_effort"] = params.codingReasoning || "medium";
+      delete params.parsedBodyForRetry["temperature"];
+      delete params.parsedBodyForRetry["top_p"];
       response = await send(JSON.stringify(params.parsedBodyForRetry));
     } else if (
       errText.includes("temperature") &&

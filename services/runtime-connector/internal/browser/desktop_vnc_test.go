@@ -61,6 +61,42 @@ func TestDesktopX11CaptureArgsDrawMouseAndFeedImage2Pipe(t *testing.T) {
 	if !strings.Contains(encode, "-f image2pipe") || !strings.Contains(encode, "-vcodec png") || !strings.Contains(encode, "-vcodec libvpx -deadline realtime -cpu-used 8") {
 		t.Fatalf("expected fast realtime VP8 encoder fed by PNG image2pipe, got: %s", encode)
 	}
+	xvnc := strings.Join(xvncArgs(":99", 5900), " ")
+	if !strings.Contains(xvnc, "-nolisten tcp") || !strings.Contains(xvnc, "-localhost") || !strings.Contains(xvnc, "-rfbport 5900") {
+		t.Fatalf("expected hardened Xvnc args with -nolisten tcp and -localhost, got: %s", xvnc)
+	}
+	if x11SocketPath(":99") != "/tmp/.X11-unix/X99" || x11LockPath(":99") != "/tmp/.X99-lock" {
+		t.Fatalf("unexpected X11 socket/lock paths: %q %q", x11SocketPath(":99"), x11LockPath(":99"))
+	}
+}
+
+func TestWaitForXvncSocketReadyChecksBothSocketsAndEarlyExit(t *testing.T) {
+	t.Run("early-exit-returns-immediately", func(t *testing.T) {
+		exited := make(chan error, 1)
+		exited <- errors.New("exit status 1")
+		start := time.Now()
+		err := waitForXvncSocketReady(context.Background(), "127.0.0.1:1", "/tmp/nonexistent-x11-sock", 2*time.Second, exited)
+		check(t, err != nil && strings.Contains(err.Error(), "exited before ready") && time.Since(start) < 500*time.Millisecond,
+			"expected immediate failure on early Xvnc exit", err, time.Since(start))
+	})
+
+	t.Run("requires-both-rfb-and-x11-sockets", func(t *testing.T) {
+		tcpLn, err := net.Listen("tcp", "127.0.0.1:0")
+		mustOK(t, err)
+		defer tcpLn.Close()
+		// Keep Unix socket path short so macOS 104-byte sun_path bind succeeds.
+		sockDir, err := os.MkdirTemp("/tmp", "kabiro-x11-")
+		mustOK(t, err)
+		t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+		sockPath := filepath.Join(sockDir, "X99")
+		if err := waitForXvncSocketReady(context.Background(), tcpLn.Addr().String(), sockPath, 80*time.Millisecond, nil); err == nil {
+			t.Fatal("waitForXvncSocketReady succeeded without X11 unix socket")
+		}
+		unixLn, err := net.Listen("unix", sockPath)
+		mustOK(t, err)
+		defer unixLn.Close()
+		mustOK(t, waitForXvncSocketReady(context.Background(), tcpLn.Addr().String(), sockPath, time.Second, nil))
+	})
 }
 
 func TestDesktopSessionStateAtomicPersistenceAndEnv(t *testing.T) {
@@ -160,6 +196,9 @@ func TestDesktopSubprocessesApplyPrepareHookAndCapOutput(t *testing.T) {
 	driver.binary = fakeBin
 	if _, err := driver.Execute(context.Background(), "desktop_snapshot", nil); err == nil || prepareCalled != 2 {
 		t.Fatalf("agentDesktopDriver.Execute must fail closed on prepare error: calls=%d", prepareCalled)
+	}
+	if err := newDesktopX11Recorder(":99", filepath.Join(t.TempDir(), "out.webm")).Start(context.Background()); err == nil || prepareCalled != 3 {
+		t.Fatalf("desktopX11Recorder.Start must fail closed on prepare error: calls=%d", prepareCalled)
 	}
 	prepareDesktopProcess = func(*exec.Cmd) error { prepareCalled++; return nil }
 	res, err := runDisposableShellInDir(context.Background(), "", json.RawMessage(`{"command":"dd if=/dev/zero bs=4096 count=128 2>/dev/null | tr '\\0' 'A'"}`))

@@ -103,7 +103,7 @@ function buildProjectActionEntries(
   props: CommandPaletteProps,
   desktop: DesktopContext,
   project: { readonly id: string; readonly name: string },
-  modKey: string,
+  assistantShortcut: string,
   appearanceAndLanguageEntries: CommandPaletteEntry[],
 ): CommandPaletteEntry[] {
   const { signals, permissions, windowState } = desktop.core;
@@ -115,7 +115,7 @@ function buildProjectActionEntries(
       group: "Actions",
       label: t("desktop.kabiroAssistant"),
       meta: project.name,
-      shortcut: `${modKey}J`,
+      shortcut: assistantShortcut,
       icon: "agent",
       keywords: t("desktop.paletteKeywordsAssistant"),
       run: () => void spaceActions.openOrchestrator(true, { toggle: true }),
@@ -326,7 +326,8 @@ export function CommandPalette(props: CommandPaletteProps) {
   const desktop = useDesktopWorkspace();
   const [query, setQuery] = createSignal("");
 
-  const modKey = () => formatShortcut("mod+k").replace(/k$/i, "");
+  const quickJumpShortcut = () => formatShortcut("mod+k");
+  const assistantShortcut = () => formatShortcut("mod+j");
 
   function groupLabel(group: CommandPaletteEntry["group"]): string {
     switch (group) {
@@ -350,22 +351,38 @@ export function CommandPalette(props: CommandPaletteProps) {
             props,
             desktop,
             project,
-            modKey(),
+            assistantShortcut(),
             appearanceAndLanguageEntries,
           ),
           ...buildProjectSpaceEntries(desktop, project),
         ]
       : [...appearanceAndLanguageEntries];
 
-    entries.push({
-      id: "space:settings",
-      group: "Spaces",
-      label: t("common.settings"),
-      meta: t("desktop.paletteMetaSettings"),
-      icon: "settings",
-      keywords: t("desktop.paletteKeywordsSettings"),
-      run: () => desktop.controllers.workspaceActions.openSettings(),
-    });
+    entries.push(
+      {
+        id: "space:inbox",
+        group: "Spaces",
+        label: t("common.inbox"),
+        meta: t("knowledge.inboxPersonal"),
+        icon: "inbox",
+        keywords: "inbox posteingang notifications benachrichtigungen anfragen requests updates",
+        run: () =>
+          desktop.controllers.workspaceActions.openWorkspaceTab({
+            id: "inbox",
+            view: "inbox",
+            label: t("common.inbox"),
+          }),
+      },
+      {
+        id: "space:settings",
+        group: "Spaces",
+        label: t("common.settings"),
+        meta: t("desktop.paletteMetaSettings"),
+        icon: "settings",
+        keywords: t("desktop.paletteKeywordsSettings"),
+        run: () => desktop.controllers.workspaceActions.openSettings(),
+      },
+    );
 
     entries.push(...buildTicketEntries(desktop), ...buildOtherProjectEntries(desktop, project));
     return entries;
@@ -499,8 +516,8 @@ export function CommandPalette(props: CommandPaletteProps) {
           >
             <span>{t("desktop.paletteFooterNavigate")}</span>
             <span>{t("desktop.paletteFooterOpen")}</span>
-            <span>{t("desktop.paletteFooterQuickJump", { modKey: modKey() })}</span>
-            <span>{t("desktop.paletteFooterAssistant", { modKey: modKey() })}</span>
+            <span>{t("desktop.paletteFooterQuickJump", { modKey: quickJumpShortcut() })}</span>
+            <span>{t("desktop.paletteFooterAssistant", { modKey: assistantShortcut() })}</span>
           </footer>
         </Command>
       </DialogContent>

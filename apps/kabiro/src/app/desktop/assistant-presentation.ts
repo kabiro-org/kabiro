@@ -268,7 +268,6 @@ export function resolveWorkerBroadcastState(
     readonly ticketId: string | null;
     readonly target: string;
   }[],
-  hasLaterMessages: boolean,
 ): {
   resolved: boolean;
   showCta: boolean;
@@ -298,7 +297,7 @@ export function resolveWorkerBroadcastState(
     const active = ticketInbox.some((item) => item.target === "review");
     return {
       resolved: !active,
-      showCta: active && !hasLaterMessages,
+      showCta: active,
       tone: active ? "is-ready" : "is-done",
       dot: "is-ready",
       tagKey: active ? "desktop.statusReadyForReview" : "desktop.statusReviewed",
@@ -311,7 +310,7 @@ export function resolveWorkerBroadcastState(
     );
     return {
       resolved: !active,
-      showCta: active && !hasLaterMessages,
+      showCta: active,
       tone: active ? "is-attention" : "is-done",
       dot: active ? "is-amber" : "is-ready",
       tagKey: active ? "common.actionNeeded" : "common.resolved",
@@ -323,7 +322,7 @@ export function resolveWorkerBroadcastState(
   );
   return {
     resolved: !stillWaiting,
-    showCta: stillWaiting && !hasLaterMessages,
+    showCta: stillWaiting,
     tone: stillWaiting ? "is-attention" : "is-done",
     dot: stillWaiting ? "is-amber" : "is-ready",
     tagKey: stillWaiting ? "desktop.statusNeedsYourReply" : "desktop.statusAnswered",

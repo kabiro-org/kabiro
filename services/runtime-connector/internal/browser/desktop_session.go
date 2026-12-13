@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -16,6 +17,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"kabiro.dev/services/runtime-connector/internal/procutil"
 )
 
 const previewOpenboxConfigPath = "/tmp/kabiro-openbox-rc.xml"
@@ -155,15 +158,70 @@ func readDesktopSessionState(path string) (desktopSessionState, bool) {
 	return state, true
 }
 
-// desktopDisplayActive returns true only when Kabiro's own TigerVNC Xvnc
-// session and recording encoder are active inside this Actor container.
-func desktopDisplayActive() bool {
+func x11SocketPath(display string) string {
+	num := strings.TrimPrefix(display, ":")
+	if num == "" || num == display {
+		return ""
+	}
+	return filepath.Join("/tmp/.X11-unix", "X"+num)
+}
+
+func x11LockPath(display string) string {
+	num := strings.TrimPrefix(display, ":")
+	if num == "" || num == display {
+		return ""
+	}
+	return filepath.Join("/tmp", ".X"+num+"-lock")
+}
+
+func ensureX11SocketDir(display string) {
+	const dir = "/tmp/.X11-unix"
+	_ = os.MkdirAll(dir, 01777)
+	_ = os.Chmod(dir, 01777)
+	if lock := x11LockPath(display); lock != "" {
+		_ = os.Remove(lock)
+	}
+	if sock := x11SocketPath(display); sock != "" {
+		_ = os.Remove(sock)
+	}
+}
+
+func xvncArgs(display string, rfbPort int) []string {
+	return []string{
+		display,
+		"-geometry", desktopGeometry,
+		"-depth", "24",
+		"-rfbport", strconv.Itoa(rfbPort),
+		"-localhost",
+		"-nolisten", "tcp",
+		"-SecurityTypes", "None",
+		"-AlwaysShared",
+		"-AcceptPointerEvents",
+		"-AcceptKeyEvents",
+		"-FrameRate", "24",
+		"-ZlibLevel", "1",
+		"-CompareFB", "1",
+		"-dpi", "96",
+	}
+}
+
+// activeDesktopDisplay verifies that Kabiro's own TigerVNC Xvnc session (both
+// X11 Unix socket and RFB loopback listener) and recording encoder are active
+// inside this Actor container.
+func activeDesktopDisplay() (desktopSessionState, error) {
 	state, ok := readDesktopSessionState(desktopReadyPath)
 	if !ok {
-		return false
+		return desktopSessionState{}, errors.New("virtual desktop session is not ready")
 	}
 	if _, err := os.Stat("/usr/local/bin/kabiro-recording-encoder"); err != nil {
-		return false
+		return desktopSessionState{}, errors.New("recording encoder is unavailable")
+	}
+	if sock := x11SocketPath(state.Display); sock != "" {
+		xconn, err := net.DialTimeout("unix", sock, 80*time.Millisecond)
+		if err != nil {
+			return desktopSessionState{}, errors.New("virtual desktop X11 display is not reachable")
+		}
+		_ = xconn.Close()
 	}
 	addr := state.RFBAddress
 	if addr == "" {
@@ -171,23 +229,23 @@ func desktopDisplayActive() bool {
 	}
 	conn, err := net.DialTimeout("tcp", addr, 80*time.Millisecond)
 	if err != nil {
-		return false
+		return desktopSessionState{}, errors.New("virtual desktop VNC listener is not reachable")
 	}
 	_ = conn.Close()
-	return true
+	return state, nil
 }
 
 // startVirtualDesktop launches TigerVNC Xvnc (:99, loopback port 5900) and a
 // private D-Bus session concurrently for fast cold starts, then starts openbox
 // and agent-desktop cursor-overlay asynchronously so Chromium boots immediately.
 // All session metadata is encapsulated in desktopSessionState (zero os.Setenv).
-func startVirtualDesktop(ctx context.Context) (desktopSessionState, func(), bool) {
+func startVirtualDesktop(ctx context.Context) (desktopSessionState, func(), error) {
 	return startVirtualDesktopMode(ctx, true)
 }
 
 // startPreviewVirtualDesktop starts only Xvnc + openbox (no D-Bus or
 // agent-desktop) for ultra-lean, fast interactive Preview Remote Desktops.
-func startPreviewVirtualDesktop(ctx context.Context) (desktopSessionState, func(), bool) {
+func startPreviewVirtualDesktop(ctx context.Context) (desktopSessionState, func(), error) {
 	return startVirtualDesktopMode(ctx, false)
 }
 
@@ -210,17 +268,53 @@ func startDBusSession(ctx context.Context) (*exec.Cmd, string) {
 }
 
 func waitForXvncReady(ctx context.Context, timeout time.Duration) error {
+	return waitForXvncSocketReady(ctx, defaultVNCAddress, x11SocketPath(desktopDisplay), timeout, nil)
+}
+
+func waitForXvncSocketReady(
+	ctx context.Context,
+	rfbAddr string,
+	x11Socket string,
+	timeout time.Duration,
+	exited <-chan error,
+) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		conn, dialErr := net.DialTimeout("tcp", defaultVNCAddress, 100*time.Millisecond)
-		if dialErr == nil {
-			_ = conn.Close()
-			return nil
+		if exited != nil {
+			select {
+			case err := <-exited:
+				if err != nil {
+					return fmt.Errorf("virtual desktop Xvnc exited before ready: %w", err)
+				}
+				return errors.New("virtual desktop Xvnc exited before ready")
+			default:
+			}
 		}
-		time.Sleep(15 * time.Millisecond)
+		rfbConn, rfbErr := net.DialTimeout("tcp", rfbAddr, 100*time.Millisecond)
+		if rfbErr == nil {
+			_ = rfbConn.Close()
+			if x11Socket == "" {
+				return nil
+			}
+			x11Conn, x11Err := net.DialTimeout("unix", x11Socket, 100*time.Millisecond)
+			if x11Err == nil {
+				_ = x11Conn.Close()
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case err := <-exited:
+			if err != nil {
+				return fmt.Errorf("virtual desktop Xvnc exited before ready: %w", err)
+			}
+			return errors.New("virtual desktop Xvnc exited before ready")
+		case <-time.After(15 * time.Millisecond):
+		}
 	}
 	return errors.New("virtual desktop VNC did not become ready in time")
 }
@@ -282,44 +376,52 @@ func killCmd(cmd *exec.Cmd) {
 	}
 }
 
-func startVirtualDesktopMode(ctx context.Context, withAgentDesktop bool) (desktopSessionState, func(), bool) {
+func stopWatchedCmd(cmd *exec.Cmd, exited <-chan error) {
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+	if exited != nil {
+		select {
+		case err := <-exited:
+			_ = err
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func startVirtualDesktopMode(ctx context.Context, withAgentDesktop bool) (desktopSessionState, func(), error) {
 	xvnc, err := exec.LookPath("Xvnc")
 	if err != nil {
-		return desktopSessionState{}, func() {}, false
+		return desktopSessionState{}, func() {}, errors.New("virtual desktop Xvnc binary is unavailable")
 	}
+	ensureX11SocketDir(desktopDisplay)
+
 	var dbusCmd *exec.Cmd
 	dbusAddr := ""
 	if withAgentDesktop {
 		dbusCmd, dbusAddr = startDBusSession(ctx)
 	}
 
-	xvncCmd := exec.CommandContext(ctx, xvnc,
-		desktopDisplay,
-		"-geometry", desktopGeometry,
-		"-depth", "24",
-		"-rfbport", strconv.Itoa(desktopRFBPort),
-		"-localhost",
-		"-SecurityTypes", "None",
-		"-AlwaysShared",
-		"-AcceptPointerEvents",
-		"-AcceptKeyEvents",
-		"-FrameRate", "24",
-		"-ZlibLevel", "1",
-		"-CompareFB", "1",
-		"-dpi", "96",
-	)
+	xvncStderr := procutil.NewBoundedBuffer(8 << 10)
+	xvncCmd := exec.CommandContext(ctx, xvnc, xvncArgs(desktopDisplay, desktopRFBPort)...)
 	xvncCmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp"}
 	xvncCmd.Stdout = io.Discard
-	xvncCmd.Stderr = io.Discard
+	xvncCmd.Stderr = xvncStderr
 	if err := xvncCmd.Start(); err != nil {
 		killCmd(dbusCmd)
-		return desktopSessionState{}, func() {}, false
+		return desktopSessionState{}, func() {}, fmt.Errorf("virtual desktop Xvnc failed to start: %w", err)
 	}
+	xvncExited := make(chan error, 1)
+	go func() { xvncExited <- xvncCmd.Wait() }()
 
-	if waitForXvncReady(ctx, 4*time.Second) != nil {
-		killCmd(xvncCmd)
+	if readyErr := waitForXvncSocketReady(ctx, defaultVNCAddress, x11SocketPath(desktopDisplay), 4*time.Second, xvncExited); readyErr != nil {
+		stopWatchedCmd(xvncCmd, xvncExited)
 		killCmd(dbusCmd)
-		return desktopSessionState{}, func() {}, false
+		detail := strings.TrimSpace(string(xvncStderr.Bytes()))
+		if detail != "" {
+			return desktopSessionState{}, func() {}, fmt.Errorf("%w: %s", readyErr, detail)
+		}
+		return desktopSessionState{}, func() {}, readyErr
 	}
 
 	state := desktopSessionState{
@@ -327,7 +429,11 @@ func startVirtualDesktopMode(ctx context.Context, withAgentDesktop bool) (deskto
 		DBusAddress: dbusAddr,
 		RFBAddress:  defaultVNCAddress,
 	}
-	_ = writeDesktopSessionState(desktopReadyPath, state)
+	if err := writeDesktopSessionState(desktopReadyPath, state); err != nil {
+		stopWatchedCmd(xvncCmd, xvncExited)
+		killCmd(dbusCmd)
+		return desktopSessionState{}, func() {}, fmt.Errorf("virtual desktop session state could not be recorded: %w", err)
+	}
 
 	wmCmd := startOpenboxWM(ctx, state, withAgentDesktop)
 
@@ -341,7 +447,7 @@ func startVirtualDesktopMode(ctx context.Context, withAgentDesktop bool) (deskto
 		_ = os.Remove(desktopReadyPath)
 		killCmd(wmCmd)
 		killCmd(dbusCmd)
-		killCmd(xvncCmd)
+		stopWatchedCmd(xvncCmd, xvncExited)
 	}
-	return state, cleanup, true
+	return state, cleanup, nil
 }

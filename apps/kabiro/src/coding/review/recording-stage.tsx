@@ -9,6 +9,7 @@ import {
   getRetainedReviewView,
   type PanelReviewCapture,
   type RecordingMediaState,
+  resolveRecordingNotice,
   scenarioAt,
   shouldPreservePausedScenario,
 } from "./panel-state";
@@ -18,13 +19,6 @@ import {
   type RecordingStageHandle,
   ReviewPlayerControls,
 } from "./player-controls";
-
-function localizedRecordingEmptyMessage(recording: VisualReview["recording"] | undefined): string {
-  if (recording?.state === "deleted") return t("workspace.recordingEmptyDeleted");
-  if (["recording", "intended"].includes(recording?.state ?? ""))
-    return t("workspace.recordingEmptyCapturing");
-  return recording?.reason ?? t("workspace.recordingEmptyNone");
-}
 
 function readVideoMetrics(
   video: HTMLVideoElement | undefined,
@@ -88,7 +82,7 @@ async function captureRecordingFrame(options: {
       video.addEventListener("seeked", done, { once: true });
     });
     if (!ready) {
-      options.onError("This frame did not load. Seek again before annotating.");
+      options.onError(t("workspace.recordingFrameNotLoaded"));
       return;
     }
   }
@@ -96,11 +90,11 @@ async function captureRecordingFrame(options: {
   canvas.width = video.videoWidth;
   canvas.height = video.videoHeight;
   if (!canvas.width || !canvas.height) {
-    options.onError("Wait for the video to load before annotating.");
+    options.onError(t("workspace.recordingWaitForVideo"));
     return;
   }
   if (options.currentRecordingID() !== recording.id || video.currentSrc !== source) {
-    options.onError("The QA recording changed. Choose a frame from the current recording.");
+    options.onError(t("workspace.recordingChanged"));
     return;
   }
   canvas.getContext("2d")?.drawImage(video, 0, 0);
@@ -108,7 +102,10 @@ async function captureRecordingFrame(options: {
   const frame = await new Promise<Blob | null>((resolve) =>
     canvas.toBlob(resolve, "image/jpeg", 0.88),
   );
-  if (!frame) return;
+  if (!frame) {
+    options.onError(t("workspace.recordingFrameNotLoaded"));
+    return;
+  }
   options.onCapturedFrame({
     id: crypto.randomUUID(),
     frame,
@@ -260,10 +257,6 @@ export function RecordingStage(props: {
     const id = recordingIdentity();
     return id ? props.mediaURL(id) : undefined;
   });
-  const completedRecording = createMemo(() => {
-    const recording = props.view.recording;
-    return recording?.state === "complete" ? { view: props.view, recording } : undefined;
-  });
 
   createEffect(recordingIdentity, () => {
     resetMedia();
@@ -378,8 +371,13 @@ export function RecordingStage(props: {
             fallback={
               <div class="review-video-empty p-3 rounded-sm bg-panel [&>h4]:m-0 [&>h4]:font-medium [&>p]:mb-0">
                 <h4>{t("workspace.recordingTitle")}</h4>
-                <p>{localizedRecordingEmptyMessage(props.view.recording)}</p>
-                <p>{t("workspace.recordingAvailabilityNote")}</p>
+                <p>
+                  {resolveRecordingNotice(props.view.recording) ??
+                    t("workspace.recordingEmptyNone")}
+                </p>
+                <Show when={props.view.recording?.state !== "unavailable"}>
+                  <p>{t("workspace.recordingAvailabilityNote")}</p>
+                </Show>
               </div>
             }
           >
@@ -486,27 +484,25 @@ export function RecordingStage(props: {
             onFocusFeedback={props.onFocusFeedback}
           />
         </div>
-        <Show when={completedRecording()}>
-          {(current) => (
-            <ReviewPlayerControls
-              time={playhead()}
-              duration={duration()}
-              paused={paused()}
-              ready={duration() > 0 && !videoFailed()}
-              fullscreen={fullscreen()}
-              hideFullscreen={Boolean(props.onRequestStageFullscreen)}
-              scenarios={current().view.scenarios}
-              feedback={current().view.feedback}
-              recordingID={current().recording.id}
-              onPlay={togglePlayback}
-              onSeek={seek}
-              onFeedback={props.onFocusFeedback}
-              onFullscreen={() => {
-                if (props.onRequestStageFullscreen) props.onRequestStageFullscreen();
-                else void toggleFullscreen();
-              }}
-            />
-          )}
+        <Show when={props.view.recording?.state === "complete"}>
+          <ReviewPlayerControls
+            time={playhead()}
+            duration={duration()}
+            paused={paused()}
+            ready={duration() > 0 && !videoFailed()}
+            fullscreen={fullscreen()}
+            hideFullscreen={Boolean(props.onRequestStageFullscreen)}
+            scenarios={props.view.scenarios}
+            feedback={props.view.feedback}
+            recordingID={props.view.recording?.id ?? ""}
+            onPlay={togglePlayback}
+            onSeek={seek}
+            onFeedback={props.onFocusFeedback}
+            onFullscreen={() => {
+              if (props.onRequestStageFullscreen) props.onRequestStageFullscreen();
+              else void toggleFullscreen();
+            }}
+          />
         </Show>
         <Show when={props.showRecordingComposer}>{props.composer}</Show>
         <RecordingScenarioSummary

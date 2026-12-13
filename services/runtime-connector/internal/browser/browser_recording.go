@@ -23,6 +23,17 @@ const (
 	browserRecordingChunk       = 48 << 10
 )
 
+func defaultDesktopRecorder(display, outputPath string) (desktopRecorder, error) {
+	state, err := activeDesktopDisplay()
+	if err != nil {
+		return nil, err
+	}
+	if display == "" {
+		display = state.Display
+	}
+	return newDesktopX11Recorder(display, outputPath), nil
+}
+
 func (worker *nativeBrowserWorker) recordingDirectory() string {
 	if worker.recordingDir != "" {
 		return worker.recordingDir
@@ -106,10 +117,13 @@ func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, a
 	switch action {
 	case "browser-recording-start":
 		if worker.recordingStarted.IsZero() {
-			if !desktopDisplayActive() {
-				return "", errors.New("virtual desktop display is unavailable for recording")
+			if worker.newRecorder == nil {
+				return "", errors.New("virtual desktop recorder is unavailable")
 			}
-			recorder := newDesktopX11Recorder(desktopDisplay, recordingPath)
+			recorder, err := worker.newRecorder("", recordingPath)
+			if err != nil {
+				return "", err
+			}
 			if err := recorder.Start(worker.ctx); err != nil {
 				return "", err
 			}
@@ -124,11 +138,12 @@ func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, a
 		}
 		if worker.recordingEnded.IsZero() {
 			if worker.desktopRecorder == nil {
-				return "", errors.New("recording encoder was not started")
+				return "", errors.New("recording was not started")
 			}
 			if err := worker.desktopRecorder.Stop(worker.ctx); err != nil {
 				return "", err
 			}
+			worker.desktopRecorder = nil
 			worker.recordingEnded = time.Now()
 		}
 		bounded, cancel := context.WithTimeout(worker.ctx, 15*time.Second)

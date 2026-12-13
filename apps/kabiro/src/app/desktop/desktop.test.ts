@@ -350,6 +350,13 @@ describe("conversation-state and selection", () => {
       { code: true, text: "bun test" },
       { code: false, text: " here." },
     ]);
+    expect(splitInlineCode("Pass `() => db.sql\\`SELECT 1\\`` to `status`.")).toEqual([
+      { code: false, text: "Pass " },
+      { code: true, text: "() => db.sql`SELECT 1`" },
+      { code: false, text: " to " },
+      { code: true, text: "status" },
+      { code: false, text: "." },
+    ]);
     for (const plain of [
       "Plain question without code",
       "Keep `unclosed literal",
@@ -931,12 +938,12 @@ describe("desktop-space-state and workspace provider", () => {
       { resolved: true, showCta: false, tagKey: "desktop.statusAnswered" },
     ],
     [
-      "needs-reply hides CTA when newer chat messages already follow",
+      "needs-reply keeps CTA visible while still waiting even if other chat messages follow",
       { ticketId: "t1", gate: "needs-reply" as const },
       "ready",
       [{ id: "question:q1", ticketId: "t1", target: "conversation" }],
       true,
-      { resolved: false, showCta: false, tagKey: "desktop.statusNeedsYourReply" },
+      { resolved: false, showCta: true, tagKey: "desktop.statusNeedsYourReply" },
     ],
     [
       "ready-for-review resolves cleanly with no CTA once reviewed",
@@ -956,10 +963,8 @@ describe("desktop-space-state and workspace provider", () => {
     ],
   ])(
     "resolveWorkerBroadcastState: %s",
-    (_name, payload, ticketState, needsYou, hasLaterMessages, expected) => {
-      expect(
-        resolveWorkerBroadcastState(payload, ticketState, needsYou, hasLaterMessages),
-      ).toMatchObject(expected);
+    (_name, payload, ticketState, needsYou, _later, expected) => {
+      expect(resolveWorkerBroadcastState(payload, ticketState, needsYou)).toMatchObject(expected);
     },
   );
 

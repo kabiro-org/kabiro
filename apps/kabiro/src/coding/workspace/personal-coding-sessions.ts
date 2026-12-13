@@ -11,7 +11,7 @@ import {
 } from "#db/schema";
 import { type StudioFocus, studioFocusInput } from "#domain/conversation";
 import type { createOpenCodeClient } from "../../agents/agent/api";
-import type { createModelSettingsController } from "../../agents/models/api";
+import { codingReasoningIn, type createModelSettingsController } from "../../agents/models/api";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { readJsonBlob, storeJsonBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
@@ -488,8 +488,10 @@ export async function resolveCodingModel(
         ),
       )
       .limit(1);
+    const codingReasoning = await codingReasoningIn(sql);
     return {
       modelId,
+      codingReasoning,
       modelConnection:
         conn?.connectionID && conn.version != null
           ? { connectionID: conn.connectionID, version: conn.version }
@@ -501,7 +503,11 @@ export async function resolveCodingModel(
       "unavailable",
       "No Coding model is configured. Configure a Coding model in Settings → Models before continuing.",
     );
-  return { modelId: resolved.modelId, modelConnection: resolved.modelConnection };
+  return {
+    modelId: resolved.modelId,
+    codingReasoning: resolved.codingReasoning,
+    modelConnection: resolved.modelConnection,
+  };
 }
 
 export async function resolveOpenCodeModelID(
@@ -823,6 +829,7 @@ export async function upsertCodingSession(
     sessionID: string;
     promptID: string;
     modelId: string;
+    codingReasoning?: string | null | undefined;
     modelConnection: { connectionID: string; version: number };
     nextCached: PersonalCodingMessage[];
   },
@@ -835,6 +842,7 @@ export async function upsertCodingSession(
     state: "working" as const,
     activePromptId: params.promptID,
     modelId: params.modelId,
+    codingReasoning: params.codingReasoning ?? "medium",
     modelConnection: params.modelConnection,
     lastError: null,
     lastCheckpointTree: params.promptID,

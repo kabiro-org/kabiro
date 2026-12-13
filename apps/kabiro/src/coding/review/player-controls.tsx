@@ -272,7 +272,7 @@ export function RecordingScenarioSummary(props: {
       <div class="review-chapter-strip-wrap flex flex-col gap-1.5 mt-2">
         <fieldset
           ref={stripEl}
-          class="review-chapter-strip flex items-center gap-1.5 m-0 px-0 py-0.5 border-0 overflow-x-auto overscroll-x-contain [scrollbar-width:thin]"
+          class="review-chapter-strip flex flex-wrap items-center gap-1.5 m-0 px-0 py-0.5 border-0"
           aria-label={t("workspace.recordingChaptersAria")}
         >
           <legend class="sr-only">{t("workspace.recordingChaptersAria")}</legend>

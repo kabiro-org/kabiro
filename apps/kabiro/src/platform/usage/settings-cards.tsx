@@ -362,7 +362,7 @@ export function UsageSpendingCard(props: {
             value={props.policy.codingUSD}
             syncKey={props.syncKey}
             disabled={props.disabled}
-            formatPreset={(preset) => `$${preset}`}
+            formatPreset={(preset) => formatCurrency(preset, "USD", { maximumFractionDigits: 0 })}
             inputClass="w-24!"
             inputAriaLabel={t("settingsCore.usageFieldCodingUsd")}
             inputPlaceholder="100"

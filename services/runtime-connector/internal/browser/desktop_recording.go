@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -15,10 +16,14 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 )
 
+type desktopRecorder interface {
+	Start(context.Context) error
+	Stop(context.Context) error
+}
+
 // desktopX11Recorder captures the full Xvnc desktop (:99, with visible cursor)
 // as PNG frames piped directly into /usr/local/bin/kabiro-recording-encoder so
-// idle-frame compaction and scenario presentation timestamps work identically
-// to browser screencast recordings.
+// idle-frame compaction and scenario presentation timestamps stay exact.
 type desktopX11Recorder struct {
 	mu      sync.Mutex
 	display string
@@ -64,11 +69,11 @@ func (r *desktopX11Recorder) Start(ctx context.Context) error {
 	grabArgs, encodeArgs := desktopX11CaptureArgs(r.display)
 	encodeArgs[len(encodeArgs)-1] = r.output
 	grab := exec.CommandContext(ctx, "/usr/bin/ffmpeg", grabArgs...)
-	if err := prepareNativeBrowserProcess(grab); err != nil {
+	if err := prepareDesktopProcess(grab); err != nil {
 		return err
 	}
 	encode := exec.CommandContext(ctx, "/usr/local/bin/kabiro-recording-encoder", encodeArgs...)
-	if err := prepareNativeBrowserProcess(encode); err != nil {
+	if err := prepareDesktopProcess(encode); err != nil {
 		return err
 	}
 	grab.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "DISPLAY=" + r.display}
@@ -78,10 +83,12 @@ func (r *desktopX11Recorder) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	grabStderr := procutil.NewBoundedBuffer(4 << 10)
+	encodeStderr := procutil.NewBoundedBuffer(4 << 10)
 	encode.Stdin = pipe
 	encode.Stdout = io.Discard
-	encode.Stderr = io.Discard
-	grab.Stderr = io.Discard
+	encode.Stderr = encodeStderr
+	grab.Stderr = grabStderr
 
 	if err := encode.Start(); err != nil {
 		return err
@@ -96,7 +103,20 @@ func (r *desktopX11Recorder) Start(ctx context.Context) error {
 	r.done = make(chan error, 1)
 	go func() {
 		_ = grab.Wait()
-		r.done <- encode.Wait()
+		encodeErr := encode.Wait()
+		if encodeErr != nil {
+			parts := make([]string, 0, 2)
+			if text := strings.TrimSpace(string(grabStderr.Bytes())); text != "" {
+				parts = append(parts, "grab: "+text)
+			}
+			if text := strings.TrimSpace(string(encodeStderr.Bytes())); text != "" {
+				parts = append(parts, "encode: "+text)
+			}
+			if len(parts) > 0 {
+				encodeErr = fmt.Errorf("%w (%s)", encodeErr, strings.Join(parts, "; "))
+			}
+		}
+		r.done <- encodeErr
 	}()
 	return nil
 }

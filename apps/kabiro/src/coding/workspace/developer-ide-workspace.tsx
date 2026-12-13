@@ -415,8 +415,7 @@ export function DeveloperIDEWorkspace(props: {
   };
   // Keep the clean Kabiro overlay until both Theia is ready and the requested workspace root has
   // resolved so users never see Theia's blank .theia-preload spinner.
-  const ideOverlayActive = () =>
-    !ready() || (ready() && Boolean(props.workspaceID) && selected() !== props.workspaceID);
+  const ideOverlayActive = () => !ready() || !props.workspaceID || selected() !== props.workspaceID;
   const [ideOverlayMounted, setIdeOverlayMounted] = createSignal(untrack(ideOverlayActive));
   createEffect(ideOverlayActive, (active) => {
     if (active) {

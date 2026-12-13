@@ -325,7 +325,11 @@ export function createPlanningService(
           .select(knowledgeOutlineFields)
           .from(knowledgePage)
           .where(and(eq(knowledgePage.projectId, projectID), eq(knowledgePage.state, "active")))
-          .orderBy(asc(knowledgePage.title));
+          .orderBy(
+            sql`(${knowledgePage.parentId} IS NOT NULL)`,
+            asc(knowledgePage.sortOrder),
+            asc(knowledgePage.title),
+          );
         return { pages: rows.map(mapKnowledgeOutline) };
       });
     },

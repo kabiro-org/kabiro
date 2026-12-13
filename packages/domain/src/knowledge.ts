@@ -15,6 +15,17 @@ export const knowledgeEditInput = z.strictObject({
   body: nonEmpty(120_000),
 });
 
+export const knowledgeIcons = [
+  "knowledge",
+  "home",
+  "ticket",
+  "ide",
+  "preview",
+  "settings",
+] as const;
+
+export type KnowledgeIcon = (typeof knowledgeIcons)[number];
+
 export const wikiGenerationOutput = z.strictObject({
   pages: z
     .array(
@@ -25,6 +36,7 @@ export const wikiGenerationOutput = z.strictObject({
             .string()
             .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
             .nullable(),
+          icon: z.enum(knowledgeIcons).optional(),
         })
         .strict(),
     )
@@ -128,15 +140,6 @@ export function documentationLanguage(samples: readonly string[]): "de" | "en" |
   const [german, english] = [score("de"), score("en")];
   return german > english * 1.5 ? "de" : english > german * 1.5 ? "en" : undefined;
 }
-
-export const knowledgeIcons = [
-  "knowledge",
-  "home",
-  "ticket",
-  "ide",
-  "preview",
-  "settings",
-] as const;
 
 const pageMetaBase = {
   projectId: z.uuid(),

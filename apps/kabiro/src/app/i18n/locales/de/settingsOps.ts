@@ -205,6 +205,10 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mcpRecommendationsAria: "Empfohlene MCP-Verbindungen",
   mcpConnectServiceHeading: "Dienst verbinden",
   mcpRecommendedHeading: "Empfohlene Vorlagen",
+  mcpRecommendedDescSentry:
+    "Fehlerdetails und Stacktraces auslesen. Nutze einen Endpunkt, der auf dein Sentry-Projekt begrenzt ist.",
+  mcpRecommendedDescDatadog:
+    "Fehler, Logs und Traces analysieren. Wähle deine Datadog-Region und ein schreibgeschütztes Konto.",
   mcpMonitoringRecommendationsDesc:
     "Wähle unten einen Dienst aus oder nutze Anderer Dienst für einen eigenen Remote-MCP-Endpunkt.",
   mcpMonitoringSetupAria: "Input-Verbindung einrichten",

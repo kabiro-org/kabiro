@@ -105,7 +105,7 @@ function ActivityCollapsibleCard(props: {
           {activityStatusLabel(status(), props.activity.status)}
         </span>
       </CollapsibleTrigger>
-      <CollapsiblePanel class="agent-activity-content mt-0.5 mb-1 ml-3 py-1.5 px-2.5 rounded-xs border-l-2 border-l-line-default bg-code/80">
+      <CollapsiblePanel class="agent-activity-content mt-0.5 mb-1 ml-3 py-1.5 px-2.5 rounded-xs border border-line-subtle bg-code/80">
         <Show when={status() === "interrupted"}>
           <p class={ACTIVITY_NOTE_CLASS} role="note">
             {t("common.chatActivityInterruptedNote")}
@@ -518,7 +518,7 @@ function ProposalSummaryBody(props: {
       <Show when={props.card.summary}>
         {(summary) => (
           <p class="spec-proposal-summary m-0 text-ink-muted text-sm leading-[1.55] [overflow-wrap:anywhere] line-clamp-2">
-            {summary()}
+            <InlineCodeText text={summary()} />
           </p>
         )}
       </Show>
@@ -539,7 +539,9 @@ function ProposalSummaryBody(props: {
           </For>
           <Show when={props.remainingCriteria > 0}>
             <li class="spec-proposal-more pl-5 text-ink-faint font-mono text-xs font-medium leading-[1.3]">
-              {t("common.chatMoreCriteria", { count: props.remainingCriteria })}
+              {props.remainingCriteria === 1
+                ? t("common.chatMoreCriteriaOne")
+                : t("common.chatMoreCriteria", { count: props.remainingCriteria })}
             </li>
           </Show>
         </ul>
@@ -601,7 +603,7 @@ function ConversationProposalCard(props: {
       </Show>
 
       <article
-        class={`agent-message assistant conversation-requirement spec-proposal-card group/msg relative min-w-0 shrink-0 grid gap-2 box-border w-[90%] max-w-[90%] self-start first:mt-0 py-2.5 px-3 border border-[color-mix(in_srgb,var(--line-subtle)_90%,var(--glass-border))] border-l-2 border-l-river-deep rounded-[14px_14px_14px_4px] bg-[color-mix(in_srgb,var(--material-card)_86%,transparent)] text-ink transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default hover:border-l-river-deep animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none${
+        class={`agent-message assistant conversation-requirement spec-proposal-card group/msg relative min-w-0 shrink-0 grid gap-2 box-border w-[90%] max-w-[90%] self-start first:mt-0 py-2.5 px-3 border border-[color-mix(in_srgb,var(--line-subtle)_90%,var(--glass-border))] rounded-[14px_14px_14px_4px] bg-[color-mix(in_srgb,var(--material-card)_86%,transparent)] text-ink transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none${
           isEpic() ? " is-epic" : ""
         }${props.grouped || preview()?.showBodyNote ? " is-grouped mt-1" : " mt-2.5"}`}
         id={`conversation-entry-${entry().id}`}

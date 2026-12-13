@@ -345,13 +345,36 @@ async function recordCapacityWaitOnExhausted(ctx: SubstrateExecContext, sql: Exe
   }
 }
 
+async function recordStagingCapacityFailure(sql: ExecSQL, attemptID: string) {
+  const failed = await drizzleTransaction(sql)
+    .update(runtimeAttempt)
+    .set({
+      state: "failed",
+      failure:
+        "Staging could not start because native execution capacity was exhausted. Its original resources are retained; stop them before explicitly retrying.",
+      updatedAt: expression`now()`,
+    })
+    .where(
+      and(
+        eq(runtimeAttempt.id, attemptID),
+        eq(runtimeAttempt.state, "starting"),
+        isNull(runtimeAttempt.readyAt),
+      ),
+    )
+    .returning({ id: runtimeAttempt.id });
+  if (failed.length > 0) await notifyRuntimeAttemptById(sql, attemptID);
+}
+
 async function dispatchResumeRPC(ctx: SubstrateExecContext, sql: ExecSQL, userID: string | null) {
   const canWait = Boolean((ctx.verificationID || ctx.workspaceID) && userID);
+  const canPreempt = Boolean(
+    canWait || ctx.verificationID || ctx.isolated?.isolatedKind === "staging",
+  );
   try {
     await resumeWithIdlePreemption(
       () => ctx.call("ResumeActor", { actor: ctx.ref }),
       ctx.attemptID,
-      canWait,
+      canPreempt,
       ctx.hub,
     );
   } catch (cause) {
@@ -361,6 +384,9 @@ async function dispatchResumeRPC(ctx: SubstrateExecContext, sql: ExecSQL, userID
           "unavailable",
           "Waiting for available compute capacity — will start automatically when a slot frees up.",
         );
+    }
+    if (ctx.isolated?.isolatedKind === "staging" && isResourceExhaustedError(cause)) {
+      await recordStagingCapacityFailure(sql, ctx.attemptID).catch(() => {});
     }
     try {
       const value = await getActor(ctx);

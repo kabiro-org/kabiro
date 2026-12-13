@@ -69,12 +69,20 @@ function isCacheableAssetRequest(request: Request, url?: URL) {
   }
 }
 
-export function readGrantCookie(request: Request, cookieName: string): string | undefined {
-  return request.headers
-    .get("cookie")
-    ?.split(";")
-    .map((part) => part.trim().split("="))
-    .find(([name]) => name === cookieName)?.[1];
+export function readGrantCookies(request: Request, cookieName: string): string[] {
+  const header = request.headers.get("cookie");
+  if (!header) return [];
+  const values: string[] = [];
+  for (const part of header.split(";")) {
+    const trimmed = part.trim();
+    const sep = trimmed.indexOf("=");
+    if (sep <= 0) continue;
+    if (trimmed.slice(0, sep) === cookieName) {
+      const value = trimmed.slice(sep + 1);
+      if (value) values.push(value);
+    }
+  }
+  return values;
 }
 
 export function buildGrantRedeemResponse(options: {
@@ -286,18 +294,19 @@ export function createRuntimeAccess(
       channel: "app" | "ide",
       appChannel = "app",
     ) {
-      const token = readGrantCookie(request, "kabiro_runtime_access");
-      if (!token) return undefined;
-      const grant = cache.get(token);
-      if (!matchesGrantScope(grant, attemptID, channel, appChannel)) return undefined;
-      if (cache.readCached(token, request)) return token;
-      const epochBefore = cache.epoch();
-      if (!(await valid(grant)) || cache.get(token) !== grant) {
-        revoke(token);
-        return undefined;
+      for (const token of readGrantCookies(request, "kabiro_runtime_access")) {
+        const grant = cache.get(token);
+        if (!matchesGrantScope(grant, attemptID, channel, appChannel)) continue;
+        if (cache.readCached(token, request)) return token;
+        const epochBefore = cache.epoch();
+        if (!(await valid(grant)) || cache.get(token) !== grant) {
+          revoke(token);
+          continue;
+        }
+        if (cache.epoch() === epochBefore) cache.markValidated(token, grant);
+        return token;
       }
-      if (cache.epoch() === epochBefore) cache.markValidated(token, grant);
-      return token;
+      return undefined;
     },
     async redeem(
       url: URL,
@@ -325,6 +334,7 @@ export function createRuntimeAccess(
         accessToken,
         cookiePath,
         embedded: grant.mode === "embedded",
+        noStore: true,
         clearPaths:
           channel === "app" && cookiePath === "/"
             ? [`/runtime/${attemptID}/app/`, `/runtime/${attemptID}/preview/${appChannel}/`]

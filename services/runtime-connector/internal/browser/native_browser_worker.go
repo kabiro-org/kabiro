@@ -98,7 +98,8 @@ type nativeBrowserWorker struct {
 	recordingBytes    int64
 	recordingIndexed  bool
 	recordingDir      string
-	desktopRecorder   *desktopX11Recorder
+	desktopRecorder   desktopRecorder
+	newRecorder       func(display, outputPath string) (desktopRecorder, error)
 	desktopDriver     desktopDriver
 	desktopSandboxDir string
 
@@ -112,12 +113,13 @@ type nativeBrowserWorker struct {
 func newNativeBrowserWorker(ctx context.Context, assignment protocol.Assignment, scope RuntimeRequest) *nativeBrowserWorker {
 	live, cancel := context.WithCancel(ctx)
 	return &nativeBrowserWorker{
-		assignment: assignment,
-		scope:      scope,
-		directory:  nativeBrowserDirectory,
-		ctx:        live,
-		cancel:     cancel,
-		command:    runNativeBrowserCommand,
+		assignment:  assignment,
+		scope:       scope,
+		directory:   nativeBrowserDirectory,
+		ctx:         live,
+		cancel:      cancel,
+		command:     runNativeBrowserCommand,
+		newRecorder: defaultDesktopRecorder,
 	}
 }
 
@@ -549,6 +551,12 @@ func (worker *nativeBrowserWorker) close() error {
 	defer worker.mu.Unlock()
 	if worker.closed {
 		return nil
+	}
+	if worker.desktopRecorder != nil {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = worker.desktopRecorder.Stop(stopCtx)
+		stopCancel()
+		worker.desktopRecorder = nil
 	}
 	if worker.input != nil {
 		worker.input.Close()

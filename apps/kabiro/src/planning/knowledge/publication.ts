@@ -1,4 +1,4 @@
-import { and, asc, eq, sql as expression, inArray } from "drizzle-orm";
+import { and, asc, eq, sql as expression, inArray, isNull, or } from "drizzle-orm";
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, drizzleTransaction } from "#db/client";
@@ -437,6 +437,7 @@ async function insertNewWikiPages(
       citations: page.sources.map((path) => ({ path, commitSha: input.commitSha })),
       createdBy: input.userID,
       sortOrder: input.pages.length + index,
+      ...(page.icon ? { icon: page.icon } : {}),
     });
   }
 }
@@ -450,9 +451,22 @@ async function publishGeneratedPage(params: {
 }): Promise<string | null> {
   const { db, input, generated, identity, blobs } = params;
   if (blobs.conflict) throw new WikiHumanEditConflict();
-  if (blobs.unchanged) return null;
   const page = input.pages.find((entry) => entry.id === generated.id);
   const pageID = page?.id ?? identity(generated.slug);
+  if (blobs.unchanged) {
+    if (generated.icon && generated.icon !== "knowledge") {
+      await db
+        .update(knowledgePage)
+        .set({ icon: generated.icon })
+        .where(
+          and(
+            eq(knowledgePage.id, pageID),
+            or(isNull(knowledgePage.icon), eq(knowledgePage.icon, "knowledge")),
+          ),
+        );
+    }
+    return null;
+  }
   const citations = generated.sources.map((path) => ({ path, commitSha: input.commitSha }));
   await bindAttachmentReferencesIn(db, {
     projectId: input.projectID,
@@ -473,6 +487,11 @@ async function publishGeneratedPage(params: {
       sourceCommitSha: input.commitSha,
       citations,
       revisions: blobs.storedRevisions,
+      ...(generated.icon && generated.icon !== "knowledge"
+        ? {
+            icon: expression<string>`CASE WHEN ${knowledgePage.icon} IS NULL OR ${knowledgePage.icon} = 'knowledge' THEN ${generated.icon} ELSE ${knowledgePage.icon} END`,
+          }
+        : {}),
       ...(!page ? { parentId: generated.parentSlug ? identity(generated.parentSlug) : null } : {}),
       updatedAt: expression`now()`,
     })

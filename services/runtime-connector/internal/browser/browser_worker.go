@@ -36,9 +36,12 @@ func RunBrowserWorker(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	desktopState, stopDesktop, desktopLive := startVirtualDesktop(ctx)
+	desktopState, stopDesktop, err := startVirtualDesktop(ctx)
+	if err != nil {
+		return err
+	}
 	defer stopDesktop()
-	arguments, err := browserWorkerArgumentsWithDesktop(channels, desktopLive)
+	arguments, err := browserWorkerArguments(channels)
 	if err != nil {
 		return err
 	}
@@ -61,12 +64,10 @@ func RunBrowserWorker(ctx context.Context) error {
 		"PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=/tmp",
 		"XDG_CONFIG_HOME=/tmp/config", "XDG_CACHE_HOME=/tmp/cache", "CI=1",
 		"CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1", "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1",
+		"DISPLAY=" + desktopState.Display, "ACCESSIBILITY_ENABLED=1",
 	}
-	if desktopLive {
-		command.Env = append(command.Env, "DISPLAY="+desktopState.Display, "ACCESSIBILITY_ENABLED=1")
-		if desktopState.DBusAddress != "" {
-			command.Env = append(command.Env, "DBUS_SESSION_BUS_ADDRESS="+desktopState.DBusAddress)
-		}
+	if desktopState.DBusAddress != "" {
+		command.Env = append(command.Env, "DBUS_SESSION_BUS_ADDRESS="+desktopState.DBusAddress)
 	}
 	output := &browserScreenshotOutput{writer: os.Stdout, cancel: cancel}
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, output, os.Stderr
@@ -113,11 +114,11 @@ func RunPreviewDesktopWorker(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	desktopState, stopDesktop, desktopLive := startPreviewVirtualDesktop(ctx)
-	defer stopDesktop()
-	if !desktopLive {
-		return errors.New("virtual desktop VNC is unavailable")
+	desktopState, stopDesktop, err := startPreviewVirtualDesktop(ctx)
+	if err != nil {
+		return err
 	}
+	defer stopDesktop()
 	bridge, transport := newBrowserLoopbackBridge(browserSocketPath)
 	defer transport.CloseIdleConnections()
 	listener, err := net.Listen("tcp", "127.0.0.1:3128")
@@ -293,27 +294,15 @@ func readBrowserApps() ([]protocol.Channel, error) {
 }
 
 func browserWorkerArguments(channels []protocol.Channel) ([]string, error) {
-	return browserWorkerArgumentsWithDesktop(channels, false)
-}
-
-func browserWorkerArgumentsWithDesktop(channels []protocol.Channel, desktop bool) ([]string, error) {
 	if len(channels) == 0 || len(channels) > 8 {
 		return nil, errors.New("browser requires between one and eight declared Apps")
 	}
 	arguments := []string{
 		"/opt/kabiro/browser-mcp/entrypoint.js",
 		"--isolated",
-	}
-	if desktop {
-		arguments = append(arguments,
-			"--chrome-arg=--window-size=1280,720",
-			"--chrome-arg=--window-position=0,0",
-			"--chrome-arg=--force-renderer-accessibility",
-		)
-	} else {
-		arguments = append(arguments, "--headless")
-	}
-	arguments = append(arguments,
+		"--chrome-arg=--window-size=1280,720",
+		"--chrome-arg=--window-position=0,0",
+		"--chrome-arg=--force-renderer-accessibility",
 		"--executable-path=/opt/kabiro/chromium",
 		"--proxy-server=http://127.0.0.1:3128", "--viewport=1280x720",
 		"--chrome-arg=--proxy-bypass-list=<-loopback>", "--chrome-arg=--disable-quic",
@@ -332,7 +321,7 @@ func browserWorkerArgumentsWithDesktop(channels []protocol.Channel, desktop bool
 		"--experimental-structured-content",
 		"--screenshot-format=jpeg", "--screenshot-quality=75",
 		"--screenshot-max-width=1280", "--screenshot-max-height=720",
-	)
+	}
 	seen := make(map[string]bool)
 	for _, channel := range channels {
 		if channel.Kind != "app" || !protocol.ChannelPattern.MatchString(channel.Name) ||

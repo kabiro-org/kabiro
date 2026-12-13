@@ -107,7 +107,7 @@ function BoardStageLane(props: {
   return (
     <section
       class="lane flex min-h-0 min-w-0 flex-col overflow-visible rounded-lg border border-transparent bg-transparent p-1.5 shadow-none backdrop-blur-none transition-[background,border-color,box-shadow] duration-[var(--duration-fast)] ease-standard max-[760px]:snap-start max-[760px]:snap-always"
-      aria-label={props.stageId}
+      aria-label={t(BOARD_STAGE_KEYS[props.stageId])}
       aria-describedby={`lane-count-${props.stageId}`}
     >
       <header class="lane-heading glass-chrome relative z-[2] mb-2 box-border inline-flex min-h-[26px] w-fit max-w-full flex-none items-center gap-1.5 rounded-pill px-2.5 py-1 text-[11px] font-semibold uppercase leading-[1.2] tracking-[0.06em] text-ink">
@@ -125,7 +125,7 @@ function BoardStageLane(props: {
         <Show when={props.stageId === "ideas" && props.onCreateTicket}>
           <button
             type="button"
-            class="lane-add-ticket ml-0.5 inline-grid size-5 min-h-[20px] min-w-[20px] cursor-pointer place-items-center rounded-full border-0 bg-[color-mix(in_srgb,var(--color-river-deep)_12%,transparent)] p-0 text-river-deep transition-[background,color,transform] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-river-deep hover:not-disabled:text-ink-inverse [&_svg]:size-3"
+            class="lane-add-ticket ml-0.5 inline-grid size-5 min-h-[20px] min-w-[20px] pointer-coarse:size-8 pointer-coarse:min-h-[32px] pointer-coarse:min-w-[32px] cursor-pointer place-items-center rounded-full border-0 bg-[color-mix(in_srgb,var(--color-river-deep)_12%,transparent)] p-0 text-river-deep transition-[background,color,transform] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-river-deep hover:not-disabled:text-ink-inverse [&_svg]:size-3"
             aria-label={t("common.newTicket")}
             data-tip={t("common.newTicket")}
             data-tip-kbd="N"
@@ -334,7 +334,7 @@ export function TicketBoardContents(props: {
           // An empty board still scrolls sideways on a phone, so keyboard users must reach it.
           {...(props.tickets.length || props.epics.length
             ? {}
-            : { tabindex: 0, role: "group" as const, "aria-label": t("tickets.boardStagesAria") })}
+            : { tabindex: 0, role: "group" as const, "aria-label": t("desktop.boardStagesAria") })}
           style={{ "--board-stage-count": boardStages.length }}
         >
           <For each={boardStages}>

@@ -766,6 +766,7 @@ describe("replyPersonalCodingForm, cancelPersonalCodingForm, and view hydration"
         }),
         resolveModel: async () => ({
           modelId: "gpt-5",
+          codingReasoning: "medium" as const,
           modelConnection: { connectionID: "conn-1", version: 1 },
         }),
         loadSessions: async () => [workingRow],
@@ -985,6 +986,7 @@ describe("promptPersonalCoding fast-path RPC count and fallback", () => {
       deps: {
         resolveModel: async () => ({
           modelId: "kabiro-coding-model",
+          codingReasoning: "medium" as const,
           modelConnection: { connectionID: "conn-1", version: 1 },
         }),
         stream: {

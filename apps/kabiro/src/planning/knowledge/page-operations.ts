@@ -32,6 +32,7 @@ export function searchExpression(value: string) {
 
 export function searchSnippet(body: string, terms: readonly string[]) {
   const text = body
+    .replaceAll(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replaceAll(/[#*`>|]+/g, " ")
     .replaceAll(/\s+/g, " ")
     .trim();

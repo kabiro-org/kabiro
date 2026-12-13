@@ -224,9 +224,12 @@ export function KnowledgeTree(props: {
             <div class="wiki-branch">
               <section
                 aria-label={t("knowledge.wikiMovePageNamed", { title: page.title })}
-                class={`wiki-tree-row relative flex min-w-0 items-center rounded-xs ps-[calc(var(--tree-depth,0)*var(--space-3))]${props.selectedPageID === page.id ? " selected bg-accent text-ink" : ""}${rejected() === page.id ? ` ${MOVEMENT_REJECTED_CLASS}` : ""}${dropTarget() === page.id ? ` ${DROP_POSITION_CLASSES[dropPosition()]}` : ""}`}
+                class={`wiki-tree-row relative flex min-w-0 items-center rounded-xs${props.selectedPageID === page.id ? " selected bg-accent text-ink" : ""}${rejected() === page.id ? ` ${MOVEMENT_REJECTED_CLASS}` : ""}${dropTarget() === page.id ? ` ${DROP_POSITION_CLASSES[dropPosition()]}` : ""}`}
                 data-drop-position={dropTarget() === page.id ? dropPosition() : undefined}
-                style={{ "--tree-depth": branch.depth }}
+                style={{
+                  "--tree-depth": branch.depth,
+                  "padding-inline-start": `calc(${branch.depth} * var(--space-4))`,
+                }}
                 draggable="true"
                 onDragStart={(event) => {
                   event.dataTransfer?.setData(
@@ -315,8 +318,11 @@ export function KnowledgeTree(props: {
             <div>
               <button
                 type="button"
-                class={`tree-folder ${TREE_BUTTON_COMMON} ${TREE_EXPAND_SVG} w-full py-1.5 ps-[calc(var(--space-2)+var(--tree-depth,0)*var(--space-3))] pe-2 text-ink-muted`}
-                style={{ "--tree-depth": branch.depth }}
+                class={`tree-folder ${TREE_BUTTON_COMMON} ${TREE_EXPAND_SVG} w-full py-1.5 pe-2 text-ink-muted`}
+                style={{
+                  "--tree-depth": branch.depth,
+                  "padding-inline-start": `calc(var(--space-2) + ${branch.depth} * var(--space-4))`,
+                }}
                 aria-expanded={isExpanded(`source:${folder.path}`) ? "true" : "false"}
                 onClick={() => toggle(`source:${folder.path}`)}
               >
@@ -333,8 +339,11 @@ export function KnowledgeTree(props: {
           {(document) => (
             <section
               aria-label={t("knowledge.wikiSourcePath", { path: document.path })}
-              class={`wiki-tree-row relative flex min-w-0 items-center rounded-xs ps-[calc(var(--tree-depth,0)*var(--space-3))]${props.selectedDocumentPath === document.path ? " selected bg-accent text-ink" : ""}${rejected() === document.path ? ` ${MOVEMENT_REJECTED_CLASS}` : ""}`}
-              style={{ "--tree-depth": branch.depth }}
+              class={`wiki-tree-row relative flex min-w-0 items-center rounded-xs${props.selectedDocumentPath === document.path ? " selected bg-accent text-ink" : ""}${rejected() === document.path ? ` ${MOVEMENT_REJECTED_CLASS}` : ""}`}
+              style={{
+                "--tree-depth": branch.depth,
+                "padding-inline-start": `calc(${branch.depth} * var(--space-4))`,
+              }}
               draggable="true"
               onDragStart={(event) => {
                 event.preventDefault();

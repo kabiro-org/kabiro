@@ -16,6 +16,7 @@ import type { AskFn, SourceFile, SourceScope } from "./generation-planning";
 import {
   maximumTopicConcurrency,
   overviewHardLimit,
+  resolveTopicIcon,
   type Topic,
   type WikiGenerationInput,
   type WikiPlan,
@@ -86,6 +87,7 @@ function buildWriterOutput(
           sources: page.sources,
           slug: current.slug,
           parentSlug: null,
+          icon: resolveTopicIcon({ ...topic, slug: current.slug, title: page.title }),
         };
       }
       return {
@@ -95,6 +97,7 @@ function buildWriterOutput(
         slug: topic.slug,
         title: topic.title,
         parentSlug: topic.parentSlug,
+        icon: resolveTopicIcon(topic),
       };
     }),
   };

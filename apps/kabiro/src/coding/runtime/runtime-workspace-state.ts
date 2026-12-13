@@ -232,6 +232,55 @@ export function appResponseNotice(status: number | undefined, app: PreviewStatus
   });
 }
 
+export function parsePreviewBridgeMessage(
+  event: MessageEvent,
+  origin: string,
+  frameWindow: Window | null | undefined,
+) {
+  if (
+    event.origin !== origin ||
+    event.source !== frameWindow ||
+    !event.data ||
+    typeof event.data !== "object"
+  )
+    return undefined;
+  const data = event.data as Record<string, unknown>;
+  if (
+    data["type"] === "kabiro-preview-location" &&
+    typeof data["path"] === "string" &&
+    data["path"].startsWith("/")
+  )
+    return { kind: "location" as const, path: data["path"] };
+  if (data["type"] === "kabiro-preview-document-failed")
+    return { kind: "failed" as const, retryable: data["retryable"] === true };
+  if (data["type"] === "kabiro-preview-document-ready")
+    return {
+      kind: "ready" as const,
+      status: typeof data["status"] === "number" ? data["status"] : undefined,
+    };
+  return undefined;
+}
+
+export function buildPreviewVncURL(attemptID: string) {
+  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${location.host}/runtime/${encodeURIComponent(attemptID)}/desktop/vnc`;
+}
+
+export function isFailedRuntimeAccessFrame(iframe: HTMLIFrameElement | undefined): boolean {
+  try {
+    const doc = iframe?.contentDocument;
+    return Boolean(
+      doc &&
+        doc.location.origin === location.origin &&
+        doc.location.pathname === "/api/runtime-access" &&
+        doc.contentType === "application/json",
+    );
+  } catch {
+    // Cross-origin isolated App documents are unreadable from Kabiro's origin.
+    return false;
+  }
+}
+
 export function createAutoRetry(delays: readonly number[]) {
   let count = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;

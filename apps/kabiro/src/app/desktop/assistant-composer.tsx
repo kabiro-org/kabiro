@@ -200,7 +200,7 @@ function ComposerContextStrips(props: {
       <Show when={props.explicitReplyTarget}>
         {(target) => (
           <div
-            class={`${CONTEXT_STRIP_CLASS} is-reply border-l-2 border-l-river-deep bg-river-soft/45 text-river-deep`}
+            class={`${CONTEXT_STRIP_CLASS} is-reply rounded-xs border border-line-accent/55 bg-river-soft/45 text-river-deep`}
             role="status"
           >
             <span class="chat-composer-context-label min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">

@@ -392,6 +392,7 @@ async function promptPersonalCoding(
     sessionID,
     promptID,
     modelId: resolvedModel.modelId,
+    codingReasoning: resolvedModel.codingReasoning ?? "medium",
     modelConnection: resolvedModel.modelConnection,
     nextCached,
   });
@@ -626,17 +627,29 @@ async function discardPersonalChanges(
 ): Promise<PersonalCodingView> {
   const options = personalCodingViewInput.parse(rawOptions ?? {});
   const space: PersonalCodingSpace = options.space ?? "ide";
-  await ctx.resolveWorkspace(ctx.database, workspaceID, userID, true);
-  const paths = path
-    ? [path]
-    : ((await ctx.readGitStatus(ctx.git, workspaceID, userID))?.files.map((item) => item.path) ??
-      []);
-  for (const targetPath of paths) {
+  const target = await ctx.resolveWorkspace(ctx.database, workspaceID, userID, true);
+  const status = await ctx.readGitStatus(ctx.git, workspaceID, userID);
+  const matched = path ? (status?.files.filter((item) => item.path === path) ?? []) : [];
+  const items = path
+    ? matched.length > 0
+      ? matched
+      : [{ path, status: " M" }]
+    : (status?.files ?? []);
+  for (const item of items) {
+    const staged = item.status[0] && item.status[0] !== " " && item.status[0] !== "?";
+    if (staged) {
+      await ctx.git.mutate(workspaceID, userID, "unstage", {
+        commandID: crypto.randomUUID(),
+        path: item.path,
+      });
+    }
     await ctx.git.mutate(workspaceID, userID, "discard", {
       commandID: crypto.randomUUID(),
-      path: targetPath,
+      path: item.path,
+      ...(status?.head ? { expectedHead: status.head } : {}),
     });
   }
+  await notifyPersonalCoding(ctx.database, target.projectID, workspaceID, userID);
   return readPersonalCodingView(ctx, userID, workspaceID, {
     space,
     ...(options.sessionId ? { sessionId: options.sessionId } : {}),

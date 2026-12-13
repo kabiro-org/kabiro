@@ -107,7 +107,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   profileSaveFailed: "Profil konnte nicht gespeichert werden.",
   profileSectionAria: "Kontoprofil",
   profileTitle: "Profil",
-  profileDescription: "Dein Anzeigename und Avatar im Top Dock und in Aktivitäten.",
+  profileDescription: "Dein Anzeigename und Avatar in der oberen Leiste und in Aktivitäten.",
   profilePhotoHint: "PNG, JPEG oder WebP. Wird mit deinem Kabiro-Konto gespeichert.",
   profileSaveButton: "Profil speichern",
   profileUploadPhotoAria: "Profilfoto hochladen",
@@ -242,7 +242,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   modelsCheckFailed: "Modell konnte nicht geprüft werden",
   modelsKabiroAria: "Kabiro-Modelle",
   modelsDefaultsNote:
-    "Standards gelten für neue Arbeit. Bestehende Changes behalten ihr Modell und Reasoning. Speichern & prüfen führt einen kleinen Modellaufruf aus.",
+    "Standards gelten für neue Arbeit. Bestehende Änderungen behalten ihr Modell und Reasoning. Speichern & prüfen führt einen kleinen Modellaufruf aus.",
   modelsRolePlanningKnowledge: "Planung & Wissen",
   modelsRoleCodingDescription: "Setzt freigegebene Änderungen um.",
   modelsRolePlanningDescription: "Recherche, Anforderungen und Wiki.",
@@ -314,7 +314,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   modelsResetRoleRules: "{{ role }}-Regeln auf Kabiro-Standards zurücksetzen",
   modelsOverridePolicyTitle: "Überschreibungsrichtlinie",
   modelsOverridePolicyDescription:
-    "Steuere, ob Projekte und Developer alternative Modelle auswählen dürfen.",
+    "Steuere, ob Projekte und Entwickler alternative Modelle auswählen dürfen.",
   modelsDefaultsSaved: "Standards gespeichert",
   modelsUsingEnvDefaults: "Verwendet Environment-Standards",
   modelsAdminDefaults: "Administrator-Standards",
@@ -378,12 +378,12 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   setupOpenProject: "Projekt öffnen",
   setupModelsAndProtectedSettings: "Modelle und geschützte Einstellungen",
   setupTaskConfiguration: "Projektkonfiguration",
-  setupTaskDevSecrets: "Development-Einstellungen",
-  setupTaskPreviewSecrets: "Preview-Einstellungen",
+  setupTaskDevSecrets: "Entwicklungs-Einstellungen",
+  setupTaskPreviewSecrets: "Vorschau-Einstellungen",
   setupTaskProtection: "Geschützter Main-Branch",
   setupTaskHook: "Automatische Repository-Updates",
   setupTaskWiki: "Projekt-Wiki",
-  setupTaskMainPreview: "Main Preview",
+  setupTaskMainPreview: "Hauptvorschau",
   setupTaskStateRunning: "läuft",
   setupTaskStateReady: "bereit",
   setupReadinessUnavailable:
@@ -391,9 +391,9 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   setupReadinessRetryFailed:
     "Dieser Schritt konnte nicht neu gestartet werden. Andere Projektarbeit bleibt verfügbar.",
   setupReadinessAria: "Projektvorbereitung",
-  setupReadinessComplete: "Dein Wiki und deine Environments sind bereit.",
+  setupReadinessComplete: "Dein Wiki und deine Umgebungen sind bereit.",
   setupReadinessInProgress:
-    "Planung ist verfügbar, während Wiki und Environments vorbereitet werden.",
+    "Planung ist verfügbar, während Wiki und Umgebungen vorbereitet werden.",
   setupReadinessAskManager:
     "Bitte einen Projekt-Manager, fehlgeschlagene Vorbereitungsschritte zu wiederholen.",
   setupRetrying: "Wird wiederholt…",

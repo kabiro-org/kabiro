@@ -65,8 +65,18 @@ export function PreviewReview(props: {
     return state.kind === "feedback" ? state.feedbackID : undefined;
   };
   const hasDraft = () => draft().dirty || Boolean(draft().capture);
-  const send = (data: Record<string, unknown>) =>
+  const send = (data: Record<string, unknown>) => {
+    if (!props.runtimeOrigin) return;
     props.frame()?.contentWindow?.postMessage({ ...data, token }, props.runtimeOrigin);
+  };
+
+  function sendSelectMode() {
+    send({
+      type: "kabiro-review-select",
+      mode: "element",
+      theme: readPreviewTheme(toggle ?? document.body),
+    });
+  }
 
   function positionPopup() {
     const next = calculatePreviewPopoverPosition(
@@ -87,11 +97,7 @@ export function PreviewReview(props: {
     setPopover((prev) => (prev.kind === "unmounted" ? { kind: "closed" } : prev));
     setBridgeMode({ kind: "connecting" });
     setError("");
-    send({
-      type: "kabiro-review-select",
-      mode: "element",
-      theme: readPreviewTheme(toggle ?? document.body),
-    });
+    sendSelectMode();
     clearTimeout(readiness);
     readiness = setTimeout(() => {
       setError(t("workspace.previewSelectionUnavailable"));
@@ -108,6 +114,7 @@ export function PreviewReview(props: {
       return;
     }
     if (!reviewData().feedback.some((candidate) => candidate.id === id)) return;
+    setError("");
     setPopover({ kind: "feedback", feedbackID: id });
     positionPopup();
   }
@@ -132,18 +139,38 @@ export function PreviewReview(props: {
     },
   );
 
-  function receive(event: MessageEvent) {
-    if (
-      event.source !== props.frame()?.contentWindow ||
-      event.origin !== props.runtimeOrigin ||
-      event.data?.token !== token
-    )
+  function handleSelection(value: Parameters<typeof createPreviewCapture>[0]) {
+    if (!commenting() || !props.active) return;
+    if (draft().dirty) {
+      setError(t("workspace.previewFinishDraftFirst"));
       return;
+    }
+    clearTimeout(readiness);
+    setError("");
+    setPreviewDoc({ kind: "loaded", documentID: value.documentId, page: value.page });
+    setBridgeMode({ kind: "selecting" });
+    setDraft((prev) => ({
+      ...prev,
+      capture: createPreviewCapture(value, props.attemptID),
+    }));
+    positionPopup();
+    setPopover({ kind: "composer" });
+  }
+
+  function receive(event: MessageEvent) {
+    if (event.source !== props.frame()?.contentWindow || event.origin !== props.runtimeOrigin)
+      return;
+    if (event.data?.type === "kabiro-preview-document-ready") {
+      if (commenting() && props.active) sendSelectMode();
+      return;
+    }
+    if (event.data?.token !== token) return;
     const message = parsePreviewBridgeMessage(event.data);
     if (!message) return;
     switch (message.type) {
       case "ready":
         clearTimeout(readiness);
+        setError("");
         setPreviewDoc({ kind: "loaded", documentID: message.documentId, page: message.page });
         setBridgeMode((current) =>
           current.kind === "connecting" ? { kind: "selecting" } : current,
@@ -159,18 +186,9 @@ export function PreviewReview(props: {
           openFeedback(message.feedbackId);
         return;
       }
-      case "selection": {
-        if (!commenting() || !props.active || draft().dirty) return;
-        const value = message.payload;
-        setPreviewDoc({ kind: "loaded", documentID: value.documentId, page: value.page });
-        setDraft((prev) => ({
-          ...prev,
-          capture: createPreviewCapture(value, props.attemptID),
-        }));
-        positionPopup();
-        setPopover({ kind: "composer" });
+      case "selection":
+        handleSelection(message.payload);
         return;
-      }
     }
   }
 

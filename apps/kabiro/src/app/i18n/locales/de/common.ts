@@ -206,7 +206,13 @@ export const commonDe: MatchingTranslations<typeof commonEn> = {
   chatViewDiff: "Diff anzeigen",
   ticketCountOne: "{{ count }} Ticket",
   ticketCountOther: "{{ count }} Tickets",
+  chatMoreCriteriaOne: "+1 weiteres Kriterium",
   chatMoreCriteria: "+{{ count }} weitere Kriterien",
+  inboxConfirmRequirements: "Vorgeschlagene Anforderungen bestätigen",
+  inboxAnswerQuestion: "Frage des Agenten beantworten",
+  inboxReviewDesign: "Technisches Design prüfen",
+  inboxReviewDesignPreview:
+    "Die technische Planung ist abgeschlossen. Prüfe das Design vor der Freigabe zur Umsetzung.",
   chatSpecChangesAria: "Änderungen an der Spezifikation",
   chatApproved: "Freigegeben",
   chatSupersededRevision: "Durch eine neuere Version ersetzt",

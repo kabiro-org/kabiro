@@ -84,7 +84,6 @@ export const ticketsEn = {
   boardHistoryAria: "history",
   boardCompletedAndCancelled: "Published & cancelled",
   boardNoArchivedTickets: "No published or cancelled tickets yet.",
-  boardStagesAria: "Ticket stages",
   boardTicketCountOne: "{{ count }} ticket",
   boardTicketCountOther: "{{ count }} tickets",
   boardEmpty: "No tickets yet. Choose New ticket to create the first one.",

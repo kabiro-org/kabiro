@@ -32,6 +32,27 @@ func (i browserSignalInput) Write(data []byte) (int, error) {
 }
 func (browserSignalInput) Close() error { return nil }
 
+type stubDesktopRecorder struct {
+	started  int
+	stopped  int
+	startErr error
+	stopErr  error
+	onStop   func()
+}
+
+func (s *stubDesktopRecorder) Start(context.Context) error {
+	s.started++
+	return s.startErr
+}
+
+func (s *stubDesktopRecorder) Stop(context.Context) error {
+	s.stopped++
+	if s.onStop != nil {
+		s.onStop()
+	}
+	return s.stopErr
+}
+
 func browserWorkerFixture(t *testing.T) (*nativeBrowserWorker, RuntimeRequest) {
 	t.Helper()
 	w, b, _ := nativeBrowserUnitWorker(t, true)
@@ -130,7 +151,10 @@ func TestBrowserLeaseLifecycle(t *testing.T) {
 			check(t, w.handle(context.Background(), browserScopeMessage(w, renewal, "browser-renew")).Error == "", "renewal failed")
 			scope.Call = ToolCall{Name: "browser_snapshot", Arguments: json.RawMessage(`{}`)}
 			if recording {
-				check(t, w.handle(context.Background(), browserScopeMessage(w, scope, "browser-recording-start")).Error != "", "recording without display succeeded")
+				rec := &stubDesktopRecorder{}
+				w.newRecorder = func(string, string) (desktopRecorder, error) { return rec, nil }
+				check(t, w.handle(context.Background(), browserScopeMessage(w, scope, "browser-recording-start")).Error == "", "desktop recording start failed")
+				check(t, rec.started == 1, "desktop recorder did not start", rec.started)
 			} else {
 				w.responses <- browserMCPReply{ID: 1, Result: json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"Known fixture observation"}]}`)}
 				_, err := w.call(scope)
@@ -421,20 +445,77 @@ func TestBrowserWorkerScreenshotOutputValidationAndErrors(t *testing.T) {
 	check(t, err == io.ErrClosedPipe && canceled, "failed output must end authority")
 }
 
+func TestRecordingUsesSingleDesktopX11PrimitiveWithoutMCPFallback(t *testing.T) {
+	t.Run("start-and-finish-lifecycle", func(t *testing.T) {
+		w, scope := browserWorkerFixture(t)
+		w.recordingDir = t.TempDir()
+		w.pageID, w.app = 1, "web"
+		recPath := filepath.Join(w.recordingDir, browserRecordingFile)
+		indexedPath := filepath.Join(w.recordingDir, browserRecordingIndexedFile)
+		var capturedOutput string
+		rec := &stubDesktopRecorder{
+			onStop: func() {
+				mustOK(t, os.WriteFile(recPath, []byte("raw-x11-webm"), 0600))
+				mustOK(t, os.WriteFile(filepath.Join(w.recordingDir, browserRecordingPosFile), []byte("1200\n"), 0600))
+			},
+		}
+		w.newRecorder = func(_ string, outputPath string) (desktopRecorder, error) {
+			capturedOutput = outputPath
+			return rec, nil
+		}
+		w.command = func(_ context.Context, exe string, _ ...string) ([]byte, error) {
+			switch exe {
+			case "/usr/bin/ffmpeg":
+				mustOK(t, os.WriteFile(indexedPath, []byte("indexed-x11-webm"), 0600))
+				return nil, nil
+			case "/usr/bin/ffprobe":
+				return []byte("1.200\n"), nil
+			default:
+				t.Fatalf("unexpected subprocess: %s", exe)
+				return nil, nil
+			}
+		}
+
+		startRaw, err := w.runRecordingOperation(scope, "browser-recording-start")
+		mustOK(t, err)
+		check(t, strings.Contains(startRaw, `"startedAt"`) && rec.started == 1 && capturedOutput == recPath && w.sequence == 0,
+			"recording start did not use single desktop X11 primitive", startRaw, rec.started, w.sequence)
+
+		finishRaw, err := w.runRecordingOperation(scope, "browser-recording-finish")
+		mustOK(t, err)
+		check(t, rec.stopped == 1 && w.desktopRecorder == nil && w.sequence == 0 && strings.Contains(finishRaw, `"durationMs":1200`),
+			"recording finish did not stop desktop recorder without MCP RPC", finishRaw, rec.stopped, w.sequence)
+	})
+
+	t.Run("fails-closed-when-desktop-unavailable", func(t *testing.T) {
+		w, scope := browserWorkerFixture(t)
+		w.pageID, w.app = 1, "web"
+		w.newRecorder = func(string, string) (desktopRecorder, error) {
+			return nil, errors.New("virtual desktop X11 display is not reachable")
+		}
+		_, err := w.runRecordingOperation(scope, "browser-recording-start")
+		check(t, err != nil && strings.Contains(err.Error(), "X11 display") && w.sequence == 0 && w.recordingStarted.IsZero(),
+			"unavailable desktop fell back to MCP or claimed start", err, w.sequence)
+	})
+}
+
 func TestBrowserWorkerFixedConfigurationAndChannelValidation(t *testing.T) {
 	args, err := browserWorkerArguments([]protocol.Channel{{Name: "web", Kind: "app", Target: "http://127.0.0.1:3000"}})
 	mustOK(t, err)
 	check(t, args[0] == "/opt/kabiro/browser-mcp/entrypoint.js", "wrong launcher")
 	flags := strings.Join(args, "\n")
 	for _, exp := range []string{
-		"--isolated", "--headless", "--no-javascript-evaluation", "--no-usage-statistics", "--no-category-network",
+		"--isolated", "--chrome-arg=--window-size=1280,720", "--chrome-arg=--window-position=0,0",
+		"--chrome-arg=--force-renderer-accessibility", "--no-javascript-evaluation", "--no-usage-statistics", "--no-category-network",
 		"--no-category-performance", "--no-category-extensions", "--no-category-experimental-webmcp", "--no-category-experimental-third-party",
 		"--proxy-server=http://127.0.0.1:3128", "--chrome-arg=--proxy-bypass-list=<-loopback>", "--screenshot-max-width=1280",
 		"--screenshot-max-height=720", "--allowed-url-pattern=http://web.kabiro.invalid/*", "--allowed-url-pattern=http://127.0.0.1:3000/*",
 	} {
 		checkf(t, strings.Contains(flags, exp), "missing fixed flag %s", exp)
 	}
-	check(t, !strings.Contains(flags, "--experimental-screencast"), "dead screencast flag still present")
+	for _, forbidden := range []string{"--headless", "--experimental-screencast", "--experimental-ffmpeg-path", "--experimental-screencast-fps"} {
+		checkf(t, !strings.Contains(flags, forbidden), "removed fallback flag still present: %s", forbidden)
+	}
 	for _, ch := range [][]protocol.Channel{
 		nil, {{Name: "agent", Kind: "agent", Target: "http://127.0.0.1:4096"}},
 		{{Name: "web", Kind: "app", Target: "http://169.254.169.254:80"}}, {{Name: "web*", Kind: "app", Target: "http://127.0.0.1:3000"}},

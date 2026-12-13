@@ -88,7 +88,7 @@ export function runtimePreparationCopy(value: KabiroRuntimeState | undefined) {
     return "Starting environment… Your open files stay intact.";
   if (value.state === "pausing") return "Pausing environment for everyone… Your files are saved.";
   if (value.state === "paused")
-    return "Environment paused. Resume to use terminals or previews — opening files resumes it automatically.";
+    return "Environment paused. Resume to use terminals or previews — you can still browse files.";
   if (value.state === "stopping") return "Stopping environment… Your open files stay intact.";
   return "Environment stopped. Start it when you need a terminal or preview.";
 }

@@ -310,7 +310,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     withWorkspace(false, (workspaceID) =>
       runMutating("discarding", async () => {
         const next = await serverCall(
-          discardPersonalCoding({ data: [workspaceID, path, sessionOptions()] }),
+          discardPersonalCoding({ data: [workspaceID, path ?? null, sessionOptions()] }),
         );
         viewQuery.mutate(next);
         if (!path || activeDiff()?.path === path) setActiveDiff(null);
@@ -703,8 +703,9 @@ function PersonalCodingComposer(props: {
       <Show when={props.showChangeReceipt}>
         <PersonalCodingChangeReceipt
           dirtyFiles={props.dirtyFiles}
+          inlineDiff={props.space !== "ide"}
           canUndoLast={props.canUndoLast}
-          diffOpen={props.diffOpen}
+          diffOpen={props.space !== "ide" && props.diffOpen}
           activeDiff={props.activeDiff}
           diffLoading={props.diffLoading}
           actionBusy={props.actionBusy}
@@ -746,7 +747,12 @@ function PersonalCodingComposer(props: {
                     props.mode === "plan"
                       ? "desktop.codingPlanPlaceholder"
                       : "desktop.codingBuildPlaceholder",
-                    { space: spaceLabelFor(props.space).toLowerCase() },
+                    {
+                      space:
+                        props.space === "ide"
+                          ? spaceLabelFor(props.space)
+                          : spaceLabelFor(props.space).toLowerCase(),
+                    },
                   )
             }
             value={props.draft}

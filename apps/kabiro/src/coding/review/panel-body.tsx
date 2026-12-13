@@ -15,6 +15,7 @@ import {
   type PanelReviewCapture,
   type ReviewDraftState,
   type ReviewLoadState,
+  resolveRecordingNotice,
   resolveReviewStagePresentation,
 } from "./panel-state";
 import { RecordingScenarioSummary, type RecordingStageHandle } from "./player-controls";
@@ -31,36 +32,37 @@ export type ReviewPanelBodyState = {
   visibleFeedback: ReviewFeedback[];
 };
 
-function compactNoticeMessage(
-  recording: VisualReview["recording"] | undefined,
-): string | undefined {
-  if (!recording) return undefined;
-  if (recording.state === "deleted") return t("workspace.recordingEmptyDeleted");
-  if (recording.state === "unavailable")
-    return recording.reason ?? t("workspace.recordingAvailabilityNote");
-  return undefined;
-}
-
 function ReviewStageToolbar(props: {
   stageMode: "recording" | "preview";
   primaryTabLabel: string;
   showStageTabs: boolean;
+  readOnly: boolean;
   isFullscreen: boolean;
   onSwitchStage(): void;
   onToggleFullscreen(): void;
 }) {
   return (
     <div
-      class="review-stage-bar flex items-center justify-between gap-2 min-h-[2rem]"
+      class="review-stage-bar flex flex-wrap items-center justify-between gap-2 min-h-[2rem]"
       role="toolbar"
       aria-label={t("workspace.reviewStageModeAria")}
     >
-      <div class="inline-flex items-center gap-2 min-w-0 text-xs font-medium text-ink-muted">
-        <span class="truncate">
+      <div class="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0 text-xs font-medium text-ink-muted">
+        <span class="truncate text-ink">
           {props.stageMode === "preview"
             ? t("workspace.feedbackLivePreview")
             : props.primaryTabLabel}
         </span>
+        <Show when={!props.readOnly}>
+          <span class="review-stage-comment-cue inline-flex items-center gap-1 text-[11px] font-normal text-ink-faint [&>svg]:size-3 [&>svg]:flex-none">
+            <Icon name="comment" />
+            <span>
+              {props.stageMode === "preview"
+                ? t("workspace.reviewStageCommentCuePreview")
+                : t("workspace.reviewStageCommentCueRecording")}
+            </span>
+          </span>
+        </Show>
       </div>
       <div class="review-stage-bar-end flex items-center gap-1.5 flex-none">
         <Show when={props.showStageTabs}>
@@ -444,7 +446,7 @@ export function ReviewPanelBody(props: {
                 when={showMediaStage()}
                 fallback={
                   <div class="review-stage-collapsed flex flex-col gap-2 min-w-0">
-                    <Show when={compactNoticeMessage(currentView().recording)}>
+                    <Show when={resolveRecordingNotice(currentView().recording)}>
                       {(notice) => (
                         <p class="m-0 px-3 py-2 rounded-sm border border-line-subtle bg-panel text-ink-muted text-xs">
                           {notice()}
@@ -473,6 +475,7 @@ export function ReviewPanelBody(props: {
                     stageMode={stageMode()}
                     primaryTabLabel={primaryTabLabel()}
                     showStageTabs={showStageTabs()}
+                    readOnly={props.readOnly}
                     isFullscreen={isFullscreen()}
                     onSwitchStage={() => {
                       setUserChoseStageTab(true);
@@ -567,9 +570,11 @@ export function ReviewPanelBody(props: {
                   props.setDraft((prev) => ({ ...prev, replies: { ...prev.replies, [id]: value } }))
                 }
                 onSeek={(item) => {
+                  const latest = view();
+                  if (!latest) return;
                   setUserChoseStageTab(true);
                   setStageMode("recording");
-                  props.onSeek(item, currentView());
+                  props.onSeek(item, latest);
                 }}
                 onAction={(item, action, reply) =>
                   executeReviewCommand(props.commandContext, "update", {

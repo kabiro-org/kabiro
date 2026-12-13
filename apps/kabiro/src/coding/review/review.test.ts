@@ -20,6 +20,7 @@ import {
   isFeedbackSeekable,
   type PanelReviewCapture,
   parsePreviewBridgeMessage,
+  resolveRecordingNotice,
   resolveReviewStagePresentation,
   reviewTime,
   scenarioAt,
@@ -102,6 +103,64 @@ describe("panel machine and stage presentation", () => {
       expectedTab as "recording" | "preview",
     );
   });
+
+  test.each([
+    ["none", undefined, undefined],
+    ["complete", mkRec({ state: "complete" }), undefined],
+    ["deleted", mkRec({ state: "deleted" }), "workspace.recordingEmptyDeleted"],
+    ["recording", mkRec({ state: "recording" }), "workspace.recordingEmptyCapturing"],
+    ["intended", mkRec({ state: "intended" }), "workspace.recordingEmptyCapturing"],
+    [
+      "unavailable-standard-en-reason",
+      mkRec({
+        state: "unavailable",
+        reason: "QA recording unavailable. App observations and review results are separate.",
+      }),
+      "workspace.recordingEmptyUnavailable",
+    ],
+    [
+      "unavailable-interrupted-reason",
+      mkRec({
+        state: "unavailable",
+        reason: "Recording interrupted. App observations and QA results are retained separately.",
+      }),
+      "workspace.recordingEmptyUnavailable",
+    ],
+    [
+      "unavailable-no-reason",
+      mkRec({ state: "unavailable", reason: null }),
+      "workspace.recordingEmptyUnavailable",
+    ],
+    [
+      "unavailable-custom-reason",
+      mkRec({ state: "unavailable", reason: "Custom storage limit reached." }),
+      "Custom storage limit reached.",
+    ],
+  ] as const)(
+    "resolveRecordingNotice localizes standard notices in EN and DE: %s",
+    async (_label, recording, expected) => {
+      try {
+        for (const locale of ["en", "de"] as const) {
+          await loadLocaleDictionary(locale);
+          await setLocalePreference(locale);
+          await ensureI18nNamespaces("workspace");
+          const got = resolveRecordingNotice(recording);
+          if (expected === undefined) {
+            expect(got).toBeUndefined();
+          } else if (expected.startsWith("workspace.")) {
+            expect(got).toBe(t(expected as Parameters<typeof t>[0]));
+            if (locale === "de") {
+              expect(got).not.toContain("QA recording unavailable.");
+            }
+          } else {
+            expect(got).toBe(expected);
+          }
+        }
+      } finally {
+        await setLocalePreference("en");
+      }
+    },
+  );
 
   test("recording capture annotation, label, and seekability", () => {
     const recID = crypto.randomUUID();

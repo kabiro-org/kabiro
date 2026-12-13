@@ -428,6 +428,7 @@ function installPreviewBridge(
   }
 
   function choose(node: Element) {
+    if (innerWidth <= 0 || innerHeight <= 0) return;
     const rect = node.getBoundingClientRect();
     const x = Math.max(0, Math.min(innerWidth - 1, rect.x));
     const y = Math.max(0, Math.min(innerHeight - 1, rect.y));

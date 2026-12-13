@@ -11,6 +11,7 @@ import {
 import {
   ASSISTANT_BUBBLE_BASE,
   formatChatClock,
+  InlineCodeText,
   USER_BUBBLE_BASE,
   USER_BUBBLE_SURFACE,
   USER_MARKDOWN_BODY_CLASS,
@@ -221,13 +222,12 @@ function parseWorkerBroadcast(
 function resolveWorkerBroadcastStatus(
   payload: WorkerBroadcastPayload,
   desktop: DesktopContext,
-  hasLaterMessages: boolean,
 ): WorkerBroadcastStatus {
   const ticket = desktop.core.board
     .ticketList()
     .find((candidate) => candidate.id === payload.ticketId);
   const needsYou = desktop.derived.needsYouItems();
-  const state = resolveWorkerBroadcastState(payload, ticket?.state, needsYou, hasLaterMessages);
+  const state = resolveWorkerBroadcastState(payload, ticket?.state, needsYou);
   const reviewInbox = needsYou.find(
     (item) => item.ticketId === payload.ticketId && item.target === "review",
   );
@@ -255,10 +255,6 @@ function resolveWorkerBroadcastStatus(
   };
 }
 
-const BROADCAST_ACCENT_CLASSES: Record<string, string> = {
-  "is-attention": "border-l-warning",
-  "is-ready": "border-l-success",
-};
 const BROADCAST_DOT_CLASSES: Record<string, string> = {
   "is-amber": "bg-warning",
   "is-ready": "bg-success",
@@ -280,9 +276,7 @@ function WorkerBroadcastBubble(props: {
       title={clock() || undefined}
       onClick={props.status.onClick}
     >
-      <span
-        class={`orchestrator-broadcast-eyebrow flex items-center gap-1.5 min-w-0 pl-2 border-l-2 ${BROADCAST_ACCENT_CLASSES[props.status.tone] ?? "border-l-river-deep"}`}
-      >
+      <span class="orchestrator-broadcast-eyebrow flex items-center gap-1.5 min-w-0">
         <Show
           when={props.status.resolved}
           fallback={
@@ -307,14 +301,15 @@ function WorkerBroadcastBubble(props: {
         </span>
       </span>
       <span class="orchestrator-broadcast-body text-ink font-sans text-sm leading-[1.44] [overflow-wrap:anywhere]">
-        {props.body.trim() || props.payload.summary}
+        <InlineCodeText text={props.body.trim() || props.payload.summary} />
       </span>
       <Show when={props.status.cta || clock()}>
         <span class="flex items-center justify-between gap-3">
           <Show when={props.status.cta} fallback={<span />}>
             {(cta) => (
-              <span class="orchestrator-broadcast-cta font-sans text-xs font-semibold leading-[1.2] text-river-deep">
-                {cta()}
+              <span class="orchestrator-broadcast-cta inline-flex items-center gap-1 rounded-pill bg-[color-mix(in_srgb,var(--color-river-deep)_12%,transparent)] px-2.5 py-1 font-sans text-xs font-semibold leading-none text-river-deep">
+                <span>{cta()}</span>
+                <span aria-hidden="true">→</span>
               </span>
             )}
           </Show>
@@ -515,7 +510,7 @@ export function AssistantThread(props: {
         }}
       >
         <For each={chapteredItems()} keyed={(entry) => entry.item.id}>
-          {(entryItem, itemIndex) => {
+          {(entryItem) => {
             const item = () => entryItem().item;
             const chapterDivider = () => entryItem().divider;
             const conversationEntry = () =>
@@ -586,15 +581,9 @@ export function AssistantThread(props: {
                     const broadcastData = () => {
                       const payload = parseWorkerBroadcast(entry());
                       if (!payload) return undefined;
-                      const hasLaterMessages =
-                        itemIndex() < chapteredItems().length - 1 || provisionalUsers().length > 0;
                       return {
                         payload,
-                        status: resolveWorkerBroadcastStatus(
-                          payload,
-                          props.desktop,
-                          hasLaterMessages,
-                        ),
+                        status: resolveWorkerBroadcastStatus(payload, props.desktop),
                       };
                     };
                     return (

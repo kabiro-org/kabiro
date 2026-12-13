@@ -137,6 +137,11 @@ describe("document editor, selection, and slash commands", () => {
       ['<details onclick="alert(1)"><summary>Bad</summary>Body</details>', false],
       ['<details><summary onmouseover="x">Bad</summary>Body</details>', false],
       ["> [!NOTE]\n> Keep this visible.", true],
+      [
+        "Use `postgres://app:<URL-encoded-password>@127.0.0.1:5432/app` and `/runtime/<UUID>/app`.",
+        true,
+      ],
+      ['```html\n<base href="/app/">\n<aside>inside fence</aside>\n```', true],
     ] as const)
       expect(supportsDocumentMarkdown(md)).toBe(supported);
 

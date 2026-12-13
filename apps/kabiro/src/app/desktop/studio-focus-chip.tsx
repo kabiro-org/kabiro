@@ -36,8 +36,8 @@ export function StudioFocusChip(props: {
       data-studio-focus={props.focus.id}
       class={
         props.inline
-          ? "inline-flex max-w-full items-center gap-1.5 mb-1.5 py-0.5 pl-2 pr-2 rounded-xs border-l-2 border-l-river-deep bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)] text-[11px] font-medium text-ink [&_svg]:size-3 [&_svg]:shrink-0 [&_svg]:text-river-deep"
-          : "inline-flex max-w-full items-center gap-1.5 py-0.5 pl-2 pr-1.5 rounded-xs border-l-2 border-l-river-deep bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)] text-xs font-medium text-ink [&_svg]:size-3.5 [&_svg]:shrink-0 [&_svg]:text-river-deep"
+          ? "inline-flex max-w-full items-center gap-1.5 mb-1.5 py-0.5 px-2 rounded-pill border border-line-accent/55 bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)] text-[11px] font-medium text-ink [&_svg]:size-3 [&_svg]:shrink-0 [&_svg]:text-river-deep"
+          : "inline-flex max-w-full items-center gap-1.5 py-0.5 pl-2.5 pr-1.5 rounded-pill border border-line-accent/55 bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)] text-xs font-medium text-ink [&_svg]:size-3.5 [&_svg]:shrink-0 [&_svg]:text-river-deep"
       }
     >
       <Icon name={focusIcon(props.focus)} />

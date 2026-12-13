@@ -87,7 +87,6 @@ export const ticketsDe: MatchingTranslations<typeof ticketsEn> = {
   boardHistoryAria: "Verlauf",
   boardCompletedAndCancelled: "Veröffentlicht & abgebrochen",
   boardNoArchivedTickets: "Noch keine veröffentlichten oder abgebrochenen Tickets.",
-  boardStagesAria: "Ticket-Phasen",
   boardTicketCountOne: "{{ count }} Ticket",
   boardTicketCountOther: "{{ count }} Tickets",
   boardEmpty: "Noch keine Tickets. Klicke auf „Neues Ticket“, um loszulegen.",
@@ -130,11 +129,11 @@ export const ticketsDe: MatchingTranslations<typeof ticketsEn> = {
   ticketTitleLabel: "Ticket-Titel",
   ticketDescriptionLabel: "Ticket-Beschreibung",
   draftTitlePlaceholder: "Was wollen wir bauen oder verbessern?",
-  draftCreateAsIdea: "In Ideas merken",
-  draftCreateAsIdeaTip: "Grobe Idee in Ideas festhalten und später ausarbeiten.",
+  draftCreateAsIdea: "In Ideen merken",
+  draftCreateAsIdeaTip: "Grobe Idee in Ideen festhalten und später ausarbeiten.",
   draftWriteRequirements: "Als Spec anlegen",
   draftWriteRequirementsTip:
-    "Direkt in Specs mit Anforderungen und Akzeptanzkriterien ausarbeiten.",
+    "Direkt in Konzepte mit Anforderungen und Akzeptanzkriterien ausarbeiten.",
   draftPersonalStatus: "Persönlicher Entwurf · nur für dich sichtbar",
   draftDescriptionPlaceholder:
     "Beschreibe das Problem oder das gewünschte Ergebnis… Tippe / für Blöcke.",

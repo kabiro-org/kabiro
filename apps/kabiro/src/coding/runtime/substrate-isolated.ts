@@ -4,7 +4,7 @@ import { notifyChangeById, notifyInvalidation, notifyRuntimeAttemptById } from "
 import { project, runtimeAttempt } from "#db/schema";
 import { runtimeIdentity, substrateRepositoryCloneURL } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
-import { type SubstrateCall, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
+import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { createCodingRuntimeShutdown } from "../../agents/agent/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
@@ -88,48 +88,6 @@ const toStagingDeclaration = (
   channels: assignment.channels,
   processes: assignment.processes.map(({ name, label, command }) => ({ name, label, command })),
 });
-
-async function recordStagingCapacityFailure(database: SubstrateDatabase, attemptID: string) {
-  const failed = await database.db
-    .update(runtimeAttempt)
-    .set({
-      state: "failed",
-      failure:
-        "Staging could not start because native execution capacity was exhausted. Its original resources are retained; stop them before explicitly retrying.",
-      updatedAt: query`now()`,
-    })
-    .where(
-      and(
-        eq(runtimeAttempt.id, attemptID),
-        eq(runtimeAttempt.state, "starting"),
-        isNull(runtimeAttempt.readyAt),
-      ),
-    )
-    .returning({ id: runtimeAttempt.id });
-  if (failed.length > 0) await notifyRuntimeAttemptById(database.client, attemptID);
-}
-
-function wrapStagingCapacityCall(
-  database: SubstrateDatabase,
-  editor: SubstrateCall,
-  row: IsolatedProvision,
-): SubstrateCall {
-  if (row.kind !== "staging") return editor;
-  return async (method, request) => {
-    try {
-      return await editor(method, request);
-    } catch (cause) {
-      if (
-        method === "ResumeActor" &&
-        cause instanceof SubstrateRPCError &&
-        cause.code === "ResourceExhausted"
-      ) {
-        await recordStagingCapacityFailure(database, row.runtimeAttemptId).catch(() => {});
-      }
-      throw cause;
-    }
-  };
-}
 
 async function buildIsolatedPlan(opts: {
   sql: SubstrateDatabase["client"];
@@ -255,14 +213,7 @@ export function createSubstrateIsolated(
       environment: row.intent.environment,
       ...(decl ? { declaredApps: decl.channels.map((c) => c.name) } : {}),
     };
-    return createSubstrateExecution(
-      database,
-      hub,
-      secret,
-      bound,
-      shutdownCoding,
-      wrapStagingCapacityCall(database, editor, row),
-    );
+    return createSubstrateExecution(database, hub, secret, bound, shutdownCoding, editor);
   }
 
   async function ensureStagingPreview(sql: Database["client"], userID: string) {

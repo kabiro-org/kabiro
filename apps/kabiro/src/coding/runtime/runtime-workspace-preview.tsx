@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, lazy, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, lazy, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import { PaneBoundary } from "../../app/ui/feedback";
@@ -13,7 +13,10 @@ import type { AppPreview, RuntimeAttempt } from "./contracts";
 import {
   appProcessCause,
   appResponseNotice,
+  buildPreviewVncURL,
   createAutoRetry,
+  isFailedRuntimeAccessFrame,
+  parsePreviewBridgeMessage,
   previewStatus,
 } from "./runtime-workspace-state";
 
@@ -125,6 +128,23 @@ const VIEWPORT_OPTIONS = [
   },
 ];
 
+function ChevronIcon(props: { d: string }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      class="size-3.5"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <path d={props.d} />
+    </svg>
+  );
+}
+
 function ViewportIcon(props: { id: PreviewViewport }) {
   return (
     <svg
@@ -149,40 +169,6 @@ function ViewportIcon(props: { id: PreviewViewport }) {
       </Show>
     </svg>
   );
-}
-
-function parsePreviewBridgeMessage(
-  event: MessageEvent,
-  origin: string,
-  frameWindow: Window | null | undefined,
-) {
-  if (
-    event.origin !== origin ||
-    event.source !== frameWindow ||
-    !event.data ||
-    typeof event.data !== "object"
-  )
-    return undefined;
-  const data = event.data as Record<string, unknown>;
-  if (
-    data["type"] === "kabiro-preview-location" &&
-    typeof data["path"] === "string" &&
-    data["path"].startsWith("/")
-  )
-    return { kind: "location" as const, path: data["path"] };
-  if (data["type"] === "kabiro-preview-document-failed")
-    return { kind: "failed" as const, retryable: data["retryable"] === true };
-  if (data["type"] === "kabiro-preview-document-ready")
-    return {
-      kind: "ready" as const,
-      status: typeof data["status"] === "number" ? data["status"] : undefined,
-    };
-  return undefined;
-}
-
-function buildPreviewVncURL(attemptID: string) {
-  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${location.host}/runtime/${encodeURIComponent(attemptID)}/desktop/vnc`;
 }
 
 function RuntimeFrameStatusOverlay(props: {
@@ -329,11 +315,19 @@ export function AttachedRuntimeFrame(props: {
   const [vncStatus, setVncStatus] = createSignal<VncConnectionState>("disconnected");
   const [vncAttempt, setVncAttempt] = createSignal(0);
   const [vncCapture, setVncCapture] = createSignal<VncCapturePayload | undefined>(undefined);
+  const [vncError, setVncError] = createSignal("");
 
   let attached = false;
   const frameRetries = createAutoRetry([1_000, 2_000, 4_000, 8_000, 10_000]);
   let frame: HTMLIFrameElement | undefined;
   let captureVncFrame: (() => Promise<void>) | undefined;
+
+  const previewOrigin = createMemo(() =>
+    props.attemptID
+      ? appRuntimeOrigin(location.origin, props.attemptID, props.appChannel ?? "app")
+      : "",
+  );
+  const desktopAttemptID = () => (previewSurface() === "desktop" ? props.attemptID : undefined);
 
   const isRetryable = () => {
     const current = frameState();
@@ -370,7 +364,7 @@ export function AttachedRuntimeFrame(props: {
   const [overlayMounted, setOverlayMounted] = createSignal(untrack(overlayActive));
 
   const postToFrame = (message: Record<string, unknown>, attemptID = props.attemptID) => {
-    if (!attemptID) return;
+    if (!attemptID || !attached) return;
     frame?.contentWindow?.postMessage(
       message,
       appRuntimeOrigin(location.origin, attemptID, props.appChannel ?? "app"),
@@ -378,8 +372,34 @@ export function AttachedRuntimeFrame(props: {
   };
   const notifyUse = (attemptID = activePreviewID()) =>
     postToFrame({ type: "kabiro-runtime-use" }, attemptID);
-  const navigateFrame = (action: "back" | "forward" | "reload" | "goto", path?: string) =>
+  const navigateFrame = (action: "back" | "forward" | "goto", path?: string) =>
     postToFrame({ type: "kabiro-preview-navigate", action, ...(path ? { path } : {}) });
+
+  function markDocumentFailed(retryable: boolean) {
+    if (
+      shouldKeepCalmColdBootLoading({
+        hasLoadedOnce: untrack(hasLoadedOnce),
+        retryable,
+        autoFrameRetries: frameRetries.count,
+        process: props.app?.process,
+      })
+    ) {
+      setFrameState((previous) => ({
+        kind: "loading",
+        delayed: previous.kind === "loading" ? previous.delayed : false,
+        reloadGeneration: previous.reloadGeneration,
+        coldBootRetry: (previous.kind === "loading" ? (previous.coldBootRetry ?? 0) : 0) + 1,
+        documentFailed: true,
+      }));
+      return;
+    }
+    setFrameState((previous) => ({
+      kind: "failed",
+      retryable,
+      documentFailed: true,
+      reloadGeneration: previous.reloadGeneration,
+    }));
+  }
 
   function reload(resetBackoff = true) {
     frameRetries.cancel();
@@ -404,11 +424,19 @@ export function AttachedRuntimeFrame(props: {
     setEditingRoute(false);
     setRoutePath(normalized);
     setDraftPath(normalized);
+    if (!attached) {
+      reload();
+      return;
+    }
     navigateFrame("goto", normalized);
   }
 
   function handleFrameLoad() {
     if (!props.url || props.url === "about:blank") return;
+    if (isFailedRuntimeAccessFrame(frame)) {
+      markDocumentFailed(!attached);
+      return;
+    }
     const current = frameState();
     if (
       (current.kind === "failed" && current.documentFailed) ||
@@ -542,30 +570,7 @@ export function AttachedRuntimeFrame(props: {
           return;
         }
         if (parsed.kind === "failed") {
-          const retryable = !attached && parsed.retryable;
-          if (
-            shouldKeepCalmColdBootLoading({
-              hasLoadedOnce: untrack(hasLoadedOnce),
-              retryable,
-              autoFrameRetries: frameRetries.count,
-              process: props.app?.process,
-            })
-          ) {
-            setFrameState((previous) => ({
-              kind: "loading",
-              delayed: previous.kind === "loading" ? previous.delayed : false,
-              reloadGeneration: previous.reloadGeneration,
-              coldBootRetry: (previous.kind === "loading" ? (previous.coldBootRetry ?? 0) : 0) + 1,
-              documentFailed: true,
-            }));
-            return;
-          }
-          setFrameState((previous) => ({
-            kind: "failed",
-            retryable,
-            documentFailed: true,
-            reloadGeneration: previous.reloadGeneration,
-          }));
+          markDocumentFailed(!attached && parsed.retryable);
           return;
         }
         attached = true;
@@ -599,6 +604,7 @@ export function AttachedRuntimeFrame(props: {
   };
   const switchSurface = (surface: "browser" | "desktop") => {
     setVncCapture(undefined);
+    setVncError("");
     setPreviewSurface(surface);
   };
   const navBtnClass =
@@ -607,7 +613,7 @@ export function AttachedRuntimeFrame(props: {
   return (
     <div class="runtime-preview-shell flex flex-1 min-w-0 min-h-0 flex-col">
       <div
-        class="runtime-preview-devbar flex h-[34px] min-h-[34px] flex-none items-center gap-1.5 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_44%,transparent)] px-2"
+        class="runtime-preview-devbar flex h-[34px] min-h-[34px] flex-none items-center gap-1.5 border-b border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)] px-2"
         role="toolbar"
         aria-label={t("workspace.runtimePreviewNavAria")}
       >
@@ -623,18 +629,7 @@ export function AttachedRuntimeFrame(props: {
                   title={t("common.back")}
                   onClick={() => navigateFrame("back")}
                 >
-                  <svg
-                    viewBox="0 0 16 16"
-                    class="size-3.5"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.6"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M10 3.5 5.5 8 10 12.5" />
-                  </svg>
+                  <ChevronIcon d="M10 3.5 5.5 8 10 12.5" />
                 </button>
                 <button
                   type="button"
@@ -643,18 +638,7 @@ export function AttachedRuntimeFrame(props: {
                   title={t("workspace.runtimeForward")}
                   onClick={() => navigateFrame("forward")}
                 >
-                  <svg
-                    viewBox="0 0 16 16"
-                    class="size-3.5"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.6"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M6 3.5 10.5 8 6 12.5" />
-                  </svg>
+                  <ChevronIcon d="M6 3.5 10.5 8 6 12.5" />
                 </button>
                 <button
                   type="button"
@@ -809,25 +793,30 @@ export function AttachedRuntimeFrame(props: {
             <div class="h-full w-1/3 animate-pulse rounded-pill bg-river-deep" />
           </div>
         </Show>
-        <Show when={previewSurface() === "desktop" && props.attemptID}>
+        <Show when={desktopAttemptID()} keyed>
           {(attemptID) => (
             <div class="relative flex-1 min-w-0 min-h-0 w-full h-full">
               <PaneBoundary>
                 <VncStage
-                  url={buildPreviewVncURL(attemptID())}
+                  url={buildPreviewVncURL(attemptID)}
                   active={props.active !== false}
                   connectAttempt={vncAttempt()}
-                  onStatusChange={setVncStatus}
+                  onStatusChange={(next) => {
+                    setVncStatus(next);
+                    if (next === "connected") setVncError("");
+                  }}
+                  onError={setVncError}
                   onRegisterCapture={(fn) => {
                     captureVncFrame = fn;
                   }}
                   onCaptureFrame={(captured) => {
+                    setVncError("");
                     setVncCapture({
                       id: crypto.randomUUID(),
                       frame: captured,
                       context: {
                         source: "preview",
-                        attemptId: attemptID(),
+                        attemptId: attemptID,
                         representation: "original",
                       },
                       page: `Remote Desktop · ${routePath()}`,
@@ -835,26 +824,32 @@ export function AttachedRuntimeFrame(props: {
                   }}
                 />
               </PaneBoundary>
-              <Show when={props.review && vncCapture()}>
-                {(capture) => (
-                  <section
-                    class="preview-comment-popover absolute end-4 bottom-4 z-20 w-80 max-w-[calc(100%-var(--space-6))] max-h-[calc(100%-5rem)] overflow-auto rounded-md bg-popover shadow-float"
-                    aria-label={t("workspace.previewFeedbackAria")}
-                  >
-                    <ReviewPanel
-                      projectID={props.review?.projectID}
-                      changeID={props.review?.changeID ?? ""}
-                      userID={props.review?.userID ?? ""}
-                      canDevelop={props.review?.canDevelop ?? false}
-                      capture={capture()}
-                      active={props.active !== false}
-                      compact
-                      viewID={`${attemptID()}:desktop-vnc`}
-                      onCaptureCleared={() => setVncCapture(undefined)}
-                      onClose={() => setVncCapture(undefined)}
-                    />
-                  </section>
-                )}
+              <Show when={vncError()}>
+                <p
+                  class="preview-comment-error absolute start-3 bottom-4 z-20 max-w-[calc(100%-var(--space-6))] m-0 px-3 py-2 rounded-xs bg-popover text-ink-muted text-xs"
+                  role="status"
+                >
+                  {vncError()}
+                </p>
+              </Show>
+              <Show when={Boolean(props.review && vncCapture())}>
+                <section
+                  class="preview-comment-popover absolute end-4 bottom-4 z-20 w-80 max-w-[calc(100%-var(--space-6))] max-h-[calc(100%-5rem)] overflow-auto rounded-md bg-popover shadow-float"
+                  aria-label={t("workspace.previewFeedbackAria")}
+                >
+                  <ReviewPanel
+                    projectID={props.review?.projectID}
+                    changeID={props.review?.changeID ?? ""}
+                    userID={props.review?.userID ?? ""}
+                    canDevelop={props.review?.canDevelop ?? false}
+                    capture={vncCapture()}
+                    active={props.active !== false}
+                    compact
+                    viewID={`${attemptID}:desktop-vnc`}
+                    onCaptureCleared={() => setVncCapture(undefined)}
+                    onClose={() => setVncCapture(undefined)}
+                  />
+                </section>
               </Show>
             </div>
           )}
@@ -893,30 +888,20 @@ export function AttachedRuntimeFrame(props: {
         <Show
           when={
             previewSurface() === "browser" &&
-            props.review &&
-            props.attemptID &&
-            frameState().kind === "loaded"
-              ? { review: props.review, attemptID: props.attemptID }
-              : undefined
+            Boolean(props.review && props.attemptID && frameState().kind === "loaded")
           }
         >
-          {(context) => (
-            <PreviewReview
-              projectID={context().review.projectID}
-              changeID={context().review.changeID}
-              attemptID={context().attemptID}
-              userID={context().review.userID}
-              canDevelop={context().review.canDevelop}
-              active={props.active !== false}
-              onOpenTicket={context().review.onOpenTicket}
-              frame={() => frame}
-              runtimeOrigin={appRuntimeOrigin(
-                location.origin,
-                context().attemptID,
-                props.appChannel ?? "app",
-              )}
-            />
-          )}
+          <PreviewReview
+            projectID={props.review?.projectID}
+            changeID={props.review?.changeID ?? ""}
+            attemptID={props.attemptID ?? ""}
+            userID={props.review?.userID ?? ""}
+            canDevelop={props.review?.canDevelop ?? false}
+            active={props.active !== false}
+            onOpenTicket={props.review?.onOpenTicket}
+            frame={() => frame}
+            runtimeOrigin={previewOrigin()}
+          />
         </Show>
         <RuntimeFrameStatusOverlay
           frameState={frameState()}

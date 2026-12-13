@@ -1,4 +1,4 @@
-import { type Accessor, createSignal, For, Match, Show, Switch } from "solid-js";
+import { type Accessor, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import type { RequirementContent } from "#domain/requirement";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
@@ -244,41 +244,38 @@ export function TicketReviewSection(props: {
       delivery: props.workspace.delivery,
       feedbackID: props.workspace.feedbackID,
     });
+  const showSection = createMemo(() =>
+    Boolean(showReview() && props.workspace.change && props.workspace.userID),
+  );
   return (
-    <Show
-      when={
-        showReview() && props.workspace.change && props.workspace.userID
-          ? { change: props.workspace.change, userID: props.workspace.userID }
-          : undefined
-      }
-    >
-      {(context) => (
-        <section
-          id="ticket-review"
-          class="ticket-chapter min-w-0 scroll-mt-6 outline-none max-[760px]:scroll-mt-[calc(var(--space-12)+var(--space-5))] [.ticket-chapter+&]:mt-6 [.ticket-chapter+&]:border-t [.ticket-chapter+&]:border-line-subtle [.ticket-chapter+&]:pt-5 [&_h3]:m-0 [&_h3]:font-sans [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:leading-[var(--leading-label)] [&_h3]:text-ink"
-          aria-label={t("tickets.implReviewHeading")}
-          tabindex="-1"
-        >
-          <h2 class="sr-only">{t("tickets.implReviewHeading")}</h2>
-          <ChangeGuide
-            delivery={props.workspace.delivery}
-            requirement={props.workspace.latestRequirement}
-          />
-          <ReviewPanel
-            projectID={props.workspace.projectID}
-            feedbackID={props.workspace.feedbackID}
-            changeID={context().change.id}
-            userID={context().userID}
-            canDevelop={props.workspace.canDevelop}
-            readOnly={["delivering", "delivered", "cancelled"].includes(context().change.state)}
-            active={props.workspace.active}
-            onThreadCount={props.onThreadCount}
-            onActions={props.onActions}
-            onOpenPreview={props.workspace.onOpenPreview}
-            livePreview={props.workspace.livePreview}
-          />
-        </section>
-      )}
+    <Show when={showSection()}>
+      <section
+        id="ticket-review"
+        class="ticket-chapter min-w-0 scroll-mt-6 outline-none max-[760px]:scroll-mt-[calc(var(--space-12)+var(--space-5))] [.ticket-chapter+&]:mt-3.5 [.ticket-chapter+&]:border-t [.ticket-chapter+&]:border-line-subtle [.ticket-chapter+&]:pt-3.5 [&_h3]:m-0 [&_h3]:font-sans [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:leading-[var(--leading-label)] [&_h3]:text-ink"
+        aria-label={t("tickets.implReviewHeading")}
+        tabindex="-1"
+      >
+        <h2 class="sr-only">{t("tickets.implReviewHeading")}</h2>
+        <ChangeGuide
+          delivery={props.workspace.delivery}
+          requirement={props.workspace.latestRequirement}
+        />
+        <ReviewPanel
+          projectID={props.workspace.projectID}
+          feedbackID={props.workspace.feedbackID}
+          changeID={props.workspace.change?.id ?? ""}
+          userID={props.workspace.userID ?? ""}
+          canDevelop={props.workspace.canDevelop}
+          readOnly={["delivering", "delivered", "cancelled"].includes(
+            props.workspace.change?.state ?? "",
+          )}
+          active={props.workspace.active}
+          onThreadCount={props.onThreadCount}
+          onActions={props.onActions}
+          onOpenPreview={props.workspace.onOpenPreview}
+          livePreview={props.workspace.livePreview}
+        />
+      </section>
     </Show>
   );
 }
@@ -300,8 +297,7 @@ export function TicketSpecificationSection(props: {
     if (!text) return false;
     return text.length > 320 || text.split("\n").length > 6;
   };
-  const canClamp = () =>
-    Boolean(!props.canEditSpecification && props.clampedUnderReview && isLongBody());
+  const canClamp = () => Boolean(props.clampedUnderReview && isLongBody());
   const showClamped = () => Boolean(canClamp() && !expandedInReview());
   const isOpenCanvas = () => !props.showChapterHeading;
 
@@ -319,9 +315,9 @@ export function TicketSpecificationSection(props: {
           </h2>
         </div>
       </Show>
-      <div class="ticket-requirements-intro grid grid-cols-[minmax(0,1fr)] gap-2">
+      <div class="ticket-requirements-intro grid grid-cols-[minmax(0,1fr)] gap-1.5">
         <div
-          class={`ticket-body-clamp-wrap relative${showClamped() ? " is-clamped max-h-[9.25rem] overflow-hidden [-webkit-mask-image:linear-gradient(to_bottom,#000_58%,transparent_100%)] [mask-image:linear-gradient(to_bottom,#000_58%,transparent_100%)]" : ""}`}
+          class={`ticket-body-clamp-wrap relative${showClamped() ? " is-clamped max-h-[5.75rem] overflow-hidden [-webkit-mask-image:linear-gradient(to_bottom,#000_50%,transparent_100%)] [mask-image:linear-gradient(to_bottom,#000_50%,transparent_100%)]" : ""}`}
         >
           <DocumentEditor
             attachmentScopeKey={`ticket:${props.workspace.current.ticket.id}:summary`}

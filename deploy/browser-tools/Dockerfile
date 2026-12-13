@@ -45,9 +45,9 @@ RUN chromium="$(find /ms-playwright -type f -path '/ms-playwright/chromium-*/chr
   && test -n "$chromium" && cp -a "$(dirname "$chromium")" /chromium
 
 FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c
-# Playwright's minimal encoder cannot decode Puppeteer's PNG frames. Use the
-# exact Debian FFmpeg package, alongside TigerVNC Xvnc, openbox, AT-SPI, and
-# xdotool for full virtual desktop recording, visible cursor, and VNC streaming.
+# Use the exact Debian FFmpeg package alongside TigerVNC Xvnc, openbox, AT-SPI,
+# and xdotool for full virtual desktop recording (x11grab), visible cursor, and
+# VNC streaming.
 RUN apt-get update && apt-get install --yes --no-install-recommends \
     at-spi2-core ca-certificates dbus-x11 fonts-liberation fonts-noto-color-emoji \
     ffmpeg=7:5.1.9-0+deb12u1 openbox tigervnc-standalone-server xdotool \
@@ -60,7 +60,8 @@ COPY --from=agent-desktop /agent-desktop-linux-clipboard-owner /usr/local/bin/ag
 COPY --from=browsers /chromium /opt/kabiro/chromium-bin
 COPY --from=mcp /opt/kabiro/browser-mcp /opt/kabiro/browser-mcp
 COPY --from=worker /kabiro-browser-tools /usr/local/bin/kabiro-browser-tools
-RUN ln -s kabiro-browser-tools /usr/local/bin/kabiro-native-browser \
+RUN mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix \
+  && ln -s kabiro-browser-tools /usr/local/bin/kabiro-native-browser \
   && ln -s kabiro-browser-tools /usr/local/bin/kabiro-browser-worker \
   && printf '#!/bin/sh\nexec /usr/local/bin/kabiro-browser-tools recording-encoder "$@"\n' > /usr/local/bin/kabiro-recording-encoder \
   && chmod 0755 /usr/local/bin/kabiro-recording-encoder \

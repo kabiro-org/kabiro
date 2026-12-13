@@ -13,6 +13,7 @@ import {
 } from "#domain/agent-execution";
 import { createReviewMedia, maximumRecordingBytes } from "../../coding/review/api";
 import type { BrowserExecutionAuthority } from "../../coding/runtime/api";
+import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import {
   authorizeBrowserSession,
@@ -190,7 +191,8 @@ async function beginBrowserRecording(
       .where(and(eq(reviewMedia.id, id), eq(reviewMedia.state, "intended")))
       .returning({ changeId: reviewMedia.changeId });
     if (recording) await notifyChangeById(ctx.database.db, recording.changeId);
-  } catch {
+  } catch (cause) {
+    reportFailure("browser.recording-start")(cause);
     if (id) {
       await interruptRecordings(
         ctx.database,
@@ -289,7 +291,8 @@ async function finishBrowserRecording(
       signal,
       manifest.note,
     );
-  } catch {
+  } catch (cause) {
+    reportFailure("browser.recording-finish")(cause);
     await interruptRecordings(
       ctx.database,
       { kind: "recording", id: recording.id },

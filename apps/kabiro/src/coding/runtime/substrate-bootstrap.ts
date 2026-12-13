@@ -20,7 +20,7 @@ import {
   type SubstrateProjectTemplate,
   substrateProjectSource,
 } from "#runtime-kubernetes/substrate-project-template";
-import { modelEnvironment } from "../../agents/models/api";
+import { codingReasoningIn, modelEnvironment } from "../../agents/models/api";
 import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import {
@@ -191,16 +191,52 @@ async function agentConfigurationIn(
         .limit(1)
     : [];
   const defaultAgentModelID = process.env["KABIRO_AGENT_MODEL_ID"]?.trim() || "kabiro-coding-model";
-  const modelID = admitted?.modelID ?? defaultAgentModelID;
+  const personal = !changeID ? await personalCodingConfigurationIn(sql) : undefined;
+  const modelID = admitted?.modelID ?? personal?.modelID ?? defaultAgentModelID;
+  const provider = admitted?.provider ?? personal?.provider ?? "openai";
+  const reasoningEffort = admitted?.reasoningEffort ?? personal?.reasoningEffort;
   return {
     modelBaseURL: substrateKabiroURL(`/internal/model/${attemptID}/v1`, binding),
     modelToken: runtimeModelToken(secret, attemptID, generation),
     modelID,
-    modelIDs: admitted ? [modelID] : modelEnvironment().models,
-    provider: admitted?.provider ?? "openai",
-    ...(admitted?.reasoningEffort ? { reasoningEffort: admitted.reasoningEffort } : {}),
+    modelIDs: admitted || personal?.modelID ? [modelID] : modelEnvironment().models,
+    provider,
+    ...(reasoningEffort ? { reasoningEffort } : {}),
     browserURL: substrateKabiroURL(`/internal/build-browser/${attemptID}`, binding),
     browserToken: runtimeBuildBrowserToken(secret, attemptID, generation),
+  };
+}
+
+async function personalCodingConfigurationIn(sql: DatabaseTransaction) {
+  const db = drizzleTransaction(sql);
+  const connectionRow = alias(modelSettings, "connection_row");
+  const [roleConn] = await db
+    .select({
+      provider: expression<ModelProvider | null>`${connectionRow.settings}->>'provider'`,
+    })
+    .from(modelSettings)
+    .leftJoin(
+      connectionRow,
+      and(
+        eq(connectionRow.scopeType, "connection"),
+        eq(connectionRow.connectionId, modelSettings.connectionId),
+        eq(connectionRow.connectionVersion, modelSettings.connectionVersion),
+      ),
+    )
+    .where(and(eq(modelSettings.scopeType, "role_connection"), eq(modelSettings.scopeKey, "build")))
+    .limit(1);
+  const [defaults] = await db
+    .select({
+      buildModelId: expression<string | null>`${modelSettings.settings}->>'buildModelId'`,
+    })
+    .from(modelSettings)
+    .where(and(eq(modelSettings.scopeType, "default"), eq(modelSettings.scopeKey, "default")))
+    .limit(1);
+  const reasoningEffort = await codingReasoningIn(sql);
+  return {
+    modelID: defaults?.buildModelId?.trim() || undefined,
+    provider: roleConn?.provider ?? "openai",
+    reasoningEffort,
   };
 }
 

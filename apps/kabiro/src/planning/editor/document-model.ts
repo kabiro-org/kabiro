@@ -219,6 +219,8 @@ export type DocumentActiveMarks = {
 export function supportsDocumentMarkdown(value: string) {
   return !/(!\[|^\s*\[[^\]]+\]:|<\/?[a-z][^>]*>|^---\s*\n[\s\S]+?\n---\s*$)/im.test(
     value
+      .replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm, "")
+      .replace(/(`+)[^`\n]*?\1/g, "")
       .replace(/<br\s*\/?>/gi, "")
       .replace(/<\/?(?:details(?:\s+open)?|summary)\s*>/gi, "")
       .replace(/!\[[^\]]*\]\(\/api\/attachments\/[a-f0-9-]{36}\)/gi, ""),

@@ -424,10 +424,30 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     },
   );
 
+  function localizedTabTitle(tab: ReturnType<typeof activeWorkspaceTab>): string | undefined {
+    if (!tab) return undefined;
+    switch (tab.view) {
+      case "settings":
+        return t("common.settings");
+      case "inbox":
+        return t("common.inbox");
+      case "knowledge":
+        return t("common.wiki");
+      case "agents":
+        return t("desktop.agents");
+      case "system":
+        return t("common.system");
+      case "trash":
+        return t("common.trash");
+      default:
+        return tab.label;
+    }
+  }
+
   createChangeEffect(
     () =>
       [
-        workspaceVisible() ? activeWorkspaceTab()?.label : undefined,
+        workspaceVisible() ? localizedTabTitle(activeWorkspaceTab()) : undefined,
         dependencies.selectedProject()?.name,
       ] as const,
     ([tab, project]) => {
@@ -450,9 +470,13 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
       [
         dependencies.selectedProject()?.id,
         dependencies.selectedProject()?.desktopBackgroundKey,
+        desktopBackgroundKey(),
       ] as const,
-    ([projectID, key]) => {
-      if (key) writeCachedDesktopBackground(key, projectID);
+    ([projectID, savedKey, activeKey]) => {
+      if (savedKey) writeCachedDesktopBackground(savedKey, projectID);
+      if (typeof document !== "undefined") {
+        document.documentElement.dataset["background"] = activeKey;
+      }
     },
   );
 

@@ -197,6 +197,10 @@ export const settingsOpsEn = {
   mcpRecommendationsAria: "Recommended MCP connections",
   mcpConnectServiceHeading: "Connect a service",
   mcpRecommendedHeading: "Recommended starting points",
+  mcpRecommendedDescSentry:
+    "Read error details and stacktraces. Use an endpoint scoped to your Sentry project.",
+  mcpRecommendedDescDatadog:
+    "Investigate errors, logs and traces. Choose your Datadog region and a read-only account.",
   mcpMonitoringRecommendationsDesc:
     "Choose a service below, or use Other service for a different remote MCP endpoint.",
   mcpMonitoringSetupAria: "Input connection setup",

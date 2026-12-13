@@ -139,7 +139,11 @@ function ArchitectureNodeCard(props: {
           <div class="grid min-w-0">
             <strong class="truncate text-[13px] font-medium text-ink">{props.node.label}</strong>
             <span class="truncate text-[11px] text-ink-faint">
-              {props.node.version || props.node.subtitle || kindLabel(props.node.kind)}
+              {props.node.version ||
+                (props.node.subtitle === "Project database"
+                  ? t("desktop.systemKindDatastore")
+                  : props.node.subtitle) ||
+                kindLabel(props.node.kind)}
             </span>
           </div>
         </div>

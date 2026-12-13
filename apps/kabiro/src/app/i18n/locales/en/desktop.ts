@@ -5,6 +5,7 @@ export const desktopEn = {
   closeMenu: "Close menu",
   openingLinkedView: "Opening linked view…",
   retryLink: "Retry link",
+  unavailableLink: "This link is unavailable. You may not have access, or the item was removed.",
   openingWorkspace: "Opening workspace…",
 
   // Spaces & generic names
@@ -96,8 +97,8 @@ export const desktopEn = {
   paletteSwitchToProject: "Switch to {{ name }}",
   paletteFooterNavigate: "↑↓ Navigate",
   paletteFooterOpen: "↵ Open",
-  paletteFooterQuickJump: "{{ modKey }}K Quick jump",
-  paletteFooterAssistant: "{{ modKey }}J Assistant",
+  paletteFooterQuickJump: "{{ modKey }} Quick jump",
+  paletteFooterAssistant: "{{ modKey }} Assistant",
   paletteKeywordsAssistant: "assistant orchestrator chat conversation ask ai message",
   paletteKeywordsNewTicket: "new ticket idea brain dump create issue feature bug request",
   paletteKeywordsHistory: "history archive completed done closed tickets board",
@@ -235,6 +236,7 @@ export const desktopEn = {
 
   // Project board & context menus
   ticketBoardAria: "Ticket board",
+  boardStagesAria: "Ticket stages",
   homeActionsAria: "Home actions",
   showHistory: "Show history",
   openTicket: "Open ticket",
@@ -696,7 +698,6 @@ export const desktopEn = {
   formCustomValueAria: "{{ label }} custom value",
   formCustomSinglePlaceholder: "Or type a custom option…",
   formCustomMultiPlaceholder: "Add custom options (comma-separated)…",
-  codingToolStepsOne: "1 step",
   codingToolStepsOther: "{{ count }} steps",
   agentsMoreActionsAria: "More agent actions",
   liveWorkspace: "Live Workspace",

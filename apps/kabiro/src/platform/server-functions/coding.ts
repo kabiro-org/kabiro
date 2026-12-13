@@ -293,7 +293,7 @@ export const discardPersonalCoding = createServerFn({ method: "POST" })
     (
       args: [
         workspaceID: string,
-        path?: string | undefined,
+        path?: string | null | undefined,
         options?: z.input<typeof personalCodingViewInput>,
       ],
     ) => args,

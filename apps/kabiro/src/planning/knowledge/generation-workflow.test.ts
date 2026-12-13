@@ -574,6 +574,7 @@ test.each(["update", "no-op", "foreign-id", "identity-field", "checked-retry"] a
           body: "Human.\n\nVerified.",
           sources: ["src/main.ts"],
           parentSlug: null,
+          icon: "home" as const,
         };
         expect(o.pages).toEqual(kind === "no-op" ? [] : [expected]);
       },

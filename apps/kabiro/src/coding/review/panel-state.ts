@@ -5,8 +5,33 @@ import {
   reviewRegion,
   type VisualReview,
 } from "#domain/review";
+import { t } from "../../app/i18n/client";
 
 type Scenario = VisualReview["scenarios"][number];
+
+const STANDARD_UNAVAILABLE_RECORDING_REASONS = new Set([
+  "QA recording unavailable. App observations and review results are separate.",
+  "Recording interrupted. App observations and QA results are retained separately.",
+  "Recording interrupted. No App actions were repeated.",
+  "Recording interrupted. Review results are separate.",
+]);
+
+export function resolveRecordingNotice(
+  recording: VisualReview["recording"] | undefined,
+): string | undefined {
+  if (!recording || recording.state === "complete") return undefined;
+  if (recording.state === "deleted") return t("workspace.recordingEmptyDeleted");
+  if (recording.state === "recording" || recording.state === "intended") {
+    return t("workspace.recordingEmptyCapturing");
+  }
+  if (recording.state === "unavailable") {
+    if (!recording.reason || STANDARD_UNAVAILABLE_RECORDING_REASONS.has(recording.reason)) {
+      return t("workspace.recordingEmptyUnavailable");
+    }
+    return recording.reason;
+  }
+  return undefined;
+}
 
 export function reviewTime(seconds: number, precise = false) {
   const value = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
@@ -59,7 +84,10 @@ export function resolveReviewStagePresentation(input: {
   ) {
     return "live-progress";
   }
-  if (!recording && hasLivePreview) {
+  if (
+    (!recording || recording.state === "unavailable" || recording.state === "deleted") &&
+    hasLivePreview
+  ) {
     return "preview";
   }
   return "collapsed";

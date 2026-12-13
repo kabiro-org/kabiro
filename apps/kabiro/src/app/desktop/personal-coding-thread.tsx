@@ -1,5 +1,9 @@
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import { MARKDOWN_BODY_CLASS } from "../../agents/conversations/conversation-components";
+import type { AgentMessage } from "../../agents/agent/contracts";
+import {
+  ChangeAgentActivityGroup,
+  MARKDOWN_BODY_CLASS,
+} from "../../agents/conversations/conversation-components";
 import {
   ASSISTANT_BUBBLE_BASE,
   BUBBLE_TIME_CLASS,
@@ -67,122 +71,110 @@ const CODING_EMPTY_KEYS: Record<PersonalCodingSpace, readonly [TranslationKey, T
   ide: ["desktop.codingEmptyIdeTitle", "desktop.codingEmptyIdeBody"],
 };
 
-function toolStatusVisual(status: PersonalCodingMessage["tools"][number]["status"]) {
-  if (status === "error") return { cls: "flex-none text-danger font-semibold", glyph: "!" };
-  if (status === "running" || status === "pending")
-    return { cls: "flex-none text-river-deep", glyph: "●" };
-  return { cls: "flex-none text-success", glyph: "✓" };
+type PersonalThreadDisplayItem =
+  | { kind: "message"; id: string; message: PersonalCodingMessage; grouped: boolean }
+  | { kind: "activity-group"; id: string; messages: AgentMessage[] };
+
+function normalizeToolStatus(status: string): NonNullable<AgentMessage["activity"]>["status"] {
+  if (
+    status === "pending" ||
+    status === "streaming" ||
+    status === "running" ||
+    status === "completed" ||
+    status === "error"
+  ) {
+    return status;
+  }
+  return "completed";
 }
 
-function ToolProgressDisclosure(props: { tools: PersonalCodingMessage["tools"] }) {
-  const [expanded, setExpanded] = createSignal(false);
-  const count = () => props.tools.length;
-  const activeTool = () =>
-    [...props.tools]
-      .reverse()
-      .find((tool) => tool.status === "running" || tool.status === "pending");
-  const hasError = () => props.tools.some((tool) => tool.status === "error");
-  const latestTool = () => activeTool() ?? props.tools[props.tools.length - 1];
-  const latestLabel = () => latestTool()?.title || latestTool()?.name || "";
-  const stepsLabel = () =>
-    count() === 1
-      ? t("desktop.codingToolStepsOne")
-      : t("desktop.codingToolStepsOther", { count: count() });
-  const isActive = () => Boolean(activeTool());
+function personalToolToAgentMessage(
+  message: PersonalCodingMessage,
+  tool: PersonalCodingMessage["tools"][number],
+  index: number,
+): AgentMessage {
+  const detail =
+    tool.title && tool.filePath && tool.filePath !== tool.title
+      ? `${tool.title} · ${tool.filePath}`
+      : (tool.title ?? tool.filePath);
+  return {
+    id: `${message.id}:tool:${index}`,
+    role: "tool",
+    text: "",
+    at: message.createdAt ?? 0,
+    activity: {
+      name: tool.name,
+      status: normalizeToolStatus(tool.status),
+      ...(detail ? { detail } : {}),
+      ...(tool.filePath ? { navigation: { path: tool.filePath } } : {}),
+    },
+  };
+}
 
-  return (
-    <div class="agent-activity-group flex flex-col gap-0.5 min-w-0 w-full mt-1.5">
-      <button
-        type="button"
-        aria-expanded={expanded() ? "true" : "false"}
-        class="inline-flex items-center gap-1.5 w-full min-h-6 max-[760px]:min-h-10 pointer-coarse:min-h-10 py-0.5 px-1.5 rounded-xs border-0 bg-transparent text-[11.5px] font-normal text-ink-faint cursor-pointer transition-[background-color,color] duration-[var(--duration-fast)] ease-standard hover:bg-card-hover/60 hover:text-ink-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus"
-        onClick={() => setExpanded((prev) => !prev)}
-      >
-        <span
-          class={`flex-none text-[10px] text-ink-faint transition-transform duration-[var(--duration-fast)] ${
-            expanded() ? "rotate-90" : ""
-          }`}
-          aria-hidden="true"
-        >
-          ▸
-        </span>
-        <Show
-          when={isActive()}
-          fallback={
-            <span
-              class={`flex-none text-[11px] leading-none font-semibold ${
-                hasError() ? "text-danger" : "text-success"
-              }`}
-              aria-hidden="true"
-            >
-              {hasError() ? "!" : "✓"}
-            </span>
-          }
-        >
-          <span
-            class="size-1.5 flex-none rounded-full bg-river-deep animate-pulse"
-            aria-hidden="true"
-          />
-        </Show>
-        <span class={`flex-none ${isActive() ? "text-shimmer font-medium" : ""}`}>
-          {isActive() ? `${t("desktop.sessionStateWorking")} · ${stepsLabel()}` : stepsLabel()}
-        </span>
-        <Show when={latestLabel()}>
-          {(label) => (
-            <>
-              <span class="flex-none text-ink-faint" aria-hidden="true">
-                ·
-              </span>
-              <span class="min-w-0 truncate font-mono text-[11px] text-ink-faint">{label()}</span>
-            </>
-          )}
-        </Show>
-      </button>
-
-      <Show when={expanded()}>
-        <ul class="m-0 ml-3 mb-1 flex flex-col gap-1 list-none rounded-xs border-l-2 border-l-line-default bg-code/75 py-1.5 px-2.5">
-          <For each={props.tools}>
-            {(tool) => {
-              const visual = toolStatusVisual(tool.status);
-              return (
-                <li class="flex items-center gap-1.5 min-w-0 font-mono text-[11px] text-ink-muted">
-                  <span class={visual.cls} aria-hidden="true">
-                    {visual.glyph}
-                  </span>
-                  <span class="min-w-0 truncate text-ink">{tool.title || tool.name}</span>
-                  <Show when={tool.filePath && tool.filePath !== tool.title}>
-                    {(path) => (
-                      <span class="min-w-0 truncate text-[10.5px] text-ink-faint">{path()}</span>
-                    )}
-                  </Show>
-                </li>
-              );
-            }}
-          </For>
-        </ul>
-      </Show>
-    </div>
-  );
+/**
+ * Groups consecutive assistant tool calls across adjacent turns into one single
+ * `ChangeAgentActivityGroup`, matching the Ticket Build chat experience.
+ */
+function buildPersonalThreadItems(
+  messages: readonly PersonalCodingMessage[],
+): PersonalThreadDisplayItem[] {
+  const items: PersonalThreadDisplayItem[] = [];
+  let pendingTools: AgentMessage[] = [];
+  let lastBubbleRole: PersonalCodingMessage["role"] | undefined;
+  const flushTools = () => {
+    const first = pendingTools[0];
+    if (!first) return;
+    items.push({
+      kind: "activity-group",
+      id: `activity-group:${first.id}`,
+      messages: pendingTools,
+    });
+    pendingTools = [];
+  };
+  for (const message of messages) {
+    if (message.role === "user") {
+      flushTools();
+      items.push({
+        kind: "message",
+        id: message.id,
+        message,
+        grouped: lastBubbleRole === "user",
+      });
+      lastBubbleRole = "user";
+      continue;
+    }
+    if (message.tools.length > 0) {
+      pendingTools.push(
+        ...message.tools.map((tool, index) => personalToolToAgentMessage(message, tool, index)),
+      );
+    }
+    if (message.text.trim()) {
+      const hadPrecedingTools = pendingTools.length > 0;
+      flushTools();
+      items.push({
+        kind: "message",
+        id: message.id,
+        message,
+        grouped: lastBubbleRole === "assistant" || hadPrecedingTools,
+      });
+      lastBubbleRole = "assistant";
+    }
+  }
+  flushTools();
+  return items;
 }
 
 function AssistantMessageArticle(props: { message: PersonalCodingMessage; grouped?: boolean }) {
   const clock = () => formatEpochClock(props.message.createdAt);
   return (
-    <>
-      <Show when={props.message.tools.length > 0}>
-        <ToolProgressDisclosure tools={props.message.tools} />
-      </Show>
-      <Show when={props.message.text}>
-        <article
-          class={`${ASSISTANT_BUBBLE_BASE}${props.grouped || props.message.tools.length > 0 ? " mt-1" : " mt-2.5"}`}
-          title={clock() || undefined}
-        >
-          <div class={MARKDOWN_BODY_CLASS} innerHTML={markdownHTML(props.message.text)} />
-          <Show when={clock()}>{(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}</Show>
-          <MessageCopy text={props.message.text} scope={props.message.id} user={false} />
-        </article>
-      </Show>
-    </>
+    <article
+      class={`${ASSISTANT_BUBBLE_BASE}${props.grouped ? " mt-1" : " mt-2.5"}`}
+      title={clock() || undefined}
+    >
+      <div class={MARKDOWN_BODY_CLASS} innerHTML={markdownHTML(props.message.text)} />
+      <Show when={clock()}>{(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}</Show>
+      <MessageCopy text={props.message.text} scope={props.message.id} user={false} />
+    </article>
   );
 }
 
@@ -241,6 +233,7 @@ export function PersonalCodingThread(props: {
         last.tools.some((tool) => tool.status === "running" || tool.status === "pending"),
     );
   });
+  const displayItems = createMemo(() => buildPersonalThreadItems(props.messages));
 
   return (
     <div class="relative flex min-h-0 flex-1 flex-col">
@@ -288,33 +281,56 @@ export function PersonalCodingThread(props: {
             </div>
           }
         >
-          <For each={props.messages} keyed={(msg) => msg.id}>
-            {(msg, idx) => {
-              const grouped = () => idx() > 0 && props.messages[idx() - 1]?.role === msg().role;
-              const userClock = () => formatEpochClock(msg().createdAt);
-              return (
-                <Show
-                  when={msg().role === "user"}
-                  fallback={<AssistantMessageArticle message={msg()} grouped={grouped()} />}
-                >
-                  <article
-                    class={`${USER_BUBBLE_BASE}${grouped() ? " mt-0.5" : " mt-2.5"}`}
-                    title={userClock() || undefined}
-                  >
-                    <div class={USER_BUBBLE_SURFACE}>
-                      <Show when={msg().studioFocus}>
-                        {(focus) => <StudioFocusChip focus={focus()} inline />}
-                      </Show>
-                      <div class={USER_MARKDOWN_BODY_CLASS} innerHTML={markdownHTML(msg().text)} />
-                      <Show when={userClock()}>
-                        {(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}
-                      </Show>
-                    </div>
-                    <MessageCopy text={msg().text} scope={msg().id} user />
-                  </article>
-                </Show>
-              );
-            }}
+          <For each={displayItems()} keyed={(item) => item.id}>
+            {(item) => (
+              <Show
+                when={item().kind === "message"}
+                fallback={
+                  <div class="mt-1.5 w-full min-w-0">
+                    <ChangeAgentActivityGroup
+                      messages={
+                        (item() as Extract<PersonalThreadDisplayItem, { kind: "activity-group" }>)
+                          .messages
+                      }
+                      stopped={!props.isWorking}
+                    />
+                  </div>
+                }
+              >
+                {(() => {
+                  const entry = () =>
+                    item() as Extract<PersonalThreadDisplayItem, { kind: "message" }>;
+                  const msg = () => entry().message;
+                  const grouped = () => entry().grouped;
+                  const userClock = () => formatEpochClock(msg().createdAt);
+                  return (
+                    <Show
+                      when={msg().role === "user"}
+                      fallback={<AssistantMessageArticle message={msg()} grouped={grouped()} />}
+                    >
+                      <article
+                        class={`${USER_BUBBLE_BASE}${grouped() ? " mt-0.5" : " mt-2.5"}`}
+                        title={userClock() || undefined}
+                      >
+                        <div class={USER_BUBBLE_SURFACE}>
+                          <Show when={msg().studioFocus}>
+                            {(focus) => <StudioFocusChip focus={focus()} inline />}
+                          </Show>
+                          <div
+                            class={USER_MARKDOWN_BODY_CLASS}
+                            innerHTML={markdownHTML(msg().text)}
+                          />
+                          <Show when={userClock()}>
+                            {(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}
+                          </Show>
+                        </div>
+                        <MessageCopy text={msg().text} scope={msg().id} user />
+                      </article>
+                    </Show>
+                  );
+                })()}
+              </Show>
+            )}
           </For>
 
           <Show

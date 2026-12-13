@@ -293,7 +293,7 @@ test("every compute state is described honestly in the Run, Git and Terminal pan
     "Environment stopped. Start it when you need a terminal or preview.",
   );
   expect(copy("paused")).toBe(
-    "Environment paused. Resume to use terminals or previews — opening files resumes it automatically.",
+    "Environment paused. Resume to use terminals or previews — you can still browse files.",
   );
   expect(copy("pausing")).toBe("Pausing environment for everyone… Your files are saved.");
   expect(copy("starting")).toBe("Starting environment… Your open files stay intact.");
@@ -442,7 +442,7 @@ test("Pause shows pending immediately, keeps the original Attempt and resumes on
   pending.resolve(Response.json({ id: runtime.attemptID, state }));
   await paused;
   expect(context.value).toMatchObject({ ...runtime, state: "paused" });
-  expect(runtimePreparationCopy(context.value)).toContain("opening files resumes it automatically");
+  expect(runtimePreparationCopy(context.value)).toContain("you can still browse files");
   expect(calls.filter((call) => call.path.endsWith("/ensure"))).toHaveLength(0);
   await context.prepare();
   expect(context.value).toMatchObject({ ...runtime, state: "ready" });

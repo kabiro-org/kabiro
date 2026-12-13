@@ -21,7 +21,7 @@ function shortTicketRef(ticketID: string): string {
 }
 
 function looksGerman(text: string): boolean {
-  return /[äöüßÄÖÜ]|\b(?:und|der|die|das|für|mit|nicht|bitte|oder|eine|einen|einem|auf|bei|über|wird|soll)\b/i.test(
+  return /[äöüßÄÖÜ]|\b(?:und|der|die|das|für|mit|nicht|bitte|oder|eine|einen|einem|auf|bei|über|wird|soll)\b|endpunkt|diagnose|startseite|ansicht|statuskarte|anzeige|einstellung|verlauf|nachricht|hinweis|fehler|datenbank|prüfung|entwurf|veröffentl|freigab/i.test(
     text,
   );
 }
