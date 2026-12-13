@@ -43,28 +43,35 @@ export function AgentCoreSection(props: {
 
   return (
     <div id="agent-section-core" class="grid gap-5">
-      <div class="grid min-w-0 gap-1">
-        <Input
-          type="text"
-          readonly={isReadOnly()}
-          autofocus={!isReadOnly() && props.isBrandNew}
-          class="w-full rounded-sm border-0! bg-transparent! px-0! py-0.5! font-sans text-2xl font-semibold tracking-tight text-ink shadow-none! focus:bg-card! focus:px-2! focus:outline-none focus:ring-1 focus:ring-line-accent read-only:focus:bg-transparent! read-only:focus:px-0! read-only:focus:ring-0"
-          aria-label={t("common.name")}
-          placeholder={t("desktop.agentsUntitled")}
-          value={draft().state.name}
-          onValueChange={updateField("name")}
+      <div class="flex min-w-0 items-start gap-3.5">
+        <AgentOrb
+          seed={slugifyAgentName(draft().state.name || "new-agent")}
+          size={40}
+          class="mt-1"
         />
-        <Show when={!isReadOnly() || draft().state.description.trim()}>
-          <Textarea
-            rows={2}
+        <div class="grid min-w-0 flex-1 gap-1">
+          <Input
+            type="text"
             readonly={isReadOnly()}
-            class="w-full resize-none rounded-sm border-0! bg-transparent! px-0! py-0.5! text-sm leading-snug text-ink-muted shadow-none! focus:bg-card! focus:px-2! focus:text-ink focus:outline-none focus:ring-1 focus:ring-line-accent read-only:focus:bg-transparent! read-only:focus:px-0! read-only:focus:ring-0"
-            aria-label={t("desktop.agentsFieldDescription")}
-            placeholder={t("desktop.agentsCreateDescriptionPlaceholder")}
-            value={draft().state.description}
-            onValueChange={updateField("description")}
+            autofocus={!isReadOnly() && props.isBrandNew}
+            class="w-full rounded-sm border-0! bg-transparent! px-0! py-0.5! font-sans text-2xl font-semibold tracking-tight text-ink shadow-none! focus:bg-card! focus:px-2! focus:outline-none focus:ring-1 focus:ring-line-accent read-only:focus:bg-transparent! read-only:focus:px-0! read-only:focus:ring-0"
+            aria-label={t("common.name")}
+            placeholder={t("desktop.agentsUntitled")}
+            value={draft().state.name}
+            onValueChange={updateField("name")}
           />
-        </Show>
+          <Show when={!isReadOnly() || draft().state.description.trim()}>
+            <Textarea
+              rows={2}
+              readonly={isReadOnly()}
+              class="w-full resize-none rounded-sm border-0! bg-transparent! px-0! py-0.5! text-sm leading-snug text-ink-muted shadow-none! focus:bg-card! focus:px-2! focus:text-ink focus:outline-none focus:ring-1 focus:ring-line-accent read-only:focus:bg-transparent! read-only:focus:px-0! read-only:focus:ring-0"
+              aria-label={t("desktop.agentsFieldDescription")}
+              placeholder={t("desktop.agentsCreateDescriptionPlaceholder")}
+              value={draft().state.description}
+              onValueChange={updateField("description")}
+            />
+          </Show>
+        </div>
       </div>
 
       <Show when={!isReadOnly() && props.isBrandNew && !draft().state.instructions.trim()}>

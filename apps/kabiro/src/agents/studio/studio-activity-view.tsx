@@ -1,9 +1,10 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import type {
-  ProjectAgentEvalView,
-  ProjectAgentRunStep,
-  ProjectAgentRunView,
-  ProjectAgentView,
+import {
+  type ProjectAgentEvalView,
+  type ProjectAgentRunStep,
+  type ProjectAgentRunView,
+  type ProjectAgentView,
+  slugifyAgentName,
 } from "#domain/project-agents";
 import { formatPlural, formatTime, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
@@ -142,7 +143,7 @@ export function ActivityCatalogView(props: {
                         class="inline-flex w-fit cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-xs text-ink-muted hover:text-ink"
                         onClick={() => props.onSelectAgent(item.agentId)}
                       >
-                        <AgentOrb seed={agentName().toLowerCase()} size={16} />
+                        <AgentOrb seed={slugifyAgentName(agentName())} size={16} />
                         <span class="truncate">{agentName()}</span>
                       </button>
                       <div class="font-mono text-xs tabular-nums text-ink-muted">
@@ -442,7 +443,7 @@ function TraceRunCard(props: {
           <span
             class={`size-2 flex-none rounded-full ${props.run.status === "ok" ? "bg-[var(--color-success)]" : "bg-[var(--color-danger)]"}`}
           />
-          <AgentOrb seed={props.run.entityName.toLowerCase()} size={16} />
+          <AgentOrb seed={slugifyAgentName(props.run.entityName)} size={16} />
           <span class="truncate font-semibold text-ink">{props.run.entityName}</span>
           <span class="text-ink-faint">·</span>
           <span class="text-ink-muted">

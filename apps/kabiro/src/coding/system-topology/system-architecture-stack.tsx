@@ -1,4 +1,5 @@
 import { For, Show } from "solid-js";
+import { slugifyAgentName } from "#domain/project-agents";
 import type {
   SystemNodeHealth,
   SystemNodeKind,
@@ -90,7 +91,7 @@ function NodeIconBadge(props: { node: SystemTopologyNode; orbSize: number; iconB
         </Show>
       }
     >
-      <AgentOrb seed={props.node.label.toLowerCase()} size={props.orbSize} />
+      <AgentOrb seed={slugifyAgentName(props.node.label)} size={props.orbSize} />
     </Show>
   );
 }

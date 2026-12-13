@@ -1,7 +1,9 @@
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
+import { slugifyAgentName } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import type { DuplexAudioEngine } from "../../integrations/voice/client";
+import { type OrbPalette, resolveAgentOrbPalette } from "./agent-orb";
 
 export type LiveVoiceTurnCommit = {
   userText: string;
@@ -18,6 +20,7 @@ function paintPlasmaOrb(
   smoothLevel: number,
   orbState: OrbState,
   prefersReducedMotion: boolean,
+  palette: OrbPalette,
 ) {
   const cx = LOGICAL_SIZE / 2;
   const cy = LOGICAL_SIZE / 2;
@@ -27,9 +30,9 @@ function paintPlasmaOrb(
   const haloR = Math.min(LOGICAL_SIZE / 2 - 2, baseR * 1.82);
 
   const halo = ctx2d.createRadialGradient(cx, cy, baseR * 0.4, cx, cy, haloR);
-  halo.addColorStop(0, `rgba(99, 102, 241, ${(0.28 + smoothLevel * 0.3).toFixed(3)})`);
-  halo.addColorStop(0.55, `rgba(56, 189, 248, ${(0.1 + smoothLevel * 0.14).toFixed(3)})`);
-  halo.addColorStop(1, "rgba(99, 102, 241, 0)");
+  halo.addColorStop(0, `rgba(${palette.rgb}, ${(0.42 + smoothLevel * 0.28).toFixed(3)})`);
+  halo.addColorStop(0.55, `rgba(232, 214, 174, ${(0.12 + smoothLevel * 0.14).toFixed(3)})`);
+  halo.addColorStop(1, `rgba(${palette.rgb}, 0)`);
   ctx2d.fillStyle = halo;
   ctx2d.beginPath();
   ctx2d.arc(cx, cy, haloR, 0, Math.PI * 2);
@@ -62,10 +65,10 @@ function paintPlasmaOrb(
     cy,
     baseR + amp + 6,
   );
-  core.addColorStop(0, "#e0e7ff");
-  core.addColorStop(0.38, "#6366f1");
-  core.addColorStop(0.76, "#2563eb");
-  core.addColorStop(1, "#1e1b4b");
+  core.addColorStop(0, palette.swirlB);
+  core.addColorStop(0.36, palette.swirlA);
+  core.addColorStop(0.74, palette.base);
+  core.addColorStop(1, palette.deep);
   ctx2d.fillStyle = core;
   ctx2d.fill();
 
@@ -78,8 +81,8 @@ function paintPlasmaOrb(
     cy,
     baseR * 1.1,
   );
-  swirl.addColorStop(0, "rgba(255, 255, 255, 0.55)");
-  swirl.addColorStop(0.5, "rgba(56, 189, 248, 0.2)");
+  swirl.addColorStop(0, "rgba(252, 250, 244, 0.48)");
+  swirl.addColorStop(0.5, "rgba(232, 214, 174, 0.16)");
   swirl.addColorStop(1, "rgba(0, 0, 0, 0)");
   ctx2d.fillStyle = swirl;
   ctx2d.fillRect(0, 0, LOGICAL_SIZE, LOGICAL_SIZE);
@@ -103,6 +106,9 @@ export function AgentVoiceOrb(props: {
   const [statusText, setStatusText] = createSignal(t("desktop.agentsVoiceLiveConnecting"));
   const [captionText, setCaptionText] = createSignal("");
   const [audioBlocked, setAudioBlocked] = createSignal(false);
+  const palette = createMemo(() =>
+    resolveAgentOrbPalette(slugifyAgentName(props.agentName || "agent")),
+  );
 
   let dialogEl: HTMLDivElement | undefined;
   let endButtonEl: HTMLButtonElement | undefined;
@@ -273,7 +279,7 @@ export function AgentVoiceOrb(props: {
           currentState === "speaking" ? Math.max(0.22, liveAi) : Math.max(0.06, userLevel);
         smoothLevel += (target - smoothLevel) * 0.14;
         const time = prefersReducedMotion ? 0 : (now - startTime) * 0.001;
-        paintPlasmaOrb(ctx2d, time, smoothLevel, currentState, prefersReducedMotion);
+        paintPlasmaOrb(ctx2d, time, smoothLevel, currentState, prefersReducedMotion, palette());
       };
       rafId = requestAnimationFrame(drawOrb);
 
@@ -397,11 +403,18 @@ export function AgentVoiceOrb(props: {
       aria-modal="true"
       aria-label={t("desktop.agentsVoiceLiveTitle", { name: props.agentName })}
       tabindex={-1}
-      class="absolute inset-0 z-20 flex flex-col justify-between bg-[radial-gradient(circle_at_50%_42%,#1e1b4b,#0b0d17_74%)] px-5 py-4 text-white outline-none"
+      class="absolute inset-0 z-20 flex flex-col justify-between px-5 py-4 text-[#f7f5ef] outline-none"
+      style={{
+        background: `radial-gradient(circle at 50% 42%, ${palette().deep}, #101513 74%)`,
+      }}
     >
       <div class="flex items-center justify-between gap-2">
-        <span class="inline-flex items-center gap-2 rounded-pill bg-white/10 px-3 py-1 text-xs font-medium text-white">
-          <span class="size-2 animate-pulse rounded-full bg-indigo-400" aria-hidden="true" />
+        <span class="inline-flex items-center gap-2 rounded-pill bg-[#f7f5ef]/10 px-3 py-1 text-xs font-medium text-[#f7f5ef]">
+          <span
+            class="size-2 animate-pulse rounded-full"
+            style={{ background: palette().swirlA }}
+            aria-hidden="true"
+          />
           <span>
             {props.agentName} · {t("desktop.agentsVoiceLiveBadge")}
           </span>
@@ -409,7 +422,7 @@ export function AgentVoiceOrb(props: {
         <button
           ref={endButtonEl}
           type="button"
-          class="cursor-pointer rounded-pill border border-white/25 bg-transparent px-3 py-1 text-xs font-medium text-white transition-colors hover:bg-white/10"
+          class="cursor-pointer rounded-pill border border-[#f7f5ef]/25 bg-transparent px-3 py-1 text-xs font-medium text-[#f7f5ef] transition-colors hover:bg-[#f7f5ef]/10"
           onClick={() => {
             activeTeardown?.();
             props.onClose();
@@ -425,24 +438,27 @@ export function AgentVoiceOrb(props: {
           class="size-[200px] cursor-pointer"
           onClick={() => void props.audio?.resume()}
         />
-        <p role="status" aria-live="polite" class="m-0 text-sm font-medium text-white">
+        <p role="status" aria-live="polite" class="m-0 text-sm font-medium text-[#f7f5ef]">
           {statusText()}
         </p>
         <Show when={audioBlocked()}>
           <button
             type="button"
-            class="cursor-pointer rounded-pill border-0 bg-indigo-500 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-400"
+            class="cursor-pointer rounded-pill border border-[#f7f5ef]/20 px-4 py-1.5 text-xs font-semibold text-[#f7f5ef] transition-opacity hover:opacity-90"
+            style={{ background: palette().base }}
             onClick={() => void props.audio?.resume()}
           >
             {t("desktop.agentsVoiceLiveEnableAudio")}
           </button>
         </Show>
-        <p aria-live="polite" class="m-0 min-h-[2.5rem] max-w-md text-xs text-white/75">
+        <p aria-live="polite" class="m-0 min-h-[2.5rem] max-w-md text-xs text-[#f7f5ef]/75">
           {captionText()}
         </p>
       </div>
 
-      <span class="text-center text-[11px] text-white/55">{t("desktop.agentsVoiceLiveHint")}</span>
+      <span class="text-center text-[11px] text-[#f7f5ef]/55">
+        {t("desktop.agentsVoiceLiveHint")}
+      </span>
     </div>
   );
 }
