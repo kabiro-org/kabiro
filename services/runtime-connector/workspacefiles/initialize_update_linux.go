@@ -19,12 +19,20 @@ func initGitAs(ctx context.Context, directory string, uid, gid int, args ...stri
 	command.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0"}
 	// Transport only. Actor checkout needs its normal restricted proxy and CA;
 	// never inherit Connector capabilities, Git configuration or Project grants.
+	droppingToNonRoot := os.Geteuid() == 0 && uid >= 0 && gid >= 0
 	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH"} {
 		if value, ok := os.LookupEnv(name); ok {
+			// /var/lib/kabiro/control/trust.pem is 0600 root-only; UID 1000 git
+			// processes must read the identical world-readable public trust bundle.
+			if droppingToNonRoot && name == "GIT_SSL_CAINFO" && value == "/var/lib/kabiro/control/trust.pem" {
+				if _, err := os.Stat("/run/kabiro-public/trust.pem"); err == nil {
+					value = "/run/kabiro-public/trust.pem"
+				}
+			}
 			command.Env = append(command.Env, name+"="+value)
 		}
 	}
-	if os.Geteuid() == 0 && uid >= 0 && gid >= 0 {
+	if droppingToNonRoot {
 		command.SysProcAttr = &syscall.SysProcAttr{
 			Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: []uint32{}},
 		}
