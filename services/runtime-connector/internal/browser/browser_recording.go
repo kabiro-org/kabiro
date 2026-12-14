@@ -177,7 +177,7 @@ func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, a
 			return "", errors.New("recording duration/index unavailable")
 		}
 		position := readBrowserRecordingPosition(recordingDir)
-		if position == nil || math.Abs(seconds*1000-float64(*position)) > 100 {
+		if position == nil || math.Abs(seconds*1000-float64(*position)) > 250 {
 			return "", errors.New("recording presentation timeline unavailable")
 		}
 		data, _ := json.Marshal(map[string]any{

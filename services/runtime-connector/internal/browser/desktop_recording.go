@@ -129,6 +129,14 @@ func (r *desktopX11Recorder) Start(ctx context.Context) error {
 	return nil
 }
 
+func forceStopDesktopProcess(cmd *exec.Cmd) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	procutil.StopAssignedProcess(cmd)
+	_ = cmd.Process.Kill()
+}
+
 func (r *desktopX11Recorder) Stop(ctx context.Context) error {
 	r.mu.Lock()
 	grab := r.grabber
@@ -144,18 +152,52 @@ func (r *desktopX11Recorder) Stop(ctx context.Context) error {
 	if grab.Process != nil {
 		_ = grab.Process.Signal(syscall.SIGINT)
 	}
+	// If ffmpeg x11grab does not stop on SIGINT within 2s, escalate to SIGTERM
+	// so the encoder sees EOF promptly and still flushes a valid WebM trailer.
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(20 * time.Second):
-		procutil.StopAssignedProcess(grab)
-		procutil.StopAssignedProcess(encode)
-		return <-done
+	case <-time.After(2 * time.Second):
+		if grab.Process != nil {
+			procutil.TerminateAssignedProcess(grab)
+			_ = grab.Process.Signal(syscall.SIGTERM)
+		}
 	case <-ctx.Done():
-		procutil.StopAssignedProcess(grab)
-		procutil.StopAssignedProcess(encode)
-		if waitErr := <-done; waitErr != nil && ctx.Err() == nil {
-			return waitErr
+		forceStopDesktopProcess(grab)
+		forceStopDesktopProcess(encode)
+		select {
+		case waitErr := <-done:
+			if waitErr != nil && ctx.Err() == nil {
+				return waitErr
+			}
+		case <-time.After(3 * time.Second):
+		}
+		return ctx.Err()
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(18 * time.Second):
+		forceStopDesktopProcess(grab)
+		forceStopDesktopProcess(encode)
+		select {
+		case err := <-done:
+			if err != nil {
+				return fmt.Errorf("recording stop timed out: %w", err)
+			}
+			return errors.New("recording stop timed out")
+		case <-time.After(4 * time.Second):
+			return errors.New("recording encoder did not exit after kill")
+		}
+	case <-ctx.Done():
+		forceStopDesktopProcess(grab)
+		forceStopDesktopProcess(encode)
+		select {
+		case waitErr := <-done:
+			if waitErr != nil && ctx.Err() == nil {
+				return waitErr
+			}
+		case <-time.After(3 * time.Second):
 		}
 		return ctx.Err()
 	}
