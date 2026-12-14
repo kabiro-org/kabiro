@@ -10,15 +10,12 @@ import type { LocalePreference, SupportedLocale } from "./types";
 export type { LocalePreference, SupportedLocale };
 
 const LOCALE_STORAGE_KEY = "kabiro:locale";
-
 export type I18nNamespace = keyof KabiroDictionary;
 export type LazyI18nNamespace = Exclude<I18nNamespace, "common" | "desktop" | "voice">;
 
 const EAGER_NAMESPACES = ["common", "desktop", "voice"] as const satisfies readonly I18nNamespace[];
 const ALL_NAMESPACES = [
-  "common",
-  "desktop",
-  "voice",
+  ...EAGER_NAMESPACES,
   "tickets",
   "workspace",
   "knowledge",
@@ -27,26 +24,14 @@ const ALL_NAMESPACES = [
 ] as const satisfies readonly I18nNamespace[];
 const ALL_NAMESPACE_SET = new Set<string>(ALL_NAMESPACES);
 
-type SectionKey<S extends keyof KabiroDictionary> =
-  `${S & string}.${keyof KabiroDictionary[S] & string}`;
-
 export type TranslationKey = {
-  [S in keyof KabiroDictionary]: SectionKey<S>;
+  [S in keyof KabiroDictionary]: `${S & string}.${keyof KabiroDictionary[S] & string}`;
 }[keyof KabiroDictionary];
-
 export type TranslationParams = Record<string, string | number | boolean | null | undefined>;
 export type RichTranslationParams = Record<string, string | number | JSX.Element>;
 
 type FlatStringDict = Record<string, string>;
 type NamespaceSection = Readonly<Record<string, string>>;
-
-function flattenSection(ns: I18nNamespace, section: NamespaceSection): FlatStringDict {
-  const out: FlatStringDict = {};
-  for (const [key, value] of Object.entries(section)) {
-    if (typeof value === "string") out[`${ns}.${key}`] = value;
-  }
-  return out;
-}
 
 function flattenSections(
   sections: Partial<Record<I18nNamespace, NamespaceSection>>,
@@ -54,15 +39,14 @@ function flattenSections(
   const out: FlatStringDict = {};
   for (const [ns, section] of Object.entries(sections)) {
     if (!section) continue;
-    Object.assign(out, flattenSection(ns as I18nNamespace, section));
+    for (const [key, value] of Object.entries(section)) {
+      if (typeof value === "string") out[`${ns}.${key}`] = value;
+    }
   }
   return out;
 }
 
-// Vite client builds statically replace `import.meta.env.SSR` with `false`, allowing
-// Rolldown to tree-shake `enDictionary` and keep the initial client bundle to core
-// namespaces (`common`, `desktop`, `voice`). Vite SSR (`true`) and Bun tests (`undefined`)
-// keep all English namespaces synchronously available.
+// Vite client builds statically replace `import.meta.env.SSR` with `false` to tree-shake `enDictionary`.
 const EAGER_ALL_EN = import.meta.env.SSR !== false;
 
 const NAMESPACE_LOADERS: Readonly<
@@ -72,46 +56,37 @@ const NAMESPACE_LOADERS: Readonly<
     common: () => Promise.resolve(commonEn),
     desktop: () => Promise.resolve(desktopEn),
     voice: () => Promise.resolve(voiceEn),
-    tickets: () => import("./locales/en/tickets").then((mod) => mod.ticketsEn),
-    workspace: () => import("./locales/en/workspace").then((mod) => mod.workspaceEn),
-    knowledge: () => import("./locales/en/knowledge").then((mod) => mod.knowledgeEn),
-    settingsCore: () => import("./locales/en/settingsCore").then((mod) => mod.settingsCoreEn),
-    settingsOps: () => import("./locales/en/settingsOps").then((mod) => mod.settingsOpsEn),
+    tickets: () => import("./locales/en/tickets").then((m) => m.ticketsEn),
+    workspace: () => import("./locales/en/workspace").then((m) => m.workspaceEn),
+    knowledge: () => import("./locales/en/knowledge").then((m) => m.knowledgeEn),
+    settingsCore: () => import("./locales/en/settingsCore").then((m) => m.settingsCoreEn),
+    settingsOps: () => import("./locales/en/settingsOps").then((m) => m.settingsOpsEn),
   },
   de: {
-    common: () => import("./locales/de/common").then((mod) => mod.commonDe),
-    desktop: () => import("./locales/de/desktop").then((mod) => mod.desktopDe),
-    voice: () => import("./locales/de/voice").then((mod) => mod.voiceDe),
-    tickets: () => import("./locales/de/tickets").then((mod) => mod.ticketsDe),
-    workspace: () => import("./locales/de/workspace").then((mod) => mod.workspaceDe),
-    knowledge: () => import("./locales/de/knowledge").then((mod) => mod.knowledgeDe),
-    settingsCore: () => import("./locales/de/settingsCore").then((mod) => mod.settingsCoreDe),
-    settingsOps: () => import("./locales/de/settingsOps").then((mod) => mod.settingsOpsDe),
+    common: () => import("./locales/de/common").then((m) => m.commonDe),
+    desktop: () => import("./locales/de/desktop").then((m) => m.desktopDe),
+    voice: () => import("./locales/de/voice").then((m) => m.voiceDe),
+    tickets: () => import("./locales/de/tickets").then((m) => m.ticketsDe),
+    workspace: () => import("./locales/de/workspace").then((m) => m.workspaceDe),
+    knowledge: () => import("./locales/de/knowledge").then((m) => m.knowledgeDe),
+    settingsCore: () => import("./locales/de/settingsCore").then((m) => m.settingsCoreDe),
+    settingsOps: () => import("./locales/de/settingsOps").then((m) => m.settingsOpsDe),
   },
 };
 
-function buildInitialEnState(): {
-  flat: FlatStringDict;
-  namespaces: Set<I18nNamespace>;
-} {
-  if (EAGER_ALL_EN) {
-    return {
-      flat: flattenSections(enDictionary as unknown as Record<I18nNamespace, NamespaceSection>),
-      namespaces: new Set<I18nNamespace>(ALL_NAMESPACES),
-    };
-  }
-  return {
-    flat: flattenSections({ common: commonEn, desktop: desktopEn, voice: voiceEn }),
-    namespaces: new Set<I18nNamespace>(EAGER_NAMESPACES),
-  };
-}
+const buildEnState = (full: boolean) =>
+  full
+    ? {
+        flat: flattenSections(enDictionary as unknown as Record<I18nNamespace, NamespaceSection>),
+        namespaces: new Set<I18nNamespace>(ALL_NAMESPACES),
+      }
+    : {
+        flat: flattenSections({ common: commonEn, desktop: desktopEn, voice: voiceEn }),
+        namespaces: new Set<I18nNamespace>(EAGER_NAMESPACES),
+      };
 
-const initialEn = buildInitialEnState();
-
-const loadedDictionaries: Record<SupportedLocale, FlatStringDict> = {
-  en: initialEn.flat,
-  de: {},
-};
+const initialEn = buildEnState(EAGER_ALL_EN);
+const loadedDictionaries: Record<SupportedLocale, FlatStringDict> = { en: initialEn.flat, de: {} };
 const loadedNamespaces: Record<SupportedLocale, Set<I18nNamespace>> = {
   en: initialEn.namespaces,
   de: new Set<I18nNamespace>(),
@@ -122,18 +97,11 @@ const pendingNamespaceLoads: Record<SupportedLocale, Map<I18nNamespace, Promise<
   de: new Map(),
 };
 
-function isSupportedLocale(value: unknown): value is SupportedLocale {
-  return value === "en" || value === "de";
-}
+export const isLocalePreference = (value: unknown): value is LocalePreference =>
+  value === "system" || value === "en" || value === "de";
 
-export function isLocalePreference(value: unknown): value is LocalePreference {
-  return value === "system" || isSupportedLocale(value);
-}
-
-export function normalizeLocaleTag(tag: string | undefined | null): SupportedLocale {
-  const base = (tag ?? "").trim().toLowerCase().split(/[-_]/)[0];
-  return base === "de" ? "de" : "en";
-}
+export const normalizeLocaleTag = (tag: string | undefined | null): SupportedLocale =>
+  (tag ?? "").trim().toLowerCase().split(/[-_]/)[0] === "de" ? "de" : "en";
 
 function readSystemLocale(): SupportedLocale {
   if (typeof navigator === "undefined") return "en";
@@ -143,65 +111,46 @@ function readSystemLocale(): SupportedLocale {
       : [navigator.language];
   for (const candidate of candidates) {
     const base = (candidate ?? "").trim().toLowerCase().split(/[-_]/)[0];
-    if (base === "de") return "de";
-    if (base === "en") return "en";
+    if (base === "de" || base === "en") return base;
   }
   return "en";
 }
 
-export function resolveLocalePreference(
+export const resolveLocalePreference = (
   preference: LocalePreference,
   systemLocale: SupportedLocale,
-): SupportedLocale {
-  return preference === "system" ? systemLocale : preference;
-}
+): SupportedLocale => (preference === "system" ? systemLocale : preference);
 
-function readStoredLocalePreference(
-  storage: Pick<Storage, "getItem"> | undefined = typeof window !== "undefined"
-    ? window.localStorage
-    : undefined,
-): LocalePreference {
-  if (!storage) return "system";
+function readStoredLocalePreference(): LocalePreference {
+  if (typeof window === "undefined") return "system";
   try {
-    const raw = storage.getItem(LOCALE_STORAGE_KEY);
+    const raw = window.localStorage.getItem(LOCALE_STORAGE_KEY);
     return isLocalePreference(raw) ? raw : "system";
   } catch {
     return "system";
   }
 }
 
-function writeStoredLocalePreference(
-  preference: LocalePreference,
-  storage: Pick<Storage, "setItem" | "removeItem"> | undefined = typeof window !== "undefined"
-    ? window.localStorage
-    : undefined,
-): void {
-  if (!storage) return;
+function writeStoredLocalePreference(preference: LocalePreference): void {
+  if (typeof window === "undefined") return;
   try {
-    if (preference === "system") storage.removeItem(LOCALE_STORAGE_KEY);
-    else storage.setItem(LOCALE_STORAGE_KEY, preference);
+    if (preference === "system") window.localStorage.removeItem(LOCALE_STORAGE_KEY);
+    else window.localStorage.setItem(LOCALE_STORAGE_KEY, preference);
   } catch {
     /* Ignore storage quota or private browsing failures. */
   }
 }
 
-function applyLocaleToDocument(
-  resolved: SupportedLocale,
-  preference: LocalePreference,
-  doc: Document | undefined = typeof document !== "undefined" ? document : undefined,
-): void {
-  if (!doc) return;
-  doc.documentElement.lang = resolved;
-  doc.documentElement.dataset["locale"] = resolved;
-  doc.documentElement.dataset["localePreference"] = preference;
+function applyLocaleToDocument(resolved: SupportedLocale, preference: LocalePreference): void {
+  if (typeof document === "undefined") return;
+  document.documentElement.lang = resolved;
+  document.documentElement.dataset["locale"] = resolved;
+  document.documentElement.dataset["localePreference"] = preference;
 }
 
-const initialPreference: LocalePreference = readStoredLocalePreference();
-const initialSystemLocale: SupportedLocale = readSystemLocale();
-const initialResolved: SupportedLocale = resolveLocalePreference(
-  initialPreference,
-  initialSystemLocale,
-);
+const initialPreference = readStoredLocalePreference();
+const initialSystemLocale = readSystemLocale();
+const initialResolved = resolveLocalePreference(initialPreference, initialSystemLocale);
 
 const [localePreferenceSignal, setLocalePreferenceSignal] =
   createSignal<LocalePreference>(initialPreference);
@@ -220,83 +169,49 @@ function loadNamespaceForLocale(locale: SupportedLocale, ns: I18nNamespace): Pro
     .then((section) => {
       loadedDictionaries[locale] = {
         ...loadedDictionaries[locale],
-        ...flattenSection(ns, section),
+        ...flattenSections({ [ns]: section }),
       };
       loadedNamespaces[locale].add(ns);
-      pendingNamespaceLoads[locale].delete(ns);
     })
-    .catch((cause) => {
+    .finally(() => {
       pendingNamespaceLoads[locale].delete(ns);
-      throw cause;
     });
   pendingNamespaceLoads[locale].set(ns, load);
   return load;
-}
-
-function hasAllNamespaces(locale: SupportedLocale, namespaces: Iterable<I18nNamespace>): boolean {
-  const loaded = loadedNamespaces[locale];
-  for (const ns of namespaces) {
-    if (!loaded.has(ns)) return false;
-  }
-  return true;
 }
 
 async function ensureNamespacesForLocale(
   locale: SupportedLocale,
   namespaces: Iterable<I18nNamespace>,
 ): Promise<FlatStringDict> {
-  const missing: I18nNamespace[] = [];
-  for (const ns of namespaces) {
-    if (!loadedNamespaces[locale].has(ns)) missing.push(ns);
-  }
+  const missing = [...namespaces].filter((ns) => !loadedNamespaces[locale].has(ns));
   if (missing.length > 0) {
     await Promise.all(missing.map((ns) => loadNamespaceForLocale(locale, ns)));
   }
   return loadedDictionaries[locale];
 }
 
-function publishActiveDictionaryIfCurrent(locale: SupportedLocale): void {
-  if (resolvedLocale() === locale) {
-    setActiveDictionarySignal(loadedDictionaries[locale]);
-  }
-}
+export const loadLocaleDictionary = (locale: SupportedLocale): Promise<FlatStringDict> =>
+  ensureNamespacesForLocale(locale, activeNamespaces);
 
-export async function loadLocaleDictionary(locale: SupportedLocale): Promise<FlatStringDict> {
-  return ensureNamespacesForLocale(locale, activeNamespaces);
-}
-
-/**
- * Ensures the given i18n namespaces are loaded for the active locale and marks them
- * active so subsequent `en ↔ de` switches reload them automatically without flashing keys.
- */
 export async function ensureI18nNamespaces(...namespaces: readonly I18nNamespace[]): Promise<void> {
   for (const ns of namespaces) activeNamespaces.add(ns);
-  const requested = [...EAGER_NAMESPACES, ...namespaces];
   const target = resolvedLocale();
-  await ensureNamespacesForLocale(target, requested);
+  await ensureNamespacesForLocale(target, [...EAGER_NAMESPACES, ...namespaces]);
   const current = resolvedLocale();
-  if (current !== target) {
-    await ensureNamespacesForLocale(current, activeNamespaces);
-  }
-  publishActiveDictionaryIfCurrent(current);
+  if (current !== target) await ensureNamespacesForLocale(current, activeNamespaces);
+  if (resolvedLocale() === current) setActiveDictionarySignal(loadedDictionaries[current]);
 }
 
-export function isI18nNamespaceLoaded(locale: SupportedLocale, namespace: I18nNamespace): boolean {
-  return loadedNamespaces[locale].has(namespace);
-}
+export const isI18nNamespaceLoaded = (locale: SupportedLocale, namespace: I18nNamespace): boolean =>
+  loadedNamespaces[locale].has(namespace);
 
 export function resetI18nCacheForTest(mode: "core" | "full" = "core"): void {
-  const nextEn =
-    mode === "full"
-      ? buildInitialEnState()
-      : {
-          flat: flattenSections({ common: commonEn, desktop: desktopEn, voice: voiceEn }),
-          namespaces: new Set<I18nNamespace>(EAGER_NAMESPACES),
-        };
+  const nextEn = buildEnState(mode === "full" && EAGER_ALL_EN);
   loadedDictionaries.en = nextEn.flat;
   loadedDictionaries.de = {};
   loadedNamespaces.en = nextEn.namespaces;
-  loadedNamespaces.de = new Set<I18nNamespace>();
+  loadedNamespaces.de = new Set();
   pendingNamespaceLoads.en.clear();
   pendingNamespaceLoads.de.clear();
   activeNamespaces.clear();
@@ -308,40 +223,32 @@ export function resetI18nCacheForTest(mode: "core" | "full" = "core"): void {
 let languageListenerBound = false;
 
 function syncDictionaryFor(resolved: SupportedLocale): Promise<void> {
-  if (hasAllNamespaces(resolved, activeNamespaces)) {
+  if ([...activeNamespaces].every((ns) => loadedNamespaces[resolved].has(ns))) {
     setActiveDictionarySignal(loadedDictionaries[resolved]);
     return Promise.resolve();
   }
   return ensureNamespacesForLocale(resolved, activeNamespaces).then((dict) => {
-    if (resolvedLocale() === resolved) {
-      setActiveDictionarySignal(dict);
-    }
+    if (resolvedLocale() === resolved) setActiveDictionarySignal(dict);
   });
 }
 
 function ensureSystemLocaleListener() {
   if (languageListenerBound || typeof window === "undefined") return;
   languageListenerBound = true;
-  const currentSystem = readSystemLocale();
-  setSystemLocaleSignal(currentSystem);
-  const currentResolved = resolveLocalePreference(localePreferenceSignal(), currentSystem);
-  applyLocaleToDocument(currentResolved, localePreferenceSignal());
-  void syncDictionaryFor(currentResolved);
-  window.addEventListener("languagechange", () => {
+  const syncSystem = () => {
     const nextSystem = readSystemLocale();
     setSystemLocaleSignal(nextSystem);
     const pref = localePreferenceSignal();
     const nextResolved = resolveLocalePreference(pref, nextSystem);
     applyLocaleToDocument(nextResolved, pref);
     void syncDictionaryFor(nextResolved);
-  });
+  };
+  syncSystem();
+  window.addEventListener("languagechange", syncSystem);
 }
 
-if (typeof window !== "undefined") {
-  ensureSystemLocaleListener();
-} else if (initialResolved !== "en") {
-  void syncDictionaryFor(initialResolved);
-}
+if (typeof window !== "undefined") ensureSystemLocaleListener();
+else if (initialResolved !== "en") void syncDictionaryFor(initialResolved);
 
 export function localePreference(): LocalePreference {
   ensureSystemLocaleListener();
@@ -362,65 +269,49 @@ export function setLocalePreference(preference: LocalePreference): Promise<void>
   return syncDictionaryFor(nextResolved);
 }
 
-function namespaceOf(key: string): I18nNamespace | undefined {
-  const dot = key.indexOf(".");
-  if (dot <= 0) return undefined;
-  const candidate = key.slice(0, dot);
-  return ALL_NAMESPACE_SET.has(candidate) ? (candidate as I18nNamespace) : undefined;
-}
-
-function triggerLazyNamespaceIfMissing(key: TranslationKey): void {
-  const ns = namespaceOf(key);
-  if (!ns) return;
-  const locale = resolvedLocale();
-  if (loadedNamespaces[locale].has(ns)) return;
-  void ensureI18nNamespaces(ns).catch(() => {
-    /* Network errors stay retryable on subsequent reads or explicit loads. */
+function ensureKeyNamespaceLoaded(key: TranslationKey): void {
+  if (activeDictionarySignal()[key] !== undefined) return;
+  untrack(() => {
+    const dot = key.indexOf(".");
+    const candidate = dot > 0 ? key.slice(0, dot) : "";
+    if (!ALL_NAMESPACE_SET.has(candidate)) return;
+    const ns = candidate as I18nNamespace;
+    if (loadedNamespaces[resolvedLocale()].has(ns)) return;
+    void ensureI18nNamespaces(ns).catch(() => {
+      /* Network errors stay retryable on subsequent reads or explicit loads. */
+    });
   });
 }
 
-const rawTranslator = translator(
-  () => activeDictionarySignal(),
-  resolveTemplate,
-  (path, ...args) => {
-    const fallback = loadedDictionaries.en[path];
-    if (fallback === undefined) return path;
-    const params = args[0] as Record<string, unknown> | undefined;
-    return params ? resolveTemplate(fallback, params) : fallback;
-  },
-);
+function createFallbackTranslator<
+  TResolver extends typeof resolveTemplate | typeof resolveRichTemplate,
+>(resolve: TResolver) {
+  return translator(
+    () => activeDictionarySignal(),
+    resolve,
+    (path, ...args) => {
+      const fallback = loadedDictionaries.en[path];
+      if (fallback === undefined) return path;
+      const params = args[0] as Record<string, unknown> | undefined;
+      return params ? resolve(fallback, params as never) : fallback;
+    },
+  );
+}
 
-const rawRichTranslator = translator(
-  () => activeDictionarySignal(),
-  resolveRichTemplate,
-  (path, ...args) => {
-    const fallback = loadedDictionaries.en[path];
-    if (fallback === undefined) return path;
-    const params = args[0] as Record<string, unknown> | undefined;
-    return params ? resolveRichTemplate(fallback, params) : fallback;
-  },
-);
+const rawTranslator = createFallbackTranslator(resolveTemplate);
+const rawRichTranslator = createFallbackTranslator(resolveRichTemplate);
 
 export function t(key: TranslationKey, params?: TranslationParams): string {
-  const active = activeDictionarySignal();
-  if (active[key] === undefined) {
-    untrack(() => triggerLazyNamespaceIfMissing(key));
-  }
+  ensureKeyNamespaceLoaded(key);
   const resolved = params ? rawTranslator(key, params) : rawTranslator(key);
   return typeof resolved === "string" ? resolved : (loadedDictionaries.en[key] ?? key);
 }
 
 export function tRich(key: TranslationKey, params: RichTranslationParams): string | JSX.Element {
-  const active = activeDictionarySignal();
-  if (active[key] === undefined) {
-    untrack(() => triggerLazyNamespaceIfMissing(key));
-  }
+  ensureKeyNamespaceLoaded(key);
   return rawRichTranslator(key, params) ?? loadedDictionaries.en[key] ?? key;
 }
 
-/**
- * Intl.PluralRules helper bound reactively to the active locale.
- */
 export function formatPlural(
   count: number,
   forms: {
@@ -430,11 +321,12 @@ export function formatPlural(
   },
   params?: TranslationParams,
 ): string {
-  if (count === 0 && forms.zero) {
-    return t(forms.zero, { count, ...params });
-  }
-  const category = new Intl.PluralRules(resolvedLocale()).select(count);
-  const key = category === "one" ? forms.one : forms.other;
+  const key =
+    count === 0 && forms.zero
+      ? forms.zero
+      : new Intl.PluralRules(resolvedLocale()).select(count) === "one"
+        ? forms.one
+        : forms.other;
   return t(key, { count, ...params });
 }
 
@@ -443,42 +335,32 @@ export function formatDate(
   options?: Intl.DateTimeFormatOptions,
 ): string {
   const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  return new Intl.DateTimeFormat(resolvedLocale(), options).format(date);
+  return Number.isNaN(date.getTime())
+    ? ""
+    : new Intl.DateTimeFormat(resolvedLocale(), options).format(date);
 }
 
-export function formatTime(
+export const formatTime = (
   value: string | number | Date,
   options: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit" },
-): string {
-  return formatDate(value, options);
-}
+) => formatDate(value, options);
 
-export function formatDateTime(
+export const formatDateTime = (
   value: string | number | Date,
-  options: Intl.DateTimeFormatOptions = {
-    dateStyle: "medium",
-    timeStyle: "short",
-  },
-): string {
-  return formatDate(value, options);
-}
+  options: Intl.DateTimeFormatOptions = { dateStyle: "medium", timeStyle: "short" },
+) => formatDate(value, options);
 
-export function formatNumber(value: number, options?: Intl.NumberFormatOptions): string {
-  return new Intl.NumberFormat(resolvedLocale(), options).format(value);
-}
+export const formatNumber = (value: number, options?: Intl.NumberFormatOptions) =>
+  new Intl.NumberFormat(resolvedLocale(), options).format(value);
 
-export function formatCurrency(
+export const formatCurrency = (
   value: number,
   currency = "USD",
   options?: Intl.NumberFormatOptions,
-): string {
-  return new Intl.NumberFormat(resolvedLocale(), {
-    style: "currency",
-    currency,
-    ...options,
-  }).format(value);
-}
+) =>
+  new Intl.NumberFormat(resolvedLocale(), { style: "currency", currency, ...options }).format(
+    value,
+  );
 
 const VOICE_ERROR_CODE_TO_KEY: Readonly<Record<string, TranslationKey>> = {
   "voice.not_configured": "voice.errNotConfigured",
@@ -492,16 +374,10 @@ const VOICE_ERROR_CODE_TO_KEY: Readonly<Record<string, TranslationKey>> = {
   "voice.stream_disconnected": "voice.errStreamDisconnected",
 };
 
-export function translateErrorCode(code: string | undefined, fallbackMessage?: string): string {
-  if (code) {
-    const mapped = VOICE_ERROR_CODE_TO_KEY[code];
-    if (mapped) return t(mapped);
-  }
-  return fallbackMessage || t("common.unexpectedError");
-}
+export const translateErrorCode = (code: string | undefined, fallbackMessage?: string): string => {
+  const mapped = code ? VOICE_ERROR_CODE_TO_KEY[code] : undefined;
+  return mapped ? t(mapped) : fallbackMessage || t("common.unexpectedError");
+};
 
-/**
- * Inline pre-paint snippet for the SSR shell `<head>` so reloads set `<html lang>`
- * from frame 0 without flashing the wrong document language attribute.
- */
+/** Inline pre-paint snippet for the SSR shell `<head>` so reloads set `<html lang>` from frame 0. */
 export const PREPAINT_LOCALE_SCRIPT = `(function(){try{var p=localStorage.getItem(${JSON.stringify(LOCALE_STORAGE_KEY)});if(p!=="en"&&p!=="de")p="system";var l=p;if(l==="system"){var langs=(navigator.languages&&navigator.languages.length)?navigator.languages:[navigator.language||"en"];l="en";for(var i=0;i<langs.length;i++){var b=String(langs[i]||"").toLowerCase().split(/[-_]/)[0];if(b==="de"){l="de";break;}if(b==="en"){l="en";break;}}}document.documentElement.lang=l;document.documentElement.dataset.locale=l;document.documentElement.dataset.localePreference=p;}catch(e){}})();`;

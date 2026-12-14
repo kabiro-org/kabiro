@@ -42,10 +42,11 @@ func NewBoundedOutput() *procutil.BoundedWriter {
 
 func decodeBrowserRuntimeRequest(message protocol.Message, assignment protocol.Assignment) (RuntimeRequest, error) {
 	invalid := errors.New("browser operation does not match its admitted execution scope")
-	var request RuntimeRequest
-	decoder := json.NewDecoder(strings.NewReader(message.Data))
-	decoder.DisallowUnknownFields()
-	if len(message.Data) > 16384 || decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF ||
+	if len(message.Data) > 16384 {
+		return RuntimeRequest{}, invalid
+	}
+	request, err := protocol.DecodeStrictJSON[RuntimeRequest](strings.NewReader(message.Data))
+	if err != nil ||
 		message.OperationID == "" || message.AttemptID != assignment.RuntimeAttemptID || message.Generation != assignment.Generation ||
 		!protocol.IdentityPattern.MatchString(request.SessionID) || !protocol.IdentityPattern.MatchString(request.TurnID) ||
 		!browserOwnerPattern.MatchString(request.OwnerID) || !strings.HasPrefix(request.AgentSessionID, "ses") ||
@@ -152,18 +153,12 @@ func (worker *nativeBrowserWorker) writeAppsConfig() error {
 	if err := os.Chmod(config, 0755); err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(config, ".apps.json-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	_, written := file.Write(content)
-	protected := file.Chmod(0444)
-	closed := file.Close()
-	if err := errors.Join(written, protected, closed); err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), filepath.Join(config, "apps.json"))
+	return procutil.WriteFileAtomic(filepath.Join(config, "apps.json"), content, 0444)
+}
+
+func (worker *nativeBrowserWorker) abort() {
+	worker.cancel()
+	go func() { _ = worker.close() }()
 }
 
 func (worker *nativeBrowserWorker) renewAuthority(scope RuntimeRequest, renewal bool) error {
@@ -193,8 +188,7 @@ func (worker *nativeBrowserWorker) scheduleLeaseTimerLocked() {
 	gen := worker.leaseGen
 	delay := time.Until(worker.expiresAt)
 	if delay <= 0 {
-		worker.cancel()
-		go worker.close()
+		worker.abort()
 		return
 	}
 	worker.leaseTimer = time.AfterFunc(delay, func() {
@@ -433,8 +427,7 @@ func (worker *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 			return "", err
 		}
 		if err := worker.start(); err != nil {
-			worker.cancel()
-			go worker.close()
+			worker.abort()
 			return "", err
 		}
 	}
@@ -451,8 +444,7 @@ func (worker *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 		for {
 			pages, err := worker.rpc(bounded, "tools/call", map[string]any{"name": "list_pages", "arguments": map[string]any{}})
 			if err != nil {
-				worker.cancel()
-				go worker.close()
+				worker.abort()
 				return "", err
 			}
 			err = worker.selectDeclaredPage(pages, worker.pendingApp)
@@ -487,14 +479,12 @@ func (worker *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 		raw, err = worker.rpc(bounded, "tools/call", map[string]any{"name": dispatch.Name, "arguments": dispatch.Arguments})
 	}
 	if err != nil {
-		worker.cancel()
-		go worker.close()
+		worker.abort()
 		return "", err
 	}
 	result, err := boundBrowserResult(scope.Call.Name, raw)
 	if err != nil {
-		worker.cancel()
-		go worker.close()
+		worker.abort()
 		return "", err
 	}
 	if result.IsError {
@@ -521,16 +511,14 @@ func (worker *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 	}
 	result.StructuredContent, err = worker.observe(bounded, scope, worker.app)
 	if err != nil {
-		worker.cancel()
-		go worker.close()
+		worker.abort()
 		return "", err
 	}
 	observed := result.StructuredContent
 	if observed == nil || observed.SessionID != scope.SessionID || observed.TurnID != scope.TurnID ||
 		observed.AttemptID != worker.assignment.RuntimeAttemptID || observed.Generation != worker.assignment.Generation ||
 		observed.App != worker.app || !CommitPattern.MatchString(observed.HeadCommit) {
-		worker.cancel()
-		go worker.close()
+		worker.abort()
 		return "", errors.New("Browser observation does not match this execution scope")
 	}
 	observed.RecordingTimeMS, observed.Page = position, worker.pagePath

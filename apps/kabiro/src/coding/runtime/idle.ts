@@ -18,7 +18,6 @@ import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import {
-  agentTurn,
   candidateReview,
   change,
   developmentWorkspace,
@@ -30,15 +29,19 @@ import {
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { reportFailure } from "../../platform/server/failure-log";
 import type { RuntimeHub } from "./hub";
-import { withRuntimeSingleflight, withTryRuntimeSingleflight } from "./substrate-authority";
+import {
+  activeAgentTurnExistsSQL,
+  activeChangeSessionByChangeSQL,
+  withRuntimeSingleflight,
+  withTryRuntimeSingleflight,
+} from "./substrate-authority";
 
 type Database = ReturnType<typeof createDatabase>;
 type IdleDB = Database["db"] | ReturnType<typeof drizzleTransaction>;
 type IdleHub = Pick<RuntimeHub, "claimIdle" | "releaseIdle"> &
   Partial<Pick<RuntimeHub, "connected" | "isIdleCandidate">>;
+type IdlePreemptionKind = "personal" | "staging" | "ticket";
 
-// Idle policy is independent of lifecycle latency. An unattached Workspace
-// receives the existing shorter grace; activity remains ephemeral.
 function minutes(
   environment: Readonly<Record<string, string | undefined>>,
   name: string,
@@ -50,24 +53,14 @@ function minutes(
   return Number(configured) * 60_000;
 }
 
-export function executionIdleMS(environment: Readonly<Record<string, string | undefined>>) {
-  return minutes(environment, "KABIRO_EXECUTION_IDLE_MINUTES", "15");
-}
-
+export const executionIdleMS = (env: Readonly<Record<string, string | undefined>>) =>
+  minutes(env, "KABIRO_EXECUTION_IDLE_MINUTES", "15");
 /** Grace for a Workspace with no open IDE or Preview connection and nothing in flight. */
-export function executionQuietMS(environment: Readonly<Record<string, string | undefined>>) {
-  return Math.min(
-    minutes(environment, "KABIRO_EXECUTION_QUIET_MINUTES", "5"),
-    executionIdleMS(environment),
-  );
-}
-
+export const executionQuietMS = (env: Readonly<Record<string, string | undefined>>) =>
+  Math.min(minutes(env, "KABIRO_EXECUTION_QUIET_MINUTES", "5"), executionIdleMS(env));
 /** How long a submitted Change keeps its Sandbox warm for review and Verification. */
-export function executionReviewMS(environment: Readonly<Record<string, string | undefined>>) {
-  return minutes(environment, "KABIRO_EXECUTION_REVIEW_MINUTES", "10");
-}
-
-type IdlePreemptionKind = "personal" | "staging" | "ticket";
+export const executionReviewMS = (env: Readonly<Record<string, string | undefined>>) =>
+  minutes(env, "KABIRO_EXECUTION_REVIEW_MINUTES", "10");
 
 export type IdlePreemptionCandidate = {
   id: string;
@@ -84,12 +77,11 @@ const PREEMPTION_KIND_PRIORITY: Record<IdlePreemptionKind, number> = {
   ticket: 3,
 };
 
-function candidateTimestampMS(value: Date | string | number): number {
-  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
-  if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.getTime() : 0;
-  const parsed = Date.parse(value);
-  return Number.isNaN(parsed) ? 0 : parsed;
-}
+const candidateTimestampMS = (value: Date | string | number) => {
+  const n =
+    typeof value === "number" ? value : value instanceof Date ? value.getTime() : Date.parse(value);
+  return Number.isFinite(n) ? n : 0;
+};
 
 /**
  * Ranks idle running sandboxes for capacity preemption:
@@ -102,12 +94,12 @@ export function rankIdlePreemptionCandidates<T extends IdlePreemptionCandidate>(
 ): T[] {
   return candidates
     .filter((c) => c.id !== excludeAttemptID)
-    .sort((a, b) => {
-      const p = PREEMPTION_KIND_PRIORITY[a.kind] - PREEMPTION_KIND_PRIORITY[b.kind];
-      if (p !== 0) return p;
-      const t = candidateTimestampMS(a.lastActivityAt) - candidateTimestampMS(b.lastActivityAt);
-      return t !== 0 ? t : a.id.localeCompare(b.id);
-    });
+    .sort(
+      (a, b) =>
+        PREEMPTION_KIND_PRIORITY[a.kind] - PREEMPTION_KIND_PRIORITY[b.kind] ||
+        candidateTimestampMS(a.lastActivityAt) - candidateTimestampMS(b.lastActivityAt) ||
+        a.id.localeCompare(b.id),
+    );
 }
 
 export function createExponentialBackoffMap(options?: {
@@ -128,53 +120,24 @@ export function createExponentialBackoffMap(options?: {
       [...entries].filter(([, entry]) => entry.retryAt > at).map(([id]) => id),
     recordFailure(id: string) {
       const attempts = (entries.get(id)?.attempts ?? 0) + 1;
-      const delayMS = Math.min(maxMS, baseMS * 2 ** Math.min(attempts - 1, 5));
-      entries.set(id, { attempts, retryAt: now() + delayMS });
+      entries.set(id, {
+        attempts,
+        retryAt: now() + Math.min(maxMS, baseMS * 2 ** Math.min(attempts - 1, 5)),
+      });
     },
-    clear: (id: string) => {
-      entries.delete(id);
-    },
+    clear: (id: string) => void entries.delete(id),
     prune(keep: (id: string, retryAt: number) => boolean) {
       for (const [id, entry] of entries) if (!keep(id, entry.retryAt)) entries.delete(id);
     },
   };
 }
 
-// Shared busy-predicate primitives used by both capacity preemption and periodic idle sweeps.
-const activeTurnExists = (db: IdleDB) =>
-  exists(
-    db
-      .select({ id: agentTurn.id })
-      .from(agentTurn)
-      .where(
-        and(
-          eq(agentTurn.changeId, runtimeAttempt.changeId),
-          inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
-        ),
-      ),
+const activeTurnExists = () => activeAgentTurnExistsSQL(expression`${runtimeAttempt.changeId}`);
+const activeChangeSessionExists = (includeSessionAttempt = false) =>
+  activeChangeSessionByChangeSQL(
+    expression`${runtimeAttempt.changeId}`,
+    includeSessionAttempt ? expression`${runtimeAttempt.id}` : undefined,
   );
-
-const activeChangeSessionExists = (db: IdleDB, includeSessionAttempt = false) =>
-  exists(
-    db
-      .select({ id: change.id })
-      .from(change)
-      .where(
-        and(
-          includeSessionAttempt
-            ? or(
-                eq(change.id, runtimeAttempt.changeId),
-                eq(change.sessionRuntimeAttemptId, runtimeAttempt.id),
-              )
-            : eq(change.id, runtimeAttempt.changeId),
-          or(
-            inArray(change.sessionState, ["starting", "working"]),
-            eq(change.sessionStopPending, true),
-          ),
-        ),
-      ),
-  );
-
 const activeVerificationExists = (db: IdleDB, extra?: SQL) => {
   const active = inArray(verification.state, ["pending", "runner-starting", "running"]);
   return exists(
@@ -244,14 +207,9 @@ function attemptIdlePredicate(
                     eq(change.projectId, runtimeAttempt.projectId),
                     or(
                       eq(change.state, "delivering"),
-                      expression`EXISTS (
-                        SELECT 1 FROM jsonb_array_elements(${change.stagingPromotions}) AS promotion
-                        WHERE promotion->>'state' IN ('pending', 'starting')
-                          AND (
-                            promotion->>'replacementRuntimeAttemptId' = ${runtimeAttempt.id}::text
-                            OR promotion->>'previousRuntimeAttemptId' = ${runtimeAttempt.id}::text
-                          )
-                      )`,
+                      expression`(${change.stagingPromotion}->>'state' IN ('pending', 'starting')
+                        AND (${change.stagingPromotion}->>'replacementRuntimeAttemptId' = ${runtimeAttempt.id}::text
+                          OR ${change.stagingPromotion}->>'previousRuntimeAttemptId' = ${runtimeAttempt.id}::text))`,
                     ),
                   ),
                 ),
@@ -260,8 +218,8 @@ function attemptIdlePredicate(
         ),
         and(
           eq(developmentWorkspace.kind, "ticket"),
-          not(activeTurnExists(db)),
-          not(activeChangeSessionExists(db, true)),
+          not(activeTurnExists()),
+          not(activeChangeSessionExists(true)),
           or(not(activeVerificationExists(db)), verificationWaiting),
           not(
             exists(
@@ -304,12 +262,10 @@ function attemptIdlePredicate(
     ),
   );
   // Keep submitted work warm unless its own Verification is waiting for capacity.
-  const busy = or(
-    activeTurnExists(db),
-    activeChangeSessionExists(db),
-    and(reviewing, not(verificationWaiting)),
+  return not(
+    or(activeTurnExists(), activeChangeSessionExists(), and(reviewing, not(verificationWaiting))) ??
+      expression`false`,
   );
-  return not(busy ?? expression`false`);
 }
 
 async function restorePausingAttempt(database: Database, attemptID: string): Promise<boolean> {
@@ -358,29 +314,33 @@ async function claimAndPauseAttempt(
   const { attemptID, hub } = input;
   if (input.precheck && !input.precheck()) return false;
   let claimed = false;
-  const record = async (): Promise<boolean> => {
-    try {
-      return await database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
-        if (!(await input.lockAndCheckIdle(db))) return false;
-        const hubClaim = input.claimHub();
-        if (!hubClaim.allowed) return false;
-        claimed = hubClaim.claimed;
-        const pausing = await db
-          .update(runtimeAttempt)
-          .set({ state: "pausing", updatedAt: expression`now()` })
-          .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.state, "ready")))
-          .returning({ id: runtimeAttempt.id });
-        if (pausing.length === 0) return false;
-        await notifyRuntimeAttemptById(sql, attemptID);
-        return true;
-      });
-    } catch (cause) {
-      if (claimed) hub?.releaseIdle(attemptID);
-      throw cause;
-    }
-  };
-  const recorded = await runWithOwnerSingleflight(input.ownerID, input.singleflight, record, false);
+  const recorded = await runWithOwnerSingleflight(
+    input.ownerID,
+    input.singleflight,
+    async () => {
+      try {
+        return await database.client.begin(async (sql) => {
+          const db = drizzleTransaction(sql);
+          if (!(await input.lockAndCheckIdle(db))) return false;
+          const hubClaim = input.claimHub();
+          if (!hubClaim.allowed) return false;
+          claimed = hubClaim.claimed;
+          const pausing = await db
+            .update(runtimeAttempt)
+            .set({ state: "pausing", updatedAt: expression`now()` })
+            .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.state, "ready")))
+            .returning({ id: runtimeAttempt.id });
+          if (pausing.length === 0) return false;
+          await notifyRuntimeAttemptById(sql, attemptID);
+          return true;
+        });
+      } catch (cause) {
+        if (claimed) hub?.releaseIdle(attemptID);
+        throw cause;
+      }
+    },
+    false,
+  );
   if (!recorded) {
     if (claimed) hub?.releaseIdle(attemptID);
     return false;
@@ -398,8 +358,6 @@ async function claimAndPauseAttempt(
         if (claimed) hub?.releaseIdle(attemptID);
       }
     } else if (hub?.connected?.(attemptID) && (await restorePausingAttempt(database, attemptID))) {
-      // Only roll back pausing -> ready if connector revocation did not happen;
-      // otherwise leave state = 'pausing' so recovery can finish the pause.
       hub.releaseIdle(attemptID);
     }
     throw cause;
@@ -407,16 +365,13 @@ async function claimAndPauseAttempt(
 }
 
 export type IdlePreemptHandler = (excludeAttemptID: string) => Promise<boolean>;
-
 const hubIdlePreempters = new WeakMap<RuntimeHub, IdlePreemptHandler>();
 
-export function registerRuntimeIdlePreempter(hub: RuntimeHub, preemptIdle: IdlePreemptHandler) {
+export const registerRuntimeIdlePreempter = (hub: RuntimeHub, preemptIdle: IdlePreemptHandler) => {
   hubIdlePreempters.set(hub, preemptIdle);
-}
-
-export function isResourceExhaustedError(cause: unknown): cause is SubstrateRPCError {
-  return cause instanceof SubstrateRPCError && cause.code === "ResourceExhausted";
-}
+};
+export const isResourceExhaustedError = (cause: unknown): cause is SubstrateRPCError =>
+  cause instanceof SubstrateRPCError && cause.code === "ResourceExhausted";
 
 /**
  * Executes a ResumeActor RPC and, on ResourceExhausted for a preemptable target,
@@ -452,7 +407,6 @@ export type CapacityPreemptionController = {
     options?: { durability?: "asynchronous" | "synchronous" },
   ): Promise<unknown>;
 };
-
 export type CapacityPreemptionOptions = {
   hub?: IdleHub | undefined;
   personalIdleMS?: number | undefined;
@@ -463,29 +417,6 @@ export type CapacityPreemptionOptions = {
   ticketQuietMS?: number | undefined;
 };
 
-function claimHubForPreemption(
-  candidate: IdlePreemptionCandidate,
-  options?: CapacityPreemptionOptions,
-): { allowed: boolean; claimed: boolean } {
-  const hub = options?.hub;
-  if (!hub) return { allowed: true, claimed: false };
-  if (hub.connected?.(candidate.id) === false) return { allowed: false, claimed: false };
-  const windows: Record<IdlePreemptionKind, [number, number]> = {
-    personal: [options?.personalIdleMS ?? 30_000, options?.personalQuietMS ?? 10_000],
-    staging: [options?.stagingIdleMS ?? 5_000, options?.stagingQuietMS ?? 3_000],
-    ticket: [options?.ticketIdleMS ?? 30_000, options?.ticketQuietMS ?? 0],
-  };
-  const [idleMS, quietMS] = windows[candidate.kind];
-  const claimed = hub.claimIdle(candidate.id, idleMS, quietMS);
-  return { allowed: claimed, claimed };
-}
-
-/**
- * Finds the least-recently-used idle running sandbox (preferring personal ->
- * staging -> ticket), pauses it via native Substrate SuspendActor to preserve
- * 100% of files and memory, and waits for suspension to complete so capacity
- * frees up immediately for an incoming ResumeActor call.
- */
 export async function preemptIdleAttemptForCapacity(
   database: Database,
   controller: CapacityPreemptionController,
@@ -528,6 +459,11 @@ export async function preemptIdleAttemptForCapacity(
     }),
     excludeAttemptID,
   );
+  const windows: Record<IdlePreemptionKind, [number, number]> = {
+    personal: [options?.personalIdleMS ?? 30_000, options?.personalQuietMS ?? 10_000],
+    staging: [options?.stagingIdleMS ?? 5_000, options?.stagingQuietMS ?? 3_000],
+    ticket: [options?.ticketIdleMS ?? 30_000, options?.ticketQuietMS ?? 0],
+  };
 
   for (const candidate of candidates) {
     try {
@@ -561,7 +497,14 @@ export async function preemptIdleAttemptForCapacity(
             );
           return Boolean(stillIdle);
         },
-        claimHub: () => claimHubForPreemption(candidate, options),
+        claimHub: () => {
+          const hub = options?.hub;
+          if (!hub) return { allowed: true, claimed: false };
+          if (hub.connected?.(candidate.id) === false) return { allowed: false, claimed: false };
+          const [idleMS, quietMS] = windows[candidate.kind];
+          const claimed = hub.claimIdle(candidate.id, idleMS, quietMS);
+          return { allowed: claimed, claimed };
+        },
         executePause: () => controller.pause(candidate.id, { durability: "asynchronous" }),
         alwaysReleaseOnPauseError: true,
       });
@@ -592,9 +535,11 @@ export function createIdleCompute(
   let closed = false;
   let after: string | null = null;
 
-  type IdleCandidate = { id: string; workspaceID: string; changeID: string | null };
-
-  const pauseIdleCandidate = (attempt: IdleCandidate) =>
+  const pauseIdleCandidate = (attempt: {
+    id: string;
+    workspaceID: string;
+    changeID: string | null;
+  }) =>
     claimAndPauseAttempt(database, {
       attemptID: attempt.id,
       ownerID: attempt.workspaceID,
@@ -603,7 +548,6 @@ export function createIdleCompute(
       precheck: () => !hub.isIdleCandidate || hub.isIdleCandidate(attempt.id, idleMS, quietMS),
       lockAndCheckIdle: async (db) => {
         if (attempt.changeID) {
-          // Same locks as Build admission. Read work again only after acquiring them.
           const changeTable = alias(change, "change");
           const ticketTable = alias(ticket, "ticket");
           await db
@@ -640,8 +584,6 @@ export function createIdleCompute(
   async function reconcileStalledPauses(
     recordError: (label: string, cause: unknown) => void,
   ): Promise<boolean> {
-    // Finish interrupted workspace/staging pauses (e.g. control-plane restart mid-checkpoint)
-    // using a 3-minute grace window, non-blocking try-lock probing, and exponential backoff.
     const stalled = await database.db
       .select({
         id: runtimeAttempt.id,
@@ -693,25 +635,7 @@ export function createIdleCompute(
     return worked;
   }
 
-  async function pauseIdleCandidates(
-    candidates: readonly IdleCandidate[],
-    recordError: (label: string, cause: unknown) => void,
-  ): Promise<boolean> {
-    let worked = false;
-    for (const attempt of candidates) {
-      if (closed) return worked;
-      try {
-        if (await pauseIdleCandidate(attempt)) worked = true;
-      } catch (cause) {
-        recordError("Idle compute candidate failed", cause);
-      }
-    }
-    return worked;
-  }
-
-  async function runOptionalSweep(
-    recordError: (label: string, cause: unknown) => void,
-  ): Promise<boolean> {
+  async function runOptionalSweep(recordError: (label: string, cause: unknown) => void) {
     if (!onSweep || closed) return false;
     try {
       return (await onSweep()) === true;
@@ -749,7 +673,15 @@ export function createIdleCompute(
         firstError = cause;
       }
     };
-    const pausedAny = await pauseIdleCandidates(candidates, recordError);
+    let pausedAny = false;
+    for (const attempt of candidates) {
+      if (closed) break;
+      try {
+        if (await pauseIdleCandidate(attempt)) pausedAny = true;
+      } catch (cause) {
+        recordError("Idle compute candidate failed", cause);
+      }
+    }
     const stalledAny = closed ? false : await reconcileStalledPauses(recordError);
     const sweepAny = await runOptionalSweep(recordError);
     if (hasError) throw firstError;

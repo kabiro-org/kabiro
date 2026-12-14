@@ -7,8 +7,14 @@ import {
   verificationToolCallInput,
   verificationToolCatalogue,
 } from "#domain/agent-execution";
-import { createForgejoClient } from "#forge/forge";
+import type { createForgejoClient } from "#forge/forge";
 import { CommandError } from "../../shared/command-error";
+import {
+  boundForgeRepositoryFromURL,
+  createEnvForgeClient,
+  forgeRepositoryFromURL,
+  readForgeEnvBinding,
+} from "./candidate-review-tools";
 import { createAgentTurnStore } from "./turn-store";
 
 export function createVerificationTools(
@@ -16,12 +22,8 @@ export function createVerificationTools(
   forgeOverride?: ReturnType<typeof createForgejoClient>,
 ) {
   const turns = createAgentTurnStore(database);
-  const forge =
-    forgeOverride ??
-    createForgejoClient({
-      apiURL: process.env["KABIRO_FORGEJO_API_URL"] ?? "",
-      token: process.env["KABIRO_FORGEJO_TOKEN"] ?? "",
-    });
+  const binding = readForgeEnvBinding();
+  const forge = forgeOverride ?? createEnvForgeClient(binding);
   async function scope(turnID: string, token: string) {
     const turn = await turns.get(turnID);
     if (turn?.command.kind !== "change-repair" || !(await turns.validateExecution(turnID, token)))
@@ -86,31 +88,24 @@ export function createVerificationTools(
           "forbidden",
           "Read only the exact failed jobs admitted for this correction.",
         );
-      const parts = new URL(current.repository).pathname
-        .replace(/\.git$/, "")
-        .split("/")
-        .filter(Boolean);
-      const owner = parts.at(-2);
-      const name = parts.at(-1);
-      if (!owner || !name || (!forgeOverride && owner !== process.env["KABIRO_FORGEJO_OWNER"]))
-        throw new CommandError("forbidden", "Verification repository changed.");
+      const invalidRepo = () => new CommandError("forbidden", "Verification repository changed.");
+      const repository = forgeOverride
+        ? forgeRepositoryFromURL(current.repository, invalidRepo)
+        : boundForgeRepositoryFromURL(current.repository, binding, invalidRepo);
       let result: unknown;
       try {
         result = {
           available: true,
           verificationId: current.id,
           commit: current.commit,
-          ...(await forge.readVerificationLog(
-            { owner, name },
-            {
-              runID: Number(current.runID),
-              commit: current.commit,
-              jobID: args.jobId,
-              attempt: args.attempt,
-              step: args.step,
-              offset: args.offset,
-            },
-          )),
+          ...(await forge.readVerificationLog(repository, {
+            runID: Number(current.runID),
+            commit: current.commit,
+            jobID: args.jobId,
+            attempt: args.attempt,
+            step: args.step,
+            offset: args.offset,
+          })),
         };
       } catch {
         result = {

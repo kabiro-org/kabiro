@@ -13,9 +13,11 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
-import type { KnowledgePageState, KnowledgeRevisionKind } from "./enums";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
+
+type KnowledgePageState = "active" | "archived";
+type KnowledgeRevisionKind = "generated" | "human";
 
 export type KnowledgeRevisionRecord = {
   id: string;

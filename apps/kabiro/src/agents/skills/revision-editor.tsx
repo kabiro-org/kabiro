@@ -1,5 +1,5 @@
 import { createPatch } from "diff";
-import { createSignal, For, Show, untrack } from "solid-js";
+import { createSignal, For, Repeat, Show, untrack } from "solid-js";
 import {
   type SkillContent,
   type SkillLibraryEntry,
@@ -12,8 +12,7 @@ import { Input, Textarea } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { saveSkill } from "../../platform/server-functions/agents";
-import { serverCall } from "../../platform/server-functions/result";
-import { plainErrorMessage } from "../../shared/command-error";
+import { createSettingsAction, readableSettingsError } from "../../shared/settings-action";
 import { decodeUploadedFile } from "./library-state";
 
 async function readSkillAttachmentFile(
@@ -53,10 +52,9 @@ export function SkillRevisionEditor(props: {
   }));
   const [draft, setDraft] = createSignal(initial.content);
   const [scope, setScope] = createSignal<SkillScope>(initial.scope);
-  const [saving, setSaving] = createSignal(false);
+  const saveAction = createSettingsAction({ fallbackError: t("settingsOps.skillsErrSaveFailed") });
+  const saving = saveAction.busy;
   const [attaching, setAttaching] = createSignal(false);
-  const [saveNotice, setSaveNotice] = createSignal("");
-  const [error, setError] = createSignal("");
   const [reviewed, setReviewed] = createSignal(initial.reviewed);
   const [modal, setModal] = createSignal<"compare" | "source" | null>(null);
   let draftVersion = 0;
@@ -88,13 +86,9 @@ export function SkillRevisionEditor(props: {
           );
       }
       update({ files: [...existing, ...files] });
-      setError("");
+      saveAction.clearError();
     } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("settingsOps.skillsErrAttachFailed"),
-      );
+      saveAction.setError(readableSettingsError(cause, t("settingsOps.skillsErrAttachFailed")));
     } finally {
       attachmentReads -= 1;
       setAttaching(attachmentReads > 0);
@@ -110,17 +104,14 @@ export function SkillRevisionEditor(props: {
       key: props.entry ? current.key : slugifySkillKey(current.name) || "custom-skill",
     });
     if (!parsed.success) {
-      setError(parsed.error.issues[0]?.message ?? t("settingsOps.skillsErrCheckSkill"));
+      saveAction.setError(parsed.error.issues[0]?.message ?? t("settingsOps.skillsErrCheckSkill"));
       return;
     }
     const submittedVersion = draftVersion;
     const targetScope = scope();
-    setSaving(true);
-    setError("");
-    setSaveNotice("");
-    try {
-      const saved = await serverCall(
-        saveSkill({
+    await saveAction.run(
+      async () => {
+        const saved = await saveSkill({
           data: [
             {
               libraryId: initial.libraryId,
@@ -131,21 +122,16 @@ export function SkillRevisionEditor(props: {
               content: parsed.data,
             },
           ],
-        }),
-      );
-      expectedRevision += 1;
-      if (draftVersion === submittedVersion && attachmentReads === 0)
-        props.onSaved({ ...saved, scope: targetScope });
-      else setSaveNotice(t("settingsOps.skillsSaveNoticeLaterChanges"));
-    } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("settingsOps.skillsErrSaveFailed"),
-      );
-    } finally {
-      setSaving(false);
-    }
+        });
+        expectedRevision += 1;
+        if (draftVersion === submittedVersion && attachmentReads === 0) {
+          props.onSaved({ ...saved, scope: targetScope });
+          return undefined;
+        }
+        return t("settingsOps.skillsSaveNoticeLaterChanges");
+      },
+      { notice: (message) => message },
+    );
   }
 
   return (
@@ -266,13 +252,13 @@ export function SkillRevisionEditor(props: {
           />
           {t("settingsOps.skillsManualOnlyCheckbox", { key: draft().key })}
         </label>
-        <For each={draft().references} keyed={false}>
-          {(file, index) => (
+        <Repeat count={draft().references.length}>
+          {(index) => (
             <label>
-              {file().path}
+              {draft().references[index]?.path}
               <Textarea
                 rows={4}
-                value={file().body}
+                value={draft().references[index]?.body ?? ""}
                 onValueChange={(body) =>
                   update({
                     references: draft().references.map((v, cur) =>
@@ -283,7 +269,7 @@ export function SkillRevisionEditor(props: {
               />
             </label>
           )}
-        </For>
+        </Repeat>
         <button
           type="button"
           class="quiet-button"
@@ -394,12 +380,12 @@ export function SkillRevisionEditor(props: {
           </label>
         </div>
       </Show>
-      <p role="alert">{error()}</p>
+      <p role="alert">{saveAction.error()}</p>
       <Show when={attaching()}>
         <p role="status">{t("settingsOps.skillsReadingAttachments")}</p>
       </Show>
-      <Show when={saveNotice()}>
-        <p role="status">{saveNotice()}</p>
+      <Show when={saveAction.notice()}>
+        <p role="status">{saveAction.notice()}</p>
       </Show>
       <footer class="model-settings-actions flex-wrap">
         <button type="button" class="quiet-button" disabled={saving()} onClick={props.onCancel}>

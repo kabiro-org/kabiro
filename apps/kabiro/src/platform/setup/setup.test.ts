@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -831,11 +830,6 @@ function makeGeneration(
   };
 }
 
-const gitBlobSha1 = (content: string) => {
-  const body = Buffer.from(content, "utf8");
-  return createHash("sha1").update(`blob ${body.byteLength}\0`).update(body).digest("hex");
-};
-
 describe("project setup schemas", () => {
   const uid = () => crypto.randomUUID();
 
@@ -996,7 +990,7 @@ describe("setup readiness lifecycle and parallel execution", () => {
       expectedPreview: "failed",
     },
   ])(
-    "status() persists terminal wiki & main-preview states and returns logical task order: $label",
+    "status() derives terminal wiki & main-preview states without mutating Postgres and returns logical task order: $label",
     async ({ wikiGenState, previewState, expectedWiki, expectedPreview }) => {
       const projectID = crypto.randomUUID();
       const userID = crypto.randomUUID();
@@ -1024,8 +1018,6 @@ describe("setup readiness lifecycle and parallel execution", () => {
           const taskName = String(params[0]);
           const patch = JSON.parse(String(params[2])) as Record<string, unknown>;
           persistedPatches.push({ task: taskName, patch });
-          const current = readinessState[taskName];
-          if (current) readinessState[taskName] = { ...current, ...patch };
           return [[projectID]];
         }
         return [];
@@ -1054,10 +1046,7 @@ describe("setup readiness lifecycle and parallel execution", () => {
       ]);
       expect(rows.find((r) => r.task === "wiki")?.state).toBe(expectedWiki);
       expect(rows.find((r) => r.task === "main-preview")?.state).toBe(expectedPreview);
-      expect(persistedPatches.map((p) => p.task).sort()).toEqual(["main-preview", "wiki"]);
-      expect(readinessState["wiki"]?.state).toBe(expectedWiki);
-      expect(readinessState["main-preview"]?.state).toBe(expectedPreview);
-      expect(fake.notifications.some((n) => n.includes('"scope":"lifecycle"'))).toBe(true);
+      expect(persistedPatches).toHaveLength(0);
     },
   );
 
@@ -1428,11 +1417,12 @@ describe("project setup controller", () => {
     expect(receivedTokens).toEqual([undefined, "ghp_fresh_token"]);
   });
 
-  test("starter recovery verifies repository files via local Git blob SHA-1 without calling getFile", async () => {
+  test("starter recovery trusts existing default branch without calling listFiles or getFile", async () => {
     const dir = await mkdtemp(join(tmpdir(), "kabiro-sha1-"));
     const prevCatalog = process.env["KABIRO_STARTER_IMAGES"];
     const prevCfg = process.env["KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION"];
     let getFileCalls = 0;
+    let listFilesCalls = 0;
     try {
       const cfgPath = join(dir, "native.json");
       await writeFile(
@@ -1447,7 +1437,6 @@ describe("project setup controller", () => {
         development: `registry.example.test/starter-work@sha256:${digestA}`,
         postgres: `registry.example.test/starter-postgres@sha256:${digestB}`,
       });
-      const expectedFiles = await starterFiles();
       let initialized = false;
       const h = setupHarness({
         forgeOverrides: {
@@ -1459,15 +1448,13 @@ describe("project setup controller", () => {
             initialized = true;
             throw new ForgeAmbiguousWriteError("Lost response after commit");
           },
-          listFiles: async () =>
-            expectedFiles.map((file) => ({
-              path: file.path,
-              sha: gitBlobSha1(file.content),
-              size: Buffer.byteLength(file.content),
-            })),
+          listFiles: async () => {
+            listFilesCalls++;
+            throw new Error("listFiles must not be called when starter branch already exists");
+          },
           getFile: async () => {
             getFileCalls++;
-            throw new Error("getFile must not be called when verifying by Git blob SHA-1");
+            throw new Error("getFile must not be called when starter branch already exists");
           },
         },
       });
@@ -1482,6 +1469,7 @@ describe("project setup controller", () => {
 
       expect(await h.controller.recover()).toBe(true);
       expect((await h.controller.view(h.userID))?.state).toBe("created");
+      expect(listFilesCalls).toBe(0);
       expect(getFileCalls).toBe(0);
     } finally {
       if (prevCatalog === undefined) delete process.env["KABIRO_STARTER_IMAGES"];

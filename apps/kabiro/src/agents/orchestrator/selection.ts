@@ -1,6 +1,7 @@
-import { type Accessor, createEffect, createSignal } from "solid-js";
+import { type Accessor, createSignal } from "solid-js";
 import { z } from "zod";
 import type { NonTicketConversationSpace } from "#domain/conversation";
+import { createChangeEffect } from "../../shared/change-effect";
 
 export function createConversationSelection(
   userID: string,
@@ -40,13 +41,17 @@ export function createConversationSelection(
     });
   }
   const isReady = (targetKey = key()) => readyKeys().has(targetKey);
-  createEffect(selections, (value) => {
-    try {
-      sessionStorage.setItem(`chat-contexts:${userID}`, JSON.stringify(value));
-    } catch {
-      /* Selection remains usable in this browser tab. */
-    }
-  });
+  createChangeEffect(
+    selections,
+    (value) => {
+      try {
+        sessionStorage.setItem(`chat-contexts:${userID}`, JSON.stringify(value));
+      } catch {
+        /* Selection remains usable in this browser tab. */
+      }
+    },
+    { defer: true },
+  );
   return {
     scope,
     selected,

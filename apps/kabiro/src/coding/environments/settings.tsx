@@ -1,5 +1,13 @@
 import type { JSX } from "@solidjs/web";
-import { children, createMemo, createSignal, onCleanup, Show, untrack } from "solid-js";
+import {
+  children,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  onSettled,
+  Show,
+  untrack,
+} from "solid-js";
 import type {
   EnvironmentSettingsView,
   EnvironmentWrite,
@@ -10,7 +18,6 @@ import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { SettingsCardSkeleton } from "../../app/ui/settings-controls";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { getEnvironment, saveEnvironment } from "../../platform/server-functions/coding";
-import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
 import {
@@ -19,8 +26,6 @@ import {
   EnvironmentFilterToolbar,
   EnvironmentHeader,
   EnvironmentImportPanel,
-  EnvironmentSaveBar,
-  EnvironmentStatusNotices,
 } from "./controls";
 import {
   type ActionMenuState,
@@ -54,7 +59,7 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
     readSource: () => null,
     staleCacheKey: ({ projectID, environment }) => `env:${projectID}:${environment}`,
     fetch: ({ projectID, environment }, signal) =>
-      serverCall(getEnvironment({ data: [projectID, environment], ...(signal ? { signal } : {}) })),
+      getEnvironment({ data: [projectID, environment], ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsCore.envLoadError"),
     formatError: (cause) =>
       cause instanceof Error ? plainErrorMessage(cause.message) : t("settingsCore.envLoadError"),
@@ -73,9 +78,12 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
     open: false,
     index: undefined,
   });
-  const importID = `environment-import-${crypto.randomUUID()}`;
-  const variableAccessID = `environment-access-${crypto.randomUUID()}`;
-  const filtersID = `environment-filters-${crypto.randomUUID()}`;
+  const uid = createUniqueId();
+  const [importID, variableAccessID, filtersID] = [
+    `environment-import-${uid}`,
+    `environment-access-${uid}`,
+    `environment-filters-${uid}`,
+  ];
   let menuHandle: EnvironmentActionsMenuHandle | undefined;
   let importButton: HTMLButtonElement | undefined;
   let generation = 0;
@@ -84,7 +92,7 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
     : "";
   let lastSyncedView: EnvironmentSettingsView | undefined = initialView;
 
-  onCleanup(() => {
+  onSettled(() => () => {
     generation += 1;
   });
 
@@ -127,9 +135,8 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
       preview.kind !== "open" ||
       preview.result.kind !== "preview" ||
       !preview.result.entries.length
-    ) {
+    )
       return false;
-    }
     const entries = preview.result.entries;
     setVariables((items) => mergeImportedVariables(items, entries));
     saveAction.setNotice(t("settingsCore.envQuickPastedNotice", { count: entries.length }));
@@ -174,7 +181,7 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
     };
     await saveAction.run(
       async () => {
-        const saved = await serverCall(saveEnvironment({ data: [props.projectID, scope, input] }));
+        const saved = await saveEnvironment({ data: [props.projectID, scope, input] });
         if (isCurrent()) publish(saved);
         return saved;
       },
@@ -182,7 +189,7 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
         isCurrent,
         notice: t("settingsCore.envSaveNotice"),
         onError: () => {
-          void serverCall(getEnvironment({ data: [props.projectID, scope] }))
+          void getEnvironment({ data: [props.projectID, scope] })
             .then((latest) => {
               if (isCurrent()) query.mutate(latest);
             })
@@ -233,9 +240,8 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
         }
         return;
       }
-      const scopeChanged = lastSyncedScope !== scopeKey;
       const hasDraftEdits =
-        !scopeChanged &&
+        lastSyncedScope === scopeKey &&
         (untrack(saveAction.busy) ||
           untrack(editor).kind === "editing" ||
           isEnvironmentDirty(untrack(variables), lastSyncedView));
@@ -307,7 +313,12 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
       >
         {(current) => (
           <>
-            <EnvironmentStatusNotices current={current()} />
+            <Show when={!current().canManage}>
+              <p class="model-settings-note my-2!">{t("settingsCore.envReadOnlyNotice")}</p>
+            </Show>
+            <Show when={!current().storeConfigured}>
+              <p role="status">{t("settingsCore.envStoreNotConfigured")}</p>
+            </Show>
             <EnvironmentFilterToolbar
               filtersID={filtersID}
               filters={filters()}
@@ -357,11 +368,18 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
                 onDoneEditing={() => setEditor({ kind: "idle" })}
                 onClearFilters={clearFilters}
               />
-              <EnvironmentSaveBar
-                visible={current().canManage && dirty()}
-                editable={editable()}
-                busy={busy()}
-              />
+              <Show when={current().canManage && dirty()}>
+                <footer class="environment-savebar flex items-center justify-between flex-wrap gap-2">
+                  <span class="model-settings-note m-0">{t("settingsCore.unsavedChanges")}</span>
+                  <button
+                    type="submit"
+                    class="primary-button ms-auto justify-self-start"
+                    disabled={!editable()}
+                  >
+                    {t(busy() ? "common.saving" : "settingsCore.envSaveButton")}
+                  </button>
+                </footer>
+              </Show>
             </form>
           </>
         )}

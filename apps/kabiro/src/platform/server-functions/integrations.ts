@@ -1,149 +1,136 @@
 import { createServerFn } from "@tanstack/solid-start";
-import type { z } from "zod";
-import type { monitoringChange, monitoringSave } from "#domain/monitoring";
+import { z } from "zod";
+import { monitoringChange, monitoringSave } from "#domain/monitoring";
 import {
   repositoryMirrorCommand,
-  type repositoryMirrorCreate,
-  type repositoryMirrorRemove,
+  repositoryMirrorCreate,
+  repositoryMirrorRemove,
 } from "#domain/project";
-import type {
+import {
   libraryCoverInput,
   mcpChoiceInput,
   mcpConnectInput,
   mcpReviewInput,
   mcpSaveInput,
 } from "#domain/skills-and-mcp";
-import type { mcpGrantInput } from "../../integrations/mcp/commands";
-import { idArg, kabiroFreshWrite, kabiroRead, kabiroWrite, noArgs, optUuid, uuid } from "./context";
+import { mcpGrantInput } from "../../integrations/mcp/commands";
+import { freshWriteMiddleware, idArg, noArgs, writeMiddleware, zodArgs } from "./context";
 import { registerSharedReads } from "./shared-reads";
 
 // --- MCP ---
+
+const mcpLibraryArgs = z.tuple([z.uuid().optional()]);
 
 export const getMCPLibrary = createServerFn({
   method: "POST",
   strict: { input: false, output: false },
 })
-  .validator((args: [projectID?: string | undefined]) => args)
-  .handler(async ({ data: [projectID] }) =>
-    kabiroRead((context) => context.mcp.get(context.actorID, optUuid(projectID))),
+  .validator((args: [projectID?: string | undefined]) => mcpLibraryArgs.parse(args ?? []))
+  .handler(({ data: [projectID], context: { kabiro } }) =>
+    kabiro.mcp.get(kabiro.actorID, projectID),
   );
 
 export const saveMCPDefinition = createServerFn({ method: "POST" })
-  .validator((args: [input: z.input<typeof mcpSaveInput>]) => args)
-  .handler(async ({ data: [input] }) =>
-    kabiroWrite((context) => context.mcp.save(context.actorID, input)),
-  );
+  .middleware([writeMiddleware])
+  .validator(zodArgs(mcpSaveInput))
+  .handler(({ data: [input], context: { kabiro } }) => kabiro.mcp.save(kabiro.actorID, input));
 
 export const saveMCPCover = createServerFn({ method: "POST" })
-  .validator((args: [input: z.input<typeof libraryCoverInput>]) => args)
-  .handler(async ({ data: [input] }) =>
-    kabiroWrite((context) => context.mcp.cover(context.actorID, input)),
-  );
+  .middleware([writeMiddleware])
+  .validator(zodArgs(libraryCoverInput))
+  .handler(({ data: [input], context: { kabiro } }) => kabiro.mcp.cover(kabiro.actorID, input));
 
 export const saveMCPChoice = createServerFn({ method: "POST" })
-  .validator((args: [input: z.input<typeof mcpChoiceInput>]) => args)
-  .handler(async ({ data: [input] }) =>
-    kabiroWrite((context) => context.mcp.choose(context.actorID, input)),
-  );
+  .middleware([writeMiddleware])
+  .validator(zodArgs(mcpChoiceInput))
+  .handler(({ data: [input], context: { kabiro } }) => kabiro.mcp.choose(kabiro.actorID, input));
 
 export const connectMCP = createServerFn({ method: "POST" })
-  .validator((args: [id: string, input: z.input<typeof mcpConnectInput>]) => args)
-  .handler(async ({ data: [id, input] }) =>
-    kabiroWrite((context) => context.mcp.connect(context.actorID, uuid(id), input)),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(z.uuid(), mcpConnectInput))
+  .handler(({ data: [id, input], context: { kabiro } }) =>
+    kabiro.mcp.connect(kabiro.actorID, id, input),
   );
 
 export const reviewMCPAccess = createServerFn({ method: "POST" })
-  .validator((args: [id: string, input: z.input<typeof mcpReviewInput>]) => args)
-  .handler(async ({ data: [id, input] }) =>
-    kabiroWrite((context) => context.mcp.review(context.actorID, uuid(id), input)),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(z.uuid(), mcpReviewInput))
+  .handler(({ data: [id, input], context: { kabiro } }) =>
+    kabiro.mcp.review(kabiro.actorID, id, input),
   );
 
 export const grantMCPProject = createServerFn({ method: "POST" })
-  .validator((args: [id: string, input: z.input<typeof mcpGrantInput>]) => args)
-  .handler(async ({ data: [id, input] }) =>
-    kabiroWrite((context) => context.mcp.grant(context.actorID, uuid(id), input)),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(z.uuid(), mcpGrantInput))
+  .handler(({ data: [id, input], context: { kabiro } }) =>
+    kabiro.mcp.grant(kabiro.actorID, id, input),
   );
 
 export const disconnectMCP = createServerFn({ method: "POST" })
+  .middleware([writeMiddleware])
   .validator(idArg)
-  .handler(async ({ data: [id] }) =>
-    kabiroWrite((context) => context.mcp.disconnect(context.actorID, uuid(id))),
-  );
+  .handler(({ data: [id], context: { kabiro } }) => kabiro.mcp.disconnect(kabiro.actorID, id));
 
 // --- Monitoring ---
 
 export const getProjectMonitoring = createServerFn({ method: "POST" })
   .validator(idArg)
-  .handler(async ({ data: [projectID] }) =>
-    kabiroRead((context) => context.monitoring.get(context.actorID, uuid(projectID))),
+  .handler(({ data: [projectID], context: { kabiro } }) =>
+    kabiro.monitoring.get(kabiro.actorID, projectID),
   );
 
 export const saveProjectMonitoring = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string, input: z.input<typeof monitoringSave>]) => args)
-  .handler(async ({ data: [projectID, input] }) =>
-    kabiroWrite((context) => context.monitoring.save(context.actorID, uuid(projectID), input)),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(z.uuid(), monitoringSave))
+  .handler(({ data: [projectID, input], context: { kabiro } }) =>
+    kabiro.monitoring.save(kabiro.actorID, projectID, input),
   );
 
 export const disableProjectMonitoring = createServerFn({ method: "POST" })
-  .validator(
-    (args: [projectID: string, id: string, input: z.input<typeof monitoringChange>]) => args,
-  )
-  .handler(async ({ data: [projectID, id, input] }) =>
-    kabiroWrite((context) =>
-      context.monitoring.disable(context.actorID, uuid(projectID), uuid(id), input),
-    ),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(z.uuid(), z.uuid(), monitoringChange))
+  .handler(({ data: [projectID, id, input], context: { kabiro } }) =>
+    kabiro.monitoring.disable(kabiro.actorID, projectID, id, input),
   );
 
 export const rotateProjectMonitoring = createServerFn({ method: "POST" })
-  .validator(
-    (args: [projectID: string, id: string, input: z.input<typeof monitoringChange>]) => args,
-  )
-  .handler(async ({ data: [projectID, id, input] }) =>
-    kabiroFreshWrite((context) =>
-      context.monitoring.rotate(context.actorID, uuid(projectID), uuid(id), input),
-    ),
+  .middleware([freshWriteMiddleware])
+  .validator(zodArgs(z.uuid(), z.uuid(), monitoringChange))
+  .handler(({ data: [projectID, id, input], context: { kabiro } }) =>
+    kabiro.monitoring.rotate(kabiro.actorID, projectID, id, input),
   );
 
 // --- Repository Mirrors ---
 
 export const getRepositoryMirrorProjects = createServerFn({ method: "POST" })
   .validator(noArgs)
-  .handler(async () =>
-    kabiroRead((context) => context.repositoryMirrors.projects(context.actorID)),
-  );
+  .handler(({ context: { kabiro } }) => kabiro.repositoryMirrors.projects(kabiro.actorID));
 
 export const getRepositoryMirrors = createServerFn({ method: "POST" })
   .validator(idArg)
-  .handler(async ({ data: [projectID] }) =>
-    kabiroRead((context) => context.repositoryMirrors.get(context.actorID, uuid(projectID))),
+  .handler(({ data: [projectID], context: { kabiro } }) =>
+    kabiro.repositoryMirrors.get(kabiro.actorID, projectID),
   );
 
 export const createRepositoryMirror = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string, input: z.input<typeof repositoryMirrorCreate>]) => args)
-  .handler(async ({ data: [projectID, input] }) =>
-    kabiroFreshWrite((context) =>
-      context.repositoryMirrors.create(context.actorID, uuid(projectID), input),
-    ),
+  .middleware([freshWriteMiddleware])
+  .validator(zodArgs(z.uuid(), repositoryMirrorCreate))
+  .handler(({ data: [projectID, input], context: { kabiro } }) =>
+    kabiro.repositoryMirrors.create(kabiro.actorID, projectID, input),
   );
 
 export const removeRepositoryMirror = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string, input: z.input<typeof repositoryMirrorRemove>]) => args)
-  .handler(async ({ data: [projectID, input] }) =>
-    kabiroFreshWrite((context) =>
-      context.repositoryMirrors.remove(context.actorID, uuid(projectID), input),
-    ),
+  .middleware([freshWriteMiddleware])
+  .validator(zodArgs(z.uuid(), repositoryMirrorRemove))
+  .handler(({ data: [projectID, input], context: { kabiro } }) =>
+    kabiro.repositoryMirrors.remove(kabiro.actorID, projectID, input),
   );
 
 export const syncRepositoryMirrors = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string, input: z.input<typeof repositoryMirrorCommand>]) => args)
-  .handler(async ({ data: [projectID, input] }) =>
-    kabiroFreshWrite((context) =>
-      context.repositoryMirrors.sync(
-        context.actorID,
-        uuid(projectID),
-        repositoryMirrorCommand.parse(input).commandID,
-      ),
-    ),
+  .middleware([freshWriteMiddleware])
+  .validator(zodArgs(z.uuid(), repositoryMirrorCommand))
+  .handler(({ data: [projectID, input], context: { kabiro } }) =>
+    kabiro.repositoryMirrors.sync(kabiro.actorID, projectID, input.commandID),
   );
 
 registerSharedReads(

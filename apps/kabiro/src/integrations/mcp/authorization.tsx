@@ -3,12 +3,11 @@ import { defaultDesktopBackgroundKey } from "#domain/interface";
 import { t, tRich } from "../../app/i18n/client";
 import { Checkbox } from "../../app/ui/checkbox";
 import { getMCPAuthorization } from "../../platform/server-functions/platform";
-import { serverCall } from "../../platform/server-functions/result";
 import { kabiroIdentityClient } from "../../shared/auth-client";
 import { plainErrorFor } from "../../shared/command-error";
 
 export function mcpAuthorizationQuery(url: string) {
-  const parsed = new URL(url);
+  const parsed = new URL(url, "https://kabiro.invalid");
   const parameters = parsed.searchParams;
   return parameters.get("client_id")?.startsWith("kabiro-mcp-") && parameters.has("sig")
     ? parsed.search.slice(1)
@@ -16,7 +15,7 @@ export function mcpAuthorizationQuery(url: string) {
 }
 
 export function MCPAuthorization(props: { query: string; userName: string }) {
-  const details = createMemo(() => serverCall(getMCPAuthorization({ data: [props.query] })));
+  const details = createMemo(() => getMCPAuthorization({ data: [props.query] }));
   const [work, setWork] = createSignal(true);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");

@@ -3,6 +3,7 @@ import {
   createContext,
   createEffect,
   createSignal,
+  createUniqueId,
   For,
   onCleanup,
   Show,
@@ -14,15 +15,15 @@ import {
   attachmentIDs,
   attachmentMarkdown,
   attachmentURL,
+  attachmentLimits as defaultAttachmentLimits,
 } from "#domain/conversation";
-import { bootstrapAttachmentLimits } from "../../app/bootstrap/client";
+import type { BootstrapAttachmentLimits } from "../../app/bootstrap/contracts";
 import { formatPlural, t } from "../../app/i18n/client";
 import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { AttachmentPendingProvider } from "../../app/ui/attachment-pending";
 import { Feedback } from "../../app/ui/feedback";
 import { Icon } from "../../app/ui/icon";
 import { getAttachmentMetadata } from "../../platform/server-functions/planning";
-import { serverCall } from "../../platform/server-functions/result";
 import {
   readAttachmentContent,
   restoreAttachmentContent,
@@ -46,9 +47,15 @@ import {
 } from "./mention-text";
 import { bindAttachmentFormEvents, executeAttachmentUpload } from "./upload-runner";
 
+const DEFAULT_ATTACHMENT_LIMITS: BootstrapAttachmentLimits = {
+  ...defaultAttachmentLimits,
+  configured: true,
+};
+
 type AttachmentScopeValue = {
   projectId(): string | undefined;
   identity(): string;
+  limits(): BootstrapAttachmentLimits;
   pending(): boolean;
   begin(): () => void;
   drafts: UploadDraftRegistry;
@@ -59,6 +66,7 @@ const AttachmentScope = createContext<AttachmentScopeValue>();
 export function AttachmentProvider(props: {
   projectId: string | undefined;
   scopeKey?: string;
+  limits?: BootstrapAttachmentLimits | undefined;
   children: JSX.Element;
 }) {
   const [uploads, setUploads] = createSignal(0);
@@ -72,6 +80,7 @@ export function AttachmentProvider(props: {
       value={{
         projectId: () => props.projectId,
         identity: () => props.scopeKey ?? props.projectId ?? "",
+        limits: () => props.limits ?? DEFAULT_ATTACHMENT_LIMITS,
         pending: () => uploads() > 0,
         drafts,
         begin: () => {
@@ -179,7 +188,7 @@ export function AttachmentPicker(props: {
   remove?(id: string): void;
   ref?(handle: AttachmentPickerHandle): void;
 }) {
-  const helpID = `attachment-help-${crypto.randomUUID()}`;
+  const helpID = `attachment-help-${createUniqueId()}`;
   const scope = useOptionalAttachmentScope();
   const project = () => scope?.projectId();
   const drafts = scope?.drafts ?? createUploadDraftRegistry();
@@ -196,7 +205,7 @@ export function AttachmentPicker(props: {
   const ids = () => attachmentIDs(props.content ?? "");
   const uploaded = () => draft().files.filter((file) => ids().includes(file.id));
   const prepared = () => (props.compact ? draft().queued : [...uploaded(), ...draft().queued]);
-  const limits = () => bootstrapAttachmentLimits();
+  const limits = () => scope?.limits() ?? DEFAULT_ATTACHMENT_LIMITS;
   const [dragging, setDragging] = createSignal(false);
 
   const isMessage = () => ["send", "personal", "feedback"].includes(props.privacy ?? "save");
@@ -253,7 +262,7 @@ export function AttachmentPicker(props: {
       key,
       isMessage: isMessage(),
       content: props.content ?? "",
-      limits: bootstrapAttachmentLimits(),
+      limits: limits(),
       drafts,
       beginScopeUpload: scope?.begin,
       prepare: props.prepare,
@@ -291,8 +300,7 @@ export function AttachmentPicker(props: {
     },
     staleCacheKey: ({ id }) => `attachment:meta:${id}`,
     readSource: () => null,
-    fetch: ({ id }, signal) =>
-      serverCall(getAttachmentMetadata({ data: [id], ...(signal ? { signal } : {}) })),
+    fetch: ({ id }, signal) => getAttachmentMetadata({ data: [id], ...(signal ? { signal } : {}) }),
     fallbackError: "unavailable",
     onSuccess: (file, { key, id }) => {
       const current = drafts.get(key);
@@ -330,7 +338,7 @@ export function AttachmentPicker(props: {
 
   return (
     <div
-      class={`attachment-insert flex flex-wrap items-center gap-2 text-ink min-w-0 font-sans text-sm font-normal leading-[var(--leading-label)] normal-case tracking-normal [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:[stroke-width:1.7] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round] [&_small]:text-sm [&_small]:font-normal [&_small]:normal-case [&_small]:tracking-normal [&_small]:leading-[var(--leading-label)] ${props.horizontal ? "attachment-insert-strip p-0" : "py-2"}${props.compact ? " attachment-insert-compact has-[>input:only-child]:p-0 [&:has(>.attachment-toolbar:empty):not(:has(.attachment-files,.inline-error,.attachment-transfer-list,.attachment-drop-hint))]:p-0" : ""}${dragging() ? " attachment-insert-drop" : ""}`}
+      class={`attachment-insert flex flex-wrap items-center gap-2 text-ink min-w-0 font-sans text-sm font-normal leading-[var(--leading-label)] normal-case tracking-normal [&_small]:text-sm [&_small]:font-normal [&_small]:normal-case [&_small]:tracking-normal [&_small]:leading-[var(--leading-label)] ${props.horizontal ? "attachment-insert-strip p-0" : "py-2"}${props.compact ? " attachment-insert-compact has-[>input:only-child]:p-0 [&:has(>.attachment-toolbar:empty):not(:has(.attachment-files,.inline-error,.attachment-transfer-list,.attachment-drop-hint))]:p-0" : ""}${dragging() ? " attachment-insert-drop" : ""}`}
       ref={(element) => {
         rootEl = element;
         queueMicrotask(() => {

@@ -93,7 +93,50 @@ export function runtimePreparationCopy(value: KabiroRuntimeState | undefined) {
   return "Environment stopped. Start it when you need a terminal or preview.";
 }
 
-const POLL_INITIAL_MS = 500;
+export interface ReconnectTimer {
+  schedule(callback: () => void): number | null;
+  cancel(): void;
+  reset(): void;
+  readonly pending: boolean;
+}
+
+export function createReconnectTimer(options: {
+  baseMs: number;
+  maxMs: number;
+  maxAttempts?: number;
+}): ReconnectTimer {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let attempts = 0;
+  const cancel = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+  return {
+    get pending() {
+      return timer !== undefined;
+    },
+    cancel,
+    reset() {
+      cancel();
+      attempts = 0;
+    },
+    schedule(callback: () => void) {
+      if (options.maxAttempts !== undefined && attempts >= options.maxAttempts) return null;
+      cancel();
+      const delay = Math.min(options.baseMs * 2 ** Math.min(attempts, 10), options.maxMs);
+      attempts += 1;
+      timer = setTimeout(() => {
+        timer = undefined;
+        callback();
+      }, delay);
+      return delay;
+    },
+  };
+}
+
+const POLL_INITIAL_MS = 1_000;
 const POLL_MAX_MS = 5_000;
 const POLL_DEADLINE_MS = 300_000;
 const PAUSE_UNCONFIRMED_MESSAGE =
@@ -108,6 +151,7 @@ export class KabiroRuntimeContext {
   #writable = false;
   #lastActivity = -Infinity;
   #preparationFailure: string | undefined;
+  #wakeWait: (() => void) | undefined;
   constructor(
     private readonly href: () => string = () => window.location.href,
     private readonly fetcher: (
@@ -170,6 +214,10 @@ export class KabiroRuntimeContext {
     }
   }
   async observe() {
+    if (this.#wakeWait) {
+      this.#wakeWait();
+      return;
+    }
     const current = this.#value;
     const signal = this.#cancel?.signal;
     if (!current || !signal || signal.aborted || this.#observing || !runtimeSettled(current))
@@ -205,7 +253,8 @@ export class KabiroRuntimeContext {
     });
     try {
       await this.#request(current.workspaceID, selection, signal, true);
-      if (!signal.aborted) await this.#read(current.workspaceID, selection, signal);
+      if (!signal.aborted && !runtimeSettled(this.#value))
+        await this.#read(current.workspaceID, selection, signal);
     } catch (cause) {
       if (!signal.aborted && selection === this.#selection)
         this.#preparationFailure =
@@ -262,7 +311,6 @@ export class KabiroRuntimeContext {
     try {
       const deadline = Date.now() + POLL_DEADLINE_MS;
       let delayMS = POLL_INITIAL_MS;
-      let lastState = this.#value?.state;
       while (!signal.aborted && selection === this.#selection) {
         await this.#request(workspaceID, selection, signal);
         if (runtimeSettled(this.#value)) return;
@@ -270,11 +318,6 @@ export class KabiroRuntimeContext {
           throw new Error(
             "Compute status is not yet confirmed. Reopen this Workspace to check its progress.",
           );
-        const currentState = this.#value?.state;
-        if (currentState !== lastState) {
-          lastState = currentState;
-          delayMS = POLL_INITIAL_MS;
-        }
         await this.#wait(delayMS, signal);
         delayMS = Math.min(delayMS * 2, POLL_MAX_MS);
       }
@@ -288,15 +331,17 @@ export class KabiroRuntimeContext {
         reject(signal.reason);
         return;
       }
-      const abort = () => {
+      const finish = (cb: () => void) => {
         clearTimeout(timer);
-        reject(signal.reason);
+        signal.removeEventListener("abort", onAbort);
+        if (this.#wakeWait === onWake) this.#wakeWait = undefined;
+        cb();
       };
-      const timer = setTimeout(() => {
-        signal.removeEventListener("abort", abort);
-        resolve();
-      }, ms);
-      signal.addEventListener("abort", abort, { once: true });
+      const onAbort = () => finish(() => reject(signal.reason));
+      const onWake = () => finish(resolve);
+      const timer = setTimeout(onWake, ms);
+      this.#wakeWait = onWake;
+      signal.addEventListener("abort", onAbort, { once: true });
     });
   }
   async #request(workspaceID: string, selection: number, signal: AbortSignal, prepare = false) {

@@ -20,7 +20,6 @@ import {
   saveTicketTechnicalDesign,
   trashTicket,
 } from "../../platform/server-functions/planning";
-import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
 import type { createAssistantPresentation } from "./assistant-presentation";
@@ -56,53 +55,11 @@ export interface TicketCommandsDependencies {
   onAutoTechnicalPlanning?: (() => Promise<void>) | undefined;
 }
 
-function forwardFlat<T extends object>(
-  raw: Record<string, unknown>,
-  aliases: Readonly<Record<string, string>> = {},
-): T {
-  return new Proxy({} as T, {
-    get(_target, key) {
-      if (typeof key !== "string") return undefined;
-      const sourceKey = aliases[key] ?? key;
-      return sourceKey in raw ? raw[sourceKey] : undefined;
-    },
-  });
-}
-
-function normalizeTicketDeps(rawDeps: TicketCommandsDependencies): TicketCommandsDependencies {
-  if ("core" in rawDeps) return rawDeps;
-  const raw = rawDeps as unknown as Record<string, unknown>;
-  const flat = <T extends object>() => forwardFlat<T>(raw);
-  return {
-    core: {
-      signals: flat(),
-      board: flat(),
-      planning: flat(),
-      permissions: flat(),
-      windowState: flat(),
-      mutate: (...args) => (raw["mutate"] as DesktopCore["mutate"])(...args),
-    },
-    agentState: flat(),
-    presentation: flat(),
-    workspaceActions: flat(),
-    reads: flat(),
-    openTicketThread:
-      "openTicketThread" in raw
-        ? (raw["openTicketThread"] as TicketCommandsDependencies["openTicketThread"])
-        : undefined,
-    onAutoTechnicalPlanning:
-      "onAutoTechnicalPlanning" in raw
-        ? (raw["onAutoTechnicalPlanning"] as TicketCommandsDependencies["onAutoTechnicalPlanning"])
-        : undefined,
-  };
-}
-
-export function createTicketCommands(rawDependencies: TicketCommandsDependencies) {
-  const dependencies = normalizeTicketDeps(rawDependencies);
+export function createTicketCommands(dependencies: TicketCommandsDependencies) {
   const { signals, board, planning, permissions, windowState, mutate } = dependencies.core;
   const { agentState, presentation, workspaceActions, reads } = dependencies;
 
-  async function runIdempotentCommand<T>(
+  async function runIdempotent<T>(
     scope: string,
     input: unknown,
     execute: (commandId: string) => Promise<T>,
@@ -117,7 +74,7 @@ export function createTicketCommands(rawDependencies: TicketCommandsDependencies
     changeID: string,
     execute: () => Promise<DeliveryView>,
     refreshLifecycle = false,
-  ): Promise<void> {
+  ) {
     await mutate(async () => {
       const value = await execute();
       if (presentation.selectedChange()?.id === changeID) signals.setDelivery(value);
@@ -127,17 +84,14 @@ export function createTicketCommands(rawDependencies: TicketCommandsDependencies
 
   async function saveTicketDocument(input: TicketDraft, ticketID: string) {
     const current = signals.detail();
-    const revision = presentation.latestRevision();
     const owned = current?.ticket.id === ticketID ? current : undefined;
     const expectedVersion = input.expectedVersion ?? owned?.ticket.version;
-    // A disposed editor can never borrow the selected Ticket's revision base.
     if (
       expectedVersion === undefined ||
       (!owned &&
         (input.expectedDocumentId === undefined || input.requirementRevisionId === undefined))
     )
       return undefined;
-    const scope = `document:${ticketID}`;
     const payload = {
       expectedVersion,
       expectedDocumentId:
@@ -146,7 +100,7 @@ export function createTicketCommands(rawDependencies: TicketCommandsDependencies
           : input.expectedDocumentId,
       requirementRevisionId:
         input.requirementRevisionId === undefined
-          ? (revision?.id ?? null)
+          ? (presentation.latestRevision()?.id ?? null)
           : input.requirementRevisionId,
       title: input.title,
       description: input.description,
@@ -154,11 +108,9 @@ export function createTicketCommands(rawDependencies: TicketCommandsDependencies
     };
     const result = await mutate(
       async () => {
-        const saved = await runIdempotentCommand(scope, payload, (commandId) =>
-          serverCall(saveTicket({ data: [ticketID, { commandId, ...payload }] })),
+        const saved = await runIdempotent(`document:${ticketID}`, payload, (commandId) =>
+          saveTicket({ data: [ticketID, { commandId, ...payload }] }),
         );
-        // A competing read may supersede this refresh. The write's exact base
-        // comes from its acknowledgement, never whichever projection arrives first.
         await reads.refreshTicketDetail(ticketID).catch(() => undefined);
         return saved;
       },
@@ -182,11 +134,8 @@ export function createTicketCommands(rawDependencies: TicketCommandsDependencies
         description: draft.description,
         requirement: draft.requirement,
       };
-      const saved = await runIdempotentCommand(
-        `confirm:${current.ticket.id}`,
-        payload,
-        (commandId) =>
-          serverCall(saveTicket({ data: [current.ticket.id, { commandId, ...payload }] })),
+      const saved = await runIdempotent(`confirm:${current.ticket.id}`, payload, (commandId) =>
+        saveTicket({ data: [current.ticket.id, { commandId, ...payload }] }),
       );
       await reads.refreshTicketDetail(current.ticket.id).catch(() => undefined);
       if (proposal.fullPlanning) {
@@ -210,23 +159,16 @@ export function createTicketCommands(rawDependencies: TicketCommandsDependencies
     let failure: string | undefined;
     const result = await mutate(async () => {
       const payload = { expectedRevisionId: revisionID, content };
-      await runIdempotentCommand(
-        `technical-design:${current.ticket.id}`,
-        payload,
-        async (commandId) => {
-          try {
-            await serverCall(
-              saveTicketTechnicalDesign({ data: [current.ticket.id, { commandId, ...payload }] }),
-            );
-          } catch (cause) {
-            if (cause instanceof Error) failure = cause.message;
-            throw cause;
-          }
-        },
-      );
+      await runIdempotent(`technical-design:${current.ticket.id}`, payload, async (commandId) => {
+        try {
+          await saveTicketTechnicalDesign({ data: [current.ticket.id, { commandId, ...payload }] });
+        } catch (cause) {
+          if (cause instanceof Error) failure = cause.message;
+          throw cause;
+        }
+      });
       await reads.refreshTicketDetail(current.ticket.id);
     });
-    // The editor shows the reason beside the draft, where the person fixes it.
     if (!result.ok && failure) throw new Error(failure);
     return result.ok;
   }
@@ -235,15 +177,14 @@ export function createTicketCommands(rawDependencies: TicketCommandsDependencies
     const projectID = signals.selectedProjectID();
     if (!projectID) return false;
     const result = await mutate(async () => {
-      const value = await runIdempotentCommand(`epic-confirm:${entryID}`, proposal, (commandId) =>
-        serverCall(confirmEpicProposal({ data: [projectID, entryID, { commandId, proposal }] })),
+      const value = await runIdempotent(`epic-confirm:${entryID}`, proposal, (commandId) =>
+        confirmEpicProposal({ data: [projectID, entryID, { commandId, proposal }] }),
       );
       if (signals.selectedProjectID() !== projectID) return;
       planning.setSelectedEpicID(value.epicId);
       windowState.setAgentOpen(false);
       workspaceActions.closeWorkspaceTab(`epic-proposal:${entryID}`);
-      const first = value.ticketIds[0];
-      if (first) workspaceActions.selectTicket(first, false, false);
+      if (value.ticketIds[0]) workspaceActions.selectTicket(value.ticketIds[0], false, false);
       await reads.refreshServerState();
     });
     return result.ok;
@@ -256,17 +197,16 @@ export function createTicketCommands(rawDependencies: TicketCommandsDependencies
     const projectID = signals.selectedProjectID();
     const stillSelected = () =>
       signals.selectedProjectID() === projectID && signals.selectedTicketID() === current.ticket.id;
-    const scope = `follow-up:${current.ticket.id}`;
     const input = {
       requirementRevisionId: revision.id,
       expectedDocumentId: current.documentRevisions[0]?.id ?? null,
     };
     await mutate(async () => {
-      const result = await runIdempotentCommand(scope, input, (commandId) =>
-        serverCall(createTicketFollowUp({ data: [current.ticket.id, { commandId, ...input }] })),
+      const result = await runIdempotent(`follow-up:${current.ticket.id}`, input, (commandId) =>
+        createTicketFollowUp({ data: [current.ticket.id, { commandId, ...input }] }),
       );
       if (!stillSelected()) return;
-      const next = await serverCall(getTicketDetail({ data: [result.ticketId] }));
+      const next = await getTicketDetail({ data: [result.ticketId] });
       if (!stillSelected()) return;
       signals.setSelectedTicketID(result.ticketId);
       signals.setDetail(next);
@@ -286,9 +226,8 @@ export function createTicketCommands(rawDependencies: TicketCommandsDependencies
         : board.ticketList().find((item) => item.id === ticketID);
     if (action === "restore" && !ticket) return;
     await mutate(async () => {
-      if (action === "restore" && ticket)
-        await serverCall(restoreTicket({ data: [ticketID, ticket.version] }));
-      else await serverCall(trashTicket({ data: [ticketID] }));
+      if (action === "restore" && ticket) await restoreTicket({ data: [ticketID, ticket.version] });
+      else await trashTicket({ data: [ticketID] });
       await reads.refreshServerState();
     });
   }
@@ -298,34 +237,46 @@ export function createTicketCommands(rawDependencies: TicketCommandsDependencies
     const ticket = signals.detail()?.ticket;
     if (!projectID || !ticket || !permissions.canDevelopProject() || presentation.selectedChange())
       return;
-    const previous = signals.implementationPreparation();
-    const previousReasoning =
-      previous?.projectID === projectID &&
-      previous.ticketID === ticket.id &&
-      previous.revisionID === revisionID
-        ? previous.reasoning
+    const prev = signals.implementationPreparation();
+    const prevReasoning =
+      prev?.projectID === projectID && prev.ticketID === ticket.id && prev.revisionID === revisionID
+        ? prev.reasoning
         : undefined;
-    const reasoning =
-      agentState.readCodingReasoning?.(`implement:${ticket.id}`, revisionID) ?? previousReasoning;
     signals.setImplementationPreparation({
       projectID,
       ticketID: ticket.id,
       revisionID,
-      reasoning,
+      reasoning:
+        agentState.readCodingReasoning?.(`implement:${ticket.id}`, revisionID) ?? prevReasoning,
       failure: undefined,
     });
   }
 
-  async function focusTicketCodingThread(projectID: string, ticketID: string) {
-    if (signals.selectedProjectID() !== projectID || signals.selectedTicketID() !== ticketID)
-      return;
-    if (dependencies.openTicketThread) {
-      await dependencies.openTicketThread(ticketID);
-      return;
+  async function focusImplementedTicketThread(
+    projectID: string,
+    ticketID: string,
+    prepared: ReturnType<typeof presentation.preparingImplementation>,
+  ) {
+    if (signals.selectedProjectID() === projectID && signals.selectedTicketID() === ticketID) {
+      if (dependencies.openTicketThread) {
+        await dependencies.openTicketThread(ticketID);
+      } else {
+        signals.setChatTarget({ kind: "ticket", ticketID });
+        windowState.setAgentOpen(true);
+        await reads.refreshConversation(projectID, ticketID).catch(() => undefined);
+      }
     }
-    signals.setChatTarget({ kind: "ticket", ticketID });
-    windowState.setAgentOpen(true);
-    await reads.refreshConversation(projectID, ticketID).catch(() => undefined);
+    if (
+      prepared &&
+      signals.implementationPreparation() === prepared &&
+      signals.selectedProjectID() === projectID &&
+      signals.selectedTicketID() === ticketID &&
+      signals.assistantTicketID() === ticketID
+    ) {
+      signals.setImplementationPreparation(undefined);
+      const change = board.changeFor(ticketID);
+      if (change) signals.setCorrectionTarget(change.id);
+    }
   }
 
   async function implementTicket(revisionID: string, codingReasoning?: CodingReasoning) {
@@ -346,25 +297,21 @@ export function createTicketCommands(rawDependencies: TicketCommandsDependencies
       );
       agentState.rememberCodingReasoning?.(scope, codingReasoning, revisionID);
       try {
-        await serverCall(
-          requestImplementation({
-            data: [ticket.id, { commandId, revisionId: revisionID, ...options }],
-          }),
-        );
+        await requestImplementation({
+          data: [ticket.id, { commandId, revisionId: revisionID, ...options }],
+        });
       } catch (cause) {
         if (!prepared) throw cause;
-        signals.setImplementationPreparation((current) =>
-          current?.projectID === projectID &&
-          current.ticketID === ticket.id &&
-          current.revisionID === revisionID
-            ? {
-                ...current,
-                failure:
-                  cause instanceof Error
-                    ? plainErrorMessage(cause.message)
-                    : t("desktop.errImplementationResponseUnavailable"),
-              }
-            : current,
+        const failure =
+          cause instanceof Error
+            ? plainErrorMessage(cause.message)
+            : t("desktop.errImplementationResponseUnavailable");
+        signals.setImplementationPreparation((cur) =>
+          cur?.projectID === projectID &&
+          cur.ticketID === ticket.id &&
+          cur.revisionID === revisionID
+            ? { ...cur, failure }
+            : cur,
         );
         return;
       }
@@ -373,87 +320,12 @@ export function createTicketCommands(rawDependencies: TicketCommandsDependencies
         reads.refreshLifecycleState(),
         reads.refreshTicketDetail(ticket.id).catch(() => undefined),
       ]);
-      await focusTicketCodingThread(projectID, ticket.id);
-      if (
-        prepared &&
-        signals.implementationPreparation() === prepared &&
-        signals.selectedProjectID() === projectID &&
-        signals.selectedTicketID() === ticket.id &&
-        signals.assistantTicketID() === ticket.id
-      ) {
-        signals.setImplementationPreparation(undefined);
-        const change = board.changeFor(ticket.id);
-        if (change) signals.setCorrectionTarget(change.id);
-      }
+      await focusImplementedTicketThread(projectID, ticket.id, prepared);
     });
   }
 
-  function approveDelivery(changeID: string) {
-    return runDeliveryMutation(
-      changeID,
-      () => serverCall(requestDeliveryApproval({ data: [changeID] })),
-      true,
-    );
-  }
-
-  async function retryReview(changeID: string, explicitReviewID?: string) {
-    const reviewId =
-      explicitReviewID ??
-      (presentation.selectedChange()?.id === changeID ? signals.delivery()?.reviewId : undefined);
-    if (!reviewId) return;
-    const scope = agentState.agentCommandScope("retry-review", changeID);
-    await runDeliveryMutation(changeID, () =>
-      runIdempotentCommand(scope, { changeID, reviewId }, (commandId) =>
-        serverCall(retryCandidateReview({ data: [changeID, { commandId, reviewId }] })),
-      ),
-    );
-  }
-
-  async function retryPromotion(changeID: string) {
-    const target = presentation.selectedChange()?.id === changeID ? signals.delivery() : undefined;
-    const promotionId = target?.promotionId;
-    if (!promotionId) return;
-    const scope = agentState.agentCommandScope("retry-promotion", changeID);
-    await runDeliveryMutation(
-      changeID,
-      () =>
-        runIdempotentCommand(scope, { changeID, promotionId }, async (commandId) => {
-          // Use the failed replacement's normal cleanup owner, never the Coding
-          // Workspace. The retry still requires the server's confirmed cleanup.
-          if (
-            target?.mergeState === "succeeded" &&
-            target?.promotionState === "failed" &&
-            target.replacementRuntimeAttemptId &&
-            ["failed", "stopped", "stopping"].includes(target.replacementRuntimeState ?? "")
-          )
-            await serverCall(stopRuntimeAttempt({ data: [target.replacementRuntimeAttemptId] }));
-          return serverCall(
-            retryStagingPromotion({ data: [changeID, { commandId, promotionId }] }),
-          );
-        }),
-      true,
-    );
-  }
-
-  async function resumeChecks(changeID: string) {
-    const target = presentation.selectedChange()?.id === changeID ? signals.delivery() : undefined;
-    const verificationId = target?.verificationId;
-    const stopId = target?.checksStopId;
-    const runtimeAttemptId = target?.checksRetryAttemptId;
-    if (!verificationId || (!stopId && !runtimeAttemptId)) return;
-    const input = stopId
-      ? { verificationId, stopId }
-      : runtimeAttemptId
-        ? { verificationId, runtimeAttemptId }
-        : undefined;
-    if (!input) return;
-    const scope = `${stopId ? "checks-resume" : "checks-bootstrap-retry"}:${changeID}`;
-    await runDeliveryMutation(changeID, () =>
-      runIdempotentCommand(scope, input, (commandId) =>
-        serverCall(resumeVerification({ data: [changeID, { commandId, ...input }] })),
-      ),
-    );
-  }
+  const deliveryFor = (changeID: string) =>
+    presentation.selectedChange()?.id === changeID ? signals.delivery() : undefined;
 
   return {
     saveTicketDocument,
@@ -464,9 +336,63 @@ export function createTicketCommands(rawDependencies: TicketCommandsDependencies
     ticketTrashCommand,
     openCodingOptions,
     implementTicket,
-    approveDelivery,
-    retryReview,
-    retryPromotion,
-    resumeChecks,
+    approveDelivery: (changeID: string) =>
+      runDeliveryMutation(changeID, () => requestDeliveryApproval({ data: [changeID] }), true),
+    async retryReview(changeID: string, explicitReviewID?: string) {
+      const reviewId = explicitReviewID ?? deliveryFor(changeID)?.reviewId;
+      if (!reviewId) return;
+      await runDeliveryMutation(changeID, () =>
+        runIdempotent(
+          agentState.agentCommandScope("retry-review", changeID),
+          { changeID, reviewId },
+          (commandId) => retryCandidateReview({ data: [changeID, { commandId, reviewId }] }),
+        ),
+      );
+    },
+    async retryPromotion(changeID: string) {
+      const target = deliveryFor(changeID);
+      const promotionId = target?.promotionId;
+      if (!promotionId) return;
+      await runDeliveryMutation(
+        changeID,
+        () =>
+          runIdempotent(
+            agentState.agentCommandScope("retry-promotion", changeID),
+            { changeID, promotionId },
+            async (commandId) => {
+              if (
+                target?.mergeState === "succeeded" &&
+                target?.promotionState === "failed" &&
+                target.replacementRuntimeAttemptId &&
+                ["failed", "stopped", "stopping"].includes(target.replacementRuntimeState ?? "")
+              ) {
+                await stopRuntimeAttempt({ data: [target.replacementRuntimeAttemptId] });
+              }
+              return retryStagingPromotion({ data: [changeID, { commandId, promotionId }] });
+            },
+          ),
+        true,
+      );
+    },
+    async resumeChecks(changeID: string) {
+      const target = deliveryFor(changeID);
+      const verificationId = target?.verificationId;
+      const stopId = target?.checksStopId;
+      const runtimeAttemptId = target?.checksRetryAttemptId;
+      if (!verificationId) return;
+      const input = stopId
+        ? { verificationId, stopId }
+        : runtimeAttemptId
+          ? { verificationId, runtimeAttemptId }
+          : undefined;
+      if (!input) return;
+      await runDeliveryMutation(changeID, () =>
+        runIdempotent(
+          `${stopId ? "checks-resume" : "checks-bootstrap-retry"}:${changeID}`,
+          input,
+          (commandId) => resumeVerification({ data: [changeID, { commandId, ...input }] }),
+        ),
+      );
+    },
   };
 }

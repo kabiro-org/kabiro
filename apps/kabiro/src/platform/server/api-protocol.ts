@@ -1,7 +1,13 @@
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import { installationInMaintenance } from "../installation/maintenance";
 import type { KabiroApplication } from "./application";
-import { json, kabiroRequestURL, protocolFailure, sameKabiroOrigin } from "./http";
+import {
+  json,
+  kabiroRequestURL,
+  maintenanceUnavailableResponse,
+  protocolFailure,
+  requireKabiroOrigin,
+} from "./http";
 
 type ApiServices = Pick<
   KabiroApplication,
@@ -49,17 +55,15 @@ async function isBlockedByMaintenance(
   return installationInMaintenance(services.database);
 }
 
-async function handleWellKnownDiscovery(
-  services: ApiServices,
-  request: Request,
-  url: URL,
-): Promise<Response | undefined> {
-  if (request.method !== "GET") return undefined;
-  if (url.pathname === "/api/auth/.well-known/openid-configuration") {
-    return json(await services.kabiroAuth.discovery());
-  }
-  return undefined;
-}
+const redirectResponse = (location: string) =>
+  new Response(null, {
+    status: 302,
+    headers: {
+      location,
+      "cache-control": "private, no-store",
+      "referrer-policy": "no-referrer",
+    },
+  });
 
 async function handlePublicApiRoute(
   services: ApiServices,
@@ -68,10 +72,9 @@ async function handlePublicApiRoute(
 ): Promise<Response | undefined> {
   const sourceEvent = url.pathname.match(WIKI_SOURCE_EVENT_PATTERN);
   if (sourceEvent?.[1]) return await services.wikiSourceUpdates.receive(request, sourceEvent[1]);
-
-  const discovery = await handleWellKnownDiscovery(services, request, url);
-  if (discovery) return discovery;
-
+  if (request.method === "GET" && url.pathname === "/api/auth/.well-known/openid-configuration") {
+    return json(await services.kabiroAuth.discovery());
+  }
   if (url.pathname.startsWith("/api/auth/")) return services.kabiroAuth.handler(request);
   if (url.pathname === "/api/mcp") return services.externalMCP(request);
   if (url.pathname.startsWith("/api/workspace-transfers/")) {
@@ -91,22 +94,14 @@ async function handleDeveloperIdeAccess(
   }
   const themeParam = url.searchParams.get("theme");
   const theme = themeParam === "dark" || themeParam === "light" ? themeParam : undefined;
-  return new Response(null, {
-    status: 302,
-    headers: {
-      location: (
-        await developerIDEEdge.issue(
-          session.user.id,
-          session.session.id,
-          url.searchParams.get("embed") === "1",
-          workspaceID,
-          theme,
-        )
-      ).toString(),
-      "cache-control": "private, no-store",
-      "referrer-policy": "no-referrer",
-    },
-  });
+  const location = await developerIDEEdge.issue(
+    session.user.id,
+    session.session.id,
+    url.searchParams.get("embed") === "1",
+    workspaceID,
+    theme,
+  );
+  return redirectResponse(location.toString());
 }
 
 async function handleRuntimeAccess(
@@ -146,14 +141,7 @@ async function handleRuntimeAccess(
   // the same customer path in the browser as the upstream server sees.
   destination.pathname = destination.pathname.slice(`/runtime/${attemptID}/${route}`.length) || "/";
   destination.searchParams.set("kabiro-grant", token);
-  return new Response(null, {
-    status: 302,
-    headers: {
-      location: destination.toString(),
-      "cache-control": "private, no-store",
-      "referrer-policy": "no-referrer",
-    },
-  });
+  return redirectResponse(destination.toString());
 }
 
 async function handleAuthenticatedApiRoute(
@@ -192,25 +180,15 @@ export function createApiProtocol(services: ApiServices) {
     try {
       const url = kabiroRequestURL(request, services.kabiroOrigin);
       if (await isBlockedByMaintenance(services, request, url)) {
-        return json(
-          {
-            error:
-              "Kabiro is being updated. Your saved work is retained. Try again after maintenance.",
-          },
-          503,
-          { "retry-after": "30" },
-        );
+        return maintenanceUnavailableResponse();
       }
 
       const publicResponse = await handlePublicApiRoute(services, request, url);
       if (publicResponse) return publicResponse;
 
-      if (
-        url.pathname.startsWith("/api/") &&
-        !READ_ONLY_METHODS.has(request.method) &&
-        !sameKabiroOrigin(request, services.kabiroOrigin)
-      ) {
-        return json({ error: "Kabiro command origin is invalid" }, 403);
+      if (url.pathname.startsWith("/api/") && !READ_ONLY_METHODS.has(request.method)) {
+        const invalidOrigin = requireKabiroOrigin(request, services.kabiroOrigin);
+        if (invalidOrigin) return invalidOrigin;
       }
       if (url.pathname.startsWith("/api/attachments/")) {
         const session = await services.requireSession(request);

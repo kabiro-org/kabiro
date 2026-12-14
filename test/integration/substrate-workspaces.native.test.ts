@@ -23,7 +23,7 @@ import { startKabiroTransport } from "../../apps/kabiro/src/platform/server/tran
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { ownedMCPAuthorization, ownedMCPAuthProvider } from "../fixtures/auth-providers";
 import { nativeGitHTTP } from "../fixtures/forge";
-import { withMockHttpServer } from "../fixtures/integration-helpers";
+import { signInCookie, uid, withMockHttpServer } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
 import {
   configuredRuntimeProjectFiles,
@@ -40,22 +40,8 @@ import {
 } from "../fixtures/starter";
 import { substrateTestTransport } from "../fixtures/substrate";
 
-const uid = () => crypto.randomUUID();
 const b64 = (text: string) => Buffer.from(text).toString("base64");
 const fromB64 = (encoded: string) => Buffer.from(encoded, "base64").toString();
-
-async function signInCookie(base: string, email: string, password: string) {
-  const res = await fetch(`${base}/api/auth/sign-in/email`, {
-    method: "POST",
-    headers: { origin: base, "content-type": "application/json" },
-    body: JSON.stringify({ email, password }),
-  });
-  expect(res.ok).toBe(true);
-  return res.headers
-    .getSetCookie()
-    .map((c) => c.split(";")[0])
-    .join("; ");
-}
 
 const liveSchema = z.object({
   owner: z.string().regex(/^subadapter-[a-f0-9]+$/),
@@ -90,6 +76,7 @@ test("fresh Workspace through authenticated KabiroApplication command: native pr
     throw new Error("Native Workspace qualification requires Linux UID/GID 1000");
   if (live.context !== `kind-${live.owner}`)
     throw new Error("Native Workspace fixture context ownership mismatch");
+
   const owner = await ownedPostgresServer();
   const target = await ownedTestDatabase(owner.identity, uid());
   const previous = { ...process.env };
@@ -199,6 +186,7 @@ process.exit(exit);
   });
   delete process.env["KABIRO_SUBSTRATE_OWNED_CONFIGURATION"];
   delete process.env["KABIRO_FORGEJO_ADMIN_TOKEN"];
+
   const database = createDatabase();
   const sql = database.client;
   let application: Awaited<ReturnType<typeof createKabiroApplication>> | undefined;
@@ -219,10 +207,13 @@ process.exit(exit);
       const backend = createConnection({ host: "127.0.0.1", port });
       socket.pipe(backend);
       backend.pipe(socket);
-      socket.on("error", () => backend.destroy());
-      backend.on("error", () => socket.destroy());
-      socket.on("close", () => backend.destroy());
-      backend.on("close", () => socket.destroy());
+      for (const [a, b] of [
+        [socket, backend],
+        [backend, socket],
+      ] as const) {
+        a.on("error", () => b.destroy());
+        a.on("close", () => b.destroy());
+      }
     },
   );
   try {
@@ -274,6 +265,7 @@ process.exit(exit);
         `${live.directory}/relay/connection.sock`,
         address.port,
       );
+
     const developer = await app.kabiroAuth.createManagedUser({
       name: "Native Developer",
       email: "native-developer@kabiro.local",
@@ -286,6 +278,7 @@ process.exit(exit);
       atespace: `fa-${attemptID.replaceAll("-", "")}`,
       name: `runtime-${attemptID.replaceAll("-", "")}`,
     };
+
     const repository = `${live.directory}/project-${projectID}`;
     await Bun.$`mkdir -p ${repository}/.kabiro`.quiet();
     await writeFile(
@@ -337,6 +330,7 @@ process.exit(exit);
       await tx`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${projectID},${userID},'developer',${userID})`;
     });
     expect(await sql`SELECT id FROM kabiro.development_workspace`).toHaveLength(0);
+
     const cookie = await signInCookie(
       base,
       "native-developer@kabiro.local",
@@ -370,15 +364,17 @@ process.exit(exit);
       target = workspaceID,
       asCookie = cookie,
     ) => source("write", { path, content: b64(text), ...extra }, undefined, target, asCookie);
+
     expect(
       await serverCall(callKabiroFunction(base, "ensurePersonalSource", [projectID], { cookie })),
     ).toMatchObject({ workspaceID, state: "ready" });
-    expect(await sql`SELECT id FROM kabiro.development_workspace`).toHaveLength(1);
-    expect(await sql`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
+    expect((await sql`SELECT id FROM kabiro.development_workspace`).length).toBe(1);
+    expect((await sql`SELECT id FROM kabiro.runtime_attempt`).length).toBe(0);
     expect(
       (await writeSourceText("owned-before-compute.txt", "saved before native Project execution\n"))
         .status,
     ).toBe(200);
+
     const provider = ownedMCPAuthProvider(await ownedMCPAuthorization(base, cookie));
     const connect = async (auth = provider) => {
       const c = new Client({ name: "Owned native Workspace qualification", version: "1" });
@@ -400,6 +396,7 @@ process.exit(exit);
         );
       return value;
     };
+
     const editor = createPersistentSubstrateControl(configuration.connection);
     const forbiddenAtespace = `fa-${uid().replaceAll("-", "")}`;
     await writeProofJson(`${live.directory}/permission-probe-${projectID}.json`, {
@@ -425,6 +422,7 @@ process.exit(exit);
       ...configuration.connection,
       tokenFile: live.wrongAudienceFile,
     });
+
     const startRequestID = uid();
     const starting = call(client, "startWorkspace", { workspaceID, requestID: startRequestID });
     let startFailure: unknown;
@@ -449,9 +447,14 @@ process.exit(exit);
     );
     expect((await writeSourceText("owned-prepare-release", projectID)).status).toBe(200);
     const started = await starting;
-    expect(started.id).toBe(attemptID);
-    expect(started.native?.state).toBe("ACTOR_STATE_RUNNING");
-    const actor = nativeActor.parse(await editor("GetActor", { actor: ref }));
+    expect([started.id, started.native?.state]).toEqual([attemptID, "ACTOR_STATE_RUNNING"]);
+    const getActor = async (target = ref) =>
+      nativeActor.parse(await editor("GetActor", { actor: target }));
+    const stopRefused = (id: string, asCookie = cookie) =>
+      expect(
+        serverCall(callKabiroFunction(base, "stopRuntimeAttempt", [id], { cookie: asCookie })),
+      ).rejects.toThrow("Use Pause compute");
+    const actor = await getActor();
     expect(actor.status.workerAssignment?.sandboxRuntime).toEqual(live.runtime);
     const originalUID = actor.metadata.uid;
     const audienceFailure = await wrong("GetAtespace", { atespace: { name: ref.atespace } }).then(
@@ -462,10 +465,11 @@ process.exit(exit);
     expect(["Unauthenticated", "PermissionDenied"]).toContain(
       (audienceFailure as SubstrateRPCError).code,
     );
+
     const detached = (target: typeof ref, actorUID: string) =>
       eventually(
         async () => {
-          const current = nativeActor.parse(await editor("GetActor", { actor: target }));
+          const current = await getActor(target);
           expect(current.metadata.uid).toBe(actorUID);
           return current;
         },
@@ -496,6 +500,7 @@ process.exit(exit);
     expect([...(await sql`SELECT to_regclass('kabiro.workspace_source') AS source`)]).toEqual([
       { source: null },
     ]);
+
     const save = await writeSourceText("owned-editor.txt", "editor-active");
     expect(save.status).toBe(200);
     const savedFile = await save.json();
@@ -505,6 +510,7 @@ process.exit(exit);
     expect((await writeSourceText("owned-editor.txt", "stale")).status).toBe(409);
     for (const path of ["../connector/trust.pem", ".git/config", "/etc/passwd"])
       expect((await source("read", { path })).status).toBe(403);
+
     const watchCancel = new AbortController();
     const watched = await source("events", undefined, watchCancel.signal);
     expect(watched.status).toBe(200);
@@ -534,15 +540,15 @@ process.exit(exit);
     }
     const search = await source("search", { search: { query: "editor-atomic" } });
     expect(search.status).toBe(200);
-    expect(await search.text()).toContain("owned-editor.txt");
-    expect(connections.some((c) => c.role === "parent")).toBe(true);
-    expect(connections.some((c) => c.role === "child")).toBe(true);
+    expect((await search.text()).includes("owned-editor.txt")).toBe(true);
+    expect(["parent", "child"].every((r) => connections.some((c) => c.role === r))).toBe(true);
     await eventually(
       () => app.runtimeController.get(started.id),
       (v) => Boolean(v?.appReadyAt?.["app"]),
       "Declared native App did not become healthy",
       30_000,
     );
+
     const gitStatus = async (id: string) => {
       const res = await app.runtimeHub.parentOperation(id, {
         operationId: uid(),
@@ -560,6 +566,7 @@ process.exit(exit);
     const appCookie = await runtimeAccessCookie(base, cookie, started.id, "app");
     expect(await fetchAppText(started.id, "/", appCookie)).toBe("owned-native-ready");
     expect(await fetchAppText(started.id, "/editor", appCookie)).toBe("editor-atomic");
+
     let privateState:
       | { hostname: string; rootfs: string; volume: string; createEffects: string }
       | undefined;
@@ -585,6 +592,17 @@ process.exit(exit);
     let beforeProbe: z.infer<typeof probeSchema> | undefined;
     let afterProbe: z.infer<typeof probeSchema> | undefined;
     let rootfsMount: { realPath: string; target: string; type: string } | undefined;
+
+    const runProbe = async (command: string) =>
+      JSON.parse(
+        (
+          await starterNativeLifecycle(client).command({
+            workspaceID,
+            attemptID: started.id,
+            command,
+          })
+        ).stdout,
+      );
     const terminal = await ownedRuntimeTerminal(base, cookie, started.id, "native-source-before");
     try {
       expect(await terminal.evaluate<string>("return process.cwd()")).toBe("/workspace/project");
@@ -602,8 +620,7 @@ process.exit(exit);
       rootfsMount = await terminal.evaluate(
         "const fs=require('fs');const realPath=fs.realpathSync('/var/tmp');const mounts=fs.readFileSync('/proc/self/mountinfo','utf8').trim().split('\\n').map(line=>{const [head,tail]=line.split(' - ');return {target:head.split(' ')[4],type:tail.split(' ')[0]};}).filter(m=>realPath===m.target||realPath.startsWith(m.target.endsWith('/')?m.target:m.target+'/')).sort((a,b)=>b.target.length-a.target.length);return {realPath,...mounts[0]}",
       );
-      expect(rootfsMount?.realPath).toBe("/var/tmp");
-      expect(rootfsMount?.target).toBe("/");
+      expect([rootfsMount?.realPath, rootfsMount?.target]).toEqual(["/var/tmp", "/"]);
       expect(rootfsMount?.type).not.toBe("tmpfs");
       privateState = await terminal.evaluate(
         "const fs=require('fs');fs.writeFileSync('/var/tmp/owned-private-rootfs-state','retained rootfs');fs.writeFileSync('/home/node/owned-private-volume-state','retained volume');return {hostname:require('os').hostname(),rootfs:fs.readFileSync('/var/tmp/owned-private-rootfs-state','utf8'),volume:fs.readFileSync('/home/node/owned-private-volume-state','utf8'),createEffects:fs.readFileSync('/home/node/owned-create-effects','utf8')}",
@@ -612,12 +629,7 @@ process.exit(exit);
       await terminal.evaluate(
         "require('fs').writeFileSync('owned-staged.txt','staged native Source\\n');require('child_process').execFileSync('git',['add','--','owned-staged.txt']);return true",
       );
-      const observed = await starterNativeLifecycle(client).command({
-        workspaceID,
-        attemptID: started.id,
-        command: starterProbeCommand(probe, "create"),
-      });
-      beforeProbe = probeSchema.parse(JSON.parse(observed.stdout));
+      beforeProbe = probeSchema.parse(await runProbe(starterProbeCommand(probe, "create")));
       expect(
         await terminal.evaluate<boolean>(
           "return !require('fs').existsSync('/var/run/docker.sock') && !require('fs').existsSync('/var/run/secrets/kubernetes.io/serviceaccount/token')",
@@ -632,6 +644,7 @@ process.exit(exit);
       terminal.close();
       await app.runtimeController.closeTerminal(started.id, "native-source-before");
     }
+
     const headers = {
       authorization: `Bearer ${runtimeConnectorTokens(process.env["KABIRO_AUTH_SECRET"] ?? "", started.id, 1).parent}`,
       "x-kabiro-runtime-attempt": started.id,
@@ -652,8 +665,9 @@ process.exit(exit);
     };
     await expectBadHandshake();
     await sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${projectID} AND user_id=${userID}`;
-    expect(await denied({})).toBe(401);
-    expect((await source("read", { path: "owned-editor.txt" })).status).toBe(403);
+    expect([await denied({}), (await source("read", { path: "owned-editor.txt" })).status]).toEqual(
+      [401, 403],
+    );
     await sql`UPDATE kabiro.project_membership SET role='developer' WHERE project_id=${projectID} AND user_id=${userID}`;
     for (const options of [
       { uid: uid(), version: actor.metadata.version },
@@ -662,6 +676,7 @@ process.exit(exit);
       await expect(editor("DeleteActor", { actor: ref, options })).rejects.toBeInstanceOf(
         SubstrateRPCError,
       );
+
     const dirtyStatus = await gitStatus(started.id);
     expect(dirtyStatus).toMatchObject({ head: revision, branch: "main" });
     expect(dirtyStatus.files).toContainEqual({ path: "owned-dirty.txt", status: "??" });
@@ -671,6 +686,7 @@ process.exit(exit);
     const readLease = () =>
       sql`SELECT id,source_branch,source_revision FROM kabiro.development_workspace WHERE id=${workspaceID}`;
     const leaseBeforePause = await readLease();
+
     const pauseRequestID = uid();
     const suspendsBeforePause = await dispatchCount("SuspendActor");
     await writeFile(pauseFaultFile, JSON.stringify({ name: ref.name }), { mode: 0o600 });
@@ -719,9 +735,8 @@ process.exit(exit);
     expect((await app.workspaceSources.get(workspaceID, userID)).state).toBe("paused");
     expect(await readLease()).toEqual(leaseBeforePause);
     expect((await source("events", undefined, AbortSignal.timeout(2000))).status).toBe(503);
-    expect(nativeActor.parse(await editor("GetActor", { actor: ref })).status.state).toBe(
-      "ACTOR_STATE_SUSPENDED",
-    );
+    expect((await getActor()).status.state).toBe("ACTOR_STATE_SUSPENDED");
+
     const otherDeveloper = await app.kabiroAuth.createManagedUser({
       name: "Other native Developer",
       email: "native-other@kabiro.local",
@@ -775,9 +790,8 @@ process.exit(exit);
       [otherWorkspaceID, "owned-editor.txt", otherCookie],
       [otherWorkspaceID, "owned-private.txt", cookie],
       [workspaceID, "owned-private.txt", otherCookie],
-    ] as const) {
+    ] as const)
       expect((await source("read", { path }, undefined, target, asCookie)).status).toBe(404);
-    }
     const otherPrivate = uid();
     expect(
       (await writeSourceText("owned-private.txt", otherPrivate, {}, otherWorkspaceID, otherCookie))
@@ -786,14 +800,8 @@ process.exit(exit);
     expect(
       (await readSourceText("owned-private.txt", otherWorkspaceID, otherCookie)) === otherPrivate,
     ).toBe(true);
-    expect(nativeActor.parse(await editor("GetActor", { actor: ref })).status.state).toBe(
-      "ACTOR_STATE_SUSPENDED",
-    );
-    await expect(
-      serverCall(
-        callKabiroFunction(base, "stopRuntimeAttempt", [otherAttempt.id], { cookie: otherCookie }),
-      ),
-    ).rejects.toThrow("Use Pause compute");
+    expect((await getActor()).status.state).toBe("ACTOR_STATE_SUSPENDED");
+    await stopRefused(otherAttempt.id, otherCookie);
     const otherPaused = await call(otherClient, "pauseWorkspace", {
       workspaceID: otherWorkspaceID,
       requestID: uid(),
@@ -806,6 +814,7 @@ process.exit(exit);
       },
       z.uuid().parse(otherAttempt.native?.actorUID),
     );
+
     const resumeConnections = connections.length;
     expect(await readSourceText("owned-editor.txt")).toBe("editor-atomic-terminal");
     expect((await app.runtimeController.get(started.id))?.native?.actorUID).toBe(originalUID);
@@ -841,9 +850,9 @@ process.exit(exit);
       "editor-atomic-terminal",
     );
     const [resumedLease] = await readLease();
-    expect(resumedLease?.["owner"]).toBe("actor");
-    expect(resumedLease).toEqual(leaseBeforePause[0]);
+    expect([resumedLease?.["owner"], resumedLease]).toEqual(["actor", leaseBeforePause[0]]);
     await expectBadHandshake();
+
     const restoredTerminal = await ownedRuntimeTerminal(
       base,
       cookie,
@@ -866,12 +875,11 @@ process.exit(exit);
         createEffects: privateState?.createEffects,
       });
       if (!beforeProbe) throw new Error("Initial live ROOTFS probe is unavailable");
-      const observed = await starterNativeLifecycle(client).command({
-        workspaceID,
-        attemptID: started.id,
-        command: starterProbeCommand({ ...probe, previousProcess: beforeProbe.process }, "restart"),
-      });
-      afterProbe = probeSchema.parse(JSON.parse(observed.stdout));
+      afterProbe = probeSchema.parse(
+        await runProbe(
+          starterProbeCommand({ ...probe, previousProcess: beforeProbe.process }, "restart"),
+        ),
+      );
       expect(afterProbe.rootfs).toEqual(beforeProbe.rootfs);
       expect(afterProbe.process.bootID).not.toBe(beforeProbe.process.bootID);
       expect(afterProbe.process.memoryNonce).not.toBe(beforeProbe.process.memoryNonce);
@@ -889,12 +897,7 @@ process.exit(exit);
         after: afterProbe,
         scope: "Same-node ROOTFS checkpoint; the complete native lane is not yet passed",
       });
-      const disposed = await starterNativeLifecycle(client).command({
-        workspaceID,
-        attemptID: started.id,
-        command: starterProbeCommand(probe, "dispose"),
-      });
-      expect(JSON.parse(disposed.stdout)).toEqual({ disposed: true });
+      expect(await runProbe(starterProbeCommand(probe, "dispose"))).toEqual({ disposed: true });
       expect(
         await restoredTerminal.evaluate<boolean>(
           "return !process.env.KABIRO_SUBSTRATE_BOOTSTRAP && !process.env.KABIRO_CONNECTOR_TOKEN && !require('fs').existsSync('/var/run/docker.sock') && !require('fs').existsSync('/var/run/secrets/kubernetes.io/serviceaccount/token')",
@@ -904,6 +907,7 @@ process.exit(exit);
       restoredTerminal.close();
       await app.runtimeController.closeTerminal(started.id, "native-source-after");
     }
+
     expect([...(await sql`SELECT to_regclass('kabiro.kabirobox_worker') AS worker`)]).toEqual([
       { worker: null },
     ]);
@@ -911,9 +915,10 @@ process.exit(exit);
       await sql`SELECT provision_resources AS resources FROM kabiro.runtime_attempt WHERE workspace_id=${workspaceID} AND provision_intent IS NOT NULL`,
     ).toEqual(originalProvision);
     expect(
-      await sql`SELECT id FROM kabiro.runtime_attempt WHERE workspace_id=${workspaceID}`,
-    ).toHaveLength(1);
-    expect(await sql`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(2);
+      (await sql`SELECT id FROM kabiro.runtime_attempt WHERE workspace_id=${workspaceID}`).length,
+    ).toBe(1);
+    expect((await sql`SELECT id FROM kabiro.runtime_attempt`).length).toBe(2);
+
     if (live.qualification === "lifecycle-and-git") {
       const remoteRoot = `${live.directory}/native-git-${projectID}`;
       await Bun.$`mkdir -p ${remoteRoot}`.quiet();
@@ -922,7 +927,10 @@ process.exit(exit);
       const remote = nativeGitHTTP(remoteRoot);
       const staticAssets = app.staticAssets;
       app.staticAssets = async (req) => (await remote.fetch(req)) ?? staticAssets(req);
-      const commit = await app.runtimeHub.parentOperation(started.id, {
+      const parentOp = (op: Parameters<typeof app.runtimeHub.parentOperation>[1]) =>
+        app.runtimeHub.parentOperation(started.id, op);
+      const sha40 = z.string().regex(/^[a-f0-9]{40}$/);
+      const commit = await parentOp({
         operationId: uid(),
         action: "git-prepare-commit",
         expectedSha: revision,
@@ -930,16 +938,14 @@ process.exit(exit);
         authorName: "Kabiro",
         authorEmail: "owned@example.invalid",
       });
-      const committed = z
-        .string()
-        .regex(/^[a-f0-9]{40}$/)
-        .parse(commit.commitSHA);
+      const committed = sha40.parse(commit.commitSHA);
       await writeFile(`${repository}/native-upstream.txt`, "owned native upstream\n");
       await Bun.$`git -C ${repository} add native-upstream.txt`.quiet();
       await Bun.$`git -C ${repository} -c user.name=Owned -c user.email=owned@example.invalid commit -m upstream`.quiet();
       const upstream = (await Bun.$`git -C ${repository} rev-parse HEAD`.text()).trim();
       await Bun.$`git -C ${repository} push ${remoteRoot}/remote.git main:upstream`.quiet();
       await Bun.$`git -C ${remoteRoot}/remote.git update-ref refs/heads/ticket ${revision}`.quiet();
+      const redirectUrl = `https://${live.kabiroHostname}${remote.prefix}/redirect.git`;
       const integration = {
         operationId: uid(),
         action: "git-prepare-integration",
@@ -953,26 +959,19 @@ process.exit(exit);
         authorName: "Kabiro",
         authorEmail: "owned@example.invalid",
       };
-      const refusedIntegration = await app.runtimeHub
-        .parentOperation(started.id, {
-          ...integration,
-          operationId: uid(),
-          repositoryUrl: `https://${live.kabiroHostname}${remote.prefix}/redirect.git`,
-        })
-        .catch((e: unknown) => e);
+      const refusedIntegration = await parentOp({
+        ...integration,
+        operationId: uid(),
+        repositoryUrl: redirectUrl,
+      }).catch((e: unknown) => e);
       expect(refusedIntegration).toBeInstanceOf(Error);
       expect((refusedIntegration as Error).message).toContain(
         "integration source could not be fetched",
       );
       expect(remote.observations.redirects).toBeGreaterThan(0);
       expect(remote.observations.authenticated).toBe(0);
-      const integratedSHA = z
-        .string()
-        .regex(/^[a-f0-9]{40}$/)
-        .parse((await app.runtimeHub.parentOperation(started.id, integration)).commitSHA);
-      expect((await app.runtimeHub.parentOperation(started.id, integration)).commitSHA).toBe(
-        integratedSHA,
-      );
+      const integratedSHA = sha40.parse((await parentOp(integration)).commitSHA);
+      expect((await parentOp(integration)).commitSHA).toBe(integratedSHA);
       const push = {
         ...integration,
         operationId: uid(),
@@ -982,25 +981,19 @@ process.exit(exit);
       };
       const authBefore = remote.observations.authenticated;
       const redirBefore = remote.observations.redirects;
-      const refusedPush = await app.runtimeHub
-        .parentOperation(started.id, {
-          ...push,
-          operationId: uid(),
-          repositoryUrl: `https://${live.kabiroHostname}${remote.prefix}/redirect.git`,
-        })
-        .catch((e: unknown) => e);
+      const refusedPush = await parentOp({
+        ...push,
+        operationId: uid(),
+        repositoryUrl: redirectUrl,
+      }).catch((e: unknown) => e);
       expect(refusedPush).toBeInstanceOf(Error);
       expect((refusedPush as Error).message).toContain("remote branch could not be observed");
       expect(remote.observations.redirects).toBeGreaterThan(redirBefore);
-      expect(remote.observations.authenticated).toBe(authBefore);
+      expect(remote.observations.authenticated).toEqual(authBefore);
       expect(remote.observations.pushes).toBe(0);
-      expect((await app.runtimeHub.parentOperation(started.id, push)).remoteSHA).toBe(
-        integratedSHA,
-      );
+      expect((await parentOp(push)).remoteSHA).toEqual(integratedSHA);
       expect(remote.observations.pushes).toBe(1);
-      expect((await app.runtimeHub.parentOperation(started.id, push)).remoteSHA).toBe(
-        integratedSHA,
-      );
+      expect((await parentOp(push)).remoteSHA).toEqual(integratedSHA);
       expect(remote.observations.pushes).toBe(1);
       expect(remote.observations.authenticated).toBeGreaterThan(0);
       expect((await app.runtimeController.pause(started.id))?.state).toBe("paused");
@@ -1008,6 +1001,7 @@ process.exit(exit);
       expect((await app.workspaceSources.get(workspaceID, userID)).state).toBe("paused");
       expect(await readSourceText("native-upstream.txt")).toBe("owned native upstream\n");
     }
+
     expect((await call(client, "pauseWorkspace", { workspaceID, requestID: uid() })).id).toBe(
       started.id,
     );
@@ -1015,10 +1009,8 @@ process.exit(exit);
     const resumesBeforeConcurrent = await dispatchCount("ResumeActor", ref.name);
     for (const res of await Promise.all(
       [0, 1].map(() => call(client, "startWorkspace", { workspaceID, requestID: uid() })),
-    )) {
-      expect(res.id).toBe(started.id);
-      expect(res.native?.actorUID).toBe(originalUID);
-    }
+    ))
+      expect([res.id, res.native?.actorUID]).toEqual([started.id, originalUID]);
     await eventually(
       () => app.runtimeController.get(started.id),
       (v) => v?.state === "ready" && app.runtimeHub.ready(started.id),
@@ -1027,12 +1019,9 @@ process.exit(exit);
     );
     expect(await dispatchCount("ResumeActor", ref.name)).toBe(resumesBeforeConcurrent + 1);
     const deletesBeforeRefusal = await dispatchCount("DeleteActor");
-    await expect(
-      serverCall(callKabiroFunction(base, "stopRuntimeAttempt", [started.id], { cookie })),
-    ).rejects.toThrow("Use Pause compute");
-    expect(nativeActor.parse(await editor("GetActor", { actor: ref })).metadata.uid).toBe(
-      originalUID,
-    );
+    await stopRefused(started.id);
+    expect((await getActor()).metadata.uid).toBe(originalUID);
+
     const finalPauseRequestID = uid();
     const finalPaused = await call(client, "pauseWorkspace", {
       workspaceID,
@@ -1045,33 +1034,29 @@ process.exit(exit);
       await call(client, "pauseWorkspace", { workspaceID, requestID: finalPauseRequestID }),
     ).toEqual(finalPaused);
     expect(await dispatchCount("SuspendActor")).toBe(finalSuspends);
-    await expect(
-      serverCall(callKabiroFunction(base, "stopRuntimeAttempt", [started.id], { cookie })),
-    ).rejects.toThrow("Use Pause compute");
-    expect(await dispatchCount("DeleteActor")).toBe(deletesBeforeRefusal);
+    await stopRefused(started.id);
+    expect(await dispatchCount("DeleteActor")).toEqual(deletesBeforeRefusal);
     expect((await app.workspaceSources.get(workspaceID, userID)).state).toBe("paused");
-    expect(nativeActor.parse(await editor("GetActor", { actor: ref })).status.state).toBe(
-      "ACTOR_STATE_SUSPENDED",
-    );
+    expect((await getActor()).status.state).toBe("ACTOR_STATE_SUSPENDED");
     const finalSource = await readLease();
     expect(finalSource).toEqual(leaseBeforePause);
-    const [retained] =
-      await sql`SELECT state,actor_uid,deleted_at FROM kabiro.runtime_attempt WHERE id=${started.id}`;
-    expect(retained).toEqual({
-      state: "paused",
-      actor_uid: originalUID,
-      deleted_at: null,
-    });
-    const generations =
-      await sql`SELECT generation FROM kabiro.runtime_attempt WHERE workspace_id=${workspaceID} ORDER BY generation`;
-    expect(generations.map((row) => Number(row["generation"]))).toEqual([1]);
+    expect(
+      (
+        await sql`SELECT state,actor_uid,deleted_at FROM kabiro.runtime_attempt WHERE id=${started.id}`
+      )[0],
+    ).toEqual({ state: "paused", actor_uid: originalUID, deleted_at: null });
+    expect(
+      (
+        await sql`SELECT generation FROM kabiro.runtime_attempt WHERE workspace_id=${workspaceID} ORDER BY generation`
+      ).map((r) => Number(r["generation"])),
+    ).toEqual([1]);
     expect(await dispatchCount("CreateActor", ref.name)).toBe(1);
-    expect(await sql`SELECT id FROM kabiro.agent_turn WHERE project_id=${projectID}`).toHaveLength(
+    expect((await sql`SELECT id FROM kabiro.agent_turn WHERE project_id=${projectID}`).length).toBe(
       0,
     );
     expect(
-      await sql`SELECT id FROM kabiro.usage_operation WHERE project_id=${projectID}`,
-    ).toHaveLength(0);
+      (await sql`SELECT id FROM kabiro.usage_operation WHERE project_id=${projectID}`).length,
+    ).toBe(0);
     if (!beforeProbe || !afterProbe) throw new Error("Actual cold process evidence is incomplete");
     await writeProofJson(`${live.directory}/lifecycle-evidence-${projectID}.json`, {
       projectID,
@@ -1165,9 +1150,7 @@ process.exit(exit);
           throw new Error("Native cleanup found a scope outside this qualification's Attempts");
         const current = (await control("GetAtespace", {
           atespace: { name: savedSpace.metadata.name },
-        })) as {
-          metadata: { uid: string };
-        };
+        })) as { metadata: { uid: string } };
         if (current.metadata.uid !== savedSpace.metadata.uid)
           throw new Error("Original qualification Atespace UID changed");
         const savedTemplate = scope["template"] as {

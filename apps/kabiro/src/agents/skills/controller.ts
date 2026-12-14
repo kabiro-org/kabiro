@@ -10,7 +10,7 @@ import {
   type SkillInvocationView,
   type SkillRevision,
   type SkillRole,
-  skillChoiceInput,
+  type skillChoiceInput,
   type skillLibrarySaveInput,
 } from "#domain/skills-and-mcp";
 import type { createAccessController } from "../../platform/access/api";
@@ -25,27 +25,12 @@ import {
 
 export function createSkillController(database: ReturnType<typeof createDatabase>) {
   const library = createSkillLibraryController(database);
-  const parseChoice = (value: unknown, projectID?: string) => {
-    const input = skillChoiceInput.parse(value);
-    if (projectID && input.projectId !== projectID)
-      throw new CommandError("conflict", "Skill choice Project does not match its context");
-    return input;
-  };
   return {
     library,
     getLibraryIn: library.viewIn,
-    async getLibrary(userID: string, projectID?: string) {
-      const starters = await library.prepareStarters();
-      return database.client.begin((sql) => library.viewIn(sql, userID, projectID, starters));
-    },
-    chooseLibraryIn: (
-      sql: DatabaseTransaction,
-      value: unknown,
-      userID: string,
-      projectID?: string,
-    ) => library.chooseIn(sql, parseChoice(value, projectID), userID),
-    chooseLibrary: (value: unknown, userID: string, projectID?: string) =>
-      library.choose(parseChoice(value, projectID), userID),
+    getLibrary: (userID: string, projectID?: string) => library.view(userID, projectID),
+    chooseLibraryIn: library.chooseIn,
+    chooseLibrary: library.choose,
     async resolveAssignment(
       role: SkillRole,
       sql: DatabaseTransaction,

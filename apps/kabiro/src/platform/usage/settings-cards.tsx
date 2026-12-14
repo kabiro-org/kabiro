@@ -1,8 +1,10 @@
+import type { JSX } from "@solidjs/web";
 import { createSignal, For, Show, untrack } from "solid-js";
 import {
   type ComputeTier,
   type ExecutionPolicy,
   isAllowedEgressHostname,
+  type SpendingCapScope,
   type UsageSettingsView,
 } from "#domain/usage";
 import {
@@ -26,6 +28,7 @@ type OptionItem<T> = {
 };
 
 const SPENDING_PRESETS = [null, 50, 200, 500] as const;
+const DEFAULT_USER_PRESETS = [null, 25, 100, 250] as const;
 const SANDBOX_PRESETS = [null, 2, 5, 10] as const;
 
 const COMPUTE_TIERS: readonly OptionItem<ComputeTier>[] = [
@@ -88,12 +91,15 @@ const formatMemory = (memoryMiB: number) =>
   memoryMiB >= 1024 && memoryMiB % 256 === 0
     ? `${trimDecimals(memoryMiB / 1024)} GiB`
     : `${memoryMiB} MiB`;
-const usd = (nano: string) =>
-  formatCurrency(Number(nano) / 1_000_000_000, "USD", { maximumFractionDigits: 4 });
+
+export const usd = (nano: string, maximumFractionDigits = 4) =>
+  formatCurrency(Number(nano) / 1_000_000_000, "USD", { maximumFractionDigits });
+export const usdCap = (amount: number) =>
+  formatCurrency(amount, "USD", { maximumFractionDigits: Number.isInteger(amount) ? 0 : 2 });
 const tokens = (count: string) => formatNumber(Number(count));
 
-const pillClass = (active: boolean) =>
-  `inline-flex h-8 min-h-0 items-center px-3 rounded-pill border text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${
+const pillClass = (active: boolean, compact = false) =>
+  `inline-flex ${compact ? "h-7 px-2.5" : "h-8 px-3"} min-h-0 items-center rounded-pill border text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${
     active
       ? "border-line-accent bg-accent text-river-deep"
       : "border-line-subtle bg-transparent text-ink-muted hover:text-ink hover:border-line-strong"
@@ -112,6 +118,113 @@ export type UsageSaveControls = {
   readonly onDiscard: () => void;
   readonly onSave: () => void;
 };
+
+export function UsageTable(props: {
+  ariaLabel: string;
+  headers: readonly string[];
+  focusRing?: boolean;
+  children: JSX.Element;
+}) {
+  return (
+    <section
+      class={
+        props.focusRing
+          ? "usage-table overflow-auto mt-1 border border-line-subtle rounded-md bg-card shadow-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+          : "usage-table overflow-auto mt-1 border border-line-subtle rounded-md bg-card shadow-card"
+      }
+      aria-label={props.ariaLabel}
+      tabindex="0"
+    >
+      <table class="w-full border-collapse text-sm">
+        <thead class="usage-table-head">
+          <tr>
+            <For each={props.headers}>{(header) => <th>{header}</th>}</For>
+          </tr>
+        </thead>
+        <tbody class="usage-table-body">{props.children}</tbody>
+      </table>
+    </section>
+  );
+}
+
+export function UsageTokensCell(props: {
+  input: string;
+  output: string;
+  cacheRead: string;
+  cacheWrite: string;
+}) {
+  return (
+    <td class="tabular-nums">
+      {tokens(props.input)} / {tokens(props.output)}
+      <small>
+        {t("settingsCore.usageCacheDetail", {
+          read: tokens(props.cacheRead),
+          write: tokens(props.cacheWrite),
+        })}
+      </small>
+    </td>
+  );
+}
+
+export function UsageSpendCell(props: {
+  knownNanoUSD: string;
+  codingNanoUSD: string;
+  agentNanoUSD: string;
+  incomplete: boolean;
+}) {
+  return (
+    <td>
+      <span class="tabular-nums font-medium">
+        {props.incomplete
+          ? t("settingsCore.usageEstimateWithUnknown", { amount: usd(props.knownNanoUSD) })
+          : usd(props.knownNanoUSD)}
+      </span>
+      <small>
+        {t("common.coding")} {usd(props.codingNanoUSD)} · {t("settingsCore.usageProjectAgent")}{" "}
+        {usd(props.agentNanoUSD)}
+      </small>
+    </td>
+  );
+}
+
+export function CompactPillGroup<T extends string>(props: {
+  label?: string;
+  options: ReadonlyArray<{ readonly value: T; readonly label: string }>;
+  value: T;
+  disabled: boolean;
+  ariaPressed?: boolean;
+  onChange: (value: T) => void;
+}) {
+  const renderButtons = () => (
+    <div class="flex flex-wrap items-center gap-1.5">
+      <For each={props.options}>
+        {(option) => (
+          <button
+            type="button"
+            class={pillClass(props.value === option.value, true)}
+            aria-pressed={
+              props.ariaPressed ? (props.value === option.value ? "true" : "false") : undefined
+            }
+            disabled={props.disabled}
+            onClick={() => props.onChange(option.value)}
+          >
+            {option.label}
+          </button>
+        )}
+      </For>
+    </div>
+  );
+  return (
+    <Show when={props.label} fallback={renderButtons()}>
+      {(label) => (
+        <div class="grid gap-1.5">
+          <span class="text-xs font-medium text-ink">{label()}</span>
+          {renderButtons()}
+        </div>
+      )}
+    </Show>
+  );
+}
 
 function UsageSaveActions(props: { controls: UsageSaveControls; alignEnd?: boolean }) {
   return (
@@ -147,7 +260,7 @@ function PresetCapPicker(props: {
   inputClass: string;
   inputAriaLabel: string;
   inputPlaceholder: string;
-  unit?: string;
+  unit?: string | undefined;
   onChange: (value: number | null) => void;
 }) {
   const isCustom = (v: number | null) => v !== null && !props.presets.includes(v);
@@ -275,9 +388,59 @@ function UsageMetricTile(props: { label: string; amount: string; subtitle: strin
   );
 }
 
+function UsageCapSettingRow(props: {
+  title: string;
+  description: string;
+  extra?: JSX.Element;
+  presets: readonly (number | null)[];
+  value: number | null;
+  syncKey: number;
+  disabled: boolean;
+  formatPreset: (preset: number) => string;
+  inputClass: string;
+  inputAriaLabel: string;
+  inputPlaceholder: string;
+  unit?: string | undefined;
+  onChange: (value: number | null) => void;
+}) {
+  return (
+    <div class="settings-row flex-wrap gap-3">
+      <div class="settings-row-copy">
+        <strong>{props.title}</strong>
+        <small>{props.description}</small>
+        {props.extra}
+      </div>
+      <PresetCapPicker
+        presets={props.presets}
+        value={props.value}
+        syncKey={props.syncKey}
+        disabled={props.disabled}
+        formatPreset={props.formatPreset}
+        inputClass={props.inputClass}
+        inputAriaLabel={props.inputAriaLabel}
+        inputPlaceholder={props.inputPlaceholder}
+        unit={props.unit}
+        onChange={props.onChange}
+      />
+    </div>
+  );
+}
+
+const BLOCKED_KIND_KEYS: Readonly<Record<SpendingCapScope, TranslationKey>> = {
+  "installation-user": "settingsCore.usageBlockedPersonal",
+  "project-member": "settingsCore.usageBlockedProjectMember",
+  project: "settingsCore.usageBlockedProject",
+  installation: "settingsCore.usageBlockedInstallation",
+};
+
+function blockedMessage(reason: string | null, kind: SpendingCapScope | null): string {
+  if (reason === "accounting-incomplete") return t("settingsCore.usageBlockedAccounting");
+  return t(kind ? BLOCKED_KIND_KEYS[kind] : "settingsCore.usageBlockedAllowance");
+}
+
 export function UsageSpendingCard(props: {
   value: UsageSettingsView;
-  coding: UsageSettingsView["scopes"][number] | undefined;
+  primaryScope: UsageSettingsView["scopes"][number] | undefined;
   activeProjectID: string | undefined;
   policy: ExecutionPolicy;
   syncKey: number;
@@ -289,7 +452,10 @@ export function UsageSpendingCard(props: {
   return (
     <SettingsCard
       title={t("settingsCore.usageMonthlyTitle")}
-      description={t("settingsCore.usageMonthlyDescription", { timezone: props.value.timezone })}
+      description={t("settingsCore.usageMonthlyDescription", {
+        month: props.value.selectedMonth,
+        timezone: props.value.timezone,
+      })}
       footerHint={t("settingsCore.usageMonthlyFooterHint")}
       footer={
         <div class="flex flex-wrap items-center gap-2">
@@ -302,27 +468,37 @@ export function UsageSpendingCard(props: {
         </div>
       }
     >
-      <div class="usage-totals grid grid-cols-[repeat(2,minmax(0,1fr))] gap-3 max-[760px]:grid-cols-[minmax(0,1fr)]">
+      <Show when={!props.value.isCurrentMonth}>
+        <p class="m-0 rounded-sm border border-line-subtle bg-panel px-3 py-2 text-xs text-ink-muted">
+          {t("settingsCore.usageHistoricalBanner", { month: props.value.selectedMonth })}
+        </p>
+      </Show>
+      <div class="usage-totals grid grid-cols-[repeat(3,minmax(0,1fr))] gap-3 max-[760px]:grid-cols-[minmax(0,1fr)]">
         <UsageMetricTile
-          label={t("common.coding")}
-          amount={usd(props.coding?.knownNanoUSD ?? "0")}
+          label={t("settingsCore.usageTotalLlm")}
+          amount={usd(props.value.totalSpend.knownNanoUSD)}
           subtitle={
-            props.coding?.warning
+            props.primaryScope?.warning
               ? t("settingsCore.usageAllowanceWarning")
-              : t("settingsCore.usageImplementationRuns")
+              : t("settingsCore.usageTotalLlmSubtitle")
           }
         />
         <UsageMetricTile
+          label={t("common.coding")}
+          amount={usd(props.value.totalSpend.codingNanoUSD)}
+          subtitle={t("settingsCore.usageImplementationRuns")}
+        />
+        <UsageMetricTile
           label={t("settingsCore.usageProjectAgent")}
-          amount={usd(props.value.projectAgentTotal.knownNanoUSD)}
+          amount={usd(props.value.totalSpend.agentNanoUSD)}
           subtitle={t("settingsCore.usageProjectAgentSubtitle")}
         />
       </div>
       <Show
         when={
           props.value.summary.some((row) => row.incomplete) ||
-          props.coding?.incomplete ||
-          props.value.projectAgentTotal.incomplete
+          props.primaryScope?.incomplete ||
+          props.value.totalSpend.incomplete
         }
       >
         <p
@@ -335,41 +511,55 @@ export function UsageSpendingCard(props: {
       <Show when={!props.value.allowed}>
         <p
           role="status"
-          class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0"
+          class="usage-note text-danger text-xs leading-[var(--leading-body)] m-0 font-medium"
         >
-          {props.value.reason === "accounting-incomplete"
-            ? t("settingsCore.usageBlockedAccounting")
-            : t("settingsCore.usageBlockedAllowance")}
+          {blockedMessage(props.value.reason, props.value.blockingKind)}
         </p>
       </Show>
       <div class="settings-rows shadow-none! bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)]!">
-        <div class="settings-row flex-wrap gap-3">
-          <div class="settings-row-copy">
-            <strong>{t("settingsCore.usageSpendingCapLabel")}</strong>
-            <small>{t("settingsCore.usageSpendingCapDesc")}</small>
-            <Show when={props.value.effective.codingUSD !== null}>
+        <UsageCapSettingRow
+          title={t("settingsCore.usageSpendingCapLabel")}
+          description={t("settingsCore.usageSpendingCapDesc")}
+          extra={
+            <Show when={props.value.effective.spendingUSD !== null}>
               <small>
                 {t("settingsCore.usageResets", {
-                  when: props.coding?.reset
-                    ? formatDate(props.coding.reset)
+                  when: props.primaryScope?.reset
+                    ? formatDate(props.primaryScope.reset)
                     : t("settingsCore.usageNextCalendarMonth"),
                 })}
               </small>
             </Show>
-          </div>
-          <PresetCapPicker
-            presets={SPENDING_PRESETS}
-            value={props.policy.codingUSD}
-            syncKey={props.syncKey}
-            disabled={props.disabled}
-            formatPreset={(preset) => formatCurrency(preset, "USD", { maximumFractionDigits: 0 })}
-            inputClass="w-24!"
-            inputAriaLabel={t("settingsCore.usageFieldCodingUsd")}
-            inputPlaceholder="100"
-            unit="USD"
-            onChange={(codingUSD) => props.onPatchPolicy({ codingUSD })}
-          />
-        </div>
+          }
+          presets={SPENDING_PRESETS}
+          value={props.policy.spendingUSD}
+          syncKey={props.syncKey}
+          disabled={props.disabled}
+          formatPreset={usdCap}
+          inputClass="w-24!"
+          inputAriaLabel={t("settingsCore.usageFieldSpendingUsd")}
+          inputPlaceholder="100"
+          unit="USD"
+          onChange={(spendingUSD) => props.onPatchPolicy({ spendingUSD })}
+        />
+        <UsageCapSettingRow
+          title={t("settingsCore.usageDefaultUserCapLabel")}
+          description={
+            props.activeProjectID
+              ? t("settingsCore.usageDefaultUserCapProjectDesc")
+              : t("settingsCore.usageDefaultUserCapKabiroDesc")
+          }
+          presets={DEFAULT_USER_PRESETS}
+          value={props.policy.defaultUserUSD}
+          syncKey={props.syncKey}
+          disabled={props.disabled}
+          formatPreset={usdCap}
+          inputClass="w-24!"
+          inputAriaLabel={t("settingsCore.usageFieldDefaultUserUsd")}
+          inputPlaceholder="100"
+          unit="USD"
+          onChange={(defaultUserUSD) => props.onPatchPolicy({ defaultUserUSD })}
+        />
       </div>
     </SettingsCard>
   );
@@ -379,7 +569,6 @@ function QuotaNumberField(props: {
   label: string;
   unit: string;
   step: string;
-  max?: string;
   value: number | null;
   placeholder?: string;
   disabled: boolean;
@@ -392,7 +581,6 @@ function QuotaNumberField(props: {
         <Input
           type="number"
           min="0"
-          max={props.max}
           step={props.step}
           disabled={props.disabled}
           value={props.value == null ? "" : String(props.value)}
@@ -489,7 +677,7 @@ function UsageEgressAllowlist(props: {
         <div class="flex flex-wrap gap-1.5">
           <For each={inheritedOnly()}>
             {(host) => (
-              <span class="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_50%,transparent)] font-mono text-xs text-ink-muted">
+              <span class="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-pill border border-line-subtle bg-panel font-mono text-xs text-ink-muted">
                 <span>{host}</span>
                 <span class="font-sans text-[10px] opacity-75">
                   · {t("settingsCore.modelsSourceKabiro")}
@@ -499,13 +687,13 @@ function UsageEgressAllowlist(props: {
           </For>
           <For each={props.hosts}>
             {(host) => (
-              <span class="inline-flex items-center gap-1.5 h-7 pl-2.5 pr-1.5 rounded-pill border border-line-accent bg-[color-mix(in_srgb,var(--material-accent)_40%,var(--material-card))] font-mono text-xs text-ink">
+              <span class="inline-flex items-center gap-1.5 h-7 pl-2.5 pr-1.5 rounded-pill border border-line-accent bg-accent font-mono text-xs text-ink">
                 <span>{host}</span>
                 <Show when={!props.disabled}>
                   <button
                     type="button"
                     aria-label={t("settingsCore.usageEgressHostsRemoveAria", { host })}
-                    class="inline-grid size-4 place-items-center rounded-full text-ink-muted hover:text-ink hover:bg-[color-mix(in_srgb,var(--ink)_10%,transparent)] cursor-pointer border-0 bg-transparent p-0"
+                    class="inline-grid size-4 place-items-center rounded-full text-ink-muted hover:text-ink cursor-pointer border-0 bg-transparent p-0"
                     onClick={() => props.onChange(props.hosts.filter((item) => item !== host))}
                   >
                     ×
@@ -589,23 +777,19 @@ export function UsageComputeCard(props: {
           onSelect={(overcommitPercent) => props.onPatchPolicy({ overcommitPercent })}
         />
         <div class="settings-rows shadow-none! bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)]!">
-          <div class="settings-row flex-wrap gap-3">
-            <div class="settings-row-copy">
-              <strong>{t("settingsCore.usageParallelSandboxesLabel")}</strong>
-              <small>{t("settingsCore.usageParallelSandboxesDesc")}</small>
-            </div>
-            <PresetCapPicker
-              presets={SANDBOX_PRESETS}
-              value={props.policy.sandboxes}
-              syncKey={props.syncKey}
-              disabled={props.disabled}
-              formatPreset={String}
-              inputClass="w-20!"
-              inputAriaLabel={t("settingsCore.usageFieldSandboxes")}
-              inputPlaceholder="5"
-              onChange={(sandboxes) => props.onPatchPolicy({ sandboxes })}
-            />
-          </div>
+          <UsageCapSettingRow
+            title={t("settingsCore.usageParallelSandboxesLabel")}
+            description={t("settingsCore.usageParallelSandboxesDesc")}
+            presets={SANDBOX_PRESETS}
+            value={props.policy.sandboxes}
+            syncKey={props.syncKey}
+            disabled={props.disabled}
+            formatPreset={String}
+            inputClass="w-20!"
+            inputAriaLabel={t("settingsCore.usageFieldSandboxes")}
+            inputPlaceholder="5"
+            onChange={(sandboxes) => props.onPatchPolicy({ sandboxes })}
+          />
         </div>
         <UsageEgressAllowlist
           hosts={props.policy.egressHosts}
@@ -614,7 +798,7 @@ export function UsageComputeCard(props: {
           onChange={(egressHosts) => props.onPatchPolicy({ egressHosts })}
         />
         <Show when={advancedOpen() && props.value.canEdit}>
-          <div class="grid grid-cols-2 gap-3 p-3.5 rounded-md border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_40%,transparent)] max-[760px]:grid-cols-1">
+          <div class="grid grid-cols-2 gap-3 p-3.5 rounded-md border border-line-subtle bg-panel max-[760px]:grid-cols-1">
             <QuotaNumberField
               label={t("settingsCore.usageFieldCpu")}
               unit="mCPU"
@@ -632,15 +816,6 @@ export function UsageComputeCard(props: {
               placeholder={t("common.disabled")}
               disabled={props.disabled}
               onChange={(v) => props.onPatchPolicy({ memoryMiB: v === "" ? null : Number(v) })}
-            />
-            <QuotaNumberField
-              label={t("settingsCore.usageFinishReserve")}
-              unit="%"
-              step="1"
-              max="100"
-              value={props.policy.finishPercent}
-              disabled={props.disabled}
-              onChange={(v) => props.onPatchPolicy({ finishPercent: Number(v) })}
             />
             <Show when={!props.activeProjectID}>
               <label class="grid gap-1.5 text-xs font-medium text-ink">
@@ -670,56 +845,44 @@ export function UsageLedgerCard(props: { value: UsageSettingsView }) {
         }
         description={t("settingsCore.usageModelUsageDescription")}
       >
-        <section
-          class="usage-table overflow-auto mt-1 border border-line-subtle rounded-md bg-card shadow-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
-          aria-label={t("settingsCore.usageModelTableAria")}
-          tabindex="0"
+        <UsageTable
+          ariaLabel={t("settingsCore.usageModelTableAria")}
+          focusRing
+          headers={[
+            t("common.model"),
+            t("settingsCore.usageColWork"),
+            t("settingsCore.usageColInputOutput"),
+            t("settingsCore.usageColEstimate"),
+          ]}
         >
-          <table class="w-full border-collapse text-sm">
-            <thead class="[&_th]:text-left [&_th]:px-4 [&_th]:py-2 [&_th]:border-b [&_th]:border-line-subtle [&_th]:align-top [&_th]:text-xs [&_th]:font-semibold [&_th]:text-ink-muted [&_th]:bg-[color-mix(in_srgb,var(--material-panel)_50%,transparent)]">
-              <tr>
-                <th>{t("common.model")}</th>
-                <th>{t("settingsCore.usageColWork")}</th>
-                <th>{t("settingsCore.usageColInputOutput")}</th>
-                <th>{t("settingsCore.usageColEstimate")}</th>
-              </tr>
-            </thead>
-            <tbody class="[&_td]:text-left [&_td]:px-4 [&_td]:py-2 [&_td]:border-b [&_td]:border-line-subtle [&_td]:align-top [&_td:first-child]:whitespace-nowrap [&_tr:last-child_td]:border-b-0 [&_small]:block [&_small]:mt-1 [&_small]:text-xs [&_small]:text-ink-muted">
-              <For each={props.value.summary}>
-                {(row) => {
-                  const purposeKey = USAGE_PURPOSE_KEYS[row.purpose];
-                  return (
-                    <tr>
-                      <td>
-                        {row.model}
-                        <small>{row.provider}</small>
-                      </td>
-                      <td class="usage-label capitalize">
-                        {purposeKey ? t(purposeKey) : row.purpose}
-                      </td>
-                      <td>
-                        {tokens(row.input)} / {tokens(row.output)}
-                        <small>
-                          {t("settingsCore.usageCacheDetail", {
-                            read: tokens(row.cacheRead),
-                            write: tokens(row.cacheWrite),
-                          })}
-                        </small>
-                      </td>
-                      <td>
-                        {row.incomplete
-                          ? t("settingsCore.usageEstimateWithUnknown", {
-                              amount: usd(row.knownNanoUSD),
-                            })
-                          : usd(row.knownNanoUSD)}
-                      </td>
-                    </tr>
-                  );
-                }}
-              </For>
-            </tbody>
-          </table>
-        </section>
+          <For each={props.value.summary}>
+            {(row) => {
+              const purposeKey = USAGE_PURPOSE_KEYS[row.purpose];
+              return (
+                <tr>
+                  <td>
+                    {row.model}
+                    <small>{row.provider}</small>
+                  </td>
+                  <td class="usage-label capitalize">{purposeKey ? t(purposeKey) : row.purpose}</td>
+                  <UsageTokensCell
+                    input={row.input}
+                    output={row.output}
+                    cacheRead={row.cacheRead}
+                    cacheWrite={row.cacheWrite}
+                  />
+                  <td class="tabular-nums">
+                    {row.incomplete
+                      ? t("settingsCore.usageEstimateWithUnknown", {
+                          amount: usd(row.knownNanoUSD),
+                        })
+                      : usd(row.knownNanoUSD)}
+                  </td>
+                </tr>
+              );
+            }}
+          </For>
+        </UsageTable>
       </SettingsCard>
     </Show>
   );

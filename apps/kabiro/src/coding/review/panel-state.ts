@@ -1,3 +1,4 @@
+import { createMemo, onCleanup } from "solid-js";
 import { z } from "zod";
 import {
   type CandidateReviewResult,
@@ -16,6 +17,16 @@ const STANDARD_UNAVAILABLE_RECORDING_REASONS = new Set([
   "Recording interrupted. Review results are separate.",
 ]);
 
+export function createObjectURL(source: () => Blob | undefined): () => string {
+  return createMemo(() => {
+    const blob = source();
+    if (!blob) return "";
+    const url = URL.createObjectURL(blob);
+    onCleanup(() => URL.revokeObjectURL(url));
+    return url;
+  });
+}
+
 export function resolveRecordingNotice(
   recording: VisualReview["recording"] | undefined,
 ): string | undefined {
@@ -25,23 +36,21 @@ export function resolveRecordingNotice(
     return t("workspace.recordingEmptyCapturing");
   }
   if (recording.state === "unavailable") {
-    if (!recording.reason || STANDARD_UNAVAILABLE_RECORDING_REASONS.has(recording.reason)) {
-      return t("workspace.recordingEmptyUnavailable");
-    }
-    return recording.reason;
+    return !recording.reason || STANDARD_UNAVAILABLE_RECORDING_REASONS.has(recording.reason)
+      ? t("workspace.recordingEmptyUnavailable")
+      : recording.reason;
   }
   return undefined;
 }
 
 export function reviewTime(seconds: number, precise = false) {
-  const value = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+  const safe = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
+  const value = Math.floor(safe);
   const hours = Math.floor(value / 3600);
   const minutes = Math.floor(value / 60) % 60;
   const time = `${String(minutes).padStart(hours ? 2 : 1, "0")}:${String(value % 60).padStart(2, "0")}`;
   const clock = hours ? `${hours}:${time}` : time;
-  return precise
-    ? `${clock}.${Math.floor(Math.max(0, Number.isFinite(seconds) ? seconds : 0) * 10) % 10}`
-    : clock;
+  return precise ? `${clock}.${Math.floor(safe * 10) % 10}` : clock;
 }
 
 export function timedScenarios(scenarios: readonly Scenario[]) {
@@ -60,10 +69,10 @@ export function adjacentScenario(
   direction: -1 | 1,
 ) {
   const chapters = timedScenarios(scenarios);
-  const milliseconds = seconds * 1000;
+  const ms = seconds * 1000;
   return direction === 1
-    ? chapters.find((item) => item.startedMs > milliseconds + 50)
-    : chapters.findLast((item) => item.startedMs < milliseconds - 50);
+    ? chapters.find((item) => item.startedMs > ms + 50)
+    : chapters.findLast((item) => item.startedMs < ms - 50);
 }
 
 export type ReviewStagePresentation = "video" | "live-progress" | "preview" | "collapsed";
@@ -74,9 +83,7 @@ export function resolveReviewStagePresentation(input: {
   hasLivePreview: boolean;
 }): ReviewStagePresentation {
   const { recording, scenarios, hasLivePreview } = input;
-  if (recording?.state === "complete") {
-    return "video";
-  }
+  if (recording?.state === "complete") return "video";
   if (
     recording?.state === "intended" ||
     recording?.state === "recording" ||
@@ -84,21 +91,17 @@ export function resolveReviewStagePresentation(input: {
   ) {
     return "live-progress";
   }
-  if (
-    (!recording || recording.state === "unavailable" || recording.state === "deleted") &&
+  return (!recording || recording.state === "unavailable" || recording.state === "deleted") &&
     hasLivePreview
-  ) {
-    return "preview";
-  }
-  return "collapsed";
+    ? "preview"
+    : "collapsed";
 }
 
 export function defaultReviewStageTab(
   presentation: ReviewStagePresentation,
   hasLivePreview: boolean,
 ): "recording" | "preview" {
-  if (presentation === "preview" && hasLivePreview) return "preview";
-  return "recording";
+  return presentation === "preview" && hasLivePreview ? "preview" : "recording";
 }
 
 export type PanelReviewCapture = {
@@ -188,11 +191,12 @@ export function buildWebVttCaptions(
   scenarios: VisualReview["scenarios"],
   durationMs: number,
 ): string {
-  const time = (milliseconds: number) => {
-    const total = Math.max(0, Math.round(milliseconds));
-    return `${String(Math.floor(total / 3_600_000)).padStart(2, "0")}:${String(Math.floor(total / 60_000) % 60).padStart(2, "0")}:${String(Math.floor(total / 1_000) % 60).padStart(2, "0")}.${String(total % 1_000).padStart(3, "0")}`;
+  const pad = (n: number, len = 2) => String(n).padStart(len, "0");
+  const time = (ms: number) => {
+    const total = Math.max(0, Math.round(ms));
+    return `${pad(Math.floor(total / 3_600_000))}:${pad(Math.floor(total / 60_000) % 60)}:${pad(Math.floor(total / 1_000) % 60)}.${pad(total % 1_000, 3)}`;
   };
-  const text = (input: string) =>
+  const escapeVtt = (input: string) =>
     input
       .replaceAll("&", "&amp;")
       .replaceAll("<", "&lt;")
@@ -203,14 +207,14 @@ export function buildWebVttCaptions(
       scenario.status === "failed" || scenario.status === "unverified"
         ? scenario.observed || scenario.expected || ""
         : "";
-    const caption = [scenario.title, note ? note.slice(0, 120) : ""].filter(Boolean).join("\n");
-    return `${time(scenario.startedMs)} --> ${time(Math.max(scenario.startedMs + 1, scenario.endedMs ?? durationMs))}\n${text(caption)}`;
+    const caption = [scenario.title, note.slice(0, 120)].filter(Boolean).join("\n");
+    return `${time(scenario.startedMs)} --> ${time(Math.max(scenario.startedMs + 1, scenario.endedMs ?? durationMs))}\n${escapeVtt(caption)}`;
   });
   return `WEBVTT\n\n${cues.join("\n\n")}\n`;
 }
 
 export function shouldPreservePausedScenario(
-  selected: VisualReview["scenarios"][number] | undefined,
+  selected: Scenario | undefined,
   currentTimeSeconds: number,
 ): boolean {
   if (!selected) return false;
@@ -284,9 +288,6 @@ export function buildCriteriaMatrix(
   acceptanceCriteria: readonly string[],
   reviewCriteria: CandidateReviewResult["criteria"] | undefined,
 ): ChangeGuideCriterion[] {
-  const byNumber = new Map(
-    (reviewCriteria ?? []).map((entry) => [entry.criterion, entry] as const),
-  );
   if (acceptanceCriteria.length === 0 && reviewCriteria?.length) {
     return reviewCriteria.map((entry) => ({
       index: entry.criterion,
@@ -295,11 +296,11 @@ export function buildCriteriaMatrix(
       evidence: entry.evidence,
     }));
   }
+  const byNumber = new Map((reviewCriteria ?? []).map((entry) => [entry.criterion, entry]));
   return acceptanceCriteria.map((text, idx) => {
-    const num = idx + 1;
-    const match = byNumber.get(num);
+    const match = byNumber.get(idx + 1);
     return {
-      index: num,
+      index: idx + 1,
       text,
       status: match?.status ?? "unverified",
       evidence: match?.evidence,
@@ -310,26 +311,23 @@ export function buildCriteriaMatrix(
 export function summarizeFindingsScope(
   findings: CandidateReviewResult["findings"] | undefined,
 ): ChangeGuideScopeSummary {
-  const list = findings ?? [];
-  const corePaths = new Set<string>();
-  const testPaths = new Set<string>();
-  const generatedPaths = new Set<string>();
+  const paths: Record<ReviewPathCategory, Set<string>> = {
+    core: new Set(),
+    test: new Set(),
+    generated: new Set(),
+  };
   let blockingCount = 0;
   let advisoryCount = 0;
-  for (const finding of list) {
+  for (const finding of findings ?? []) {
     if (finding.severity === "blocking") blockingCount++;
     else advisoryCount++;
-    if (!finding.path) continue;
-    const category = classifyReviewPath(finding.path);
-    if (category === "core") corePaths.add(finding.path);
-    else if (category === "test") testPaths.add(finding.path);
-    else generatedPaths.add(finding.path);
+    if (finding.path) paths[classifyReviewPath(finding.path)].add(finding.path);
   }
   return {
-    totalFiles: corePaths.size + testPaths.size + generatedPaths.size,
-    coreFiles: corePaths.size,
-    testFiles: testPaths.size,
-    generatedFiles: generatedPaths.size,
+    totalFiles: paths.core.size + paths.test.size + paths.generated.size,
+    coreFiles: paths.core.size,
+    testFiles: paths.test.size,
+    generatedFiles: paths.generated.size,
     blockingCount,
     advisoryCount,
   };
@@ -343,32 +341,21 @@ export function filterReviewFindings(
 ): CandidateReviewResult["findings"] {
   const list = findings ?? [];
   if (filter === "all") return list;
-  if (filter === "blocking") return list.filter((item) => item.severity === "blocking");
-  if (filter === "advisory") return list.filter((item) => item.severity === "advisory");
-  return list.filter((item) => classifyReviewPath(item.path) === "core");
+  if (filter === "core") return list.filter((item) => classifyReviewPath(item.path) === "core");
+  return list.filter((item) => item.severity === filter);
 }
 
 export type PreviewBridgeMode = { kind: "idle" } | { kind: "connecting" } | { kind: "selecting" };
-
 export type PreviewPopoverState =
   | { kind: "unmounted" }
   | { kind: "closed" }
   | { kind: "composer" }
   | { kind: "feedback"; feedbackID: string };
-
 export type PreviewDocumentState =
   | { kind: "unloaded" }
   | { kind: "loaded"; documentID: string; page: string };
-
-export type PreviewDraftState = {
-  capture: PanelReviewCapture | undefined;
-  dirty: boolean;
-};
-
-export type PreviewReviewData = {
-  feedback: ReviewFeedback[];
-  readOnly: boolean;
-};
+export type PreviewDraftState = { capture: PanelReviewCapture | undefined; dirty: boolean };
+export type PreviewReviewData = { feedback: ReviewFeedback[]; readOnly: boolean };
 
 const readyInput = z.object({
   documentId: z.uuid(),
@@ -423,10 +410,7 @@ export function createPreviewCapture(
 ): PanelReviewCapture {
   return {
     id: value.selectionId,
-    context: {
-      source: "preview",
-      attemptId: attemptID,
-    },
+    context: { source: "preview", attemptId: attemptID },
     page: value.page,
     documentId: value.documentId,
     region: value.region,
@@ -443,20 +427,13 @@ export function buildPreviewPins(
 ) {
   if (doc.kind !== "loaded" || !active) return [];
   return items.flatMap((item, index) => {
-    const annotation = item.annotation;
-    return annotation?.source === "preview" &&
-      annotation.attemptId === attemptID &&
-      annotation.documentId === doc.documentID &&
-      annotation.page === doc.page &&
-      annotation.selector
-      ? [
-          {
-            id: item.id,
-            selector: annotation.selector,
-            label: String(index + 1),
-            element: annotation.element ?? "",
-          },
-        ]
+    const a = item.annotation;
+    return a?.source === "preview" &&
+      a.attemptId === attemptID &&
+      a.documentId === doc.documentID &&
+      a.page === doc.page &&
+      a.selector
+      ? [{ id: item.id, selector: a.selector, label: String(index + 1), element: a.element ?? "" }]
       : [];
   });
 }
@@ -464,23 +441,26 @@ export function buildPreviewPins(
 export function parsePreviewBridgeMessage(raw: unknown): PreviewBridgeEvent | null {
   if (!raw || typeof raw !== "object" || !("type" in raw)) return null;
   const data = raw as Record<string, unknown>;
-  if (data["type"] === "kabiro-review-ready") {
-    const parsed = readyInput.safeParse(data);
-    return parsed.success
-      ? { type: "ready", documentId: parsed.data.documentId, page: parsed.data.page }
-      : null;
+  switch (data["type"]) {
+    case "kabiro-review-ready": {
+      const parsed = readyInput.safeParse(data);
+      return parsed.success
+        ? { type: "ready", documentId: parsed.data.documentId, page: parsed.data.page }
+        : null;
+    }
+    case "kabiro-review-cancel":
+      return { type: "cancel" };
+    case "kabiro-review-open-feedback":
+      return typeof data["documentId"] === "string" && typeof data["feedbackId"] === "string"
+        ? { type: "open-feedback", documentId: data["documentId"], feedbackId: data["feedbackId"] }
+        : null;
+    case "kabiro-review-selection": {
+      const parsed = selectionInput.safeParse(data);
+      return parsed.success ? { type: "selection", payload: parsed.data } : null;
+    }
+    default:
+      return null;
   }
-  if (data["type"] === "kabiro-review-cancel") return { type: "cancel" };
-  if (data["type"] === "kabiro-review-open-feedback") {
-    return typeof data["documentId"] === "string" && typeof data["feedbackId"] === "string"
-      ? { type: "open-feedback", documentId: data["documentId"], feedbackId: data["feedbackId"] }
-      : null;
-  }
-  if (data["type"] === "kabiro-review-selection") {
-    const parsed = selectionInput.safeParse(data);
-    return parsed.success ? { type: "selection", payload: parsed.data } : null;
-  }
-  return null;
 }
 
 type ComposerPosition = { x: number; y: number };
@@ -496,18 +476,12 @@ export type ComposerPhase =
   | { kind: "open"; position: ComposerPosition; capture?: PanelReviewCapture | undefined };
 
 export type ReviewBusyAction = "uploading" | "feedback" | "update" | "send" | null;
-
 export type ReviewDraftState = {
   body: string;
   kind: "comment" | "thread";
   replies: Record<string, string>;
 };
-
-export type ReviewBannerState = {
-  error: string;
-  notice: string;
-};
-
+export type ReviewBannerState = { error: string; notice: string };
 export type RecordingMediaState =
   | { kind: "loading"; playhead: number; duration: number; ratio: number }
   | { kind: "ready"; paused: boolean; playhead: number; duration: number; ratio: number }
@@ -516,11 +490,7 @@ export type RecordingMediaState =
 export type ReviewSessionTracker = ReturnType<typeof createReviewSessionTracker>;
 
 export function createReviewSessionTracker() {
-  const state = {
-    generation: 0,
-    inFlight: false,
-  };
-
+  const state = { generation: 0, inFlight: false };
   return {
     epoch: () => state.generation,
     isCurrent: (epoch: number) => epoch === state.generation,

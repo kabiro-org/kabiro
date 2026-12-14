@@ -40,24 +40,20 @@ export const personalCodingPromptInput = z.strictObject({
   studioFocus: studioFocusInput.optional(),
   delivery: z.enum(["steer", "queue"]).optional(),
 });
-
 export const personalCodingViewInput = z.strictObject({
   space: personalCodingSpaceInput.optional(),
   sessionId: z.uuid().optional(),
 });
-
 export const personalCodingShipInput = z.strictObject({
   title: z.string().trim().min(1).max(180).optional(),
   space: personalCodingSpaceInput.optional(),
 });
-
 export const personalCodingFormReplyInput = z.object({
   space: personalCodingSpaceInput.optional(),
   sessionId: z.string().min(1).optional(),
   formID: z.string().min(1),
   answer: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])),
 });
-
 export const personalCodingFormCancelInput = z.object({
   space: personalCodingSpaceInput.optional(),
   sessionId: z.string().min(1).optional(),
@@ -103,13 +99,12 @@ const PROGRESS_EVENT_TYPES = new Set([
   "session.tool.success",
   "session.tool.failed",
 ]);
-const PROGRESS_NOTIFY_THROTTLE_MS = 1_200;
-const FILESYSTEM_NOTIFY_THROTTLE_MS = 1_500;
 
 export type WatcherScope = {
   workspaceID: string;
   projectID: string;
   userID: string;
+  usageOperationID?: string | undefined;
 };
 
 const mapFormOptions = (options: ReadonlyArray<FormOption>): PersonalCodingFormOption[] =>
@@ -127,38 +122,35 @@ function mapFormField(field: FormField): PersonalCodingFormField | null {
     ...(field.description !== undefined && { description: field.description }),
     ...(field.required !== undefined && { required: field.required }),
   };
-  switch (field.type) {
-    case "string":
-      return {
-        ...base,
-        type: "string",
-        ...(field.options && { options: mapFormOptions(field.options) }),
-        ...(field.default !== undefined && { default: field.default }),
-        ...(field.placeholder !== undefined && { placeholder: field.placeholder }),
-        ...(field.custom !== undefined && { custom: field.custom }),
-      };
-    case "multiselect":
-      return {
-        ...base,
-        type: "multiselect",
-        options: mapFormOptions(field.options),
-        ...(field.default !== undefined && { default: [...field.default] }),
-        ...(field.custom !== undefined && { custom: field.custom }),
-      };
-    case "boolean":
-      return {
-        ...base,
-        type: "boolean",
-        ...(field.default !== undefined && { default: field.default }),
-      };
-    default:
-      return {
-        ...base,
-        type: field.type,
-        ...(typeof field.default === "number" &&
-          Number.isFinite(field.default) && { default: field.default }),
-      };
-  }
+  if (field.type === "string")
+    return {
+      ...base,
+      type: "string",
+      ...(field.options && { options: mapFormOptions(field.options) }),
+      ...(field.default !== undefined && { default: field.default }),
+      ...(field.placeholder !== undefined && { placeholder: field.placeholder }),
+      ...(field.custom !== undefined && { custom: field.custom }),
+    };
+  if (field.type === "multiselect")
+    return {
+      ...base,
+      type: "multiselect",
+      options: mapFormOptions(field.options),
+      ...(field.default !== undefined && { default: [...field.default] }),
+      ...(field.custom !== undefined && { custom: field.custom }),
+    };
+  if (field.type === "boolean")
+    return {
+      ...base,
+      type: "boolean",
+      ...(field.default !== undefined && { default: field.default }),
+    };
+  return {
+    ...base,
+    type: field.type,
+    ...(typeof field.default === "number" &&
+      Number.isFinite(field.default) && { default: field.default }),
+  };
 }
 
 export function mapPendingForm(form: FormInfo): PersonalCodingPendingForm | null {
@@ -204,98 +196,95 @@ function eventMatchesSession(event: unknown, opencodeSessionID: string): boolean
   return true;
 }
 
-async function notifyWatcherInvalidation(
+const safeInvalidate = (
   database: Database,
   events: Parameters<typeof notifyInvalidation>[1],
   label: string,
-) {
-  try {
-    await notifyInvalidation(database.client, events);
-  } catch (cause) {
-    console.warn(`personal-coding: ${label} read invalidation failed`, cause);
-  }
-}
+) =>
+  notifyInvalidation(database.client, events).catch((cause) =>
+    console.warn(`personal-coding: ${label} read invalidation failed`, cause),
+  );
 
-const notifyPersonalCodingInvalidation = (database: Database, scope: WatcherScope) =>
-  notifyWatcherInvalidation(
+export const notifyPersonalCoding = (
+  database: Database,
+  projectId: string,
+  workspaceId: string,
+  userId: string,
+) =>
+  notifyInvalidation(database.db, {
+    projectId,
+    scope: "personal-coding",
+    resourceId: workspaceId,
+    audience: userId,
+  });
+
+const notifyWatcherPersonalCoding = (database: Database, s: WatcherScope) =>
+  safeInvalidate(
     database,
     {
-      projectId: scope.projectID,
+      projectId: s.projectID,
       scope: "personal-coding",
-      resourceId: scope.workspaceID,
-      audience: scope.userID,
+      resourceId: s.workspaceID,
+      audience: s.userID,
     },
     "personal-coding",
   );
 
-const notifyStudioInvalidation = (database: Database, projectID: string) =>
-  notifyWatcherInvalidation(
+const notifyStudioInvalidation = (database: Database, projectId: string) =>
+  safeInvalidate(
     database,
     [
-      { projectId: projectID, scope: "agents" },
-      { projectId: projectID, scope: "system" },
+      { projectId, scope: "agents" },
+      { projectId, scope: "system" },
     ],
     "studio",
   );
 
-function extractToolCall(
-  part: Record<string, unknown>,
-): PersonalCodingMessage["tools"][number] | null {
-  const toolName =
-    typeof part["name"] === "string"
-      ? part["name"]
-      : typeof part["tool"] === "string"
-        ? part["tool"]
-        : undefined;
-  if (!toolName) return null;
-  const stateObj = (
-    part["state"] && typeof part["state"] === "object" ? part["state"] : undefined
-  ) as Record<string, unknown> | undefined;
-  const inputObj = (
-    stateObj?.["input"] && typeof stateObj["input"] === "object" ? stateObj["input"] : undefined
-  ) as Record<string, unknown> | undefined;
-  const filePath =
-    typeof inputObj?.["filePath"] === "string"
-      ? inputObj["filePath"]
-      : typeof inputObj?.["path"] === "string"
-        ? inputObj["path"]
-        : undefined;
+const asRecord = (v: unknown) =>
+  v && typeof v === "object" ? (v as Record<string, unknown>) : undefined;
+const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+
+function extractTool(part: Record<string, unknown>): PersonalCodingMessage["tools"][number] | null {
+  const name = str(part["name"]) ?? str(part["tool"]);
+  if (!name) return null;
+  const stateObj = asRecord(part["state"]);
+  const inputObj = asRecord(stateObj?.["input"]);
+  const filePath = str(inputObj?.["filePath"]) ?? str(inputObj?.["path"]);
   return {
-    name: toolName,
-    status: typeof stateObj?.["status"] === "string" ? stateObj["status"] : "completed",
+    name,
+    status: str(stateObj?.["status"]) ?? "completed",
     ...(filePath && { title: filePath, filePath }),
   };
 }
 
-function projectSingleMessage(
+function projectMessage(
   item: RawOpenCodeMessage,
   focusByUserText: ReadonlyMap<string, StudioFocus>,
 ): PersonalCodingMessage | null {
   const role = item.type ?? item.role;
   if (role !== "user" && role !== "assistant") return null;
-  const textParts: string[] = [];
+  const textParts: string[] =
+    role === "user" && typeof item.text === "string" && item.text.trim() ? [item.text] : [];
   const tools: PersonalCodingMessage["tools"] = [];
-  if (role === "user" && typeof item.text === "string" && item.text.trim())
-    textParts.push(item.text);
   for (const part of item.content ?? item.parts ?? []) {
     if (part["type"] === "text" && typeof part["text"] === "string") textParts.push(part["text"]);
     else if (part["type"] === "tool") {
-      const tool = extractToolCall(part);
+      const tool = extractTool(part);
       if (tool) tools.push(tool);
     }
   }
   const rawText = textParts.join("\n").trim();
-  const errorText = item.error?.data?.message ?? item.error?.message ?? "";
-  const strippedText =
+  const err = item.error?.data?.message ?? item.error?.message ?? "";
+  const text =
     role === "user"
       ? rawText.replace(/^\[Kabiro Focus:[^\]]+\]\n\n/, "").trim()
-      : rawText || (errorText ? `Error: ${errorText}` : "");
-  if (!strippedText && tools.length === 0) return null;
-  const focus = role === "user" ? focusByUserText.get(strippedText) : undefined;
+      : rawText || (err ? `Error: ${err}` : "");
+  if (!text && tools.length === 0) return null;
+  const focus = role === "user" ? focusByUserText.get(text) : undefined;
   return {
     id: item.id,
     role,
-    text: strippedText,
+    text,
     ...(focus ? { studioFocus: focus } : {}),
     tools,
     createdAt: item.time?.created ?? Date.now(),
@@ -311,7 +300,7 @@ function projectMessages(
     if (prev.role === "user" && prev.studioFocus)
       focusByUserText.set(prev.text.trim(), prev.studioFocus);
   return raw
-    .map((item) => projectSingleMessage(item, focusByUserText))
+    .map((item) => projectMessage(item, focusByUserText))
     .filter((m): m is PersonalCodingMessage => m !== null)
     .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
     .slice(-50);
@@ -322,12 +311,12 @@ async function readCachedMessages(raw: unknown): Promise<PersonalCodingMessage[]
   if (!Array.isArray(value)) return [];
   return value
     .filter((item): item is PersonalCodingMessage => {
-      if (!item || typeof item !== "object") return false;
-      const m = item as Record<string, unknown>;
-      return (
-        typeof m["id"] === "string" &&
-        (m["role"] === "user" || m["role"] === "assistant") &&
-        typeof m["text"] === "string"
+      const m = asRecord(item);
+      return Boolean(
+        m &&
+          typeof m["id"] === "string" &&
+          (m["role"] === "user" || m["role"] === "assistant") &&
+          typeof m["text"] === "string",
       );
     })
     .slice(-50);
@@ -339,10 +328,10 @@ export function deriveSessionTitle(text: string, focus?: StudioFocus): string {
   return clean.length > 56 ? `${clean.slice(0, 55)}…` : clean || focus?.label || "Session";
 }
 
-export function parseDirtyFiles(
+export const parseDirtyFiles = (
   files: ReadonlyArray<{ path: string; status: string }>,
-): PersonalCodingDirtyFile[] {
-  return files.slice(0, 80).map(({ path, status: s }) => ({
+): PersonalCodingDirtyFile[] =>
+  files.slice(0, 80).map(({ path, status: s }) => ({
     path,
     status: s.includes("?")
       ? "untracked"
@@ -352,7 +341,6 @@ export function parseDirtyFiles(
           ? "deleted"
           : "modified",
   }));
-}
 
 export function buildFocusPrefix(focus?: StudioFocus): string {
   if (!focus) return "";
@@ -387,13 +375,11 @@ export async function resolvePersonalWorkspace(
     .orderBy(desc(runtimeAttempt.generation))
     .limit(1);
   if (!row) throw new CommandError("not-found", "Personal workspace not found");
-  if (write) {
+  if (write)
     await database.client.begin((sql) =>
       projectDevelopmentAuthorityIn(sql, userID, row.projectID, true),
     );
-  } else {
-    await projectDevelopmentAuthorityIn(database.client, userID, row.projectID, false);
-  }
+  else await projectDevelopmentAuthorityIn(database.client, userID, row.projectID, false);
   if (row.ownerID !== userID) throw new CommandError("not-found", "Workspace not found");
   return {
     workspaceID: row.workspaceID,
@@ -403,25 +389,23 @@ export async function resolvePersonalWorkspace(
   };
 }
 
-const personalSessionSummaryColumns = {
-  id: workspaceCodingSession.id,
-  workspaceId: workspaceCodingSession.workspaceId,
-  space: workspaceCodingSession.space,
-  title: workspaceCodingSession.title,
-  opencodeSessionId: workspaceCodingSession.opencodeSessionId,
-  state: workspaceCodingSession.state,
-  lastError: workspaceCodingSession.lastError,
-  lastCheckpointTree: workspaceCodingSession.lastCheckpointTree,
-  updatedAt: workspaceCodingSession.updatedAt,
-};
-
-export function loadPersonalSessions(
+export const loadPersonalSessions = (
   database: Database,
   workspaceID: string,
   space: PersonalCodingSpace,
-) {
-  return database.db
-    .select(personalSessionSummaryColumns)
+) =>
+  database.db
+    .select({
+      id: workspaceCodingSession.id,
+      workspaceId: workspaceCodingSession.workspaceId,
+      space: workspaceCodingSession.space,
+      title: workspaceCodingSession.title,
+      opencodeSessionId: workspaceCodingSession.opencodeSessionId,
+      state: workspaceCodingSession.state,
+      lastError: workspaceCodingSession.lastError,
+      lastCheckpointTree: workspaceCodingSession.lastCheckpointTree,
+      updatedAt: workspaceCodingSession.updatedAt,
+    })
     .from(workspaceCodingSession)
     .where(
       and(
@@ -431,10 +415,9 @@ export function loadPersonalSessions(
     )
     .orderBy(desc(workspaceCodingSession.updatedAt))
     .limit(20);
-}
 
-export function loadAllPersonalSessions(database: Database, workspaceID: string) {
-  return database.db
+export const loadAllPersonalSessions = (database: Database, workspaceID: string) =>
+  database.db
     .select({
       id: workspaceCodingSession.id,
       space: workspaceCodingSession.space,
@@ -446,15 +429,13 @@ export function loadAllPersonalSessions(database: Database, workspaceID: string)
     .where(eq(workspaceCodingSession.workspaceId, workspaceID))
     .orderBy(desc(workspaceCodingSession.updatedAt))
     .limit(40);
-}
 
 export async function loadSessionCachedMessages(
   database: Database,
   row: { id: string; cachedMessages?: unknown },
 ): Promise<PersonalCodingMessage[]> {
-  if ("cachedMessages" in row && row.cachedMessages !== undefined) {
+  if ("cachedMessages" in row && row.cachedMessages !== undefined)
     return readCachedMessages(row.cachedMessages);
-  }
   const [found] = await database.db
     .select({ cachedMessages: workspaceCodingSession.cachedMessages })
     .from(workspaceCodingSession)
@@ -503,11 +484,7 @@ export async function resolveCodingModel(
       "unavailable",
       "No Coding model is configured. Configure a Coding model in Settings → Models before continuing.",
     );
-  return {
-    modelId: resolved.modelId,
-    codingReasoning: resolved.codingReasoning,
-    modelConnection: resolved.modelConnection,
-  };
+  return { ...resolved, modelConnection: resolved.modelConnection };
 }
 
 export async function resolveOpenCodeModelID(
@@ -515,12 +492,12 @@ export async function resolveOpenCodeModelID(
   resolvedModelId: string,
 ): Promise<string> {
   try {
-    const listedModels = await client.model.list(undefined, {
-      signal: AbortSignal.timeout(4_000),
-    });
-    const kabiroModels = listedModels.data.filter((m) => m.providerID === "kabiro");
-    if (kabiroModels.some((m) => m.id === resolvedModelId)) return resolvedModelId;
-    return kabiroModels[0]?.id ?? "kabiro-coding-model";
+    const kabiroModels = (
+      await client.model.list(undefined, { signal: AbortSignal.timeout(4_000) })
+    ).data.filter((m) => m.providerID === "kabiro");
+    return kabiroModels.some((m) => m.id === resolvedModelId)
+      ? resolvedModelId
+      : (kabiroModels[0]?.id ?? "kabiro-coding-model");
   } catch {
     return "kabiro-coding-model";
   }
@@ -535,11 +512,10 @@ const PLAN_MODE_PERMISSIONS = [
   { action: "*", resource: "*", effect: "deny" as const },
 ];
 
-export function sessionPermissionsForMode(mode: "build" | "plan") {
-  return mode === "plan"
+export const sessionPermissionsForMode = (mode: "build" | "plan") =>
+  mode === "plan"
     ? PLAN_MODE_PERMISSIONS
     : [{ action: "*", resource: "*", effect: "allow" as const }];
-}
 
 export async function ensureOpenCodeSession(
   client: OpenCodeClient,
@@ -576,17 +552,17 @@ export async function ensureOpenCodeSession(
 }
 
 async function markSessionIdle(database: Database, rowID: string, onlyWorking = false) {
-  const whereClause = onlyWorking
-    ? and(eq(workspaceCodingSession.id, rowID), eq(workspaceCodingSession.state, "working"))
-    : eq(workspaceCodingSession.id, rowID);
   const [idled] = await database.db
     .update(workspaceCodingSession)
     .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
-    .where(whereClause)
+    .where(
+      onlyWorking
+        ? and(eq(workspaceCodingSession.id, rowID), eq(workspaceCodingSession.state, "working"))
+        : eq(workspaceCodingSession.id, rowID),
+    )
     .returning({ workspaceId: workspaceCodingSession.workspaceId });
-  if (idled) {
+  if (idled)
     await notifyPersonalWorkspaceInvalidation(database.db, { workspaceId: idled.workspaceId });
-  }
 }
 
 export async function syncSessionMessages(
@@ -613,18 +589,21 @@ export async function syncSessionMessages(
       cached,
     );
     const nextCached = live.length > 0 ? live : cached;
-    const lastUser = [...nextCached].reverse().find((m) => m.role === "user");
-    const nextCheckpoint = lastUser?.id ?? fallbackCheckpoint;
+    const nextCheckpoint =
+      [...nextCached].reverse().find((m) => m.role === "user")?.id ?? fallbackCheckpoint;
     const changed =
       !options.skipIfUnchanged ||
       live.length !== cached.length ||
       nextCheckpoint !== fallbackCheckpoint ||
       live.at(-1)?.text !== cached.at(-1)?.text ||
       live.at(-1)?.tools.length !== cached.at(-1)?.tools.length;
-    const shouldPersist = options.persist !== false || Boolean(options.markIdle);
-    if (shouldPersist && (live.length > 0 || options.markIdle) && (changed || options.markIdle)) {
+    if (
+      (options.persist !== false || options.markIdle) &&
+      (live.length > 0 || options.markIdle) &&
+      (changed || options.markIdle)
+    ) {
       const storedMessages = await storeJsonBlob("workspace-coding-messages", nextCached);
-      const [updatedSession] = await database.db
+      const [updated] = await database.db
         .update(workspaceCodingSession)
         .set({
           ...(options.markIdle ? { state: "idle", activePromptId: null } : {}),
@@ -634,19 +613,17 @@ export async function syncSessionMessages(
         })
         .where(eq(workspaceCodingSession.id, rowID))
         .returning({ workspaceId: workspaceCodingSession.workspaceId });
-      if (updatedSession && (options.markIdle || nextCheckpoint)) {
+      if (updated && (options.markIdle || nextCheckpoint))
         await notifyPersonalWorkspaceInvalidation(database.db, {
-          workspaceId: updatedSession.workspaceId,
+          workspaceId: updated.workspaceId,
         });
-      }
     }
     return { messages: nextCached, checkpoint: nextCheckpoint };
   } catch {
-    if (options.markIdle) {
-      await markSessionIdle(database, rowID).catch((cause) => {
-        console.warn("personal-coding: fallback idle update failed", cause);
-      });
-    }
+    if (options.markIdle)
+      await markSessionIdle(database, rowID).catch((cause) =>
+        console.warn("personal-coding: fallback idle update failed", cause),
+      );
     return { messages: cached, checkpoint: fallbackCheckpoint };
   }
 }
@@ -655,15 +632,15 @@ export function createPersonalCodingStream(
   database: Database,
   clientFor: (attemptID: string) => OpenCodeClient,
   now: () => number = Date.now,
+  onSettleUsage?: (operationID: string, client: OpenCodeClient, sessionID: string) => Promise<void>,
 ) {
   const watchers = new Map<string, AbortController>();
-
-  function stopWatcher(rowID: string) {
+  const stopWatcher = (rowID: string) => {
     const existing = watchers.get(rowID);
     if (!existing) return;
     watchers.delete(rowID);
     existing.abort();
-  }
+  };
 
   async function syncRunningState(
     sessionRowID: string,
@@ -679,115 +656,6 @@ export function createPersonalCodingStream(
       return "idle";
     } catch {
       return "working";
-    }
-  }
-
-  type WatcherState = {
-    rowID: string;
-    opencodeSessionID: string;
-    client: OpenCodeClient;
-    cached: PersonalCodingMessage[];
-    lastNotifyAt: { progress: number; studio: number };
-    scope: WatcherScope | undefined;
-  };
-
-  async function settleTerminal(state: WatcherState) {
-    state.cached = (
-      await syncSessionMessages(
-        database,
-        state.client,
-        state.rowID,
-        state.opencodeSessionID,
-        state.cached,
-        { markIdle: true },
-      )
-    ).messages;
-    if (state.scope) {
-      await notifyPersonalCodingInvalidation(database, state.scope);
-      await notifyStudioInvalidation(database, state.scope.projectID);
-    }
-  }
-
-  async function notifyThrottled(
-    state: WatcherState,
-    slot: "progress" | "studio",
-    intervalMs: number,
-    fn: (scope: WatcherScope) => Promise<void>,
-  ) {
-    if (!state.scope) return;
-    const ts = now();
-    if (ts - state.lastNotifyAt[slot] < intervalMs) return;
-    state.lastNotifyAt[slot] = ts;
-    await fn(state.scope);
-  }
-
-  async function handleWatcherEvent(
-    event: { type?: unknown },
-    state: WatcherState,
-  ): Promise<boolean> {
-    const type = typeof event.type === "string" ? event.type : "";
-    if (type === "filesystem.changed") {
-      await notifyThrottled(state, "studio", FILESYSTEM_NOTIFY_THROTTLE_MS, (scope) =>
-        notifyStudioInvalidation(database, scope.projectID),
-      );
-      return false;
-    }
-    if (!eventMatchesSession(event, state.opencodeSessionID)) return false;
-    if (FORM_EVENT_TYPES.has(type)) {
-      if (state.scope) await notifyPersonalCodingInvalidation(database, state.scope);
-      return false;
-    }
-    if (PROGRESS_EVENT_TYPES.has(type)) {
-      await notifyThrottled(state, "progress", PROGRESS_NOTIFY_THROTTLE_MS, (scope) =>
-        notifyPersonalCodingInvalidation(database, scope),
-      );
-      return false;
-    }
-    if (!TERMINAL_EVENT_TYPES.has(type)) return false;
-    await settleTerminal(state);
-    return true;
-  }
-
-  async function runWatcher(
-    rowID: string,
-    attemptID: string,
-    opencodeSessionID: string,
-    controller: AbortController,
-    deadline: ReturnType<typeof setTimeout>,
-    previousCached: readonly PersonalCodingMessage[],
-    scope?: WatcherScope,
-  ) {
-    const state: WatcherState = {
-      rowID,
-      opencodeSessionID,
-      client: clientFor(attemptID),
-      cached: [...previousCached],
-      lastNotifyAt: { progress: Number.NEGATIVE_INFINITY, studio: Number.NEGATIVE_INFINITY },
-      scope,
-    };
-    const settleIfIdle = async () => {
-      if ((await syncRunningState(rowID, attemptID, opencodeSessionID)) !== "idle") return false;
-      await settleTerminal(state);
-      return true;
-    };
-    const stream = state.client.event.subscribe({ signal: controller.signal });
-    // Guard against fast terminal events emitted between session.prompt() and event.subscribe().
-    const initialCheck = setTimeout(() => {
-      if (controller.signal.aborted) return;
-      void settleIfIdle().then((done) => {
-        if (done) controller.abort();
-      });
-    }, 1_500);
-    try {
-      for await (const event of stream) {
-        if (controller.signal.aborted || (await handleWatcherEvent(event, state))) break;
-      }
-    } catch {
-      if (!controller.signal.aborted) await settleIfIdle();
-    } finally {
-      clearTimeout(initialCheck);
-      clearTimeout(deadline);
-      if (watchers.get(rowID) === controller) watchers.delete(rowID);
     }
   }
 
@@ -812,6 +680,86 @@ export function createPersonalCodingStream(
       previousCached,
       scope,
     );
+  }
+
+  async function runWatcher(
+    rowID: string,
+    attemptID: string,
+    opencodeSessionID: string,
+    controller: AbortController,
+    deadline: ReturnType<typeof setTimeout>,
+    previousCached: readonly PersonalCodingMessage[],
+    scope?: WatcherScope,
+  ) {
+    const client = clientFor(attemptID);
+    let cached = [...previousCached];
+    const lastNotifyAt = { progress: Number.NEGATIVE_INFINITY, studio: Number.NEGATIVE_INFINITY };
+    const throttle = async (
+      slot: "progress" | "studio",
+      intervalMs: number,
+      fn: (s: WatcherScope) => Promise<void>,
+    ) => {
+      if (!scope) return;
+      const ts = now();
+      if (ts - lastNotifyAt[slot] < intervalMs) return;
+      lastNotifyAt[slot] = ts;
+      await fn(scope);
+    };
+    const settleTerminal = async () => {
+      cached = (
+        await syncSessionMessages(database, client, rowID, opencodeSessionID, cached, {
+          markIdle: true,
+        })
+      ).messages;
+      if (scope?.usageOperationID && onSettleUsage)
+        await onSettleUsage(scope.usageOperationID, client, opencodeSessionID).catch(() => {});
+      if (scope) {
+        await notifyWatcherPersonalCoding(database, scope);
+        await notifyStudioInvalidation(database, scope.projectID);
+      }
+    };
+    const handleEvent = async (event: { type?: unknown }): Promise<boolean> => {
+      const type = str(event.type) ?? "";
+      if (type === "filesystem.changed") {
+        await throttle("studio", 1_500, (s) => notifyStudioInvalidation(database, s.projectID));
+        return false;
+      }
+      if (!eventMatchesSession(event, opencodeSessionID)) return false;
+      if (FORM_EVENT_TYPES.has(type)) {
+        if (scope) await notifyWatcherPersonalCoding(database, scope);
+        return false;
+      }
+      if (PROGRESS_EVENT_TYPES.has(type)) {
+        await throttle("progress", 1_200, (s) => notifyWatcherPersonalCoding(database, s));
+        return false;
+      }
+      if (!TERMINAL_EVENT_TYPES.has(type)) return false;
+      await settleTerminal();
+      return true;
+    };
+    const settleIfIdle = async () => {
+      if ((await syncRunningState(rowID, attemptID, opencodeSessionID)) !== "idle") return false;
+      await settleTerminal();
+      return true;
+    };
+    const stream = client.event.subscribe({ signal: controller.signal });
+    const initialCheck = setTimeout(() => {
+      if (!controller.signal.aborted)
+        void settleIfIdle().then((done) => {
+          if (done) controller.abort();
+        });
+    }, 1_500);
+    try {
+      for await (const event of stream) {
+        if (controller.signal.aborted || (await handleEvent(event))) break;
+      }
+    } catch {
+      if (!controller.signal.aborted) await settleIfIdle();
+    } finally {
+      clearTimeout(initialCheck);
+      clearTimeout(deadline);
+      if (watchers.get(rowID) === controller) watchers.delete(rowID);
+    }
   }
 
   return { stopWatcher, syncRunningState, startWatcher };

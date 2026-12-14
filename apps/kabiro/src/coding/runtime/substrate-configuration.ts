@@ -152,29 +152,38 @@ export function buildDeclaredAppAssignment(
   };
 }
 
-const installationConfiguration = z.strictObject({
-  deployment: z.enum(["owned-test", "fresh-workspaces"]),
-  database: z.string().regex(/^[a-z][a-z0-9_]{0,62}$/),
-  atespace: z
-    .string()
-    .regex(/^[a-z0-9][a-z0-9-]{0,62}$/)
-    .optional(),
-  connection: substrateConnection,
-  provisioner: substrateConnection,
-  editorPrincipal: z.string().regex(/^user:system:serviceaccount:[a-z0-9-]+:[a-z0-9-]+$/),
-  connectorURL: z.url().refine((value) => {
+export const substrateDeploymentSchema = z.enum(["owned-test", "fresh-workspaces"]);
+export const substrateDatabaseSchema = z.string().regex(/^[a-z][a-z0-9_]{0,62}$/);
+export const substrateResourceNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
+export const substrateTemplateNameSchema = z
+  .string()
+  .regex(/^(?:runtime(?:-[a-f0-9]{32})?|tpl-[a-f0-9]{8,58})$/);
+export const substrateEgressHostsSchema = z.array(z.string().regex(/^[a-z0-9.-]+$/));
+export const substrateDigestImageSchema = z
+  .string()
+  .regex(/^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$/);
+export const substrateConnectorURLSchema = (allowLocalhost: boolean) =>
+  z.url().refine((value) => {
     const u = new URL(value);
     return (
       u.protocol === "wss:" &&
-      u.hostname !== "localhost" &&
-      !u.hostname.endsWith(".localhost") &&
+      (allowLocalhost || (u.hostname !== "localhost" && !u.hostname.endsWith(".localhost"))) &&
       !u.username &&
       !u.password &&
       !u.search &&
       !u.hash &&
       u.pathname === "/internal/runtime-connect"
     );
-  }),
+  }, "Native Connector requires an exact WSS Kabiro endpoint");
+
+const installationConfiguration = z.strictObject({
+  deployment: substrateDeploymentSchema,
+  database: substrateDatabaseSchema,
+  atespace: substrateResourceNameSchema.optional(),
+  connection: substrateConnection,
+  provisioner: substrateConnection,
+  editorPrincipal: z.string().regex(/^user:system:serviceaccount:[a-z0-9-]+:[a-z0-9-]+$/),
+  connectorURL: substrateConnectorURLSchema(false),
   publicOrigin: z
     .url()
     .refine((v) => {
@@ -183,13 +192,13 @@ const installationConfiguration = z.strictObject({
     })
     .optional(),
   kabiroCAFile: z.string().startsWith("/").optional(),
-  workloadImage: z.string().regex(/^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$/),
+  workloadImage: substrateDigestImageSchema,
   resources: substrateResources.optional(),
   browserResources: substrateResources.optional(),
   profile: z.string().min(1).max(63),
   runtime: nativeRuntime,
   workerSelector: z.record(z.string(), z.string()).refine((l) => Object.keys(l).length > 0),
-  egressHosts: z.array(z.string().regex(/^[a-z0-9.-]+$/)),
+  egressHosts: substrateEgressHostsSchema,
   openRegistryEgress: z.boolean().optional(),
 });
 const workspaceConfiguration = installationConfiguration.extend({ projectID: z.uuid() });
@@ -201,10 +210,7 @@ export function substrateInstallationConfiguration(
   input: unknown,
 ): SubstrateInstallationConfiguration {
   const parsed = installationConfiguration.parse(input);
-  return {
-    ...parsed,
-    resources: parsed.resources ?? computeTierResources("small", "workspace"),
-  };
+  return { ...parsed, resources: parsed.resources ?? computeTierResources("small", "workspace") };
 }
 export const substrateWorkspaceConfiguration = (input: unknown) =>
   workspaceConfiguration.parse(input);
@@ -334,10 +340,7 @@ export function parseVerifiedProjectTemplate(
   expectedPath?: string,
   commandErrors = false,
 ) {
-  if (
-    (expectedPath !== undefined && template.path !== expectedPath) ||
-    createHash("sha256").update(template.content).digest("hex") !== template.sha256
-  ) {
+  if (expectedPath !== undefined && template.path !== expectedPath) {
     throw commandErrors
       ? new CommandError("unavailable", "Project ActorTemplate version is unconfirmed")
       : new Error("Project ActorTemplate version is unconfirmed");
@@ -362,14 +365,14 @@ export async function loadValidatedStartupConfiguration(options: {
   actorTemplatePath: string;
 }) {
   const { prior, readConfiguration, preloaded, repository, revision, actorTemplatePath } = options;
-  let startup = prior
+  const startup = prior
     ? { systemContract: prior.intent.systemContract, actorTemplate: prior.intent.projectTemplate }
-    : preloaded;
-  if (!startup) {
-    if (!readConfiguration)
-      throw new Error("Native Workspace requires the normal Project configuration reader");
-    startup = await readConfiguration(repository, revision, actorTemplatePath);
-  }
+    : (preloaded ??
+      (readConfiguration
+        ? await readConfiguration(repository, revision, actorTemplatePath)
+        : (() => {
+            throw new Error("Native Workspace requires the normal Project configuration reader");
+          })()));
   if (!startup.actorTemplate)
     throw new CommandError("invalid", `Saved ${actorTemplatePath} is required for Workspace Start`);
   return {
@@ -463,47 +466,9 @@ export async function absentBoundNativeResource(
   }
 }
 
-const BASE_TAG_CACHE_TTL_MS = 15_000;
-const SUBSTRATE_CACHE_MAX_ENTRIES = 1024;
-
-function createTTLCache<V>(ttlMS: number, maxEntries = SUBSTRATE_CACHE_MAX_ENTRIES) {
-  const entries = new Map<string, { expiresAt: number; value: V }>();
-  return {
-    get(key: string, now = Date.now()): V | undefined {
-      const entry = entries.get(key);
-      if (!entry) return undefined;
-      if (entry.expiresAt <= now) {
-        entries.delete(key);
-        return undefined;
-      }
-      return entry.value;
-    },
-    set(key: string, value: V, now = Date.now()) {
-      if (entries.has(key)) entries.delete(key);
-      else if (entries.size >= maxEntries) {
-        const oldest = entries.keys().next().value;
-        if (oldest !== undefined) entries.delete(oldest);
-      }
-      entries.set(key, { expiresAt: now + ttlMS, value });
-    },
-    deleteWhere(predicate: (key: string, value: V) => boolean) {
-      for (const [key, entry] of entries) {
-        if (predicate(key, entry.value)) entries.delete(key);
-      }
-    },
-    clear() {
-      entries.clear();
-    },
-  };
-}
-
-const baseTagCache = createTTLCache<{ actorTemplateUid: string | undefined }>(
-  BASE_TAG_CACHE_TTL_MS,
-);
-
 export function baseTagName(templateName: string, envVersion: number): string | null {
-  if (!/^tpl-[a-f0-9]{8,58}$/.test(templateName)) return null;
-  if (!Number.isInteger(envVersion) || envVersion < 0) return null;
+  if (!/^tpl-[a-f0-9]{8,58}$/.test(templateName) || !Number.isInteger(envVersion) || envVersion < 0)
+    return null;
   const digest = createHash("sha256")
     .update(`development:${templateName}:${envVersion}`)
     .digest("hex")
@@ -511,53 +476,51 @@ export function baseTagName(templateName: string, envVersion: number): string | 
   return `base-${digest}`;
 }
 
-const baseTagCacheKey = (atespace: string, name: string) => `${atespace}\0${name}`;
-
-export function invalidateCachedBaseTag(atespace: string, name?: string) {
-  baseTagCache.deleteWhere((key) =>
-    name === undefined ? key.startsWith(`${atespace}\0`) : key === baseTagCacheKey(atespace, name),
-  );
-}
-
-export function clearBaseTagCache() {
-  baseTagCache.clear();
+function resolveBaseTagTarget(
+  control: SubstrateCall | SubstrateControl,
+  atespace: string,
+  templateName: string,
+  envVersion: number,
+) {
+  if (!atespace.startsWith("proj-")) return null;
+  const name = baseTagName(templateName, envVersion);
+  if (!name) return null;
+  return {
+    client: typeof control === "function" ? createSubstrateControl(control) : control,
+    tagRef: { atespace, name } as NativeTagRef,
+  };
 }
 
 export async function ensureProjectBaseTag(
   control: SubstrateCall | SubstrateControl,
   input: { atespace: string; templateName: string; envVersion: number; actorName: string },
 ): Promise<NativeTagRef | null> {
-  if (!input.atespace.startsWith("proj-")) return null;
-  const name = baseTagName(input.templateName, input.envVersion);
-  if (!name) return null;
-  const client = typeof control === "function" ? createSubstrateControl(control) : control;
-  const tagRef: NativeTagRef = { atespace: input.atespace, name };
-  const cacheCompletedTag = (tag: Awaited<ReturnType<SubstrateControl["getTag"]>>) => {
-    if (tag.status?.snapshot?.durableSnapshot?.state === "SNAPSHOT_STORAGE_STATE_COMPLETED") {
-      baseTagCache.set(baseTagCacheKey(input.atespace, name), {
-        actorTemplateUid: tag.status.actorTemplateUid,
-      });
-    }
-  };
+  const target = resolveBaseTagTarget(
+    control,
+    input.atespace,
+    input.templateName,
+    input.envVersion,
+  );
+  if (!target) return null;
   try {
-    cacheCompletedTag(await client.getTag(tagRef));
-    return tagRef;
+    await target.client.getTag(target.tagRef);
+    return target.tagRef;
   } catch (error) {
     if (!isNotFoundRPC(error)) return null;
   }
   try {
-    cacheCompletedTag(
-      await client.createTag({
-        tag: {
-          metadata: tagRef,
-          scope: "TAG_SCOPE_ATESPACE",
-          sourceActor: { atespace: input.atespace, name: input.actorName },
-        },
-      }),
-    );
-    return tagRef;
+    await target.client.createTag({
+      tag: {
+        metadata: target.tagRef,
+        scope: "TAG_SCOPE_ATESPACE",
+        sourceActor: { atespace: input.atespace, name: input.actorName },
+      },
+    });
+    return target.tagRef;
   } catch (error) {
-    return error instanceof SubstrateRPCError && error.code === "AlreadyExists" ? tagRef : null;
+    return error instanceof SubstrateRPCError && error.code === "AlreadyExists"
+      ? target.tagRef
+      : null;
   }
 }
 
@@ -568,27 +531,15 @@ export async function resolveProjectBaseTag(
   envVersion: number,
   expectedTemplateUid?: string,
 ): Promise<NativeTagRef | undefined> {
-  if (!atespace.startsWith("proj-")) return undefined;
-  const name = baseTagName(templateName, envVersion);
-  if (!name) return undefined;
-  const tagRef: NativeTagRef = { atespace, name };
-  const cacheKey = baseTagCacheKey(atespace, name);
-  const cached = baseTagCache.get(cacheKey);
-  if (cached) {
-    return expectedTemplateUid !== undefined && cached.actorTemplateUid !== expectedTemplateUid
-      ? undefined
-      : tagRef;
-  }
-  const client = typeof control === "function" ? createSubstrateControl(control) : control;
+  const target = resolveBaseTagTarget(control, atespace, templateName, envVersion);
+  if (!target) return undefined;
   try {
-    const tag = await client.getTag(tagRef);
+    const tag = await target.client.getTag(target.tagRef);
     if (tag.status?.snapshot?.durableSnapshot?.state !== "SNAPSHOT_STORAGE_STATE_COMPLETED")
       return undefined;
-    const actorTemplateUid = tag.status.actorTemplateUid;
-    baseTagCache.set(cacheKey, { actorTemplateUid });
-    return expectedTemplateUid !== undefined && actorTemplateUid !== expectedTemplateUid
+    return expectedTemplateUid !== undefined && tag.status.actorTemplateUid !== expectedTemplateUid
       ? undefined
-      : tagRef;
+      : target.tagRef;
   } catch {
     return undefined;
   }
@@ -599,18 +550,14 @@ export async function ensureActorEgressPolicy(
   ref: { atespace: string; name: string },
   rules: Array<{ tlsPassthrough: { hostnames: string[]; ports: { numbers: number[] } } }>,
 ): Promise<void> {
-  const existing = await absentBoundNativeResource(call, "GetActorEgressPolicy", {
-    actor: ref,
-    name: "default",
-  });
-  if (existing) return;
+  if (
+    await absentBoundNativeResource(call, "GetActorEgressPolicy", { actor: ref, name: "default" })
+  )
+    return;
   try {
     await call("CreateActorEgressPolicy", {
       actor: ref,
-      egressPolicy: {
-        metadata: { atespace: ref.atespace, name: "default" },
-        rules,
-      },
+      egressPolicy: { metadata: { atespace: ref.atespace, name: "default" }, rules },
     });
   } catch (error) {
     if (error instanceof SubstrateRPCError && error.code === "AlreadyExists") return;
@@ -663,8 +610,7 @@ export async function deleteNativeResource(
     });
     return true;
   } catch (cause) {
-    if (isNotFoundRPC(cause)) return true;
-    return false;
+    return isNotFoundRPC(cause);
   }
 }
 

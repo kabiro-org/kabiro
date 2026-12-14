@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, ilike, isNotNull, isNull, ne, or } from "drizzle-orm";
+import { and, desc, eq, ilike, isNotNull, isNull, ne, or } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
 import {
@@ -14,16 +14,17 @@ import {
   ticketConversation,
   ticketRevision,
 } from "#db/schema";
-import { insertInitialTicketIn } from "#db/ticket-authoring";
 import { implementationInput } from "#domain/change";
 import { publishRelease } from "#domain/project";
 import { projectAgentCreateInput, projectAgentUpdateInput } from "#domain/project-agents";
+import { createPlanningService } from "../../planning/board/service";
 import { projectAccessIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type { ExternalCallContext, ExternalToolContext } from "./external";
 
-function iso(value: Date | string | null | undefined): string | null {
-  if (!value) return null;
+export function iso(value: Date | string | number | null | undefined): string | null {
+  if (value == null) return null;
+  if (typeof value === "number") return new Date(value).toISOString();
   return value instanceof Date ? value.toISOString() : value;
 }
 
@@ -42,19 +43,89 @@ function buildSnippet(body: string, rawQuery: string): string {
   return `${start > 0 ? "…" : ""}${normalized.slice(start, end)}${end < normalized.length ? "…" : ""}`;
 }
 
+const ticketToolInput = z.strictObject({
+  action: z.enum(["list", "get", "create", "saveRequirements", "implement"]),
+  projectID: z.uuid().optional(),
+  ticketID: z.uuid().optional(),
+  state: z.enum(["inbox", "backlog", "ready", "in-progress", "cancelled", "done"]).optional(),
+  title: z.string().trim().min(1).max(200).optional(),
+  description: z.string().max(10_000).optional(),
+  summary: z.string().max(10_000).optional(),
+  acceptanceCriteria: z.array(z.string().max(2_000)).max(100).optional(),
+  nonGoals: z.array(z.string().max(2_000)).max(100).optional(),
+  expectedVersion: z.number().int().positive().optional(),
+  expectedDocumentId: z.uuid().nullable().optional(),
+  requirementRevisionId: z.uuid().nullable().optional(),
+  technicalDesignRevisionId: z.uuid().optional(),
+  codingReasoning: implementationInput.shape.codingReasoning,
+  commandId: z.uuid().optional(),
+  limit: z.number().int().positive().max(100).default(50),
+});
+type TicketToolInput = z.output<typeof ticketToolInput>;
+
 export function registerFactoryTools({ services, tool }: ExternalToolContext) {
   const { database } = services;
+  const planning = services.planning ?? createPlanningService(database);
 
   const requireMember = (userID: string, projectID: string) =>
     database.client.begin((sql) => projectAccessIn(sql, userID, projectID));
   const requireDev = (userID: string, projectID: string) =>
     database.client.begin((sql) => projectDevelopmentAuthorityIn(sql, userID, projectID));
 
+  const listProjectTickets = async (
+    userID: string,
+    projectID: string,
+    limit: number,
+    state?: TicketToolInput["state"],
+  ) => {
+    await requireMember(userID, projectID);
+    return drizzleTransaction(database.client)
+      .select({
+        id: ticket.id,
+        title: ticket.title,
+        state: ticket.state,
+        version: ticket.version,
+        updatedAt: ticket.updatedAt,
+      })
+      .from(ticket)
+      .where(
+        and(
+          eq(ticket.projectId, projectID),
+          isNull(ticket.trashedAt),
+          ...(state ? [eq(ticket.state, state)] : []),
+        ),
+      )
+      .orderBy(desc(ticket.updatedAt))
+      .limit(limit);
+  };
+
+  const listWikiOutline = async (userID: string, projectID: string, limit: number) =>
+    (await planning.listKnowledgeOutline(userID, projectID)).pages
+      .slice()
+      .sort((a, b) => a.title.localeCompare(b.title))
+      .slice(0, limit);
+
+  const listIncidents = async (projectID: string, limit: number) => {
+    const rows = await drizzleTransaction(database.client)
+      .select({
+        id: monitoringIncident.id,
+        title: monitoringIncident.title,
+        state: monitoringIncident.state,
+        ticketId: monitoringIncident.ticketId,
+        lastSeenAt: monitoringIncident.lastSeenAt,
+      })
+      .from(monitoringIncident)
+      .where(eq(monitoringIncident.projectId, projectID))
+      .orderBy(desc(monitoringIncident.lastSeenAt))
+      .limit(limit);
+    return rows.map((row) => ({ ...row, lastSeenAt: iso(row.lastSeenAt) }));
+  };
+
   const getProjectOverview = async (userID: string, projectID: string) => {
     const authority = await requireMember(userID, projectID);
     const db = drizzleTransaction(database.client);
-    const [[proj], tickets, wikiPages, workspaces, agents, releases, incidents] = await Promise.all(
-      [
+    const [[proj], tickets, wikiPages, workspaces, agents, releases, openIncidents] =
+      await Promise.all([
         db
           .select({
             id: project.id,
@@ -66,27 +137,8 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
           .from(project)
           .where(eq(project.id, projectID))
           .limit(1),
-        db
-          .select({
-            ticketID: ticket.id,
-            title: ticket.title,
-            state: ticket.state,
-            updatedAt: ticket.updatedAt,
-          })
-          .from(ticket)
-          .where(and(eq(ticket.projectId, projectID), isNull(ticket.trashedAt)))
-          .orderBy(desc(ticket.updatedAt))
-          .limit(20),
-        db
-          .select({
-            pageID: knowledgePage.id,
-            slug: knowledgePage.slug,
-            title: knowledgePage.title,
-          })
-          .from(knowledgePage)
-          .where(and(eq(knowledgePage.projectId, projectID), eq(knowledgePage.state, "active")))
-          .orderBy(asc(knowledgePage.title))
-          .limit(30),
+        listProjectTickets(userID, projectID, 20),
+        listWikiOutline(userID, projectID, 30),
         authority.develop
           ? db
               .select({
@@ -128,30 +180,27 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
           .where(eq(projectRelease.projectId, projectID))
           .orderBy(desc(projectRelease.publishedAt))
           .limit(5),
-        db
-          .select({
-            id: monitoringIncident.id,
-            title: monitoringIncident.title,
-            state: monitoringIncident.state,
-            ticketId: monitoringIncident.ticketId,
-            lastSeenAt: monitoringIncident.lastSeenAt,
-          })
-          .from(monitoringIncident)
-          .where(eq(monitoringIncident.projectId, projectID))
-          .orderBy(desc(monitoringIncident.lastSeenAt))
-          .limit(10),
-      ],
-    );
+        listIncidents(projectID, 10),
+      ]);
     if (!proj) throw new CommandError("not-found", "Project not found");
     return {
       project: proj,
       role: { developer: authority.develop, manager: authority.manage },
-      tickets: tickets.map((row) => ({ ...row, updatedAt: iso(row.updatedAt) })),
-      wikiPages,
+      tickets: tickets.map((row) => ({
+        ticketID: row.id,
+        title: row.title,
+        state: row.state,
+        updatedAt: iso(row.updatedAt),
+      })),
+      wikiPages: wikiPages.map((row) => ({
+        pageID: row.id,
+        slug: row.slug,
+        title: row.title,
+      })),
       workspaces,
       agents,
       releases: releases.map((r) => ({ ...r, publishedAt: iso(r.publishedAt) })),
-      openIncidents: incidents.map((i) => ({ ...i, lastSeenAt: iso(i.lastSeenAt) })),
+      openIncidents,
     };
   };
 
@@ -185,24 +234,19 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     }),
     { readOnlyHint: true },
     async (input, call) => {
+      if (input.action === "list") {
+        const rows = await listWikiOutline(call.userID, input.projectID, input.limit);
+        return {
+          pages: rows.map((row) => ({
+            pageID: row.id,
+            slug: row.slug,
+            title: row.title,
+            updatedAt: iso(row.updatedAt),
+          })),
+        };
+      }
       await requireMember(call.userID, input.projectID);
       const db = drizzleTransaction(database.client);
-      if (input.action === "list") {
-        const rows = await db
-          .select({
-            pageID: knowledgePage.id,
-            slug: knowledgePage.slug,
-            title: knowledgePage.title,
-            updatedAt: knowledgePage.updatedAt,
-          })
-          .from(knowledgePage)
-          .where(
-            and(eq(knowledgePage.projectId, input.projectID), eq(knowledgePage.state, "active")),
-          )
-          .orderBy(asc(knowledgePage.title))
-          .limit(input.limit);
-        return { pages: rows.map((row) => ({ ...row, updatedAt: iso(row.updatedAt) })) };
-      }
       if (input.action === "read") {
         if (!input.pageID && !input.slug) {
           throw new CommandError("invalid", "Provide pageID or slug to read a Wiki page");
@@ -284,7 +328,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
       .limit(1);
     if (!row) throw new CommandError("not-found", "Ticket not found");
     const authority = await requireMember(userID, row.projectId);
-    const [revisions, docs, designs, changes] = await Promise.all([
+    const readRevisions = (kind: "requirement" | "document" | "technical_design", limit: number) =>
       db
         .select({
           id: ticketRevision.id,
@@ -293,30 +337,13 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
           createdAt: ticketRevision.createdAt,
         })
         .from(ticketRevision)
-        .where(and(eq(ticketRevision.ticketId, row.id), eq(ticketRevision.kind, "requirement")))
+        .where(and(eq(ticketRevision.ticketId, row.id), eq(ticketRevision.kind, kind)))
         .orderBy(desc(ticketRevision.ordinal))
-        .limit(5),
-      db
-        .select({ id: ticketRevision.id })
-        .from(ticketRevision)
-        .where(and(eq(ticketRevision.ticketId, row.id), eq(ticketRevision.kind, "document")))
-        .orderBy(desc(ticketRevision.ordinal))
-        .limit(1),
-      authority.develop
-        ? db
-            .select({
-              id: ticketRevision.id,
-              ordinal: ticketRevision.ordinal,
-              canonicalContent: ticketRevision.canonicalContent,
-              createdAt: ticketRevision.createdAt,
-            })
-            .from(ticketRevision)
-            .where(
-              and(eq(ticketRevision.ticketId, row.id), eq(ticketRevision.kind, "technical_design")),
-            )
-            .orderBy(desc(ticketRevision.ordinal))
-            .limit(1)
-        : Promise.resolve([]),
+        .limit(limit);
+    const [revisions, docs, designs, changes] = await Promise.all([
+      readRevisions("requirement", 5),
+      readRevisions("document", 1),
+      authority.develop ? readRevisions("technical_design", 1) : Promise.resolve([]),
       authority.develop
         ? db
             .select({
@@ -351,53 +378,15 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     };
   };
 
-  const createTicket = async (
-    userID: string,
-    projectID: string | undefined,
-    title: string | undefined,
-    description: string | undefined,
-    rawState: string | undefined,
-  ) => {
-    if (!projectID || !title) {
-      throw new CommandError("invalid", "projectID and title are required to create a Ticket");
-    }
-    await requireMember(userID, projectID);
-    const ticketID = crypto.randomUUID();
-    const state = rawState === "ready" ? "ready" : "inbox";
-    await database.client.begin((sql) =>
-      insertInitialTicketIn(drizzleTransaction(sql), {
-        id: ticketID,
-        projectId: projectID,
-        title,
-        description: description ?? "",
-        state,
-        createdBy: userID,
-      }),
-    );
-    return { ticket: { ticketID, projectID, title, description: description ?? "", state } };
-  };
-
   const saveTicketRequirements = async (
     userID: string,
     ticketID: string,
-    input: {
-      commandId?: string | undefined;
-      expectedVersion?: number | undefined;
-      expectedDocumentId?: string | null | undefined;
-      requirementRevisionId?: string | null | undefined;
-      title?: string | undefined;
-      description?: string | undefined;
-      summary?: string | undefined;
-      acceptanceCriteria?: string[] | undefined;
-      nonGoals?: string[] | undefined;
-    },
+    input: TicketToolInput,
   ) => {
     if (!services.tickets) {
       throw new CommandError("unavailable", "Ticket write service is unavailable");
     }
     const current = await getTicketDetail(userID, ticketID);
-    const title = input.title ?? current.ticket.title;
-    const description = input.description ?? current.ticket.description;
     const hasRequirement =
       input.summary !== undefined ||
       input.acceptanceCriteria !== undefined ||
@@ -413,8 +402,8 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
         input.requirementRevisionId !== undefined
           ? input.requirementRevisionId
           : (current.requirements[0]?.id ?? null),
-      title,
-      description,
+      title: input.title ?? current.ticket.title,
+      description: input.description ?? current.ticket.description,
       requirement: hasRequirement
         ? {
             summary: input.summary ?? "",
@@ -425,35 +414,29 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     });
   };
 
-  const handleTicketWrite = async (
-    call: ExternalCallContext,
-    input: {
-      action: "create" | "saveRequirements" | "implement";
-      projectID?: string | undefined;
-      ticketID?: string | undefined;
-      state?: "inbox" | "backlog" | "ready" | "in-progress" | "cancelled" | "done" | undefined;
-      title?: string | undefined;
-      description?: string | undefined;
-      summary?: string | undefined;
-      acceptanceCriteria?: string[] | undefined;
-      nonGoals?: string[] | undefined;
-      expectedVersion?: number | undefined;
-      expectedDocumentId?: string | null | undefined;
-      requirementRevisionId?: string | null | undefined;
-      technicalDesignRevisionId?: string | undefined;
-      codingReasoning?: z.output<typeof implementationInput.shape.codingReasoning> | undefined;
-      commandId?: string | undefined;
-    },
-  ) => {
+  const handleTicketWrite = async (call: ExternalCallContext, input: TicketToolInput) => {
     call.requireWorkScope();
     if (input.action === "create") {
-      return createTicket(
-        call.userID,
-        input.projectID,
-        input.title,
-        input.description,
-        input.state,
-      );
+      if (!input.projectID || !input.title) {
+        throw new CommandError("invalid", "projectID and title are required to create a Ticket");
+      }
+      await requireMember(call.userID, input.projectID);
+      const created = await planning.createTicket(call.userID, {
+        id: crypto.randomUUID(),
+        projectId: input.projectID,
+        title: input.title,
+        description: input.description ?? "",
+        state: input.state === "ready" ? "ready" : "inbox",
+      });
+      return {
+        ticket: {
+          ticketID: created.id,
+          projectID: created.projectId,
+          title: created.title,
+          description: created.description,
+          state: created.state,
+        },
+      };
     }
     if (!input.ticketID) throw new CommandError("invalid", "ticketID is required");
     if (input.action === "saveRequirements") {
@@ -482,54 +465,32 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
   tool(
     "ticket",
     "List, inspect, create, update requirements on, or approve and start implementation for Project Tickets.",
-    z.strictObject({
-      action: z.enum(["list", "get", "create", "saveRequirements", "implement"]),
-      projectID: z.uuid().optional(),
-      ticketID: z.uuid().optional(),
-      state: z.enum(["inbox", "backlog", "ready", "in-progress", "cancelled", "done"]).optional(),
-      title: z.string().trim().min(1).max(200).optional(),
-      description: z.string().max(10_000).optional(),
-      summary: z.string().max(10_000).optional(),
-      acceptanceCriteria: z.array(z.string().max(2_000)).max(100).optional(),
-      nonGoals: z.array(z.string().max(2_000)).max(100).optional(),
-      expectedVersion: z.number().int().positive().optional(),
-      expectedDocumentId: z.uuid().nullable().optional(),
-      requirementRevisionId: z.uuid().nullable().optional(),
-      technicalDesignRevisionId: z.uuid().optional(),
-      codingReasoning: implementationInput.shape.codingReasoning,
-      commandId: z.uuid().optional(),
-      limit: z.number().int().positive().max(100).default(50),
-    }),
+    ticketToolInput,
     { readOnlyHint: false },
     async (input, call) => {
       if (input.action === "list") {
         if (!input.projectID) throw new CommandError("invalid", "projectID is required");
-        await requireMember(call.userID, input.projectID);
-        const rows = await drizzleTransaction(database.client)
-          .select({
-            ticketID: ticket.id,
-            title: ticket.title,
-            state: ticket.state,
-            version: ticket.version,
-            updatedAt: ticket.updatedAt,
-          })
-          .from(ticket)
-          .where(
-            and(
-              eq(ticket.projectId, input.projectID),
-              isNull(ticket.trashedAt),
-              ...(input.state ? [eq(ticket.state, input.state)] : []),
-            ),
-          )
-          .orderBy(desc(ticket.updatedAt))
-          .limit(input.limit);
-        return { tickets: rows.map((r) => ({ ...r, updatedAt: iso(r.updatedAt) })) };
+        const rows = await listProjectTickets(
+          call.userID,
+          input.projectID,
+          input.limit,
+          input.state,
+        );
+        return {
+          tickets: rows.map((row) => ({
+            ticketID: row.id,
+            title: row.title,
+            state: row.state,
+            version: row.version,
+            updatedAt: iso(row.updatedAt),
+          })),
+        };
       }
       if (input.action === "get") {
         if (!input.ticketID) throw new CommandError("invalid", "ticketID is required");
         return getTicketDetail(call.userID, input.ticketID);
       }
-      return handleTicketWrite(call, { ...input, action: input.action });
+      return handleTicketWrite(call, input);
     },
   );
 
@@ -599,19 +560,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
         }
         return services.topology.snapshot(call.userID, input.projectID);
       }
-      const rows = await drizzleTransaction(database.client)
-        .select({
-          id: monitoringIncident.id,
-          title: monitoringIncident.title,
-          state: monitoringIncident.state,
-          ticketId: monitoringIncident.ticketId,
-          lastSeenAt: monitoringIncident.lastSeenAt,
-        })
-        .from(monitoringIncident)
-        .where(eq(monitoringIncident.projectId, input.projectID))
-        .orderBy(desc(monitoringIncident.lastSeenAt))
-        .limit(25);
-      return { incidents: rows.map((r) => ({ ...r, lastSeenAt: iso(r.lastSeenAt) })) };
+      return { incidents: await listIncidents(input.projectID, 25) };
     },
   );
 

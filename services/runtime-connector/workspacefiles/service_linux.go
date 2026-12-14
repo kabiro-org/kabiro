@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 type Access struct {
@@ -95,14 +97,8 @@ func (service *Service) ServeHTTP(response http.ResponseWriter, request *http.Re
 		sourceError(response, http.StatusMethodNotAllowed, "Source operation requires POST")
 		return
 	}
-	var input sourceRequest
-	decoder := json.NewDecoder(http.MaxBytesReader(response, request.Body, 4<<20))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil {
-		sourceError(response, http.StatusBadRequest, "Invalid source request")
-		return
-	}
-	if decoder.Decode(new(any)) != io.EOF {
+	input, decodeErr := protocol.DecodeStrictJSON[sourceRequest](http.MaxBytesReader(response, request.Body, 4<<20))
+	if decodeErr != nil {
 		sourceError(response, http.StatusBadRequest, "Invalid source request")
 		return
 	}

@@ -35,72 +35,14 @@ import type { RuntimeAttemptView } from "./types";
 
 type Database = ReturnType<typeof createDatabase>;
 type ForgeClient = ReturnType<typeof createForgejoClient>;
-type ForgeBinding = {
-  apiURL: string;
-  publicURL: string | undefined;
-  owner: string;
-};
-
-const VERIFIED_REVISIONS_MAX = 256;
+type ForgeBinding = { apiURL: string; publicURL: string | undefined; owner: string };
 
 export function createProjectRepositoryReader(forge: ForgeClient, forgeOwner: string) {
-  const verifiedRevisions = new Map<string, Set<string>>();
-  const pendingRevisionChecks = new Map<string, Promise<Set<string>>>();
-
-  async function verifyForgeRevision(
-    repository: ReturnType<typeof forgeRepositoryFromURL>,
-    revision: string,
-  ): Promise<Set<string>> {
-    const key = `${repository.owner}/${repository.name}@${revision}`;
-    const existing = verifiedRevisions.get(key);
-    if (existing) {
-      verifiedRevisions.delete(key);
-      verifiedRevisions.set(key, existing);
-      return existing;
-    }
-    let pending = pendingRevisionChecks.get(key);
-    if (!pending) {
-      pending = (async () => {
-        const entries = await forge.listFiles(repository, revision);
-        const paths = new Set(entries.map((entry) => entry.path));
-        verifiedRevisions.delete(key);
-        verifiedRevisions.set(key, paths);
-        if (verifiedRevisions.size > VERIFIED_REVISIONS_MAX) {
-          const oldest = verifiedRevisions.keys().next().value;
-          if (oldest !== undefined) verifiedRevisions.delete(oldest);
-        }
-        return paths;
-      })().finally(() => {
-        pendingRevisionChecks.delete(key);
-      });
-      pendingRevisionChecks.set(key, pending);
-    }
-    return pending;
-  }
-
-  async function readForgeWorkspaceFile(
-    repositoryURL: string,
-    revision: string,
-    path: string,
-  ): Promise<string | null> {
-    const repository = forgeRepositoryFromURL(
-      repositoryURL,
-      () => new SystemContractError("Project repository URL is invalid"),
-    );
-    if (repository.owner !== forgeOwner) throw new Error("Project Forge owner is not allowed");
-    const content = await forge.getOptionalFile(repository, path, revision);
-    if (content !== null) return content;
-    const files = await verifyForgeRevision(repository, revision);
-    if (files.has(path)) throw new Error(`Declared ${path} is unavailable`);
-    return null;
-  }
-
   async function readWorkspaceFile(
     repositoryURL: string,
     revision: string,
     path: string,
   ): Promise<string | null> {
-    let content: string | null;
     try {
       if (repositoryURL.startsWith("file://")) {
         if (!/^[0-9a-f]{40,64}$/.test(revision)) throw new Error("Project revision is invalid");
@@ -123,24 +65,25 @@ export function createProjectRepositoryReader(forge: ForgeClient, forgeOwner: st
           tree.exited,
         ]);
         if (exitCode !== 0) throw new Error(error.trim() || "Project revision is unavailable");
-        content = entries
-          ? await readRepositoryFileAtRevision(repositoryURL, revision, path)
-          : null;
-      } else {
-        content = await readForgeWorkspaceFile(repositoryURL, revision, path);
+        return entries ? await readRepositoryFileAtRevision(repositoryURL, revision, path) : null;
       }
+      const repository = forgeRepositoryFromURL(
+        repositoryURL,
+        () => new SystemContractError("Project repository URL is invalid"),
+      );
+      if (repository.owner !== forgeOwner) throw new Error("Project Forge owner is not allowed");
+      return await forge.getOptionalFile(repository, path, revision);
     } catch (cause) {
       throw new SystemContractError(
         `Cannot read ${path} at ${revision.slice(0, 12)}: ${cause instanceof Error ? cause.message : "unknown error"}`,
       );
     }
-    return content;
   }
 
-  async function readWorkspaceContract(repositoryURL: string, revision: string) {
+  const readWorkspaceContract = async (repositoryURL: string, revision: string) => {
     const content = await readWorkspaceFile(repositoryURL, revision, ".kabiro/system.json");
     return content === null ? null : parseSystemContract(content);
-  }
+  };
 
   return {
     async readWorkspaceConfiguration(
@@ -213,21 +156,6 @@ export async function resolveVerificationJobHandle(
   return saved.handle;
 }
 
-type StatusExecution = {
-  recover(): Promise<void>;
-  get(): Promise<{ state: string }>;
-};
-
-function collectHealthyApps(hub: RuntimeHub, attemptID: string) {
-  const apps = hub.appChannels(attemptID);
-  return Object.fromEntries(
-    hub
-      .processes(attemptID)
-      .filter((process) => process.state === "running" && apps.includes(process.name))
-      .map((process) => [process.name, new Date().toISOString()]),
-  );
-}
-
 const OBSERVED_PHASE_KIND: Record<string, "ready" | "failed" | "reconnecting"> = {
   ready: "ready",
   failed: "failed",
@@ -235,88 +163,65 @@ const OBSERVED_PHASE_KIND: Record<string, "ready" | "failed" | "reconnecting"> =
   disconnected: "reconnecting",
   reconnecting: "reconnecting",
 };
-
-function buildObservedAttemptUpdate(
-  ready: boolean,
-  kind: "ready" | "failed" | "reconnecting",
-  healthy: Record<string, string>,
-  failure: string | null,
-) {
-  return {
-    state: ready
-      ? ("ready" as const)
-      : kind === "failed"
-        ? ("failed" as const)
-        : kind === "reconnecting"
-          ? ("starting" as const)
-          : runtimeAttempt.state,
-    readyAt: ready ? query`coalesce(${runtimeAttempt.readyAt}, now())` : runtimeAttempt.readyAt,
-    appReadyAt: ready
-      ? query`${JSON.stringify(healthy)}::jsonb || ${runtimeAttempt.appReadyAt}`
-      : runtimeAttempt.appReadyAt,
-    failure,
-    updatedAt: query`now()`,
-  };
-}
-
 const RECONNECT_WAITING_MESSAGE = "Waiting for runtime connectors";
 
-function resolveObservedFailure(
-  ready: boolean,
-  reconnecting: boolean,
+function resolveObservedAttemptPatch(
+  hub: RuntimeHub,
+  attemptID: string,
   phase: string,
+  kind: "ready" | "failed" | "reconnecting",
   observedState: string,
   error: string | undefined,
 ) {
-  if (ready) return null;
-  if (reconnecting && phase === "disconnected" && observedState === "ACTOR_STATE_RUNNING") {
-    return RECONNECT_WAITING_MESSAGE;
+  const reconnecting = kind === "reconnecting";
+  const ready = kind === "ready" && observedState === "ACTOR_STATE_RUNNING" && hub.ready(attemptID);
+  const apps = ready ? hub.appChannels(attemptID) : [];
+  const healthy = ready
+    ? Object.fromEntries(
+        hub
+          .processes(attemptID)
+          .filter((p) => p.state === "running" && apps.includes(p.name))
+          .map((p) => [p.name, new Date().toISOString()]),
+      )
+    : {};
+  let failure: string | null = null;
+  if (!ready) {
+    if (reconnecting && phase === "disconnected" && observedState === "ACTOR_STATE_RUNNING")
+      failure = RECONNECT_WAITING_MESSAGE;
+    else
+      failure =
+        error ??
+        (reconnecting
+          ? RECONNECT_WAITING_MESSAGE
+          : `Native observation: ${observedState}; Connector ${phase}`);
   }
-  if (error) return error;
-  if (reconnecting) return RECONNECT_WAITING_MESSAGE;
-  return `Native observation: ${observedState}; Connector ${phase}`;
+  return {
+    ready,
+    values: {
+      state: ready
+        ? ("ready" as const)
+        : kind === "failed"
+          ? ("failed" as const)
+          : reconnecting
+            ? ("starting" as const)
+            : runtimeAttempt.state,
+      readyAt: ready ? query`coalesce(${runtimeAttempt.readyAt}, now())` : runtimeAttempt.readyAt,
+      appReadyAt: ready
+        ? query`${JSON.stringify(healthy)}::jsonb || ${runtimeAttempt.appReadyAt}`
+        : runtimeAttempt.appReadyAt,
+      failure,
+      updatedAt: query`now()`,
+    },
+  };
 }
 
 export function createStatusObserver(
   database: Database,
   hub: RuntimeHub,
-  execution: (attemptID: string) => Promise<StatusExecution>,
+  execution: (
+    attemptID: string,
+  ) => Promise<{ recover(): Promise<void>; get(): Promise<{ state: string }> }>,
 ) {
-  // Disconnect follow-up timing is owned by RuntimeChannelState (hub-channels.ts).
-  async function status(attemptID: string, phase: string, error?: string) {
-    const native = await execution(attemptID);
-    // A retained Source Parent can finish its recorded pause without a Child,
-    // a new Build grant, or a fresh native Resume.
-    if (phase === "source-ready") return native.recover();
-    const kind = OBSERVED_PHASE_KIND[phase];
-    if (!kind) return;
-    const reconnecting = kind === "reconnecting";
-    if (reconnecting && hub.ready(attemptID)) return;
-    const observed = await native.get();
-    if (reconnecting && hub.ready(attemptID)) return;
-    const ready =
-      kind === "ready" && observed.state === "ACTOR_STATE_RUNNING" && hub.ready(attemptID);
-    const healthy = ready ? collectHealthyApps(hub, attemptID) : {};
-    const failure = resolveObservedFailure(ready, reconnecting, phase, observed.state, error);
-    const changed = await database.db
-      .update(runtimeAttempt)
-      .set(buildObservedAttemptUpdate(ready, kind, healthy, failure))
-      .where(
-        and(eq(runtimeAttempt.id, attemptID), inArray(runtimeAttempt.state, ["starting", "ready"])),
-      )
-      .returning({ id: runtimeAttempt.id });
-    if (changed.length !== 1) return;
-    await notifyRuntimeAttemptById(database.db, attemptID);
-    if (ready) {
-      const activated = await database.db
-        .update(changeModel)
-        .set({ state: "active", version: query`${changeModel.version} + 1` })
-        .where(and(eq(changeModel.runtimeAttemptId, attemptID), eq(changeModel.state, "starting")))
-        .returning({ id: changeModel.id });
-      for (const row of activated) await notifyChangeById(database.db, row.id);
-    }
-  }
-
   hub.onAppRunning((attemptID, app) => {
     void database.db
       .update(runtimeAttempt)
@@ -337,11 +242,44 @@ export function createStatusObserver(
       .catch(reportFailure("App readiness timestamp is unavailable"));
   });
 
-  return { status, clearReconnect: (_attemptID: string) => {} };
+  // Disconnect follow-up timing is owned by RuntimeChannelState (hub-channels.ts).
+  return async function status(attemptID: string, phase: string, error?: string) {
+    const native = await execution(attemptID);
+    if (phase === "source-ready") return native.recover();
+    const kind = OBSERVED_PHASE_KIND[phase];
+    if (!kind) return;
+    if (kind === "reconnecting" && hub.ready(attemptID)) return;
+    const observed = await native.get();
+    if (kind === "reconnecting" && hub.ready(attemptID)) return;
+    const { ready, values } = resolveObservedAttemptPatch(
+      hub,
+      attemptID,
+      phase,
+      kind,
+      observed.state,
+      error,
+    );
+    const changed = await database.db
+      .update(runtimeAttempt)
+      .set(values)
+      .where(
+        and(eq(runtimeAttempt.id, attemptID), inArray(runtimeAttempt.state, ["starting", "ready"])),
+      )
+      .returning({ id: runtimeAttempt.id });
+    if (changed.length !== 1) return;
+    await notifyRuntimeAttemptById(database.db, attemptID);
+    if (ready) {
+      const activated = await database.db
+        .update(changeModel)
+        .set({ state: "active", version: query`${changeModel.version} + 1` })
+        .where(and(eq(changeModel.runtimeAttemptId, attemptID), eq(changeModel.state, "starting")))
+        .returning({ id: changeModel.id });
+      for (const row of activated) await notifyChangeById(database.db, row.id);
+    }
+  };
 }
 
 // The public inventory uses the driver's existing text timestamps/bigints.
-// Keep one projection for saved list state and explicit native get observation.
 const runtimeAttemptFields = {
   id: runtimeAttempt.id,
   projectId: runtimeAttempt.projectId,
@@ -363,39 +301,34 @@ const runtimeAttemptFields = {
   appReadyAt: query<Record<string, string>>`${runtimeAttempt.appReadyAt}`,
 };
 
-async function observeRuntimeAttempt<Native extends { state: string }>(
-  database: Database,
-  observeNative: (attemptID: string) => Promise<Native>,
-  attempt: RuntimeAttemptView,
-) {
-  const observation = await observeNative(attempt.id);
-  if (observation.state === "ACTOR_STATE_CRASHED") {
-    const [recorded] = await database.db
-      .select({
-        state: runtimeAttempt.state,
-        failure: runtimeAttempt.failure,
-        updatedAt: runtimeAttemptFields.updatedAt,
-      })
-      .from(runtimeAttempt)
-      .where(eq(runtimeAttempt.id, attempt.id));
-    if (!recorded) throw new Error("Recorded runtime outcome is unavailable");
-    return { ...attempt, ...recorded, native: observation };
-  }
-  return { ...attempt, native: observation };
-}
+const attemptInventoryQuery = (database: Database) =>
+  database.db
+    .select(runtimeAttemptFields)
+    .from(runtimeAttempt)
+    .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
+    .leftJoin(project, eq(project.id, runtimeAttempt.projectId));
 
 export async function getRuntimeAttempt<Native extends { state: string }>(
   database: Database,
   observeNative: (attemptID: string) => Promise<Native>,
   attemptID: string,
 ) {
-  const [attempt] = await database.db
-    .select(runtimeAttemptFields)
+  const [attempt] = await attemptInventoryQuery(database).where(
+    and(eq(runtimeAttempt.id, attemptID), ne(runtimeAttempt.state, "provisioning")),
+  );
+  if (!attempt) return null;
+  const observation = await observeNative(attempt.id);
+  if (observation.state !== "ACTOR_STATE_CRASHED") return { ...attempt, native: observation };
+  const [recorded] = await database.db
+    .select({
+      state: runtimeAttempt.state,
+      failure: runtimeAttempt.failure,
+      updatedAt: runtimeAttemptFields.updatedAt,
+    })
     .from(runtimeAttempt)
-    .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
-    .leftJoin(project, eq(project.id, runtimeAttempt.projectId))
-    .where(and(eq(runtimeAttempt.id, attemptID), ne(runtimeAttempt.state, "provisioning")));
-  return attempt ? observeRuntimeAttempt(database, observeNative, attempt) : null;
+    .where(eq(runtimeAttempt.id, attempt.id));
+  if (!recorded) throw new Error("Recorded runtime outcome is unavailable");
+  return { ...attempt, ...recorded, native: observation };
 }
 
 export async function listRuntimeAttempts(
@@ -405,11 +338,7 @@ export async function listRuntimeAttempts(
 ) {
   const history = alias(runtimeAttempt, "history_attempt");
   const historyOwner = query`coalesce(${history.workspaceId}::text, ${history.isolatedKind}::text || ':' || coalesce(${history.changeId}::text, ${history.projectId}::text))`;
-  const attempts = await database.db
-    .select(runtimeAttemptFields)
-    .from(runtimeAttempt)
-    .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
-    .leftJoin(project, eq(project.id, runtimeAttempt.projectId))
+  const attempts = await attemptInventoryQuery(database)
     .where(
       and(
         ne(runtimeAttempt.state, "provisioning"),
@@ -456,10 +385,6 @@ export async function listRuntimeAttempts(
       ),
     )
     .orderBy(desc(runtimeAttempt.createdAt));
-  // Inventory reports saved Kabiro state, not current Actor liveness.
-  // Keep it readable while the native API is unavailable. Explicit get()
-  // and lifecycle commands still require the original native owner and
-  // its live observation; recorded ready never supplies that authority.
   return [...attempts];
 }
 
@@ -475,13 +400,7 @@ export async function readProcessOutput(database: Database, hub: RuntimeHub, att
   return {
     processes: processes.length
       ? processes
-      : [
-          {
-            name: "app",
-            state: attempt.state === "ready" ? "running" : "starting",
-            output: "",
-          },
-        ],
+      : [{ name: "app", state: attempt.state === "ready" ? "running" : "starting", output: "" }],
   };
 }
 
@@ -491,34 +410,18 @@ type ProcessActionOptions = {
   signal?: AbortSignal;
 };
 
-function resolveDeclaredAppForProcess(rawContract: unknown, process: string) {
-  const contract = parseSystemContract(JSON.stringify(rawContract));
-  const matched = contract.apps.find(
-    (item) => (item.id === contract.primaryApp ? "app" : `app-${item.id}`) === process,
-  );
-  if (!matched) throw new Error("Declared App readiness is unavailable");
-  return matched;
-}
-
-function wrapBeforeSend(options: ProcessActionOptions | undefined) {
-  if (!options) return undefined;
-  return async (send: () => void) => {
-    const forward = () => {
-      options.signal?.throwIfAborted();
-      send();
-    };
-    if (options.beforeSend) await options.beforeSend(forward);
-    else forward();
-  };
-}
-
-function assertProcessHealthPrerequisites(hub: RuntimeHub, attemptID: string, process: string) {
-  if (!hub.hasAppChannel(attemptID, process) || !hub.connected(attemptID))
-    throw new CommandError("unavailable", "App readiness lost its Runtime Attempt");
-  const stopped = hub
-    .processes(attemptID)
-    .some((item) => item.name === process && ["failed", "stopped"].includes(item.state));
-  if (stopped) throw new CommandError("unavailable", "Declared App stopped before readiness");
+async function requireReadyWorkspaceAttempt(database: Database, attemptID: string) {
+  const [attempt] = await database.db
+    .select({
+      ready: query<boolean>`${runtimeAttempt.state} = 'ready'`,
+      development: isNotNull(runtimeAttempt.workspaceId),
+      contract: query<unknown>`${runtimeAttempt.provisionIntent}->'systemContract'`,
+    })
+    .from(runtimeAttempt)
+    .where(eq(runtimeAttempt.id, attemptID));
+  if (!attempt?.ready || !attempt.development)
+    throw new Error("Development Workspace is not ready");
+  return attempt;
 }
 
 async function waitForDeclaredAppReadiness(
@@ -528,13 +431,17 @@ async function waitForDeclaredAppReadiness(
   healthPath: string,
   options?: ProcessActionOptions,
 ) {
-  // Use the original admitted channel and Connector readiness semantics:
-  // declared health path, elapsed lifecycle window and read-only retries.
-  // A running process or an old app_ready_at projection is not HTTP health.
   const deadline = performance.now() + nativeLifecycleWindowMS;
   for (;;) {
     options?.signal?.throwIfAborted();
-    assertProcessHealthPrerequisites(hub, attemptID, process);
+    if (!hub.hasAppChannel(attemptID, process) || !hub.connected(attemptID))
+      throw new CommandError("unavailable", "App readiness lost its Runtime Attempt");
+    if (
+      hub
+        .processes(attemptID)
+        .some((item) => item.name === process && ["failed", "stopped"].includes(item.state))
+    )
+      throw new CommandError("unavailable", "Declared App stopped before readiness");
     const remaining = deadline - performance.now();
     if (remaining <= 0) throw new CommandError("unavailable", "Declared App did not become ready");
     const timeout = AbortSignal.timeout(Math.min(2_000, Math.ceil(remaining)));
@@ -552,8 +459,6 @@ async function waitForDeclaredAppReadiness(
     } catch (cause) {
       options?.signal?.throwIfAborted();
       if (cause instanceof CommandError) throw cause;
-      // Only health reads repeat. An unknown process-operation result
-      // exits above, without dispatching another restart.
     }
     await Bun.sleep(Math.min(250, Math.max(0, deadline - performance.now())));
   }
@@ -567,29 +472,34 @@ export async function runProcessAction(
   action: "start" | "stop" | "restart",
   options?: ProcessActionOptions,
 ) {
-  const [attempt] = await database.db
-    .select({
-      ready: query<boolean>`${runtimeAttempt.state} = 'ready'`,
-      development: isNotNull(runtimeAttempt.workspaceId),
-      contract: query<unknown>`${runtimeAttempt.provisionIntent}->'systemContract'`,
-    })
-    .from(runtimeAttempt)
-    .where(eq(runtimeAttempt.id, attemptID));
-  if (!attempt?.ready || !attempt.development)
-    throw new Error("Development Workspace is not ready");
+  const attempt = await requireReadyWorkspaceAttempt(database, attemptID);
   if (!hub.hasAppChannel(attemptID, process))
     throw new Error("Declared App process does not exist");
-  const app =
-    options?.waitForReady && action !== "stop"
-      ? resolveDeclaredAppForProcess(attempt.contract, process)
-      : undefined;
+  let healthPath: string | undefined;
+  if (options?.waitForReady && action !== "stop") {
+    const contract = parseSystemContract(JSON.stringify(attempt.contract));
+    const matched = contract.apps.find(
+      (item) => (item.id === contract.primaryApp ? "app" : `app-${item.id}`) === process,
+    );
+    if (!matched) throw new Error("Declared App readiness is unavailable");
+    healthPath = matched.healthPath;
+  }
   options?.signal?.throwIfAborted();
   await hub.childRequest(
     attemptID,
     { operationId: crypto.randomUUID(), action: `process-${action}`, process },
-    wrapBeforeSend(options),
+    options
+      ? async (send) => {
+          const forward = () => {
+            options.signal?.throwIfAborted();
+            send();
+          };
+          if (options.beforeSend) await options.beforeSend(forward);
+          else forward();
+        }
+      : undefined,
   );
-  if (app) await waitForDeclaredAppReadiness(hub, attemptID, process, app.healthPath, options);
+  if (healthPath) await waitForDeclaredAppReadiness(hub, attemptID, process, healthPath, options);
   return readProcessOutput(database, hub, attemptID);
 }
 
@@ -599,15 +509,7 @@ export async function closeWorkspaceTerminal(
   attemptID: string,
   terminalID: string,
 ) {
-  const [attempt] = await database.db
-    .select({
-      ready: eq(runtimeAttempt.state, "ready"),
-      development: isNotNull(runtimeAttempt.workspaceId),
-    })
-    .from(runtimeAttempt)
-    .where(eq(runtimeAttempt.id, attemptID));
-  if (!attempt?.ready || !attempt.development)
-    throw new Error("Development Workspace is not ready");
+  await requireReadyWorkspaceAttempt(database, attemptID);
   if (!/^[a-zA-Z0-9_-]{1,64}$/.test(terminalID)) throw new Error("Terminal session is invalid");
   await hub.childOperation(attemptID, {
     operationId: crypto.randomUUID(),

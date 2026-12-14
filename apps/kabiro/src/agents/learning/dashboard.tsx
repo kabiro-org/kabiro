@@ -1,12 +1,13 @@
-import { createSignal, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import { type LearningDay, type LearningView, learningBatchSize } from "#domain/learning";
-import { formatCurrency, formatNumber, formatPlural, t } from "../../app/i18n/client";
+import { formatCurrency, formatNumber, t } from "../../app/i18n/client";
 import { SettingsCard } from "../../app/ui/settings-controls";
-import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { LearningEvidenceDetails, LearningHistory } from "./learning-history";
 import {
   focusElementById,
+  formatCountPlural,
   type LearningDecision,
+  LearningInfoDialog,
   type LearningReviewNow,
   PendingProposalsCard,
   ProposalEvidenceDialog,
@@ -18,6 +19,8 @@ export type { LearningReviewNow };
 const FEW_CASES = 10;
 const WORK_SUMMARY_GRID_CLASS =
   "work-summary m-0 grid grid-cols-4 gap-3 tabular-nums max-[760px]:grid-cols-2 [&>div]:rounded-sm [&>div]:border [&>div]:border-line-subtle [&>div]:bg-[color-mix(in_srgb,var(--material-panel)_48%,transparent)] [&>div]:p-3 [&_dt]:mb-1 [&_dt]:font-sans! [&_dt]:text-xs! [&_dt]:font-medium! [&_dt]:tracking-normal! [&_dt]:normal-case! [&_dt]:text-ink-muted! [&_dd]:m-0 [&_dd]:font-semibold [&_dd_small]:text-xs [&_dd_small]:font-normal";
+
+type MetricTile = { label: string; value: string; note?: string; class?: string };
 
 const money = (nano: string | number) =>
   formatCurrency(Number(nano) / 1e9, "USD", {
@@ -44,6 +47,24 @@ const reworkNote = (reworkKnown: number) =>
       ? t("knowledge.learningTooFewForRate")
       : t("knowledge.learningKnownCases");
 
+function SummaryMetricGrid(props: { class: string; items: readonly MetricTile[] }) {
+  return (
+    <dl class={`${WORK_SUMMARY_GRID_CLASS} ${props.class}`}>
+      <For each={props.items}>
+        {(item) => (
+          <div class={item.class}>
+            <dt>{item.label}</dt>
+            <dd>
+              {item.value}
+              <Show when={item.note}>{(note) => <small> {note()}</small>}</Show>
+            </dd>
+          </div>
+        )}
+      </For>
+    </dl>
+  );
+}
+
 function LearningSummaryStrip(props: {
   view: LearningView;
   observed: number;
@@ -61,48 +82,39 @@ function LearningSummaryStrip(props: {
             count: formatNumber(props.view.waiting),
             total: formatNumber(learningBatchSize),
           });
+  const tiles = (): MetricTile[] => [
+    {
+      class: "learning-flow-anchor",
+      label: t("knowledge.learningFlowObservedWork"),
+      value: formatNumber(props.observed),
+      note: `· ${t("knowledge.learningFlowReviewedCount", { count: formatNumber(props.reviewed) })}`,
+    },
+    {
+      class: "learning-flow-anchor",
+      label: t("knowledge.learningFlowNextBatch"),
+      value: queueStatus(),
+    },
+    {
+      label: t("knowledge.learningFlowPendingLabel"),
+      value: formatCountPlural(
+        props.proposedCount,
+        "knowledge.learningFlowProposalCountOne",
+        "knowledge.learningFlowProposalCountOther",
+      ),
+    },
+    {
+      label: t("knowledge.learningFlowAdoptedChanges"),
+      value:
+        activeCount() > 0
+          ? t("common.chatActivityGroupActive", { count: formatNumber(activeCount()) })
+          : t("knowledge.learningFlowNoneActive"),
+    },
+  ];
 
   return (
     <SettingsCard class="work-hero-card">
       <section class="learning-summary grid gap-3" aria-label={t("knowledge.learningFlowAria")}>
-        <dl class={`${WORK_SUMMARY_GRID_CLASS} [&_dd]:text-base`}>
-          <div class="learning-flow-anchor">
-            <dt>{t("knowledge.learningFlowObservedWork")}</dt>
-            <dd>
-              {formatNumber(props.observed)}
-              <small>
-                {" "}
-                ·{" "}
-                {t("knowledge.learningFlowReviewedCount", { count: formatNumber(props.reviewed) })}
-              </small>
-            </dd>
-          </div>
-          <div class="learning-flow-anchor">
-            <dt>{t("knowledge.learningFlowNextBatch")}</dt>
-            <dd>{queueStatus()}</dd>
-          </div>
-          <div>
-            <dt>{t("knowledge.learningFlowPendingLabel")}</dt>
-            <dd>
-              {formatPlural(
-                props.proposedCount,
-                {
-                  one: "knowledge.learningFlowProposalCountOne",
-                  other: "knowledge.learningFlowProposalCountOther",
-                },
-                { count: formatNumber(props.proposedCount) },
-              )}
-            </dd>
-          </div>
-          <div>
-            <dt>{t("knowledge.learningFlowAdoptedChanges")}</dt>
-            <dd>
-              {activeCount() > 0
-                ? t("common.chatActivityGroupActive", { count: formatNumber(activeCount()) })
-                : t("knowledge.learningFlowNoneActive")}
-            </dd>
-          </div>
-        </dl>
+        <SummaryMetricGrid class="[&_dd]:text-base" items={tiles()} />
       </section>
     </SettingsCard>
   );
@@ -202,6 +214,33 @@ function WorkQualitySummaryCard(props: {
   const total = (key: Parameters<typeof sum>[1]) => sum(props.view.days, key);
   const knownCost = () =>
     props.view.days.reduce((running, day) => running + BigInt(day.knownNanoUSD), 0n).toString();
+  const tiles = (): MetricTile[] => [
+    {
+      label: t("knowledge.learningSettledOperations"),
+      value: formatNumber(total("operations")),
+    },
+    {
+      label: t("knowledge.learningEvidenceReviewed"),
+      value: formatNumber(total("reviewed")),
+      note: t("knowledge.learningOfSelected", { count: formatNumber(total("selected")) }),
+    },
+    {
+      label: t("knowledge.learningAvoidableRework"),
+      value: total("reworkKnown")
+        ? `${formatNumber(total("avoidable"))} / ${formatNumber(total("reworkKnown"))}`
+        : t("common.unknown"),
+      note: reworkNote(total("reworkKnown")),
+    },
+    {
+      label: t("knowledge.learningKnownModelCost"),
+      value: money(knownCost()),
+      note: t(
+        props.view.days.some((day) => day.incomplete)
+          ? "knowledge.learningPlusUnknown"
+          : "knowledge.learningEstimated",
+      ),
+    },
+  ];
 
   return (
     <SettingsCard
@@ -227,51 +266,13 @@ function WorkQualitySummaryCard(props: {
       }
     >
       <div class="grid gap-3">
-        <dl class={`${WORK_SUMMARY_GRID_CLASS} [&_dd]:text-lg`}>
-          <div>
-            <dt>{t("knowledge.learningSettledOperations")}</dt>
-            <dd>{formatNumber(total("operations"))}</dd>
-          </div>
-          <div>
-            <dt>{t("knowledge.learningEvidenceReviewed")}</dt>
-            <dd>
-              {formatNumber(total("reviewed"))}
-              <small>
-                {" "}
-                {t("knowledge.learningOfSelected", { count: formatNumber(total("selected")) })}
-              </small>
-            </dd>
-          </div>
-          <div>
-            <dt>{t("knowledge.learningAvoidableRework")}</dt>
-            <dd>
-              {total("reworkKnown")
-                ? `${formatNumber(total("avoidable"))} / ${formatNumber(total("reworkKnown"))}`
-                : t("common.unknown")}
-              <small> {reworkNote(total("reworkKnown"))}</small>
-            </dd>
-          </div>
-          <div>
-            <dt>{t("knowledge.learningKnownModelCost")}</dt>
-            <dd>
-              {money(knownCost())}
-              <small>
-                {" "}
-                {t(
-                  props.view.days.some((day) => day.incomplete)
-                    ? "knowledge.learningPlusUnknown"
-                    : "knowledge.learningEstimated",
-                )}
-              </small>
-            </dd>
-          </div>
-        </dl>
+        <SummaryMetricGrid class="[&_dd]:text-lg" items={tiles()} />
         <Show when={total("reviewed") > 0 && total("reviewed") < FEW_CASES}>
           <p class={WORK_NOTE_CLASS} data-few-cases>
-            {formatPlural(
+            {formatCountPlural(
               total("reviewed"),
-              { one: "knowledge.learningFewCasesOne", other: "knowledge.learningFewCasesOther" },
-              { count: formatNumber(total("reviewed")) },
+              "knowledge.learningFewCasesOne",
+              "knowledge.learningFewCasesOther",
             )}
           </p>
         </Show>
@@ -384,16 +385,11 @@ export function LearningDashboard(props: {
       />
 
       <Show when={props.view.projectId}>
-        <SettingsDialog
+        <LearningInfoDialog
           open={methodOpen()}
           title={t("knowledge.learningHowReviewsWork")}
           subtitle={t("knowledge.learningMethodSubtitle")}
           onClose={() => setMethodOpen(false)}
-          footer={
-            <button type="button" class="primary-button" onClick={() => setMethodOpen(false)}>
-              {t("common.done")}
-            </button>
-          }
         >
           <p class={WORK_NOTE_CLASS}>{t("knowledge.learningMethodCadence")}</p>
           <p class={WORK_NOTE_CLASS}>
@@ -403,7 +399,7 @@ export function LearningDashboard(props: {
                 : "knowledge.learningMethodAuthorityProject",
             )}
           </p>
-        </SettingsDialog>
+        </LearningInfoDialog>
 
         <ProposalEvidenceDialog
           proposal={evidenceProposal()}
@@ -411,20 +407,15 @@ export function LearningDashboard(props: {
           onInspectSource={inspectSource}
         />
 
-        <SettingsDialog
+        <LearningInfoDialog
           open={historyOpen()}
           title={t("knowledge.learningReviewHistoryTitle")}
           subtitle={t("knowledge.learningReviewHistorySubtitle")}
           wide
           onClose={() => setHistoryOpen(false)}
-          footer={
-            <button type="button" class="primary-button" onClick={() => setHistoryOpen(false)}>
-              {t("common.done")}
-            </button>
-          }
         >
           <LearningEvidenceDetails view={props.view} selectedReviewId={focusedReviewId()} />
-        </SettingsDialog>
+        </LearningInfoDialog>
       </Show>
     </section>
   );

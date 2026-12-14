@@ -25,7 +25,7 @@ type nativeControllerOptions struct {
 	readyzAddr   string
 	readActorUID func() (string, error)
 	onFork       func(ctx context.Context, newUID string) (runtimeBootstrapResponse, error)
-	reconcile    func(ctx context.Context, checkout string, source workspacefiles.Initialization, verify func(string) error) error
+	reconcile    func(ctx context.Context, checkout string, source workspacefiles.Initialization) error
 	recordUID    func(uid string) error
 }
 
@@ -99,33 +99,23 @@ func RunSubstrateParent(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	bootstrapClient := &http.Client{
-		Timeout: 15 * time.Second,
-		Transport: &http.Transport{
-			Proxy:           http.ProxyFromEnvironment,
-			TLSClientConfig: tlsConfig,
-		},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	bootstrapClient := newControlHTTPClient(tlsConfig)
 	fetchCtx, cancelFetch := context.WithTimeout(ctx, 3*time.Minute)
 	resp, err := fetchRuntimeBootstrap(fetchCtx, cfg, actorUID, bootstrapClient)
 	cancelFetch()
 	if err != nil {
 		return err
 	}
-	assignment, sourceInit, projectTemplate, parentToken := resp.Assignment, resp.Source, resp.ProjectTemplate, resp.ParentToken
+	assignment, sourceInit, parentToken := resp.Assignment, resp.Source, resp.ParentToken
 	initCtx, cancelInit := context.WithTimeout(ctx, 120*time.Second)
-	verify := func(checkoutDir string) error {
-		return trust.VerifyProjectTemplate(checkoutDir, assignment.ActorTemplatePath, projectTemplate)
-	}
 	_, checkoutStatErr := os.Lstat("/var/lib/kabiro/source/project")
 	savedUID := readSavedActorUID(cfg.ConnectorStateDir)
 	if checkoutStatErr == nil && savedUID != "" && savedUID != actorUID {
 		// Rootfs-snapshot SourceTag fork: existing checkout came from another Actor UID.
-		err = workspacefiles.ReconcileForkedCheckout(initCtx, "/var/lib/kabiro/source/project", sourceInit, verify)
+		err = workspacefiles.ReconcileForkedCheckout(initCtx, "/var/lib/kabiro/source/project", sourceInit)
 	} else {
 		// Cold boot (checkout absent) or same-actor resume (keeps dirty worktree untouched).
-		err = workspacefiles.InitializeActor(initCtx, "/var/lib/kabiro/source", sourceInit, verify)
+		err = workspacefiles.InitializeActor(initCtx, "/var/lib/kabiro/source", sourceInit)
 	}
 	cancelInit()
 	if err != nil {
@@ -264,10 +254,7 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 				resp, forkErr := opts.onFork(ctx, uid)
 				if forkErr == nil {
 					reconcileCtx, cancelReconcile := context.WithTimeout(ctx, 120*time.Second)
-					verify := func(checkoutDir string) error {
-						return trust.VerifyProjectTemplate(checkoutDir, resp.Assignment.ActorTemplatePath, resp.ProjectTemplate)
-					}
-					forkErr = reconcile(reconcileCtx, resp.Assignment.WorkspaceFolder, resp.Source, verify)
+					forkErr = reconcile(reconcileCtx, resp.Assignment.WorkspaceFolder, resp.Source)
 					cancelReconcile()
 				}
 				if forkErr == nil && source != nil {

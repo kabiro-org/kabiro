@@ -102,7 +102,7 @@ function DocumentLinkEditor(props: {
   onCancel(): void;
 }) {
   const id = createUniqueId();
-  const [address, setAddress] = createSignal(props.initialHref ?? "");
+  const [address, setAddress] = createSignal(() => props.initialHref ?? "");
   const [error, setError] = createSignal(false);
   let input: HTMLInputElement | undefined;
   onSettled(() => {
@@ -281,6 +281,44 @@ export function placeFloatingEditorPopover(options: {
   element.setAttribute("data-positioned", "true");
 }
 
+export function observeFloatingPosition(options: {
+  targets: ReadonlyArray<Element | null | undefined>;
+  scrollTargets?: ReadonlyArray<HTMLElement | Window | null | undefined>;
+  captureScroll?: boolean;
+  onBeforePlace?: () => void;
+  place: () => void;
+}): () => void {
+  let disposed = false;
+  const run = () => {
+    if (!disposed) options.place();
+  };
+  const observer = new ResizeObserver(run);
+  for (const target of options.targets) {
+    if (target) observer.observe(target);
+  }
+  const scrollTargets = (options.scrollTargets ?? []).filter(
+    (target): target is HTMLElement | Window => Boolean(target),
+  );
+  const capture = options.captureScroll ?? false;
+  for (const target of scrollTargets) {
+    target.addEventListener("scroll", run, capture ? true : { passive: true });
+  }
+  window.addEventListener("resize", run, { passive: true });
+  queueMicrotask(() => {
+    if (disposed) return;
+    options.onBeforePlace?.();
+    run();
+  });
+  return () => {
+    disposed = true;
+    observer.disconnect();
+    for (const target of scrollTargets) {
+      target.removeEventListener("scroll", run, capture);
+    }
+    window.removeEventListener("resize", run);
+  };
+}
+
 export function bindFloatingPopoverLifecycle(options: {
   element: HTMLElement | undefined;
   viewport?: HTMLElement | null | undefined;
@@ -288,15 +326,11 @@ export function bindFloatingPopoverLifecycle(options: {
   onDismiss: () => void;
   shouldKeepOpen?: () => boolean;
 }): () => void {
-  let disposed = false;
-  const place = () => {
-    if (!disposed) options.position();
-  };
-  const observer = new ResizeObserver(place);
-  if (options.element) observer.observe(options.element);
-  if (options.viewport) observer.observe(options.viewport);
-  options.viewport?.addEventListener("scroll", place);
-  window.addEventListener("resize", place);
+  const stopPositioning = observeFloatingPosition({
+    targets: [options.element, options.viewport],
+    scrollTargets: [options.viewport],
+    place: options.position,
+  });
   const unbindLayer = options.element
     ? bindSurfaceLayer(options.element, {
         onDismiss: () => {
@@ -306,12 +340,8 @@ export function bindFloatingPopoverLifecycle(options: {
         autoFocus: false,
       })
     : undefined;
-  onSettled(place);
   return () => {
-    disposed = true;
-    observer.disconnect();
-    options.viewport?.removeEventListener("scroll", place);
-    window.removeEventListener("resize", place);
+    stopPositioning();
     unbindLayer?.();
   };
 }

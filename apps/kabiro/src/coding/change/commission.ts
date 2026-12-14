@@ -10,7 +10,7 @@ import { changeIdentity } from "#domain/change";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { projectAuthorityIn } from "../../platform/access/authority";
-import { codingBudgetIn } from "../../platform/usage/api";
+import { assertSpendingBudgetIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { requireDeliveredPrerequisites } from "./dependencies";
 import {
@@ -180,12 +180,11 @@ export async function commissionChangeIn(
       await admitChangeBuildIn(sql, existing[0].id, implementation);
       return existing[0].id;
     }
-    const budget = await codingBudgetIn(sql, ticket.projectID);
-    if (!budget.allowed)
-      throw new CommandError(
-        "conflict",
-        "The monthly Coding allowance is used. New work waits for a reset or allowance increase.",
-      );
+    await assertSpendingBudgetIn(database, sql, {
+      projectID: ticket.projectID,
+      userID,
+      purpose: "coding",
+    });
     const input = await loadApprovedProjectInputIn(db, ticketID);
     const repository = validateForgeRepository(
       input.repositoryURL,

@@ -9,7 +9,7 @@ import {
   ToastTitle,
   type ToastType,
 } from "@ui-sdk/solid/toast";
-import { Match, onCleanup, Show, Switch } from "solid-js";
+import { Match, onSettled, Show, Switch } from "solid-js";
 import { t } from "../i18n/client";
 import { Icon, type IconName } from "./icon";
 
@@ -115,7 +115,7 @@ function ToastBodyContent(props: { toastItem: ToastData<unknown>; badge?: string
 }
 
 export function KabiroToastHost() {
-  onCleanup(() => {
+  onSettled(() => () => {
     kabiroToaster.dismiss();
   });
 

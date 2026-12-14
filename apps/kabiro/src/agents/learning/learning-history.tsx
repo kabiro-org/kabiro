@@ -1,17 +1,16 @@
 import { createSignal, For, Show } from "solid-js";
 import type { LearningView } from "#domain/learning";
-import {
-  formatDateTime,
-  formatNumber,
-  formatPlural,
-  type TranslationKey,
-  t,
-} from "../../app/i18n/client";
-import { SettingsDialog } from "../../app/ui/settings-dialog";
+import { formatDateTime, formatNumber, type TranslationKey, t } from "../../app/i18n/client";
 import {
   EditPassageDiff,
+  formatCountPlural,
+  LearningInfoDialog,
   lookupLabel,
   targetKindLabel,
+  WORK_ACTIONS_CLASS,
+  WORK_HEADING_CLASS,
+  WORK_ITEM_CLASS,
+  WORK_LIST_CLASS,
   WORK_NOTE_CLASS,
 } from "./learning-proposals";
 
@@ -111,91 +110,84 @@ function AppliedImprovements(props: {
             <p>{t("knowledge.learningAppliedChangesDesc")}</p>
           </div>
         </div>
-        <ol class="work-proposals my-3 list-none p-0 [&_p]:m-0 [&_p]:max-w-[72ch] [&_p]:leading-[var(--leading-body)]">
+        <ol class={WORK_LIST_CLASS}>
           <For each={props.view.applications}>
-            {(application) => (
-              <li
-                tabindex="-1"
-                id={`work-application-${application.id}`}
-                class="work-application grid gap-2 border-t border-line-subtle py-3 focus:outline-2 focus:outline-offset-4 focus:outline-focus [&>button]:justify-self-start"
-              >
-                <div class="work-proposal-heading flex items-baseline justify-between gap-3 [&>span]:text-xs [&>span]:text-ink-muted">
-                  <h4 class="m-0 mb-2 text-sm font-medium">{application.title}</h4>
-                  <span>
-                    {t(
-                      application.state === "reverted"
-                        ? "knowledge.learningStateReverted"
-                        : "knowledge.learningStateApplied",
-                    )}
-                  </span>
-                </div>
-                <p class={WORK_NOTE_CLASS}>
-                  {t("knowledge.learningAppliedMeta", {
-                    scope: lookupLabel(
-                      APPLICATION_SCOPE_LABELS,
-                      application.targetScope,
-                      "knowledge.learningScopeExact",
-                    ),
-                    kind: targetKindLabel(application.target.kind),
-                    label: application.targetLabel ?? t("knowledge.learningResourceLabel"),
-                    version: application.appliedVersion,
-                    date: formatDateTime(application.createdAt),
-                  })}
-                </p>
-                <p class={WORK_NOTE_CLASS}>
-                  {t("knowledge.learningAppliedHuman")}{" "}
-                  {t("knowledge.learningLaterUse", {
-                    sampled: formatNumber(application.subsequent.sampled),
-                    reviewed: formatNumber(application.subsequent.reviewed),
-                    problems: formatNumber(application.subsequent.problems),
-                  })}
-                </p>
-                <div class="work-proposal-actions flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    class="quiet-button"
-                    onClick={() => setInspecting(application)}
-                  >
-                    {t("knowledge.learningInspectEditUses")}
-                  </button>
-                  <Show when={application.state === "applied" && application.canRevert}>
+            {(application) => {
+              const canRevertApplied = () =>
+                application.state === "applied" && application.canRevert;
+              return (
+                <li
+                  tabindex="-1"
+                  id={`work-application-${application.id}`}
+                  class={`work-application ${WORK_ITEM_CLASS} [&>button]:justify-self-start`}
+                >
+                  <div class={WORK_HEADING_CLASS}>
+                    <h4 class="m-0 mb-2 text-sm font-medium">{application.title}</h4>
+                    <span>
+                      {t(
+                        application.state === "reverted"
+                          ? "knowledge.learningStateReverted"
+                          : "knowledge.learningStateApplied",
+                      )}
+                    </span>
+                  </div>
+                  <p class={WORK_NOTE_CLASS}>
+                    {t("knowledge.learningAppliedMeta", {
+                      scope: lookupLabel(
+                        APPLICATION_SCOPE_LABELS,
+                        application.targetScope,
+                        "knowledge.learningScopeExact",
+                      ),
+                      kind: targetKindLabel(application.target.kind),
+                      label: application.targetLabel ?? t("knowledge.learningResourceLabel"),
+                      version: application.appliedVersion,
+                      date: formatDateTime(application.createdAt),
+                    })}
+                  </p>
+                  <p class={WORK_NOTE_CLASS}>
+                    {t("knowledge.learningAppliedHuman")}{" "}
+                    {t("knowledge.learningLaterUse", {
+                      sampled: formatNumber(application.subsequent.sampled),
+                      reviewed: formatNumber(application.subsequent.reviewed),
+                      problems: formatNumber(application.subsequent.problems),
+                    })}
+                  </p>
+                  <div class={WORK_ACTIONS_CLASS}>
                     <button
                       type="button"
                       class="quiet-button"
-                      disabled={props.busy}
-                      onClick={() =>
-                        props.onRollback?.(application.id, application.appliedRevisionId)
-                      }
+                      onClick={() => setInspecting(application)}
                     >
-                      {t("knowledge.learningUndoEdit")}
+                      {t("knowledge.learningInspectEditUses")}
                     </button>
+                    <Show when={canRevertApplied()}>
+                      <button
+                        type="button"
+                        class="quiet-button"
+                        disabled={props.busy}
+                        onClick={() =>
+                          props.onRollback?.(application.id, application.appliedRevisionId)
+                        }
+                      >
+                        {t("knowledge.learningUndoEdit")}
+                      </button>
+                    </Show>
+                  </div>
+                  <Show when={canRevertApplied() && application.target.kind === "knowledge"}>
+                    <p class={WORK_NOTE_CLASS}>{t("knowledge.learningRevertKnowledgeWarning")}</p>
                   </Show>
-                </div>
-                <Show
-                  when={
-                    application.state === "applied" &&
-                    application.canRevert &&
-                    application.target.kind === "knowledge"
-                  }
-                >
-                  <p class={WORK_NOTE_CLASS}>{t("knowledge.learningRevertKnowledgeWarning")}</p>
-                </Show>
-              </li>
-            )}
+                </li>
+              );
+            }}
           </For>
         </ol>
 
-        <SettingsDialog
+        <LearningInfoDialog
           open={Boolean(inspecting())}
           title={inspecting()?.title ?? t("knowledge.learningAppliedEditTitle")}
           subtitle={t("knowledge.learningAppliedEditSubtitle")}
           wide
           onClose={() => setInspecting(undefined)}
-          footer={
-            <button type="button" class="primary-button" onClick={() => setInspecting(undefined)}>
-              {t("common.done")}
-            </button>
-          }
         >
           <Show when={inspecting()}>
             {(application) => (
@@ -256,7 +248,7 @@ function AppliedImprovements(props: {
               </>
             )}
           </Show>
-        </SettingsDialog>
+        </LearningInfoDialog>
       </section>
     </Show>
   );
@@ -326,13 +318,10 @@ export function LearningEvidenceDetails(props: {
                 <div class="settings-row" id={`work-review-${review.id}`}>
                   <div class="settings-row-copy">
                     <strong>
-                      {formatPlural(
+                      {formatCountPlural(
                         review.cases.length,
-                        {
-                          one: "knowledge.learningWorkCasesOne",
-                          other: "knowledge.learningWorkCasesOther",
-                        },
-                        { count: formatNumber(review.cases.length) },
+                        "knowledge.learningWorkCasesOne",
+                        "knowledge.learningWorkCasesOther",
                       )}
                     </strong>
                     <small>

@@ -26,7 +26,6 @@ import { attachmentIDs, attachmentLimits, attachmentSummary } from "#domain/conv
 import type { AgentTurnRecord } from "../../agents/agent/turn-record";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import {
-  objectDigest as attachmentDigest,
   type BlobRef,
   type PrivateObjects,
   readJsonBlob,
@@ -150,10 +149,7 @@ export async function readVerifiedAttachmentBytes(
   objects: AttachmentObjects,
   object: StoredAttachmentObject,
 ) {
-  const bytes = await objects.read(object.key);
-  if (bytes.byteLength !== object.bytes || attachmentDigest(bytes) !== object.sha256)
-    throw new CommandError("unavailable", "Stored attachment content could not be verified.");
-  return bytes;
+  return objects.read(object.key);
 }
 
 async function insertTurnReferenceIn(
@@ -175,43 +171,31 @@ async function recordTurnContextIn(
   content: string,
   ignoreConflict: boolean,
 ) {
-  // Read, merge, and S3-offload without holding FOR UPDATE on agent_turn;
-  // commit atomically via optimistic compare-and-set on meta->'attachmentContexts'.
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const [row] = await db
-      .select({
-        hasAttachmentContexts: expression<boolean>`(${agentTurn.meta} ? 'attachmentContexts')`,
-        attachmentContexts: expression<
-          Record<string, string> | BlobRef
-        >`COALESCE(${agentTurn.meta}->'attachmentContexts', '{}'::jsonb)`,
-      })
-      .from(agentTurn)
-      .where(eq(agentTurn.id, turnId));
-    if (!row) {
-      if (ignoreConflict) return;
-      throw new CommandError("conflict", "Turn attachment context already recorded");
-    }
-    const current = await readJsonBlob<Record<string, string>>(row.attachmentContexts);
-    if (Object.hasOwn(current, source)) {
-      if (ignoreConflict) return;
-      throw new CommandError("conflict", "Turn attachment context already recorded");
-    }
-    const merged = { ...current, [source]: content };
-    const stored = await storeJsonBlob("turn-attachments", merged);
-    const expectedCondition = row.hasAttachmentContexts
-      ? expression`${agentTurn.meta}->'attachmentContexts' = ${JSON.stringify(row.attachmentContexts)}::jsonb`
-      : expression`NOT (${agentTurn.meta} ? 'attachmentContexts')`;
-    const [updated] = await db
-      .update(agentTurn)
-      .set({
-        meta: expression`${agentTurn.meta} || jsonb_build_object('attachmentContexts', ${JSON.stringify(stored)}::jsonb)`,
-      })
-      .where(and(eq(agentTurn.id, turnId), expectedCondition))
-      .returning({ id: agentTurn.id });
-    if (updated) return;
+  const [row] = await db
+    .select({
+      attachmentContexts: expression<
+        Record<string, string> | BlobRef
+      >`COALESCE(${agentTurn.meta}->'attachmentContexts', '{}'::jsonb)`,
+    })
+    .from(agentTurn)
+    .where(eq(agentTurn.id, turnId))
+    .for("update");
+  if (!row) {
+    if (ignoreConflict) return;
+    throw new CommandError("conflict", "Turn attachment context already recorded");
   }
-  if (ignoreConflict) return;
-  throw new CommandError("conflict", "Turn attachment context already recorded");
+  const current = await readJsonBlob<Record<string, string>>(row.attachmentContexts);
+  if (Object.hasOwn(current, source)) {
+    if (ignoreConflict) return;
+    throw new CommandError("conflict", "Turn attachment context already recorded");
+  }
+  const stored = await storeJsonBlob("turn-attachments", { ...current, [source]: content });
+  await db
+    .update(agentTurn)
+    .set({
+      meta: expression`${agentTurn.meta} || jsonb_build_object('attachmentContexts', ${JSON.stringify(stored)}::jsonb)`,
+    })
+    .where(eq(agentTurn.id, turnId));
 }
 
 type ContextSource = { label: string; content: string };

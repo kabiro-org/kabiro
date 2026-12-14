@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { createPendingRpcMap } from "./frame-transport";
 
 // Concrete process boundary to the official generated gRPC client. Vendor
 // protobuf types stay here, never in the Workspace/Attempt domain.
@@ -26,15 +27,9 @@ const serveFrameSchema = z.object({
   error: z.object({ code: z.string(), message: z.string() }).optional(),
 });
 
-type PendingRPC = {
-  resolve: (value: unknown) => void;
-  reject: (reason: Error) => void;
-  timer?: ReturnType<typeof setTimeout>;
-};
-
 class PersistentSubstrateBridge {
   readonly #bridge: string;
-  readonly #pending = new Map<string, PendingRPC>();
+  readonly #pending = createPendingRpcMap<unknown>();
   readonly #onClose: () => void;
   #child: ReturnType<typeof Bun.spawn> | null = null;
   #stderr = "";
@@ -130,10 +125,8 @@ class PersistentSubstrateBridge {
       this.close();
       return;
     }
-    const entry = this.#pending.get(frame.data.id);
+    const entry = this.#pending.take(frame.data.id);
     if (!entry) return;
-    this.#pending.delete(frame.data.id);
-    if (entry.timer) clearTimeout(entry.timer);
     if (frame.data.error) {
       entry.reject(new SubstrateRPCError(frame.data.error.code, frame.data.error.message));
       return;
@@ -142,11 +135,7 @@ class PersistentSubstrateBridge {
   }
 
   #failAll(error: Error) {
-    for (const [id, entry] of this.#pending) {
-      this.#pending.delete(id);
-      if (entry.timer) clearTimeout(entry.timer);
-      entry.reject(error);
-    }
+    this.#pending.failAll(error);
   }
 
   call(
@@ -157,33 +146,27 @@ class PersistentSubstrateBridge {
     if (this.#closed) return Promise.reject(new Error("Native control bridge is closed"));
     const child = this.#ensureStarted();
     const stdin = child.stdin;
-    if (!stdin || typeof stdin === "number") {
+    if (!stdin || typeof stdin === "number")
       return Promise.reject(new Error("Native control bridge stdin is unavailable"));
-    }
     const id = crypto.randomUUID();
     const payload = `${JSON.stringify({ id, ...connection, method, request })}\n`;
-    return new Promise((resolve, reject) => {
-      const entry: PendingRPC = { resolve, reject };
-      // Native lifecycle budgets include snapshot transfer and wakeup, but still
-      // enforce a finite upper bound so a wedged bridge cannot hang callers forever.
-      const timeoutMs =
-        method === "SuspendActor" || method === "ResumeActor" || method === "CreateTag"
-          ? 20 * 60_000
-          : 185_000;
-      entry.timer = setTimeout(() => {
-        if (!this.#pending.delete(id)) return;
-        reject(new Error(`Native control RPC ${method} timed out`));
-      }, timeoutMs);
-      this.#pending.set(id, entry);
-      try {
-        stdin.write(payload);
-        void stdin.flush();
-      } catch (cause) {
-        this.#pending.delete(id);
-        if (entry.timer) clearTimeout(entry.timer);
-        reject(cause instanceof Error ? cause : new Error(String(cause)));
-      }
-    });
+    const timeoutMs =
+      method === "SuspendActor" || method === "ResumeActor" || method === "CreateTag"
+        ? 20 * 60_000
+        : 185_000;
+    const entry = this.#pending.add(
+      id,
+      undefined,
+      timeoutMs,
+      `Native control RPC ${method} timed out`,
+    );
+    try {
+      stdin.write(payload);
+      void stdin.flush();
+    } catch (cause) {
+      this.#pending.cancel(id, cause instanceof Error ? cause : new Error(String(cause)), entry);
+    }
+    return entry.promise;
   }
 
   close() {

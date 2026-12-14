@@ -438,7 +438,7 @@ func TestNativeParentForkDetectionReconcilesAndRebindsSource(t *testing.T) {
 					Source: workspacefiles.Initialization{WorkspaceID: "ws-2", ProjectID: a1.RepositoryIdentity, Revision: strings.Repeat("c", 40)},
 				}, nil
 			},
-			reconcile: func(_ context.Context, _ string, src workspacefiles.Initialization, _ func(string) error) error {
+			reconcile: func(_ context.Context, _ string, src workspacefiles.Initialization) error {
 				reconcileCalls.Add(1)
 				testutil.Check(t, src.WorkspaceID == "ws-2", "wrong fork source workspace")
 				return nil

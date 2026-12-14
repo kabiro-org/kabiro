@@ -1,23 +1,24 @@
+import { ClientOnly, useLoaderData, useLocation, useRouter } from "@tanstack/solid-router";
 import {
-  createEffect,
   createMemo,
   createSignal,
   Errored,
   Loading,
   lazy,
   Match,
-  onCleanup,
+  onSettled,
   Show,
   Switch,
 } from "solid-js";
 import { defaultDesktopBackgroundKey } from "#domain/interface";
 import { MCPAuthorization, mcpAuthorizationQuery } from "../../integrations/mcp/authorization";
 import { SignIn } from "../../platform/access/sign-in";
+import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
 import { plainErrorFor } from "../../shared/command-error";
-import { loadBootstrap } from "../bootstrap/client";
 import { t } from "../i18n/client";
+import { createChangeEffect } from "../realtime/reads";
 import { Button } from "../ui/button";
-import { installGlassMotion, resolvedTheme } from "../ui/theme";
+import { resolvedTheme } from "../ui/theme";
 import { projectIDFromPathname, readCachedDesktopBackground } from "./artworks";
 
 const MAX_BOOT_AUTO_RETRIES = 5;
@@ -28,6 +29,7 @@ const AuthenticatedKabiro = lazy(async () => ({
 }));
 
 function writeAuthHint(authenticated: boolean) {
+  if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(AUTH_HINT_KEY, authenticated ? "1" : "0");
   } catch {
@@ -36,7 +38,7 @@ function writeAuthHint(authenticated: boolean) {
 }
 
 function shouldPreloadAuthenticatedDesktop(pathname: string, isMcpAuth: boolean): boolean {
-  if (isMcpAuth) return false;
+  if (typeof window === "undefined" || isMcpAuth) return false;
   if (/^\/(sign-in|reset-password)(\/|$)/.test(pathname)) return false;
   if (pathname !== "/" && pathname !== "") return true;
   try {
@@ -53,6 +55,7 @@ const CHUNK_RELOAD_PATTERN =
   /failed to fetch dynamically imported module|importing a module script failed|updating|new version|server function/i;
 
 function tryChunkReload(err: unknown): boolean {
+  if (typeof window === "undefined") return false;
   const text = err instanceof Error ? err.message : String(err ?? "");
   if (!CHUNK_RELOAD_PATTERN.test(text)) return false;
   try {
@@ -69,7 +72,7 @@ function tryChunkReload(err: unknown): boolean {
   return false;
 }
 
-function OpeningFallback(props: {
+export function OpeningFallback(props: {
   cause?: () => unknown;
   retry?: () => void;
   nextDelayMS?: () => number | undefined;
@@ -78,8 +81,11 @@ function OpeningFallback(props: {
   const [autoRetrying, setAutoRetrying] = createSignal(false);
   const [signingOut, setSigningOut] = createSignal(false);
   if (!props.cause) {
-    const slowTimer = setTimeout(() => setShowSlowNotice(true), 1_400);
-    onCleanup(() => clearTimeout(slowTimer));
+    onSettled(() => {
+      if (typeof window === "undefined") return;
+      const slowTimer = setTimeout(() => setShowSlowNotice(true), 1_400);
+      return () => clearTimeout(slowTimer);
+    });
   }
   const message = props.cause
     ? () => {
@@ -97,40 +103,41 @@ function OpeningFallback(props: {
       localAttempts += 1;
       return 1_500;
     };
-    createEffect(
-      () => cause(),
-      (err) => {
-        console.error("[kabiro] Unhandled UI error:", err);
-        if (tryChunkReload(err)) return;
-        const delay = nextFallbackDelay();
-        if (delay === undefined) {
-          setAutoRetrying(false);
-          return;
-        }
-        setAutoRetrying(true);
-        const timer = setTimeout(retry, delay);
-        return () => clearTimeout(timer);
-      },
-    );
+    createChangeEffect(cause, (err) => {
+      if (typeof window === "undefined") return;
+      console.error("[kabiro] Unhandled UI error:", err);
+      if (tryChunkReload(err)) return;
+      const delay = nextFallbackDelay();
+      if (delay === undefined) {
+        setAutoRetrying(false);
+        return;
+      }
+      setAutoRetrying(true);
+      const timer = setTimeout(retry, delay);
+      return () => clearTimeout(timer);
+    });
   }
   async function handleSignOut() {
-    if (signingOut()) return;
+    if (typeof window === "undefined" || signingOut()) return;
     setSigningOut(true);
     writeAuthHint(false);
     try {
-      await fetch("/api/auth/sign-out", { method: "POST", credentials: "same-origin" });
+      await protocolRequest(emptyResponseSchema, "/api/auth/sign-out", { method: "POST" });
     } catch {
       // Reload even if sign-out fails so the user is not trapped on the error screen.
     }
     window.location.reload();
   }
-  const cachedBackground =
-    readCachedDesktopBackground(projectIDFromPathname(window.location.pathname)) ??
-    defaultDesktopBackgroundKey;
+  const [cachedBackground, setCachedBackground] = createSignal(defaultDesktopBackgroundKey);
+  onSettled(() => {
+    if (typeof window === "undefined") return;
+    const stored = readCachedDesktopBackground(projectIDFromPathname(window.location.pathname));
+    if (stored) setCachedBackground(stored);
+  });
   return (
     <main
       class="loading relative isolate grid min-h-screen place-items-center overflow-hidden font-mono text-sm font-medium tracking-[var(--tracking-label)] uppercase"
-      data-background={cachedBackground}
+      data-background={cachedBackground()}
     >
       <h1 class="sr-only">{t("common.brandName")}</h1>
       <Show
@@ -154,7 +161,13 @@ function OpeningFallback(props: {
             <p role="status">{t("common.reconnectingAutomatically")}</p>
           </Show>
           <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
-            <Button variant="primary" size="md" onClick={() => window.location.reload()}>
+            <Button
+              variant="primary"
+              size="md"
+              onClick={() => {
+                if (typeof window !== "undefined") window.location.reload();
+              }}
+            >
               {t("common.reloadPage")}
             </Button>
             <Button
@@ -173,17 +186,28 @@ function OpeningFallback(props: {
 }
 
 export function Kabiro() {
-  resolvedTheme();
-  onCleanup(installGlassMotion());
-  const authorization = mcpAuthorizationQuery(window.location.href);
-  if (shouldPreloadAuthenticatedDesktop(window.location.pathname, Boolean(authorization))) {
-    void AuthenticatedKabiro.preload().catch(() => {});
-  }
-  const bootstrap = createMemo(async () => {
-    const value = await loadBootstrap();
-    writeAuthHint(Boolean(value.session));
-    return value;
+  const router = useRouter();
+  const location = useLocation();
+  const bootstrap = useLoaderData({ from: "__root__" });
+  const authorization = createMemo(() => mcpAuthorizationQuery(location().href));
+
+  onSettled(() => {
+    if (typeof window === "undefined") return;
+    resolvedTheme();
+    if (shouldPreloadAuthenticatedDesktop(location().pathname, Boolean(authorization()))) {
+      void AuthenticatedKabiro.preload().catch(() => {
+        // Ignore speculative preload failures; hydration will load on demand.
+      });
+    }
   });
+
+  createChangeEffect(
+    () => Boolean(bootstrap()?.session),
+    (hasSession) => {
+      writeAuthHint(hasSession);
+    },
+  );
+
   const [error, setError] = createSignal("");
   let bootRetryAttempts = 0;
   let bootBackoffMS = 1_500;
@@ -194,14 +218,21 @@ export function Kabiro() {
     bootBackoffMS = Math.min(bootBackoffMS * 2, 10_000);
     return delay;
   };
-  const authenticated = () => {
+  const authenticated = createMemo(() => {
     const value = bootstrap();
     return value?.session ? { ...value, session: value.session } : undefined;
-  };
+  });
   return (
     <Errored
       fallback={(cause, retry) => (
-        <OpeningFallback cause={cause} retry={retry} nextDelayMS={nextBootDelay} />
+        <OpeningFallback
+          cause={cause}
+          retry={() => {
+            retry();
+            void router.invalidate();
+          }}
+          nextDelayMS={nextBootDelay}
+        />
       )}
     >
       <Loading fallback={<OpeningFallback />}>
@@ -215,13 +246,26 @@ export function Kabiro() {
             />
           </Match>
           <Match when={authenticated()}>
-            {(value) =>
-              authorization ? (
-                <MCPAuthorization query={authorization} userName={value().session.user.name} />
-              ) : (
-                <AuthenticatedKabiro {...value()} />
-              )
-            }
+            {(value) => (
+              <Show
+                when={authorization()}
+                fallback={
+                  <ClientOnly fallback={<OpeningFallback />}>
+                    <AuthenticatedKabiro
+                      session={value().session}
+                      identity={value().identity}
+                      forgeOrigins={value().forgeOrigins}
+                      modelRelayConfigured={value().modelRelayConfigured}
+                      attachmentLimits={value().attachmentLimits}
+                    />
+                  </ClientOnly>
+                }
+              >
+                {(query) => (
+                  <MCPAuthorization query={query()} userName={value().session.user.name} />
+                )}
+              </Show>
+            )}
           </Match>
         </Switch>
       </Loading>

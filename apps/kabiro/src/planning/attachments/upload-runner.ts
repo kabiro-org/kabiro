@@ -6,7 +6,6 @@ import {
 } from "#domain/conversation";
 import type { BootstrapAttachmentLimits } from "../../app/bootstrap/contracts";
 import { beginAttachment, getAttachmentMetadata } from "../../platform/server-functions/planning";
-import { serverCall } from "../../platform/server-functions/result";
 import { apiUpload } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
 import {
@@ -58,7 +57,7 @@ async function resolveExistingMessageBytes(
     referenceIDs.map(
       (id) =>
         drafts.get(key).files.find((item) => item.id === id) ??
-        serverCall(getAttachmentMetadata({ data: [id] })),
+        getAttachmentMetadata({ data: [id] }),
     ),
   );
   return existing.reduce((total, item) => total + item.bytes, 0);
@@ -85,21 +84,19 @@ async function uploadSingleAttachment(params: {
   const attemptKey = `${projectId}:${file.name}:${sha256}`;
   const id = attempts.get(attemptKey) ?? crypto.randomUUID();
   attempts.set(attemptKey, id);
-  const initial = await serverCall(
-    beginAttachment({
-      data: [
-        {
-          id,
-          projectId,
-          name: file.name,
-          mediaType,
-          bytes: file.size,
-          sha256,
-          ...(draftId ? { draftId } : {}),
-        },
-      ],
-    }),
-  );
+  const initial = await beginAttachment({
+    data: [
+      {
+        id,
+        projectId,
+        name: file.name,
+        mediaType,
+        bytes: file.size,
+        sha256,
+        ...(draftId ? { draftId } : {}),
+      },
+    ],
+  });
   params.setTransfer(index, { kind: "uploading" });
   params.setStatus(`Uploading ${file.name}…`);
   const ready =

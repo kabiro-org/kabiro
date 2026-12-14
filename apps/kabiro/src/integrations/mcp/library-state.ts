@@ -19,11 +19,7 @@ export type MCPDraft = {
   projectName?: string;
   entry?: MCPEntry;
 };
-export type MCPMonitoringSetup = {
-  id: string;
-  projectId: string;
-  projectName: string;
-};
+export type MCPMonitoringSetup = { id: string; projectId: string; projectName: string };
 
 export const cover = (provider: string, selected?: LibraryCover | null) =>
   selected
@@ -36,12 +32,12 @@ export const endpointHost = (endpoint: string | undefined) =>
 export const localizedMCPRole = (role: MCPRole) =>
   role === "planning" ? t("common.planning") : t("common.build");
 
-export const localizedMCPScope = (scope: MCPScope) =>
-  scope === "personal"
-    ? t("common.personal")
-    : scope === "project"
-      ? t("common.project")
-      : t("common.brandName");
+const SCOPE_LABEL_KEYS = {
+  personal: "common.personal",
+  project: "common.project",
+  system: "common.brandName",
+} as const;
+export const localizedMCPScope = (scope: MCPScope) => t(SCOPE_LABEL_KEYS[scope]);
 
 const STATE_LABEL_KEYS = {
   authorizing: "settingsOps.mcpStateAuthorizing",
@@ -49,13 +45,12 @@ const STATE_LABEL_KEYS = {
   reconnect: "settingsOps.mcpStateReconnect",
   revoked: "settingsOps.mcpStateRevoked",
 } as const;
-
 export function localizedMCPState(state: string | undefined) {
-  const key =
+  return t(
     state && state in STATE_LABEL_KEYS
       ? STATE_LABEL_KEYS[state as keyof typeof STATE_LABEL_KEYS]
-      : "settingsOps.mcpStateDisconnected";
-  return t(key);
+      : "settingsOps.mcpStateDisconnected",
+  );
 }
 
 type Navigation = {
@@ -85,8 +80,8 @@ export function createMCPNavigation(setupID: Accessor<string | undefined>) {
     ...initialNavigation("project"),
   }));
   const current = () => (setupID() ? setup() : normal());
-  function field<K extends keyof Navigation>(key: K) {
-    return [
+  const field = <K extends keyof Navigation>(key: K) =>
+    [
       () => current()[key],
       (value: Navigation[K] | ((previous: Navigation[K]) => Navigation[K])) => {
         const patch = (previous: Navigation) => ({
@@ -97,7 +92,7 @@ export function createMCPNavigation(setupID: Accessor<string | undefined>) {
         else setNormal(patch);
       },
     ] as const;
-  }
+
   const [scope, setScope] = field("scope");
   const [query, setQuery] = field("query");
   const [owner, setOwner] = field("owner");
@@ -123,16 +118,9 @@ export function createMCPNavigation(setupID: Accessor<string | undefined>) {
   };
 }
 
-export type PendingMCPSave = {
-  basis: string;
-  input: z.input<typeof mcpSaveInput>;
-};
-
-export type MCPDraftState = {
-  draft: MCPDraft;
-  pendingSave?: PendingMCPSave;
-} | null;
-
+export type MCPNavigation = ReturnType<typeof createMCPNavigation>;
+export type PendingMCPSave = { basis: string; input: z.input<typeof mcpSaveInput> };
+export type MCPDraftState = { draft: MCPDraft; pendingSave?: PendingMCPSave } | null;
 export type MCPDetailState = {
   token: string;
   allowed: string[];
@@ -181,9 +169,10 @@ export function resolvePendingMCPSave(
   content: MCPDefinition,
 ): { nextState: NonNullable<MCPDraftState>; submitted: PendingMCPSave } {
   const { draft } = state;
+  const expectedRevision = draft.entry?.revisions[0]?.revision ?? 0;
   const basis = JSON.stringify({
     libraryId: draft.entry?.id ?? null,
-    expectedRevision: draft.entry?.revisions[0]?.revision ?? 0,
+    expectedRevision,
     scope: draft.scope,
     projectId: draft.scope === "project" ? draft.projectId : null,
     content,
@@ -196,7 +185,7 @@ export function resolvePendingMCPSave(
     input: {
       libraryId: draft.entry?.id ?? crypto.randomUUID(),
       revisionId: crypto.randomUUID(),
-      expectedRevision: draft.entry?.revisions[0]?.revision ?? 0,
+      expectedRevision,
       scope: draft.scope,
       ...(draft.scope === "project" && draft.projectId ? { projectId: draft.projectId } : {}),
       content,

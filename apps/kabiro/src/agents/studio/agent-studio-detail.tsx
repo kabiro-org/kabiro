@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, Match, Show, Switch, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
 import {
   isAgentSyncedWithRepo,
@@ -35,9 +35,11 @@ import {
 } from "../../app/ui/workspace-chrome";
 import { AgentCoreSection, AgentRepoInventorySection } from "./agent-detail-capabilities";
 import { AgentIntegrateDialog } from "./agent-detail-dialogs";
-import { buildIntegratePrompt, newChatThreadId } from "./agent-detail-helpers";
+import { buildIntegratePrompt } from "./agent-detail-helpers";
 import {
-  type AgentDraftState,
+  AgentDetailContext,
+  type AgentDetailContextValue,
+  useAgentDetailContext,
   useAgentDraftState,
   useAgentRepoActions,
   useAgentWorkbenchState,
@@ -58,7 +60,6 @@ export interface AgentStudioDetailProps {
   active?: boolean | undefined;
   agent: ProjectAgentView | undefined;
   repoAgent: RepoAgentSummary | undefined;
-  allAgents: readonly ProjectAgentView[];
   switcherOptions: readonly UnifiedAgentOption[];
   activeOptionKey: string;
   onSelectOption: (key: string) => void;
@@ -98,7 +99,6 @@ export interface AgentStudioDetailProps {
     | undefined;
   onViewOrchestrator?: (() => void) | undefined;
   onOpenSystem?: (() => void) | undefined;
-  onOpenPreview?: (() => void) | undefined;
   onOpenSettings?: ((category?: "environment") => void) | undefined;
   onOpenIDE?: ((target?: { path: string; line?: number }) => void) | undefined;
 }
@@ -127,21 +127,13 @@ function mapRepoPreviewEvals(
   }));
 }
 
-function AgentDetailHeader(props: {
-  detail: AgentStudioDetailProps;
-  draft: AgentDraftState;
-  repoActions: ReturnType<typeof useAgentRepoActions>;
-  isPublished: boolean;
-  hasRepoDrift: boolean;
-  activeTab: DetailTab;
-  evalCount: number;
-  evalPassedCount: number;
-  onSelectTab: (tab: DetailTab) => void;
-  onOpenIntegrate: () => void;
-}) {
-  const dp = () => props.detail;
-  const draft = () => props.draft;
+function AgentDetailHeader() {
+  const ctx = useAgentDetailContext();
+  const dp = () => ctx.detail;
+  const draft = () => ctx.draft;
   const hasMastraInRepo = () => dp().mastraRoots.length > 0;
+  const evalCount = () => ctx.agentEvals().length;
+  const evalPassedCount = () => ctx.agentEvals().filter((e) => e.lastStatus === "pass").length;
 
   const tabs = (): ReadonlyArray<{
     id: DetailTab;
@@ -150,7 +142,7 @@ function AgentDetailHeader(props: {
   }> => [
     { id: "configure", label: () => t("desktop.agentsTabConfigure") },
     { id: "chat", label: () => t("desktop.agentsTabChat") },
-    { id: "evals", label: () => t("common.tests"), count: () => props.evalCount },
+    { id: "evals", label: () => t("common.tests"), count: evalCount },
   ];
 
   return (
@@ -245,17 +237,17 @@ function AgentDetailHeader(props: {
             </Show>
             <span
               class={`inline-flex flex-none items-center gap-1.5 rounded-pill px-2 py-0.5 text-[11px] font-medium ${
-                props.isPublished
+                ctx.isPublished()
                   ? "bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] text-ink"
                   : "bg-card-subtle text-ink-muted"
               }`}
             >
               <span
                 class={`size-1.5 rounded-full ${
-                  props.isPublished ? "bg-[var(--color-success)]" : "bg-ink-faint"
+                  ctx.isPublished() ? "bg-[var(--color-success)]" : "bg-ink-faint"
                 }`}
               />
-              <span>{props.isPublished ? t("desktop.agentsStatusLive") : t("common.draft")}</span>
+              <span>{ctx.isPublished() ? t("desktop.agentsStatusLive") : t("common.draft")}</span>
             </span>
             <Show when={draft().state.saveState !== "idle"}>
               <span class="hidden flex-none text-[11px] text-ink-faint sm:inline">
@@ -275,13 +267,13 @@ function AgentDetailHeader(props: {
           >
             <For each={tabs()}>
               {(tab) => {
-                const active = () => props.activeTab === tab.id;
+                const active = () => ctx.wb.workbenchTab() === tab.id;
                 return (
                   <button
                     type="button"
                     aria-current={active() ? "page" : undefined}
                     class={WINDOW_HEADER_TAB_CLASS}
-                    onClick={() => props.onSelectTab(tab.id)}
+                    onClick={() => ctx.wb.setWorkbenchTab(tab.id)}
                   >
                     <span>{tab.label()}</span>
                     <Show when={tab.count !== undefined && tab.count() > 0}>
@@ -300,15 +292,15 @@ function AgentDetailHeader(props: {
         }
         actions={
           <>
-            <Show when={dp().canPublishToRepo && props.hasRepoDrift && Boolean(dp().agent)}>
+            <Show when={dp().canPublishToRepo && ctx.hasRepoDrift() && Boolean(dp().agent)}>
               <Button
                 type="button"
                 variant="ghost"
                 size="xs"
                 class="h-7 px-2.5 text-xs text-ink-muted hover:text-ink"
                 title={t("desktop.agentsRevertDraftTitle")}
-                disabled={props.repoActions.syncingRepo()}
-                onClick={() => void props.repoActions.syncFromRepo()}
+                disabled={ctx.repoActions.syncingRepo()}
+                onClick={() => void ctx.repoActions.syncFromRepo()}
               >
                 <Icon name="history" />
                 <span>{t("desktop.agentsRevertDraft")}</span>
@@ -322,15 +314,13 @@ function AgentDetailHeader(props: {
               agentName={draft().state.name}
               hasMastraInRepo={hasMastraInRepo()}
               canPublishToRepo={dp().canPublishToRepo}
-              hasDraftChanges={!props.isPublished || props.hasRepoDrift}
-              publishing={props.repoActions.publishing()}
+              hasDraftChanges={!ctx.isPublished() || ctx.hasRepoDrift()}
+              publishing={ctx.repoActions.publishing()}
               evalSummary={
-                props.evalCount > 0
-                  ? { passed: props.evalPassedCount, total: props.evalCount }
-                  : undefined
+                evalCount() > 0 ? { passed: evalPassedCount(), total: evalCount() } : undefined
               }
-              onPublishFastPath={props.repoActions.publishFastPath}
-              onOpenIntegrate={props.onOpenIntegrate}
+              onPublishFastPath={ctx.repoActions.publishFastPath}
+              onOpenIntegrate={ctx.onOpenIntegrate}
               onViewOrchestrator={dp().onViewOrchestrator}
               onOpenTicket={dp().onOpenTicket}
             />
@@ -393,8 +383,8 @@ function AgentDetailHeader(props: {
                     value="delete-agent"
                     data-danger="true"
                     destructive
-                    disabled={props.repoActions.deleting()}
-                    onSelect={() => void props.repoActions.handleDelete()}
+                    disabled={ctx.repoActions.deleting()}
+                    onSelect={() => void ctx.repoActions.handleDelete()}
                   >
                     <Icon name="trash" />
                     <span>{t("desktop.agentsDeleteAgent")}</span>
@@ -450,22 +440,18 @@ function AgentDetailHeader(props: {
 const WORKBENCH_PILL_BTN =
   "inline-flex cursor-pointer items-center gap-1 rounded-pill border border-line-subtle bg-transparent px-2.5 py-1 text-[11px] font-medium text-ink-muted transition-colors hover:border-line-accent hover:text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep [&_svg]:size-3";
 
-function PlaygroundSandboxBar(props: {
-  detail: AgentStudioDetailProps;
-  wb: ReturnType<typeof useAgentWorkbenchState>;
-  agentName: string;
-  activeModelLabel: string;
-  isPublished: boolean;
-}) {
-  const wb = () => props.wb;
+function PlaygroundSandboxBar() {
+  const ctx = useAgentDetailContext();
+  const wb = () => ctx.wb;
+  const agentName = () => ctx.draft.state.name || t("desktop.agentsUntitled");
   const workspaceBadge = () =>
-    props.detail.workspaceAwake && props.detail.repoAgent
+    ctx.detail.workspaceAwake && ctx.detail.repoAgent
       ? {
           pill: "border-[color-mix(in_srgb,var(--color-success)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] text-ink",
           dot: "bg-[var(--color-success)]",
           label: t("desktop.agentsPlaygroundLiveBadge"),
         }
-      : !props.detail.workspaceAwake && props.detail.repoAgent
+      : !ctx.detail.workspaceAwake && ctx.detail.repoAgent
         ? {
             pill: "border-line-subtle bg-card text-ink-muted",
             dot: "bg-ink-faint",
@@ -480,7 +466,7 @@ function PlaygroundSandboxBar(props: {
     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle bg-window/45 px-4 py-2">
       <div class="flex min-w-0 flex-wrap items-center gap-2">
         <span class="flex-none">
-          <AgentOrb seed={slugifyAgentName(props.agentName || "agent")} size={18} />
+          <AgentOrb seed={slugifyAgentName(agentName() || "agent")} size={18} />
         </span>
         <span
           class={`inline-flex flex-none items-center gap-1.5 rounded-pill border px-2.5 py-0.5 text-[11px] font-medium ${workspaceBadge().pill}`}
@@ -488,12 +474,12 @@ function PlaygroundSandboxBar(props: {
           <span class={`size-1.5 rounded-full ${workspaceBadge().dot}`} />
           <span>{workspaceBadge().label}</span>
         </span>
-        <span class="truncate font-mono text-[11px] text-ink-muted">{props.activeModelLabel}</span>
+        <span class="truncate font-mono text-[11px] text-ink-muted">{ctx.activeModelLabel()}</span>
         <span class="text-ink-faint" aria-hidden="true">
           ·
         </span>
         <span class="flex-none text-[11px] font-medium text-ink-muted">
-          {props.isPublished ? t("desktop.agentsStatusLive") : t("common.draft")}
+          {ctx.isPublished() ? t("desktop.agentsStatusLive") : t("common.draft")}
         </span>
       </div>
 
@@ -550,7 +536,7 @@ function PlaygroundSandboxBar(props: {
             </button>
           </Show>
         </Show>
-        <Show when={props.detail.repoAgent && !props.isPublished}>
+        <Show when={ctx.detail.repoAgent && !ctx.isPublished()}>
           <button
             type="button"
             data-active={wb().compareMode() ? "true" : "false"}
@@ -571,16 +557,8 @@ function PlaygroundSandboxBar(props: {
             onChange={wb().loadThreadTurns}
           />
         </Show>
-        <Show when={wb().turns().length > 0}>
-          <Button
-            variant="ghost"
-            size="xs"
-            class="text-[11px]"
-            onClick={() => {
-              wb().setThreadId(newChatThreadId());
-              wb().setTurns([]);
-            }}
-          >
+        <Show when={wb().turns.length > 0}>
+          <Button variant="ghost" size="xs" class="text-[11px]" onClick={() => wb().resetChat()}>
             {t("desktop.agentsChatReset")}
           </Button>
         </Show>
@@ -617,7 +595,9 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
   const wb = useAgentWorkbenchState(props, draft, isPublished);
   const [integrateOpen, setIntegrateOpen] = createSignal(false);
   const [integrateMode, setIntegrateMode] = createSignal<"auto" | "folder">("auto");
-  const [integrateFolder, setIntegrateFolder] = createSignal(props.repoTargetFolders[0] ?? "");
+  const [integrateFolder, setIntegrateFolder] = createSignal(
+    untrack(() => props.repoTargetFolders[0] ?? ""),
+  );
 
   const agentSlug = createMemo(() => props.agent?.slug ?? slugifyAgentName(draft.state.name));
   const activeModelLabel = createMemo(
@@ -653,133 +633,109 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
     });
   }
 
+  const detailContext: AgentDetailContextValue = {
+    detail: props,
+    draft,
+    repoActions,
+    wb,
+    knowledgeDocs,
+    agentEvals,
+    isPublished,
+    hasRepoDrift,
+    activeModelLabel,
+    modelMismatch,
+    onOpenIntegrate: () => setIntegrateOpen(true),
+    onGenerateEvals: handoffGenerateEvals,
+  };
+
   return (
-    <div class="flex h-full min-h-0 flex-col bg-transparent">
-      <AgentDetailHeader
-        detail={props}
-        draft={draft}
-        repoActions={repoActions}
-        isPublished={isPublished()}
-        hasRepoDrift={hasRepoDrift()}
-        activeTab={wb.workbenchTab()}
-        evalCount={agentEvals().length}
-        evalPassedCount={agentEvals().filter((e) => e.lastStatus === "pass").length}
-        onSelectTab={wb.setWorkbenchTab}
-        onOpenIntegrate={() => setIntegrateOpen(true)}
-      />
+    <AgentDetailContext value={detailContext}>
+      <div class="flex h-full min-h-0 flex-col bg-transparent">
+        <AgentDetailHeader />
 
-      <section class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <Switch>
-          <Match when={wb.workbenchTab() === "configure"}>
-            <Show when={props.onOpenIDE && props.repoAgent?.path}>
-              <div class="flex flex-none items-center justify-end border-b border-line-subtle bg-window/40 px-5 py-1.5">
-                <button
-                  type="button"
-                  class="inline-flex cursor-pointer items-center gap-1.5 rounded-sm border border-line-subtle bg-window px-2 py-0.5 font-mono text-[11px] text-ink-muted transition-colors hover:text-ink [&_svg]:size-3"
-                  onClick={() => {
-                    const p = props.repoAgent?.path;
-                    if (p) props.onOpenIDE?.({ path: p });
-                  }}
-                >
-                  <Icon name="ide" />
-                  <span class="max-w-[260px] truncate">{props.repoAgent?.path}</span>
-                </button>
+        <section class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <Switch>
+            <Match when={wb.workbenchTab() === "configure"}>
+              <Show when={props.onOpenIDE && props.repoAgent?.path}>
+                <div class="flex flex-none items-center justify-end border-b border-line-subtle bg-window/40 px-5 py-1.5">
+                  <button
+                    type="button"
+                    class="inline-flex cursor-pointer items-center gap-1.5 rounded-sm border border-line-subtle bg-window px-2 py-0.5 font-mono text-[11px] text-ink-muted transition-colors hover:text-ink [&_svg]:size-3"
+                    onClick={() => {
+                      const p = props.repoAgent?.path;
+                      if (p) props.onOpenIDE?.({ path: p });
+                    }}
+                  >
+                    <Icon name="ide" />
+                    <span class="max-w-[260px] truncate">{props.repoAgent?.path}</span>
+                  </button>
+                </div>
+              </Show>
+
+              <div class="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)] px-5 py-6">
+                <div class="mx-auto grid w-full max-w-[780px] min-w-0 grid-cols-1 gap-6 [&>*]:min-w-0">
+                  <Show when={modelMismatch()}>
+                    {(model) => (
+                      <div class="flex items-center justify-between gap-3 rounded-lg border border-line-accent/60 bg-accent/55 px-3.5 py-2.5 text-xs text-ink">
+                        <span>{t("desktop.agentsModelMismatchBanner", { model: model() })}</span>
+                        <Show when={props.onOpenSettings}>
+                          <button
+                            type="button"
+                            class="flex-none cursor-pointer border-0 bg-transparent font-medium text-river-deep underline"
+                            onClick={() => props.onOpenSettings?.()}
+                          >
+                            {t("desktop.shortcutOpenSettings")}
+                          </button>
+                        </Show>
+                      </div>
+                    )}
+                  </Show>
+                  <AgentCoreSection />
+                  <AgentRepoInventorySection />
+                </div>
               </div>
-            </Show>
+            </Match>
 
-            <div class="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)] px-5 py-6">
-              <div class="mx-auto grid w-full max-w-[780px] min-w-0 grid-cols-1 gap-6 [&>*]:min-w-0">
-                <Show when={Boolean(modelMismatch())}>
-                  <div class="flex items-center justify-between gap-3 rounded-lg border border-line-accent/60 bg-accent/55 px-3.5 py-2.5 text-xs text-ink">
-                    <span>
-                      {t("desktop.agentsModelMismatchBanner", {
-                        model: modelMismatch() ?? "",
-                      })}
-                    </span>
-                    <Show when={props.onOpenSettings}>
-                      <button
-                        type="button"
-                        class="flex-none cursor-pointer border-0 bg-transparent font-medium text-river-deep underline"
-                        onClick={() => props.onOpenSettings?.()}
-                      >
-                        {t("desktop.shortcutOpenSettings")}
-                      </button>
-                    </Show>
-                  </div>
-                </Show>
-                <AgentCoreSection
-                  detail={props}
-                  draft={draft}
-                  isBrandNew={!props.agent && !props.repoAgent}
-                  readOnly={!props.canPublishToRepo}
-                />
-                <AgentRepoInventorySection
-                  detail={props}
-                  draft={draft}
-                  knowledgeDocs={knowledgeDocs()}
-                  repoActions={repoActions}
-                />
+            <Match when={wb.workbenchTab() === "chat"}>
+              <div class="flex min-h-0 flex-1 flex-col">
+                <PlaygroundSandboxBar />
+                <AgentStudioChatPane />
               </div>
-            </div>
-          </Match>
+            </Match>
 
-          <Match when={wb.workbenchTab() === "chat"}>
-            <div class="flex min-h-0 flex-1 flex-col">
-              <PlaygroundSandboxBar
-                detail={props}
-                wb={wb}
-                agentName={draft.state.name || t("desktop.agentsUntitled")}
-                activeModelLabel={activeModelLabel()}
-                isPublished={isPublished()}
-              />
-              <AgentStudioChatPane
-                agentName={draft.state.name || t("desktop.agentsUntitled")}
-                hasModel={Boolean(props.defaultModelId || draft.state.modelId)}
-                modelMismatch={modelMismatch()}
-                starterEvals={agentEvals()}
-                wb={wb}
-                onOpenSettings={props.onOpenSettings}
-              />
-            </div>
-          </Match>
+            <Match when={wb.workbenchTab() === "evals"}>
+              <AgentStudioEvalsPane />
+            </Match>
+          </Switch>
+        </section>
 
-          <Match when={wb.workbenchTab() === "evals"}>
-            <AgentStudioEvalsPane
-              evals={agentEvals()}
-              canManage={Boolean(props.agent)}
-              wb={wb}
-              onGenerateWithOrchestrator={handoffGenerateEvals}
-            />
-          </Match>
-        </Switch>
-      </section>
-
-      <AgentIntegrateDialog
-        open={integrateOpen()}
-        onOpenChange={setIntegrateOpen}
-        integrateMode={integrateMode()}
-        onModeChange={setIntegrateMode}
-        integrateFolder={integrateFolder()}
-        onFolderChange={setIntegrateFolder}
-        repoTargetFolders={props.repoTargetFolders}
-        onSubmit={() => {
-          setIntegrateOpen(false);
-          props.onIntegrateWithAI(
-            buildIntegratePrompt({
-              name: draft.state.name,
-              description: draft.state.description,
-              instructions: draft.state.instructions,
-              modelId: draft.state.modelId,
-              defaultModelId: props.defaultModelId,
-              integrateMode: integrateMode(),
-              integrateFolder: integrateFolder(),
-              skills: draft.skills(),
-              knowledgeDocs: knowledgeDocs(),
-              evals: agentEvals(),
-            }),
-          );
-        }}
-      />
-    </div>
+        <AgentIntegrateDialog
+          open={integrateOpen()}
+          onOpenChange={setIntegrateOpen}
+          integrateMode={integrateMode()}
+          onModeChange={setIntegrateMode}
+          integrateFolder={integrateFolder()}
+          onFolderChange={setIntegrateFolder}
+          repoTargetFolders={props.repoTargetFolders}
+          onSubmit={() => {
+            setIntegrateOpen(false);
+            props.onIntegrateWithAI(
+              buildIntegratePrompt({
+                name: draft.state.name,
+                description: draft.state.description,
+                instructions: draft.state.instructions,
+                modelId: draft.state.modelId,
+                defaultModelId: props.defaultModelId,
+                integrateMode: integrateMode(),
+                integrateFolder: integrateFolder(),
+                skills: draft.skills(),
+                knowledgeDocs: knowledgeDocs(),
+                evals: agentEvals(),
+              }),
+            );
+          }}
+        />
+      </div>
+    </AgentDetailContext>
   );
 }

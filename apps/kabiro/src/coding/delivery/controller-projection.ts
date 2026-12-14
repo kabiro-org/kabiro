@@ -34,70 +34,21 @@ import type { RuntimeAttemptView } from "../runtime/types";
 import type { createChangeIntegration, createDeliveryCoordination } from "./integration";
 import type { createDeliveryVerification } from "./verification";
 
-type PromotionQueryDB = Pick<
-  ReturnType<typeof createDatabase>["db"] | ReturnType<typeof drizzleTransaction>,
-  "select"
->;
-
-export function currentPromotionSubquery(db: PromotionQueryDB, aliasName = "promotion") {
-  const promoChange = alias(changeTable, `${aliasName}_change`);
-  const latestEl = db
-    .select({
-      el: query<Record<string, unknown>>`el`.as(`${aliasName}_el`),
-    })
-    .from(query`jsonb_array_elements(${promoChange.stagingPromotions}) AS el`)
-    .orderBy(desc(query<number>`(el->>'ordinal')::integer`))
-    .limit(1)
-    .as(`${aliasName}_latest`);
-  return db
-    .select({
-      id: query<string>`(${latestEl.el}->>'id')::uuid`.as(`${aliasName}_id`),
-      changeId: query<string>`${promoChange.id}`.as(`${aliasName}_change_id`),
-      projectId: query<string>`${promoChange.projectId}`.as(`${aliasName}_project_id`),
-      commitSha: query<string>`${latestEl.el}->>'commitSha'`.as(`${aliasName}_commit_sha`),
-      previousRuntimeAttemptId: query<
-        string | null
-      >`(${latestEl.el}->>'previousRuntimeAttemptId')::uuid`.as(
-        `${aliasName}_previous_runtime_attempt_id`,
-      ),
-      replacementRuntimeAttemptId: query<
-        string | null
-      >`(${latestEl.el}->>'replacementRuntimeAttemptId')::uuid`.as(
-        `${aliasName}_replacement_runtime_attempt_id`,
-      ),
-      state: query<string>`${latestEl.el}->>'state'`.as(`${aliasName}_state`),
-      lastError: query<string | null>`${latestEl.el}->>'lastError'`.as(`${aliasName}_last_error`),
-      completedAt: query<Date | null>`(${latestEl.el}->>'completedAt')::timestamptz`.as(
-        `${aliasName}_completed_at`,
-      ),
-      ordinal: query<number>`(${latestEl.el}->>'ordinal')::integer`.as(`${aliasName}_ordinal`),
-      createdBy: query<string | null>`(${latestEl.el}->>'createdBy')::uuid`.as(
-        `${aliasName}_created_by`,
-      ),
-    })
-    .from(promoChange)
-    .innerJoinLateral(latestEl, query`true`)
-    .where(query`jsonb_array_length(${promoChange.stagingPromotions}) > 0`)
-    .as(aliasName);
-}
-
 export function latestDeliveryApprovalAt(
-  changeRef: Pick<typeof changeTable, "deliveryApprovals" | "meta">,
+  changeRef: Pick<typeof changeTable, "deliveryApproval" | "meta">,
   verificationId: SQLWrapper,
   verificationCommitSha: SQLWrapper,
 ) {
-  return query<Date | null>`(
-    SELECT (el->>'approvedAt')::timestamptz
-    FROM jsonb_array_elements(${changeRef.deliveryApprovals}) AS el
-    WHERE el->>'verificationId' = ${verificationId}::text
+  return query<Date | null>`CASE
+    WHEN ${changeRef.deliveryApproval}->>'verificationId' = ${verificationId}::text
       AND (
         CASE WHEN ${changeRef.meta}->'merge'->>'commitSha' = ${verificationCommitSha}
           THEN ${changeRef.meta}->'merge'->>'approvalId' END IS NULL
-        OR el->>'id' = ${changeRef.meta}->'merge'->>'approvalId'
+        OR ${changeRef.deliveryApproval}->>'id' = ${changeRef.meta}->'merge'->>'approvalId'
       )
-    ORDER BY (el->>'approvedAt')::timestamptz DESC, (el->>'id')::uuid DESC
-    LIMIT 1
-  )`;
+    THEN (${changeRef.deliveryApproval}->>'approvedAt')::timestamptz
+    ELSE NULL
+  END`;
 }
 
 export type Database = ReturnType<typeof createDatabase>;
@@ -295,7 +246,6 @@ export async function hasOpenReviewThread(db: DrizzleDB, changeID: string) {
 }
 
 export async function listReconcilableChanges(db: DrizzleDB) {
-  const promotion = currentPromotionSubquery(db);
   const activeVerificationCleanupExists = exists(
     db
       .select({ id: verificationTable.id })
@@ -330,7 +280,6 @@ export async function listReconcilableChanges(db: DrizzleDB) {
     })
     .from(changeTable)
     .innerJoin(ticket, eq(ticket.id, changeTable.ticketId))
-    .leftJoin(promotion, eq(promotion.changeId, changeTable.id))
     .where(
       or(
         holdsDeliverySlotExists,
@@ -347,9 +296,12 @@ export async function listReconcilableChanges(db: DrizzleDB) {
           or(
             ne(changeTable.state, "delivered"),
             and(
-              isNotNull(promotion.id),
-              ne(promotion.state, "failed"),
-              or(isNull(promotion.completedAt), isNotNull(promotion.lastError)),
+              isNotNull(changeTable.stagingPromotion),
+              query`(${changeTable.stagingPromotion}->>'state') <> 'failed'`,
+              or(
+                query`(${changeTable.stagingPromotion}->>'completedAt') IS NULL`,
+                query`(${changeTable.stagingPromotion}->>'lastError') IS NOT NULL`,
+              ),
             ),
           ),
         ),
@@ -409,7 +361,6 @@ async function loadDeliveryViewRow(db: DrizzleDB, changeID: string) {
     .as("review");
   const verificationRuntime = alias(runtimeAttempt, "verification_runtime");
   const reviewTurn = alias(agentTurn, "review_turn");
-  const promotion = currentPromotionSubquery(db);
   const replacement = alias(runtimeAttempt, "replacement");
 
   const [row] = await db
@@ -452,11 +403,7 @@ async function loadDeliveryViewRow(db: DrizzleDB, changeID: string) {
         WHERE change_id = ${changeTable.id} AND kind = 'thread' AND state <> 'resolved'
       )`,
       approvedAt: latestDeliveryApprovalAt(changeTable, verified.id, verified.commitSha),
-      promotionId: promotion.id,
-      promotionState: promotion.state,
-      promotionLastError: promotion.lastError,
-      promotionCompletedAt: promotion.completedAt,
-      replacementRuntimeAttemptId: promotion.replacementRuntimeAttemptId,
+      promotion: changeTable.stagingPromotion,
       replacementRuntimeState: replacement.state,
       replacementFailure: replacement.failure,
     })
@@ -467,8 +414,13 @@ async function loadDeliveryViewRow(db: DrizzleDB, changeID: string) {
     .leftJoin(verificationRuntime, eq(verificationRuntime.id, verified.runtimeAttemptId))
     .leftJoinLateral(latestReview, query`true`)
     .leftJoin(reviewTurn, eq(reviewTurn.id, latestReview.turnId))
-    .leftJoin(promotion, eq(promotion.changeId, changeTable.id))
-    .leftJoin(replacement, eq(replacement.id, promotion.replacementRuntimeAttemptId))
+    .leftJoin(
+      replacement,
+      eq(
+        replacement.id,
+        query<string>`(${changeTable.stagingPromotion}->>'replacementRuntimeAttemptId')::uuid`,
+      ),
+    )
     .where(eq(changeTable.id, changeID));
   return row;
 }
@@ -586,21 +538,23 @@ function projectPromotionAndMergeFields(row: DeliveryViewQueryRow, meta: Record<
   const mergeMatches = Boolean(
     row.verificationCommitSha && merge?.commitSha === row.verificationCommitSha,
   );
+  const promotion = row.promotion;
+  const promotionState = promotion?.state ?? null;
+  const promotionLastError = promotion?.lastError ?? null;
+  const promotionCompletedAt = promotion?.completedAt ?? null;
   const cleanupPending =
-    row.promotionState === "succeeded" &&
-    row.promotionCompletedAt === null &&
-    row.promotionLastError === null;
+    promotionState === "succeeded" && promotionCompletedAt === null && promotionLastError === null;
   return {
     pullRequestNumber: pr?.number ?? null,
     pullRequestUrl: pr?.url ?? null,
     pullRequestState: pr?.state ?? null,
     mergeState: mergeMatches ? (merge?.state ?? null) : null,
     mergedCommitSha: mergeMatches ? (merge?.mergeSha ?? null) : null,
-    promotionId: row.promotionId,
-    promotionState: row.promotionState,
-    cleanupError: cleanupPending ? "Delivery cleanup pending" : row.promotionLastError,
+    promotionId: promotion?.id ?? null,
+    promotionState,
+    cleanupError: cleanupPending ? "Delivery cleanup pending" : promotionLastError,
     cleanupPending,
-    replacementRuntimeAttemptId: row.replacementRuntimeAttemptId,
+    replacementRuntimeAttemptId: promotion?.replacementRuntimeAttemptId ?? null,
     replacementRuntimeState: row.replacementRuntimeState,
     promotionFailure: row.replacementFailure ? row.replacementFailure.slice(0, 2_000) : null,
   };

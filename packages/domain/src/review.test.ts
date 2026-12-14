@@ -90,7 +90,9 @@ test("candidate review instructions, tools, calls, refs, and verdict invariants"
 
 const uid = () => crypto.randomUUID();
 
-const aOk = (v: unknown) => VR.annotationInput.safeParse(v).success;
+const aOk = (annotation: unknown) =>
+  VR.feedbackCreateInput.safeParse({ commandId: uid(), kind: "comment", body: "x", annotation })
+    .success;
 
 const bOk = (name: string, a: unknown) =>
   B.buildBrowserCallInput.safeParse({ name, arguments: a }).success;
@@ -108,7 +110,10 @@ test("visual review, browser/desktop tools, and verification scope", () => {
     element: "input",
     region: { x: 0.2, y: 0.3, width: 0.3, height: 0.04 },
   };
-  expect(VR.annotationInput.parse(anc)).toEqual(anc);
+  expect(
+    VR.feedbackCreateInput.parse({ commandId: uid(), kind: "comment", body: "x", annotation: anc })
+      .annotation,
+  ).toEqual(anc);
   expect([
     aOk({ source: "preview", page: "/p" }),
     aOk({ ...anc, region: { x: 0.9, y: 0, width: 0.5, height: 0.1 } }),

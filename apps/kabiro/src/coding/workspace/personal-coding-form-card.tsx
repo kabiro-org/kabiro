@@ -1,7 +1,6 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createStore, For, Show, type StoreSetter, snapshot, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
 import { formatPlural, t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
@@ -12,8 +11,8 @@ import type {
   PersonalCodingPendingForm,
 } from "./contracts";
 
-type PersonalCodingFormAnswerValue = string | number | boolean | string[];
-export type PersonalCodingFormAnswer = Record<string, PersonalCodingFormAnswerValue>;
+type AnswerValue = string | number | boolean | string[];
+export type PersonalCodingFormAnswer = Record<string, AnswerValue>;
 
 type FormState = {
   answers: PersonalCodingFormAnswer;
@@ -21,25 +20,33 @@ type FormState = {
   usingCustom: Record<string, boolean>;
 };
 
-const RECOMMENDED_PATTERN = /(\(recommended\)|\[recommended\]|\brecommended\b)/i;
+const RECOMMENDED = /(\(recommended\)|\[recommended\]|\brecommended\b)/i;
 const TEXT_INPUT_CLASS =
   "w-full h-8 min-h-8 px-2.5 py-0 border border-line-subtle rounded-xs bg-input text-xs text-ink placeholder:text-ink-faint transition-[border-color,background-color] duration-[var(--duration-fast)] ease-standard focus-visible:outline-2 focus-visible:outline-focus focus-visible:-outline-offset-1 focus-visible:border-line-accent disabled:cursor-not-allowed disabled:opacity-50";
 
-const isChoiceSingleField = (field: PersonalCodingFormField) =>
-  field.type === "string" && Boolean(field.options?.length);
-const isMultiSelectField = (field: PersonalCodingFormField) =>
-  field.type === "multiselect" && Boolean(field.options?.length);
-const splitCustomValues = (raw: string) =>
+const choiceModeOf = (f: PersonalCodingFormField): "single" | "multi" | undefined =>
+  f.options?.length
+    ? f.type === "string"
+      ? "single"
+      : f.type === "multiselect"
+        ? "multi"
+        : undefined
+    : undefined;
+const splitCustom = (raw: string) =>
   raw
     .split(",")
-    .map((entry) => entry.trim())
+    .map((s) => s.trim())
     .filter(Boolean);
+const nonEmptyStrings = (value: unknown) =>
+  Array.isArray(value)
+    ? value.filter((e): e is string => typeof e === "string" && e.trim().length > 0)
+    : [];
 
-function initChoiceField(field: PersonalCodingFormField, state: FormState) {
+function initChoice(field: PersonalCodingFormField, mode: "single" | "multi", state: FormState) {
   const options = field.options ?? [];
-  if (isChoiceSingleField(field)) {
+  if (mode === "single") {
     if (typeof field.default === "string" && field.default.length > 0) {
-      if (options.some((opt) => opt.value === field.default)) {
+      if (options.some((o) => o.value === field.default)) {
         state.answers[field.key] = field.default;
         return;
       }
@@ -50,76 +57,67 @@ function initChoiceField(field: PersonalCodingFormField, state: FormState) {
         return;
       }
     }
-    state.answers[field.key] =
-      options.find((opt) => RECOMMENDED_PATTERN.test(opt.label))?.value ?? "";
+    state.answers[field.key] = options.find((o) => RECOMMENDED.test(o.label))?.value ?? "";
     return;
   }
   if (!Array.isArray(field.default)) {
-    state.answers[field.key] = options
-      .filter((opt) => RECOMMENDED_PATTERN.test(opt.label))
-      .map((opt) => opt.value);
+    state.answers[field.key] = options.filter((o) => RECOMMENDED.test(o.label)).map((o) => o.value);
     return;
   }
-  const known = new Set(options.map((opt) => opt.value));
-  const entries = field.default.filter(
-    (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
-  );
-  state.answers[field.key] = [...new Set(entries.filter((entry) => known.has(entry)))];
+  const known = new Set(options.map((o) => o.value));
+  const entries = nonEmptyStrings(field.default);
+  state.answers[field.key] = [...new Set(entries.filter((e) => known.has(e)))];
   if (field.custom) {
-    const extras = entries.filter((entry) => !known.has(entry)).map((entry) => entry.trim());
+    const extras = entries.filter((e) => !known.has(e)).map((e) => e.trim());
     if (extras.length) state.customText[field.key] = extras.join(", ");
   }
 }
 
-function initScalarField(field: PersonalCodingFormField): PersonalCodingFormAnswerValue {
-  if (field.type === "boolean") return typeof field.default === "boolean" ? field.default : false;
-  if (field.type === "multiselect") {
-    return Array.isArray(field.default)
-      ? field.default
-          .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
-          .map((entry) => entry.trim())
-          .join(", ")
-      : "";
-  }
-  if (
+function initField(field: PersonalCodingFormField, state: FormState) {
+  const mode = choiceModeOf(field);
+  if (mode) return initChoice(field, mode, state);
+  if (field.type === "boolean")
+    state.answers[field.key] = typeof field.default === "boolean" ? field.default : false;
+  else if (field.type === "multiselect")
+    state.answers[field.key] = nonEmptyStrings(field.default)
+      .map((e) => e.trim())
+      .join(", ");
+  else if (
     (field.type === "number" || field.type === "integer") &&
     typeof field.default === "number" &&
     Number.isFinite(field.default)
-  ) {
-    return String(field.default);
-  }
-  return typeof field.default === "string" ? field.default : "";
+  )
+    state.answers[field.key] = String(field.default);
+  else state.answers[field.key] = typeof field.default === "string" ? field.default : "";
 }
 
 function buildInitialFormState(fields: readonly PersonalCodingFormField[]): FormState {
   const state: FormState = { answers: {}, customText: {}, usingCustom: {} };
-  for (const field of fields) {
-    if (isChoiceSingleField(field) || isMultiSelectField(field)) initChoiceField(field, state);
-    else state.answers[field.key] = initScalarField(field);
-  }
+  for (const field of fields) initField(field, state);
   return state;
 }
 
 function isFieldValid(field: PersonalCodingFormField, state: FormState): boolean {
+  if (field.type === "boolean") return true;
   const raw = state.answers[field.key];
   const custom = state.customText[field.key] ?? "";
-  if (field.type === "boolean") return true;
-  if (isChoiceSingleField(field)) {
-    if (!field.required) return true;
-    return state.usingCustom[field.key]
-      ? custom.trim().length > 0
-      : typeof raw === "string" && raw.length > 0;
-  }
-  if (isMultiSelectField(field)) {
-    if (!field.required) return true;
+  const mode = choiceModeOf(field);
+  if (mode === "single")
     return (
-      (Array.isArray(raw) && raw.length > 0) ||
-      (Boolean(field.custom) && splitCustomValues(custom).length > 0)
+      !field.required ||
+      (state.usingCustom[field.key]
+        ? custom.trim().length > 0
+        : typeof raw === "string" && raw.length > 0)
     );
-  }
+  if (mode === "multi")
+    return (
+      !field.required ||
+      (Array.isArray(raw) && raw.length > 0) ||
+      (Boolean(field.custom) && splitCustom(custom).length > 0)
+    );
   const text = typeof raw === "string" ? raw : "";
   const trimmed = text.trim();
-  if (field.type === "multiselect") return !field.required || splitCustomValues(text).length > 0;
+  if (field.type === "multiselect") return !field.required || splitCustom(text).length > 0;
   if (field.type === "number" || field.type === "integer") {
     if (!trimmed) return !field.required;
     const parsed = Number(trimmed);
@@ -128,38 +126,34 @@ function isFieldValid(field: PersonalCodingFormField, state: FormState): boolean
   return !field.required || trimmed.length > 0;
 }
 
-function serializeScalarAnswer(
-  field: PersonalCodingFormField,
-  text: string,
-): PersonalCodingFormAnswerValue | undefined {
+function serializeScalar(field: PersonalCodingFormField, text: string): AnswerValue | undefined {
   const trimmed = text.trim();
   if (field.type === "number" || field.type === "integer") {
-    if (!trimmed) return undefined;
-    const parsed = Number(trimmed);
+    const parsed = trimmed ? Number(trimmed) : Number.NaN;
     if (!Number.isFinite(parsed)) return undefined;
     return field.type === "integer" ? Math.trunc(parsed) : parsed;
   }
-  if (field.type === "multiselect") return [...new Set(splitCustomValues(text))];
+  if (field.type === "multiselect") return [...new Set(splitCustom(text))];
   return trimmed || field.required ? trimmed : undefined;
 }
 
-function serializeFieldAnswer(
-  field: PersonalCodingFormField,
-  state: FormState,
-): PersonalCodingFormAnswerValue | undefined {
+function serializeField(field: PersonalCodingFormField, state: FormState): AnswerValue | undefined {
   const raw = state.answers[field.key];
   const custom = state.customText[field.key] ?? "";
+  const mode = choiceModeOf(field);
   if (field.type === "boolean") return Boolean(raw);
-  if (isChoiceSingleField(field)) {
-    const value = state.usingCustom[field.key] ? custom.trim() : typeof raw === "string" ? raw : "";
-    return value || field.required ? value : undefined;
+  if (mode === "single") {
+    const s = state.usingCustom[field.key] ? custom.trim() : typeof raw === "string" ? raw : "";
+    return s || field.required ? s : undefined;
   }
-  if (isMultiSelectField(field)) {
-    const base = Array.isArray(raw) ? raw : [];
-    const extras = field.custom ? splitCustomValues(custom) : [];
-    return [...new Set([...base, ...extras])];
-  }
-  return serializeScalarAnswer(field, typeof raw === "string" ? raw : "");
+  if (mode === "multi")
+    return [
+      ...new Set([
+        ...(Array.isArray(raw) ? raw : []),
+        ...(field.custom ? splitCustom(custom) : []),
+      ]),
+    ];
+  return serializeScalar(field, typeof raw === "string" ? raw : "");
 }
 
 function buildAnswerPayload(
@@ -168,72 +162,20 @@ function buildAnswerPayload(
 ): PersonalCodingFormAnswer {
   const answer: PersonalCodingFormAnswer = {};
   for (const field of fields) {
-    const value = serializeFieldAnswer(field, state);
+    const value = serializeField(field, state);
     if (value !== undefined) answer[field.key] = value;
   }
   return answer;
 }
 
-function FormOptionRow(props: {
-  mode: "single" | "multi";
-  radioName?: string | undefined;
-  value: string;
-  label: string;
-  description?: string | undefined;
-  selected: boolean;
-  disabled: boolean;
-  onSelect: (checked: boolean) => void;
-}) {
+function OptionCopy(props: { label: string; description?: string | undefined }) {
   return (
-    <label
-      class={`flex items-start gap-2 w-full px-3 py-2 text-left cursor-pointer transition-colors duration-[var(--duration-fast)] ease-standard has-[input:focus-visible]:outline-2 has-[input:focus-visible]:-outline-offset-2 has-[input:focus-visible]:outline-focus ${
-        props.disabled ? "cursor-not-allowed opacity-50" : ""
-      } ${
-        props.selected
-          ? "bg-river-soft/65 text-ink"
-          : "bg-transparent text-ink hover:bg-river-soft/35"
-      }`}
-    >
-      <Show
-        when={props.mode === "single"}
-        fallback={
-          <Checkbox
-            class="mt-0.5"
-            disabled={props.disabled}
-            checked={props.selected}
-            onCheckedChange={(next) => props.onSelect(next === true)}
-          />
-        }
-      >
-        <input
-          type="radio"
-          class="sr-only"
-          name={props.radioName}
-          value={props.value}
-          checked={props.selected}
-          disabled={props.disabled}
-          onChange={() => props.onSelect(true)}
-        />
-        <span
-          class={`mt-0.5 inline-grid size-3.5 flex-none place-items-center rounded-full border transition-colors ${
-            props.selected
-              ? "border-river-deep bg-river-deep"
-              : "border-line-default bg-transparent"
-          }`}
-          aria-hidden="true"
-        >
-          <Show when={props.selected}>
-            <span class="size-1.5 rounded-full bg-ink-inverse" />
-          </Show>
-        </span>
+    <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+      <span class="text-xs font-medium leading-tight text-ink">{props.label}</span>
+      <Show when={props.description}>
+        {(desc) => <span class="text-[11px] leading-snug text-ink-muted">{desc()}</span>}
       </Show>
-      <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span class="text-xs font-medium leading-tight text-ink">{props.label}</span>
-        <Show when={props.description}>
-          {(desc) => <span class="text-[11px] leading-snug text-ink-muted">{desc()}</span>}
-        </Show>
-      </span>
-    </label>
+    </span>
   );
 }
 
@@ -244,18 +186,16 @@ function FormChoiceList(props: {
   labelText: string;
   state: FormState;
   disabled: boolean;
-  onPatch: (patch: (prev: FormState) => FormState) => void;
+  onPatch: StoreSetter<FormState>;
 }) {
-  const selectedSingle = () => {
-    const v = props.state.answers[props.field.key];
-    return typeof v === "string" ? v : "";
-  };
-  const selectedMulti = () => {
-    const v = props.state.answers[props.field.key];
-    return Array.isArray(v) ? v : [];
-  };
   const customText = () => props.state.customText[props.field.key] ?? "";
   const usingCustom = () => Boolean(props.state.usingCustom[props.field.key]);
+  const isSelected = (value: string) => {
+    const v = props.state.answers[props.field.key];
+    return props.mode === "single"
+      ? !usingCustom() && typeof v === "string" && v === value
+      : Array.isArray(v) && v.includes(value);
+  };
 
   return (
     <fieldset
@@ -263,42 +203,67 @@ function FormChoiceList(props: {
       class="m-0 -mx-3 flex flex-col divide-y divide-line-subtle/75 border-0 border-y border-line-subtle/80 p-0"
     >
       <For each={props.field.options ?? []}>
-        {(option) => (
-          <FormOptionRow
-            mode={props.mode}
-            radioName={
-              props.mode === "single" ? `pc-form-${props.formId}-${props.field.key}` : undefined
-            }
-            value={option.value}
-            label={option.label}
-            description={option.description}
-            selected={
-              props.mode === "single"
-                ? !usingCustom() && selectedSingle() === option.value
-                : selectedMulti().includes(option.value)
-            }
-            disabled={props.disabled}
-            onSelect={(checked) =>
-              props.onPatch((prev) => {
-                if (props.mode === "single") {
-                  return {
-                    ...prev,
-                    answers: { ...prev.answers, [props.field.key]: option.value },
-                    usingCustom: { ...prev.usingCustom, [props.field.key]: false },
-                  };
+        {(option) => {
+          const selected = () => isSelected(option.value);
+          const onSelect = (checked: boolean) =>
+            props.onPatch((draft) => {
+              if (props.mode === "single") {
+                draft.answers[props.field.key] = option.value;
+                draft.usingCustom[props.field.key] = false;
+                return;
+              }
+              const list = Array.isArray(draft.answers[props.field.key])
+                ? (draft.answers[props.field.key] as string[])
+                : [];
+              draft.answers[props.field.key] = checked
+                ? list.includes(option.value)
+                  ? list
+                  : [...list, option.value]
+                : list.filter((item) => item !== option.value);
+            });
+          return (
+            <label
+              class={`flex items-start gap-2 w-full px-3 py-2 text-left cursor-pointer transition-colors duration-[var(--duration-fast)] ease-standard has-[input:focus-visible]:outline-2 has-[input:focus-visible]:-outline-offset-2 has-[input:focus-visible]:outline-focus ${
+                props.disabled ? "cursor-not-allowed opacity-50" : ""
+              } ${selected() ? "bg-river-soft/65 text-ink" : "bg-transparent text-ink hover:bg-river-soft/35"}`}
+            >
+              <Show
+                when={props.mode === "single"}
+                fallback={
+                  <Checkbox
+                    class="mt-0.5"
+                    disabled={props.disabled}
+                    checked={selected()}
+                    onCheckedChange={(next) => onSelect(next === true)}
+                  />
                 }
-                const current = prev.answers[props.field.key];
-                const list = Array.isArray(current) ? current : [];
-                const next = checked
-                  ? list.includes(option.value)
-                    ? list
-                    : [...list, option.value]
-                  : list.filter((item) => item !== option.value);
-                return { ...prev, answers: { ...prev.answers, [props.field.key]: next } };
-              })
-            }
-          />
-        )}
+              >
+                <input
+                  type="radio"
+                  class="sr-only"
+                  name={`pc-form-${props.formId}-${props.field.key}`}
+                  value={option.value}
+                  checked={selected()}
+                  disabled={props.disabled}
+                  onChange={() => onSelect(true)}
+                />
+                <span
+                  class={`mt-0.5 inline-grid size-3.5 flex-none place-items-center rounded-full border transition-colors ${
+                    selected()
+                      ? "border-river-deep bg-river-deep"
+                      : "border-line-default bg-transparent"
+                  }`}
+                  aria-hidden="true"
+                >
+                  <Show when={selected()}>
+                    <span class="size-1.5 rounded-full bg-ink-inverse" />
+                  </Show>
+                </span>
+              </Show>
+              <OptionCopy label={option.label} description={option.description} />
+            </label>
+          );
+        }}
       </For>
       <Show when={props.field.custom}>
         <div class="px-3 py-1.5">
@@ -317,26 +282,17 @@ function FormChoiceList(props: {
             }
             value={customText()}
             onFocus={() => {
-              if (props.mode === "single" && customText().trim()) {
-                props.onPatch((prev) => ({
-                  ...prev,
-                  usingCustom: { ...prev.usingCustom, [props.field.key]: true },
-                }));
-              }
+              if (props.mode === "single" && customText().trim())
+                props.onPatch((draft) => {
+                  draft.usingCustom[props.field.key] = true;
+                });
             }}
             onValueChange={(value) =>
-              props.onPatch((prev) => ({
-                ...prev,
-                customText: { ...prev.customText, [props.field.key]: value },
-                ...(props.mode === "single"
-                  ? {
-                      usingCustom: {
-                        ...prev.usingCustom,
-                        [props.field.key]: value.trim().length > 0,
-                      },
-                    }
-                  : {}),
-              }))
+              props.onPatch((draft) => {
+                draft.customText[props.field.key] = value;
+                if (props.mode === "single")
+                  draft.usingCustom[props.field.key] = value.trim().length > 0;
+              })
             }
           />
         </div>
@@ -353,37 +309,37 @@ export type PersonalCodingFormCardProps = {
 };
 
 export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
-  const [state, setState] = createSignal<FormState>(buildInitialFormState(props.form.fields));
-
-  createChangeEffect(
-    () => props.form.id,
-    () => setState(buildInitialFormState(props.form.fields)),
+  const formID = createMemo(() => props.form.id);
+  const [state, setState] = createStore<FormState>(
+    () => {
+      formID();
+      return buildInitialFormState(untrack(() => props.form.fields));
+    },
+    { answers: {}, customText: {}, usingCustom: {} },
   );
 
-  const isValid = createMemo(() => {
-    const current = state();
-    return props.form.fields.every((field) => isFieldValid(field, current));
-  });
+  const isValid = createMemo(() => props.form.fields.every((field) => isFieldValid(field, state)));
   const isSubmitting = () => Boolean(props.submitting);
-  const setAnswer = (key: string, value: PersonalCodingFormAnswerValue) =>
-    setState((prev) => ({ ...prev, answers: { ...prev.answers, [key]: value } }));
-
-  function submitCurrent() {
-    if (isSubmitting() || !isValid()) return;
-    props.onReply(buildAnswerPayload(props.form.fields, state()));
-  }
+  const setAnswer = (key: string, value: AnswerValue) =>
+    setState((draft) => {
+      draft.answers[key] = value;
+    });
+  const submitCurrent = () => {
+    if (!isSubmitting() && isValid())
+      props.onReply(buildAnswerPayload(props.form.fields, snapshot(state)));
+  };
 
   return (
     <form
       class="agent-message assistant flex w-[90%] max-w-[90%] self-start mt-2.5 flex-col overflow-hidden rounded-[16px_16px_16px_4px] border border-[color-mix(in_srgb,var(--line-accent)_75%,var(--line-subtle))] bg-[color-mix(in_srgb,var(--material-card)_86%,transparent)] text-ink animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none"
       aria-label={props.form.title}
-      onSubmit={(event) => {
-        event.preventDefault();
+      onSubmit={(e) => {
+        e.preventDefault();
         submitCurrent();
       }}
-      onKeyDown={(event) => {
-        if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-          event.preventDefault();
+      onKeyDown={(e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+          e.preventDefault();
           submitCurrent();
         }
       }}
@@ -393,18 +349,11 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
           {props.form.title}
         </h4>
       </div>
-
       <div class="flex flex-col gap-2.5 px-3 py-1.5">
         <For each={props.form.fields}>
           {(field) => {
             const labelText = () => field.title || field.key;
-            const choiceMode = (): "single" | "multi" | undefined =>
-              isChoiceSingleField(field)
-                ? "single"
-                : isMultiSelectField(field)
-                  ? "multi"
-                  : undefined;
-
+            const mode = () => choiceModeOf(field);
             return (
               <div class="flex flex-col gap-1">
                 <Show when={field.type !== "boolean"}>
@@ -425,41 +374,31 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
                     {(desc) => <p class="m-0 text-[11px] leading-snug text-ink-muted">{desc()}</p>}
                   </Show>
                 </Show>
-
-                <Show when={choiceMode()}>
-                  {(mode) => (
+                <Show when={mode()}>
+                  {(m) => (
                     <FormChoiceList
                       formId={props.form.id}
                       field={field}
-                      mode={mode()}
+                      mode={m()}
                       labelText={labelText()}
-                      state={state()}
+                      state={state}
                       disabled={isSubmitting()}
                       onPatch={setState}
                     />
                   )}
                 </Show>
-
                 <Show when={field.type === "boolean"}>
                   <label class="flex items-start gap-2 px-2.5 py-2 rounded-xs border border-line-subtle bg-input cursor-pointer transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-strong">
                     <Checkbox
                       class="mt-0.5"
                       disabled={isSubmitting()}
-                      checked={Boolean(state().answers[field.key])}
-                      onCheckedChange={(nextChecked) => setAnswer(field.key, nextChecked === true)}
+                      checked={Boolean(state.answers[field.key])}
+                      onCheckedChange={(checked) => setAnswer(field.key, checked === true)}
                     />
-                    <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span class="text-xs font-medium leading-tight text-ink">{labelText()}</span>
-                      <Show when={field.description}>
-                        {(desc) => (
-                          <span class="text-[11px] leading-snug text-ink-muted">{desc()}</span>
-                        )}
-                      </Show>
-                    </span>
+                    <OptionCopy label={labelText()} description={field.description} />
                   </label>
                 </Show>
-
-                <Show when={!choiceMode() && field.type !== "boolean"}>
+                <Show when={!mode() && field.type !== "boolean"}>
                   <Input
                     type={field.type === "number" || field.type === "integer" ? "number" : "text"}
                     step={
@@ -475,8 +414,8 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
                         : undefined)
                     }
                     value={
-                      typeof state().answers[field.key] === "string"
-                        ? (state().answers[field.key] as string)
+                      typeof state.answers[field.key] === "string"
+                        ? (state.answers[field.key] as string)
                         : ""
                     }
                     onValueChange={(value) => setAnswer(field.key, value)}
@@ -487,7 +426,6 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
           }}
         </For>
       </div>
-
       <div class="flex items-center justify-end gap-1.5 border-t border-line-subtle/75 px-3 py-1.5">
         <Button
           variant="ghost"
@@ -535,7 +473,6 @@ export function PersonalCodingQueuedStrip(props: {
   onRemove: (id: string) => void;
 }) {
   const queuedLabel = () => t("desktop.formQueuedCount", { count: props.items.length });
-
   return (
     <div
       class="flex flex-col gap-1 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-accent)_32%,transparent)] px-3 py-1.5"
@@ -586,14 +523,14 @@ export function PersonalCodingQueuedStrip(props: {
   );
 }
 
-function diffLineClass(line: string): string {
-  if (line.startsWith("+") && !line.startsWith("+++"))
-    return "bg-[color-mix(in_srgb,var(--color-success)_12%,transparent)] text-success";
-  if (line.startsWith("-") && !line.startsWith("---"))
-    return "bg-[color-mix(in_srgb,var(--color-danger)_12%,transparent)] text-danger";
-  if (line.startsWith("@@")) return "text-river-deep bg-accent/40";
-  return "text-ink-soft";
-}
+const diffLineClass = (line: string) =>
+  line.startsWith("+") && !line.startsWith("+++")
+    ? "bg-[color-mix(in_srgb,var(--color-success)_12%,transparent)] text-success"
+    : line.startsWith("-") && !line.startsWith("---")
+      ? "bg-[color-mix(in_srgb,var(--color-danger)_12%,transparent)] text-danger"
+      : line.startsWith("@@")
+        ? "text-river-deep bg-accent/40"
+        : "text-ink-soft";
 
 export function PersonalCodingChangeReceipt(props: {
   dirtyFiles: readonly PersonalCodingDirtyFile[];
@@ -616,6 +553,12 @@ export function PersonalCodingChangeReceipt(props: {
       one: "common.attachmentFileOne",
       other: "common.attachmentFileOther",
     });
+  const countBadge = () => (
+    <>
+      <span class="size-1.5 flex-none rounded-full bg-success" aria-hidden="true" />
+      <span>{fileCountLabel()}</span>
+    </>
+  );
 
   return (
     <div class="border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-window)_55%,transparent)] text-xs">
@@ -624,8 +567,7 @@ export function PersonalCodingChangeReceipt(props: {
           when={showInlineDiff()}
           fallback={
             <span class="inline-flex items-center gap-1.5 text-xs font-medium text-ink">
-              <span class="size-1.5 flex-none rounded-full bg-success" aria-hidden="true" />
-              <span>{fileCountLabel()}</span>
+              {countBadge()}
             </span>
           }
         >
@@ -635,11 +577,9 @@ export function PersonalCodingChangeReceipt(props: {
             aria-expanded={props.diffOpen ? "true" : "false"}
             onClick={() => props.onToggleDiff()}
           >
-            <span class="size-1.5 flex-none rounded-full bg-success" aria-hidden="true" />
-            <span>{fileCountLabel()}</span>
+            {countBadge()}
           </button>
         </Show>
-
         <div class="flex items-center gap-2">
           <Show when={showInlineDiff()}>
             <button
@@ -670,7 +610,6 @@ export function PersonalCodingChangeReceipt(props: {
           </button>
         </div>
       </div>
-
       <Show when={showInlineDiff() && props.diffOpen}>
         <div class="grid max-h-56 gap-1 overflow-y-auto border-t border-line-subtle bg-window/65 p-2">
           <div class="flex items-center justify-end px-1 pb-0.5">

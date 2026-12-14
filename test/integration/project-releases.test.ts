@@ -17,13 +17,13 @@ import {
   seedMember,
   seedProjectGraph,
   seedUser,
+  uid,
   withEnv,
-  withOwnedResource,
+  withTestDb,
 } from "../fixtures/integration-helpers";
-import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
+import { eventually } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
 
-const uid = () => crypto.randomUUID();
 type ReleaseOpts = Parameters<typeof createReleaseController>[0];
 
 const attemptPayload = (id: string, overrides: Record<string, unknown> = {}) =>
@@ -57,50 +57,45 @@ function withReleaseFixture<T>(
     insertAttempt: (id: string, state: string, over?: Record<string, unknown>) => Promise<unknown>;
   }) => Promise<T>,
 ) {
-  return withOwnedResource(kabiroProcess, async (fixture) => {
-    const database = fixture.connect();
-    try {
-      const seeded = await seedProjectGraph(database.client, {
-        userName: "Release proof",
-        projectName: "Release proof",
-        repositoryUrl: "https://forge.example/kabiro/project.git",
-      });
-      const second = await seedProjectGraph(database.client, {
-        existingUserId: seeded.userId,
-        projectName: "Release proof",
-        repositoryUrl: "https://forge.example/kabiro/project.git",
-      });
-      const viewerID = await seedUser(database.client, { name: "Release proof" });
-      await seedMember(database.client, seeded.projectId, viewerID, {
-        role: "product-contributor",
-        manageProject: false,
-        updatedBy: seeded.userId,
-      });
-      return await run({
-        database,
-        userID: seeded.userId,
-        viewerID,
-        projectID: seeded.projectId,
-        otherProjectID: second.projectId,
-        makeController: (over = {}) =>
-          createReleaseController({
-            database,
-            signingKey: "owned-test-signing-key",
-            secrets: { configured: false, read: async () => undefined, create: async () => {} },
-            runtime: { startPublication: async () => {}, stop: async () => {} },
-            forge: {} as ReturnType<typeof createForgejoClient>,
-            publication: { configuredAccess: false } as ReturnType<typeof createForgejoReleases>,
-            apiURL: "https://forge.example/api/v1/",
-            publicURL: "https://forge.example",
-            owner: "kabiro",
-            ...over,
-          }),
-        insertAttempt: (id, state, over = {}) =>
-          database.client`UPDATE kabiro.project_release SET attempt=${attemptPayload(id, { state, ...over })}::jsonb WHERE id=${id}`,
-      });
-    } finally {
-      await database.client.end();
-    }
+  return withTestDb(async (database) => {
+    const seeded = await seedProjectGraph(database.client, {
+      userName: "Release proof",
+      projectName: "Release proof",
+      repositoryUrl: "https://forge.example/kabiro/project.git",
+    });
+    const second = await seedProjectGraph(database.client, {
+      existingUserId: seeded.userId,
+      projectName: "Release proof",
+      repositoryUrl: "https://forge.example/kabiro/project.git",
+    });
+    const viewerID = await seedUser(database.client, { name: "Release proof" });
+    await seedMember(database.client, seeded.projectId, viewerID, {
+      role: "product-contributor",
+      manageProject: false,
+      updatedBy: seeded.userId,
+    });
+    return run({
+      database,
+      userID: seeded.userId,
+      viewerID,
+      projectID: seeded.projectId,
+      otherProjectID: second.projectId,
+      makeController: (over = {}) =>
+        createReleaseController({
+          database,
+          signingKey: "owned-test-signing-key",
+          secrets: { configured: false, read: async () => undefined, create: async () => {} },
+          runtime: { startPublication: async () => {}, stop: async () => {} },
+          forge: {} as ReturnType<typeof createForgejoClient>,
+          publication: { configuredAccess: false } as ReturnType<typeof createForgejoReleases>,
+          apiURL: "https://forge.example/api/v1/",
+          publicURL: "https://forge.example",
+          owner: "kabiro",
+          ...over,
+        }),
+      insertAttempt: (id, state, over = {}) =>
+        database.client`UPDATE kabiro.project_release SET attempt=${attemptPayload(id, { state, ...over })}::jsonb WHERE id=${id}`,
+    });
   });
 }
 
@@ -362,7 +357,7 @@ test(
           );
           const now = new Date().toISOString();
           await f.database
-            .client`UPDATE kabiro.change SET staging_promotions=staging_promotions || ${JSON.stringify([{ id: uid(), ordinal: 1, commitSha: sha, previousRuntimeAttemptId: null, replacementRuntimeAttemptId: null, supersedesId: null, retryCommandId: null, state: "succeeded", lastError: null, activeKey: null, idempotencyKey: `delivery.promotion:${changeID}:1`, createdBy: null, requestedAt: now, updatedAt: now, completedAt: now }])}::jsonb WHERE id=${changeID}`;
+            .client`UPDATE kabiro.change SET staging_promotion=${JSON.stringify({ id: uid(), ordinal: 1, commitSha: sha, previousRuntimeAttemptId: null, replacementRuntimeAttemptId: null, supersedesId: null, retryCommandId: null, state: "succeeded", lastError: null, activeKey: null, idempotencyKey: `delivery.promotion:${changeID}:1`, createdBy: null, requestedAt: now, updatedAt: now, completedAt: now })}::jsonb WHERE id=${changeID}`;
           head = "c".repeat(40);
           await expect(controller.publish(f.userID, f.projectID, command)).rejects.toThrow(
             "Staging",

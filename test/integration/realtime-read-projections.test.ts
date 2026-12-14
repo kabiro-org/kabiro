@@ -14,10 +14,7 @@ import {
   createReadInvalidationHub,
   type ReadInvalidationEvent,
 } from "../../apps/kabiro/src/platform/server/invalidation-hub";
-import { seedProjectGraph, withOwnedResource } from "../fixtures/integration-helpers";
-import { kabiroProcess } from "../fixtures/kabiro-process";
-
-const uid = () => crypto.randomUUID();
+import { seedProjectGraph, type TestDb, uid, withTestDb } from "../fixtures/integration-helpers";
 
 async function subscribeSse(
   hub: ReturnType<typeof createReadInvalidationHub>,
@@ -79,18 +76,8 @@ async function waitForEvent(
   return undefined;
 }
 
-const withDb = <T>(
-  maxConnections: number,
-  run: (db: ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>) => Promise<T>,
-) =>
-  withOwnedResource(kabiroProcess, async (host) => {
-    const database = host.connect(maxConnections);
-    try {
-      return await run(database);
-    } finally {
-      await database.client.end();
-    }
-  });
+const withDb = <T>(maxConnections: number, run: (db: TestDb) => Promise<T>) =>
+  withTestDb((db) => run(db), { maxConnections });
 
 test(
   "read invalidations are atomic, content-free, scoped to current membership and private audiences",

@@ -32,14 +32,16 @@ import { fixtureValue } from "../fixtures/value";
 type ReviewFixture = Awaited<ReturnType<typeof candidateReviewFixture>>;
 type AdmitSql = Parameters<ReturnType<typeof createChangeAdmission>["admitIn"]>[0];
 type BrowserCtl = ReturnType<typeof createBuildBrowserController>;
+type MediaCtx = {
+  f: ReviewFixture;
+  objects: ReturnType<typeof memoryPrivateObjects>;
+  media: ReturnType<typeof createReviewMedia>;
+};
 
 const uid = () => crypto.randomUUID();
 const webmHeader = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4]);
 const withReview = <T>(fn: (f: ReviewFixture) => Promise<T>) =>
   withOwnedResource(candidateReviewFixture, fn);
-const runReview = (name: string, fn: (f: ReviewFixture) => Promise<void>, timeout?: number) =>
-  test(name, () => withReview(fn), timeout);
-
 const sampleJpeg = () => {
   const jpeg = new Uint8Array(32);
   jpeg.set([0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 0, 1, 0, 1]);
@@ -56,8 +58,7 @@ const admitPrompt = (f: ReviewFixture) => async (sql: AdmitSql, text: string, co
   ).turn.id;
 
 async function startRevisionTurn(f: ReviewFixture, turnId: string | null | undefined) {
-  const id = fixtureValue(turnId, "turnId");
-  const owner = await f.turns.claimPending(id);
+  const owner = await f.turns.claimPending(fixtureValue(turnId, "turnId"));
   if (!owner?.ownerToken) throw new Error("Missing revision owner");
   await f.database
     .client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${owner.id}`;
@@ -172,17 +173,68 @@ const mediaState = async (f: ReviewFixture, col: "id" | "browser_session_id", va
     )
   )[0]?.state;
 
+async function waitBlockedBy(
+  f: ReviewFixture,
+  holderPID: number,
+  label: string,
+  currentDbOnly = false,
+) {
+  const check = async () =>
+    (
+      await (currentDbOnly
+        ? f.database.client<
+            { blocked: boolean }[]
+          >`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND ${holderPID}=ANY(pg_blocking_pids(pid))) AS blocked`
+        : f.database.client<
+            { blocked: boolean }[]
+          >`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE ${holderPID} = ANY(pg_blocking_pids(pid))) AS blocked`)
+    )[0]?.blocked;
+  return currentDbOnly
+    ? observe(check, Boolean, label)
+    : eventually(check, (b) => b === true, label);
+}
+
+const readMedia = (
+  media: ReturnType<typeof createReviewMedia>,
+  f: ReviewFixture,
+  id: string,
+  range: string | null = null,
+) => media.read(f.changeID, f.userID, id, range);
+
+const readMediaStatus = async (
+  media: ReturnType<typeof createReviewMedia>,
+  f: ReviewFixture,
+  id: string,
+) => (await readMedia(media, f, id)).status;
+
+const makeBrowser = (
+  f: ReviewFixture,
+  secret: string,
+  media?: ReturnType<typeof createReviewMedia>,
+) => createBuildBrowserController(f.database, f.hub, secret, media);
+
+const seedIntendedRecording = (f: ReviewFixture, id: string, attemptId?: string) =>
+  attemptId
+    ? f.database
+        .client`INSERT INTO kabiro.review_media(id,change_id,review_id,kind,commit_sha,runtime_attempt_id,state)
+        VALUES(${id},${f.changeID},${f.reviewID},'recording',${f.commit},${attemptId},'intended')`
+    : f.database
+        .client`INSERT INTO kabiro.review_media(id,change_id,review_id,kind,commit_sha,state)
+        VALUES(${id},${f.changeID},${f.reviewID},'recording',${f.commit},'intended')`;
+
+const runReview = (name: string, fn: (f: ReviewFixture) => Promise<void>, timeout?: number) =>
+  test(name, () => withReview(fn), timeout);
+
 describe("Visual review feedback and media", () => {
   runReview(
     "review feedback enforces access, optimistic versioning and explicit revision dispatch",
     async (f) => {
-      const controller = createVisualReviewController(f.database);
       const origin = "https://review.test";
       const endpoint = await compiledKabiroEndpoint({
         origin,
         services: {
           review: createReviewService({
-            controller,
+            controller: createVisualReviewController(f.database),
             admit: async (changeID, userID, sql, text, commandId) =>
               (
                 await createChangeAdmission(f.database, buildModelID).admitIn(
@@ -210,8 +262,10 @@ describe("Visual review feedback and media", () => {
             ),
           ),
         );
-      const outcome = z.object({ feedbackId: z.string().nullish(), turnId: z.string().nullish() });
-
+      const outcome = z.object({
+        feedbackId: z.string().nullish(),
+        turnId: z.string().nullish(),
+      });
       const created = outcome.parse(
         await native("createReviewFeedback", [
           f.changeID,
@@ -220,7 +274,7 @@ describe("Visual review feedback and media", () => {
       );
       const feedbackId = fixtureValue(created.feedbackId, "created.feedbackId");
       const view = visualReviewSchema.parse(await native("getVisualReview", [f.changeID]));
-      expect(view.feedback).toHaveLength(1);
+      expect(view.feedback.length).toBe(1);
       expect(view.feedback[0]?.messages[0]?.body).toBe("The empty state loses the form.");
       expect(
         (
@@ -237,8 +291,8 @@ describe("Visual review feedback and media", () => {
         ]),
       );
       const [intent] = await f.database.client<{ session: string; text: string }[]>`
-      SELECT coding_session_id AS session,meta->>'codingPromptText' AS text FROM kabiro.agent_turn
-      WHERE id=${fixtureValue(correction.turnId, "correction.turnId")} AND coding_prompt_id IS NOT NULL`;
+          SELECT coding_session_id AS session,meta->>'codingPromptText' AS text FROM kabiro.agent_turn
+          WHERE id=${fixtureValue(correction.turnId, "correction.turnId")} AND coding_prompt_id IS NOT NULL`;
       expect(intent?.session).toBe(f.sessionID);
       expect(intent?.text).toContain("Do not resolve Threads");
 
@@ -288,7 +342,6 @@ describe("Visual review feedback and media", () => {
       ];
       await f.database
         .client`UPDATE kabiro.review_feedback SET state='implemented',version=2 WHERE id=${implID}`;
-
       for (const badBatch of [
         [{ id: firstID, version: 1 }],
         [
@@ -310,16 +363,13 @@ describe("Visual review feedback and media", () => {
       ];
       const first = await dispatch(batch);
       expect(await pending()).toHaveLength(0);
-
       const failedTurn = await startRevisionTurn(f, first.turnId);
       await f.turns.settle(failedTurn.id, failedTurn.ownerToken, "failed", "Revision failure");
       await f.database
         .client`UPDATE kabiro.change SET session_active_turn_id=NULL,session_state='failed' WHERE id=${f.changeID}`;
       const retryable = await pending();
-      expect(retryable).toHaveLength(2);
-      expect(retryable[0]?.correctionState).toBe("retry");
+      expect([retryable.length, retryable[0]?.correctionState]).toEqual([2, "retry"]);
       expect((await dispatch(batch)).turnId).not.toBe(first.turnId);
-
       await controller.update(f.changeID, f.userID, {
         commandId: uid(),
         feedbackId: implID,
@@ -395,16 +445,15 @@ describe("Visual review feedback and media", () => {
         [nextID, f.reviewID, "recording", null],
       ] as const)
         await sql`INSERT INTO kabiro.review_media(id,change_id,review_id,created_by,kind,commit_sha,state,source_context)
-        VALUES(${id},${f.changeID},${reviewID},${f.userID},${kind},${f.commit},'intended',${sourceContext}::jsonb)`;
+            VALUES(${id},${f.changeID},${reviewID},${f.userID},${kind},${f.commit},'intended',${sourceContext}::jsonb)`;
       await media.publish(oldID, Buffer.from("old recording"), 2000);
       await media.publish(stillID, Buffer.from("original still"));
       await media.publish(nextID, Buffer.from("new recording"), 2500);
       await media.sweep();
-      expect((await media.read(f.changeID, f.userID, oldID, null)).status).toBe(404);
-      expect((await media.read(f.changeID, f.userID, stillID, null)).status).toBe(200);
+      expect(await readMediaStatus(media, f, oldID)).toBe(404);
+      expect(await readMediaStatus(media, f, stillID)).toBe(200);
       const ranged = await media.read(f.changeID, f.userID, nextID, "bytes=0-2");
-      expect(ranged.status).toBe(206);
-      expect(await ranged.text()).toBe("new");
+      expect([ranged.status, await ranged.text()]).toEqual([206, "new"]);
     },
   );
 
@@ -447,7 +496,6 @@ describe("Visual review feedback and media", () => {
       expect(JSON.parse(listPart.type === "text" ? listPart.text : "null")).toEqual([
         { id: feedbackId, version: 1 },
       ]);
-
       const withImage = await callTool("feedback_read", { feedbackId });
       expect(withImage.content[1]).toEqual({
         type: "image",
@@ -465,7 +513,6 @@ describe("Visual review feedback and media", () => {
       await expect(callTool("feedback_read", { feedbackId: uid() })).rejects.toThrow(
         "not in this revision batch",
       );
-
       await callTool("feedback_implemented", { feedbackId });
       await callTool("feedback_implemented", { feedbackId });
       expect((await controller.get(f.changeID, f.userID)).feedback[0]).toMatchObject({
@@ -491,9 +538,11 @@ describe("Review execution contention and scenario projections", () => {
     async (f) => {
       const sql = f.database.client;
       const review = createVisualReviewController(f.database);
-      const release = Promise.withResolvers<void>();
-      let holder: Promise<unknown> | undefined;
-      let contender: Promise<unknown> | undefined;
+      const [entered, release] = [Promise.withResolvers<number>(), Promise.withResolvers<void>()];
+      let [holder, contender]: [Promise<unknown> | undefined, Promise<unknown> | undefined] = [
+        undefined,
+        undefined,
+      ];
       try {
         const input = {
           commandId: uid(),
@@ -504,7 +553,6 @@ describe("Review execution contention and scenario projections", () => {
           (await review.create(f.changeID, f.userID, input)).feedbackId,
           "feedbackID",
         );
-        const entered = Promise.withResolvers<number>();
         holder = sql.begin(async (tx) => {
           await tx`SELECT id FROM kabiro.review_feedback WHERE id=${feedbackID} FOR UPDATE`;
           const [conn] = await tx<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
@@ -528,14 +576,9 @@ describe("Review execution contention and scenario projections", () => {
           (cause: unknown) => cause,
         );
         try {
-          await eventually(
-            async () =>
-              (
-                await sql<
-                  { blocked: boolean }[]
-                >`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE ${holderPID} = ANY(pg_blocking_pids(pid))) AS blocked`
-              )[0]?.blocked,
-            (blocked) => blocked === true,
+          await waitBlockedBy(
+            f,
+            holderPID,
             "Feedback update did not contend on its actual row lock",
           );
         } finally {
@@ -587,8 +630,8 @@ describe("Review execution contention and scenario projections", () => {
       const review = createVisualReviewController(f.database);
       const [sourceID, retryID, laterID, recordingID] = [uid(), uid(), uid(), uid()];
       await sql`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by,ordinal,created_at) VALUES
-        (${sourceID},${f.verificationID},${f.changeID},${f.commit},${"a".repeat(40)},${f.userID},2,'2050-01-01 00:00:00.000002+00'),
-        (${retryID},${f.verificationID},${f.changeID},${f.commit},${"a".repeat(40)},${f.userID},3,'2050-01-01 00:00:00.000001+00')`;
+          (${sourceID},${f.verificationID},${f.changeID},${f.commit},${"a".repeat(40)},${f.userID},2,'2050-01-01 00:00:00.000002+00'),
+          (${retryID},${f.verificationID},${f.changeID},${f.commit},${"a".repeat(40)},${f.userID},3,'2050-01-01 00:00:00.000001+00')`;
       for (const [
         reviewID,
         id,
@@ -662,7 +705,7 @@ describe("Review execution contention and scenario projections", () => {
       expect(fallback.scenarios.map((i) => i.id)).toEqual(["z-first", "source-case", "a-next"]);
       expect(fallback.scenarios.every((i) => i.startedMs === 0 && i.endedMs === null)).toBe(true);
       await sql`INSERT INTO kabiro.review_media(id,change_id,review_id,created_by,kind,commit_sha,state,byte_length,sha256,duration_ms,created_at) VALUES
-        (${recordingID},${f.changeID},${sourceID},${f.userID},'recording',${f.commit},'complete',1,${"a".repeat(64)},100,'2050-01-01 00:00:00.000001+00')`;
+          (${recordingID},${f.changeID},${sourceID},${f.userID},'recording',${f.commit},'complete',1,${"a".repeat(64)},100,'2050-01-01 00:00:00.000001+00')`;
       const playback = await review.get(f.changeID, f.userID);
       expect(playback).toMatchObject({
         recording: { id: recordingID, commitSha: f.commit, durationMs: 100 },
@@ -675,9 +718,9 @@ describe("Review execution contention and scenario projections", () => {
         { id: "a-next", startedMs: 80, endedMs: 100, hasRecordingPosition: true },
       ]);
       await sql`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by,ordinal,created_at)
-        VALUES(${laterID},${f.verificationID},${f.changeID},${f.commit},${"a".repeat(40)},${f.userID},4,'2050-01-01 00:00:00.000003+00')`;
+          VALUES(${laterID},${f.verificationID},${f.changeID},${f.commit},${"a".repeat(40)},${f.userID},4,'2050-01-01 00:00:00.000003+00')`;
       await sql`INSERT INTO kabiro.review_media(id,change_id,review_id,created_by,kind,commit_sha,state,byte_length,sha256,duration_ms,created_at) VALUES
-        (${uid()},${f.changeID},${laterID},${f.userID},'recording',${f.commit},'unavailable',NULL,NULL,NULL,'2050-01-01 00:00:00.000003+00')`;
+          (${uid()},${f.changeID},${laterID},${f.userID},'recording',${f.commit},'unavailable',NULL,NULL,NULL,'2050-01-01 00:00:00.000003+00')`;
       expect(await review.get(f.changeID, f.userID)).toMatchObject({
         recording: { id: recordingID, commitSha: f.commit, durationMs: 100 },
         recordingCurrent: false,
@@ -699,7 +742,7 @@ describe("Review recording lifecycle", () => {
         sweeps++;
         throw new Error("Unrelated installation cleanup failed");
       };
-      const browser = createBuildBrowserController(f.database, f.hub, "owned-finish-secret", media);
+      const browser = makeBrowser(f, "owned-finish-secret", media);
       const controller = createAgentController(
         f.database,
         f.hub,
@@ -744,11 +787,11 @@ describe("Review recording lifecycle", () => {
           () => sessionState(f, grant.sessionID),
           (state) => state === "closed",
         );
-        const response = await media.read(f.changeID, f.userID, grant.sessionID, null);
+        const response = await readMedia(media, f, grant.sessionID);
         expect(response.status).toBe(200);
         expect(Buffer.from(await response.arrayBuffer())).toEqual(data);
         expect(offsets).toEqual([0, 49_152, 98_304]);
-        expect(operations.filter((a) => a === "browser-recording-finish")).toHaveLength(3);
+        expect(operations.filter((a) => a === "browser-recording-finish").length).toBe(3);
         expect(operations.at(-1)).toBe("browser-close");
         expect([f.requests(), f.commitCalls, sweeps]).toEqual([1, [], 0]);
         expect(
@@ -767,17 +810,115 @@ describe("Review recording lifecycle", () => {
     },
   );
 
+  runReview(
+    "encoder failure is distinct from successful App observations and never replays the browser action",
+    async (f) => {
+      const turn = await f.activeReview();
+      const actions = wireRecordingHub(f, {
+        turnID: turn.id,
+        onStart: () => {
+          throw new Error("Owned encoder fault, not an App failure");
+        },
+      });
+      const browser = makeBrowser(f, "owned-review-recording-secret");
+      const { grant, result } = await openReviewBrowser(browser, turn.id, turn.ownerToken, {
+        app: "app",
+        path: "/",
+      });
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent?.headCommit).toEqual(f.commit);
+      expect(actions).toEqual(["browser-call", "browser-recording-start"]);
+      expect(await mediaState(f, "browser_session_id", grant.sessionID)).toBe("unavailable");
+      expect(await sessionState(f, grant.sessionID)).toBe("active");
+      await browser.finishTurnRecording(turn.id, turn.ownerToken);
+      expect(actions).toEqual(["browser-call", "browser-recording-start"]);
+      await browser.closeTurn(turn.id);
+    },
+  );
+
+  runReview(
+    "a Project preserves earlier review evidence and automatically records its next QA browser",
+    async (f) => {
+      const media = createReviewMedia(f.database, memoryPrivateObjects());
+      const review = createVisualReviewController(f.database);
+      const previousID = uid();
+      const previousVideo = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]);
+      await seedIntendedRecording(f, previousID, f.attemptID);
+      await media.publish(previousID, previousVideo, 1000);
+      const comment = await review.create(f.changeID, f.userID, {
+        commandId: uid(),
+        kind: "comment",
+        body: "Keep this review discussion.",
+      });
+      expect(
+        await f.database
+          .client`SELECT column_name FROM information_schema.columns WHERE table_schema='kabiro' AND table_name='project' AND column_name='qa_recording_enabled'`,
+      ).toHaveLength(0);
+      const previous = await readMedia(media, f, previousID);
+      expect(previous.status).toBe(200);
+      expect(new Uint8Array(await previous.arrayBuffer())).toEqual(previousVideo);
+      expect((await review.get(f.changeID, f.userID)).feedback[0]?.id).toBe(
+        fixtureValue(comment.feedbackId, "comment.feedbackId"),
+      );
+      const turn = await f.activeReview();
+      const actions = wireRecordingHub(f, { turnID: turn.id });
+      const browser = makeBrowser(f, "owned-automatic-recording-secret", media);
+      const { grant } = await openReviewBrowser(browser, turn.id, turn.ownerToken);
+      expect(actions).toEqual(["browser-call", "browser-recording-start"]);
+      expect(
+        (
+          await f.database.client<
+            { state: string; commit: string }[]
+          >`SELECT state,commit_sha AS commit FROM kabiro.review_media WHERE id=${grant.sessionID}`
+        )[0],
+      ).toEqual({
+        state: "recording",
+        commit: f.commit,
+      });
+      await browser.renewTurn(turn.id, turn.ownerToken);
+      expect(actions).toEqual(["browser-call", "browser-recording-start", "browser-renew"]);
+      await browser.closeTurn(turn.id);
+    },
+  );
+
+  runReview(
+    "recording publication is scoped to the current owner, indexed manifest and exact candidate",
+    async (f) => {
+      const media = createReviewMedia(f.database, memoryPrivateObjects());
+      const turn = await f.activeReview();
+      wireRecordingHub(f, { turnID: turn.id, data: webmHeader });
+      const browser = makeBrowser(f, "owned-publication-secret", media);
+      const { grant } = await openReviewBrowser(browser, turn.id, turn.ownerToken);
+      await browser.finishTurnRecording(turn.id, "not-the-owner");
+      expect(await readMediaStatus(media, f, grant.sessionID)).toBe(404);
+      await browser.finishTurnRecording(turn.id, turn.ownerToken);
+      const response = await readMedia(media, f, grant.sessionID);
+      expect(response.status).toBe(200);
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(webmHeader);
+      expect(
+        (
+          await f.database.client<
+            { sha: string; state: string }[]
+          >`SELECT commit_sha AS sha,state FROM kabiro.review_media WHERE id=${grant.sessionID}`
+        )[0],
+      ).toEqual({
+        sha: f.commit,
+        state: "complete",
+      });
+      expect(
+        (await createVisualReviewController(f.database).get(f.changeID, f.userID)).recording,
+      ).toMatchObject({ durationMs: 1000, reason: null });
+      await browser.closeTurn(turn.id);
+      expect(await readMediaStatus(media, f, grant.sessionID)).toBe(200);
+    },
+  );
+
   test.each(["abort", "stop"] as const)(
     "%s fences a pending recording without replaying App actions or exporting chunks",
     (ending) =>
       withReview(async (f) => {
         const media = createReviewMedia(f.database, memoryPrivateObjects());
-        const browser = createBuildBrowserController(
-          f.database,
-          f.hub,
-          "owned-pending-secret",
-          media,
-        );
+        const browser = makeBrowser(f, "owned-pending-secret", media);
         const pending = Promise.withResolvers<void>();
         const cancellation = new AbortController();
         let finishing: Promise<void> | undefined;
@@ -796,10 +937,10 @@ describe("Review recording lifecycle", () => {
           if (ending === "abort") cancellation.abort();
           else await browser.closeTurn(turn.id);
           await finishing;
-          expect((await media.read(f.changeID, f.userID, grant.sessionID, null)).status).toBe(404);
-          expect(actions.filter((a) => a === "browser-call")).toHaveLength(1);
-          expect(actions.filter((a) => a === "browser-recording-finish")).toHaveLength(1);
-          expect(actions).not.toContain("browser-recording-chunk");
+          expect(await readMediaStatus(media, f, grant.sessionID)).toBe(404);
+          expect(actions.filter((a) => a === "browser-call").length).toBe(1);
+          expect(actions.filter((a) => a === "browser-recording-finish").length).toBe(1);
+          expect(actions.includes("browser-recording-chunk")).toBe(false);
           await browser.closeTurn(turn.id);
         } finally {
           cancellation.abort();
@@ -827,12 +968,7 @@ describe("Review recording lifecycle", () => {
         try {
           const turn = await f.activeReview();
           wireRecordingHub(f, { turnID: turn.id, data: webmHeader });
-          const browser = createBuildBrowserController(
-            f.database,
-            f.hub,
-            "owned-stage-secret",
-            media,
-          );
+          const browser = makeBrowser(f, "owned-stage-secret", media);
           const { grant } = await openReviewBrowser(browser, turn.id, turn.ownerToken);
           finishing = browser.finishTurnRecording(turn.id, turn.ownerToken, cancellation.signal);
           await Promise.race([
@@ -851,7 +987,7 @@ describe("Review recording lifecycle", () => {
               .client`UPDATE kabiro.agent_turn SET owner_expires_at=now()-interval '1 second' WHERE id=${turn.id}`;
           release.resolve();
           await finishing;
-          expect((await media.read(f.changeID, f.userID, grant.sessionID, null)).status).toBe(404);
+          expect(await readMediaStatus(media, f, grant.sessionID)).toBe(404);
           const interruptionReason =
             ending === "stop"
               ? "Recording interrupted. No App actions were repeated."
@@ -884,178 +1020,70 @@ describe("Review recording lifecycle", () => {
         }
       }),
   );
-
-  runReview(
-    "encoder failure is distinct from successful App observations and never replays the browser action",
-    async (f) => {
-      const turn = await f.activeReview();
-      const actions = wireRecordingHub(f, {
-        turnID: turn.id,
-        onStart: () => {
-          throw new Error("Owned encoder fault, not an App failure");
-        },
-      });
-      const browser = createBuildBrowserController(
-        f.database,
-        f.hub,
-        "owned-review-recording-secret",
-      );
-      const { grant, result } = await openReviewBrowser(browser, turn.id, turn.ownerToken, {
-        app: "app",
-        path: "/",
-      });
-      expect(result.isError).not.toBe(true);
-      expect(result.structuredContent?.headCommit).toBe(f.commit);
-      expect(actions).toEqual(["browser-call", "browser-recording-start"]);
-      expect(await mediaState(f, "browser_session_id", grant.sessionID)).toBe("unavailable");
-      expect(await sessionState(f, grant.sessionID)).toBe("active");
-      await browser.finishTurnRecording(turn.id, turn.ownerToken);
-      expect(actions).toEqual(["browser-call", "browser-recording-start"]);
-      await browser.closeTurn(turn.id);
-    },
-  );
-
-  runReview(
-    "a Project preserves earlier review evidence and automatically records its next QA browser",
-    async (f) => {
-      const media = createReviewMedia(f.database, memoryPrivateObjects());
-      const review = createVisualReviewController(f.database);
-      const previousID = uid();
-      const previousVideo = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]);
-      await f.database
-        .client`INSERT INTO kabiro.review_media(id,change_id,review_id,kind,commit_sha,runtime_attempt_id,state)
-      VALUES(${previousID},${f.changeID},${f.reviewID},'recording',${f.commit},${f.attemptID},'intended')`;
-      await media.publish(previousID, previousVideo, 1000);
-      const comment = await review.create(f.changeID, f.userID, {
-        commandId: uid(),
-        kind: "comment",
-        body: "Keep this review discussion.",
-      });
-      expect(
-        await f.database
-          .client`SELECT column_name FROM information_schema.columns WHERE table_schema='kabiro' AND table_name='project' AND column_name='qa_recording_enabled'`,
-      ).toHaveLength(0);
-      const previous = await media.read(f.changeID, f.userID, previousID, null);
-      expect(previous.status).toBe(200);
-      expect(new Uint8Array(await previous.arrayBuffer())).toEqual(previousVideo);
-      expect((await review.get(f.changeID, f.userID)).feedback[0]?.id).toBe(
-        fixtureValue(comment.feedbackId, "comment.feedbackId"),
-      );
-      const turn = await f.activeReview();
-      const actions = wireRecordingHub(f, { turnID: turn.id });
-      const browser = createBuildBrowserController(
-        f.database,
-        f.hub,
-        "owned-automatic-recording-secret",
-        media,
-      );
-      const { grant } = await openReviewBrowser(browser, turn.id, turn.ownerToken);
-      expect(actions).toEqual(["browser-call", "browser-recording-start"]);
-      expect(
-        (
-          await f.database.client<
-            { state: string; commit: string }[]
-          >`SELECT state,commit_sha AS commit FROM kabiro.review_media WHERE id=${grant.sessionID}`
-        )[0],
-      ).toEqual({ state: "recording", commit: f.commit });
-      await browser.renewTurn(turn.id, turn.ownerToken);
-      expect(actions).toEqual(["browser-call", "browser-recording-start", "browser-renew"]);
-      await browser.closeTurn(turn.id);
-    },
-  );
-
-  runReview(
-    "recording publication is scoped to the current owner, indexed manifest and exact candidate",
-    async (f) => {
-      const media = createReviewMedia(f.database, memoryPrivateObjects());
-      const turn = await f.activeReview();
-      wireRecordingHub(f, { turnID: turn.id, data: webmHeader });
-      const browser = createBuildBrowserController(
-        f.database,
-        f.hub,
-        "owned-publication-secret",
-        media,
-      );
-      const { grant } = await openReviewBrowser(browser, turn.id, turn.ownerToken);
-      await browser.finishTurnRecording(turn.id, "not-the-owner");
-      expect((await media.read(f.changeID, f.userID, grant.sessionID, null)).status).toBe(404);
-      await browser.finishTurnRecording(turn.id, turn.ownerToken);
-      const response = await media.read(f.changeID, f.userID, grant.sessionID, null);
-      expect(response.status).toBe(200);
-      expect(Buffer.from(await response.arrayBuffer())).toEqual(webmHeader);
-      expect(
-        (
-          await f.database.client<
-            { sha: string; state: string }[]
-          >`SELECT commit_sha AS sha,state FROM kabiro.review_media WHERE id=${grant.sessionID}`
-        )[0],
-      ).toEqual({ sha: f.commit, state: "complete" });
-      expect(
-        (await createVisualReviewController(f.database).get(f.changeID, f.userID)).recording,
-      ).toMatchObject({ durationMs: 1000, reason: null });
-      await browser.closeTurn(turn.id);
-      expect((await media.read(f.changeID, f.userID, grant.sessionID, null)).status).toBe(200);
-    },
-  );
 });
 
 describe("Review media storage and retention", () => {
-  const withMedia = <T>(
-    run: (ctx: {
-      f: ReviewFixture;
-      objects: ReturnType<typeof memoryPrivateObjects>;
-      media: ReturnType<typeof createReviewMedia>;
-    }) => Promise<T>,
-  ) =>
+  const withMedia = <T>(run: (ctx: MediaCtx) => Promise<T>) =>
     withReview((f) => {
       const objects = memoryPrivateObjects();
       return run({ f, objects, media: createReviewMedia(f.database, objects) });
     });
 
-  test("media completion uses the caller's savepoint and keeps completed content and duration immutable", () =>
-    withMedia(async ({ f, objects, media }) => {
+  const runMedia = (name: string, fn: (ctx: MediaCtx) => Promise<void>) =>
+    test(name, () => withMedia(fn));
+  runMedia(
+    "media completion uses the caller's savepoint and keeps completed content and duration immutable",
+    async ({ f, objects, media }) => {
       const id = uid();
       const data = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]);
-      await f.database
-        .client`INSERT INTO kabiro.review_media(id,change_id,review_id,kind,commit_sha,state)
-        VALUES(${id},${f.changeID},${f.reviewID},'recording',${f.commit},'intended')`;
+      await seedIntendedRecording(f, id);
       const proof = await media.stage(id, data);
       await f.database.client.begin(async (sql) => {
         await expect(
           sql.savepoint(async (nested) => {
             await media.complete(proof, 1000, nested, "Unchanged frames shortened.");
-            const [saved] = await nested<{ state: string }[]>`
-              SELECT state FROM kabiro.review_media WHERE id=${id}`;
-            expect(saved?.state).toBe("complete");
+            expect(
+              (
+                await nested<
+                  { state: string }[]
+                >`SELECT state FROM kabiro.review_media WHERE id=${id}`
+              )[0]?.state,
+            ).toBe("complete");
             throw new Error("Owned completion rollback");
           }),
         ).rejects.toThrow("Owned completion rollback");
-        const [rolledBack] = await sql<{ state: string }[]>`
-          SELECT state FROM kabiro.review_media WHERE id=${id}`;
-        expect(rolledBack?.state).toBe("intended");
+        expect(
+          (await sql<{ state: string }[]>`SELECT state FROM kabiro.review_media WHERE id=${id}`)[0]
+            ?.state,
+        ).toBe("intended");
         await media.complete(proof, 1500, sql, "Unchanged frames shortened.");
       });
       await media.publish(id, data, 9000);
       await expect(media.publish(id, new Uint8Array([4, 3, 2, 1]))).rejects.toThrow(
         "original content",
       );
-      const [saved] = await f.database.client<
-        { commit: string; duration: number; reason: string }[]
-      >`SELECT commit_sha AS commit,duration_ms AS duration,reason FROM kabiro.review_media WHERE id=${id}`;
-      expect(saved).toEqual({
+      expect(
+        (
+          await f.database.client<
+            { commit: string; duration: number; reason: string }[]
+          >`SELECT commit_sha AS commit,duration_ms AS duration,reason FROM kabiro.review_media WHERE id=${id}`
+        )[0],
+      ).toEqual({
         commit: f.commit,
         duration: 1500,
         reason: "Unchanged frames shortened.",
       });
-      expect(await media.bytes(id)).toEqual(data);
-      expect(objects.blobs.size).toBe(1);
-      const [storage] = await f.database.client<{ id: string }[]>`
-        SELECT COALESCE(payload->>'id', key) AS id FROM kabiro.installation_setting WHERE key='attachment_storage'`;
+      expect([await media.bytes(id), objects.blobs.size]).toEqual([data, 1]);
+      const [storage] = await f.database.client<
+        { id: string }[]
+      >`SELECT COALESCE(payload->>'id', key) AS id FROM kabiro.installation_setting WHERE key='attachment_storage'`;
       expect([...objects.blobs.keys()]).toEqual([`kabiro-review/${storage?.id}/${id}`]);
-    }));
+    },
+  );
 
-  test("interrupted publication cleanup retries failed deletion of a late object without touching another installation", () =>
-    withMedia(async ({ f, objects, media }) => {
+  runMedia(
+    "interrupted publication cleanup retries failed deletion of a late object without touching another installation",
+    async ({ f, objects, media }) => {
       const [writing, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
       const original = objects.put;
       objects.put = async (...args) => {
@@ -1071,13 +1099,17 @@ describe("Review media storage and retention", () => {
         objects.blobs.set(unownedKey, unownedData);
         await f.database
           .client`INSERT INTO kabiro.review_media(id,change_id,review_id,kind,commit_sha,state)
-          VALUES(${id},${f.changeID},${f.reviewID},'recording',${f.commit},'intended')`;
+            VALUES(${id},${f.changeID},${f.reviewID},'recording',${f.commit},'intended')`;
         staged = media.stage(id, new Uint8Array([1, 2, 3]));
         await writing.promise;
         await media.sweep();
-        const [interrupted] = await f.database.client<{ state: string; reason: string }[]>`
-          SELECT state,reason FROM kabiro.review_media WHERE id=${id}`;
-        expect(interrupted).toEqual({
+        expect(
+          (
+            await f.database.client<
+              { state: string; reason: string }[]
+            >`SELECT state,reason FROM kabiro.review_media WHERE id=${id}`
+          )[0],
+        ).toEqual({
           state: "unavailable",
           reason: "Recording interrupted. Review results are separate.",
         });
@@ -1087,7 +1119,7 @@ describe("Review media storage and retention", () => {
         await expect(
           f.database.client.begin((sql) => media.complete(proof, 1000, sql)),
         ).rejects.toThrow("no longer current");
-        expect((await media.read(f.changeID, f.userID, id, null)).status).toBe(404);
+        expect(await readMediaStatus(media, f, id)).toBe(404);
         const remove = objects.remove;
         let failDeletion = true;
         objects.remove = async (key) => {
@@ -1102,8 +1134,7 @@ describe("Review media storage and retention", () => {
         expect(objects.blobs.size).toBe(2);
         await media.sweep();
         await media.sweep();
-        expect(objects.blobs.size).toBe(1);
-        expect(objects.blobs.get(unownedKey)).toEqual(unownedData);
+        expect([objects.blobs.size, objects.blobs.get(unownedKey)]).toEqual([1, unownedData]);
         expect(
           await f.database
             .client`SELECT id FROM kabiro.review_media WHERE id=${id} AND state='unavailable' AND sha256=${proof.sha}`,
@@ -1112,12 +1143,13 @@ describe("Review media storage and retention", () => {
         release.resolve();
         await staged?.catch(() => {});
       }
-    }));
+    },
+  );
 
-  test("concurrent still retries retain the original author, Runtime Attempt basis and source context", () =>
-    withMedia(async ({ f, media }) => {
-      const jpeg = sampleJpeg();
-      const id = uid();
+  runMedia(
+    "concurrent still retries retain the original author, Runtime Attempt basis and source context",
+    async ({ f, media }) => {
+      const [jpeg, id] = [sampleJpeg(), uid()];
       const context = {
         source: "preview",
         attemptId: f.attemptID,
@@ -1128,11 +1160,14 @@ describe("Review media storage and retention", () => {
         media.still(f.changeID, f.userID, context, jpeg, id),
       ]);
       expect(retry).toEqual(first);
-      const [saved] = await f.database.client<
-        { author: string; commit: string; attempt: string; context: unknown }[]
-      >`SELECT created_by AS author,commit_sha AS commit,runtime_attempt_id AS attempt,source_context AS context
-        FROM kabiro.review_media WHERE id=${id}`;
-      expect(saved).toEqual({
+      expect(
+        (
+          await f.database.client<
+            { author: string; commit: string; attempt: string; context: unknown }[]
+          >`
+              SELECT created_by AS author,commit_sha AS commit,runtime_attempt_id AS attempt,source_context AS context FROM kabiro.review_media WHERE id=${id}`
+        )[0],
+      ).toEqual({
         author: f.userID,
         commit: "a".repeat(40),
         attempt: f.attemptID,
@@ -1149,19 +1184,23 @@ describe("Review media storage and retention", () => {
         media.still(f.changeID, f.userID, { ...context, attemptId: uid() }, jpeg, id),
       ).rejects.toThrow("identity changed input");
       expect(await media.bytes(id)).toEqual(jpeg);
-    }));
+    },
+  );
 
-  test("still retention rechecks feedback after a contended Change lock and preserves attached objects", () =>
-    withMedia(async ({ f, objects, media }) => {
+  runMedia(
+    "still retention rechecks feedback after a contended Change lock and preserves attached objects",
+    async ({ f, objects, media }) => {
       const [id, unused] = [uid(), uid()];
       const [entered, release] = [Promise.withResolvers<number>(), Promise.withResolvers<void>()];
-      let attaching: Promise<unknown> | undefined;
-      let sweeping: Promise<boolean> | undefined;
+      let [attaching, sweeping]: [Promise<unknown> | undefined, Promise<boolean> | undefined] = [
+        undefined,
+        undefined,
+      ];
       try {
         for (const item of [id, unused]) {
           await f.database
             .client`INSERT INTO kabiro.review_media(id,change_id,created_by,kind,commit_sha,state,created_at)
-            VALUES(${item},${f.changeID},${f.userID},'still',${f.commit},'intended',now()-interval '2 days')`;
+              VALUES(${item},${f.changeID},${f.userID},'still',${f.commit},'intended',now()-interval '2 days')`;
           await media.publish(item, new Uint8Array([1, 2, 3]));
         }
         attaching = f.database.client.begin(async (sql) => {
@@ -1171,29 +1210,25 @@ describe("Review media storage and retention", () => {
           entered.resolve(session.pid);
           await release.promise;
           await sql`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,commit_sha,annotation,media_id)
-            VALUES(${uid()},${f.changeID},${f.userID},'comment',${f.commit},'{}',${id})`;
+              VALUES(${uid()},${f.changeID},${f.userID},'comment',${f.commit},'{}',${id})`;
         });
         const owner = await entered.promise;
         sweeping = media.sweep();
-        await observe(
-          async () =>
-            (
-              await f.database.client<{ waiting: boolean }[]>`
-                SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND ${owner}=ANY(pg_blocking_pids(pid))) AS waiting`
-            )[0]?.waiting,
-          Boolean,
-          "Media retention did not contend on the Change lock",
-        );
+        await waitBlockedBy(f, owner, "Media retention did not contend on the Change lock", true);
         release.resolve();
         await Promise.all([attaching, sweeping]);
         expect(await media.bytes(id)).toEqual(new Uint8Array([1, 2, 3]));
-        expect((await media.read(f.changeID, f.userID, unused, null)).status).toBe(404);
+        expect(await readMediaStatus(media, f, unused)).toBe(404);
         await media.sweep();
         expect(objects.blobs.size).toBe(1);
         expect([...objects.blobs.keys()][0]?.endsWith(`/${id}`)).toBe(true);
-        const [saved] = await f.database.client<{ state: string }[]>`
-          SELECT state FROM kabiro.review_media WHERE id=${unused}`;
-        expect(saved?.state).toBe("deleted");
+        expect(
+          (
+            await f.database.client<
+              { state: string }[]
+            >`SELECT state FROM kabiro.review_media WHERE id=${unused}`
+          )[0]?.state,
+        ).toBe("deleted");
         await expect(media.publish(unused, new Uint8Array([1, 2, 3]))).rejects.toThrow(
           "no longer current",
         );
@@ -1201,5 +1236,6 @@ describe("Review media storage and retention", () => {
         release.resolve();
         await Promise.allSettled([attaching, sweeping]);
       }
-    }));
+    },
+  );
 });

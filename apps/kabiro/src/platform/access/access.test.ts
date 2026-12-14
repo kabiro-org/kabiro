@@ -68,7 +68,7 @@ describe("access profile contracts", () => {
     expect(dbTouched).toBe(false);
   });
 
-  test("installationInMaintenance caches for 2s and invalidates on finishInstallationMaintenance", async () => {
+  test("installationInMaintenance reads live state without stale TTL caching", async () => {
     let selectCalls = 0;
     let currentState: "enabled" | "disabled" = "disabled";
     const database = {
@@ -98,16 +98,11 @@ describe("access profile contracts", () => {
     } as unknown as ReturnType<typeof createDatabase>;
 
     expect(await installationInMaintenance(database)).toBe(false);
-    expect(await installationInMaintenance(database)).toBe(false);
-    expect(selectCalls).toBe(1);
-
     currentState = "enabled";
-    expect(await installationInMaintenance(database)).toBe(false);
-    expect(selectCalls).toBe(1);
-
+    expect(await installationInMaintenance(database)).toBe(true);
     await finishInstallationMaintenance(database);
     expect(await installationInMaintenance(database)).toBe(false);
-    expect(selectCalls).toBe(2);
+    expect(selectCalls).toBe(3);
   });
 
   test.each([

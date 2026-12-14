@@ -1,41 +1,46 @@
-import { and, eq, sql as query } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { and, eq, ne, sql as query } from "drizzle-orm";
+import { type createDatabase, drizzleTransaction } from "#db/client";
+import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import {
+  accountAccess,
   installationSetting,
   type ProjectExecutionPolicyRecord,
+  projectMembership,
   project as projectTable,
   usageOperation,
 } from "#db/schema";
 import {
-  codingDecision,
-  defaultExecutionPolicy,
   type ExecutionPolicy,
-  effectiveExecutionPolicy,
-  executionPolicy,
   executionPolicyCommand,
+  type MemberSpendingCapRecord,
+  type SpendingCapOverride,
+  type SpendingStatusView,
+  spendingCapOverrideCommand,
   tighterExecutionPolicy,
-  type UsagePurpose,
   type UsageSettingsView,
+  usageMonth,
+  validateMemberCapOverride,
+  validExecutionPolicy,
 } from "#domain/usage";
 import { CommandError } from "../../shared/command-error";
-import { projectAccessIn, requireActiveAccountIn } from "../access/authority";
+import {
+  authorizeUsageScopeIn,
+  EXECUTION_POLICY_SETTING_KEY,
+  type GlobalExecutionPolicyPayload,
+  parseMemberSpendingCap,
+  policyIn,
+  spendingStatusForUser,
+  type UsageSQL,
+} from "./budget";
+import { readUsageSettingsView } from "./policy-views";
 
-const EXECUTION_POLICY_SETTING_KEY = "execution_policy";
-
-type GlobalExecutionPolicyPayload = {
-  version: number;
-  policy: ExecutionPolicy;
-  timezone: string;
-  updatedBy: string;
-  updatedAt: string;
-};
+export { policyIn };
 
 export type ComputeResources = { cpuMilli: number; memoryMiB: number };
 export type ComputeAllocation = ComputeResources & { sandboxes: number };
-type SQL = ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
 
 export async function computeAllocationIn(
-  sql: SQL,
+  sql: UsageSQL,
   projectID: string | null,
 ): Promise<ComputeAllocation> {
   const allocations = await computeScopedAllocationsIn(sql, projectID);
@@ -43,7 +48,7 @@ export async function computeAllocationIn(
 }
 
 export async function computeScopedAllocationsIn(
-  sql: SQL,
+  sql: UsageSQL,
   projectID: string | null,
 ): Promise<{ kabiro: ComputeAllocation; project: ComputeAllocation }> {
   const [row] = await sql<
@@ -103,123 +108,14 @@ export async function computeScopedAllocationsIn(
   };
 }
 
-export async function policyIn(sql: SQL, projectID: string | null) {
-  const db = drizzleTransaction(sql);
-  const [kabiroRow] = await db
-    .select({ payload: installationSetting.payload })
-    .from(installationSetting)
-    .where(eq(installationSetting.key, EXECUTION_POLICY_SETTING_KEY));
-  const [projectRow] = projectID
-    ? await db
-        .select({ executionPolicy: projectTable.executionPolicy })
-        .from(projectTable)
-        .where(eq(projectTable.id, projectID))
-    : [];
-  const kabiroPayload = kabiroRow?.payload as Partial<GlobalExecutionPolicyPayload> | undefined;
-  const projectRecord = projectRow?.executionPolicy ?? null;
-  const kabiroPolicy = kabiroPayload?.policy
-    ? executionPolicy.parse(kabiroPayload.policy)
-    : defaultExecutionPolicy();
-  const projectPolicy = projectRecord ? executionPolicy.parse(projectRecord.policy) : null;
-  const timezone =
-    typeof kabiroPayload?.timezone === "string" && kabiroPayload.timezone.length > 0
-      ? kabiroPayload.timezone
-      : "UTC";
-  return {
-    kabiro: kabiroPolicy,
-    project: projectPolicy,
-    effective: effectiveExecutionPolicy(kabiroPolicy, projectPolicy),
-    timezone,
-    version: Number(projectID ? (projectRecord?.version ?? 0) : (kabiroPayload?.version ?? 0)),
-  };
-}
-
-async function queryCodingUsageIn(sql: SQL, projectID: string | null, timezone: string) {
-  const [usage] = await sql<
-    Array<{
-      kabiroCost: string;
-      kabiroUnknown: boolean;
-      projectCost: string;
-      projectUnknown: boolean;
-      projectAgentCost: string;
-      projectAgentIncomplete: boolean;
-      reset: Date;
-    }>
-  >`
-    WITH period AS (
-      SELECT date_trunc('month',now() AT TIME ZONE ${timezone}) AT TIME ZONE ${timezone} AS starts,
-        (date_trunc('month',now() AT TIME ZONE ${timezone})+interval '1 month') AT TIME ZONE ${timezone} AS ends
-    ),
-    rows AS (
-      SELECT operation.id, operation.project_id, operation.purpose,
-        operation.known_nano_usd,
-        (operation.rate IS NULL
-          OR operation.has_unknown
-          OR (operation.steps = 0 AND operation.settled_at IS NOT NULL)) AS coding_unknown,
-        (operation.has_unknown OR operation.steps = 0) AS agent_incomplete
-      FROM period
-      LEFT JOIN kabiro.usage_operation operation
-        ON operation.created_at>=period.starts
-        AND operation.created_at<period.ends
-    )
-    SELECT coalesce(sum(known_nano_usd) FILTER (WHERE purpose='coding'),0)::text AS "kabiroCost",
-      coalesce(bool_or(coding_unknown) FILTER (WHERE id IS NOT NULL AND purpose='coding'),false) AS "kabiroUnknown",
-      coalesce(sum(known_nano_usd) FILTER (WHERE purpose='coding' AND project_id=${projectID}::uuid),0)::text AS "projectCost",
-      coalesce(bool_or(coding_unknown) FILTER (WHERE id IS NOT NULL AND purpose='coding' AND project_id=${projectID}::uuid),false) AS "projectUnknown",
-      coalesce(sum(known_nano_usd) FILTER (WHERE purpose<>'coding' AND (${projectID}::uuid IS NULL OR project_id=${projectID}::uuid)),0)::text AS "projectAgentCost",
-      coalesce(bool_or(agent_incomplete) FILTER (WHERE id IS NOT NULL AND purpose<>'coding' AND (${projectID}::uuid IS NULL OR project_id=${projectID}::uuid)),false) AS "projectAgentIncomplete",
-      (SELECT ends FROM period) AS reset
-    FROM rows`;
-  return usage;
-}
-
-function buildCodingBudget(
-  policy: Awaited<ReturnType<typeof policyIn>>,
-  usage: Awaited<ReturnType<typeof queryCodingUsageIn>>,
+function notifyUsageInvalidationIn(
+  db: ReturnType<typeof drizzleTransaction>,
   projectID: string | null,
 ) {
-  const reset = usage?.reset ? new Date(usage.reset).toISOString() : null;
-  const scopeEntries = [
-    {
-      scope: null as string | null,
-      policy: policy.kabiro,
-      cost: usage?.kabiroCost ?? "0",
-      unknown: usage?.kabiroUnknown ?? false,
-    },
-    ...(projectID
-      ? [
-          {
-            scope: projectID as string | null,
-            policy: policy.effective,
-            cost: usage?.projectCost ?? "0",
-            unknown: usage?.projectUnknown ?? false,
-          },
-        ]
-      : []),
-  ];
-  const scopes = scopeEntries.map((entry) => ({
-    ...codingDecision({
-      policy: entry.policy,
-      knownNanoUSD: BigInt(entry.cost),
-      unknown: entry.unknown,
-    }),
-    scope: entry.scope,
-    incomplete: entry.unknown,
-    knownNanoUSD: entry.cost,
-    reset,
-  }));
-  return {
-    ...policy,
-    scopes,
-    allowed: scopes.every((value) => value.allowed),
-    reason: scopes.find((value) => !value.allowed)?.reason ?? null,
-  };
-}
-
-export async function codingBudgetIn(sql: SQL, projectID: string | null) {
-  const policy = await policyIn(sql, projectID);
-  const usage = await queryCodingUsageIn(sql, projectID, policy.timezone);
-  return buildCodingBudget(policy, usage, projectID);
+  return notifyInvalidation(db, [
+    { projectId: projectID ?? SYSTEM_PROJECT_ID, scope: "usage" },
+    ...(projectID ? [{ projectId: SYSTEM_PROJECT_ID, scope: "usage" as const }] : []),
+  ]);
 }
 
 async function persistExecutionPolicyIn(
@@ -278,96 +174,129 @@ async function persistExecutionPolicyIn(
   if (!updated) throw new CommandError("conflict", "Usage settings changed; reload before saving");
 }
 
+async function persistMemberSpendingCapIn(
+  db: ReturnType<typeof drizzleTransaction>,
+  input: {
+    projectID: string | null;
+    targetUserID: string;
+    actorID: string;
+    expectedVersion: number;
+    cap: SpendingCapOverride;
+  },
+) {
+  const record: MemberSpendingCapRecord = {
+    version: input.expectedVersion + 1,
+    cap: input.cap,
+    updatedBy: input.actorID,
+    updatedAt: new Date().toISOString(),
+  };
+  const [existing] = input.projectID
+    ? await db
+        .select({ spendingCap: projectMembership.spendingCap })
+        .from(projectMembership)
+        .where(
+          and(
+            eq(projectMembership.projectId, input.projectID),
+            eq(projectMembership.userId, input.targetUserID),
+          ),
+        )
+        .for("update")
+    : await db
+        .select({ spendingCap: accountAccess.spendingCap })
+        .from(accountAccess)
+        .where(eq(accountAccess.userId, input.targetUserID))
+        .for("update");
+  if (!existing) {
+    throw new CommandError(
+      "not-found",
+      input.projectID ? "Project member not found" : "User account not found",
+    );
+  }
+  if (parseMemberSpendingCap(existing.spendingCap).version !== input.expectedVersion) {
+    throw new CommandError("conflict", "Developer spending cap changed; reload before saving");
+  }
+  if (input.projectID) {
+    await db
+      .update(projectMembership)
+      .set({ spendingCap: record })
+      .where(
+        and(
+          eq(projectMembership.projectId, input.projectID),
+          eq(projectMembership.userId, input.targetUserID),
+        ),
+      );
+    return;
+  }
+  await db
+    .update(accountAccess)
+    .set({ spendingCap: record, updatedAt: query`now()` })
+    .where(eq(accountAccess.userId, input.targetUserID));
+}
+
 export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
-  async function authorize(
-    sql: SQL,
+  const authorize = (
+    sql: UsageSQL,
     actorID: string,
     projectID: string | null,
     manage: boolean,
     lock = false,
-  ) {
-    const { systemManager } = await requireActiveAccountIn(sql, actorID, lock);
-    if (!projectID) {
-      if (!systemManager)
-        throw new CommandError("forbidden", "Kabiro usage requires System management");
-      return { systemManager: true, manager: true };
-    }
-    const access = await projectAccessIn(sql, actorID, projectID, lock, { systemManager });
-    if (manage && !access.manage)
-      throw new CommandError("forbidden", "Project management is required");
-    return { systemManager, manager: access.manage };
-  }
+  ) => authorizeUsageScopeIn(sql, actorID, projectID, { manage, lock });
 
-  async function readUsageView(
+  async function readView(
     actorID: string,
     projectID: string | null,
     rights: { systemManager: boolean; manager: boolean },
     policy: Awaited<ReturnType<typeof policyIn>>,
+    month?: string,
   ): Promise<UsageSettingsView> {
-    const [usage, summary, allocation] = await Promise.all([
-      queryCodingUsageIn(database.client, projectID, policy.timezone),
-      database.client<
-        Array<{
-          provider: string;
-          model: string;
-          purpose: UsagePurpose;
-          knownNanoUSD: string;
-          incomplete: boolean;
-          steps: number;
-          input: string;
-          output: string;
-          cacheRead: string;
-          cacheWrite: string;
-        }>
-      >`
-        WITH period AS (
-          SELECT date_trunc('month',now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone} AS starts,
-            (date_trunc('month',now() AT TIME ZONE ${policy.timezone})+interval '1 month') AT TIME ZONE ${policy.timezone} AS ends
-        )
-        SELECT operation.provider,operation.model,operation.purpose,
-          coalesce(sum(operation.known_nano_usd),0)::text AS "knownNanoUSD",
-          coalesce(bool_or(operation.has_unknown OR operation.steps = 0),false) AS incomplete,
-          coalesce(sum(operation.steps),0)::int AS steps,
-          coalesce(sum(operation.input_tokens),0)::text AS input,
-          coalesce(sum(operation.output_tokens),0)::text AS output,
-          coalesce(sum(operation.cache_read_tokens),0)::text AS "cacheRead",
-          coalesce(sum(operation.cache_write_tokens),0)::text AS "cacheWrite"
-        FROM kabiro.usage_operation operation
-        CROSS JOIN period
-        WHERE operation.created_at>=period.starts
-          AND operation.created_at<period.ends
-          AND (${projectID}::uuid IS NULL OR operation.project_id=${projectID})
-          AND (${rights.manager} OR operation.user_id=${actorID})
-        GROUP BY operation.provider,operation.model,operation.purpose ORDER BY operation.purpose,operation.provider,operation.model`,
+    const db = drizzleTransaction(database.client);
+    const [allocation, accountRow, memberRow] = await Promise.all([
       computeAllocationIn(database.client, projectID),
+      db
+        .select({ spendingCap: accountAccess.spendingCap })
+        .from(accountAccess)
+        .where(eq(accountAccess.userId, actorID))
+        .then((rows) => rows[0]),
+      projectID
+        ? db
+            .select({ spendingCap: projectMembership.spendingCap })
+            .from(projectMembership)
+            .where(
+              and(
+                eq(projectMembership.projectId, projectID),
+                eq(projectMembership.userId, actorID),
+              ),
+            )
+            .then((rows) => rows[0])
+        : Promise.resolve(undefined),
     ]);
-    const budget = buildCodingBudget(policy, usage, projectID);
-    // Members may see inherited restrictions, never another Project's consumption.
-    return {
-      ...budget,
-      scopes: rights.systemManager
-        ? budget.scopes
-        : budget.scopes.filter((scope) => scope.scope === projectID),
-      canEdit: rights.manager,
-      summary,
-      detailScope: !projectID ? "kabiro" : rights.manager ? "project" : "own",
+    return readUsageSettingsView({
+      client: database.client,
+      actorID,
+      projectID,
+      rights,
+      policy,
+      month,
       allocation,
-      projectAgentTotal: {
-        knownNanoUSD: usage?.projectAgentCost ?? "0",
-        incomplete: usage?.projectAgentIncomplete ?? false,
-      },
-    };
+      globalOverride: parseMemberSpendingCap(accountRow?.spendingCap).cap,
+      projectOverride: parseMemberSpendingCap(memberRow?.spendingCap).cap,
+    });
   }
 
   return {
-    async get(actorID: string, projectID: string | null): Promise<UsageSettingsView> {
+    async get(
+      actorID: string,
+      projectID: string | null,
+      month?: string,
+    ): Promise<UsageSettingsView> {
+      const normalizedMonth = month ? usageMonth.parse(month) : undefined;
       const [rights, policy] = await Promise.all([
         authorize(database.client, actorID, projectID, false, false),
         policyIn(database.client, projectID),
       ]);
-      return readUsageView(actorID, projectID, rights, policy);
+      return readView(actorID, projectID, rights, policy, normalizedMonth);
     },
-    async set(actorID: string, projectID: string | null, raw: unknown): Promise<unknown> {
+    async set(actorID: string, projectID: string | null, raw: unknown): Promise<UsageSettingsView> {
       const input = executionPolicyCommand.parse(raw);
       const saved = await database.client.begin(async (sql) => {
         const rights = await authorize(sql, actorID, projectID, true, true);
@@ -375,6 +304,11 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
         const current = await policyIn(sql, projectID);
         if (current.version !== input.version)
           throw new CommandError("conflict", "Usage settings changed; reload before saving");
+        if (!validExecutionPolicy(input.policy))
+          throw new CommandError(
+            "invalid",
+            "Default per-developer cap cannot exceed the monthly spending cap",
+          );
         if (
           projectID &&
           (input.timezone !== undefined || !tighterExecutionPolicy(current.kabiro, input.policy))
@@ -388,12 +322,12 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
           const existing = await db
             .select({ id: usageOperation.id })
             .from(usageOperation)
-            .where(eq(usageOperation.purpose, "coding"))
+            .where(ne(usageOperation.purpose, "probe"))
             .limit(1);
           if (existing.length)
             throw new CommandError(
               "conflict",
-              "The installation timezone is fixed once Coding usage exists",
+              "The installation timezone is fixed once LLM usage exists",
             );
         }
         await persistExecutionPolicyIn(db, {
@@ -403,9 +337,47 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
           policy: input.policy,
           timezone: timezone ?? current.timezone,
         });
+        await notifyUsageInvalidationIn(db, projectID);
         return { rights, policy: await policyIn(sql, projectID) };
       });
-      return readUsageView(actorID, projectID, saved.rights, saved.policy);
+      return readView(actorID, projectID, saved.rights, saved.policy);
+    },
+    async setMemberCap(
+      actorID: string,
+      projectID: string | null,
+      raw: unknown,
+    ): Promise<UsageSettingsView> {
+      const input = spendingCapOverrideCommand.parse(raw);
+      const saved = await database.client.begin(async (sql) => {
+        const rights = await authorize(sql, actorID, projectID, true, true);
+        const db = drizzleTransaction(sql);
+        const current = await policyIn(sql, projectID);
+        const scopeTotalCap = projectID
+          ? current.effective.spendingUSD
+          : current.kabiro.spendingUSD;
+        if (!validateMemberCapOverride(scopeTotalCap, input.cap)) {
+          throw new CommandError(
+            "forbidden",
+            projectID
+              ? "Member spending cap cannot exceed the Project's monthly spending cap"
+              : "Developer spending cap cannot exceed the Installation monthly spending cap",
+          );
+        }
+        await persistMemberSpendingCapIn(db, {
+          projectID,
+          targetUserID: input.userID,
+          actorID,
+          expectedVersion: input.version,
+          cap: input.cap,
+        });
+        await notifyUsageInvalidationIn(db, projectID);
+        return { rights, policy: current };
+      });
+      return readView(actorID, projectID, saved.rights, saved.policy);
+    },
+    async status(actorID: string, projectID: string): Promise<SpendingStatusView> {
+      const rights = await authorize(database.client, actorID, projectID, false, false);
+      return spendingStatusForUser(database.client, actorID, projectID, rights.manager);
     },
   };
 }

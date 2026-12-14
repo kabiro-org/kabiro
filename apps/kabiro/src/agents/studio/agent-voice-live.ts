@@ -16,28 +16,25 @@ export type AgentVoiceLiveSocketData = {
   agentID: string;
 };
 
-type EnvironmentSecretReader = {
-  readonly configured: boolean;
-  read(
-    key: string,
-  ): Promise<{ bundle: { variables: Array<{ name: string; value: string }> } } | undefined>;
-};
-
-type ModelConnectionReader = {
-  reference(
-    role: "planning" | "build",
-    sql: DatabaseTransaction,
-  ): Promise<{ connectionID: string; version: number } | undefined>;
-  resolve(connectionID: string, version: number): Promise<ResolvedModelConnection | undefined>;
-};
-
 type AgentVoiceLiveDeps = {
   database: ReturnType<typeof createDatabase>;
-  environmentSecrets?: EnvironmentSecretReader | undefined;
-  modelConnections?: ModelConnectionReader | undefined;
+  environmentSecrets?: {
+    readonly configured: boolean;
+    read(
+      key: string,
+    ): Promise<{ bundle: { variables: Array<{ name: string; value: string }> } } | undefined>;
+  };
+  modelConnections?: {
+    reference(
+      role: "planning" | "build",
+      sql: DatabaseTransaction,
+    ): Promise<{ connectionID: string; version: number } | undefined>;
+    resolve(connectionID: string, version: number): Promise<ResolvedModelConnection | undefined>;
+  };
 };
 
 type VoiceProvider = "google-gemini-live" | "openai-realtime";
+type LiveSocket = ServerWebSocket<AgentVoiceLiveSocketData>;
 
 type LiveVoiceSession = {
   upstream?: WebSocket | undefined;
@@ -89,18 +86,9 @@ export function resolveVertexVoiceRegion(rawRegion: string | undefined): string 
   return trimmed;
 }
 
-function base64Url(input: Buffer | string): string {
-  return Buffer.from(input)
-    .toString("base64")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/g, "");
-}
+const base64Url = (input: Buffer | string) =>
+  Buffer.from(input).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 
-/**
- * Exchanges a GCP Service Account JSON key for an OAuth2 Bearer access token
- * using standard Node crypto (RS256 JWT assertion) with zero external dependencies.
- */
 export async function exchangeGoogleServiceAccountToken(
   serviceAccountJson: string,
   signal: AbortSignal,
@@ -124,8 +112,7 @@ export async function exchangeGoogleServiceAccountToken(
     );
   }
   const now = Math.floor(Date.now() / 1000);
-  const header = base64Url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
-  const claim = base64Url(
+  const signingInput = `${base64Url(JSON.stringify({ alg: "RS256", typ: "JWT" }))}.${base64Url(
     JSON.stringify({
       iss: parsed.client_email,
       scope: "https://www.googleapis.com/auth/cloud-platform",
@@ -133,17 +120,15 @@ export async function exchangeGoogleServiceAccountToken(
       iat: now,
       exp: now + 3600,
     }),
-  );
+  )}`;
   const signer = createSign("RSA-SHA256");
-  signer.update(`${header}.${claim}`);
-  const assertion = `${header}.${claim}.${base64Url(signer.sign(parsed.private_key))}`;
-
+  signer.update(signingInput);
   const res = await fetch(tokenUri, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-      assertion,
+      assertion: `${signingInput}.${base64Url(signer.sign(parsed.private_key))}`,
     }),
     signal,
   });
@@ -164,31 +149,26 @@ async function readProjectEnvMap(
     .from(project)
     .where(eq(project.id, projectID))
     .limit(1);
-  const environments = row?.environments ?? {};
-  const ordered = [environments.development, environments["main-preview"]].filter(
-    (entry): entry is NonNullable<typeof entry> => Boolean(entry?.secretKey),
-  );
-  for (const entry of ordered) {
-    if (!entry.secretKey) continue;
+  const envs = row?.environments ?? {};
+  for (const entry of [envs.development, envs["main-preview"]]) {
+    if (!entry?.secretKey) continue;
     const stored = await deps.environmentSecrets.read(entry.secretKey).catch(() => undefined);
-    for (const variable of stored?.bundle.variables ?? []) {
-      if (variable.name && typeof variable.value === "string" && !(variable.name in env)) {
-        env[variable.name] = variable.value;
-      }
+    for (const v of stored?.bundle.variables ?? []) {
+      if (v.name && typeof v.value === "string" && !(v.name in env)) env[v.name] = v.value;
     }
   }
   return env;
 }
 
-function sendJson(socket: ServerWebSocket<AgentVoiceLiveSocketData>, payload: unknown) {
+const sendJson = (socket: LiveSocket, payload: unknown) => {
   try {
     socket.send(JSON.stringify(payload));
   } catch {
     /* socket already closed */
   }
-}
+};
 
-function forwardOpenAiEvent(socket: ServerWebSocket<AgentVoiceLiveSocketData>, raw: string): void {
+function forwardOpenAiEvent(socket: LiveSocket, raw: string): void {
   const msg = JSON.parse(raw) as {
     type?: string;
     delta?: string;
@@ -216,7 +196,7 @@ function forwardOpenAiEvent(socket: ServerWebSocket<AgentVoiceLiveSocketData>, r
   }
 }
 
-function forwardGeminiEvent(socket: ServerWebSocket<AgentVoiceLiveSocketData>, raw: string): void {
+function forwardGeminiEvent(socket: LiveSocket, raw: string): void {
   const msg = JSON.parse(raw) as {
     setupComplete?: unknown;
     serverContent?: {
@@ -246,11 +226,12 @@ function forwardGeminiEvent(socket: ServerWebSocket<AgentVoiceLiveSocketData>, r
   if (sc.turnComplete) sendJson(socket, { type: "turn_complete" });
 }
 
-async function decodeWsData(data: unknown): Promise<string> {
-  if (typeof data === "string") return data;
-  if (data instanceof Blob) return data.text();
-  return Buffer.from(data as ArrayBuffer).toString("utf8");
-}
+const decodeWsData = (data: unknown): Promise<string> =>
+  typeof data === "string"
+    ? Promise.resolve(data)
+    : data instanceof Blob
+      ? data.text()
+      : Promise.resolve(Buffer.from(data as ArrayBuffer).toString("utf8"));
 
 function buildClientForwardPayload(
   session: LiveVoiceSession,
@@ -275,112 +256,109 @@ function buildClientForwardPayload(
       realtimeInput: { mediaChunks: [{ mimeType: "audio/pcm;rate=16000", data: parsed.data }] },
     });
   }
-  if (parsed.type === "greet") {
+  if (parsed.type === "greet" || (parsed.type === "text" && typeof parsed.text === "string")) {
+    const text =
+      parsed.type === "greet"
+        ? `Greet the user in one short natural sentence in ${session.language} as ${session.agentName} and ask how you can help.`
+        : (parsed.text ?? "").slice(0, 1000);
     return JSON.stringify({
-      clientContent: {
-        turns: [
-          {
-            role: "user",
-            parts: [
-              {
-                text: `Greet the user in one short natural sentence in ${session.language} as ${session.agentName} and ask how you can help.`,
-              },
-            ],
-          },
-        ],
-        turnComplete: true,
-      },
-    });
-  }
-  if (parsed.type === "text" && typeof parsed.text === "string") {
-    return JSON.stringify({
-      clientContent: {
-        turns: [{ role: "user", parts: [{ text: parsed.text.slice(0, 1000) }] }],
-        turnComplete: true,
-      },
+      clientContent: { turns: [{ role: "user", parts: [{ text }] }], turnComplete: true },
     });
   }
   return null;
 }
 
-async function connectOpenAiUpstream(
-  projectEnv: Record<string, string>,
-  config: { spokenPrompt: string; speaker: string; model?: string | undefined },
-  socket: ServerWebSocket<AgentVoiceLiveSocketData>,
-  session: LiveVoiceSession,
-  onClose: () => void,
-): Promise<boolean> {
-  const apiKey = projectEnv["OPENAI_API_KEY"]?.trim();
-  if (session.closed) return false;
-  if (!apiKey) {
-    sendJson(socket, {
-      type: "error",
-      message:
-        "Missing OPENAI_API_KEY in Project Environment. Add OPENAI_API_KEY in Project → Environment to use OpenAI Realtime voice.",
-    });
-    return false;
-  }
-  const model = resolveVoiceModelId(
-    projectEnv["OPENAI_REALTIME_MODEL"] || config.model,
-    DEFAULT_OPENAI_REALTIME_MODEL,
-    "OPENAI_REALTIME_MODEL",
-  );
-  const upstream = new WebSocket(
-    `wss://api.openai.com/v1/realtime?model=${encodeURIComponent(model)}`,
-    {
-      headers: { Authorization: `Bearer ${apiKey}`, "OpenAI-Beta": "realtime=v1" },
-    } as unknown as string[],
-  );
+function wireUpstream(options: {
+  upstream: WebSocket;
+  socket: LiveSocket;
+  session: LiveVoiceSession;
+  onOpen: (ws: WebSocket) => void;
+  onFrame: (raw: string) => void;
+  errorMessage: string;
+  onClose: () => void;
+}): boolean {
+  const { upstream, socket, session, onOpen, onFrame, errorMessage, onClose } = options;
   session.upstream = upstream;
   upstream.onopen = () => {
-    if (session.closed) {
-      upstream.close();
-      return;
-    }
-    upstream.send(
-      JSON.stringify({
-        type: "session.update",
-        session: {
-          modalities: ["audio", "text"],
-          instructions: config.spokenPrompt,
-          voice: config.speaker.toLowerCase(),
-          input_audio_format: "pcm16",
-          output_audio_format: "pcm16",
-          input_audio_transcription: { model: "whisper-1" },
-          turn_detection: { type: "server_vad", silence_duration_ms: 350 },
-        },
-      }),
-    );
-    sendJson(socket, { type: "ready" });
+    if (session.closed) upstream.close();
+    else onOpen(upstream);
   };
-  upstream.onmessage = (ev) => {
+  upstream.onmessage = async (ev) => {
     if (session.closed) return;
     try {
-      forwardOpenAiEvent(socket, String(ev.data));
+      onFrame(await decodeWsData(ev.data));
     } catch {
       /* ignore malformed frame */
     }
   };
   upstream.onerror = () => {
-    sendJson(socket, { type: "error", message: "OpenAI Realtime connection failed." });
+    sendJson(socket, { type: "error", message: errorMessage });
     onClose();
   };
   upstream.onclose = onClose;
   return true;
 }
 
-async function connectGeminiUpstream(
+async function connectUpstream(
+  provider: VoiceProvider,
   projectEnv: Record<string, string>,
   config: { spokenPrompt: string; speaker: string; model?: string | undefined },
-  socket: ServerWebSocket<AgentVoiceLiveSocketData>,
+  socket: LiveSocket,
   session: LiveVoiceSession,
   onClose: () => void,
 ): Promise<boolean> {
+  if (session.closed) return false;
+  if (provider === "openai-realtime") {
+    const apiKey = projectEnv["OPENAI_API_KEY"]?.trim();
+    if (!apiKey) {
+      sendJson(socket, {
+        type: "error",
+        message:
+          "Missing OPENAI_API_KEY in Project Environment. Add OPENAI_API_KEY in Project → Environment to use OpenAI Realtime voice.",
+      });
+      return false;
+    }
+    const model = resolveVoiceModelId(
+      projectEnv["OPENAI_REALTIME_MODEL"] || config.model,
+      DEFAULT_OPENAI_REALTIME_MODEL,
+      "OPENAI_REALTIME_MODEL",
+    );
+    const upstream = new WebSocket(
+      `wss://api.openai.com/v1/realtime?model=${encodeURIComponent(model)}`,
+      {
+        headers: { Authorization: `Bearer ${apiKey}`, "OpenAI-Beta": "realtime=v1" },
+      } as unknown as string[],
+    );
+    return wireUpstream({
+      upstream,
+      socket,
+      session,
+      onOpen: (ws) => {
+        ws.send(
+          JSON.stringify({
+            type: "session.update",
+            session: {
+              modalities: ["audio", "text"],
+              instructions: config.spokenPrompt,
+              voice: config.speaker.toLowerCase(),
+              input_audio_format: "pcm16",
+              output_audio_format: "pcm16",
+              input_audio_transcription: { model: "whisper-1" },
+              turn_detection: { type: "server_vad", silence_duration_ms: 350 },
+            },
+          }),
+        );
+        sendJson(socket, { type: "ready" });
+      },
+      onFrame: (raw) => forwardOpenAiEvent(socket, raw),
+      errorMessage: "OpenAI Realtime connection failed.",
+      onClose,
+    });
+  }
+
   const saJson = projectEnv["GOOGLE_SERVICE_ACCOUNT_JSON"]?.trim();
   const geminiKey =
     projectEnv["GOOGLE_GENERATIVE_AI_API_KEY"]?.trim() || projectEnv["GEMINI_API_KEY"]?.trim();
-  if (session.closed) return false;
-
   let upstream: WebSocket;
   let modelPath: string;
   if (saJson) {
@@ -424,68 +402,47 @@ async function connectGeminiUpstream(
     return false;
   }
 
-  session.upstream = upstream;
-  upstream.onopen = () => {
-    if (session.closed) {
-      upstream.close();
-      return;
-    }
-    upstream.send(
-      JSON.stringify({
-        setup: {
-          model: modelPath,
-          generationConfig: {
-            responseModalities: ["AUDIO"],
-            speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: config.speaker } } },
-            thinkingConfig: { thinkingBudget: 0 },
-          },
-          systemInstruction: { parts: [{ text: config.spokenPrompt }] },
-          realtimeInputConfig: {
-            automaticActivityDetection: {
-              disabled: false,
-              endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
-              silenceDurationMs: 280,
+  return wireUpstream({
+    upstream,
+    socket,
+    session,
+    onOpen: (ws) =>
+      ws.send(
+        JSON.stringify({
+          setup: {
+            model: modelPath,
+            generationConfig: {
+              responseModalities: ["AUDIO"],
+              speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: config.speaker } } },
+              thinkingConfig: { thinkingBudget: 0 },
             },
+            systemInstruction: { parts: [{ text: config.spokenPrompt }] },
+            realtimeInputConfig: {
+              automaticActivityDetection: {
+                disabled: false,
+                endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
+                silenceDurationMs: 280,
+              },
+            },
+            inputAudioTranscription: {},
+            outputAudioTranscription: {},
           },
-          inputAudioTranscription: {},
-          outputAudioTranscription: {},
-        },
-      }),
-    );
-  };
-  upstream.onmessage = async (ev) => {
-    if (session.closed) return;
-    try {
-      forwardGeminiEvent(socket, await decodeWsData(ev.data));
-    } catch {
-      /* ignore malformed frame */
-    }
-  };
-  upstream.onerror = () => {
-    sendJson(socket, { type: "error", message: "Gemini Live connection interrupted." });
-    onClose();
-  };
-  upstream.onclose = onClose;
-  return true;
+        }),
+      ),
+    onFrame: (raw) => forwardGeminiEvent(socket, raw),
+    errorMessage: "Gemini Live connection interrupted.",
+    onClose,
+  });
 }
 
 export function createAgentVoiceLiveHandler(deps: AgentVoiceLiveDeps) {
-  const sessions = new WeakMap<ServerWebSocket<AgentVoiceLiveSocketData>, LiveVoiceSession>();
-  const activeSockets = new Set<ServerWebSocket<AgentVoiceLiveSocketData>>();
+  const sessions = new WeakMap<LiveSocket, LiveVoiceSession>();
+  const activeSockets = new Set<LiveSocket>();
 
-  function countUserSessions(userID: string): number {
-    let count = 0;
-    for (const socket of activeSockets) {
-      if (socket.data.userID === userID) count += 1;
-    }
-    return count;
-  }
+  const countUserSessions = (userID: string) =>
+    [...activeSockets].filter((s) => s.data.userID === userID).length;
 
-  function closeSession(
-    socket: ServerWebSocket<AgentVoiceLiveSocketData>,
-    reason?: string,
-    code = 1000,
-  ) {
+  function closeSession(socket: LiveSocket, reason?: string, code = 1000) {
     activeSockets.delete(socket);
     const session = sessions.get(socket);
     if (session) {
@@ -507,47 +464,13 @@ export function createAgentVoiceLiveHandler(deps: AgentVoiceLiveDeps) {
     }
   }
 
-  function bumpIdle(socket: ServerWebSocket<AgentVoiceLiveSocketData>, session: LiveVoiceSession) {
+  function bumpIdle(socket: LiveSocket, session: LiveVoiceSession) {
     session.lastActivityAt = Date.now();
     if (session.idleTimer) clearTimeout(session.idleTimer);
     session.idleTimer = setTimeout(() => closeSession(socket, "idle_timeout"), IDLE_TIMEOUT_MS);
   }
 
-  function revokeUser(userID: string) {
-    for (const socket of [...activeSockets]) {
-      if (socket.data.userID === userID) {
-        closeSession(socket, "Session access revoked", 1008);
-      }
-    }
-  }
-
-  async function sweep(
-    isAuthorized?: (data: AgentVoiceLiveSocketData) => Promise<boolean> | boolean,
-  ): Promise<void> {
-    const now = Date.now();
-    for (const socket of [...activeSockets]) {
-      if (!activeSockets.has(socket)) continue;
-      const session = sessions.get(socket);
-      if (
-        !session ||
-        session.closed ||
-        now - session.lastActivityAt >= IDLE_TIMEOUT_MS ||
-        now - session.createdAt >= MAX_SESSION_MS
-      ) {
-        closeSession(socket, "stale_session", 1000);
-        continue;
-      }
-      if (isAuthorized && !(await isAuthorized(socket.data))) {
-        if (!activeSockets.has(socket)) continue;
-        closeSession(socket, "Session access revoked", 1008);
-      }
-    }
-  }
-
-  async function bootstrapSession(
-    socket: ServerWebSocket<AgentVoiceLiveSocketData>,
-    session: LiveVoiceSession,
-  ) {
+  async function bootstrapSession(socket: LiveSocket, session: LiveVoiceSession) {
     const { projectID, agentID } = socket.data;
     const [agent] = await deps.database.db
       .select({
@@ -565,7 +488,6 @@ export function createAgentVoiceLiveHandler(deps: AgentVoiceLiveDeps) {
       closeSession(socket);
       return;
     }
-
     const provider: VoiceProvider =
       voice.provider === "openai-realtime" ? "openai-realtime" : "google-gemini-live";
     const speaker = voice.speaker?.trim() || (provider === "openai-realtime" ? "shimmer" : "Aoede");
@@ -583,22 +505,14 @@ export function createAgentVoiceLiveHandler(deps: AgentVoiceLiveDeps) {
 
     const projectEnv = await readProjectEnvMap(deps, projectID);
     if (session.closed) return;
-    const ok =
-      provider === "openai-realtime"
-        ? await connectOpenAiUpstream(
-            projectEnv,
-            { spokenPrompt, speaker, model: voice.model },
-            socket,
-            session,
-            () => closeSession(socket),
-          )
-        : await connectGeminiUpstream(
-            projectEnv,
-            { spokenPrompt, speaker, model: voice.model },
-            socket,
-            session,
-            () => closeSession(socket),
-          );
+    const ok = await connectUpstream(
+      provider,
+      projectEnv,
+      { spokenPrompt, speaker, model: voice.model },
+      socket,
+      session,
+      () => closeSession(socket),
+    );
     if (!ok) closeSession(socket);
   }
 
@@ -608,9 +522,7 @@ export function createAgentVoiceLiveHandler(deps: AgentVoiceLiveDeps) {
       projectID: string,
       agentID: string,
     ): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
-      if (!userID) {
-        return { ok: false, status: 401, error: "Authentication required." };
-      }
+      if (!userID) return { ok: false, status: 401, error: "Authentication required." };
       try {
         const authority = await deps.database.client.begin((sql) =>
           projectAccessIn(sql, userID, projectID),
@@ -654,7 +566,7 @@ export function createAgentVoiceLiveHandler(deps: AgentVoiceLiveDeps) {
       }
     },
 
-    open(socket: ServerWebSocket<AgentVoiceLiveSocketData>) {
+    open(socket: LiveSocket) {
       if (
         activeSockets.size >= MAX_AGENT_VOICE_GLOBAL_SESSIONS ||
         countUserSessions(socket.data.userID) >= MAX_AGENT_VOICE_SESSIONS_PER_USER
@@ -668,7 +580,7 @@ export function createAgentVoiceLiveHandler(deps: AgentVoiceLiveDeps) {
         return;
       }
       const now = Date.now();
-      const placeholder: LiveVoiceSession = {
+      const session: LiveVoiceSession = {
         provider: "google-gemini-live",
         agentName: "",
         language: "en-US",
@@ -677,9 +589,9 @@ export function createAgentVoiceLiveHandler(deps: AgentVoiceLiveDeps) {
         closed: false,
       };
       activeSockets.add(socket);
-      sessions.set(socket, placeholder);
-      void bootstrapSession(socket, placeholder).catch((cause) => {
-        if (placeholder.closed) return;
+      sessions.set(socket, session);
+      void bootstrapSession(socket, session).catch((cause) => {
+        if (session.closed) return;
         sendJson(socket, {
           type: "error",
           message: cause instanceof Error ? cause.message : "Unable to start live voice session.",
@@ -688,10 +600,7 @@ export function createAgentVoiceLiveHandler(deps: AgentVoiceLiveDeps) {
       });
     },
 
-    message(
-      socket: ServerWebSocket<AgentVoiceLiveSocketData>,
-      rawMessage: string | Buffer<ArrayBuffer>,
-    ) {
+    message(socket: LiveSocket, rawMessage: string | Buffer<ArrayBuffer>) {
       const session = sessions.get(socket);
       if (!session || session.closed) return;
       bumpIdle(socket, session);
@@ -711,11 +620,32 @@ export function createAgentVoiceLiveHandler(deps: AgentVoiceLiveDeps) {
       }
     },
 
-    close(socket: ServerWebSocket<AgentVoiceLiveSocketData>) {
-      closeSession(socket);
+    close: (socket: LiveSocket) => closeSession(socket),
+    revokeUser(userID: string) {
+      for (const s of [...activeSockets]) {
+        if (s.data.userID === userID) closeSession(s, "Session access revoked", 1008);
+      }
     },
-
-    revokeUser,
-    sweep,
+    async sweep(isAuthorized?: (data: AgentVoiceLiveSocketData) => Promise<boolean> | boolean) {
+      const now = Date.now();
+      for (const socket of [...activeSockets]) {
+        if (!activeSockets.has(socket)) continue;
+        const session = sessions.get(socket);
+        if (
+          !session ||
+          session.closed ||
+          now - session.lastActivityAt >= IDLE_TIMEOUT_MS ||
+          now - session.createdAt >= MAX_SESSION_MS
+        ) {
+          closeSession(socket, "stale_session", 1000);
+        } else if (
+          isAuthorized &&
+          !(await isAuthorized(socket.data)) &&
+          activeSockets.has(socket)
+        ) {
+          closeSession(socket, "Session access revoked", 1008);
+        }
+      }
+    },
   };
 }

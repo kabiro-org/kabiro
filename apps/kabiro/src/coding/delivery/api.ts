@@ -1,1 +1,5 @@
-export { currentPromotionSubquery, latestDeliveryApprovalAt } from "./controller-projection";
+export { latestDeliveryApprovalAt } from "./controller-projection";
+export {
+  registerEphemeralForgeRunner,
+  teardownEphemeralRunnerResources,
+} from "./verification";

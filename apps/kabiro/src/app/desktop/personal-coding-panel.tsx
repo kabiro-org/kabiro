@@ -1,8 +1,6 @@
-import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
-import type { Change, Ticket } from "../../coding/change/contracts";
 import type {
-  PersonalCodingDirtyFile,
   PersonalCodingPendingForm,
   PersonalCodingSessionSummary,
   PersonalCodingSpace,
@@ -13,7 +11,6 @@ import {
   type PersonalCodingFormAnswer,
   PersonalCodingQueuedStrip,
 } from "../../coding/workspace/personal-coding-form-card";
-import { VoiceInputButton } from "../../integrations/voice/client";
 import {
   cancelPersonalCodingForm,
   diffPersonalCodingFile,
@@ -26,25 +23,21 @@ import {
   stopPersonalCoding,
   undoPersonalCoding,
 } from "../../platform/server-functions/coding";
-import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
 import { createChangeEffect, createLiveQuery } from "../realtime/reads";
-import { Button } from "../ui/button";
 import { Icon } from "../ui/icon";
-import { Textarea } from "../ui/input";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
 import {
   bindComposerRequestSync,
-  COMPOSER_PRIMARY_BUTTON_CLASS,
-  COMPOSER_TEXTAREA_CLASS,
   ComposerFocusStrip,
   ComposerShell,
   createKeyedPromptQueue,
   dictateIntoTextarea,
+  UnifiedChatComposer,
 } from "./assistant-composer-shared";
 import { composerKeyDown, resizeComposer } from "./assistant-interaction";
-import type { ComposerRequest } from "./kabiro-view-models";
+import { useDesktopWorkspace } from "./kabiro-view-models";
 import { RunningTasksFooter } from "./orchestrator-chrome";
 import { ChatObjectPicker } from "./orchestrator-objects";
 import { PersonalCodingThread } from "./personal-coding-thread";
@@ -83,25 +76,13 @@ export interface PersonalCodingHeaderControls {
 }
 
 type PersonalCodingPanelProps = {
-  projectID?: string | undefined;
-  workspaceID: string | undefined;
   space?: PersonalCodingSpace | undefined;
-  focus?: StudioFocus | undefined;
-  onClearFocus?: (() => void) | undefined;
-  queuedAutoPrompt?: StudioQueuedPrompt | undefined;
-  onConsumeAutoPrompt?: (() => void) | undefined;
+  showExpandedSidebar?: boolean | undefined;
   pendingSessionAction?: PendingCodingSessionAction | undefined;
   onConsumeSessionAction?: (() => void) | undefined;
-  composerRequest?: ComposerRequest | undefined;
-  onConsumeComposerRequest?: ((nonce: number) => void) | undefined;
   onHeaderControls?: ((controls: PersonalCodingHeaderControls | undefined) => void) | undefined;
-  tickets?: readonly Ticket[] | undefined;
-  changes?: readonly Change[] | undefined;
   runningCodingSessions?: readonly PersonalCodingSessionSummary[] | undefined;
-  onOpenTicket?: ((ticketID: string) => void) | undefined;
-  onOpenThread?: ((ticketID: string) => void) | undefined;
   onOpenCodingSession?: ((space: PersonalCodingSpace, sessionId: string) => void) | undefined;
-  onWakeWorkspace?: (() => void) | undefined;
 };
 
 function errorText(cause: unknown): string {
@@ -115,14 +96,30 @@ function buildReadScope(projectID: string | undefined, workspaceID: string) {
 }
 
 type BusyAction = "idle" | "sending" | "replying" | "undoing" | "discarding" | "shipping";
-
 type QueuedCodingPrompt = StudioQueuedPrompt & { readonly id: string };
 
+const CODING_MODE_TRIGGER_CLASS = [
+  "inline-flex h-7 min-h-7 flex-none cursor-pointer items-center gap-1 rounded-xs border border-transparent bg-transparent px-2 text-xs font-medium text-ink",
+  "transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-standard",
+  "hover:border-line-subtle hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)]",
+  "data-[open]:border-line-subtle data-[open]:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)]",
+  "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus",
+  "[&_svg]:size-3 [&_svg]:text-ink-faint",
+].join(" ");
+
 export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
+  const desktop = useDesktopWorkspace();
+  const { signals, board, studio } = desktop.core;
+  const { workspaceActions } = desktop.controllers;
+  const { composerRequests, spaceActions } = desktop.commands;
+
+  const projectID = () => signals.selectedProjectID();
+  const effectiveWorkspaceID = () => desktop.derived.personalWorkspaceID();
   const space = (): PersonalCodingSpace => props.space ?? "ide";
-  const effectiveWorkspaceID = () => props.workspaceID;
+  const focus = () => studio.activeStudioFocus();
+
   const [selectedSessionId, setSelectedSessionId] = createSignal<string | undefined>(undefined);
-  const [mode, setMode] = createSignal<"build" | "plan">("build");
+  const [mode, setMode] = createSignal<CodingComposerMode>("build");
   const [draftsByScope, setDraftsByScope] = createSignal<Record<string, string>>({});
   const draftScopeKey = () => `${effectiveWorkspaceID() ?? "none"}:${space()}`;
   const draft = () => draftsByScope()[draftScopeKey()] ?? "";
@@ -149,12 +146,9 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     return { space: space(), ...(sessionId ? { sessionId } : {}) };
   };
 
-  createChangeEffect(
-    () => props.projectID,
-    () => {
-      autoWakeCount = 0;
-    },
-  );
+  createChangeEffect(projectID, () => {
+    autoWakeCount = 0;
+  });
 
   createChangeEffect(
     () => [effectiveWorkspaceID(), space()] as const,
@@ -190,15 +184,13 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     },
     staleCacheKey: ({ workspaceID, space: currentSpace }) =>
       `personal-coding:${workspaceID}:${currentSpace}`,
-    readSource: ({ workspaceID }) => buildReadScope(props.projectID, workspaceID),
+    readSource: ({ workspaceID }) => buildReadScope(projectID(), workspaceID),
     fetch: ({ workspaceID, space: currentSpace }, signal) => {
       const sessionId = untrack(selectedSessionId);
-      return serverCall(
-        getPersonalCodingView({
-          data: [workspaceID, { space: currentSpace, ...(sessionId ? { sessionId } : {}) }],
-          ...(signal ? { signal } : {}),
-        }),
-      );
+      return getPersonalCodingView({
+        data: [workspaceID, { space: currentSpace, ...(sessionId ? { sessionId } : {}) }],
+        ...(signal ? { signal } : {}),
+      });
     },
     fallbackError: "",
     formatError: errorText,
@@ -262,7 +254,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
         };
         applyFreshView(
           workspaceID,
-          await serverCall(sendPersonalCodingPrompt({ data: [workspaceID, payload] })),
+          await sendPersonalCodingPrompt({ data: [workspaceID, payload] }),
         );
       },
       onFailure,
@@ -277,9 +269,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const stop = () =>
     withWorkspace(undefined, (workspaceID) =>
       runAction(async () => {
-        viewQuery.mutate(
-          await serverCall(stopPersonalCoding({ data: [workspaceID, sessionOptions()] })),
-        );
+        viewQuery.mutate(await stopPersonalCoding({ data: [workspaceID, sessionOptions()] }));
       }),
     );
 
@@ -288,9 +278,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
       runAction(async () => {
         setShippedResult(null);
         setQueueDrainPaused(false);
-        const next = await serverCall(
-          resetPersonalCoding({ data: [workspaceID, { space: space() }] }),
-        );
+        const next = await resetPersonalCoding({ data: [workspaceID, { space: space() }] });
         viewQuery.mutate(next);
         setFreshScopeKey(`${workspaceID}:${space()}`);
         setSelectedSessionId(next.sessionId ?? undefined);
@@ -300,9 +288,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const undoLast = () =>
     withWorkspace(false, (workspaceID) =>
       runMutating("undoing", async () => {
-        viewQuery.mutate(
-          await serverCall(undoPersonalCoding({ data: [workspaceID, sessionOptions()] })),
-        );
+        viewQuery.mutate(await undoPersonalCoding({ data: [workspaceID, sessionOptions()] }));
         setActiveDiff(null);
       }),
     );
@@ -310,9 +296,9 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const discard = (path?: string) =>
     withWorkspace(false, (workspaceID) =>
       runMutating("discarding", async () => {
-        const next = await serverCall(
-          discardPersonalCoding({ data: [workspaceID, path ?? null, sessionOptions()] }),
-        );
+        const next = await discardPersonalCoding({
+          data: [workspaceID, path ?? null, sessionOptions()],
+        });
         viewQuery.mutate(next);
         if (!path || activeDiff()?.path === path) setActiveDiff(null);
         if ((next.dirtyFiles?.length ?? 0) === 0) setDiffOpen(false);
@@ -326,7 +312,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     setDiffLoading(true);
     try {
       await runAction(async () => {
-        setActiveDiff(await serverCall(diffPersonalCodingFile({ data: [workspaceID, path] })));
+        setActiveDiff(await diffPersonalCodingFile({ data: [workspaceID, path] }));
       });
     } finally {
       setDiffLoading(false);
@@ -338,11 +324,9 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
       if ((view()?.dirtyFiles.length ?? 0) === 0) return Promise.resolve(false);
       return runMutating("shipping", async () => {
         const title = view()?.sessionTitle;
-        const res = await serverCall(
-          shipPersonalCoding({
-            data: [workspaceID, { space: space(), ...(title ? { title } : {}) }],
-          }),
-        );
+        const res = await shipPersonalCoding({
+          data: [workspaceID, { space: space(), ...(title ? { title } : {}) }],
+        });
         setShippedResult({ ticketId: res.ticketId, branch: res.branch });
         setDiffOpen(false);
         setActiveDiff(null);
@@ -357,31 +341,24 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
 
   const replyForm = (form: PersonalCodingPendingForm, answer: PersonalCodingFormAnswer) =>
     submitForm((workspaceID) =>
-      serverCall(
-        replyPersonalCodingForm({
-          data: [
-            workspaceID,
-            { space: space(), sessionId: form.sessionId, formID: form.id, answer },
-          ],
-        }),
-      ),
+      replyPersonalCodingForm({
+        data: [workspaceID, { space: space(), sessionId: form.sessionId, formID: form.id, answer }],
+      }),
     );
 
   const cancelForm = (form: PersonalCodingPendingForm, message?: string) =>
     submitForm((workspaceID) =>
-      serverCall(
-        cancelPersonalCodingForm({
-          data: [
-            workspaceID,
-            {
-              space: space(),
-              sessionId: form.sessionId,
-              formID: form.id,
-              ...(message ? { message } : {}),
-            },
-          ],
-        }),
-      ),
+      cancelPersonalCodingForm({
+        data: [
+          workspaceID,
+          {
+            space: space(),
+            sessionId: form.sessionId,
+            formID: form.id,
+            ...(message ? { message } : {}),
+          },
+        ],
+      }),
     );
 
   const isWorking = () => view()?.state === "working" || busyAction() === "sending";
@@ -429,16 +406,14 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
 
   const promptQueue = createKeyedPromptQueue<QueuedCodingPrompt>({
     key: queueKey,
+    mode: "one",
     canDrain: () => canDispatchLive() && !queueDrainPaused(),
-    onDrain: (key, _items, restore) => {
-      const [next] = promptQueue.take(1, key);
-      if (!next) return;
+    send: ([next]) => {
+      if (!next) return Promise.resolve(true);
       setMode(next.mode);
-      void sendPromptNow(next, () => {
-        setQueueDrainPaused(true);
-        restore([next]);
-      });
+      return sendPromptNow(next);
     },
+    onSendFailure: () => setQueueDrainPaused(true),
   });
 
   const removeQueuedPrompt = (id: string) => {
@@ -488,7 +463,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     (wsID) => {
       if (!wsID || autoWakeCount >= 2) return;
       autoWakeCount += 1;
-      props.onWakeWorkspace?.();
+      studio.wakePersonalWorkspace();
     },
   );
 
@@ -508,19 +483,16 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     },
   );
 
-  createChangeEffect(
-    () => props.queuedAutoPrompt,
-    (incoming) => {
-      if (!incoming) return;
-      props.onConsumeAutoPrompt?.();
-      setMode(incoming.mode);
-      void dispatchOrQueue(incoming);
-    },
-  );
+  createChangeEffect(studio.studioQueuedPrompt, (incoming) => {
+    if (!incoming) return;
+    studio.setStudioQueuedPrompt(undefined);
+    setMode(incoming.mode);
+    void dispatchOrQueue(incoming);
+  });
 
   bindComposerRequestSync({
-    request: () => props.composerRequest,
-    consume: (nonce) => props.onConsumeComposerRequest?.(nonce),
+    request: composerRequests.composerRequest,
+    consume: composerRequests.consumeComposerRequest,
     textarea: textareaElement,
     onApplyText: (nextText, request, textarea) => {
       if (request.replace || !untrack(draft).trim()) {
@@ -542,39 +514,43 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
       textareaRef.value = "";
       resizeComposer(textareaRef);
     }
+    const currentFocus = focus();
     await dispatchOrQueue(
-      { text, mode: mode(), ...(props.focus ? { focus: props.focus } : {}) },
+      { text, mode: mode(), ...(currentFocus ? { focus: currentFocus } : {}) },
       true,
       forceQueue,
     );
   }
 
-  props.onHeaderControls?.({
-    space,
-    sessions,
-    activeSessionId: () => view()?.sessionId,
-    sessionTitle: () => view()?.sessionTitle,
-    branch: () => view()?.branch,
-    activeToolLabel,
-    sessionFailed: () => view()?.state === "failed",
-    lastError: error,
-    isWorking,
-    isAvailable,
-    workspaceReady: () => Boolean(effectiveWorkspaceID()),
-    onSelectSession: (id) => {
-      setSelectedSessionId(id);
-      setActionError("");
-      setQueueDrainPaused(false);
-      void viewQuery.reload();
-    },
-    onNewSession: () => void newSession(),
+  onSettled(() => {
+    props.onHeaderControls?.({
+      space,
+      sessions,
+      activeSessionId: () => view()?.sessionId,
+      sessionTitle: () => view()?.sessionTitle,
+      branch: () => view()?.branch,
+      activeToolLabel,
+      sessionFailed: () => view()?.state === "failed",
+      lastError: error,
+      isWorking,
+      isAvailable,
+      workspaceReady: () => Boolean(effectiveWorkspaceID()),
+      onSelectSession: (id) => {
+        setSelectedSessionId(id);
+        setActionError("");
+        setQueueDrainPaused(false);
+        void viewQuery.reload();
+      },
+      onNewSession: () => void newSession(),
+    });
+    return () => props.onHeaderControls?.(undefined);
   });
-  onCleanup(() => props.onHeaderControls?.(undefined));
 
   const showChangeReceipt = createMemo(
     () => !isWorking() && !pendingForm() && dirtyFiles().length > 0,
   );
   const composerError = () => (view()?.state === "failed" ? "" : error());
+  const modeLabel = () => (mode() === "plan" ? t("desktop.codingModePlan") : t("common.build"));
 
   return (
     <div class="chat-unified-shell flex flex-col flex-1 min-h-0 h-full overflow-hidden">
@@ -590,318 +566,202 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
         formSubmitting={busyAction() === "replying"}
         onReplyForm={(form, answer) => void replyForm(form, answer)}
         onCancelForm={(form, message) => void cancelForm(form, message)}
-        onOpenTicket={props.onOpenTicket}
+        onOpenTicket={(ticketID) => workspaceActions.selectTicket(ticketID)}
       />
 
-      <PersonalCodingComposer
-        projectID={props.projectID}
-        space={space()}
-        mode={mode()}
-        onSelectMode={setMode}
-        draft={draft()}
-        error={composerError()}
-        isAvailable={isAvailable()}
-        isWorking={isWorking()}
-        queuedPrompts={promptQueue.items()}
-        queuePaused={queueDrainPaused()}
-        showChangeReceipt={showChangeReceipt()}
-        focus={props.focus}
-        onClearFocus={props.onClearFocus}
-        dirtyFiles={dirtyFiles()}
-        canUndoLast={Boolean(view()?.canUndoLast)}
-        diffOpen={diffOpen()}
-        activeDiff={activeDiff()}
-        diffLoading={diffLoading()}
-        actionBusy={busyAction() !== "idle"}
-        shipping={busyAction() === "shipping"}
-        tickets={props.tickets ?? []}
-        changes={props.changes ?? []}
-        runningCodingSessions={props.runningCodingSessions}
-        activeSessionId={view()?.sessionId}
-        textareaRef={(el) => {
-          textareaRef = el;
-          setTextareaElement(el);
-        }}
-        onDraftInput={setDraft}
-        onSubmit={(e) => void submit(e, false)}
-        onQueueSubmit={() => void submit(undefined, true)}
-        onStop={() => void stop()}
-        onRetryQueue={() => setQueueDrainPaused(false)}
-        onRemoveQueued={removeQueuedPrompt}
-        onToggleDiff={() => setDiffOpen((v) => !v)}
-        onUndoLast={() => void undoLast()}
-        onDiscard={(path) => void discard(path)}
-        onOpenFileDiff={(path) => void openFileDiff(path)}
-        onShipToReview={() => void shipToReview()}
-        onOpenThread={props.onOpenThread}
-        onOpenCodingSession={props.onOpenCodingSession}
-      />
-    </div>
-  );
-}
+      <ComposerShell>
+        <Show when={composerError()}>
+          {(msg) => (
+            <p class="m-0 border-b border-line-danger bg-danger-surface px-3 py-1.5 text-xs text-danger">
+              {msg()}
+            </p>
+          )}
+        </Show>
 
-const CODING_MODE_TRIGGER_CLASS = [
-  "inline-flex h-7 min-h-7 flex-none cursor-pointer items-center gap-1 rounded-xs border border-transparent bg-transparent px-2 text-xs font-medium text-ink",
-  "transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-standard",
-  "hover:border-line-subtle hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)]",
-  "data-[open]:border-line-subtle data-[open]:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)]",
-  "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus",
-  "[&_svg]:size-3 [&_svg]:text-ink-faint",
-].join(" ");
-
-function PersonalCodingComposer(props: {
-  projectID?: string | undefined;
-  space: PersonalCodingSpace;
-  mode: CodingComposerMode;
-  onSelectMode: (mode: CodingComposerMode) => void;
-  draft: string;
-  error: string;
-  isAvailable: boolean;
-  isWorking: boolean;
-  queuedPrompts: readonly QueuedCodingPrompt[];
-  queuePaused: boolean;
-  showChangeReceipt: boolean;
-  focus?: StudioFocus | undefined;
-  onClearFocus?: (() => void) | undefined;
-  dirtyFiles: readonly PersonalCodingDirtyFile[];
-  canUndoLast: boolean;
-  diffOpen: boolean;
-  activeDiff: { path: string; diff: string } | null;
-  diffLoading: boolean;
-  actionBusy: boolean;
-  shipping: boolean;
-  tickets: readonly Ticket[];
-  changes: readonly Change[];
-  runningCodingSessions?: readonly PersonalCodingSessionSummary[] | undefined;
-  activeSessionId?: string | null | undefined;
-  textareaRef: (el: HTMLTextAreaElement) => void;
-  onDraftInput: (value: string) => void;
-  onSubmit: (event?: Event) => void;
-  onQueueSubmit: () => void;
-  onStop: () => void;
-  onRetryQueue: () => void;
-  onRemoveQueued: (id: string) => void;
-  onToggleDiff: () => void;
-  onUndoLast: () => void;
-  onDiscard: (path?: string) => void;
-  onOpenFileDiff: (path: string) => void;
-  onShipToReview: () => void;
-  onOpenThread?: ((ticketID: string) => void) | undefined;
-  onOpenCodingSession?: ((space: PersonalCodingSpace, sessionId: string) => void) | undefined;
-}) {
-  let composerElement: HTMLTextAreaElement | undefined;
-  const modeLabel = () => (props.mode === "plan" ? t("desktop.codingModePlan") : t("common.build"));
-
-  return (
-    <ComposerShell>
-      <Show when={props.error}>
-        {(msg) => (
-          <p class="m-0 border-b border-line-danger bg-danger-surface px-3 py-1.5 text-xs text-danger">
-            {msg()}
-          </p>
-        )}
-      </Show>
-
-      <Show when={props.showChangeReceipt}>
-        <PersonalCodingChangeReceipt
-          dirtyFiles={props.dirtyFiles}
-          inlineDiff={props.space !== "ide"}
-          canUndoLast={props.canUndoLast}
-          diffOpen={props.space !== "ide" && props.diffOpen}
-          activeDiff={props.activeDiff}
-          diffLoading={props.diffLoading}
-          actionBusy={props.actionBusy}
-          shipping={props.shipping}
-          onToggleDiff={props.onToggleDiff}
-          onUndoLast={props.onUndoLast}
-          onDiscard={props.onDiscard}
-          onOpenFileDiff={props.onOpenFileDiff}
-          onShipToReview={props.onShipToReview}
-        />
-      </Show>
-
-      <Show when={props.queuedPrompts.length > 0}>
-        <PersonalCodingQueuedStrip
-          items={props.queuedPrompts}
-          isAvailable={props.isAvailable}
-          paused={props.queuePaused}
-          onRetry={props.onRetryQueue}
-          onRemove={props.onRemoveQueued}
-        />
-      </Show>
-
-      <ComposerFocusStrip focus={props.focus} onClear={props.onClearFocus} />
-
-      <form class="flex flex-col" onSubmit={(e) => props.onSubmit(e)}>
-        <div class="px-3 pt-2 pb-1">
-          <Textarea
-            ref={(el) => {
-              composerElement = el;
-              props.textareaRef(el);
-            }}
-            name="message"
-            rows={1}
-            class={`${COMPOSER_TEXTAREA_CLASS} text-sm`}
-            placeholder={
-              props.isWorking
-                ? t("desktop.steerPlaceholder")
-                : t(
-                    props.mode === "plan"
-                      ? "desktop.codingPlanPlaceholder"
-                      : "desktop.codingBuildPlaceholder",
-                    { space: spaceLabelFor(props.space) },
-                  )
-            }
-            value={props.draft}
-            onValueChange={(value) => {
-              props.onDraftInput(value);
-              if (composerElement) resizeComposer(composerElement);
-            }}
-            onKeyDown={(e) => {
-              if (isCodingModeShortcut(e)) {
-                e.preventDefault();
-                props.onSelectMode(toggleCodingMode(props.mode));
-                return;
-              }
-              if (
-                e.key === "Enter" &&
-                e.altKey &&
-                !e.shiftKey &&
-                !e.metaKey &&
-                !e.ctrlKey &&
-                !e.isComposing &&
-                e.keyCode !== 229 &&
-                props.isWorking
-              ) {
-                e.preventDefault();
-                props.onQueueSubmit();
-                return;
-              }
-              composerKeyDown(e);
-            }}
+        <Show when={showChangeReceipt()}>
+          <PersonalCodingChangeReceipt
+            dirtyFiles={dirtyFiles()}
+            inlineDiff={space() !== "ide"}
+            canUndoLast={Boolean(view()?.canUndoLast)}
+            diffOpen={space() !== "ide" && diffOpen()}
+            activeDiff={activeDiff()}
+            diffLoading={diffLoading()}
+            actionBusy={busyAction() !== "idle"}
+            shipping={busyAction() === "shipping"}
+            onToggleDiff={() => setDiffOpen((v) => !v)}
+            onUndoLast={() => void undoLast()}
+            onDiscard={(path) => void discard(path)}
+            onOpenFileDiff={(path) => void openFileDiff(path)}
+            onShipToReview={() => void shipToReview()}
           />
-          <ChatObjectPicker tickets={props.tickets} />
-        </div>
-        <div class="flex items-center justify-between gap-2 px-2.5 pb-2 pt-0.5 min-w-0">
-          <div class="flex items-center gap-1.5 min-w-0">
-            <Menu>
-              <MenuTrigger
-                type="button"
-                class={CODING_MODE_TRIGGER_CLASS}
-                aria-label={t("desktop.codingMode")}
-                data-tip={t("desktop.codingModeShiftTabTip")}
-                data-tip-speed="quick"
-              >
-                <span>{modeLabel()}</span>
-                <Icon name="chevron" />
-              </MenuTrigger>
-              <MenuContent
-                side="top"
-                align="start"
-                sideOffset={6}
-                class="w-56"
-                aria-label={t("desktop.codingMode")}
-              >
-                <For each={["build", "plan"] as const}>
-                  {(option) => (
-                    <MenuItem
-                      value={option}
-                      class="items-start justify-between gap-2 py-1.5"
-                      onSelect={() => {
-                        if (option !== props.mode) props.onSelectMode(option);
-                      }}
-                    >
-                      <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span class="text-xs font-medium leading-tight text-ink">
-                          {t(option === "build" ? "common.build" : "desktop.codingModePlan")}
+        </Show>
+
+        <Show when={promptQueue.items().length > 0}>
+          <PersonalCodingQueuedStrip
+            items={promptQueue.items()}
+            isAvailable={isAvailable()}
+            paused={queueDrainPaused()}
+            onRetry={() => setQueueDrainPaused(false)}
+            onRemove={removeQueuedPrompt}
+          />
+        </Show>
+
+        <ComposerFocusStrip
+          focus={focus()}
+          onClear={() => studio.setActiveStudioFocus(undefined)}
+        />
+
+        <UnifiedChatComposer
+          layout="stacked"
+          onSubmit={(e) => void submit(e, false)}
+          textareaClass="text-sm"
+          textareaRef={(el) => {
+            textareaRef = el;
+            setTextareaElement(el);
+          }}
+          value={draft()}
+          onValueChange={setDraft}
+          ariaLabel={t("desktop.messageConversationAria")}
+          placeholder={
+            isWorking()
+              ? t("desktop.steerPlaceholder")
+              : t(
+                  mode() === "plan"
+                    ? "desktop.codingPlanPlaceholder"
+                    : "desktop.codingBuildPlaceholder",
+                  { space: spaceLabelFor(space()) },
+                )
+          }
+          onKeyDown={(e) => {
+            if (isCodingModeShortcut(e)) {
+              e.preventDefault();
+              setMode(toggleCodingMode(mode()));
+              return;
+            }
+            if (
+              e.key === "Enter" &&
+              e.altKey &&
+              !e.shiftKey &&
+              !e.metaKey &&
+              !e.ctrlKey &&
+              !e.isComposing &&
+              e.keyCode !== 229 &&
+              isWorking()
+            ) {
+              e.preventDefault();
+              void submit(undefined, true);
+              return;
+            }
+            composerKeyDown(e);
+          }}
+          afterTextarea={<ChatObjectPicker tickets={board.ticketList()} />}
+          toolbarStart={
+            <>
+              <Menu>
+                <MenuTrigger
+                  type="button"
+                  class={CODING_MODE_TRIGGER_CLASS}
+                  aria-label={t("desktop.codingMode")}
+                  data-tip={t("desktop.codingModeShiftTabTip")}
+                  data-tip-speed="quick"
+                >
+                  <span>{modeLabel()}</span>
+                  <Icon name="chevron" />
+                </MenuTrigger>
+                <MenuContent
+                  side="top"
+                  align="start"
+                  sideOffset={6}
+                  class="w-56"
+                  aria-label={t("desktop.codingMode")}
+                >
+                  <For each={["build", "plan"] as const}>
+                    {(option) => (
+                      <MenuItem
+                        value={option}
+                        class="items-start justify-between gap-2 py-1.5"
+                        onSelect={() => {
+                          if (option !== mode()) setMode(option);
+                        }}
+                      >
+                        <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span class="text-xs font-medium leading-tight text-ink">
+                            {t(option === "build" ? "common.build" : "desktop.codingModePlan")}
+                          </span>
+                          <span class="text-[11px] font-normal leading-tight text-ink-faint">
+                            {t(
+                              option === "build"
+                                ? "desktop.codingModeBuildHint"
+                                : "desktop.codingModePlanHint",
+                            )}
+                          </span>
                         </span>
-                        <span class="text-[11px] font-normal leading-tight text-ink-faint">
-                          {t(
-                            option === "build"
-                              ? "desktop.codingModeBuildHint"
-                              : "desktop.codingModePlanHint",
-                          )}
-                        </span>
-                      </span>
-                      <Show when={props.mode === option}>
-                        <span
-                          class="mt-0.5 inline-grid flex-none place-items-center text-river-deep [&_svg]:size-3.5"
-                          aria-hidden="true"
-                        >
-                          <Icon name="check" />
-                        </span>
-                      </Show>
-                    </MenuItem>
-                  )}
-                </For>
-              </MenuContent>
-            </Menu>
-            <Show when={!props.isAvailable}>
-              <span class="min-w-0 truncate font-sans text-[11px] text-ink-faint">
-                {t("desktop.workspaceWaking")}
-              </span>
-            </Show>
-          </div>
-          <div class="composer-actions flex flex-none items-center gap-1.5">
-            <VoiceInputButton
-              compact
-              onTranscript={(transcript) =>
-                dictateIntoTextarea(composerElement, transcript, {
-                  fallback: props.draft,
-                  onValue: props.onDraftInput,
-                })
-              }
-            />
-            <Show when={props.isWorking}>
-              <Button
-                variant="quiet"
-                size="xs"
-                class="h-7 min-h-7 max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11 flex-none rounded-pill px-2 text-ink-muted hover:border-line-danger hover:text-danger [&_svg]:size-3"
-                aria-label={t("common.stop")}
-                data-tip={t("common.stop")}
-                onClick={() => props.onStop()}
-              >
-                <Icon name="stop" />
-              </Button>
-            </Show>
-            <Show when={props.isWorking && props.draft.trim().length > 0}>
+                        <Show when={mode() === option}>
+                          <span
+                            class="mt-0.5 inline-grid flex-none place-items-center text-river-deep [&_svg]:size-3.5"
+                            aria-hidden="true"
+                          >
+                            <Icon name="check" />
+                          </span>
+                        </Show>
+                      </MenuItem>
+                    )}
+                  </For>
+                </MenuContent>
+              </Menu>
+              <Show when={!isAvailable()}>
+                <span class="min-w-0 truncate font-sans text-[11px] text-ink-faint">
+                  {t("desktop.workspaceWaking")}
+                </span>
+              </Show>
+            </>
+          }
+          onTranscript={(transcript) =>
+            dictateIntoTextarea(textareaRef, transcript, {
+              fallback: draft(),
+              onValue: setDraft,
+            })
+          }
+          showStop={isWorking()}
+          stopClass="h-7 min-h-7 flex-none rounded-pill px-2 bg-transparent"
+          stopAriaLabel={t("common.stop")}
+          onStop={() => void stop()}
+          extraActions={
+            <Show when={isWorking() && draft().trim().length > 0}>
               <button
                 type="button"
                 class="inline-flex h-7 max-[760px]:min-h-11 pointer-coarse:min-h-11 items-center justify-center rounded-pill border border-line-subtle bg-transparent px-2 text-[11px] font-medium text-ink-muted cursor-pointer transition-colors hover:border-line-accent hover:bg-accent/60 hover:text-river-deep"
                 aria-label={t("desktop.queueMessageAria")}
                 data-tip={t("desktop.queueAfterTurnTip")}
                 data-tip-speed="quick"
-                onClick={() => props.onQueueSubmit()}
+                onClick={() => void submit(undefined, true)}
               >
                 {t("desktop.queueShort")}
               </button>
             </Show>
-            <button
-              type="submit"
-              class={COMPOSER_PRIMARY_BUTTON_CLASS}
-              disabled={!props.draft.trim()}
-              aria-label={props.isWorking ? t("desktop.steerMessageAria") : t("common.send")}
-              data-tip={props.isWorking ? t("desktop.steerMessageTip") : t("desktop.sendMessage")}
-              data-tip-kbd="Enter"
-            >
-              <Icon name="send" />
-              <span class="sr-only">
-                {props.isWorking ? t("desktop.steerMessageAria") : t("common.send")}
-              </span>
-            </button>
-          </div>
-        </div>
-      </form>
-      <RunningTasksFooter
-        projectID={props.projectID}
-        changes={props.changes}
-        tickets={props.tickets}
-        codingSessions={props.runningCodingSessions}
-        excludeCodingSessionId={props.activeSessionId ?? undefined}
-        variant="chat"
-        onOpenThread={(ticketID) => props.onOpenThread?.(ticketID)}
-        onOpenCodingSession={props.onOpenCodingSession}
-      />
-    </ComposerShell>
+          }
+          submitDisabled={!draft().trim()}
+          submitAriaLabel={isWorking() ? t("desktop.steerMessageAria") : t("common.send")}
+          submitTip={isWorking() ? t("desktop.steerMessageTip") : t("desktop.sendMessage")}
+          submitTipKbd="Enter"
+        />
+
+        <RunningTasksFooter
+          projectID={projectID()}
+          changes={signals.changes()}
+          tickets={board.ticketList()}
+          codingSessions={props.runningCodingSessions}
+          excludeCodingSessionId={view()?.sessionId ?? undefined}
+          variant="chat"
+          onOpenThread={(ticketID) =>
+            void spaceActions.selectChatTarget(
+              { kind: "ticket", ticketID },
+              { openDock: !props.showExpandedSidebar },
+            )
+          }
+          onOpenCodingSession={props.onOpenCodingSession}
+        />
+      </ComposerShell>
+    </div>
   );
 }

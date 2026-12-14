@@ -219,12 +219,15 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string,
 			}
 			readErrors := make(chan error, 1)
 			go func() { readErrors <- runtime.readLoop(ctx, ctrl) }()
-			select {
-			case <-ctx.Done():
+			detach := func() {
 				procs.Connect(nil)
 				runtime.setControl(nil)
 				runtime.disconnectStreams()
-				ctrl.Close()
+				_ = ctrl.Close()
+			}
+			select {
+			case <-ctx.Done():
+				detach()
 				return nil
 			case err := <-procs.Fatal():
 				procs.Connect(nil)
@@ -233,10 +236,7 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string,
 				return fail(err)
 			case err := <-readErrors:
 				_ = err
-				procs.Connect(nil)
-				runtime.setControl(nil)
-				runtime.disconnectStreams()
-				_ = ctrl.Close()
+				detach()
 			}
 		}
 		select {

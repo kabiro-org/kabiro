@@ -158,13 +158,9 @@ export function createWikiSourceUpdates(options: {
     ) => { next: KnowledgeSourceUpdateRecord; result: T } | { skip: true; result: T },
   ): Promise<T | undefined> {
     return mutateProjectKnowledgeState(options.database, projectID, (state) => {
-      const currentEntry = state.sourceUpdates.at(-1);
-      const outcome = mutate(currentEntry);
+      const outcome = mutate(state.sourceUpdates.at(-1));
       if ("skip" in outcome) return outcome;
-      const sourceUpdates = currentEntry
-        ? [...state.sourceUpdates.slice(0, -1), outcome.next]
-        : [outcome.next];
-      return { state: { ...state, sourceUpdates }, result: outcome.result };
+      return { state: { ...state, sourceUpdates: [outcome.next] }, result: outcome.result };
     });
   }
   function ensure(projectID: string) {

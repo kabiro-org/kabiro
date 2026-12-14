@@ -69,22 +69,6 @@ export function isUnreachable(cause: unknown) {
   );
 }
 
-/**
- * Repeats a call while the server is only unreachable. Other failures and an outage that outlasts
- * `limitMs` surface unchanged, so a brief network loss never reaches the person using Kabiro.
- */
-export async function untilReachable<T>(call: () => Promise<T>, limitMs = 60_000, waitMs = 2_000) {
-  const started = performance.now();
-  for (;;) {
-    try {
-      return await call();
-    } catch (cause) {
-      if (!isUnreachable(cause) || performance.now() - started > limitMs) throw cause;
-      await new Promise((resolve) => setTimeout(resolve, waitMs));
-    }
-  }
-}
-
 export const genericFailure = "Kabiro could not complete that action. Try again.";
 export const sessionExpiredMessage =
   "Your session expired. Reload to sign in again—your drafts are saved.";

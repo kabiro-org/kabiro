@@ -11,9 +11,9 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { DevelopmentWorkspaceKind } from "#domain/workspace";
 import { authUser } from "./auth";
 import { change } from "./delivery";
-import type { WorkspaceKind } from "./enums";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { runtimeAttempt } from "./runtime";
@@ -24,7 +24,7 @@ export const developmentWorkspace = kabiroSchema.table(
   {
     id: uuid("id").primaryKey().notNull(),
     projectId: uuid("project_id").notNull(),
-    kind: text("kind").$type<WorkspaceKind>().notNull(),
+    kind: text("kind").$type<DevelopmentWorkspaceKind>().notNull(),
     ownerUserId: uuid("owner_user_id"),
     ticketId: uuid("ticket_id"),
     changeId: uuid("change_id"),

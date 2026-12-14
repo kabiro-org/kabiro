@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js";
+import { createMemo, createSignal, Show, untrack } from "solid-js";
 import type { MCPDefinition, MCPLibraryView } from "#domain/skills-and-mcp";
 import { t } from "../../app/i18n/client";
 import {
@@ -9,10 +9,9 @@ import {
 } from "../../app/realtime/reads";
 import { SettingsScopeBarSkeleton } from "../../app/ui/settings-controls";
 import { getMCPLibrary } from "../../platform/server-functions/integrations";
-import { serverCall } from "../../platform/server-functions/result";
 import { createSettingsAction } from "../../shared/settings-action";
 import { createMCPLibraryCommands } from "./library-commands";
-import { MCPLibraryDetail } from "./library-detail";
+import { MCPLibraryDetail, type MCPLibraryDetailActions } from "./library-detail";
 import { MCPLibraryEditor } from "./library-editor";
 import {
   MCPLibraryFeedback,
@@ -44,39 +43,24 @@ export function MCPLibrary(props: {
   const activeScope = createMemo<string | null | undefined>(() =>
     props.active === false ? undefined : (props.projectId ?? null),
   );
-  const navigation = createMCPNavigation(() => props.monitoringSetup?.id);
-  const {
-    query,
-    setQuery,
-    owner,
-    setOwner,
-    workType,
-    setWorkType,
-    filters,
-    setFilters,
-    scope,
-    setScope,
-    selected,
-    setSelected,
-    setEditor,
-  } = navigation;
+  const nav = createMCPNavigation(() => props.monitoringSetup?.id);
   const [draftState, setDraftState] = createSignal<MCPDraftState>(null);
   const action = createSettingsAction({ fallbackError: "The MCP action failed. Try again." });
   const [detail, setDetail] = createSignal(initialMCPDetailState());
 
   let lastSyncedView: MCPLibraryView | undefined;
   function syncLoadedView(result: MCPLibraryView) {
-    const selectedId = untrack(selected);
+    const selectedId = untrack(nav.selected);
     const previousEntry = lastSyncedView?.entries.find((item) => item.id === selectedId);
     const nextEntry = result.entries.find((item) => item.id === selectedId);
     lastSyncedView = result;
     setDetail((prev) => syncMCPDetailAfterLoad(prev, previousEntry, nextEntry));
-    const currentScope = untrack(scope);
+    const currentScope = untrack(nav.scope);
     if (
       (currentScope === "system" && !result.canManageSystem) ||
       (currentScope === "project" && !result.canManageProject)
     ) {
-      setScope("personal");
+      nav.setScope("personal");
     }
   }
 
@@ -88,11 +72,7 @@ export function MCPLibrary(props: {
       return { projectId: resourceId, scope: "sources", resourceId };
     },
     fetch: (projectId, signal) =>
-      serverCall(
-        projectId
-          ? getMCPLibrary({ data: [projectId], ...(signal ? { signal } : {}) })
-          : getMCPLibrary({ data: [], ...(signal ? { signal } : {}) }),
-      ),
+      getMCPLibrary({ data: projectId ? [projectId] : [], ...(signal ? { signal } : {}) }),
     fallbackError: "Could not load connections.",
     staleCacheKey: (projectId) => `mcp:library:${projectId ?? "system"}`,
     shouldRefresh: () => !untrack(() => action.busy() || Boolean(action.error())),
@@ -102,11 +82,8 @@ export function MCPLibrary(props: {
   lastSyncedView = untrack(view);
 
   const draft = () => draftState()?.draft;
-  const editor = () => navigation.editor() && Boolean(draft());
-  const busy = action.busy;
-  const loading = libraryQuery.loading;
-  const readError = libraryQuery.error;
-  const activeFilters = () => (owner() !== "all" ? 1 : 0) + (workType() !== "all" ? 1 : 0);
+  const editor = () => nav.editor() && Boolean(draft());
+  const activeFilters = () => (nav.owner() !== "all" ? 1 : 0) + (nav.workType() !== "all" ? 1 : 0);
   const setupHere = () => Boolean(props.monitoringSetup?.projectId === props.projectId);
   const setupBlocked = () =>
     Boolean(props.monitoringSetup && (!setupHere() || !view()?.canManageProject));
@@ -114,15 +91,16 @@ export function MCPLibrary(props: {
     const current = draft();
     return current?.scope === "project" && current.projectId === props.monitoringSetup?.projectId;
   };
-  const entry = () => view()?.entries.find((item) => item.id === selected());
-  const entries = () =>
+  const entry = createMemo(() => view()?.entries.find((item) => item.id === nav.selected()));
+  const entries = createMemo(() =>
     filterMCPEntries(view(), {
-      query: query(),
-      owner: owner(),
-      workType: workType(),
-      scope: scope(),
+      query: nav.query(),
+      owner: nav.owner(),
+      workType: nav.workType(),
+      scope: nav.scope(),
       monitoringSetup: Boolean(props.monitoringSetup),
-    });
+    }),
+  );
 
   let editorHeading: HTMLHeadingElement | undefined;
   let detailHeading: HTMLHeadingElement | undefined;
@@ -132,29 +110,28 @@ export function MCPLibrary(props: {
   let scroll = 0;
 
   const commands = createMCPLibraryCommands({
-    projectId: () => props.projectId,
-    monitoringSetup: () => Boolean(props.monitoringSetup),
-    setupBlocked,
-    draftForMonitoring,
-    view,
-    reload: () => libraryQuery.reload(),
-    scope,
-    entry,
+    read: () => ({
+      projectId: props.projectId,
+      monitoringSetup: Boolean(props.monitoringSetup),
+      setupBlocked: setupBlocked(),
+      draftForMonitoring: draftForMonitoring(),
+      view: view(),
+      entry: entry(),
+      draftState: draftState(),
+      detailState: detail(),
+    }),
+    navigation: nav,
     action,
-    draftState,
-    detailState: detail,
+    reload: () => libraryQuery.reload(),
     setDraftState,
     updateDetailState: setDetail,
-    setEditor,
-    setSelected,
-    setScope,
     onFocusDetail: () => requestAnimationFrame(() => detailHeading?.focus()),
   });
 
   function clearFilters() {
-    setQuery("");
-    setOwner("all");
-    setWorkType("all");
+    nav.setQuery("");
+    nav.setOwner("all");
+    nav.setWorkType("all");
   }
 
   createChangeEffect(
@@ -169,14 +146,16 @@ export function MCPLibrary(props: {
       requestAnimationFrame(() => setupHeading?.focus({ preventScroll: true }));
     },
   );
-  createEffect(
+  createChangeEffect(
     () =>
-      `${props.active !== false && setupHere() ? "1" : "0"}:${entry()?.connection?.state === "authorizing" ? "1" : "0"}:${props.projectId ?? ""}`,
-    () => {
-      if (props.active === false || !setupHere() || entry()?.connection?.state !== "authorizing")
-        return;
+      [
+        props.active !== false && setupHere() && entry()?.connection?.state === "authorizing",
+        props.projectId,
+      ] as const,
+    ([watching]) => {
+      if (!watching) return;
       const onReturn = () => {
-        if (document.visibilityState === "visible" && !busy() && !loading()) {
+        if (document.visibilityState === "visible" && !action.busy() && !libraryQuery.loading()) {
           void libraryQuery.reload();
         }
       };
@@ -191,15 +170,15 @@ export function MCPLibrary(props: {
 
   function open(item: MCPEntry) {
     scroll = gallery?.scrollTop ?? 0;
-    setFilters(false);
-    setSelected(item.id);
+    nav.setFilters(false);
+    nav.setSelected(item.id);
     setDetail(initialMCPDetailState(item.connection?.allowedTools ?? []));
     action.clearError();
     requestAnimationFrame(() => detailHeading?.focus({ preventScroll: true }));
   }
   function close() {
-    const id = selected();
-    setSelected(undefined);
+    const id = nav.selected();
+    nav.setSelected(undefined);
     setDetail((prev) => ({ token: "", allowed: prev.allowed }));
     requestAnimationFrame(() => {
       gallery?.scrollTo(0, scroll);
@@ -212,15 +191,39 @@ export function MCPLibrary(props: {
       openMCPDraft(prev, {
         content,
         item,
-        defaultScope: scope(),
+        defaultScope: nav.scope(),
         monitoringSetup: Boolean(props.monitoringSetup),
         projectId: props.projectId,
         projectName: props.projectName,
       }),
     );
-    setEditor(true);
+    nav.setEditor(true);
     requestAnimationFrame(() => editorHeading?.focus());
   }
+
+  const detailActions: MCPLibraryDetailActions = {
+    onHeadingRef: (element) => {
+      detailHeading = element;
+    },
+    onClose: close,
+    onEdit: edit,
+    onSaveCover: commands.saveCover,
+    onTokenInput: (token) => setDetail((prev) => ({ ...prev, token })),
+    onConnect: () => void commands.connect(),
+    onDisconnect: commands.disconnect,
+    onRefreshStatus: commands.refreshStatus,
+    onToggleTool: (toolName, checked) =>
+      setDetail((prev) => ({
+        ...prev,
+        allowed: checked
+          ? [...prev.allowed, toolName]
+          : prev.allowed.filter((name) => name !== toolName),
+      })),
+    onApproveTools: commands.approveTools,
+    onToggleProjectGrant: commands.toggleProjectGrant,
+    onUseForInput: (connectionId) => props.onMonitoringReturn?.(connectionId),
+    onChoose: (targetItem, role, nextState) => void commands.choose(targetItem, role, nextState),
+  };
 
   return (
     <div
@@ -233,7 +236,7 @@ export function MCPLibrary(props: {
         setupHere={setupHere()}
         hasView={Boolean(view())}
         canManageProject={Boolean(view()?.canManageProject)}
-        busy={busy()}
+        busy={action.busy()}
         onHeadingRef={(element) => {
           setupHeading = element;
         }}
@@ -245,29 +248,29 @@ export function MCPLibrary(props: {
         navigation={props.navigation}
         hasView={Boolean(view())}
         entryCount={entries().length}
-        busy={busy()}
+        busy={action.busy()}
         setupBlocked={setupBlocked()}
         hasDraft={Boolean(draft())}
-        query={query()}
-        owner={owner()}
-        workType={workType()}
-        filtersOpen={filters()}
+        query={nav.query()}
+        owner={nav.owner()}
+        workType={nav.workType()}
+        filtersOpen={nav.filters()}
         activeFilters={activeFilters()}
         onAddButtonRef={(element) => {
           addButton = element;
         }}
         onAdd={() => edit()}
-        onQueryInput={setQuery}
-        onOwnerChange={setOwner}
-        onWorkTypeChange={setWorkType}
-        onFiltersOpenChange={setFilters}
+        onQueryInput={nav.setQuery}
+        onOwnerChange={nav.setOwner}
+        onWorkTypeChange={nav.setWorkType}
+        onFiltersOpenChange={nav.setFilters}
         onClearFilters={clearFilters}
       />
       <MCPLibraryFeedback
-        readError={readError()}
+        readError={libraryQuery.error()}
         error={action.error()}
-        statusText={loading() ? t("common.loadingConnections") : action.notice()}
-        disabled={loading() || busy()}
+        statusText={libraryQuery.loading() ? t("common.loadingConnections") : action.notice()}
+        disabled={libraryQuery.loading() || action.busy()}
         onRetry={() => void libraryQuery.reload()}
       />
       <MCPLibraryEditor
@@ -278,10 +281,10 @@ export function MCPLibrary(props: {
         projectId={props.projectId}
         canManageProject={Boolean(view()?.canManageProject)}
         canManageSystem={Boolean(view()?.canManageSystem)}
-        busy={busy()}
+        busy={action.busy()}
         setupBlocked={setupBlocked()}
         onBack={() => {
-          setEditor(false);
+          nav.setEditor(false);
           requestAnimationFrame(() => addButton?.focus());
         }}
         onHeadingRef={(element) => {
@@ -302,7 +305,7 @@ export function MCPLibrary(props: {
         onSubmit={commands.saveDraft}
         onDiscard={() => {
           setDraftState(null);
-          setEditor(false);
+          nav.setEditor(false);
           action.clearError();
         }}
       />
@@ -323,11 +326,11 @@ export function MCPLibrary(props: {
           }
         >
           <MCPLibraryScopeContext
-            scope={scope()}
+            scope={nav.scope()}
             projectName={props.projectName}
             canManageProject={Boolean(view()?.canManageProject)}
             canManageSystem={Boolean(view()?.canManageSystem)}
-            onChangeScope={setScope}
+            onChangeScope={nav.setScope}
           />
         </Show>
         <div class="skill-library-layout flex min-h-0 flex-1 flex-col">
@@ -336,7 +339,9 @@ export function MCPLibrary(props: {
             monitoringSetup={Boolean(props.monitoringSetup)}
             hasView={Boolean(view())}
             entries={entries()}
-            hasActiveSearchOrFilters={Boolean(query() || owner() !== "all" || workType() !== "all")}
+            hasActiveSearchOrFilters={Boolean(
+              nav.query() || nav.owner() !== "all" || nav.workType() !== "all",
+            )}
             setupBlocked={setupBlocked()}
             hasDraft={Boolean(draft())}
             onGalleryRef={(element) => {
@@ -350,41 +355,16 @@ export function MCPLibrary(props: {
             {(item) => (
               <MCPLibraryDetail
                 item={item()}
-                scope={scope()}
+                scope={nav.scope()}
                 choices={view()?.choices ?? []}
                 projectId={props.projectId}
                 projectName={props.projectName}
                 monitoringSetup={Boolean(props.monitoringSetup)}
-                busy={busy()}
+                busy={action.busy()}
                 setupBlocked={setupBlocked()}
                 hasDraft={Boolean(draft())}
-                token={detail().token}
-                allowed={detail().allowed}
-                authorization={detail().authorizationUrl}
-                onHeadingRef={(element) => {
-                  detailHeading = element;
-                }}
-                onClose={close}
-                onEdit={edit}
-                onSaveCover={commands.saveCover}
-                onTokenInput={(token) => setDetail((prev) => ({ ...prev, token }))}
-                onConnect={() => void commands.connect()}
-                onDisconnect={commands.disconnect}
-                onRefreshStatus={commands.refreshStatus}
-                onToggleTool={(toolName, checked) =>
-                  setDetail((prev) => ({
-                    ...prev,
-                    allowed: checked
-                      ? [...prev.allowed, toolName]
-                      : prev.allowed.filter((name) => name !== toolName),
-                  }))
-                }
-                onApproveTools={commands.approveTools}
-                onToggleProjectGrant={commands.toggleProjectGrant}
-                onUseForInput={(connectionId) => props.onMonitoringReturn?.(connectionId)}
-                onChoose={(targetItem, role, nextState) =>
-                  void commands.choose(targetItem, role, nextState)
-                }
+                detail={detail()}
+                actions={detailActions}
               />
             )}
           </Show>

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -188,38 +187,26 @@ func (runtime *childRuntime) handleHTTPRequest(ctx context.Context, message prot
 	// Native subscriptions have no lifetime byte limit. Each frame is still
 	// bounded and synchronously forwarded; Kabiro cancels slow readers at its
 	// bounded receive buffer. Ordinary responses retain their total byte limit.
-	nativeStream := isNativeAgentEventStream(channel, message.Method, request, response)
-	var reader io.Reader = response.Body
-	if !nativeStream {
-		reader = io.LimitReader(response.Body, protocol.MaxResponseBytes+1)
+	maxBytes := int64(protocol.MaxResponseBytes)
+	if isNativeAgentEventStream(channel, message.Method, request, response) {
+		maxBytes = 0
 	}
-	buffer := make([]byte, 32<<10)
-	total := 0
-	for {
-		count, readErr := reader.Read(buffer)
-		if count > 0 {
-			if !nativeStream {
-				total += count
-				if total > protocol.MaxResponseBytes {
-					runtime.sendError(message.StreamID, "channel response exceeded limit")
-					return false
-				}
-			}
-			if err := runtime.send(protocol.Message{
-				Type:     "stream-data",
-				StreamID: message.StreamID,
-				Data:     base64.StdEncoding.EncodeToString(buffer[:count]),
-			}); err != nil {
-				return false
+	sendFailed := false
+	if err := protocol.StreamBase64Chunks(response.Body, 32<<10, maxBytes, func(encoded string) error {
+		if err := runtime.send(protocol.Message{Type: "stream-data", StreamID: message.StreamID, Data: encoded}); err != nil {
+			sendFailed = true
+			return err
+		}
+		return nil
+	}); err != nil {
+		if !sendFailed {
+			if errors.Is(err, protocol.ErrResponseTooLarge) {
+				runtime.sendError(message.StreamID, err.Error())
+			} else {
+				runtime.sendError(message.StreamID, "read channel response")
 			}
 		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			runtime.sendError(message.StreamID, "read channel response")
-			return false
-		}
+		return false
 	}
 	_ = runtime.send(protocol.Message{Type: "stream-end", StreamID: message.StreamID})
 	return false

@@ -1,4 +1,3 @@
-import { createHmac } from "node:crypto";
 import { and, eq, isNotNull, ne, or, sql as typedSQL } from "drizzle-orm";
 import { z } from "zod";
 import {
@@ -25,19 +24,26 @@ const IDENTITY_CONFIGURATION_KEY = "identity_configuration";
 const IDENTITY_CANDIDATES_KEY = "identity_configuration_candidates";
 
 const storedIdentity = z
-  .object({ commandID: z.uuid(), fingerprint: z.string(), configuration: identityConfiguration })
+  .object({
+    commandID: z.uuid(),
+    fingerprint: z.string().optional(),
+    configuration: identityConfiguration,
+  })
   .strict();
 type StoredIdentity = z.output<typeof storedIdentity>;
 type SecretStore = {
   configured: boolean;
   read(key: string, schema: typeof storedIdentity): Promise<StoredIdentity | undefined>;
-  create(key: string, value: StoredIdentity, schema: typeof storedIdentity): Promise<void>;
+  create(
+    key: string,
+    value: StoredIdentity & { fingerprint: string },
+    schema: typeof storedIdentity,
+  ): Promise<void>;
 };
 type Setup = {
   id: string;
   baseVersion: number;
   metadata: ReturnType<typeof identityMetadata>;
-  fingerprint: string;
   secretKey: string;
   createdBy: string;
   state: "saved" | "active";
@@ -89,16 +95,14 @@ function policy(configuration: IdentityConfiguration): IdentityPolicy {
 
 export function createIdentityConfiguration(
   database: ReturnType<typeof createDatabase>,
-  signingKey: string,
+  _signingKey: string,
   secrets: SecretStore = createOpenBaoKV(),
   allowedOrigins: readonly string[] = [],
   options: { onSessionsInvalidated?: () => void | Promise<void> } = {},
 ) {
-  const REFRESH_TTL_MS = 5_000;
   let active = createKabiroAuth(database);
   let activeVersion = 0;
   let recoveringActive = false;
-  let lastRefreshedAt = 0;
   let inflightRefresh: Promise<void> | undefined;
   let draftCandidate: { id: string; kabiroAuth: ReturnType<typeof createKabiroAuth> } | undefined;
 
@@ -167,7 +171,7 @@ export function createIdentityConfiguration(
 
   async function stored(row: Setup) {
     const value = await secrets.read(row.secretKey, storedIdentity);
-    if (!value || value.commandID !== row.id || value.fingerprint !== row.fingerprint)
+    if (!value || value.commandID !== row.id)
       throw new CommandError(
         "unavailable",
         "Protected sign-in configuration does not match its save",
@@ -176,13 +180,6 @@ export function createIdentityConfiguration(
   }
 
   async function refresh(force = false) {
-    if (
-      !force &&
-      !recoveringActive &&
-      lastRefreshedAt > 0 &&
-      Date.now() - lastRefreshedAt < REFRESH_TTL_MS
-    )
-      return;
     if (!force && inflightRefresh) return inflightRefresh;
     const run = (async () => {
       const [current] = await database.db
@@ -192,10 +189,7 @@ export function createIdentityConfiguration(
         })
         .from(installationSetting)
         .where(eq(installationSetting.key, IDENTITY_CONFIGURATION_KEY));
-      if (!current || (current.version === activeVersion && !recoveringActive)) {
-        lastRefreshedAt = Date.now();
-        return;
-      }
+      if (!current || (current.version === activeVersion && !recoveringActive)) return;
       const row = await findSetup(current.setupID);
       try {
         const next = createKabiroAuth(database, policy(await stored(row)));
@@ -204,7 +198,6 @@ export function createIdentityConfiguration(
           activeVersion = current.version;
           recoveringActive = false;
         }
-        lastRefreshedAt = Date.now();
       } catch {
         // A protected-store outage must not become local password fallback or
         // remove the emergency administrator's recovery access.
@@ -216,7 +209,6 @@ export function createIdentityConfiguration(
           activeVersion = current.version;
           recoveringActive = true;
         }
-        lastRefreshedAt = 0;
       }
     })();
     const tracked = run.finally(() => {
@@ -315,6 +307,42 @@ export function createIdentityConfiguration(
       );
   }
 
+  async function buildView(userID: string): Promise<IdentityConfigurationView> {
+    await refresh(true);
+    const [current] = await database.db
+      .select({ setupID: typedSQL<string>`${installationSetting.payload}->>'setupId'` })
+      .from(installationSetting)
+      .where(eq(installationSetting.key, IDENTITY_CONFIGURATION_KEY));
+    const entries = await readEntries(database.db);
+    const activeSetup = current ? entries.find((item) => item.id === current.setupID) : undefined;
+    if (current && !activeSetup) throw new CommandError("not-found", "Sign-in setup not found");
+    const metadata: ReturnType<typeof identityMetadata> = activeSetup
+      ? activeSetup.metadata
+      : { mode: "local", sessionDays: 7, directoryEnabled: false, directorySubjectClaim: "oid" };
+    const draft = entries.find((row) => row.createdBy === userID && row.state === "saved");
+    return {
+      version: activeVersion,
+      mode: metadata.mode,
+      sessionDays: metadata.sessionDays,
+      issuer: metadata.issuer ?? null,
+      clientID: metadata.clientID ?? null,
+      domain: metadata.domain ?? null,
+      directoryEnabled: metadata.directoryEnabled,
+      storeConfigured: secrets.configured,
+      candidates: draft
+        ? [
+            {
+              commandID: draft.id,
+              mode: draft.metadata.mode,
+              issuer: draft.metadata.issuer ?? null,
+              state: draft.state,
+              tested: draft.tested,
+            },
+          ]
+        : [],
+    } satisfies IdentityConfigurationView;
+  }
+
   return {
     async bootstrap() {
       await active.bootstrap();
@@ -356,39 +384,7 @@ export function createIdentityConfiguration(
     currentPolicy: () => withActive((auth) => auth.policy),
     async view(userID: string) {
       await database.client.begin((sql) => manager(sql, userID));
-      await refresh(true);
-      const [current] = await database.db
-        .select({ setupID: typedSQL<string>`${installationSetting.payload}->>'setupId'` })
-        .from(installationSetting)
-        .where(eq(installationSetting.key, IDENTITY_CONFIGURATION_KEY));
-      const entries = await readEntries(database.db);
-      const activeSetup = current ? entries.find((item) => item.id === current.setupID) : undefined;
-      if (current && !activeSetup) throw new CommandError("not-found", "Sign-in setup not found");
-      const metadata: ReturnType<typeof identityMetadata> = activeSetup
-        ? activeSetup.metadata
-        : { mode: "local", sessionDays: 7, directoryEnabled: false, directorySubjectClaim: "oid" };
-      const draft = entries.find((row) => row.createdBy === userID && row.state === "saved");
-      return {
-        version: activeVersion,
-        mode: metadata.mode,
-        sessionDays: metadata.sessionDays,
-        issuer: metadata.issuer ?? null,
-        clientID: metadata.clientID ?? null,
-        domain: metadata.domain ?? null,
-        directoryEnabled: metadata.directoryEnabled,
-        storeConfigured: secrets.configured,
-        candidates: draft
-          ? [
-              {
-                commandID: draft.id,
-                mode: draft.metadata.mode,
-                issuer: draft.metadata.issuer ?? null,
-                state: draft.state,
-                tested: draft.tested,
-              },
-            ]
-          : [],
-      } satisfies IdentityConfigurationView;
+      return buildView(userID);
     },
     async save(userID: string, value: z.output<typeof identityConfigurationWrite>) {
       await requireSystemManagerIn(database.client, userID, undefined, false);
@@ -410,9 +406,6 @@ export function createIdentityConfiguration(
       }
       if (!secrets.configured)
         throw new CommandError("unavailable", "Connect OpenBao before setting up company sign-in");
-      const fingerprint = createHmac("sha256", signingKey)
-        .update(JSON.stringify(input))
-        .digest("hex");
       const metadata = identityMetadata(input.configuration);
       const secretKey = `identity/${input.commandID}`;
       async function assertSavePreconditionsIn(db: IdentityDB, entries: readonly Setup[]) {
@@ -427,18 +420,13 @@ export function createIdentityConfiguration(
         if ((current?.version ?? 0) !== input.version)
           throw new CommandError("conflict", "Sign-in settings changed. Reload before saving");
       }
-      await database.client.begin(async (sql) => {
-        await manager(sql, userID);
-        const db = drizzleTransaction(sql);
-        await assertSavePreconditionsIn(db, await readEntries(db));
-      });
+      await assertSavePreconditionsIn(database.db, await readEntries(database.db));
       await secrets.create(
         secretKey,
-        { commandID: input.commandID, fingerprint, configuration: input.configuration },
+        { commandID: input.commandID, fingerprint: "", configuration: input.configuration },
         storedIdentity,
       );
       await database.client.begin(async (sql) => {
-        await manager(sql, userID);
         const db = drizzleTransaction(sql);
         const entries = await lockEntriesIn(db);
         await assertSavePreconditionsIn(db, entries);
@@ -446,7 +434,6 @@ export function createIdentityConfiguration(
           id: input.commandID,
           baseVersion: input.version,
           metadata,
-          fingerprint,
           secretKey,
           createdBy: userID,
           state: "saved",
@@ -457,7 +444,7 @@ export function createIdentityConfiguration(
         await writeEntriesIn(db, activeEntry ? [activeEntry, created] : [created], userID);
       });
       setDraftCandidate(input.commandID, input.configuration);
-      return this.view(userID);
+      return buildView(userID);
     },
     async activate(userID: string, commandID: string) {
       await requireSystemManagerIn(database.client, userID, undefined, false);
@@ -468,7 +455,6 @@ export function createIdentityConfiguration(
       let activated = false;
       await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
-        await manager(sql, userID);
         const entries = await lockEntriesIn(db);
         const [current] = await db
           .select({
@@ -537,10 +523,9 @@ export function createIdentityConfiguration(
         activated = true;
       });
       draftCandidate = undefined;
-      lastRefreshedAt = 0;
       await refresh(true);
       if (activated) await notifySessionsInvalidated();
-      return this.view(userID);
+      return buildView(userID);
     },
   };
 }

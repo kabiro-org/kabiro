@@ -5,6 +5,7 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { el } from "./kabiro-dom";
 import {
+  createReconnectTimer,
   type KabiroRuntimeReference,
   kabiroRuntimeContext,
   kabiroTerminalClosePath,
@@ -133,8 +134,11 @@ export class TerminalView {
   #resizeObserver: ResizeObserver;
   #inputDisposable: { dispose(): void };
   #resizeDisposable: { dispose(): void };
-  #reconnectTimer: number | undefined;
-  #reconnectAttempt = 0;
+  readonly #reconnect = createReconnectTimer({
+    baseMs: TERMINAL_RECONNECT_BASE_MS,
+    maxMs: TERMINAL_RECONNECT_MAX_MS,
+    maxAttempts: TERMINAL_RECONNECT_MAX_ATTEMPTS,
+  });
   #disposed = false;
   #closing = false;
 
@@ -257,13 +261,6 @@ export class TerminalView {
     else this.search.findNext(term);
   }
 
-  #clearReconnectTimer() {
-    if (this.#reconnectTimer !== undefined) {
-      window.clearTimeout(this.#reconnectTimer);
-      this.#reconnectTimer = undefined;
-    }
-  }
-
   openSearch() {
     if (this.#disposed) return;
     this.#searchBar.hidden = false;
@@ -315,7 +312,7 @@ export class TerminalView {
 
   dispose() {
     this.#disposed = true;
-    this.#clearReconnectTimer();
+    this.#reconnect.cancel();
     this.#inputDisposable.dispose();
     this.#resizeDisposable.dispose();
     this.#resizeObserver.disconnect();
@@ -330,8 +327,7 @@ export class TerminalView {
   reconnect() {
     if (this.#disposed || this.#closing) return;
     if (this.host.dataset.connectionState !== "disconnected") return;
-    this.#clearReconnectTimer();
-    this.#reconnectAttempt = 0;
+    this.#reconnect.reset();
     this.terminal.write("\r\nReconnecting to terminal...\r\n");
     this.#connect();
   }
@@ -339,7 +335,7 @@ export class TerminalView {
   #connect() {
     const path = kabiroTerminalPath(this.runtime, this.id);
     if (!path || this.#disposed) return;
-    this.#clearReconnectTimer();
+    this.#reconnect.cancel();
     this.host.dataset.connectionState = "connecting";
     this.host.setAttribute("aria-busy", "true");
     this.terminal.options.disableStdin = true;
@@ -349,7 +345,7 @@ export class TerminalView {
     socket.binaryType = "arraybuffer";
     socket.addEventListener("open", () => {
       if (this.#socket !== socket || this.#disposed) return;
-      this.#reconnectAttempt = 0;
+      this.#reconnect.reset();
       // Clear connection copy before any PTY output; the ACK alone enables input.
       this.terminal.reset();
       if (!this.host.hidden) this.fit.fit();
@@ -388,25 +384,16 @@ export class TerminalView {
         return;
       }
       if (this.#disposed || event.code === 1000) return;
-      if (this.#reconnectAttempt >= TERMINAL_RECONNECT_MAX_ATTEMPTS) {
+      const delayMs = this.#reconnect.schedule(() => this.#connect());
+      if (delayMs === null) {
         this.host.setAttribute("aria-busy", "false");
         this.terminal.write(
           "\r\nDisconnected from workspace terminal after repeated reconnect attempts. Select Terminal to reconnect.\r\n",
         );
         return;
       }
-      const delayMs = Math.min(
-        TERMINAL_RECONNECT_BASE_MS * 2 ** Math.min(this.#reconnectAttempt, 4),
-        TERMINAL_RECONNECT_MAX_MS,
-      );
-      this.#reconnectAttempt += 1;
       const delaySec = Math.round(delayMs / 1_000);
       this.terminal.write(`\r\nReconnecting to terminal in ${delaySec}s...\r\n`);
-      this.#clearReconnectTimer();
-      this.#reconnectTimer = window.setTimeout(() => {
-        this.#reconnectTimer = undefined;
-        this.#connect();
-      }, delayMs);
     });
     this.#socket = socket;
   }

@@ -479,7 +479,6 @@ export function createGuardedToolReader(
     await scope.authorize();
     const result = await read();
     scope.signal.throwIfAborted();
-    await scope.authorize();
     const serialized = JSON.stringify(result);
     return {
       content: maxChars === undefined ? serialized : serialized.slice(0, maxChars),

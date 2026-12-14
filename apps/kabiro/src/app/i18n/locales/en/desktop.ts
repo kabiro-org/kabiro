@@ -243,7 +243,6 @@ export const desktopEn = {
   openTicketChat: "Open ticket chat",
   copyRef: "Copy {{ ref }}",
   copyLink: "Copy link",
-  copyLinkError: "Could not copy link. Copy the URL from your browser's address bar.",
   ticketActionsAria: "{{ ref }} actions",
   viewingHistory: "Viewing History",
   returnToActiveWork: "Return to Active work",
@@ -675,6 +674,19 @@ export const desktopEn = {
   agentEmptyCommitted: "Review the submitted changes, or describe a tweak.",
 
   // Guided Studio & Personal Coding
+  spendingBlockedPersonal: "Personal monthly spending cap reached ({{ used }} / {{ cap }}).",
+  spendingBlockedProjectMember:
+    "Your monthly spending cap in this Project is reached ({{ used }} / {{ cap }}).",
+  spendingBlockedProject: "This Project's monthly spending cap is reached.",
+  spendingBlockedInstallation:
+    "Installation monthly spending cap is reached. Contact a System Manager.",
+  spendingWarningPersonal:
+    "Approaching your personal monthly spending cap ({{ used }} / {{ cap }}).",
+  spendingWarningProjectMember:
+    "Approaching your Project monthly spending cap ({{ used }} / {{ cap }}).",
+  spendingWarningProject: "Approaching this Project's monthly spending cap.",
+  spendingWarningInstallation: "Approaching the installation monthly spending cap.",
+  spendingViewLimits: "Usage & limits",
   studioSessionBuilding: "Building… · View",
   studioSessionNeedsInput: "Needs input · View",
   studioSessionInReview: "In review · Open ticket →",

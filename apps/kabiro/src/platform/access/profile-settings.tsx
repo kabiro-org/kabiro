@@ -1,11 +1,10 @@
-import { createSignal, Show } from "solid-js";
+import { createSignal, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
 import { SettingsCard } from "../../app/ui/settings-controls";
-import { plainErrorMessage } from "../../shared/command-error";
+import { createSettingsAction } from "../../shared/settings-action";
 import { updateOwnProfile } from "../server-functions/platform";
-import { serverCall } from "../server-functions/result";
 
 export interface UserProfileSnapshot {
   readonly id: string;
@@ -57,11 +56,10 @@ export function ProfileSettings(props: {
   profile: UserProfileSnapshot;
   onProfileSaved?: ((profile: UserProfileSnapshot) => void) | undefined;
 }) {
-  const [name, setName] = createSignal(props.profile.name);
-  const [image, setImage] = createSignal<string | null>(props.profile.image ?? null);
-  const [saving, setSaving] = createSignal(false);
-  const [savedMessage, setSavedMessage] = createSignal("");
-  const [error, setError] = createSignal("");
+  const [name, setName] = createSignal(untrack(() => props.profile.name));
+  const [image, setImage] = createSignal<string | null>(untrack(() => props.profile.image ?? null));
+  const saveAction = createSettingsAction({ fallbackError: t("settingsCore.profileSaveFailed") });
+  const saving = saveAction.busy;
   let fileInput: HTMLInputElement | undefined;
 
   createChangeEffect(
@@ -81,13 +79,12 @@ export function ProfileSettings(props: {
     const file = input.files?.[0];
     input.value = "";
     if (!file) return;
-    setError("");
-    setSavedMessage("");
+    saveAction.reset();
     try {
       const encoded = await encodeAvatarDataURL(file);
-      setImage(encoded);
+      if (!saveAction.disposed()) setImage(encoded);
     } catch (cause) {
-      setError(
+      saveAction.setError(
         cause instanceof Error ? cause.message : t("settingsCore.profileProcessPhotoFailed"),
       );
     }
@@ -97,29 +94,18 @@ export function ProfileSettings(props: {
     event.preventDefault();
     const trimmed = name().trim();
     if (!trimmed) {
-      setError(t("settingsCore.profileNameRequired"));
+      saveAction.setError(t("settingsCore.profileNameRequired"));
       return;
     }
-    setSaving(true);
-    setError("");
-    setSavedMessage("");
-    try {
-      const updated = await serverCall(
-        updateOwnProfile({
+    await saveAction.run(
+      async () => {
+        const updated = await updateOwnProfile({
           data: [{ name: trimmed, image: image() }],
-        }),
-      );
-      props.onProfileSaved?.(updated);
-      setSavedMessage(t("settingsCore.profileSaved"));
-    } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("settingsCore.profileSaveFailed"),
-      );
-    } finally {
-      setSaving(false);
-    }
+        });
+        if (!saveAction.disposed()) props.onProfileSaved?.(updated);
+      },
+      { notice: t("settingsCore.profileSaved") },
+    );
   }
 
   return (
@@ -132,7 +118,10 @@ export function ProfileSettings(props: {
         title={t("settingsCore.profileTitle")}
         description={t("settingsCore.profileDescription")}
         footerHint={
-          <Show when={savedMessage()} fallback={<span>{t("settingsCore.profilePhotoHint")}</span>}>
+          <Show
+            when={saveAction.notice()}
+            fallback={<span>{t("settingsCore.profilePhotoHint")}</span>}
+          >
             {(message) => (
               <span class="access-profile-saved text-sm text-success" role="status">
                 {message()}
@@ -188,7 +177,7 @@ export function ProfileSettings(props: {
                 disabled={saving()}
                 onClick={() => {
                   setImage(null);
-                  setSavedMessage("");
+                  saveAction.reset();
                 }}
               >
                 {t("settingsCore.profileRemovePhoto")}
@@ -210,12 +199,12 @@ export function ProfileSettings(props: {
             disabled={saving()}
             onValueChange={(next) => {
               setName(next);
-              setSavedMessage("");
+              saveAction.reset();
             }}
           />
         </label>
 
-        <Show when={error()}>
+        <Show when={saveAction.error()}>
           {(message) => (
             <p class="inline-error" role="alert">
               {message()}

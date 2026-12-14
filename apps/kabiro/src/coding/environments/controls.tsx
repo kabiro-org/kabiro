@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, Show } from "solid-js";
-import type { EnvironmentSettingsView, ProjectEnvironment } from "#domain/project";
+import type { ProjectEnvironment } from "#domain/project";
 import { t } from "../../app/i18n/client";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
@@ -22,6 +22,13 @@ export const ENV_PROTECTED_TEXTAREA_CLASS =
   "environment-protected-value h-auto min-h-[var(--editor-format-control-height)] data-[masked=true]:[-webkit-text-security:disc]";
 export const ENV_CHECK_LABEL_CLASS =
   "control-check environment-check flex items-center gap-2 text-xs min-w-0 max-[600px]:min-h-11 pointer-coarse:min-h-11";
+export const focusOnMount = (element: HTMLElement) =>
+  queueMicrotask(() => {
+    if (element.isConnected) element.focus();
+  });
+
+const FILTER_SELECT_CLASS = "w-full min-w-0 text-sm max-[600px]:min-h-11";
+const MOBILE_ACTION_BTN = "justify-self-start max-[600px]:min-h-11";
 
 export function EnvironmentHeader(props: {
   navigation?: JSX.Element;
@@ -51,7 +58,7 @@ export function EnvironmentHeader(props: {
           <button
             ref={props.importButtonRef}
             type="button"
-            class="workspace-action justify-self-start max-[600px]:min-h-11"
+            class={`workspace-action ${MOBILE_ACTION_BTN}`}
             aria-controls={props.importID}
             aria-expanded={props.importOpen ? "true" : "false"}
             disabled={!props.canEditDraft}
@@ -74,34 +81,19 @@ export function EnvironmentHeader(props: {
         />
         <Show when={props.loaded !== false}>
           <SettingsAuthorityBadge
-            label={props.canManage ? t("settingsCore.envAuthorityManager") : t("common.viewOnly")}
+            label={t(props.canManage ? "settingsCore.envAuthorityManager" : "common.viewOnly")}
             tone={props.canManage ? "project" : "readonly"}
-            detail={
+            detail={t(
               props.canManage
-                ? t("settingsCore.envAuthorityManagerDetail")
-                : t("settingsCore.envAuthorityViewOnlyDetail")
-            }
+                ? "settingsCore.envAuthorityManagerDetail"
+                : "settingsCore.envAuthorityViewOnlyDetail",
+            )}
           />
         </Show>
       </div>
     </header>
   );
 }
-
-export function EnvironmentStatusNotices(props: { current: EnvironmentSettingsView }) {
-  return (
-    <>
-      <Show when={!props.current.canManage}>
-        <p class="model-settings-note my-2!">{t("settingsCore.envReadOnlyNotice")}</p>
-      </Show>
-      <Show when={!props.current.storeConfigured}>
-        <p role="status">{t("settingsCore.envStoreNotConfigured")}</p>
-      </Show>
-    </>
-  );
-}
-
-const FILTER_SELECT_CLASS = "w-full min-w-0 text-sm max-[600px]:min-h-11";
 
 export function EnvironmentFilterToolbar(props: {
   filtersID: string;
@@ -129,7 +121,7 @@ export function EnvironmentFilterToolbar(props: {
       </label>
       <button
         type="button"
-        class="workspace-action justify-self-start max-[600px]:min-h-11"
+        class={`workspace-action ${MOBILE_ACTION_BTN}`}
         aria-controls={props.filtersID}
         aria-expanded={props.filters.open ? "true" : "false"}
         onClick={() => props.onFiltersChange((f) => ({ ...f, open: !f.open }))}
@@ -181,23 +173,6 @@ export function EnvironmentFilterToolbar(props: {
         />
       </fieldset>
     </search>
-  );
-}
-
-export function EnvironmentSaveBar(props: { visible: boolean; editable: boolean; busy: boolean }) {
-  return (
-    <Show when={props.visible}>
-      <footer class="environment-savebar flex items-center justify-between flex-wrap gap-2">
-        <span class="model-settings-note m-0">{t("settingsCore.unsavedChanges")}</span>
-        <button
-          type="submit"
-          class="primary-button ms-auto justify-self-start"
-          disabled={!props.editable}
-        >
-          {props.busy ? t("common.saving") : t("settingsCore.envSaveButton")}
-        </button>
-      </footer>
-    </Show>
   );
 }
 
@@ -291,11 +266,7 @@ export function EnvironmentImportPanel(props: {
           <label class="control-field grid gap-2 text-xs min-w-0">
             {t("settingsCore.envImportPasteLabel")}
             <Textarea
-              ref={(element) =>
-                queueMicrotask(() => {
-                  if (element.isConnected) element.focus();
-                })
-              }
+              ref={focusOnMount}
               aria-label={t("settingsCore.envImportPasteAria")}
               rows={5}
               class={ENV_PROTECTED_TEXTAREA_CLASS}
@@ -330,14 +301,14 @@ export function EnvironmentImportPanel(props: {
           <div class="control-actions environment-inline-actions flex flex-wrap justify-end gap-2 pt-2 border-t border-line-subtle">
             <button
               type="button"
-              class="quiet-button justify-self-start max-[600px]:min-h-11"
+              class={`quiet-button ${MOBILE_ACTION_BTN}`}
               onClick={props.onClose}
             >
               {t("settingsCore.envImportCancel")}
             </button>
             <button
               type="button"
-              class="quiet-button justify-self-start max-[600px]:min-h-11"
+              class={`quiet-button ${MOBILE_ACTION_BTN}`}
               disabled={!current().text.trim()}
               onClick={props.onPreview}
             >
@@ -346,7 +317,7 @@ export function EnvironmentImportPanel(props: {
             <Show when={previewEntries().length > 0}>
               <button
                 type="button"
-                class="primary-button justify-self-start max-[600px]:min-h-11"
+                class={`primary-button ${MOBILE_ACTION_BTN}`}
                 onClick={() => props.onApply(previewEntries())}
               >
                 {t("settingsCore.applyToDraft")}

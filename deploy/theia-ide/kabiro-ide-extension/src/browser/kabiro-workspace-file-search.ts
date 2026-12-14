@@ -1,10 +1,11 @@
 import type { CancellationToken } from "@theia/core/lib/common/cancellation";
 import URI from "@theia/core/lib/common/uri";
 import type { FileSearchService } from "@theia/file-search/lib/common/file-search-service";
-import type { SourceTransport } from "./kabiro-source-client";
-
-const WORKSPACE_SCHEME = "kabiro-workspace";
-const WORKSPACE_AUTHORITY = /^[a-z0-9][a-z0-9-]{0,63}$/;
+import {
+  isTemporarySaveEntry,
+  type SourceTransport,
+  validateWorkspaceResource,
+} from "./kabiro-source-client";
 
 const SKIP_DIRS = new Set([
   ".git",
@@ -31,20 +32,16 @@ interface CacheEntry {
 function parseListEntries(value: unknown): Array<{ name: string; kind: "file" | "directory" }> {
   if (!value || typeof value !== "object" || !("entries" in value) || !Array.isArray(value.entries))
     return [];
-  const entries: Array<{ name: string; kind: "file" | "directory" }> = [];
-  for (const item of value.entries) {
-    if (
-      item &&
-      typeof item === "object" &&
-      "name" in item &&
-      typeof item.name === "string" &&
-      "kind" in item &&
-      (item.kind === "file" || item.kind === "directory")
-    ) {
-      entries.push({ name: item.name, kind: item.kind });
-    }
-  }
-  return entries;
+  return value.entries.flatMap((item: unknown) =>
+    item &&
+    typeof item === "object" &&
+    "name" in item &&
+    typeof item.name === "string" &&
+    "kind" in item &&
+    (item.kind === "file" || item.kind === "directory")
+      ? [{ name: item.name, kind: item.kind }]
+      : [],
+  );
 }
 
 function fuzzyScore(path: string, query: string): number | undefined {
@@ -70,8 +67,7 @@ function fuzzyScore(path: string, query: string): number | undefined {
       consecutive = 0;
     }
   }
-  if (qi < lowerQuery.length) return undefined;
-  return 100 + bonus - path.length * 0.1;
+  return qi < lowerQuery.length ? undefined : 100 + bonus - path.length * 0.1;
 }
 
 /**
@@ -99,19 +95,22 @@ export class KabiroWorkspaceFileSearch implements FileSearchService {
       let workspaceID: string;
       try {
         root = new URI(rootString);
-        if (root.scheme !== WORKSPACE_SCHEME || !WORKSPACE_AUTHORITY.test(root.authority)) continue;
-        workspaceID = root.authority;
+        const identity = validateWorkspaceResource(
+          root.scheme,
+          root.authority,
+          root.path.toString(),
+          root.query,
+          root.fragment,
+        );
+        if ("error" in identity || identity.path) continue;
+        workspaceID = identity.workspaceID;
       } catch {
         continue;
       }
       const files = await this.listWorkspaceFiles(workspaceID, cancellationToken);
       for (const relativePath of files) {
         const score = fuzzyScore(relativePath, query);
-        if (score === undefined) continue;
-        scored.push({
-          uri: root.resolve(relativePath).toString(),
-          score,
-        });
+        if (score !== undefined) scored.push({ uri: root.resolve(relativePath).toString(), score });
       }
     }
 
@@ -135,16 +134,18 @@ export class KabiroWorkspaceFileSearch implements FileSearchService {
       const batch = queue.splice(0, 6);
       visitedDirs += batch.length;
       const results = await Promise.allSettled(
-        batch.map(async (dir) => {
-          const response = await this.transport.request(workspaceID, "list", { path: dir });
-          return { dir, entries: parseListEntries(response) };
-        }),
+        batch.map(async (dir) => ({
+          dir,
+          entries: parseListEntries(
+            await this.transport.request(workspaceID, "list", { path: dir }),
+          ),
+        })),
       );
       for (const outcome of results) {
         if (outcome.status !== "fulfilled") continue;
         const { dir, entries } = outcome.value;
         for (const entry of entries) {
-          if (entry.name.startsWith(".kabiro-save-")) continue;
+          if (isTemporarySaveEntry(entry.name)) continue;
           const next = dir ? `${dir}/${entry.name}` : entry.name;
           if (entry.kind === "file") {
             files.push(next);

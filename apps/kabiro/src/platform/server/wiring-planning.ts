@@ -100,17 +100,27 @@ export async function wireProjectLifecycle({
     onRepositoryEvent,
   });
 
+  async function loadProject(projectID: string) {
+    const [row] = await database.db
+      .select({
+        slug: projectTable.slug,
+        configuration: projectTable.actorTemplatePath,
+        branch: projectTable.defaultBranch,
+        knowledgeState: projectTable.knowledgeState,
+      })
+      .from(projectTable)
+      .where(eq(projectTable.id, projectID));
+    if (!row) throw new Error("Project not found");
+    return row;
+  }
+
   const setupReadiness = createSetupReadiness({
     database,
     environments: environmentController,
     signingKey: runtimeSecret,
     access: accessController,
     validateActorTemplate: async (projectID) => {
-      const [project] = await database.db
-        .select({ slug: projectTable.slug, configuration: projectTable.actorTemplatePath })
-        .from(projectTable)
-        .where(eq(projectTable.id, projectID));
-      if (!project) throw new Error("Project not found");
+      const project = await loadProject(projectID);
       const repository = { owner: forgeOwner, name: project.slug };
       const head = await forgeClient.getDefaultBranch(repository);
       await validateRepositoryActorTemplate(project.configuration, (path) =>
@@ -118,27 +128,15 @@ export async function wireProjectLifecycle({
       );
     },
     protection: async (projectID) => {
-      const [project] = await database.db
-        .select({ slug: projectTable.slug, branch: projectTable.defaultBranch })
-        .from(projectTable)
-        .where(eq(projectTable.id, projectID));
-      if (!project) throw new Error("Project not found");
-      await forgeClient.ensureDefaultBranchProtection(
-        { owner: forgeOwner, name: project.slug },
-        project.branch,
-      );
-      await forgeClient.protectSetupWorkflow(
-        { owner: forgeOwner, name: project.slug },
-        project.branch,
-      );
+      const project = await loadProject(projectID);
+      const repository = { owner: forgeOwner, name: project.slug };
+      await forgeClient.ensureDefaultBranchProtection(repository, project.branch);
+      await forgeClient.protectSetupWorkflow(repository, project.branch);
     },
     hook: async (projectID) => {
       await wikiSourceUpdates.ensure(projectID);
-      const [row] = await database.db
-        .select({ knowledgeState: projectTable.knowledgeState })
-        .from(projectTable)
-        .where(eq(projectTable.id, projectID));
-      const updates = Array.isArray(row?.knowledgeState?.["sourceUpdates"])
+      const row = await loadProject(projectID);
+      const updates = Array.isArray(row.knowledgeState?.["sourceUpdates"])
         ? (row.knowledgeState["sourceUpdates"] as Array<{ state?: string }>)
         : [];
       if (updates.at(-1)?.state !== "ready") throw new Error("Repository hook needs retry");

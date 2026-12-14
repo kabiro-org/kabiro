@@ -2,9 +2,7 @@ package browser
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
-	"io"
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
@@ -20,13 +18,10 @@ func DecodeInspectionRequest(message protocol.Message, assignment protocol.Assig
 	if err != nil {
 		return scope, "", err
 	}
-	var arguments struct {
+	arguments, err := protocol.DecodeStrictJSON[struct {
 		App string `json:"app"`
-	}
-	decoder := json.NewDecoder(bytes.NewReader(scope.Call.Arguments))
-	decoder.DisallowUnknownFields()
-	if scope.Call.Name != "browser-inspection" || decoder.Decode(&arguments) != nil ||
-		decoder.Decode(new(any)) != io.EOF || !protocol.ChannelPattern.MatchString(arguments.App) {
+	}](bytes.NewReader(scope.Call.Arguments))
+	if scope.Call.Name != "browser-inspection" || err != nil || !protocol.ChannelPattern.MatchString(arguments.App) {
 		return scope, "", errors.New("browser inspection requires only its declared App")
 	}
 	for _, channel := range assignment.Channels {

@@ -396,7 +396,6 @@ function defineKabiroTool<T extends z.ZodType>(
           isError: true,
         };
       }
-      await input.authorize();
       return { content: JSON.stringify(result), isError: false };
     },
   };

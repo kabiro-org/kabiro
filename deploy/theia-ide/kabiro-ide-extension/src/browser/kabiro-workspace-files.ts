@@ -25,9 +25,11 @@ import {
   type SourceChange,
   SourceResponseError,
   type SourceTransport,
+  validateWorkspaceResource,
+  workspaceScheme,
 } from "./kabiro-source-client";
 
-export const workspaceScheme = "kabiro-workspace";
+export { workspaceScheme };
 
 // Theia probes these on every start and they are usually absent. A failed request
 // is logged by the browser even when Theia handles it, so ask the parent listing first.
@@ -40,35 +42,15 @@ export function workspaceResource(resource: URI): {
   readonly workspaceID: string;
   readonly path: string;
 } {
-  const name = resource.path.toString();
-  if (
-    resource.scheme !== workspaceScheme ||
-    !/^[a-z0-9][a-z0-9-]{0,63}$/.test(resource.authority) ||
-    resource.query ||
-    resource.fragment ||
-    !name.startsWith("/") ||
-    name.includes("\\") ||
-    name.length > 4096
-  ) {
-    throw fsError("Invalid Workspace source identity", FileSystemProviderErrorCode.NoPermissions);
-  }
-  const path = name.slice(1);
-  if (
-    path.length > 0 &&
-    path
-      .split("/")
-      .some(
-        (part) =>
-          !part ||
-          part === "." ||
-          part === ".." ||
-          part === ".git" ||
-          part.startsWith(".kabiro-save-"),
-      )
-  ) {
-    throw fsError("Source path is not accessible", FileSystemProviderErrorCode.NoPermissions);
-  }
-  return { workspaceID: resource.authority, path };
+  const result = validateWorkspaceResource(
+    resource.scheme,
+    resource.authority,
+    resource.path.toString(),
+    resource.query,
+    resource.fragment,
+  );
+  if ("error" in result) throw fsError(result.error, FileSystemProviderErrorCode.NoPermissions);
+  return result;
 }
 
 function sourceStat(value: unknown): Stat {

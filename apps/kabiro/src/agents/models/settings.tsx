@@ -1,13 +1,4 @@
-import {
-  createMemo,
-  createSignal,
-  createStore,
-  For,
-  onCleanup,
-  Show,
-  snapshot,
-  untrack,
-} from "solid-js";
+import { createMemo, createSignal, createStore, For, Show, snapshot, untrack } from "solid-js";
 import {
   type InheritedModelSettingsView,
   type ModelRole,
@@ -35,9 +26,8 @@ import {
   savePersonalModels,
   saveProjectModels,
 } from "../../platform/server-functions/agents";
-import { serverCall } from "../../platform/server-functions/result";
-import { plainErrorMessage } from "../../shared/command-error";
-import { ModelConnectionSettings } from "./connection-settings";
+import { createSettingsAction } from "../../shared/settings-action";
+import { ModelConnectionSettings, ModelSettingsErrorBanner } from "./connection-settings";
 
 type ModelScope = "system" | "project" | "personal";
 
@@ -135,15 +125,9 @@ function createModelSettingsForm<
     baseline: initialView,
     draft: options.toDraft(initialView),
   });
-  const [saving, setSaving] = createSignal(false);
-  const [saved, setSaved] = createSignal(false);
-  const [saveError, setSaveError] = createSignal("");
-  let disposed = false;
-  onCleanup(() => {
-    disposed = true;
-  });
-
-  const error = () => saveError() || query.error();
+  const action = createSettingsAction({ fallbackError: t("settingsCore.modelsSaveFailed") });
+  const saved = () => Boolean(action.notice());
+  const error = () => action.error() || query.error();
   const currentReopenKey = () => options.reopenKey?.() as ReopenKey;
   const dirty = (key: ReopenKey = currentReopenKey()) =>
     store.baseline !== undefined && options.isDirty(store.draft, store.baseline, key);
@@ -158,15 +142,14 @@ function createModelSettingsForm<
 
   function updateDraft(updater: (draft: Draft) => void) {
     setStore((next) => updater(next.draft));
-    setSaved(false);
+    action.reset();
   }
 
   createChangeEffect(
     options.scope,
     () => {
       options.onScopeChange?.();
-      setSaved(false);
-      setSaveError("");
+      action.reset();
     },
     { defer: true },
   );
@@ -177,46 +160,32 @@ function createModelSettingsForm<
     },
   );
 
-  let wasActive = untrack(options.active);
-  let lastReopenKey = untrack(currentReopenKey);
   createChangeEffect(
     () => ({ active: options.active(), reopenKey: currentReopenKey() }),
     ({ active, reopenKey }) => {
-      const refresh = active && (!wasActive || !Object.is(reopenKey, lastReopenKey));
-      wasActive = active;
-      lastReopenKey = reopenKey;
-      if (refresh && untrack(() => query.data() && !saving() && !dirty(reopenKey))) {
+      if (active && untrack(() => query.data() && !action.busy() && !dirty(reopenKey))) {
         void query.reload();
       }
     },
+    { defer: true },
   );
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     const current = query.data();
-    if (!current || saving()) return;
+    if (!current) return;
     const targetScope = options.scope();
     const draftSnapshot = snapshot(store.draft) as Draft;
-    setSaving(true);
-    setSaved(false);
-    setSaveError("");
-    try {
-      const value = await options.save({ view: current, draft: draftSnapshot, scope: targetScope });
-      if (!disposed && targetScope === options.scope()) {
-        query.mutate(value);
-        publish(value, targetScope);
-        setSaved(true);
-      }
-    } catch (cause) {
-      if (!disposed && targetScope === options.scope()) {
-        setSaveError(
-          cause instanceof Error
-            ? plainErrorMessage(cause.message)
-            : t("settingsCore.modelsSaveFailed"),
-        );
-      }
-    } finally {
-      if (!disposed) setSaving(false);
+    const result = await action.run(
+      () => options.save({ view: current, draft: draftSnapshot, scope: targetScope }),
+      {
+        notice: "saved",
+        isCurrent: () => targetScope === options.scope(),
+      },
+    );
+    if (result.ok && !action.disposed() && targetScope === options.scope()) {
+      query.mutate(result.value);
+      publish(result.value, targetScope);
     }
   }
 
@@ -226,20 +195,20 @@ function createModelSettingsForm<
     get draft(): Draft {
       return store.draft;
     },
-    saving,
+    saving: action.busy,
     saved,
     error,
     dirty,
-    isDisposed: () => disposed,
+    isDisposed: action.disposed,
     publish,
     updateDraft,
     submit,
     reloadFromError() {
       const targetScope = options.scope();
-      setSaveError("");
+      action.clearError();
       void query.reload().then(() => {
         const fresh = query.data();
-        if (!disposed && fresh && !query.error() && options.scope() === targetScope) {
+        if (!action.disposed() && fresh && !query.error() && options.scope() === targetScope) {
           publish(fresh, targetScope);
         }
       });
@@ -247,25 +216,34 @@ function createModelSettingsForm<
   };
 }
 
-function ModelSettingsErrorBanner(props: {
-  error: string;
-  disabled: boolean;
-  onReload: () => void;
+function RolePermissionsControls(props: {
+  allowOverride: boolean;
+  allowOverrideDisabled: boolean;
+  allowOverrideLabel: string;
+  onAllowOverrideChange: (checked: boolean) => void;
+  models: readonly string[];
+  selected: readonly string[];
+  pickerBusy: boolean;
+  onToggleModel: (id: string, checked: boolean) => void;
+  checkboxClass: string;
 }) {
   return (
-    <Show when={props.error}>
-      <div class="model-settings-error mt-4 text-sm text-danger">
-        <p role="alert">{props.error}</p>
-        <button
-          type="button"
-          class="quiet-button"
-          disabled={props.disabled}
-          onClick={props.onReload}
-        >
-          {t("settingsCore.reloadSettings")}
-        </button>
-      </div>
-    </Show>
+    <>
+      <label class={props.checkboxClass}>
+        <Checkbox
+          checked={props.allowOverride}
+          disabled={props.allowOverrideDisabled}
+          onCheckedChange={(checked) => props.onAllowOverrideChange(checked === true)}
+        />
+        {props.allowOverrideLabel}
+      </label>
+      <PermittedModelPicker
+        models={props.models}
+        selected={props.selected}
+        busy={props.pickerBusy}
+        onToggle={props.onToggleModel}
+      />
+    </>
   );
 }
 
@@ -282,23 +260,20 @@ function SystemModelSettings(props: {
     scope: () => "system",
     active: () => props.active !== false,
     staleCacheKey: () => "models:system",
-    fetch: (_scope, signal) =>
-      serverCall(getModelSettings({ data: [], ...(signal ? { signal } : {}) })),
+    fetch: (_scope, signal) => getModelSettings({ data: [], ...(signal ? { signal } : {}) }),
     toDraft: (value) => ({ rules: value ? structuredClone(value.rules) : undefined }),
     isDirty: (draft, baseline) => JSON.stringify(draft.rules) !== JSON.stringify(baseline.rules),
     save: ({ view, draft }) =>
-      serverCall(
-        saveModelSettings({
-          data: [
-            {
-              version: view.version,
-              planningModelId: view.planningModelId,
-              buildModelId: view.buildModelId,
-              rules: draft.rules,
-            },
-          ],
-        }),
-      ),
+      saveModelSettings({
+        data: [
+          {
+            version: view.version,
+            planningModelId: view.planningModelId,
+            buildModelId: view.buildModelId,
+            rules: draft.rules,
+          },
+        ],
+      }),
   });
 
   const configuredSettings = createMemo(() => {
@@ -380,23 +355,18 @@ function SystemModelSettings(props: {
                         <legend class="px-1 text-xs font-semibold text-ink-muted">
                           {t("settingsCore.modelsRolePermissionsTitle", { role: roleLabel(role) })}
                         </legend>
-                        <label class="model-checkbox flex items-center gap-2 font-sans text-sm tracking-normal normal-case [overflow-wrap:anywhere] pointer-coarse:min-h-[var(--touch-target)]">
-                          <Checkbox
-                            checked={rule().allowOverride}
-                            disabled={busy()}
-                            onCheckedChange={(checked) =>
-                              patchRule({ allowOverride: checked === true })
-                            }
-                          />
-                          {t("settingsCore.modelsAllowProjectPersonalOverrides")}
-                        </label>
-                        <PermittedModelPicker
+                        <RolePermissionsControls
+                          allowOverride={rule().allowOverride}
+                          allowOverrideDisabled={busy()}
+                          allowOverrideLabel={t("settingsCore.modelsAllowProjectPersonalOverrides")}
+                          onAllowOverrideChange={(allowOverride) => patchRule({ allowOverride })}
                           models={current().models}
                           selected={rule().models}
-                          busy={busy()}
-                          onToggle={(id, checked) =>
+                          pickerBusy={busy()}
+                          onToggleModel={(id, checked) =>
                             patchRule({ models: toggleModelId(rule().models, id, checked) })
                           }
+                          checkboxClass="model-checkbox flex items-center gap-2 font-sans text-sm tracking-normal normal-case [overflow-wrap:anywhere] pointer-coarse:min-h-[var(--touch-target)]"
                         />
                       </fieldset>
                     );
@@ -555,7 +525,7 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
     reopenKey: () => props.management,
     staleCacheKey: (projectID) => `models:project:${projectID}`,
     fetch: (projectID, signal) =>
-      serverCall(getProjectModels({ data: [projectID], ...(signal ? { signal } : {}) })),
+      getProjectModels({ data: [projectID], ...(signal ? { signal } : {}) }),
     toDraft: (value) => ({
       project: value ? structuredClone(value.project) : undefined,
       personal: value ? structuredClone(value.personal) : undefined,
@@ -570,10 +540,10 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
     save: ({ draft, scope }) => {
       if (management()) {
         if (!draft.project) return Promise.reject(new Error(t("settingsCore.modelsSaveFailed")));
-        return serverCall(saveProjectModels({ data: [scope, draft.project] }));
+        return saveProjectModels({ data: [scope, draft.project] });
       }
       if (!draft.personal) return Promise.reject(new Error(t("settingsCore.modelsSaveFailed")));
-      return serverCall(savePersonalModels({ data: [scope, draft.personal] }));
+      return savePersonalModels({ data: [scope, draft.personal] });
     },
     onScopeChange: () => setPermissionsRole(undefined),
   });
@@ -758,29 +728,26 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
                         </div>
                         <Show when={management() && permissionsRole() === role}>
                           <div class="mt-3 grid basis-full gap-3 border-t border-line-subtle pt-3 text-sm text-ink-muted">
-                            <label class="model-checkbox flex items-center gap-2 font-sans text-sm tracking-normal normal-case [overflow-wrap:anywhere]">
-                              <Checkbox
-                                checked={form.draft.project?.[role].allowOverride !== false}
-                                disabled={form.saving() || locked()}
-                                onCheckedChange={(checked) =>
-                                  updateProjectRole(role, (cur) => ({
-                                    ...cur,
-                                    allowOverride: checked === true ? null : false,
-                                  }))
-                                }
-                              />
-                              {t("settingsCore.modelsAllowPersonalOverrides")}
-                            </label>
-                            <PermittedModelPicker
+                            <RolePermissionsControls
+                              allowOverride={form.draft.project?.[role].allowOverride !== false}
+                              allowOverrideDisabled={form.saving() || locked()}
+                              allowOverrideLabel={t("settingsCore.modelsAllowPersonalOverrides")}
+                              onAllowOverrideChange={(checked) =>
+                                updateProjectRole(role, (cur) => ({
+                                  ...cur,
+                                  allowOverride: checked ? null : false,
+                                }))
+                              }
                               models={allowed()}
                               selected={form.draft.project?.[role].models ?? allowed()}
-                              busy={form.saving()}
-                              onToggle={(id, checked) =>
+                              pickerBusy={form.saving()}
+                              onToggleModel={(id, checked) =>
                                 updateProjectRole(role, (cur) => ({
                                   ...cur,
                                   models: toggleModelId(cur.models ?? allowed(), id, checked),
                                 }))
                               }
+                              checkboxClass="model-checkbox flex items-center gap-2 font-sans text-sm tracking-normal normal-case [overflow-wrap:anywhere]"
                             />
                             <button
                               type="button"

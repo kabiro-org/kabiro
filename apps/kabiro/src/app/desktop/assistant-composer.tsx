@@ -3,24 +3,19 @@ import { AgentBlockers } from "../../agents/agent/configuration";
 import { conversationQuestion } from "../../agents/conversations/conversation-components";
 import { ChatSkillPicker } from "../../agents/skills/chat-picker";
 import type { PersonalCodingSessionSummary } from "../../coding/workspace/contracts";
-import { VoiceInputButton } from "../../integrations/voice/client";
 import { readAttachmentContent } from "../../planning/attachments/composer";
-import { TextareaAttachments } from "../../planning/attachments/ui";
 import { ticketReference } from "../../planning/projects/contracts";
 import { t } from "../i18n/client";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { CopyButton } from "../ui/feedback";
 import { Icon } from "../ui/icon";
-import { Textarea } from "../ui/input";
 import {
   AttachedIDEFileChip,
-  BuildComposerActions,
   BuildStatusNotices,
   bindComposerRequestSync,
+  buildSubmitAriaLabel,
+  buildSubmitTitle,
   buildTextareaPlaceholder,
-  COMPOSER_PRIMARY_BUTTON_CLASS,
-  COMPOSER_TEXTAREA_CLASS,
-  ComposerDropForm,
   ComposerFocusStrip,
   ComposerShell,
   conversationTextareaPlaceholder,
@@ -31,16 +26,21 @@ import {
   dictateIntoTextarea,
   enqueueSubmittedMessage,
   findReviewTicketID,
+  isBuildSubmitDisabled,
   prependActiveIDEFile,
   QueuedMessagesStrip,
   resizeIfMounted,
   type StoredQueuedItem,
   submitInterviewReply,
+  UnifiedChatComposer,
 } from "./assistant-composer-shared";
-import { composerKeyDown } from "./assistant-interaction";
 import { activeIDEFile } from "./desktop-space-state";
 import { buildAgentStatus } from "./kabiro-agent-state";
-import type { DesktopContext, InterviewReplyTarget } from "./kabiro-view-models";
+import {
+  type DesktopContext,
+  type InterviewReplyTarget,
+  useDesktopWorkspace,
+} from "./kabiro-view-models";
 import { RunningTasksFooter } from "./orchestrator-chrome";
 import { ChatObjectPicker } from "./orchestrator-objects";
 
@@ -281,7 +281,6 @@ function ComposerContextStrips(props: {
 }
 
 export function AssistantComposer(props: {
-  desktop: DesktopContext;
   runningCodingSessions?: readonly PersonalCodingSessionSummary[] | undefined;
   onOpenCodingSession?:
     | ((space: PersonalCodingSessionSummary["space"], sessionId: string) => void)
@@ -289,10 +288,11 @@ export function AssistantComposer(props: {
   replyTarget?: InterviewReplyTarget | undefined;
   onClearReplyTarget?: () => void;
 }) {
-  const { signals, permissions, board, windowState, conversationState } = props.desktop.core;
-  const { agentState, presentation } = props.desktop;
-  const { workspaceActions } = props.desktop.controllers;
-  const { spaceActions } = props.desktop.commands;
+  const desktop = useDesktopWorkspace();
+  const { signals, permissions, board, windowState, conversationState } = desktop.core;
+  const { agentState, presentation } = desktop;
+  const { workspaceActions } = desktop.controllers;
+  const { spaceActions } = desktop.commands;
   const [dismissedContextKey, setDismissedContextKey] = createSignal("");
 
   // Seamlessly bind ANY open interview question to the ONE bottom composer (zero Pause/mode switch).
@@ -396,12 +396,12 @@ export function AssistantComposer(props: {
     >
       <Show when={presentation.historicalCoding()}>
         <div class="px-3 py-2">
-          <HistoricalCodingNotice desktop={props.desktop} />
+          <HistoricalCodingNotice desktop={desktop} />
         </div>
       </Show>
       <Show when={!presentation.historicalCoding()}>
         <ComposerContextStrips
-          desktop={props.desktop}
+          desktop={desktop}
           explicitReplyTarget={props.replyTarget}
           activeReplyTarget={activeReplyTarget()}
           stageContext={visibleStageContext()}
@@ -430,15 +430,17 @@ export function AssistantComposer(props: {
           </p>
         </Show>
 
-        <Show when={presentation.conversationMode() === "build"}>
-          <BuildComposerSection desktop={props.desktop} />
-        </Show>
-        <Show when={presentation.conversationMode() !== "build"}>
-          <ConversationComposerForm
-            desktop={props.desktop}
-            replyTarget={activeReplyTarget()}
-            onClearReplyTarget={props.onClearReplyTarget}
-          />
+        <Show
+          when={presentation.conversationMode() === "build"}
+          fallback={
+            <ConversationComposerForm
+              desktop={desktop}
+              replyTarget={activeReplyTarget()}
+              onClearReplyTarget={props.onClearReplyTarget}
+            />
+          }
+        >
+          <BuildComposerSection desktop={desktop} />
         </Show>
       </Show>
       <RunningTasksFooter
@@ -467,7 +469,6 @@ function BuildComposerSection(props: { desktop: DesktopContext }) {
   const [textareaElement, setTextareaElement] = createSignal<HTMLTextAreaElement | undefined>();
   let buildTextarea: HTMLTextAreaElement | undefined;
   const [dismissedFile, setDismissedFile] = createSignal<string | undefined>(undefined);
-  const [drainingQueue, setDrainingQueue] = createSignal(false);
   const attachedIDEFile = createMemo(() => {
     const file = activeIDEFile();
     if (!file?.path || dismissedFile() === file.path) return undefined;
@@ -477,11 +478,17 @@ function BuildComposerSection(props: { desktop: DesktopContext }) {
   const showingStop = () => presentation.agentNeedsResolution() || presentation.agentTurnBusy();
   const stopGuardActive = createStopGuard(showingStop);
   const buildInputDisabled = () => pending() || assistantContextLoading() || isReviewTurn();
+  const canQueueWhileBusy = () =>
+    showingStop() &&
+    presentation.canPromptBuild() &&
+    !presentation.agentNeedsResolution() &&
+    !isReviewTurn();
+  const buildScope = () =>
+    agentState.agentCommandScope("change-prompt", presentation.threadChange()?.id);
 
   const buildQueue = createKeyedPromptQueue<StoredQueuedItem>({
     key: () => presentation.threadChange()?.id ?? "none",
-    initial: buildQueueStorage.read(),
-    onPersist: buildQueueStorage.write,
+    storage: buildQueueStorage,
     canDrain: () =>
       Boolean(presentation.threadChange()) &&
       presentation.canPromptBuild() &&
@@ -489,21 +496,8 @@ function BuildComposerSection(props: { desktop: DesktopContext }) {
       !presentation.agentNeedsResolution() &&
       !isReviewTurn() &&
       !pending() &&
-      !assistantContextLoading() &&
-      !drainingQueue(),
-    onDrain: (key, batch, restore) => {
-      const taken = buildQueue.take(batch.length, key);
-      if (taken.length === 0) return;
-      const combined = taken.map((item) => item.text).join("\n\n");
-      setDrainingQueue(true);
-      void codingCommands
-        .sendBuildText(combined)
-        .then((sent) => {
-          if (!sent) restore(taken);
-        })
-        .catch(() => restore(taken))
-        .finally(() => setDrainingQueue(false));
-    },
+      !assistantContextLoading(),
+    send: (taken) => codingCommands.sendBuildText(taken.map((item) => item.text).join("\n\n")),
   });
 
   bindComposerRequestSync({
@@ -556,52 +550,33 @@ function BuildComposerSection(props: { desktop: DesktopContext }) {
         onRemove={(id) => buildQueue.remove(id)}
       />
       <Show when={presentation.agentCanRun()}>
-        <ComposerDropForm
+        <UnifiedChatComposer
           desktop={props.desktop}
-          class="build-composer"
+          formClass="build-composer"
           showDropHint={presentation.canPromptBuild()}
           onSubmit={handleBuildSubmit}
-        >
-          <Show when={presentation.canPromptBuild() ? attachedIDEFile() : undefined}>
-            {(file) => <AttachedIDEFileChip path={file().path} onDismiss={setDismissedFile} />}
-          </Show>
-          <Show when={presentation.canPromptBuild()}>
-            <TextareaAttachments
-              disabled={buildInputDisabled()}
-              scopeKey={agentState.agentCommandScope(
-                "change-prompt",
-                presentation.threadChange()?.id,
-              )}
-            >
-              <Textarea
-                rows={1}
-                class={COMPOSER_TEXTAREA_CLASS}
-                onKeyDown={composerKeyDown}
-                onValueChange={() => resizeIfMounted(buildTextarea)}
-                ref={(element) => {
-                  buildTextarea = element;
-                  setTextareaElement(element);
-                  agentState.restoreMessageDraft(element, () =>
-                    agentState.agentCommandScope("change-prompt", presentation.threadChange()?.id),
-                  );
-                }}
-                name="message"
-                aria-label={t("desktop.messageConversationAria")}
-                placeholder={buildTextareaPlaceholder(props.desktop)}
-                disabled={buildInputDisabled()}
-              />
-            </TextareaAttachments>
-          </Show>
-          <div class="agent-compose-toolbar contents">
+          beforeTextarea={
+            <Show when={presentation.canPromptBuild() ? attachedIDEFile() : undefined}>
+              {(file) => <AttachedIDEFileChip path={file().path} onDismiss={setDismissedFile} />}
+            </Show>
+          }
+          showTextarea={presentation.canPromptBuild()}
+          attachments={{ scopeKey: buildScope() }}
+          textareaRef={(element) => {
+            buildTextarea = element;
+            setTextareaElement(element);
+            agentState.restoreMessageDraft(element, buildScope);
+          }}
+          ariaLabel={t("desktop.messageConversationAria")}
+          placeholder={buildTextareaPlaceholder(props.desktop)}
+          disabled={buildInputDisabled()}
+          toolbarStart={
             <Show when={presentation.canPromptBuild()}>
               <ChatSkillPicker
                 projectID={signals.selectedProjectID()}
                 workType="build"
                 changeID={presentation.threadChange()?.id}
-                scope={agentState.agentCommandScope(
-                  "change-prompt",
-                  presentation.threadChange()?.id,
-                )}
+                scope={buildScope()}
                 disabled={buildInputDisabled()}
               />
               <ChatObjectPicker
@@ -610,14 +585,48 @@ function BuildComposerSection(props: { desktop: DesktopContext }) {
                 disabled={buildInputDisabled()}
               />
             </Show>
-            <BuildComposerActions
-              desktop={props.desktop}
-              showingStop={showingStop()}
-              stopGuardActive={stopGuardActive()}
-              onTranscript={(transcript) => dictateIntoTextarea(buildTextarea, transcript)}
-            />
-          </div>
-        </ComposerDropForm>
+          }
+          showVoice={presentation.canPromptBuild() && !isReviewTurn()}
+          voiceDisabled={pending() || assistantContextLoading()}
+          onTranscript={(transcript) => dictateIntoTextarea(buildTextarea, transcript)}
+          showStop={showingStop()}
+          stopDisabled={pending() || agentState.agent().stopPending}
+          stopGuardActive={stopGuardActive()}
+          stopAriaLabel={
+            presentation.agentNeedsResolution()
+              ? t("desktop.stopUnresolvedTurn")
+              : t("desktop.stopCoding")
+          }
+          stopSrLabel={
+            presentation.agentNeedsResolution() ? t("desktop.stopUnresolvedTurn") : t("common.stop")
+          }
+          onStop={() => void codingCommands.stopAgent()}
+          showSubmit={!showingStop() || canQueueWhileBusy()}
+          submitDisabled={isBuildSubmitDisabled(props.desktop)}
+          submitIcon={presentation.canPromptBuild() ? "send" : "play"}
+          submitLabel={
+            presentation.canPromptBuild()
+              ? undefined
+              : agentState.agent().state === "failed"
+                ? t("common.retry")
+                : t("common.start")
+          }
+          submitSrLabel={
+            canQueueWhileBusy()
+              ? t("desktop.queueShort")
+              : agentState.agent().state === "stopped"
+                ? t("common.resume")
+                : t("common.send")
+          }
+          submitAriaLabel={
+            canQueueWhileBusy()
+              ? t("desktop.queueMessageAria")
+              : buildSubmitAriaLabel(props.desktop)
+          }
+          submitTip={canQueueWhileBusy() ? t("desktop.queueNextMessageTip") : undefined}
+          submitTipKbd={canQueueWhileBusy() ? "Enter" : undefined}
+          submitTitle={canQueueWhileBusy() ? undefined : buildSubmitTitle(props.desktop)}
+        />
         <Show when={!props.desktop.modelRelayConfigured()}>
           <p class="agent-configuration-note mt-1.5 mb-0 mx-0 py-2 px-3 border border-line-danger rounded-xs text-danger bg-danger-surface text-xs leading-[var(--leading-body)]">
             {t("desktop.modelConnectionRequired")}
@@ -639,6 +648,7 @@ function ConversationComposerForm(props: {
   const outbox = createConversationOutbox(() => props.desktop);
   const [textareaElement, setTextareaElement] = createSignal<HTMLTextAreaElement | undefined>();
   let chatTextarea: HTMLTextAreaElement | undefined;
+  const scope = () => agentState.agentCommandScope("project-message");
 
   async function handleSubmit(event: SubmitEvent) {
     const target = props.replyTarget;
@@ -685,88 +695,55 @@ function ConversationComposerForm(props: {
         online={outbox.browserOnline()}
         onRemove={outbox.removeQueued}
       />
-      <ComposerDropForm
+      <UnifiedChatComposer
         desktop={props.desktop}
-        class="conversation-composer relative z-[4] flex-none [&[hidden]]:hidden"
+        formClass="conversation-composer relative z-[4] flex-none [&[hidden]]:hidden"
         onSubmit={(event) => void handleSubmit(event)}
-      >
-        <TextareaAttachments
-          disabled={inputDisabled()}
-          scopeKey={agentState.agentCommandScope("project-message")}
-          privacy={signals.assistantTicketID() ? "send" : "personal"}
-        >
-          <Textarea
-            rows={1}
-            class={COMPOSER_TEXTAREA_CLASS}
-            onKeyDown={composerKeyDown}
-            onValueChange={() => resizeIfMounted(chatTextarea)}
-            ref={(element) => {
-              chatTextarea = element;
-              setTextareaElement(element);
-              agentState.restoreMessageDraft(element, () =>
-                agentState.agentCommandScope("project-message"),
-              );
-            }}
-            name="message"
-            aria-label={
-              props.replyTarget
-                ? t("common.chatCustomAnswerAria")
-                : t("desktop.messageConversationAria")
-            }
-            placeholder={conversationTextareaPlaceholder(props.desktop, props.replyTarget)}
-            disabled={inputDisabled()}
-          />
-        </TextareaAttachments>
-        <div class="agent-compose-toolbar contents">
-          <ChatSkillPicker
-            projectID={signals.selectedProjectID()}
-            workType="planning"
-            scope={agentState.agentCommandScope("project-message")}
-            disabled={assistantPending()}
-          />
-          <ChatObjectPicker
-            tickets={board.ticketList()}
-            reviewTicketID={findReviewTicketID(props.desktop)}
-            disabled={inputDisabled()}
-          />
-          <div class="composer-actions [grid-area:send] m-0 justify-self-end self-center flex flex-none items-center gap-1.5">
-            <VoiceInputButton
-              compact
-              disabled={inputDisabled()}
-              onTranscript={(transcript) => dictateIntoTextarea(chatTextarea, transcript)}
+        attachments={{
+          scopeKey: scope(),
+          privacy: signals.assistantTicketID() ? "send" : "personal",
+        }}
+        textareaRef={(element) => {
+          chatTextarea = element;
+          setTextareaElement(element);
+          agentState.restoreMessageDraft(element, scope);
+        }}
+        ariaLabel={
+          props.replyTarget
+            ? t("common.chatCustomAnswerAria")
+            : t("desktop.messageConversationAria")
+        }
+        placeholder={conversationTextareaPlaceholder(props.desktop, props.replyTarget)}
+        disabled={inputDisabled()}
+        toolbarStart={
+          <>
+            <ChatSkillPicker
+              projectID={signals.selectedProjectID()}
+              workType="planning"
+              scope={scope()}
+              disabled={assistantPending()}
             />
-            <Show when={assistantPending()}>
-              <button
-                type="button"
-                class="agent-control inline-flex items-center justify-center gap-1.5 h-8 px-2 border border-line-subtle rounded-xs text-ink-muted bg-card-hover text-xs cursor-pointer transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-standard hover:border-line-danger hover:text-danger [&>svg]:size-3 max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11"
-                aria-label={t("desktop.stopResponse")}
-                data-tip={t("desktop.stopResponse")}
-                onClick={() => void conversationCommands.stopProjectTurn()}
-              >
-                <Icon name="stop" />
-                <span class="sr-only">{t("desktop.stopResponse")}</span>
-              </button>
-            </Show>
-            <button
-              type="submit"
-              class={COMPOSER_PRIMARY_BUTTON_CLASS}
-              aria-label={
-                assistantPending() ? t("desktop.queueMessageAria") : t("desktop.sendMessage")
-              }
-              data-tip={
-                assistantPending() ? t("desktop.queueNextMessageTip") : t("desktop.sendMessage")
-              }
-              data-tip-kbd="Enter"
+            <ChatObjectPicker
+              tickets={board.ticketList()}
+              reviewTicketID={findReviewTicketID(props.desktop)}
               disabled={inputDisabled()}
-            >
-              <Icon name="send" />
-              <span class="sr-only">
-                {assistantPending() ? t("desktop.queueShort") : t("common.send")}
-              </span>
-            </button>
-          </div>
-        </div>
-      </ComposerDropForm>
+            />
+          </>
+        }
+        voiceDisabled={inputDisabled()}
+        onTranscript={(transcript) => dictateIntoTextarea(chatTextarea, transcript)}
+        showStop={assistantPending()}
+        stopClass="gap-1.5 h-8 px-2 rounded-xs bg-card-hover"
+        stopAriaLabel={t("desktop.stopResponse")}
+        onStop={() => void conversationCommands.stopProjectTurn()}
+        submitDisabled={inputDisabled()}
+        submitAriaLabel={
+          assistantPending() ? t("desktop.queueMessageAria") : t("desktop.sendMessage")
+        }
+        submitTip={assistantPending() ? t("desktop.queueNextMessageTip") : t("desktop.sendMessage")}
+        submitTipKbd="Enter"
+        submitSrLabel={assistantPending() ? t("desktop.queueShort") : t("common.send")}
+      />
     </>
   );
 }

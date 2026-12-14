@@ -73,28 +73,43 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
   const usageFixture: KabiroFunctionContext["usage"] = {
     async get() {
       return {
+        selectedMonth: "2026-12",
+        currentMonth: "2026-12",
+        availableMonths: ["2026-12", "2026-11"],
+        isCurrentMonth: true,
+        totalSpend: {
+          knownNanoUSD: "0",
+          codingNanoUSD: "0",
+          agentNanoUSD: "0",
+          incomplete: false,
+        },
         kabiro: savedPolicy,
         project: savedPolicy,
         effective: savedPolicy,
         version: usageVersion,
         timezone: "UTC",
         canEdit: true,
+        canExport: true,
         allowed: true,
         reason: null,
+        blockingKind: null,
         detailScope: "project",
         scopes: [
           {
+            kind: "project",
             scope: projectID,
             allowed: true,
             warning: false,
             reason: null,
+            capUSD: savedPolicy.spendingUSD,
             incomplete: false,
             knownNanoUSD: "0",
-            reset: "2026-12-31T00:00:00.000Z",
+            reset: "2027-01-01T00:00:00.000Z",
           },
         ],
         allocation: { sandboxes: 0, cpuMilli: 0, memoryMiB: 0 },
-        projectAgentTotal: { knownNanoUSD: "0", incomplete: false },
+        projects: [],
+        developers: [],
         summary: [],
       };
     },
@@ -103,6 +118,33 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
       usageWrites.push({ policy: input.policy });
       savedPolicy = input.policy;
       usageVersion += 1;
+      return usageFixture.get(_actor, _scope);
+    },
+    async setMemberCap(_actor, _scope) {
+      return usageFixture.get(_actor, _scope);
+    },
+    async status() {
+      return {
+        allowed: true,
+        warning: false,
+        blockingKind: null,
+        warningKind: null,
+        reset: "2027-01-01T00:00:00.000Z",
+        personal: null,
+        projectMember: null,
+        project: null,
+        installationBlocked: false,
+        installationWarning: false,
+      };
+    },
+    async export() {
+      return {
+        filename: "kabiro-usage.csv",
+        mimeType: "text/csv;charset=utf-8",
+        content: "project_id\r\n",
+        rowCount: 0,
+        truncated: false,
+      };
     },
     async rates() {
       return { rates: [] };
@@ -236,7 +278,7 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
     "true",
   );
   await usageSection.getByRole("button", { name: "Custom", exact: true }).first().click();
-  await expect(usageSection.getByLabel("Monthly Coding allowance")).toBeVisible();
+  await expect(usageSection.getByLabel("Monthly spending cap")).toBeVisible();
   await usageSection.getByRole("button", { name: "$500", exact: true }).click();
 
   const tierGroup = usageSection.getByRole("group", { name: "Workspace size" });
@@ -256,7 +298,7 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
   await expect(usageSection.getByText("Saved. Existing work is retained.")).toBeVisible();
   expect(usageWrites).toHaveLength(1);
   expect(usageWrites[0]?.policy).toMatchObject({
-    codingUSD: 500,
+    spendingUSD: 500,
     computeTier: "large",
     overcommitPercent: 200,
     sandboxes: 5,

@@ -40,23 +40,27 @@ import {
 } from "../../apps/kabiro/src/platform/server-functions/result";
 import { envForgejoClient } from "../fixtures/forge";
 import {
+  chatCompletionResponse,
+  seedMember,
   seedProjectGraph,
+  seedUser,
+  type TestDb,
+  uid,
+  withEnv,
   withMockHttpServer,
-  withOwnedResource,
+  withTestDb,
 } from "../fixtures/integration-helpers";
-import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
+import { eventually } from "../fixtures/kabiro-process";
 import {
   compiledKabiroEndpoint,
   decodeKabiroResponse as decodeResponse,
   kabiroFunctionRequest,
 } from "../fixtures/server-functions";
-import { withEnv } from "../fixtures/substrate";
 import { fixtureValue } from "../fixtures/value";
 
-const uid = () => crypto.randomUUID();
 const baseSha = "a".repeat(40);
 const signingKey = "owned-wiki-hook-key-not-a-real-secret";
-type Db = ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
+type Db = TestDb;
 
 const offlineEnv = {
   KABIRO_FORGEJO_API_URL: "https://forge.invalid/api/v1/",
@@ -84,14 +88,7 @@ const controlledEnv = {
 };
 
 const withDb = <T>(run: (db: Db) => Promise<T>, maxConnections?: number) =>
-  withOwnedResource(kabiroProcess, async (host) => {
-    const db = host.connect(maxConnections);
-    try {
-      return await run(db);
-    } finally {
-      await db.client.end();
-    }
-  });
+  withTestDb((db) => run(db), maxConnections !== undefined ? { maxConnections } : undefined);
 
 const rev = (
   id: string,
@@ -196,6 +193,31 @@ const patchSourceUpdates = (db: Db, projectID: string, patch: Record<string, unk
        FROM jsonb_array_elements(COALESCE(knowledge_state->'sourceUpdates', '[]'::jsonb)) AS su))
     WHERE id=${projectID}`;
 
+const seedWikiProject = (
+  db: Db,
+  prefix: string,
+  opts: Partial<Parameters<typeof seedProjectGraph>[1]> & {
+    role?: "developer" | "product-contributor" | undefined;
+  } = {},
+) => {
+  const { role, ...rest } = opts;
+  const projectId = opts.projectId ?? uid();
+  const userId = opts.userId ?? uid();
+  return seedProjectGraph(db.client, {
+    userName: "Owned Wiki author",
+    email: `${prefix}-${userId}@kabiro.invalid`,
+    projectId,
+    projectSlug: `${prefix}-${projectId}`,
+    projectName: "Owned Wiki",
+    repositoryUrl: "https://forge.invalid/owned/wiki.git",
+    defaultBranch: "main",
+    actorTemplatePath: ".kabiro/actor-template.json",
+    membership: { role: role ?? "developer", manageProject: false },
+    ...(opts.existingUserId ? {} : { userId }),
+    ...rest,
+  });
+};
+
 const withWikiEnv = <T>(
   opts: {
     prefix: string;
@@ -221,19 +243,11 @@ const withWikiEnv = <T>(
         ? spyOn(globalThis, "fetch").mockRejectedValue(new Error("No network admitted"))
         : undefined;
       try {
-        const userId = uid(),
-          projectId = uid();
-        await seedProjectGraph(db.client, {
-          userId,
-          userName: "Owned Wiki author",
-          email: `${opts.prefix}-${userId}@kabiro.invalid`,
-          projectId,
-          projectSlug: `${opts.prefix}-${projectId}`,
-          projectName: "Owned Wiki",
-          repositoryUrl: opts.repoUrl ?? "https://forge.invalid/owned/wiki.git",
-          defaultBranch: opts.defaultBranch ?? "main",
-          actorTemplatePath: opts.actorTemplatePath ?? ".kabiro/actor-template.json",
-          membership: { role: opts.role ?? "developer", manageProject: false },
+        const { userId, projectId } = await seedWikiProject(db, opts.prefix, {
+          ...(opts.role ? { role: opts.role } : {}),
+          ...(opts.defaultBranch ? { defaultBranch: opts.defaultBranch } : {}),
+          ...(opts.repoUrl ? { repositoryUrl: opts.repoUrl } : {}),
+          ...(opts.actorTemplatePath ? { actorTemplatePath: opts.actorTemplatePath } : {}),
         });
         return await run({
           db,
@@ -354,7 +368,6 @@ describe("Wiki search and tree organization", () => {
     };
     return withEnv(cfg, () =>
       withDb(async (database) => {
-        const [projectID, userID, contributor] = [uid(), uid(), uid()];
         let commit = baseSha,
           treeReads = 0,
           contentReads = 0;
@@ -370,17 +383,17 @@ describe("Wiki search and tree organization", () => {
             return { sha: blob, content: "## Release\nRestart the web service safely." };
           },
         });
-        await seedProjectGraph(database.client, {
-          userId: userID,
-          userName: "Owned Wiki administrator",
-          email: `wiki-admin-${projectID}@kabiro.local`,
-          projectId: projectID,
-          projectSlug: `wiki-search-${projectID}`,
-          projectName: "Wiki search",
-          repositoryUrl: `${cfg.KABIRO_FORGEJO_PUBLIC_URL}/${cfg.KABIRO_FORGEJO_OWNER}/wiki.git`,
-          membership: false,
-        });
-        await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${userID}`;
+        const { userId: userID, projectId: projectID } = await seedWikiProject(
+          database,
+          "wiki-search",
+          {
+            userName: "Owned Wiki administrator",
+            projectName: "Wiki search",
+            repositoryUrl: `${cfg.KABIRO_FORGEJO_PUBLIC_URL}/${cfg.KABIRO_FORGEJO_OWNER}/wiki.git`,
+            admin: true,
+            membership: false,
+          },
+        );
         for (const state of ["active", "archived"] as const)
           await addPage(
             database,
@@ -391,8 +404,14 @@ describe("Wiki search and tree organization", () => {
             "Release safely with a rollback plan.",
             { state, commitSha: commit },
           );
-        await database.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${contributor},'Wiki reader',${`wiki-reader-${projectID}@kabiro.local`},true)`;
-        await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${projectID},${contributor},'product-contributor',${userID})`;
+        const contributor = await seedUser(database.client, {
+          name: "Wiki reader",
+          email: `wiki-reader-${projectID}@kabiro.local`,
+        });
+        await seedMember(database.client, projectID, contributor, {
+          role: "product-contributor",
+          updatedBy: userID,
+        });
 
         expect(
           (await knowledge.search(projectID, "release", contributor)).map((r) => r.kind),
@@ -446,20 +465,16 @@ describe("Wiki search and tree organization", () => {
               expectedVersion,
             }),
           );
-        await seedProjectGraph(database.client, {
+        await seedWikiProject(database, "wiki-tree", {
           userId,
-          userName: "Owned Wiki Developer",
-          email: `wiki-tree-${userId}@kabiro.local`,
           projectId,
-          projectSlug: `wiki-tree-${projectId}`,
+          userName: "Owned Wiki Developer",
           projectName: "Wiki tree",
           repositoryUrl: "https://example.invalid/tree.git",
-          membership: { role: "developer", manageProject: false },
         });
-        await seedProjectGraph(database.client, {
+        await seedWikiProject(database, "wiki-tree", {
           existingUserId: userId,
           projectId: otherProjectId,
-          projectSlug: `wiki-tree-${otherProjectId}`,
           projectName: "Wiki tree",
           repositoryUrl: "https://example.invalid/tree.git",
           membership: false,
@@ -517,16 +532,11 @@ describe("Wiki search and tree organization", () => {
 
   test("read-only planning queries skip FOR SHARE locks and moveKnowledgePage batches updates with unnest", () =>
     withDb(async (database) => {
-      const [userId, projectId, first, second] = [uid(), uid(), uid(), uid()];
-      await seedProjectGraph(database.client, {
-        userId,
+      const [first, second] = [uid(), uid()];
+      const { userId, projectId } = await seedWikiProject(database, "planning-locks", {
         userName: "Planning Lock Auditor",
-        email: `planning-locks-${userId}@kabiro.local`,
-        projectId,
-        projectSlug: `planning-locks-${projectId}`,
         projectName: "Planning Locks",
         repositoryUrl: "https://example.invalid/locks.git",
-        membership: { role: "developer", manageProject: false },
       });
       await addPage(database, projectId, userId, "first", "First", "Body 1", {
         id: first,
@@ -655,17 +665,19 @@ describe("Wiki revisions and human edits", () => {
                 actor,
               );
 
-            await seedProjectGraph(database.client, {
+            await seedWikiProject(database, "wiki-revisions", {
               userId,
-              userName: "Wiki author",
-              email: `wiki-revisions-${userId}@kabiro.local`,
               projectId,
-              projectSlug: `wiki-revisions-${projectId}`,
+              userName: "Wiki author",
               projectName: "Revision fixture",
               repositoryUrl: "https://example.invalid/owned/wiki.git",
-              membership: { role: "product-contributor", manageProject: false },
+              role: "product-contributor",
             });
-            await database.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${outsider},'Wiki author',${`wiki-revisions-${outsider}@kabiro.local`},true)`;
+            await seedUser(database.client, {
+              id: outsider,
+              name: "Wiki author",
+              email: `wiki-revisions-${outsider}@kabiro.local`,
+            });
             await addPage(database, projectId, userId, "guide", "Guide", "Original.", {
               id: pageId,
             });
@@ -755,17 +767,17 @@ describe("Wiki revisions and human edits", () => {
           "Manual acceptance note: use synthetic requests only. Do not enter customer personal data.";
         const base = conflict ? "The color is blue." : "The application is still a starter.";
         const human = conflict ? "The color is green." : `${base}\n\n${note}`;
-        await seedProjectGraph(database.client, {
+        await seedWikiProject(database, "human-wiki", {
           userId: userID,
-          userName: "Wiki owner",
-          email: `${userID}@kabiro.invalid`,
           projectId: projectID,
-          projectSlug: `human-wiki-${projectID}`,
+          userName: "Wiki owner",
           projectName: "Human Wiki fixture",
-          repositoryUrl: "https://forge.invalid/owned/wiki.git",
-          membership: { role: "developer", manageProject: false },
         });
-        await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${outsiderID},'Unrelated author',${`${outsiderID}@kabiro.invalid`})`;
+        await seedUser(database.client, {
+          id: outsiderID,
+          name: "Unrelated author",
+          email: `${outsiderID}@kabiro.invalid`,
+        });
         await addPage(database, projectID, userID, "overview", "Overview", human, {
           id: pageID,
           revisionId: humanRevision,
@@ -874,15 +886,11 @@ describe("Wiki revisions and human edits", () => {
             let publication: ReturnType<typeof publishWikiPackage> | undefined;
             let knowledge: ReturnType<typeof createKnowledgeController> | undefined;
             try {
-              await seedProjectGraph(database.client, {
+              await seedWikiProject(database, "lock", {
                 userId: userID,
-                userName: "Wiki author",
-                email: `${userID}@kabiro.invalid`,
                 projectId: projectID,
-                projectSlug: `lock-${projectID}`,
+                userName: "Wiki author",
                 projectName: "Publication lock",
-                repositoryUrl: "https://forge.invalid/owned/wiki.git",
-                membership: { role: "developer", manageProject: false },
               });
               await addPage(database, projectID, userID, "guide", "Guide", "Previous guide.", {
                 id: pageID,
@@ -1186,20 +1194,11 @@ describe("Wiki generation", () => {
                 output = { findings: [] };
               else if (system.includes("Investigate the topic's seed files"))
                 output = { pages: [{ body: "The repository says Hello World!", sources: [path] }] };
-              return Response.json({
-                id: "owned-readme-bootstrap",
-                object: "chat.completion",
-                created: 1,
-                model: "controlled-wiki",
-                choices: [
-                  {
-                    index: 0,
-                    message: { role: "assistant", content: JSON.stringify(output) },
-                    finish_reason: "stop",
-                  },
-                ],
-                usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-              });
+              return chatCompletionResponse(
+                false,
+                { id: "owned-readme-bootstrap", model: "controlled-wiki" },
+                { content: JSON.stringify(output) },
+              );
             },
             async ({ url }) => {
               const wiki = createKnowledgeController(
@@ -1695,6 +1694,26 @@ describe("Wiki retry and shutdown lifecycle", () => {
 });
 
 describe("Wiki source-update webhooks", () => {
+  const makeSourceUpdates = (
+    database: Db,
+    overrides: Partial<Parameters<typeof createWikiSourceUpdates>[0]>,
+  ) =>
+    createWikiSourceUpdates({
+      database,
+      apiURL: "https://forge.example/api/v1",
+      owner: "kabiro",
+      receiverURL: "https://kabiro.example",
+      signingKey,
+      forge: {
+        listPushHooks: async () => [],
+        createPushHook: async () => 7,
+        configurePushHook: async (_repo, id) => id,
+        getDefaultBranch: async () => ({ name: "main", headSha: baseSha }),
+      },
+      reconcile: async () => {},
+      ...overrides,
+    });
+
   test(
     "Wiki webhook intent recovers ambiguous creates, coalesces signed pushes and fences stale heads",
     () =>
@@ -1712,12 +1731,7 @@ describe("Wiki source-update webhooks", () => {
             head = baseSha,
             reconciles = 0,
             imagePreparations = 0;
-          const controller = createWikiSourceUpdates({
-            database,
-            apiURL: "https://forge.example/api/v1",
-            owner: "kabiro",
-            receiverURL: "https://kabiro.example",
-            signingKey,
+          const controller = makeSourceUpdates(database, {
             ...{
               prepareProject: async () => {
                 imagePreparations++;
@@ -1800,18 +1814,7 @@ describe("Wiki source-update webhooks", () => {
         async ({ database, projectID, insertSucceededGen, readVersions }) => {
           const [entered, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
           let calls = 0;
-          const controller = createWikiSourceUpdates({
-            database,
-            apiURL: "https://forge.example/api/v1",
-            owner: "kabiro",
-            receiverURL: "https://kabiro.example",
-            signingKey,
-            forge: {
-              listPushHooks: async () => [],
-              createPushHook: async () => 7,
-              configurePushHook: async (_repo, id) => id,
-              getDefaultBranch: async () => ({ name: "main", headSha: baseSha }),
-            },
+          const controller = makeSourceUpdates(database, {
             reconcile: async () => {
               if (++calls === 1) {
                 entered.resolve();

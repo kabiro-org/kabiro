@@ -5,11 +5,10 @@ import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversati
 import { createInboxService } from "../../apps/kabiro/src/planning/inbox/service";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { fixture } from "../fixtures/change-agent-turns";
-import { withOwnedResource } from "../fixtures/integration-helpers";
-import { kabiroProcess } from "../fixtures/kabiro-process";
+import { type TestDb, withTestDb } from "../fixtures/integration-helpers";
 import { fixtureValue } from "../fixtures/value";
 
-type Db = ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
+type Db = TestDb;
 type Svc = ReturnType<typeof createInboxService>;
 type Owned = Awaited<ReturnType<typeof fixture>>;
 const must = <T>(v: T | undefined, label = "fixture") => fixtureValue(v, label);
@@ -68,15 +67,10 @@ async function withInboxBase<F extends { projectID: string; userID: string; tick
   create: (db: Db) => Promise<F>,
   run: (ctx: { db: Db; o: F; svc: Svc; h: ReturnType<typeof makeHelpers> }) => Promise<T>,
 ) {
-  return withOwnedResource(kabiroProcess, async (host) => {
-    const db = host.connect();
-    try {
-      const o = await create(db);
-      const svc = createInboxService(db);
-      return await run({ db, o, svc, h: makeHelpers(db, svc, o.projectID, o.userID, o.ticketID) });
-    } finally {
-      await db.client.end();
-    }
+  return withTestDb(async (db) => {
+    const o = await create(db);
+    const svc = createInboxService(db);
+    return run({ db, o, svc, h: makeHelpers(db, svc, o.projectID, o.userID, o.ticketID) });
   });
 }
 
@@ -139,10 +133,10 @@ test("Inbox retains responsibility and personal receipts while deriving current 
     expect(
       (
         await db.client<
-          { events: unknown[] }[]
-        >`SELECT responsibility_events AS events FROM kabiro.ticket WHERE id=${o.ticketID}`
-      )[0]?.events,
-    ).toHaveLength(1);
+          { event: { id: string } | null }[]
+        >`SELECT responsibility_event AS event FROM kabiro.ticket WHERE id=${o.ticketID}`
+      )[0]?.event?.id,
+    ).toBe(cmdId);
     expect(await db.client`SELECT id FROM kabiro.agent_turn`).toHaveLength(0);
     expect((await svc.list(contrib)).items.some((i) => i.id.startsWith("responsibility:"))).toBe(
       true,
@@ -287,13 +281,13 @@ test("responsibility CAS, retries and history share the owned transaction, inclu
       h.assign(o.userID, 1, peer, cmdId),
     ]);
     expect(sim.map((v) => v.version)).toEqual([2, 2]);
-    const events = async () =>
+    const currentEvent = async () =>
       (
-        await db.client<{ events: Array<{ id: string }> }[]>`
-          SELECT responsibility_events AS events FROM kabiro.ticket WHERE id=${o.ticketID}`
-      )[0]?.events ?? [];
-    const history = await events();
-    expect(history).toHaveLength(1);
+        await db.client<{ event: { id: string; userId: string | null } | null }[]>`
+          SELECT responsibility_event AS event FROM kabiro.ticket WHERE id=${o.ticketID}`
+      )[0]?.event ?? null;
+    const saved = await currentEvent();
+    expect(saved?.id).toBe(cmdId);
     await expect(h.assign(o.userID, 2, peer, cmdId)).rejects.toThrow("identity changed");
     await expect(h.assign(o.userID, 1, null, cmdId)).rejects.toThrow("identity changed");
     await expect(h.assign(peer, 1, peer, cmdId)).rejects.toThrow("identity changed");
@@ -310,17 +304,21 @@ test("responsibility CAS, retries and history share the owned transaction, inclu
       version: 2,
       following: false,
     });
-    expect(await events()).toEqual(history);
+    expect(await currentEvent()).toEqual(saved);
     await db.client`DROP TRIGGER reject_owned_inbox_event ON kabiro.ticket`;
     await db.client`DROP FUNCTION kabiro.reject_owned_inbox_event()`;
-    expect(await h.assign(o.userID, 2, null)).toMatchObject({ responsibleId: null, version: 3 });
-    expect(await h.assign(o.userID, 1, peer, cmdId)).toMatchObject({
+    const clearCmdId = crypto.randomUUID();
+    expect(await h.assign(o.userID, 2, null, clearCmdId)).toMatchObject({
       responsibleId: null,
       version: 3,
     });
+    expect(await h.assign(o.userID, 2, null, clearCmdId)).toMatchObject({
+      responsibleId: null,
+      version: 3,
+    });
+    await expect(h.assign(o.userID, 1, peer, cmdId)).rejects.toThrow("Responsibility changed");
     expect((await svc.ticket(peer, o.ticketID)).following).toBe(false);
-    expect((await events()).filter((event) => event.id === cmdId)).toEqual(history);
-    expect(await events()).toHaveLength(2);
+    expect((await currentEvent())?.id).toBe(clearCmdId);
     expect(await db.client`SELECT id FROM kabiro.agent_turn`).toHaveLength(0);
 
     await db.client`UPDATE kabiro.ticket SET trashed_at=now(),trashed_by=${o.userID} WHERE id=${o.ticketID}`;

@@ -15,8 +15,14 @@ import {
 } from "../../apps/kabiro/src/integrations/monitoring/rate-limit";
 import { createMonitoringRoutes } from "../../apps/kabiro/src/integrations/monitoring/routes";
 import { createMonitoringWorker } from "../../apps/kabiro/src/integrations/monitoring/worker";
-import { seedProjectGraph, withOwnedResource } from "../fixtures/integration-helpers";
-import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
+import {
+  seedProjectGraph,
+  type TestDb,
+  withEnv,
+  withOwnedResource,
+  withTestDb,
+} from "../fixtures/integration-helpers";
+import { eventually } from "../fixtures/kabiro-process";
 import { monitoringFixture } from "../fixtures/monitoring";
 import { fixtureValue } from "../fixtures/value";
 
@@ -24,32 +30,7 @@ const must = <T>(v: T | undefined, label = "fixture") => fixtureValue(v, label);
 const deny = (msg: string) => async () => {
   throw new Error(msg);
 };
-
-async function withEnv<T>(overrides: Record<string, string>, run: () => Promise<T>): Promise<T> {
-  const previous = Object.keys(overrides).map((k) => [k, process.env[k]] as const);
-  Object.assign(process.env, overrides);
-  try {
-    return await run();
-  } finally {
-    for (const [k, v] of previous) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
-}
-
-async function withDb<T>(
-  run: (db: ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>) => Promise<T>,
-) {
-  return withOwnedResource(kabiroProcess, async (host) => {
-    const database = host.connect();
-    try {
-      return await run(database);
-    } finally {
-      await database.client.end();
-    }
-  });
-}
+const withDb = <T>(run: (db: TestDb) => Promise<T>) => withTestDb((db) => run(db));
 
 const codeCommit = "a".repeat(40);
 const diagnosis = {

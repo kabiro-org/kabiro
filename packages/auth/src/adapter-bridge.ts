@@ -149,27 +149,15 @@ export async function recordIdentitySetupTest(
   });
 }
 
-async function applyDirectoryReconciliation<
-  T extends { disabledAt: Date | null; directoryDisabledAt: Date | null },
->(
-  active: boolean,
-  ops: {
-    read: () => Promise<T | undefined>;
-    updateAccess: (current: T) => Promise<void>;
-    deleteSessions: () => Promise<unknown>;
-    notify: () => Promise<void>;
-  },
-): Promise<void> {
-  const current = await ops.read();
-  if (!current) return;
-  if (active ? current.directoryDisabledAt !== null : true) {
-    await ops.updateAccess(current);
-    if (!active || current.disabledAt !== null) await ops.deleteSessions();
-    await ops.notify();
-  } else if (current.disabledAt !== null) {
-    await ops.deleteSessions();
-  }
-}
+const nextRevocation = (
+  prev: AccountAccessRevocationRecord | null | undefined,
+  now: Date,
+): AccountAccessRevocationRecord => ({
+  state: "pending",
+  version: (prev?.version ?? 0) + 1,
+  processedVersion: prev?.processedVersion ?? 0,
+  updatedAt: now.toISOString(),
+});
 
 export async function reconcileDirectoryAccess(
   db: AuthDatabase["db"],
@@ -178,76 +166,65 @@ export async function reconcileDirectoryAccess(
   txAdapter?: DBTransactionAdapter,
 ): Promise<void> {
   if (txAdapter) {
-    await applyDirectoryReconciliation(active, {
-      read: async () =>
-        (await txAdapter.findOne<{
-          userId: string;
-          disabledAt: Date | null;
-          directoryDisabledAt: Date | null;
-          revocation?: AccountAccessRevocationRecord | null;
-        }>({
-          model: "accountAccess",
-          where: [{ field: "userId", value: userId }],
-        })) ?? undefined,
-      updateAccess: async (current) => {
-        const now = new Date();
-        const prev = current.revocation;
-        await txAdapter.update({
-          model: "accountAccess",
-          where: [{ field: "userId", value: userId }],
-          update: {
-            directoryDisabledAt: active ? null : now,
-            updatedAt: now,
-            revocation: {
-              state: "pending",
-              version: (prev?.version ?? 0) + 1,
-              processedVersion: prev?.processedVersion ?? 0,
-              updatedAt: now.toISOString(),
-            },
-          },
-        });
-      },
-      deleteSessions: () =>
-        txAdapter.deleteMany({ model: "session", where: [{ field: "userId", value: userId }] }),
-      notify: () =>
-        notifyUserInboxInvalidation(db, userId, { includeAuth: true, includeShared: true }),
+    const current = await txAdapter.findOne<{
+      userId: string;
+      disabledAt: Date | null;
+      directoryDisabledAt: Date | null;
+      revocation?: AccountAccessRevocationRecord | null;
+    }>({
+      model: "accountAccess",
+      where: [{ field: "userId", value: userId }],
     });
+    if (!current) return;
+    if (!active || current.directoryDisabledAt !== null) {
+      const now = new Date();
+      await txAdapter.update({
+        model: "accountAccess",
+        where: [{ field: "userId", value: userId }],
+        update: {
+          directoryDisabledAt: active ? null : now,
+          updatedAt: now,
+          revocation: nextRevocation(current.revocation, now),
+        },
+      });
+      if (!active || current.disabledAt !== null)
+        await txAdapter.deleteMany({
+          model: "session",
+          where: [{ field: "userId", value: userId }],
+        });
+      await notifyUserInboxInvalidation(db, userId, { includeAuth: true, includeShared: true });
+    } else if (current.disabledAt !== null) {
+      await txAdapter.deleteMany({ model: "session", where: [{ field: "userId", value: userId }] });
+    }
     return;
   }
 
-  await db.transaction((tx) =>
-    applyDirectoryReconciliation(active, {
-      read: async () =>
-        (
-          await tx
-            .select({
-              disabledAt: accountAccess.disabledAt,
-              directoryDisabledAt: accountAccess.directoryDisabledAt,
-            })
-            .from(accountAccess)
-            .where(eq(accountAccess.userId, userId))
-            .for("no key update")
-        )[0],
-      updateAccess: async () => {
-        await tx
-          .update(accountAccess)
-          .set({
-            directoryDisabledAt: active ? null : expression`now()`,
-            updatedAt: expression`now()`,
-            revocation: expression`jsonb_build_object(
-              'state', 'pending',
-              'version', COALESCE((${accountAccess.revocation}->>'version')::bigint, 0) + 1,
-              'processedVersion', COALESCE((${accountAccess.revocation}->>'processedVersion')::bigint, 0),
-              'updatedAt', now()::text
-            )`,
-          })
-          .where(eq(accountAccess.userId, userId));
-      },
-      deleteSessions: async () => {
+  await db.transaction(async (tx) => {
+    const [current] = await tx
+      .select({
+        disabledAt: accountAccess.disabledAt,
+        directoryDisabledAt: accountAccess.directoryDisabledAt,
+        revocation: accountAccess.revocation,
+      })
+      .from(accountAccess)
+      .where(eq(accountAccess.userId, userId))
+      .for("no key update");
+    if (!current) return;
+    if (!active || current.directoryDisabledAt !== null) {
+      const now = new Date();
+      await tx
+        .update(accountAccess)
+        .set({
+          directoryDisabledAt: active ? null : now,
+          updatedAt: now,
+          revocation: nextRevocation(current.revocation, now),
+        })
+        .where(eq(accountAccess.userId, userId));
+      if (!active || current.disabledAt !== null)
         await tx.delete(authSession).where(eq(authSession.userId, userId));
-      },
-      notify: () =>
-        notifyUserInboxInvalidation(tx, userId, { includeAuth: true, includeShared: true }),
-    }),
-  );
+      await notifyUserInboxInvalidation(tx, userId, { includeAuth: true, includeShared: true });
+    } else if (current.disabledAt !== null) {
+      await tx.delete(authSession).where(eq(authSession.userId, userId));
+    }
+  });
 }

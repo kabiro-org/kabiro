@@ -1,8 +1,13 @@
-import { type Accessor, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { type Accessor, createSignal, onSettled } from "solid-js";
 import { t } from "../i18n/client";
 import { notify } from "../ui/toast";
 import type { PlanningQueryError } from "./planning-state";
-import { browserOnline, useKabiroReadConnection, useKabiroReadStatus } from "./reads";
+import {
+  browserOnline,
+  createChangeEffect,
+  useKabiroReadConnection,
+  useKabiroReadStatus,
+} from "./reads";
 
 const SYNC_TOAST_ID = "kabiro:sync-status";
 
@@ -14,7 +19,7 @@ type QueryStatus = {
 
 function createDebouncedFlag(active: Accessor<boolean>, delayMs: number): Accessor<boolean> {
   const [flagged, setFlagged] = createSignal(false);
-  createEffect(active, (isActive) => {
+  createChangeEffect(active, (isActive) => {
     if (!isActive) {
       setFlagged(false);
       return;
@@ -51,7 +56,7 @@ export function PlanningSyncStatus(props: {
 
   // Automatically heal non-SSE query errors whenever the SSE stream returns to connected.
   let wasConnected = false;
-  createEffect(
+  createChangeEffect(
     () => connection.state()?.name,
     (state) => {
       if (state === "connected") {
@@ -128,7 +133,7 @@ export function PlanningSyncStatus(props: {
     return Boolean(props.readError) || (hasError() && errorWaited());
   };
 
-  const toastSnapshot = createMemo(
+  createChangeEffect(
     () => {
       const text = message();
       return {
@@ -137,54 +142,45 @@ export function PlanningSyncStatus(props: {
         isProgress: text !== "" && text === progress(),
         canRetry: showRetry(),
         busy: retrying(),
-      } as const;
+      };
     },
-    {
-      equals: (prev, next) =>
-        prev.text === next.text &&
-        prev.needsAuth === next.needsAuth &&
-        prev.isProgress === next.isProgress &&
-        prev.canRetry === next.canRetry &&
-        prev.busy === next.busy,
+    (snapshot) => {
+      if (!snapshot.text) {
+        notify.dismiss(SYNC_TOAST_ID);
+        return;
+      }
+      const action = snapshot.needsAuth
+        ? {
+            label: t("settingsOps.syncSignInAgainBtn"),
+            onAction: () => location.reload(),
+            dismiss: false,
+          }
+        : snapshot.canRetry
+          ? {
+              label: t("common.retry"),
+              onAction: () => retry(),
+              dismiss: false,
+            }
+          : undefined;
+      const options = {
+        id: SYNC_TOAST_ID,
+        duration: Infinity,
+        dismissible: false,
+        action,
+        meta: {
+          role: "status" as const,
+          ariaLabel: t("settingsOps.syncAriaLabel"),
+          className: "sync-notice",
+          transient: snapshot.isProgress,
+        },
+      };
+      if (snapshot.isProgress) notify.loading(snapshot.text, options);
+      else if (snapshot.needsAuth) notify.error(snapshot.text, options);
+      else notify.warning(snapshot.text, options);
     },
   );
 
-  createEffect(toastSnapshot, (snapshot) => {
-    if (!snapshot.text) {
-      notify.dismiss(SYNC_TOAST_ID);
-      return;
-    }
-    const action = snapshot.needsAuth
-      ? {
-          label: t("settingsOps.syncSignInAgainBtn"),
-          onAction: () => location.reload(),
-          dismiss: false,
-        }
-      : snapshot.canRetry
-        ? {
-            label: t("common.retry"),
-            onAction: () => retry(),
-            dismiss: false,
-          }
-        : undefined;
-    const options = {
-      id: SYNC_TOAST_ID,
-      duration: Infinity,
-      dismissible: false,
-      action,
-      meta: {
-        role: "status" as const,
-        ariaLabel: t("settingsOps.syncAriaLabel"),
-        className: "sync-notice",
-        transient: snapshot.isProgress,
-      },
-    };
-    if (snapshot.isProgress) notify.loading(snapshot.text, options);
-    else if (snapshot.needsAuth) notify.error(snapshot.text, options);
-    else notify.warning(snapshot.text, options);
-  });
-
-  onCleanup(() => {
+  onSettled(() => () => {
     notify.dismiss(SYNC_TOAST_ID);
   });
 

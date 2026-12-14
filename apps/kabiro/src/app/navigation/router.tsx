@@ -1,122 +1,129 @@
-import { useRouter, useRouterState } from "@tanstack/solid-router";
-import {
-  createContext,
-  createEffect,
-  createMemo,
-  createSignal,
-  type ParentProps,
-  useContext,
-} from "solid-js";
+import { useMatches, useRouter, useRouterState } from "@tanstack/solid-router";
+import { createMemo, createSignal } from "solid-js";
+import { createChangeEffect } from "../../shared/change-effect";
 import { t } from "../i18n/client";
-import { type KabiroLocation, kabiroLocation, kabiroPath } from "./location";
+import {
+  type KabiroDestination,
+  type KabiroLocation,
+  kabiroLocationFromMatches,
+  kabiroRouteTarget,
+  sameKabiroLocation,
+} from "./location";
 
-type Destination = Exclude<KabiroLocation, { view: "unavailable" }>;
 export type KabiroNavigation = {
   location(): KabiroLocation;
   path(): string;
+  pathFor(destination: KabiroDestination): string;
   failure(): string;
-  open(destination: Destination, replace?: boolean): void;
+  fromDesktop?(): boolean;
+  open(
+    destination: KabiroDestination,
+    replace?: boolean,
+    options?: { fromDesktop?: boolean },
+  ): void;
   retry(): void;
 };
-const Navigation = createContext<KabiroNavigation | null>(null);
 
-export function KabiroNavigationProvider(props: ParentProps) {
-  const router = useRouter();
-  const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const location = createMemo(() => kabiroLocation(pathname()));
+// Feature components also have isolated, non-routed browser fixtures.
+export function useKabiroNavigation(): KabiroNavigation | undefined {
+  let router: ReturnType<typeof useRouter> | undefined;
+  try {
+    router = useRouter({ warn: false });
+  } catch {
+    // Non-routed browser fixtures mount components without a RouterProvider.
+    return undefined;
+  }
+  if (!router) return undefined;
+
+  const activeRouter = router;
+  const routeSnapshot = useRouterState({
+    select: (state) => {
+      const current = state.resolvedLocation ?? state.location;
+      const navState = current.state as { fromDesktopNonce?: number } | undefined;
+      return {
+        pathname: current.pathname,
+        fromDesktopNonce: navState?.fromDesktopNonce,
+      };
+    },
+  });
+  const pathname = () => routeSnapshot().pathname;
+  const matches = useMatches();
+  const location = createMemo(() => kabiroLocationFromMatches(matches(), pathname()), {
+    equals: sameKabiroLocation,
+  });
   const [hasFailure, setHasFailure] = createSignal(false);
   const failure = () => (hasFailure() ? t("common.navigationOpenLinkError") : "");
   let version = 0;
-  let attempted: { destination: Destination; replace: boolean } | undefined;
-  createEffect(pathname, () => {
+  let lastDesktopNonce = 0;
+  let pendingDesktopNonce: number | undefined;
+  let attempted:
+    | { destination: KabiroDestination; replace: boolean; fromDesktop: boolean }
+    | undefined;
+
+  createChangeEffect(pathname, () => {
     version++;
     attempted = undefined;
     setHasFailure(false);
-  });
-  function navigate(destination: Destination, replace: boolean) {
-    switch (destination.view) {
-      case "home":
-        return router.navigate({ to: "/", replace });
-      case "inbox":
-        return router.navigate({ to: "/inbox", replace });
-      case "project":
-        return router.navigate({
-          to: "/projects/$projectId",
-          params: { projectId: destination.projectID },
-          replace,
-        });
-      case "ticket":
-        return router.navigate({
-          to: "/projects/$projectId/tickets/$ticketId",
-          params: { projectId: destination.projectID, ticketId: destination.ticketID },
-          replace,
-        });
-      case "agents":
-        return router.navigate({
-          to: "/projects/$projectId/agents",
-          params: { projectId: destination.projectID },
-          replace,
-        });
-      case "system":
-        return router.navigate({
-          to: "/projects/$projectId/system",
-          params: { projectId: destination.projectID },
-          replace,
-        });
-      case "knowledge":
-        return destination.pageID
-          ? router.navigate({
-              to: "/projects/$projectId/wiki/$pageId",
-              params: { projectId: destination.projectID, pageId: destination.pageID },
-              replace,
-            })
-          : router.navigate({
-              to: "/projects/$projectId/wiki",
-              params: { projectId: destination.projectID },
-              replace,
-            });
-      case "settings":
-        return destination.projectID
-          ? router.navigate({
-              to: "/projects/$projectId/settings",
-              params: { projectId: destination.projectID },
-              replace,
-            })
-          : router.navigate({ to: "/settings", replace });
+    if (
+      pendingDesktopNonce !== undefined &&
+      routeSnapshot().fromDesktopNonce !== pendingDesktopNonce
+    ) {
+      pendingDesktopNonce = undefined;
     }
+  });
+
+  function pathFor(destination: KabiroDestination): string {
+    return activeRouter.buildLocation(kabiroRouteTarget(destination)).pathname;
   }
-  function open(destination: Destination, replace = false) {
+
+  function open(
+    destination: KabiroDestination,
+    replace = false,
+    options?: { fromDesktop?: boolean },
+  ) {
     const request = ++version;
-    const path = kabiroPath(destination);
+    const target = kabiroRouteTarget(destination);
+    const path = activeRouter.buildLocation(target).pathname;
+    const fromDesktop = Boolean(options?.fromDesktop);
     setHasFailure(false);
-    if (path === pathname()) {
+    if (path === activeRouter.state.location.pathname) {
       attempted = undefined;
       return;
     }
-    attempted = { destination, replace };
-    // The parser admits only these resource routes. The route tree supplies
-    // typed destinations; IDs are data, never URLs or access capabilities.
-    void navigate(destination, replace).catch(() => {
-      if (request === version) setHasFailure(true);
-    });
+    attempted = { destination, replace, fromDesktop };
+    const nonce = fromDesktop ? ++lastDesktopNonce : undefined;
+    pendingDesktopNonce = nonce;
+    // The route tree supplies typed destinations; IDs are data, never URLs or access capabilities.
+    void activeRouter
+      .navigate({
+        ...target,
+        replace,
+        ...(nonce !== undefined ? { state: { fromDesktopNonce: nonce } as never } : {}),
+      })
+      .catch(() => {
+        if (request === version) setHasFailure(true);
+      });
   }
-  return Navigation({
-    value: {
-      location,
-      path: pathname,
-      failure,
-      open,
-      retry() {
-        if (attempted) open(attempted.destination, attempted.replace);
-      },
-    },
-    get children() {
-      return props.children;
-    },
-  });
-}
 
-// Feature components also have isolated, non-routed browser fixtures.
-export function useKabiroNavigation() {
-  return useContext(Navigation) ?? undefined;
+  return {
+    location,
+    path: pathname,
+    pathFor,
+    failure,
+    fromDesktop: () => {
+      if (
+        pendingDesktopNonce !== undefined &&
+        routeSnapshot().fromDesktopNonce === pendingDesktopNonce
+      ) {
+        pendingDesktopNonce = undefined;
+        return true;
+      }
+      return false;
+    },
+    open,
+    retry() {
+      if (attempted)
+        open(attempted.destination, attempted.replace, { fromDesktop: attempted.fromDesktop });
+    },
+  };
 }

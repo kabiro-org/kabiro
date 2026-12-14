@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"strings"
 
@@ -72,9 +71,8 @@ func (runtime *childRuntime) handleRuntimeReload(ctx context.Context, message pr
 
 	var payload runtimeReloadPayload
 	if strings.TrimSpace(message.Data) != "" {
-		decoder := json.NewDecoder(strings.NewReader(message.Data))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&payload); err != nil || decoder.Decode(new(any)) != io.EOF {
+		var err error
+		if payload, err = protocol.DecodeStrictJSON[runtimeReloadPayload](strings.NewReader(message.Data)); err != nil {
 			return nil, errors.New("invalid runtime-reload payload")
 		}
 	}

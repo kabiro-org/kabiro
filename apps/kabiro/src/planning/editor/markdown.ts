@@ -377,6 +377,52 @@ function createReader(codeControls = false) {
 const reader = createReader();
 const documentReader = createReader(true);
 
+let activeCitationMap: Map<number, string | undefined> | undefined;
+let activeWikiPageMap: Map<string, string> | undefined;
+
+function createAnnotatedReader(codeControls: boolean) {
+  const instance = createReader(codeControls);
+  instance.use({
+    extensions: [
+      {
+        name: "kabiroWikiReference",
+        level: "inline",
+        start: (source) => (activeWikiPageMap?.size ? source.indexOf("#wiki/") : -1),
+        tokenizer(source) {
+          if (!activeWikiPageMap?.size || this.lexer.state.inLink) return;
+          const match = /^#wiki\/([a-z0-9]+(?:-[a-z0-9]+)*)(?![\w/-])/.exec(source);
+          const title = match?.[1] && activeWikiPageMap.get(match[1]);
+          if (!match || !title) return;
+          return { type: "kabiroWikiReference", raw: match[0], slug: match[1], title };
+        },
+        renderer(token) {
+          return `<a href="#wiki/${escapeHTML(token["slug"])}" rel="noopener noreferrer">${escapeHTML(token["title"])}</a>`;
+        },
+      },
+      {
+        name: "kabiroCitation",
+        level: "inline",
+        start: (source) => (activeCitationMap?.size ? source.indexOf("[^") : -1),
+        tokenizer(source) {
+          if (!activeCitationMap?.size) return;
+          const match = /^\[\^(\d{1,2})\]/.exec(source);
+          const reference = Number(match?.[1]);
+          const label = activeCitationMap.get(reference);
+          if (!match || !label) return;
+          return { type: "kabiroCitation", raw: match[0], reference, label };
+        },
+        renderer(token) {
+          return `&#8288;<button type="button" class="inline-citation" data-citation="${token["reference"]}" title="${escapeHTML(token["label"])}" aria-label="Source ${token["reference"]}: ${escapeHTML(token["label"])}"><sup>${token["reference"]}</sup></button>`;
+        },
+      },
+    ],
+  });
+  return instance;
+}
+
+const citedReader = createAnnotatedReader(false);
+const citedDocumentReader = createAnnotatedReader(true);
+
 export function markdownHTML(
   markdown: string,
   codeControls = false,
@@ -393,47 +439,16 @@ export function markdownHTML(
       citation.reference,
       references.has(citation.reference) ? undefined : citation.label,
     );
-  const citedReader = createReader(codeControls);
-  if (wikiPages.length) {
-    const pages = new Map(wikiPages.map((page) => [page.slug, page.title]));
-    citedReader.use({
-      extensions: [
-        {
-          name: "kabiroWikiReference",
-          level: "inline",
-          start: (source) => source.indexOf("#wiki/"),
-          tokenizer(source) {
-            if (this.lexer.state.inLink) return;
-            const match = /^#wiki\/([a-z0-9]+(?:-[a-z0-9]+)*)(?![\w/-])/.exec(source);
-            const title = match?.[1] && pages.get(match[1]);
-            if (!match || !title) return;
-            return { type: "kabiroWikiReference", raw: match[0], slug: match[1], title };
-          },
-          renderer(token) {
-            return `<a href="#wiki/${escapeHTML(token["slug"])}" rel="noopener noreferrer">${escapeHTML(token["title"])}</a>`;
-          },
-        },
-      ],
-    });
+  const previousCitations = activeCitationMap;
+  const previousPages = activeWikiPageMap;
+  activeCitationMap = references;
+  activeWikiPageMap = wikiPages.length
+    ? new Map(wikiPages.map((page) => [page.slug, page.title]))
+    : undefined;
+  try {
+    return (codeControls ? citedDocumentReader : citedReader).parse(markdown, { async: false });
+  } finally {
+    activeCitationMap = previousCitations;
+    activeWikiPageMap = previousPages;
   }
-  citedReader.use({
-    extensions: [
-      {
-        name: "kabiroCitation",
-        level: "inline",
-        start: (source) => source.indexOf("[^"),
-        tokenizer(source) {
-          const match = /^\[\^(\d{1,2})\]/.exec(source);
-          const reference = Number(match?.[1]);
-          const label = references.get(reference);
-          if (!match || !label) return;
-          return { type: "kabiroCitation", raw: match[0], reference, label };
-        },
-        renderer(token) {
-          return `&#8288;<button type="button" class="inline-citation" data-citation="${token["reference"]}" title="${escapeHTML(token["label"])}" aria-label="Source ${token["reference"]}: ${escapeHTML(token["label"])}"><sup>${token["reference"]}</sup></button>`;
-        },
-      },
-    ],
-  });
-  return citedReader.parse(markdown, { async: false });
 }

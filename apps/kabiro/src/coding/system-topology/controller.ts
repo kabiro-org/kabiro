@@ -19,25 +19,21 @@ import type { createMCPConnections } from "../../integrations/mcp/api";
 import { projectAccessIn } from "../../platform/access/authority";
 import { readTextBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 import type { RuntimeHub } from "../runtime/api";
 import { readPersonalWorkspaceOverlay } from "../workspace/api";
 
-const MAX_REPO_SCAN_CACHE = 32;
+const REPO_SCAN_CONCURRENCY = 8;
 
-function repositoryNameFromURL(rawUrl: string): string | null {
-  const match = /\/([\w.-]+?)(?:\.git)?$/i.exec(rawUrl.trim());
-  return match?.[1] ?? null;
-}
+const repositoryNameFromURL = (rawUrl: string): string | null =>
+  /\/([\w.-]+?)(?:\.git)?$/i.exec(rawUrl.trim())?.[1] ?? null;
 
-function isTopologyCandidatePath(path: string): boolean {
-  return (
-    isMastraCandidatePath(path) ||
-    path === ".kabiro/actor-template.json" ||
-    path === ".kabiro/system.json"
-  );
-}
+const isTopologyCandidatePath = (path: string): boolean =>
+  isMastraCandidatePath(path) ||
+  path === ".kabiro/actor-template.json" ||
+  path === ".kabiro/system.json";
 
-type CachedRepoScan = {
+type RepoScanResult = {
   repoPaths: string[];
   repoFiles: Array<{ path: string; content: string }>;
 };
@@ -50,24 +46,6 @@ export function createSystemTopologyController(dependencies: {
   runtimeHub?: Pick<RuntimeHub, "connected" | "parentOperation" | "childRequest"> | undefined;
 }) {
   const { database, forge, forgeOwner, mcpConnections, runtimeHub } = dependencies;
-  const repoScanCache = new Map<string, CachedRepoScan>();
-  const inFlightRepoScans = new Map<string, Promise<CachedRepoScan>>();
-
-  function getCachedRepoScan(key: string): CachedRepoScan | undefined {
-    const hit = repoScanCache.get(key);
-    if (!hit) return undefined;
-    repoScanCache.delete(key);
-    repoScanCache.set(key, hit);
-    return hit;
-  }
-
-  function setCachedRepoScan(key: string, value: CachedRepoScan) {
-    if (repoScanCache.size >= MAX_REPO_SCAN_CACHE) {
-      const oldest = repoScanCache.keys().next().value;
-      if (oldest) repoScanCache.delete(oldest);
-    }
-    repoScanCache.set(key, value);
-  }
 
   async function requireSystemAuthority(userID: string, projectID: string) {
     const access = await projectAccessIn(database.client, userID, projectID, false);
@@ -81,61 +59,44 @@ export function createSystemTopologyController(dependencies: {
   }
 
   async function loadOptionalMcpConnections(userID: string, projectID: string) {
-    const mcps: Array<{ id: string; name: string; description: string; connected: boolean }> = [];
-    if (!mcpConnections) return mcps;
+    if (!mcpConnections) return [];
     try {
       const view = await mcpConnections.library.view(userID, projectID);
-      for (const entry of view.entries) {
-        if (!entry.connection) continue;
+      return view.entries.flatMap((entry) => {
+        if (!entry.connection) return [];
         const rev = entry.revisions[0];
-        mcps.push({
-          id: entry.id,
-          name: rev?.content.name ?? entry.id,
-          description: rev?.content.description ?? "",
-          connected: entry.connection.state === "ready",
-        });
-      }
+        return [
+          {
+            id: entry.id,
+            name: rev?.content.name ?? entry.id,
+            description: rev?.content.description ?? "",
+            connected: entry.connection.state === "ready",
+          },
+        ];
+      });
     } catch {
       /* Ignore optional MCP read errors so System Studio stays resilient. */
+      return [];
     }
-    return mcps;
   }
 
-  async function scanProjectRepository(repositoryUrl: string | undefined): Promise<CachedRepoScan> {
+  async function scanProjectRepository(repositoryUrl: string | undefined): Promise<RepoScanResult> {
     const repoName = repositoryUrl ? repositoryNameFromURL(repositoryUrl) : null;
     if (!forge || !forgeOwner || !repoName) return { repoPaths: [], repoFiles: [] };
     try {
       const repository = { owner: forgeOwner, name: repoName };
       const defaultBranch = await forge.getDefaultBranchCached(repository);
-      const cacheKey = `${forgeOwner}/${repoName}@${defaultBranch.headSha}`;
-      const cached = getCachedRepoScan(cacheKey);
-      if (cached) return { repoPaths: [...cached.repoPaths], repoFiles: [...cached.repoFiles] };
-      let pending = inFlightRepoScans.get(cacheKey);
-      if (!pending) {
-        pending = (async (): Promise<CachedRepoScan> => {
-          const entries = await forge.listFiles(repository, defaultBranch.headSha);
-          const scannedPaths = entries.map((e) => e.path);
-          const candidates = entries
-            .filter((entry) => isTopologyCandidatePath(entry.path) && entry.size <= 128_000)
-            .slice(0, 75);
-          const loaded = await Promise.all(
-            candidates.map(async (entry) => ({
-              path: entry.path,
-              content:
-                (await forge.getOptionalFile(repository, entry.path, defaultBranch.headSha)) ?? "",
-            })),
-          );
-          const scannedFiles = loaded.filter((f) => f.content.length > 0);
-          const result = { repoPaths: scannedPaths, repoFiles: scannedFiles };
-          setCachedRepoScan(cacheKey, result);
-          return result;
-        })().finally(() => {
-          inFlightRepoScans.delete(cacheKey);
-        });
-        inFlightRepoScans.set(cacheKey, pending);
-      }
-      const scanned = await pending;
-      return { repoPaths: [...scanned.repoPaths], repoFiles: [...scanned.repoFiles] };
+      const entries = await forge.listFiles(repository, defaultBranch.headSha);
+      const candidates = entries
+        .filter((entry) => isTopologyCandidatePath(entry.path) && entry.size <= 128_000)
+        .slice(0, 75);
+      const repoFiles: Array<{ path: string; content: string }> = [];
+      await runBounded(candidates, REPO_SCAN_CONCURRENCY, async (entry) => {
+        const content =
+          (await forge.getOptionalFile(repository, entry.path, defaultBranch.headSha)) ?? "";
+        if (content.length > 0) repoFiles.push({ path: entry.path, content });
+      });
+      return { repoPaths: entries.map((e) => e.path), repoFiles };
     } catch {
       /* Repository may still be initializing; never block the System view. */
       return { repoPaths: [], repoFiles: [] };
@@ -169,26 +130,21 @@ export function createSystemTopologyController(dependencies: {
   }
 
   function mergePersonalWorkspaceOverlay(
-    scan: CachedRepoScan,
+    scan: RepoScanResult,
     overlay: Awaited<ReturnType<typeof readPersonalWorkspaceOverlay>>,
-  ): {
-    repoPaths: string[];
-    repoFiles: Array<{ path: string; content: string }>;
-    workspaceOverlayPaths: string[];
-  } {
-    let { repoPaths, repoFiles } = scan;
-    const workspaceOverlayPaths: string[] = [];
-    if (!overlay) return { repoPaths, repoFiles, workspaceOverlayPaths };
-    const pathSet = new Set(repoPaths);
-    for (const p of overlay.dirtyPaths) pathSet.add(p);
-    repoPaths = [...pathSet];
-    const fileByPath = new Map(repoFiles.map((f) => [f.path, f.content]));
-    for (const f of overlay.files) {
+  ) {
+    if (!overlay) return { ...scan, workspaceOverlayPaths: [] as string[] };
+    const pathSet = new Set([...scan.repoPaths, ...overlay.dirtyPaths]);
+    const fileByPath = new Map(scan.repoFiles.map((f) => [f.path, f.content]));
+    const workspaceOverlayPaths = overlay.files.map((f) => {
       fileByPath.set(f.path, f.content);
-      workspaceOverlayPaths.push(f.path);
-    }
-    repoFiles = [...fileByPath.entries()].map(([path, content]) => ({ path, content }));
-    return { repoPaths, repoFiles, workspaceOverlayPaths };
+      return f.path;
+    });
+    return {
+      repoPaths: [...pathSet],
+      repoFiles: [...fileByPath.entries()].map(([path, content]) => ({ path, content })),
+      workspaceOverlayPaths,
+    };
   }
 
   return {
@@ -300,15 +256,14 @@ export function createSystemTopologyController(dependencies: {
       );
 
       const releaseSummaries: SystemTopologyReleaseSummary[] = releases
-        .filter((r) => Boolean(r.publishedAt))
+        .filter((r): r is typeof r & { publishedAt: Date } => Boolean(r.publishedAt))
         .map((r) => ({
           id: r.id,
           version: r.version,
           commitSha: r.commitSha,
-          publishedAt: (r.publishedAt as Date).toISOString(),
+          publishedAt: r.publishedAt.toISOString(),
           artifactCount: Array.isArray(r.artifacts) ? r.artifacts.length : 0,
         }));
-      const latestRelease = releaseSummaries[0] ?? null;
 
       const rawOtelTopo = (proj?.otelTopology ?? {}) as {
         services?: Parameters<typeof synthesizeSystemTopology>[0]["observedServices"];
@@ -325,17 +280,11 @@ export function createSystemTopologyController(dependencies: {
         releases: releaseSummaries,
         observedServices: Array.isArray(rawOtelTopo.services) ? rawOtelTopo.services : [],
         observedEdges: Array.isArray(rawOtelTopo.edges) ? rawOtelTopo.edges : [],
-        studioAgents: agents.map((a) => ({
-          id: a.id,
-          slug: a.slug,
-          name: a.name,
-          description: a.description,
-          subAgentIds: a.subAgentIds ?? [],
-        })),
+        studioAgents: agents.map((a) => ({ ...a, subAgentIds: a.subAgentIds ?? [] })),
         productionRuns: prodRuns,
         incidents: hydratedIncidents,
         mcps,
-        latestRelease,
+        latestRelease: releaseSummaries[0] ?? null,
       });
     },
   };

@@ -13,29 +13,12 @@ SET LOCAL search_path = kabiro, public;
 CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA kabiro;
 CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA kabiro;
 
--- Native 02-function-authoring.sql.
--- Pre-table routines retain forward references to table row types and SQL relations.
--- Run after schemas/extensions/enum types and before the *-functions.sql files.
-
-SET check_function_bodies = false;
-
--- Native 03-access-functions.sql.
--- Access routines. Run before Drizzle tables, with check_function_bodies disabled.
-
-CREATE FUNCTION kabiro.initialize_account_access() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN INSERT INTO kabiro.account_access(user_id) VALUES (NEW.id); RETURN NEW; END $$;
-
 -- Native 04-planning-functions.sql.
--- Planning routines. Run before Drizzle tables, with check_function_bodies disabled.
+-- Planning routines. Pure functions required before Drizzle tables and indexes.
 
 CREATE FUNCTION kabiro.research_vector(title text, body text) RETURNS tsvector LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
   SELECT setweight(to_tsvector('simple', coalesce(title, '')), 'A') || setweight(to_tsvector('simple', coalesce(body, '')), 'B');
 $$;
-
--- Native 06-function-validation.sql.
--- All pre-table routines are defined. Restore validation before Drizzle table/index/FK DDL.
-
-RESET check_function_bodies;
 
 CREATE TABLE "kabiro"."account_access" (
 	"user_id" uuid PRIMARY KEY NOT NULL,
@@ -47,6 +30,7 @@ CREATE TABLE "kabiro"."account_access" (
 	"revocation" jsonb,
 	"external_identities" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"desktop_background_key" text,
+	"spending_cap" jsonb,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
@@ -229,16 +213,15 @@ CREATE TABLE "kabiro"."change" (
 	"session_active_turn_id" uuid,
 	"session_stop_pending" boolean DEFAULT false NOT NULL,
 	"meta" jsonb DEFAULT '{}'::jsonb NOT NULL,
-	"delivery_approvals" jsonb DEFAULT '[]'::jsonb NOT NULL,
-	"staging_promotions" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"delivery_approval" jsonb,
+	"staging_promotion" jsonb,
 	CONSTRAINT "change_id_project_id_key" UNIQUE("id","project_id"),
 	CONSTRAINT "change_id_ticket_id_key" UNIQUE("id","ticket_id"),
 	CONSTRAINT "change_project_id_branch_name_key" UNIQUE("project_id","branch_name"),
 	CONSTRAINT "change_approved_requirement_revision_id_key" UNIQUE("approved_requirement_revision_id"),
 	CONSTRAINT "change_runtime_attempt_id_key" UNIQUE("runtime_attempt_id"),
 	CONSTRAINT "change_branch_name_check" CHECK ("kabiro"."change"."branch_name" ~ '^kabiro/change-[0-9a-f]{12}$'::text),
-	CONSTRAINT "change_meta_object_check" CHECK (jsonb_typeof("kabiro"."change"."meta") = 'object'::text),
-	CONSTRAINT "change_delivery_approvals_array_check" CHECK (jsonb_typeof("kabiro"."change"."delivery_approvals") = 'array'::text)
+	CONSTRAINT "change_meta_object_check" CHECK (jsonb_typeof("kabiro"."change"."meta") = 'object'::text)
 );
 
 CREATE TABLE "kabiro"."conversation_entry" (
@@ -695,6 +678,7 @@ CREATE TABLE "kabiro"."project_membership" (
 	"updated_by" uuid NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"manage_project" boolean DEFAULT false NOT NULL,
+	"spending_cap" jsonb,
 	CONSTRAINT "project_membership_pkey" PRIMARY KEY("project_id","user_id")
 );
 
@@ -951,7 +935,7 @@ CREATE TABLE "kabiro"."ticket" (
 	"requirement_approved_at" timestamp with time zone,
 	"follower_overrides" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"follow_up_source" jsonb,
-	"responsibility_events" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"responsibility_event" jsonb,
 	CONSTRAINT "ticket_id_project_id_key" UNIQUE("id","project_id"),
 	CONSTRAINT "ticket_approved_requirement_revision_id_id_key" UNIQUE("approved_requirement_revision_id","id")
 );
@@ -1291,7 +1275,6 @@ CREATE INDEX "oauthAccessToken_refreshId_idx" ON "auth"."oauthAccessToken" USING
 CREATE INDEX "oauthAccessToken_sessionId_idx" ON "auth"."oauthAccessToken" USING btree ("sessionId");
 CREATE INDEX "oauthAccessToken_userId_idx" ON "auth"."oauthAccessToken" USING btree ("userId");
 CREATE INDEX "oauthClient_userId_idx" ON "auth"."oauthClient" USING btree ("userId");
-CREATE INDEX "oauthClientResource_clientId_idx" ON "auth"."oauthClientResource" USING btree ("clientId");
 CREATE UNIQUE INDEX "oauthClientResource_clientId_resourceId_idx" ON "auth"."oauthClientResource" USING btree ("clientId","resourceId");
 CREATE INDEX "oauthClientResource_resourceId_idx" ON "auth"."oauthClientResource" USING btree ("resourceId");
 CREATE INDEX "oauthConsent_clientId_idx" ON "auth"."oauthConsent" USING btree ("clientId");
@@ -1352,11 +1335,16 @@ CREATE UNIQUE INDEX "ticket_conversation_ticket_uidx" ON "kabiro"."ticket_conver
 CREATE INDEX "ticket_dependency_prerequisite_idx" ON "kabiro"."ticket_dependency" USING btree ("project_id","prerequisite_id");
 CREATE INDEX "ticket_revision_research_idx" ON "kabiro"."ticket_revision" USING gin (research_vector((meta ->> 'title'::text), canonical_content) tsvector_ops) WHERE ("kabiro"."ticket_revision"."kind" IN ('document'::text, 'requirement'::text));
 CREATE INDEX "usage_operation_scope_time_idx" ON "kabiro"."usage_operation" USING btree ("project_id","created_at");
+CREATE INDEX "usage_operation_user_time_idx" ON "kabiro"."usage_operation" USING btree ("user_id","created_at");
+CREATE INDEX "usage_operation_created_at_idx" ON "kabiro"."usage_operation" USING btree ("created_at");
 CREATE INDEX "user_ssh_key_user_created_idx" ON "kabiro"."user_ssh_key" USING btree ("user_id","created_at" DESC NULLS FIRST);
 CREATE UNIQUE INDEX "verification_one_active_per_change" ON "kabiro"."verification" USING btree ("change_id") WHERE ("kabiro"."verification"."state" = ANY (ARRAY['pending'::text, 'runner-starting'::text, 'running'::text]));
 CREATE INDEX "workspace_coding_session_workspace_space_idx" ON "kabiro"."workspace_coding_session" USING btree ("workspace_id","space","updated_at" DESC NULLS LAST);
 -- Native 08-access-triggers.sql.
--- Access triggers. Run after all Drizzle tables, indexes and foreign keys.
+-- Access routines and triggers. Run after all Drizzle tables, indexes and foreign keys.
+
+CREATE FUNCTION kabiro.initialize_account_access() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN INSERT INTO kabiro.account_access(user_id) VALUES (NEW.id); RETURN NEW; END $$;
 
 CREATE TRIGGER initialize_account_access AFTER INSERT ON auth."user" FOR EACH ROW EXECUTE FUNCTION kabiro.initialize_account_access();
 
@@ -1369,5 +1357,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'e404704986792f4a0657f4576e8fdfd4723f1cff96f6630abeb548d20579c3dc');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'8d1ed520b0ab2668c9d4d8bb19e9dffd75eb5c7c47e0dae80b106b8fb75efd9b');
 COMMIT;

@@ -8,8 +8,7 @@ import {
   ensureStaging,
   ensureWorkspaceSource,
 } from "../../platform/server-functions/coding";
-import { serverCall } from "../../platform/server-functions/result";
-import { plainErrorMessage, untilReachable } from "../../shared/command-error";
+import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { ensureI18nNamespaces, t } from "../i18n/client";
 import type { createAssistantPresentation } from "./assistant-presentation";
@@ -19,14 +18,11 @@ import type { DesktopCore } from "./kabiro-workspace-state";
 import type { createDesktopReads } from "./reads";
 
 interface RuntimeNavigationDependencies {
-  core: Pick<DesktopCore, "signals" | "workspaces" | "windowState" | "permissions" | "mutate">;
-  agentState: Pick<ReturnType<typeof createKabiroAgentState>, "ideTargets" | "previewTargets">;
-  presentation: Pick<ReturnType<typeof createAssistantPresentation>, "selectedChange">;
-  workspaceActions: Pick<
-    ReturnType<typeof createKabiroWorkspaceActions>,
-    "openWorkspaceTab" | "upsertBackgroundTab" | "activateWorkspaceTab"
-  >;
-  reads: Pick<ReturnType<typeof createDesktopReads>, "refreshServerState">;
+  core: DesktopCore;
+  agentState: ReturnType<typeof createKabiroAgentState>;
+  presentation: ReturnType<typeof createAssistantPresentation>;
+  workspaceActions: ReturnType<typeof createKabiroWorkspaceActions>;
+  reads: ReturnType<typeof createDesktopReads>;
 }
 
 export function createRuntimeNavigation(dependencies: RuntimeNavigationDependencies) {
@@ -58,14 +54,11 @@ export function createRuntimeNavigation(dependencies: RuntimeNavigationDependenc
     else workspaceActions.upsertBackgroundTab(opening);
     await mutate(
       async () => {
-        const source = await untilReachable(() =>
-          serverCall(
-            target.workspaceId
-              ? ensureWorkspaceSource({ data: [target.workspaceId] })
-              : target.changeId
-                ? ensureChangeSource({ data: [target.changeId] })
-                : ensurePersonalSource({ data: [projectID] }),
-          ),
+        const source = await (target.workspaceId
+          ? ensureWorkspaceSource({ data: [target.workspaceId] })
+          : target.changeId
+            ? ensureChangeSource({ data: [target.changeId] })
+            : ensurePersonalSource({ data: [projectID] })
         ).catch((cause: unknown) => {
           workspaces.update(
             {
@@ -194,7 +187,7 @@ export function createRuntimeNavigation(dependencies: RuntimeNavigationDependenc
     try {
       await mutate(
         async () => {
-          const attempt = await serverCall(ensureStaging({ data: [stagingProjectID] }));
+          const attempt = await ensureStaging({ data: [stagingProjectID] });
           workspaces.update(
             {
               id: tabID,
@@ -227,7 +220,7 @@ export function createRuntimeNavigation(dependencies: RuntimeNavigationDependenc
     try {
       // Keep the failed view and its cause until this command has returned its
       // recorded Attempt. Unknown starts are observed by ensureStaging itself.
-      const attempt = await serverCall(ensureStaging({ data: [projectID] }));
+      const attempt = await ensureStaging({ data: [projectID] });
       workspaces.update(
         {
           id: tab.id,

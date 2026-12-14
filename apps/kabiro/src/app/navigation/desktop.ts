@@ -1,5 +1,6 @@
-import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
-import { type KabiroLocation, kabiroPath } from "./location";
+import { createSignal, onCleanup, untrack } from "solid-js";
+import { createChangeEffect } from "../../shared/change-effect";
+import type { KabiroDestination, KabiroLocation } from "./location";
 import type { KabiroNavigation } from "./router";
 
 export const unavailableLink =
@@ -21,82 +22,74 @@ export function createDesktopNavigation(options: {
     opening = false;
   let last: string | undefined, lastPath: string | undefined, published: string | undefined;
   onCleanup(() => version++);
-  const routeState = createMemo(
-    () => ({
-      path: options.navigation?.path(),
-      location: options.navigation?.location(),
-      ready: options.ready(),
-      access: options.accessKey(),
-      retry: retries(),
-    }),
-    {
-      equals: (prev, next) =>
-        prev.path === next.path &&
-        prev.location === next.location &&
-        prev.ready === next.ready &&
-        prev.access === next.access &&
-        prev.retry === next.retry,
+
+  createChangeEffect(
+    () =>
+      [
+        options.navigation?.path(),
+        options.navigation?.location(),
+        options.ready(),
+        options.accessKey(),
+        retries(),
+      ] as const,
+    ([path, location, ready, access, retry]) => {
+      if (!path || !location) return;
+      if (!ready) {
+        // A reconnect may temporarily make cached query completeness unknown.
+        // It must not replay an already-open route and hide a local draft.
+        if (opening || path !== lastPath) {
+          version++;
+          last = undefined;
+          opening = false;
+          setPending(false);
+        }
+        return;
+      }
+      const key = JSON.stringify([path, access, retry]);
+      if (key === last) return;
+      last = key;
+      const request = ++version;
+      setFailure("");
+      setPending(false);
+      const pathChanged = lastPath !== path;
+      lastPath = path;
+      const isDesktopEcho =
+        pathChanged && (options.navigation?.fromDesktop?.() || published === path);
+      published = undefined;
+      if (isDesktopEcho) return;
+      opening = true;
+      setPending(true);
+      let operation: Promise<void> | void;
+      applying = true;
+      try {
+        // Route intent is fully tracked above. Applying it is an imperative
+        // transition, not a subscription to every editor/window it inspects.
+        operation = untrack(() => options.apply(location, () => request === version));
+      } catch {
+        opening = false;
+        setFailure(unavailableLink);
+        setPending(false);
+        return;
+      } finally {
+        applying = false;
+      }
+      void Promise.resolve(operation).then(
+        () => {
+          if (request === version) {
+            opening = false;
+            setPending(false);
+          }
+        },
+        () => {
+          if (request === version) {
+            opening = false;
+            setFailure(unavailableLink);
+            setPending(false);
+          }
+        },
+      );
     },
   );
-  createEffect(routeState, (value) => {
-    if (!value.path || !value.location) return;
-    const location = value.location;
-    if (!value.ready) {
-      // A reconnect may temporarily make cached query completeness unknown.
-      // It must not replay an already-open route and hide a local draft.
-      if (opening || value.path !== lastPath) {
-        version++;
-        last = undefined;
-        opening = false;
-        setPending(false);
-      }
-      return;
-    }
-    const key = JSON.stringify([value.path, value.access, value.retry]);
-    if (key === last) return;
-    last = key;
-    const request = ++version;
-    setFailure("");
-    setPending(false);
-    const pathChanged = lastPath !== value.path;
-    lastPath = value.path;
-    if (published === value.path && pathChanged) {
-      published = undefined;
-      return;
-    }
-    published = undefined;
-    opening = true;
-    setPending(true);
-    let operation: Promise<void> | void;
-    applying = true;
-    try {
-      // Route intent is fully tracked above. Applying it is an imperative
-      // transition, not a subscription to every editor/window it inspects.
-      operation = untrack(() => options.apply(location, () => request === version));
-    } catch {
-      opening = false;
-      setFailure(unavailableLink);
-      setPending(false);
-      return;
-    } finally {
-      applying = false;
-    }
-    void Promise.resolve(operation).then(
-      () => {
-        if (request === version) {
-          opening = false;
-          setPending(false);
-        }
-      },
-      () => {
-        if (request === version) {
-          opening = false;
-          setFailure(unavailableLink);
-          setPending(false);
-        }
-      },
-    );
-  });
   return {
     failure,
     pending,
@@ -108,15 +101,15 @@ export function createDesktopNavigation(options: {
       last = undefined;
       setRetries((value) => value + 1);
     },
-    publish(location: Exclude<KabiroLocation, { view: "unavailable" }>, replace = false) {
+    publish(location: KabiroDestination, replace = false) {
       if (!options.navigation || applying) return;
       version++;
       opening = false;
       setFailure("");
       setPending(false);
-      const path = kabiroPath(location);
+      const path = options.navigation.pathFor(location);
       published = path === options.navigation.path() ? undefined : path;
-      options.navigation.open(location, replace);
+      options.navigation.open(location, replace, { fromDesktop: true });
     },
   };
 }

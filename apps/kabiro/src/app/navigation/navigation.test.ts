@@ -1,26 +1,22 @@
 import { expect, test } from "bun:test";
-import { type KabiroLocation, kabiroLocation, kabiroPath } from "./location";
+import { type KabiroDestination, kabiroLocationFromMatches, kabiroRouteTarget } from "./location";
 
-test("resource URLs round-trip, reject malformed paths, and browser navigation engine passes fixture", async () => {
+test("TanStack Router routes round-trip, reject malformed paths, and browser navigation engine passes fixture", async () => {
   const projectID = "00000000-0000-4000-8000-000000000001";
   const resourceID = "00000000-0000-4000-8000-000000000002";
-  const destinations: Exclude<KabiroLocation, { view: "unavailable" }>[] = [
+  const destinations: KabiroDestination[] = [
     { view: "home" },
     { view: "inbox" },
     { view: "settings" },
     { view: "settings", projectID },
     { view: "project", projectID },
+    { view: "agents", projectID },
+    { view: "system", projectID },
     { view: "ticket", projectID, ticketID: resourceID },
     { view: "knowledge", projectID },
     { view: "knowledge", projectID, pageID: resourceID },
   ];
-  for (const dest of destinations) {
-    const path = kabiroPath(dest);
-    expect(kabiroLocation(path)).toEqual(dest);
-    if (path !== "/") expect(kabiroLocation(`${path}/`)).toEqual(dest);
-    expect(path).not.toMatch(/[?#]/);
-  }
-  for (const bad of [
+  const badPaths = [
     "/projects/not-a-uuid",
     `/projects/${projectID}/tickets/not-a-uuid`,
     `/projects/${projectID}/wiki/%`,
@@ -30,30 +26,105 @@ test("resource URLs round-trip, reject malformed paths, and browser navigation e
     `/projects/${projectID}/unknown/${resourceID}`,
     "//",
     "/missing",
-  ])
-    expect(kabiroLocation(bad)).toEqual({ view: "unavailable" });
+  ];
+
+  // Verify direct kabiroLocationFromMatches guards before spawning the browser-condition fixture.
+  expect(kabiroLocationFromMatches([], "/")).toEqual({ view: "unavailable" });
+  expect(
+    kabiroLocationFromMatches(
+      [{ routeId: "/", staticData: { view: "home" }, params: {}, status: "success" }],
+      "//",
+    ),
+  ).toEqual({ view: "unavailable" });
+  expect(kabiroRouteTarget({ view: "inbox" })).toEqual({ to: "/inbox" });
 
   const desktopURL = new URL("./desktop.ts", import.meta.url).pathname;
   const locationURL = new URL("./location.ts", import.meta.url).pathname;
   const workspaceStateURL = new URL("../../coding/workspace/state.ts", import.meta.url).pathname;
   const script = `
     import assert from "node:assert/strict";
+    import { createMemoryHistory, createRootRoute, createRoute, createRouter } from "@tanstack/solid-router";
     import { createRoot, createSignal, flush } from "solid-js";
     import { createDesktopNavigation, unavailableLink } from ${JSON.stringify(desktopURL)};
-    import { kabiroLocation, kabiroPath } from ${JSON.stringify(locationURL)};
+    import { kabiroLocationFromMatches, kabiroRouteTarget } from ${JSON.stringify(locationURL)};
     import { createWorkspaceState } from ${JSON.stringify(workspaceStateURL)};
+
+    function buildTestRouteTree() {
+      const rootRoute = createRootRoute({});
+      const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", staticData: { view: "home" } });
+      const inboxRoute = createRoute({ getParentRoute: () => rootRoute, path: "/inbox", staticData: { view: "inbox" } });
+      const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings", staticData: { view: "settings" } });
+      const splatRoute = createRoute({ getParentRoute: () => rootRoute, path: "/$", staticData: { view: "unavailable" } });
+      const projectRoute = createRoute({ getParentRoute: () => rootRoute, path: "/projects/$projectId", staticData: { view: "project" } });
+      const projectSettingsRoute = createRoute({ getParentRoute: () => projectRoute, path: "/settings", staticData: { view: "settings" } });
+      const projectAgentsRoute = createRoute({ getParentRoute: () => projectRoute, path: "/agents", staticData: { view: "agents" } });
+      const projectSystemRoute = createRoute({ getParentRoute: () => projectRoute, path: "/system", staticData: { view: "system" } });
+      const projectWikiRoute = createRoute({ getParentRoute: () => projectRoute, path: "/wiki", staticData: { view: "knowledge" } });
+      const projectWikiPageRoute = createRoute({ getParentRoute: () => projectWikiRoute, path: "/$pageId", staticData: { view: "knowledge" } });
+      const projectTicketRoute = createRoute({ getParentRoute: () => projectRoute, path: "/tickets/$ticketId", staticData: { view: "ticket" } });
+      return rootRoute.addChildren([
+        indexRoute,
+        inboxRoute,
+        settingsRoute,
+        splatRoute,
+        projectRoute.addChildren([
+          projectSettingsRoute,
+          projectAgentsRoute,
+          projectSystemRoute,
+          projectWikiRoute.addChildren([projectWikiPageRoute]),
+          projectTicketRoute,
+        ]),
+      ]);
+    }
+
+    const routeTree = buildTestRouteTree();
+    async function matchPath(path) {
+      const router = createRouter({
+        routeTree,
+        origin: "http://kabiro.test",
+        history: createMemoryHistory({ initialEntries: [path] }),
+      });
+      await router.load();
+      return kabiroLocationFromMatches(router.state.matches, path);
+    }
+
+    const pathBuilder = createRouter({
+      routeTree,
+      origin: "http://kabiro.test",
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    });
+    const pathFor = (dest) => pathBuilder.buildLocation(kabiroRouteTarget(dest)).pathname;
 
     const projectID = ${JSON.stringify(projectID)};
     const ticketID = ${JSON.stringify(resourceID)};
+    const destinations = ${JSON.stringify(destinations)};
+    for (const dest of destinations) {
+      const path = pathFor(dest);
+      assert.deepEqual(await matchPath(path), dest, "round-trip failed for " + path);
+      if (path !== "/") {
+        assert.deepEqual(await matchPath(path + "/"), dest, "trailing slash failed for " + path);
+      }
+      assert.doesNotMatch(path, /[?#]/);
+    }
+    for (const bad of ${JSON.stringify(badPaths)}) {
+      assert.deepEqual(await matchPath(bad), { view: "unavailable" }, "expected unavailable for " + bad);
+    }
+
     const ticket = { view: "ticket", projectID, ticketID };
-    const ticketPath = kabiroPath(ticket);
+    const ticketPath = pathFor(ticket);
     const tick = async () => { flush(); await Promise.resolve(); flush(); };
     const makeNav = (path, setPath) => ({
       path,
-      location: () => kabiroLocation(path()),
+      pathFor,
+      location: () => {
+        const currentPath = path();
+        if (!currentPath.startsWith("/") || currentPath.includes("//")) return { view: "unavailable" };
+        const matched = pathBuilder.matchRoutes(currentPath);
+        return kabiroLocationFromMatches(matched, currentPath);
+      },
       failure: () => "",
       retry() {},
-      open(dest) { setPath(kabiroPath(dest)); },
+      open(dest) { setPath(pathFor(dest)); },
     });
 
     const stop = createRoot((dispose) => {
@@ -71,7 +142,7 @@ test("resource URLs round-trip, reject malformed paths, and browser navigation e
           coordinator.publish({ view: "home" });
           if (access() !== "allowed") throw new Error("forbidden");
           if (destination.view === "unavailable") throw new Error("missing");
-          return gates.get(kabiroPath(destination))?.promise;
+          return gates.get(pathFor(destination))?.promise;
         },
       });
       return { dispose, path, setPath, setReady, setAccess, calls, gates, currents, coordinator };
@@ -144,7 +215,7 @@ test("resource URLs round-trip, reject malformed paths, and browser navigation e
     assert.equal(disposedRead(), false);
 
     const initial = createRoot((dispose) => {
-      const [path, setPath] = createSignal(kabiroPath({ view: "project", projectID }));
+      const [path, setPath] = createSignal(pathFor({ view: "project", projectID }));
       const [ready, setReady] = createSignal(false);
       const restored = [];
       const coordinator = createDesktopNavigation({
@@ -161,7 +232,7 @@ test("resource URLs round-trip, reject malformed paths, and browser navigation e
     initial.setReady(true);
     await tick();
     assert.equal(initial.restored.length, 0, "initial query completion cannot replay restoration over a newer explicit Project selection");
-    initial.setPath(kabiroPath({ view: "project", projectID }));
+    initial.setPath(pathFor({ view: "project", projectID }));
     await tick();
     assert.deepEqual(initial.restored, [{ view: "project", projectID }], "Back still restores the earlier Project after an explicit initial selection");
     initial.dispose();

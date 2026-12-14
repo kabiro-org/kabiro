@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { type Accessor, For, Show } from "solid-js";
+import { createUniqueId, For, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Checkbox } from "../../app/ui/checkbox";
 import { CopyButton } from "../../app/ui/feedback";
@@ -57,11 +57,8 @@ function AddInputAction(props: {
   );
 }
 
-function MonitoringSecretView(props: {
-  secret: Accessor<SecretScreen | undefined>;
-  state: MonitoringSettingsState;
-}) {
-  const otelEnvSnippet = () => `OTEL_EXPORTER_OTLP_ENDPOINT="${props.secret()?.url ?? ""}"`;
+function MonitoringSecretView(props: { secret: SecretScreen; state: MonitoringSettingsState }) {
+  const otelEnvSnippet = () => `OTEL_EXPORTER_OTLP_ENDPOINT="${props.secret.url}"`;
 
   return (
     <section
@@ -70,14 +67,14 @@ function MonitoringSecretView(props: {
     >
       <SettingsCard
         title={
-          props.secret()?.rotated
+          props.secret.rotated
             ? t("settingsOps.monitoringSecretRotatedTitle")
             : t("settingsOps.monitoringSecretReadyTitle")
         }
         description={t("settingsOps.monitoringSecretCopyHelp")}
         footerHint={
           <span>
-            {props.secret()?.rotated
+            {props.secret.rotated
               ? t("settingsOps.monitoringSecretRotatedHelp")
               : t("settingsOps.monitoringSecretReadyHelp")}
           </span>
@@ -99,7 +96,7 @@ function MonitoringSecretView(props: {
             props.state.refs.setupHeading = element;
           }}
         >
-          {props.secret()?.rotated
+          {props.secret.rotated
             ? t("settingsOps.monitoringSecretRotatedTitle")
             : t("settingsOps.monitoringSecretReadyTitle")}
         </div>
@@ -109,10 +106,10 @@ function MonitoringSecretView(props: {
             <span>{t("settingsOps.monitoringWebhookUrlLabel")}</span>
             <div class="flex flex-wrap items-center gap-2">
               <Input
-                type={props.secret()?.revealed ? "text" : "password"}
+                type={props.secret.revealed ? "text" : "password"}
                 class="h-9 min-w-[240px] flex-1 rounded-sm border border-line-subtle bg-window px-3 font-mono text-xs text-ink"
                 readonly
-                value={props.secret()?.url ?? ""}
+                value={props.secret.url}
                 autocomplete="off"
                 spellcheck={false}
               />
@@ -121,15 +118,15 @@ function MonitoringSecretView(props: {
                 class="quiet-button h-9 px-3 text-xs"
                 onClick={() => props.state.toggleSecretReveal()}
               >
-                {props.secret()?.revealed
+                {props.secret.revealed
                   ? t("settingsOps.monitoringHideUrl")
                   : t("settingsOps.monitoringRevealUrl")}
               </button>
               <CopyButton
-                value={props.secret()?.url ?? ""}
+                value={props.secret.url}
                 label={t("common.copyUrl")}
                 accessibleLabel={t("common.copyUrl")}
-                scope={props.secret()?.projectId ?? ""}
+                scope={props.secret.projectId}
                 class="primary-button input-copy-action h-9 px-3.5 text-xs"
                 successMessage={t("settingsOps.monitoringCopyUrlSuccess")}
                 errorMessage={t("settingsOps.monitoringCopyUrlError")}
@@ -147,14 +144,14 @@ function MonitoringSecretView(props: {
               value={otelEnvSnippet()}
               label={t("settingsOps.monitoringCopySnippet")}
               accessibleLabel={t("settingsOps.monitoringCopySnippet")}
-              scope={`${props.secret()?.projectId ?? ""}-otel`}
+              scope={`${props.secret.projectId}-otel`}
               class="quiet-button h-7 px-2.5 text-xs"
               successMessage={t("settingsOps.monitoringCopySnippetSuccess")}
               errorMessage={t("settingsOps.monitoringCopyUrlError")}
             />
           </div>
           <code class="block truncate rounded-xs bg-code px-3 py-2 font-mono text-[11px] text-ink-soft">
-            {props.secret()?.revealed
+            {props.secret.revealed
               ? otelEnvSnippet()
               : 'OTEL_EXPORTER_OTLP_ENDPOINT="https://…/hooks/inputs/…/•••"'}
           </code>
@@ -168,7 +165,7 @@ function MonitoringSecretView(props: {
 }
 
 function MonitoringHookEditor(props: { state: MonitoringSettingsState; onOpenMCP: () => void }) {
-  const sourcesHelpId = `input-sources-${crypto.randomUUID()}`;
+  const sourcesHelpId = `input-sources-${createUniqueId()}`;
   const current = () => props.state.editState();
   const draft = () => current()?.draft;
 
@@ -244,19 +241,27 @@ function MonitoringHookEditor(props: { state: MonitoringSettingsState; onOpenMCP
                   class="input-source-picker grid gap-0 min-w-0 border-0 m-0 py-1 px-3 bg-input rounded-sm"
                   aria-label={t("settingsOps.monitoringAvailableSourcesAria")}
                 >
-                  <For each={props.state.available()}>
+                  <For
+                    each={props.state.available()}
+                    keyed={(source) => source.id}
+                    fallback={
+                      <p class="m-0 wrap-anywhere max-w-[70ch] py-3">
+                        {t("settingsOps.monitoringNoSources")}
+                      </p>
+                    }
+                  >
                     {(source) => (
                       <label class="flex items-start gap-3 min-h-11 py-2 border-b border-line-subtle font-normal pointer-coarse:min-h-11">
                         <Checkbox
-                          checked={props.state.selectedIds().includes(source.id)}
-                          onCheckedChange={() => props.state.toggleSource(source.id)}
+                          checked={props.state.selectedIds().includes(source().id)}
+                          onCheckedChange={() => props.state.toggleSource(source().id)}
                         />
                         <span>
-                          {props.state.sourceName(source.id)}
+                          {props.state.sourceName(source().id)}
                           <small class="block text-ink-muted text-xs">
                             {t("settingsOps.monitoringSourceScopeConnection", {
                               scope:
-                                source.scope === "system"
+                                source().scope === "system"
                                   ? t("common.brandName")
                                   : t("common.project"),
                             })}
@@ -265,11 +270,6 @@ function MonitoringHookEditor(props: { state: MonitoringSettingsState; onOpenMCP
                       </label>
                     )}
                   </For>
-                  <Show when={!props.state.available().length}>
-                    <p class="m-0 wrap-anywhere max-w-[70ch] py-3">
-                      {t("settingsOps.monitoringNoSources")}
-                    </p>
-                  </Show>
                   <button
                     type="button"
                     class="workspace-action justify-self-start my-1"
@@ -379,7 +379,7 @@ export function MonitoringSettings(props: {
 
   return (
     <section
-      class={`input-settings model-settings-body text-sm leading-[var(--leading-body)] caret-focus [scrollbar-color:var(--line-strong)_transparent] selection:bg-accent-strong selection:text-ink [&_svg]:size-4! [&_svg]:fill-none! [&_svg]:stroke-current! [&_svg]:stroke-[1.6]! [&_svg]:shrink-0 [&_[tabindex]:focus-visible]:outline-2 [&_[tabindex]:focus-visible]:outline-focus [&_[tabindex]:focus-visible]:outline-offset-[3px] [&_summary:focus-visible]:outline-2 [&_summary:focus-visible]:outline-focus [&_summary:focus-visible]:outline-offset-[3px] @max-[600px]/workspace:px-4 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_summary]:min-h-11 [&_.input-delivery-settings]:grid [&_.input-delivery-settings]:min-w-0 [&_.input-delivery-settings_p]:m-0 [&_.input-delivery-settings_p]:max-w-[70ch] [&_.input-delivery-settings_p]:wrap-anywhere [&_.input-delivery-settings_.input-help]:text-ink-muted [&_.input-delivery-settings_.input-help]:text-sm [&_.input-delivery-settings_.input-error]:text-danger ${
+      class={`input-settings model-settings-body text-sm leading-[var(--leading-body)] caret-focus [scrollbar-color:var(--line-strong)_transparent] selection:bg-accent-strong selection:text-ink [&_svg]:size-4! [&_svg]:shrink-0 [&_[tabindex]:focus-visible]:outline-2 [&_[tabindex]:focus-visible]:outline-focus [&_[tabindex]:focus-visible]:outline-offset-[3px] [&_summary:focus-visible]:outline-2 [&_summary:focus-visible]:outline-focus [&_summary:focus-visible]:outline-offset-[3px] @max-[600px]/workspace:px-4 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_summary]:min-h-11 [&_.input-delivery-settings]:grid [&_.input-delivery-settings]:min-w-0 [&_.input-delivery-settings_p]:m-0 [&_.input-delivery-settings_p]:max-w-[70ch] [&_.input-delivery-settings_p]:wrap-anywhere [&_.input-delivery-settings_.input-help]:text-ink-muted [&_.input-delivery-settings_.input-help]:text-sm [&_.input-delivery-settings_.input-error]:text-danger ${
         props.embedded ? embeddedClasses : "[&_.input-delivery-settings]:mt-6"
       }`}
       aria-label={t("settingsOps.monitoringSectionAria")}
@@ -400,7 +400,7 @@ export function MonitoringSettings(props: {
             <Show when={!activeSecret()}>
               <AddInputAction
                 state={state}
-                buttonClass="h-7 flex-none px-3"
+                buttonClass="h-7 min-h-7 flex-none px-2.5 py-0 text-xs"
                 skeletonClass="h-7 w-24"
               />
             </Show>
@@ -452,8 +452,8 @@ export function MonitoringSettings(props: {
               {state.running() ? t("settingsOps.monitoringSaving") : state.notice()}
             </p>
           </Show>
-          <Show when={Boolean(activeSecret())}>
-            <MonitoringSecretView secret={activeSecret} state={state} />
+          <Show when={activeSecret()}>
+            {(secret) => <MonitoringSecretView secret={secret()} state={state} />}
           </Show>
           <Show when={!activeSecret()}>
             <Show when={!props.embedded}>
@@ -514,14 +514,16 @@ export function MonitoringSettings(props: {
               {(current) => (
                 <MonitoringHookList
                   active={props.active}
-                  view={current}
+                  view={current()}
                   projectId={props.project?.id}
                   state={state}
                   onOpenTicket={props.onOpenTicket}
                 />
               )}
             </Show>
-            <Show when={props.project?.id}>{(projectID) => props.footer?.(projectID())}</Show>
+            <Show when={props.project?.id}>
+              {(projectID) => <>{props.footer?.(projectID())}</>}
+            </Show>
           </Show>
         </div>
       </div>

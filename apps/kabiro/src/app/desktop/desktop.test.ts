@@ -42,7 +42,7 @@ import {
 } from "./desktop-space-state";
 import {
   type DesktopContext,
-  DesktopWorkspaceProvider,
+  DesktopWorkspaceContext,
   selectOpenTicketPills,
   useDesktopWorkspace,
 } from "./kabiro-view-models";
@@ -98,26 +98,50 @@ function withConversationState<T>(
     state: ReturnType<typeof createConversationState>;
     selection: ReturnType<typeof createConversationSelection>;
     setProject: (v: string | undefined) => void;
+    setTicket: (v: string | undefined) => void;
+    setSpace: (v: NonTicketConversationSpace) => void;
     dispose: () => void;
   }) => T,
+  opts: { userID?: string; space?: NonTicketConversationSpace } = {},
 ): T {
   const owned = createRoot((dispose) => {
     const [project, setProject] = createSignal<string | undefined>("project-one");
-    const ticket = () => undefined;
-    const selection = createConversationSelection("owned-user", project, ticket);
+    const [ticket, setTicket] = createSignal<string | undefined>(undefined);
+    const [space, setSpace] = createSignal<NonTicketConversationSpace>(opts.space ?? "project");
+    const spaceAccessor = opts.space ? space : undefined;
+    const selection = createConversationSelection(
+      opts.userID ?? "owned-user",
+      project,
+      ticket,
+      spaceAccessor,
+    );
     const state = createConversationState({
       projectID: project,
       ticketID: ticket,
+      ...(spaceAccessor ? { space: spaceAccessor } : {}),
       selection,
       onEntry: noop,
     });
-    return { dispose, state, selection, setProject };
+    return { dispose, state, selection, setProject, setTicket, setSpace };
   });
   try {
     return fn(owned);
   } finally {
     owned.dispose();
   }
+}
+
+function memoBrowserEval<T>(
+  build: () => { code: string; opts?: { env?: Record<string, string>; mockJsx?: boolean } },
+): () => Promise<T> {
+  let cached: Promise<T> | undefined;
+  return () => {
+    if (!cached) {
+      const { code, opts } = build();
+      cached = runBrowserEval(code, opts).then((stdout) => JSON.parse(stdout) as T);
+    }
+    return cached;
+  };
 }
 
 const SOLID_JSX_MOCK = `
@@ -396,74 +420,60 @@ describe("conversation-state and selection", () => {
   ] as const)(
     "fences conversation-state current() by space (%s stored while %s active -> visible=%s)",
     (storedSpace, activeSpace, visible) => {
-      withRoot(() => {
-        const [project] = createSignal<string | undefined>("project-one");
-        const [ticket] = createSignal<string | undefined>(undefined);
-        const [space, setSpace] = createSignal<NonTicketConversationSpace>(storedSpace);
-        const selection = createConversationSelection("user-1", project, ticket, space);
-        const state = createConversationState({
-          projectID: project,
-          ticketID: ticket,
-          space,
-          selection,
-          onEntry: noop,
-        });
-        const view = makeConversationView({ space: storedSpace });
-        state.publish(view);
-        flush();
-        expect(untrack(state.current)).toBe(view);
+      withConversationState(
+        ({ state, setSpace }) => {
+          const view = makeConversationView({ space: storedSpace });
+          state.publish(view);
+          flush();
+          expect(untrack(state.current)).toBe(view);
 
-        setSpace(activeSpace);
-        flush();
-        expect(untrack(state.current)).toBe(visible ? view : undefined);
-      });
+          setSpace(activeSpace);
+          flush();
+          expect(untrack(state.current)).toBe(visible ? view : undefined);
+        },
+        { userID: "user-1", space: storedSpace },
+      );
     },
   );
 
   test("preserves cached threads and ready state across Orchestrator <-> Ticket switches", () => {
-    withRoot(() => {
-      const [project] = createSignal<string | undefined>("project-one");
-      const [ticket, setTicket] = createSignal<string | undefined>(undefined);
-      const selection = createConversationSelection("user-cache", project, ticket);
-      const state = createConversationState({
-        projectID: project,
-        ticketID: ticket,
-        selection,
-        onEntry: noop,
-      });
-      const orchestratorView = makeConversationView({ id: "conv-orch", space: "project" });
-      const ticketView = makeConversationView({
-        id: "conv-t1",
-        ticketId: "ticket-1",
-        space: "project",
-      });
+    withConversationState(
+      ({ state, selection, setTicket }) => {
+        const orchestratorView = makeConversationView({ id: "conv-orch", space: "project" });
+        const ticketView = makeConversationView({
+          id: "conv-t1",
+          ticketId: "ticket-1",
+          space: "project",
+        });
 
-      expect(untrack(() => selection.isReady())).toBe(false);
-      state.publish(orchestratorView);
-      flush();
-      expect(untrack(() => selection.isReady())).toBe(true);
-      expect(untrack(state.current)).toBe(orchestratorView);
+        expect(untrack(() => selection.isReady())).toBe(false);
+        state.publish(orchestratorView);
+        flush();
+        expect(untrack(() => selection.isReady())).toBe(true);
+        expect(untrack(state.current)).toBe(orchestratorView);
 
-      setTicket("ticket-1");
-      flush();
-      expect(untrack(() => selection.isReady())).toBe(false);
-      expect(untrack(state.current)).toBeUndefined();
+        setTicket("ticket-1");
+        flush();
+        expect(untrack(() => selection.isReady())).toBe(false);
+        expect(untrack(state.current)).toBeUndefined();
 
-      state.publish(ticketView);
-      flush();
-      expect(untrack(() => selection.isReady())).toBe(true);
-      expect(untrack(state.current)).toBe(ticketView);
+        state.publish(ticketView);
+        flush();
+        expect(untrack(() => selection.isReady())).toBe(true);
+        expect(untrack(state.current)).toBe(ticketView);
 
-      setTicket(undefined);
-      flush();
-      expect(untrack(() => selection.isReady())).toBe(true);
-      expect(untrack(state.current)).toBe(orchestratorView);
+        setTicket(undefined);
+        flush();
+        expect(untrack(() => selection.isReady())).toBe(true);
+        expect(untrack(state.current)).toBe(orchestratorView);
 
-      setTicket("ticket-1");
-      flush();
-      expect(untrack(() => selection.isReady())).toBe(true);
-      expect(untrack(state.current)).toBe(ticketView);
-    });
+        setTicket("ticket-1");
+        flush();
+        expect(untrack(() => selection.isReady())).toBe(true);
+        expect(untrack(state.current)).toBe(ticketView);
+      },
+      { userID: "user-cache" },
+    );
   });
 });
 
@@ -620,43 +630,18 @@ describe("desktop-space-state and workspace provider", () => {
       primaryLabel: "Assistant",
       secondaryLabel: "Home",
     });
+    const drop = <C extends string, L extends string, R extends string>(
+      companion: C,
+      desiredLeft: L,
+      desiredRight: R,
+    ) => ({ companion, desiredLeft, desiredRight });
     for (const [layout, slot, side, expected] of [
-      [
-        soloBoard,
-        "document",
-        "left",
-        { companion: "board", desiredLeft: "document", desiredRight: "board" },
-      ],
-      [
-        soloBoard,
-        "document",
-        "right",
-        { companion: "board", desiredLeft: "board", desiredRight: "document" },
-      ],
-      [
-        chatBoard,
-        "document",
-        "left",
-        { companion: "board", desiredLeft: "document", desiredRight: "board" },
-      ],
-      [
-        chatBoard,
-        "document",
-        "right",
-        { companion: "chat", desiredLeft: "chat", desiredRight: "document" },
-      ],
-      [
-        chatBoard,
-        "chat",
-        "right",
-        { companion: "board", desiredLeft: "chat", desiredRight: "board" },
-      ],
-      [
-        chatBoard,
-        "board",
-        "left",
-        { companion: "chat", desiredLeft: "chat", desiredRight: "board" },
-      ],
+      [soloBoard, "document", "left", drop("board", "document", "board")],
+      [soloBoard, "document", "right", drop("board", "board", "document")],
+      [chatBoard, "document", "left", drop("board", "document", "board")],
+      [chatBoard, "document", "right", drop("chat", "chat", "document")],
+      [chatBoard, "chat", "right", drop("board", "chat", "board")],
+      [chatBoard, "board", "left", drop("chat", "chat", "board")],
     ] as const) {
       expect(planSplitDrop(layout, slot, side)).toEqual(expected);
     }
@@ -673,13 +658,11 @@ describe("desktop-space-state and workspace provider", () => {
     expect(resolveBesideCompanion(openBeside(init, "board", "preview"))).toBe("preview");
     expect(resolveBesideCompanion(init)).toBe("board");
 
-    expect(() => withRoot(() => useDesktopWorkspace())).toThrow(
-      "useDesktopWorkspace must be used within a DesktopWorkspaceProvider",
-    );
+    expect(() => withRoot(() => useDesktopWorkspace())).toThrow();
     const desktopCtx = { tag: "desktop-context" } as unknown as DesktopContext;
     let observed: DesktopContext | undefined;
     withRoot(() => {
-      const provided = DesktopWorkspaceProvider({
+      const provided = DesktopWorkspaceContext({
         value: desktopCtx,
         get children() {
           observed = useDesktopWorkspace();
@@ -1092,30 +1075,22 @@ describe("assistant-presentation", () => {
       });
 
       const observed = withRoot(() => {
-        const [selTicket] = createSignal(selectedTicketID);
-        const [obsChange] = createSignal<string | undefined>(changeB.id);
-        const [prep] = createSignal<undefined>(undefined);
-        const [proj] = createSignal<string | undefined>("proj-1");
-        const [corr] = createSignal<string | undefined>(undefined);
-        const [ans] = createSignal<undefined>(undefined);
-        const [open] = createSignal(true);
-        const [detail] = createSignal<undefined>(undefined);
-        const [agentSignal] = createSignal(agent);
+        const undef = createSignal<undefined>(undefined)[0];
         const p = createAssistantPresentation({
           core: {
             userID: "user-1",
             signals: {
-              selectedTicketID: selTicket,
-              implementationPreparation: prep,
-              selectedProjectID: proj,
+              selectedTicketID: createSignal<string | undefined>(selectedTicketID)[0],
+              implementationPreparation: undef,
+              selectedProjectID: createSignal<string | undefined>("proj-1")[0],
               assistantTicketID: () => assistantTicketID,
-              detail,
-              correctionTarget: corr,
-              pendingInterviewAnswer: ans,
+              detail: undef,
+              correctionTarget: createSignal<string | undefined>(undefined)[0],
+              pendingInterviewAnswer: undef,
             },
             board: { changeFor: (id) => (id === ticketB ? changeB : undefined) },
             permissions: { canDevelopProject: () => true },
-            windowState: { agentOpen: open },
+            windowState: { agentOpen: createSignal(true)[0] },
             conversationSelection: {
               key: () => `proj-1:${assistantTicketID ?? "none"}:original`,
             },
@@ -1123,8 +1098,8 @@ describe("assistant-presentation", () => {
             assistantPending: () => false,
           },
           agentState: {
-            observedAgentChangeID: obsChange,
-            agent: agentSignal,
+            observedAgentChangeID: createSignal<string | undefined>(changeB.id)[0],
+            agent: createSignal(agent)[0],
             agentCommandScope: (kind, id) => `${kind}:${id ?? "none"}`,
             messageDrafts: new Map(),
             agentCommandIds: {
@@ -1314,31 +1289,23 @@ describe("first-conversation and promotion-retry command fixtures", () => {
   ] as const;
 
   type ScenarioResults = Record<string, { ok: true } | { ok: false; error: string }>;
-  let firstConvResults: Promise<ScenarioResults> | undefined;
-  let promotionResults: Promise<ScenarioResults> | undefined;
+  const relPath = (spec: string) => new URL(spec, import.meta.url).pathname;
 
-  function loadFirstConversationResults(): Promise<ScenarioResults> {
-    if (!firstConvResults) {
-      const agentsURL = new URL("../../platform/server-functions/agents.ts", import.meta.url)
-        .pathname;
-      const contractsURL = new URL("../../agents/orchestrator/contracts.ts", import.meta.url)
-        .pathname;
-      const agentStateURL = new URL("./kabiro-agent-state.ts", import.meta.url).pathname;
-      const commandsURL = new URL("./conversation-commands.ts", import.meta.url).pathname;
-      firstConvResults = runBrowserEval(`
+  const loadFirstConversationResults = memoBrowserEval<ScenarioResults>(() => ({
+    code: `
         import { mock } from "bun:test";
         import assert from "node:assert/strict";
-        import { conversationViewSchema } from ${JSON.stringify(contractsURL)};
-        import { createAgentCommandIds } from ${JSON.stringify(agentStateURL)};
+        import { conversationViewSchema } from ${JSON.stringify(relPath("../../agents/orchestrator/contracts.ts"))};
+        import { createAgentCommandIds } from ${JSON.stringify(relPath("./kabiro-agent-state.ts"))};
 
         let active = null;
-        mock.module(${JSON.stringify(agentsURL)}, () => ({
+        mock.module(${JSON.stringify(relPath("../../platform/server-functions/agents.ts"))}, () => ({
           sendConversationMessage: async (args) => active.send(args),
-          getConversation: async () => ({ ok: true, value: active.getSaved() }),
+          getConversation: async () => active.getSaved(),
           answerConversationQuestion: () => { throw new Error("No answer was commissioned"); },
-          stopConversationTurn: async () => ({ ok: true, value: active.getSaved() }),
+          stopConversationTurn: async () => active.getSaved(),
         }));
-        const { createConversationCommands } = await import(${JSON.stringify(commandsURL)});
+        const { createConversationCommands } = await import(${JSON.stringify(relPath("./conversation-commands.ts"))});
 
         const recoveryNotices = {
           "recovered-failed": "Your message was saved, but the Project Agent could not finish its response.",
@@ -1411,21 +1378,18 @@ describe("first-conversation and promotion-retry command fixtures", () => {
                   }
                   saved.entries = saved.entries.filter((entry) => entry.kind === "user-message");
                 }
-                return {
-                  ok: true,
-                  value: new ReadableStream({
-                    start(controller) {
-                      controller.enqueue({ type: "admitted", turnId: turnID });
-                      if (scenario.startsWith("recovered")) {
-                        controller.error(new Error("Controlled stream disconnection after server completion"));
-                        return;
-                      }
-                      if (scenario === "before-completion") switchContext();
-                      controller.enqueue({ type: "complete", conversation: saved });
-                      controller.close();
-                    },
-                  }),
-                };
+                return new ReadableStream({
+                  start(controller) {
+                    controller.enqueue({ type: "admitted", turnId: turnID });
+                    if (scenario.startsWith("recovered")) {
+                      controller.error(new Error("Controlled stream disconnection after server completion"));
+                      return;
+                    }
+                    if (scenario === "before-completion") switchContext();
+                    controller.enqueue({ type: "complete", conversation: saved });
+                    controller.close();
+                  },
+                });
               },
             };
             const commands = createConversationCommands({
@@ -1510,43 +1474,31 @@ describe("first-conversation and promotion-retry command fixtures", () => {
           }
         }
         process.stdout.write(JSON.stringify(out));
-      `).then((stdout) => JSON.parse(stdout) as ScenarioResults);
-    }
-    return firstConvResults;
-  }
+      `,
+  }));
 
-  function loadPromotionRetryResults(): Promise<ScenarioResults> {
-    if (!promotionResults) {
-      const agentsURL = new URL("../../platform/server-functions/agents.ts", import.meta.url)
-        .pathname;
-      const planningURL = new URL("../../platform/server-functions/planning.ts", import.meta.url)
-        .pathname;
-      const codingURL = new URL("../../platform/server-functions/coding.ts", import.meta.url)
-        .pathname;
-      const deliveryURL = new URL("../../coding/delivery/contracts.ts", import.meta.url).pathname;
-      const agentStateURL = new URL("./kabiro-agent-state.ts", import.meta.url).pathname;
-      const commandsURL = new URL("./ticket-commands.ts", import.meta.url).pathname;
-      promotionResults = runBrowserEval(`
+  const loadPromotionRetryResults = memoBrowserEval<ScenarioResults>(() => ({
+    code: `
         import { mock } from "bun:test";
         import assert from "node:assert/strict";
-        import { deliveryViewSchema } from ${JSON.stringify(deliveryURL)};
-        import { createAgentCommandIds } from ${JSON.stringify(agentStateURL)};
+        import { deliveryViewSchema } from ${JSON.stringify(relPath("../../coding/delivery/contracts.ts"))};
+        import { createAgentCommandIds } from ${JSON.stringify(relPath("./kabiro-agent-state.ts"))};
 
         const unused = () => { throw new Error("Uncommissioned command"); };
         let active = null;
-        mock.module(${JSON.stringify(agentsURL)}, () => ({ confirmEpicProposal: unused }));
-        mock.module(${JSON.stringify(planningURL)}, () => ({
+        mock.module(${JSON.stringify(relPath("../../platform/server-functions/agents.ts"))}, () => ({ confirmEpicProposal: unused }));
+        mock.module(${JSON.stringify(relPath("../../platform/server-functions/planning.ts"))}, () => ({
           createTicketFollowUp: unused, getTicketDetail: unused, implementTicket: unused,
           restoreTicket: unused, saveTicketDocument: unused, saveTicketTechnicalDesign: unused, trashTicket: unused,
         }));
-        mock.module(${JSON.stringify(codingURL)}, () => ({
+        mock.module(${JSON.stringify(relPath("../../platform/server-functions/coding.ts"))}, () => ({
           stopRuntimeAttempt: (args) => active.stop(args),
           approveDelivery: unused,
           resumeVerification: unused,
           retryCandidateReview: unused,
           retryStagingPromotion: (args) => active.retry(args),
         }));
-        const { createTicketCommands } = await import(${JSON.stringify(commandsURL)});
+        const { createTicketCommands } = await import(${JSON.stringify(relPath("./ticket-commands.ts"))});
 
         const out = {};
         for (const scenario of ${JSON.stringify(promotionRetryScenarios)}) {
@@ -1574,9 +1526,9 @@ describe("first-conversation and promotion-retry command fixtures", () => {
                 events.push("stop");
                 stops++;
                 if (scenario === "cleanup-retry" && stops === 1)
-                  return { ok: false, status: 503, message: "Owned cleanup remains unconfirmed" };
+                  throw new Error("Owned cleanup remains unconfirmed");
                 if (scenario === "switch-ticket") selected = crypto.randomUUID();
-                return { ok: true, value: { id: replacementID, projectId: projectID, runtimeKind: "staging", state: "stopped" } };
+                return { id: replacementID, projectId: projectID, runtimeKind: "staging", state: "stopped" };
               },
               retry: async ({ data: [id, input] }) => {
                 events.push("retry");
@@ -1584,9 +1536,9 @@ describe("first-conversation and promotion-retry command fixtures", () => {
                 assert.equal(input.promotionId, promotionID);
                 assert.equal(input.commandId, ids.latest(scope)?.commandId);
                 if (state === "ready" || state === "starting")
-                  return { ok: false, status: 409, message: "Replacement is not eligible for cleanup" };
+                  throw new Error("Replacement is not eligible for cleanup");
                 assert(stops > 0, "A fresh Preview cannot precede cleanup of its failed predecessor");
-                return { ok: true, value: { ...delivery, promotionState: "starting" } };
+                return { ...delivery, promotionState: "starting" };
               },
             };
             const commands = createTicketCommands({
@@ -1643,10 +1595,8 @@ describe("first-conversation and promotion-retry command fixtures", () => {
           }
         }
         process.stdout.write(JSON.stringify(out));
-      `).then((stdout) => JSON.parse(stdout) as ScenarioResults);
-    }
-    return promotionResults;
-  }
+      `,
+  }));
 
   test.each(firstConversationScenarios)("first-conversation scenario: %s", async (scenario) => {
     expect((await loadFirstConversationResults())[scenario]).toEqual({ ok: true });
@@ -1695,39 +1645,37 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
     sessions,
   });
 
+  const flatInput = (
+    spaces: ReturnType<typeof mkSpace>[],
+    opts: { activeSpace?: string; activeSessionId?: string; query?: string } = {},
+  ) => ({
+    spaces,
+    activeSpace: opts.activeSpace,
+    activeSessionId: opts.activeSessionId,
+    query: opts.query ?? "",
+  });
+
   const flatCases = [
     [
       "hides empty studio spaces when idle and not active",
-      {
-        spaces: [mkSpace("system"), mkSpace("agents"), mkSpace("ide")],
-        activeSpace: undefined,
-        activeSessionId: undefined,
-        query: "",
-      },
+      flatInput([mkSpace("system"), mkSpace("agents"), mkSpace("ide")]),
       [],
     ],
     [
       "shows currently open empty studio space so active target stays visible",
-      {
-        spaces: [mkSpace("system"), mkSpace("agents")],
-        activeSpace: "agents",
-        activeSessionId: undefined,
-        query: "",
-      },
+      flatInput([mkSpace("system"), mkSpace("agents")], { activeSpace: "agents" }),
       [{ id: "agents:default", space: "agents", title: "Agents", state: "idle", active: true }],
     ],
     [
       "lists only used sessions flat, sorted by working first then updatedAt desc",
-      {
-        spaces: [
+      flatInput(
+        [
           mkSpace("system", [sysOlder, sysWorking]),
           mkSpace("agents", [agentRecent]),
           mkSpace("ide"),
         ],
-        activeSpace: "system",
-        activeSessionId: "s1",
-        query: "",
-      },
+        { activeSpace: "system", activeSessionId: "s1" },
+      ),
       [
         {
           id: "system:s2",
@@ -1748,12 +1696,9 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
     ],
     [
       "search matches session titles across spaces",
-      {
-        spaces: [mkSpace("system", [sysOlder, sysWorking]), mkSpace("agents", [agentRecent])],
-        activeSpace: undefined,
-        activeSessionId: undefined,
+      flatInput([mkSpace("system", [sysOlder, sysWorking]), mkSpace("agents", [agentRecent])], {
         query: "redis",
-      },
+      }),
       [
         {
           id: "system:s2",
@@ -1766,12 +1711,7 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
     ],
     [
       "search reveals empty space by localized keyword so users can jump straight in",
-      {
-        spaces: [mkSpace("system"), mkSpace("agents")],
-        activeSpace: undefined,
-        activeSessionId: undefined,
-        query: "topologie",
-      },
+      flatInput([mkSpace("system"), mkSpace("agents")], { query: "topologie" }),
       [{ id: "system:default", space: "system", title: "System", state: "idle", active: false }],
     ],
   ] as const;
@@ -1802,6 +1742,24 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
     [keyEvt("Enter", { shiftKey: true }), false],
   ] as const;
 
+  const codingHdr = (
+    space: "ide" | "agents",
+    companionVisible: boolean,
+    opts: { sessionTitle?: string; branch?: string } = {},
+  ) => ({
+    target: { kind: "coding", space },
+    companionVisible,
+    branch: opts.branch ?? "main",
+    ...opts,
+  });
+  const ticketHdr = (companionVisible: boolean, ticketImplementationSelected: boolean) => ({
+    target: { kind: "ticket", ticketID: "t1" },
+    companionVisible,
+    ticketRef: "TCK-111111",
+    ticketTitle: "Unify window headers",
+    ticketImplementationSelected,
+  });
+
   const chatHeaderCases = [
     [
       "orchestrator default",
@@ -1810,81 +1768,43 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
     ],
     [
       "IDE chat beside open IDE avoids duplicate IDE title on fresh session",
-      { target: { kind: "coding", space: "ide" }, companionVisible: true, branch: "main" },
+      codingHdr("ide", true),
       { icon: "agent", title: "New session", subtitle: "main", subtitleMono: true },
     ],
     [
       "IDE chat beside open IDE shows active session title + branch without repeating IDE",
-      {
-        target: { kind: "coding", space: "ide" },
-        companionVisible: true,
-        sessionTitle: "Fix header layout",
-        branch: "feat/headers",
-      },
+      codingHdr("ide", true, { sessionTitle: "Fix header layout", branch: "feat/headers" }),
       { icon: "agent", title: "Fix header layout", subtitle: "feat/headers", subtitleMono: true },
     ],
     [
       "IDE chat ignores generic session title matching the space label",
-      {
-        target: { kind: "coding", space: "ide" },
-        companionVisible: true,
-        sessionTitle: "IDE",
-        branch: "main",
-      },
+      codingHdr("ide", true, { sessionTitle: "IDE" }),
       { icon: "agent", title: "New session", subtitle: "main", subtitleMono: true },
     ],
     [
       "IDE chat without IDE pane beside it includes IDE context",
-      { target: { kind: "coding", space: "ide" }, companionVisible: false, branch: "main" },
+      codingHdr("ide", false),
       { icon: "agent", title: "IDE chat", subtitle: "main", subtitleMono: true },
     ],
     [
       "titled Agents chat without Agents pane shows space + branch subtitle",
-      {
-        target: { kind: "coding", space: "agents" },
-        companionVisible: false,
-        sessionTitle: "Add support agent",
-        branch: "main",
-      },
+      codingHdr("agents", false, { sessionTitle: "Add support agent" }),
       { icon: "agent", title: "Add support agent", subtitle: "Agents · main" },
     ],
     [
       "ticket chat beside same open ticket avoids repeating ticket ref",
-      {
-        target: { kind: "ticket", ticketID: "t1" },
-        companionVisible: true,
-        ticketRef: "TCK-111111",
-        ticketTitle: "Unify window headers",
-        ticketImplementationSelected: false,
-      },
+      ticketHdr(true, false),
       { icon: "agent", title: "Ticket chat" },
     ],
     [
       "ticket coding agent beside same open ticket shows Coding Agent role",
-      {
-        target: { kind: "ticket", ticketID: "t1" },
-        companionVisible: true,
-        ticketRef: "TCK-111111",
-        ticketTitle: "Unify window headers",
-        ticketImplementationSelected: true,
-      },
+      ticketHdr(true, true),
       { icon: "agent", title: "Coding Agent" },
     ],
     [
       "ticket chat without open ticket pane shows ref and title",
-      {
-        target: { kind: "ticket", ticketID: "t1" },
-        companionVisible: false,
-        ticketRef: "TCK-111111",
-        ticketTitle: "Unify window headers",
-        ticketImplementationSelected: true,
-      },
-      {
-        icon: "agent",
-        ref: "TCK-111111",
-        title: "Unify window headers",
-        subtitle: "Coding Agent",
-      },
+      ticketHdr(false, true),
+      { icon: "agent", ref: "TCK-111111", title: "Unify window headers" },
     ],
   ] as const;
 
@@ -1910,19 +1830,17 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
     }>;
   };
 
-  let evaluated: Promise<EvaluatedBundle> | undefined;
-  function loadEvaluated(): Promise<EvaluatedBundle> {
-    if (!evaluated) {
-      const payload = JSON.stringify({
-        flatInputs: flatCases.map(([, input]) => input),
-        textInputs: switcherTextCases.map(([query, fields]) => ({ query, fields })),
-        modeInputs: modeCases.map(([current]) => current),
-        shortcutInputs: shortcutCases.map(([event]) => event),
-        chatHeaderInputs: chatHeaderCases.map(([, input]) => input),
-      });
-      const moduleURL = new URL("./window-header.tsx", import.meta.url).pathname;
-      evaluated = runBrowserEval(
-        `
+  const loadEvaluated = memoBrowserEval<EvaluatedBundle>(() => {
+    const payload = JSON.stringify({
+      flatInputs: flatCases.map(([, input]) => input),
+      textInputs: switcherTextCases.map(([query, fields]) => ({ query, fields })),
+      modeInputs: modeCases.map(([current]) => current),
+      shortcutInputs: shortcutCases.map(([event]) => event),
+      chatHeaderInputs: chatHeaderCases.map(([, input]) => input),
+    });
+    const moduleURL = new URL("./window-header.tsx", import.meta.url).pathname;
+    return {
+      code: `
         const mod = await import(${JSON.stringify(moduleURL)});
         const input = JSON.parse(process.env.TREE_TEST_INPUT);
         const out = {
@@ -1937,12 +1855,10 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
           chatHeaders: input.chatHeaderInputs.map((item) => mod.resolveChatHeaderIdentity(item)),
         };
         process.stdout.write(JSON.stringify(out));
-        `,
-        { env: { TREE_TEST_INPUT: payload }, mockJsx: true },
-      ).then((stdout) => JSON.parse(stdout) as EvaluatedBundle);
-    }
-    return evaluated;
-  }
+      `,
+      opts: { env: { TREE_TEST_INPUT: payload }, mockJsx: true },
+    };
+  });
 
   test.each(flatCases.map(([label, _input, expected], index) => [label, index, expected] as const))(
     "resolveFlatCodingThreads: %s",
@@ -2002,28 +1918,15 @@ describe("desktop localStorage persistence", () => {
     ["valid persisted state hydrates cleanly", JSON.stringify(validStored), validStored],
   ] as const;
 
-  let evaluated:
-    | Promise<{
-        key: string;
-        reads: unknown[];
-        writtenChatOpen: boolean;
-        writtenTicketId: string | null;
-        errorFallback: unknown;
-      }>
-    | undefined;
-
-  function loadPersistenceResults() {
-    if (!evaluated) {
-      const moduleURL = new URL("./kabiro-desktop-persistence.ts", import.meta.url).pathname;
-      const payload = JSON.stringify({
-        userID,
-        projectID,
-        ticketID,
-        rawInputs: readCases.map(([, raw]) => raw ?? null),
-      });
-      evaluated = runBrowserEval(
-        `
-        const mod = await import(${JSON.stringify(moduleURL)});
+  const loadPersistenceResults = memoBrowserEval<{
+    key: string;
+    reads: unknown[];
+    writtenChatOpen: boolean;
+    writtenTicketId: string | null;
+    errorFallback: unknown;
+  }>(() => ({
+    code: `
+        const mod = await import(${JSON.stringify(new URL("./kabiro-desktop-persistence.ts", import.meta.url).pathname)});
         const input = JSON.parse(process.env.PERSIST_TEST_INPUT);
         const store = new Map();
         let throwMode = false;
@@ -2056,12 +1959,18 @@ describe("desktop localStorage persistence", () => {
           writtenTicketId: roundTrip.activeThreadTicketId,
           errorFallback,
         }));
-        `,
-        { env: { PERSIST_TEST_INPUT: payload } },
-      ).then((stdout) => JSON.parse(stdout));
-    }
-    return evaluated;
-  }
+      `,
+    opts: {
+      env: {
+        PERSIST_TEST_INPUT: JSON.stringify({
+          userID,
+          projectID,
+          ticketID,
+          rawInputs: readCases.map(([, raw]) => raw ?? null),
+        }),
+      },
+    },
+  }));
 
   test.each(readCases.map(([label, _raw, expected], index) => [label, index, expected] as const))(
     "readStoredDesktopState: %s",

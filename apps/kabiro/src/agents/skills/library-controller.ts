@@ -181,6 +181,28 @@ async function missingStarterSkills(db: ReturnType<typeof drizzleTransaction>) {
   return starterSkills.filter((starter) => !existingIds.has(starter.id));
 }
 
+const makeChoiceRecord = (input: {
+  scope: SkillLibraryRecord["scope"];
+  contextId: string;
+  userId: string;
+  role: "planning" | "build";
+  state: "enable" | "disable" | "required";
+  createdBy: string;
+  createdAt?: string | undefined;
+  now: string;
+}): LibraryChoiceRecord => ({
+  scope: input.scope,
+  contextId: input.contextId,
+  userId: input.userId,
+  role: input.role,
+  state: input.state,
+  revisionId: null,
+  version: 0,
+  createdBy: input.createdBy,
+  createdAt: input.createdAt ?? input.now,
+  updatedAt: input.now,
+});
+
 async function seedStarterSkillsIn(
   sql: DatabaseTransaction,
   userId: string,
@@ -202,18 +224,15 @@ async function seedStarterSkillsIn(
     const choices: Record<string, LibraryChoiceRecord> = {};
     if (starter.enabled) {
       for (const role of parsedContent.roles) {
-        choices[libraryChoiceKey("system", NIL_UUID, NIL_UUID, role)] = {
+        choices[libraryChoiceKey("system", NIL_UUID, NIL_UUID, role)] = makeChoiceRecord({
           scope: "system",
           contextId: NIL_UUID,
           userId: NIL_UUID,
           role,
           state: "enable",
-          revisionId: null,
-          version: 0,
           createdBy: authorId,
-          createdAt: now,
-          updatedAt: now,
-        };
+          now,
+        });
       }
     }
     await db
@@ -477,8 +496,15 @@ async function saveSkillIn(
   return { libraryId: library.id, revisionId: input.revisionId };
 }
 
-async function chooseSkillIn(sql: DatabaseTransaction, value: unknown, userId: string) {
+async function chooseSkillIn(
+  sql: DatabaseTransaction,
+  value: unknown,
+  userId: string,
+  projectId?: string,
+) {
   const input = skillChoiceInput.parse(value);
+  if (projectId && input.projectId !== projectId)
+    throw new CommandError("conflict", "Skill choice Project does not match its context");
   await authorizeSkillScopeIn(sql, userId, input.scope, input.projectId);
   if (input.scope !== "system" && !input.projectId)
     throw new CommandError("conflict", "Select a Project for skill choices");
@@ -519,19 +545,16 @@ async function chooseSkillIn(sql: DatabaseTransaction, value: unknown, userId: s
     return { saved: true };
   }
   const current = ((locked.choices ?? {}) as Record<string, LibraryChoiceRecord>)[key];
-  const now = new Date().toISOString();
-  const nextChoice: LibraryChoiceRecord = {
+  const nextChoice = makeChoiceRecord({
     scope: input.scope,
     contextId,
     userId: owner,
     role: input.role,
     state: input.state,
-    revisionId: null,
-    version: 0,
     createdBy: current?.createdBy ?? userId,
-    createdAt: current?.createdAt ?? now,
-    updatedAt: now,
-  };
+    createdAt: current?.createdAt,
+    now: new Date().toISOString(),
+  });
   await db
     .update(libraryItem)
     .set({
@@ -556,20 +579,22 @@ export function createSkillLibraryController(database: ReturnType<typeof createD
       await database.client.begin((sql) => requireActiveAccountIn(sql, userId));
       return repository ? previewRepositorySkill(value) : previewSkillImport(value);
     },
-    async prepareStarters(): Promise<Map<string, Record<string, unknown>>> {
+    async view(userId: string, projectId?: string) {
       const missing = await missingStarterSkills(database.db);
-      if (!missing.length) return new Map();
-      return new Map(
-        await Promise.all(
-          missing.map(
-            async (starter) =>
-              [
-                starter.id,
-                await encodeSkillContentForStorage(skillContentInput.parse(starter.content)),
-              ] as const,
-          ),
-        ),
-      );
+      const starters = missing.length
+        ? new Map(
+            await Promise.all(
+              missing.map(
+                async (starter) =>
+                  [
+                    starter.id,
+                    await encodeSkillContentForStorage(skillContentInput.parse(starter.content)),
+                  ] as const,
+              ),
+            ),
+          )
+        : undefined;
+      return database.client.begin((sql) => this.viewIn(sql, userId, projectId, starters));
     },
     async viewIn(
       sql: DatabaseTransaction,
@@ -597,8 +622,8 @@ export function createSkillLibraryController(database: ReturnType<typeof createD
         return saveLibraryCoverIn(sql, "skill", input, userId);
       }),
     chooseIn: chooseSkillIn,
-    choose: (value: unknown, userId: string) =>
-      database.client.begin((sql) => chooseSkillIn(sql, value, userId)),
+    choose: (value: unknown, userId: string, projectId?: string) =>
+      database.client.begin((sql) => chooseSkillIn(sql, value, userId, projectId)),
     inspect: (revisionId: string, userId: string, projectId?: string) =>
       database.client.begin((sql) => inspectSkillRevisionIn(sql, revisionId, userId, projectId)),
   };

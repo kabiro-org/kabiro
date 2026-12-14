@@ -67,18 +67,11 @@ func (manager *Manager) OpenCommand(input protocol.CommandRequest) (protocol.Com
 }
 
 func (manager *Manager) commandSnapshot(session *terminalSession, cursor uint64) protocol.CommandView {
-	start := session.outputSize - uint64(len(session.output))
-	lost := cursor < start
-	if cursor < start {
-		cursor = start
+	stdout, from, next, lost := session.output.Read(cursor, 16384)
+	return protocol.CommandView{
+		ID: session.id, Digest: session.digest, State: "running", PID: session.command.Process.Pid,
+		StartedAt: session.startedAt, Stdout: stdout, StdoutFrom: from, StdoutNext: next, OutputLost: lost,
 	}
-	if cursor > session.outputSize {
-		cursor = session.outputSize
-	}
-	end := min(session.outputSize, cursor+16384)
-	return protocol.CommandView{ID: session.id, Digest: session.digest, State: "running", PID: session.command.Process.Pid,
-		StartedAt: session.startedAt, Stdout: append([]byte(nil), session.output[cursor-start:end-start]...),
-		StdoutFrom: cursor, StdoutNext: end, OutputLost: lost}
 }
 
 func (manager *Manager) ReadCommand(input protocol.CommandRead) (protocol.CommandView, error) {
@@ -97,17 +90,8 @@ func (manager *Manager) ReadCommand(input protocol.CommandRead) (protocol.Comman
 }
 
 func terminalCompletedPage(view protocol.CommandView, cursor uint64) protocol.CommandView {
-	start := view.StdoutFrom
-	view.OutputLost = cursor < start
-	if cursor < start {
-		cursor = start
-	}
-	if cursor > view.StdoutNext {
-		cursor = view.StdoutNext
-	}
-	end := min(view.StdoutNext, cursor+16384)
-	view.Stdout = append([]byte(nil), view.Stdout[cursor-start:end-start]...)
-	view.StdoutFrom, view.StdoutNext = cursor, end
+	tail := procutil.TailBuffer{Data: view.Stdout, Total: view.StdoutNext}
+	view.Stdout, view.StdoutFrom, view.StdoutNext, view.OutputLost = tail.Read(cursor, 16384)
 	return view
 }
 

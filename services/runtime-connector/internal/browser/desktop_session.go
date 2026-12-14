@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 const previewOpenboxConfigPath = "/tmp/kabiro-openbox-rc.xml"
@@ -102,35 +103,7 @@ func writeDesktopSessionState(path string, state desktopSessionState) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".kabiro-desktop-display-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	// State contains only non-secret loopback display coordinates and must be readable
-	// by the UID 0 control process even when CAP_DAC_OVERRIDE is dropped.
-	if err := tmp.Chmod(0644); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return procutil.WriteFileAtomic(path, raw, 0644)
 }
 
 func readDesktopSessionState(path string) (desktopSessionState, bool) {
@@ -151,29 +124,25 @@ func readDesktopSessionState(path string) (desktopSessionState, bool) {
 	if err != nil || len(raw) > 16<<10 {
 		return desktopSessionState{}, false
 	}
-	var state desktopSessionState
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&state) != nil || decoder.Decode(new(any)) != io.EOF || !state.valid() {
+	state, err := protocol.DecodeStrictJSON[desktopSessionState](bytes.NewReader(raw))
+	if err != nil || !state.valid() {
 		return desktopSessionState{}, false
 	}
 	return state, true
 }
 
 func x11SocketPath(display string) string {
-	num := strings.TrimPrefix(display, ":")
-	if num == "" || num == display {
-		return ""
+	if num, ok := strings.CutPrefix(display, ":"); ok && num != "" {
+		return filepath.Join("/tmp/.X11-unix", "X"+num)
 	}
-	return filepath.Join("/tmp/.X11-unix", "X"+num)
+	return ""
 }
 
 func x11LockPath(display string) string {
-	num := strings.TrimPrefix(display, ":")
-	if num == "" || num == display {
-		return ""
+	if num, ok := strings.CutPrefix(display, ":"); ok && num != "" {
+		return filepath.Join("/tmp", ".X"+num+"-lock")
 	}
-	return filepath.Join("/tmp", ".X"+num+"-lock")
+	return ""
 }
 
 func ensureX11SocketDir(display string) {

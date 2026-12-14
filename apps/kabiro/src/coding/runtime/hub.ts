@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
 import type { ServerWebSocket } from "bun";
+import { createPendingRpcMap } from "#runtime-kubernetes/frame-transport";
 import { RuntimeChannelState, type RuntimeConnectivityEvent } from "./hub-channels";
 import {
   appRuntimeHeaders,
@@ -22,27 +22,25 @@ export {
   appRuntimeSocketContext,
   RuntimeParentOperationError,
   type RuntimeSocketData,
-  safeRuntimeHeaders,
   scopeAppCookies,
   scopeTheiaConnectionCookie,
   theiaConnectionToken,
 } from "./hub-frames";
 
-type PendingOperation<T> = {
+type OperationMeta = {
   attemptID: string;
   connector: ServerWebSocket<RuntimeSocketData>;
   action: string;
   fingerprint: string;
-  promise: Promise<T>;
-  resolve(value: T): void;
-  reject(error: Error): void;
-  timer: Timer;
 };
+
+const canonicalPayloadFingerprint = (payload: Record<string, string | number>) =>
+  JSON.stringify(Object.entries(payload).sort(([a], [b]) => a.localeCompare(b)));
 
 class RuntimeOperationManager {
   readonly #channels: RuntimeChannelState;
-  readonly #pendingParent = new Map<string, PendingOperation<ParentOperationResult>>();
-  readonly #pendingChild = new Map<string, PendingOperation<string | undefined>>();
+  readonly #pendingParent = createPendingRpcMap<ParentOperationResult, OperationMeta>();
+  readonly #pendingChild = createPendingRpcMap<string | undefined, OperationMeta>();
 
   constructor(channels: RuntimeChannelState) {
     this.#channels = channels;
@@ -60,27 +58,26 @@ class RuntimeOperationManager {
       return false;
     const { attemptID, role } = socket.data;
     if (role === "child") {
-      const pending = this.#pendingChild.get(message.operationId);
-      if (!pending || pending.attemptID !== attemptID || pending.connector !== socket) return true;
-      clearTimeout(pending.timer);
-      this.#pendingChild.delete(message.operationId);
+      const pending = this.#pendingChild.take(
+        message.operationId,
+        (e) => e.meta.attemptID === attemptID && e.meta.connector === socket,
+      );
+      if (!pending) return true;
       if (message.error) pending.reject(new Error(message.error));
       else pending.resolve(message.data);
       return true;
     }
-    const pending = this.#pendingParent.get(message.operationId);
-    if (
-      !pending ||
-      pending.attemptID !== attemptID ||
-      pending.connector !== socket ||
-      this.#channels.connector(pending.attemptID, "parent") !== socket ||
-      pending.action !== message.action
-    )
-      return true;
-    clearTimeout(pending.timer);
-    this.#pendingParent.delete(message.operationId);
+    const pending = this.#pendingParent.take(
+      message.operationId,
+      (e) =>
+        e.meta.attemptID === attemptID &&
+        e.meta.connector === socket &&
+        this.#channels.connector(attemptID, "parent") === socket &&
+        e.meta.action === message.action,
+    );
+    if (!pending) return true;
     if (message.error)
-      pending.reject(new RuntimeParentOperationError(pending.action, message.error));
+      pending.reject(new RuntimeParentOperationError(pending.meta.action, message.error));
     else
       pending.resolve({
         ...(message.commitSha ? { commitSHA: message.commitSha } : {}),
@@ -90,20 +87,18 @@ class RuntimeOperationManager {
     return true;
   }
 
-  #dispatchOperation<T>(options: {
+  #dispatch<T>(options: {
     role: "parent" | "child";
     attemptID: string;
     payload: Record<string, string | number>;
-    pendingMap: Map<string, PendingOperation<T>>;
-    fingerprint: string;
+    pendingMap: ReturnType<typeof createPendingRpcMap<T, OperationMeta>>;
     timeoutMS: number;
     beforeSend?: ((send: () => void) => Promise<void>) | undefined;
     conflictError: string;
     connectionChangedError: string;
   }): Promise<T> {
-    const { role, attemptID, payload, pendingMap, fingerprint, timeoutMS, beforeSend } = options;
+    const { role, attemptID, payload, pendingMap, timeoutMS, beforeSend } = options;
     const isParent = role === "parent";
-    const action = String(payload["action"] ?? "");
     if (this.#channels.isIdleClaimed(attemptID))
       return Promise.reject(new Error("Runtime is stopping"));
     const connector = this.#channels.connector(attemptID, role);
@@ -113,29 +108,19 @@ class RuntimeOperationManager {
     const operationID = payload["operationId"];
     if (typeof operationID !== "string" || !operationID)
       return Promise.reject(new Error("Operation identity is required"));
+    const fingerprint = canonicalPayloadFingerprint(payload);
     const existing = pendingMap.get(operationID);
     if (existing) {
-      if (existing.attemptID !== attemptID || existing.fingerprint !== fingerprint)
+      if (existing.meta.attemptID !== attemptID || existing.meta.fingerprint !== fingerprint)
         return Promise.reject(new Error(options.conflictError));
       return existing.promise;
     }
-    const { promise, resolve, reject } = Promise.withResolvers<T>();
-    const timer = setTimeout(() => {
-      if (pendingMap.get(operationID) !== target) return;
-      pendingMap.delete(operationID);
-      reject(new Error(`Runtime ${role} operation timed out`));
-    }, timeoutMS);
-    const target: PendingOperation<T> = {
-      attemptID,
-      connector,
-      action,
-      fingerprint,
-      promise,
-      resolve,
-      reject,
-      timer,
-    };
-    pendingMap.set(operationID, target);
+    const target = pendingMap.add(
+      operationID,
+      { attemptID, connector, action: String(payload["action"] ?? ""), fingerprint },
+      timeoutMS,
+      `Runtime ${role} operation timed out`,
+    );
     const send = () => {
       if (pendingMap.get(operationID) !== target)
         throw new Error(`Runtime ${role} operation is no longer pending`);
@@ -149,17 +134,17 @@ class RuntimeOperationManager {
         throw new Error(`Runtime ${role} operation could not be sent`);
       this.#channels.touch(attemptID);
     };
-    const forward = async () => {
+    void (async () => {
       if (beforeSend) await beforeSend(send);
       else send();
-    };
-    void forward().catch((cause: unknown) => {
-      if (pendingMap.get(operationID) !== target) return;
-      clearTimeout(target.timer);
-      pendingMap.delete(operationID);
-      target.reject(cause instanceof Error ? cause : new Error(`Runtime ${role} send failed`));
+    })().catch((cause: unknown) => {
+      pendingMap.cancel(
+        operationID,
+        cause instanceof Error ? cause : new Error(`Runtime ${role} send failed`),
+        target,
+      );
     });
-    return promise;
+    return target.promise;
   }
 
   parentOperation(
@@ -167,16 +152,11 @@ class RuntimeOperationManager {
     operation: Record<string, string | number> & { operationId: string; action: string },
     beforeSend?: (send: () => void) => Promise<void>,
   ): Promise<ParentOperationResult> {
-    const payload = { ...operation };
-    const fingerprint = createHash("sha256")
-      .update(JSON.stringify(Object.entries(payload).sort(([a], [b]) => a.localeCompare(b))))
-      .digest("hex");
-    return this.#dispatchOperation({
+    return this.#dispatch({
       role: "parent",
       attemptID,
-      payload,
+      payload: { ...operation },
       pendingMap: this.#pendingParent,
-      fingerprint,
       timeoutMS: operation.action === "browser-renew" ? 5_000 : 60_000,
       beforeSend,
       conflictError: "Runtime parent operation identity has conflicting input",
@@ -201,16 +181,11 @@ class RuntimeOperationManager {
     beforeSend?: (send: () => void) => Promise<void>,
     timeoutMS = 20_000,
   ): Promise<string | undefined> {
-    const payload = { ...operation };
-    const fingerprint = JSON.stringify(
-      Object.entries(payload).sort(([a], [b]) => a.localeCompare(b)),
-    );
-    return this.#dispatchOperation({
+    return this.#dispatch({
       role: "child",
       attemptID,
-      payload,
+      payload: { ...operation },
       pendingMap: this.#pendingChild,
-      fingerprint,
       timeoutMS,
       beforeSend,
       conflictError: "Runtime child operation identity already has different input",
@@ -220,7 +195,7 @@ class RuntimeOperationManager {
 
   hasPendingForAttempt(attemptID: string) {
     for (const map of [this.#pendingParent, this.#pendingChild] as const)
-      for (const operation of map.values()) if (operation.attemptID === attemptID) return true;
+      for (const op of map.values()) if (op.meta.attemptID === attemptID) return true;
     return false;
   }
 
@@ -229,15 +204,11 @@ class RuntimeOperationManager {
     message: string,
     connector?: ServerWebSocket<RuntimeSocketData>,
   ) {
-    for (const map of [this.#pendingParent, this.#pendingChild] as const) {
-      for (const [operationID, pending] of map) {
-        if (pending.attemptID !== attemptID || (connector && pending.connector !== connector))
-          continue;
-        clearTimeout(pending.timer);
-        map.delete(operationID);
-        pending.reject(new Error(message));
-      }
-    }
+    const error = new Error(message);
+    const match = (e: { meta: OperationMeta }) =>
+      e.meta.attemptID === attemptID && (!connector || e.meta.connector === connector);
+    this.#pendingParent.failAll(error, match);
+    this.#pendingChild.failAll(error, match);
   }
 }
 
@@ -257,86 +228,54 @@ export class RuntimeHub {
     this.processEvents = this.#channels.processEvents;
   }
 
-  onAppRunning(listener: (attemptID: string, app: string) => void) {
-    return this.#channels.onAppRunning(listener);
-  }
-  onConnectivityChange(listener: (attemptID: string, event: RuntimeConnectivityEvent) => void) {
-    return this.#channels.onConnectivityChange(listener);
-  }
-  waitForUpdate(attemptID: string, timeoutMS: number, signal?: AbortSignal) {
-    return this.#channels.waitForUpdate(attemptID, timeoutMS, signal);
-  }
-  authorize(request: Request, hashToken: (token: string) => string): RuntimeSocketData | null {
-    return this.#channels.authorize(request, hashToken);
-  }
-  onCommandState(listener: (attemptID: string, data: string) => void) {
-    return this.#channels.onCommandState(listener);
-  }
-  connected(attemptID: string) {
-    return this.#channels.connected(attemptID);
-  }
-  ready(attemptID: string) {
-    return this.#channels.ready(attemptID);
-  }
-  parentConnected(attemptID: string) {
-    return this.#channels.parentConnected(attemptID);
-  }
-  sourceConnected(attemptID: string) {
-    return this.#channels.sourceConnected(attemptID);
-  }
-  sourceEpoch(attemptID: string) {
-    return this.#channels.sourceEpoch(attemptID);
-  }
-  use(attemptID: string) {
-    return this.#channels.use(attemptID);
-  }
-  attended(attemptID: string) {
-    return this.#streams.attended(attemptID);
-  }
-  releaseIdle(attemptID: string) {
-    return this.#channels.releaseIdle(attemptID);
-  }
-  processes(attemptID: string): RuntimeProcessSnapshot[] {
-    return this.#channels.processes(attemptID);
-  }
-  hasAppChannel(attemptID: string, channel: string) {
-    return this.#channels.hasAppChannel(attemptID, channel);
-  }
-  appChannels(attemptID: string) {
-    return this.#channels.appChannels(attemptID);
-  }
-  parentOperation(
+  onAppRunning = (listener: (attemptID: string, app: string) => void) =>
+    this.#channels.onAppRunning(listener);
+  onConnectivityChange = (listener: (attemptID: string, event: RuntimeConnectivityEvent) => void) =>
+    this.#channels.onConnectivityChange(listener);
+  waitForUpdate = (attemptID: string, timeoutMS: number, signal?: AbortSignal) =>
+    this.#channels.waitForUpdate(attemptID, timeoutMS, signal);
+  authorize = (request: Request, hashToken: (token: string) => string): RuntimeSocketData | null =>
+    this.#channels.authorize(request, hashToken);
+  onCommandState = (listener: (attemptID: string, data: string) => void) =>
+    this.#channels.onCommandState(listener);
+  connected = (attemptID: string) => this.#channels.connected(attemptID);
+  ready = (attemptID: string) => this.#channels.ready(attemptID);
+  parentConnected = (attemptID: string) => this.#channels.parentConnected(attemptID);
+  sourceConnected = (attemptID: string) => this.#channels.sourceConnected(attemptID);
+  sourceEpoch = (attemptID: string) => this.#channels.sourceEpoch(attemptID);
+  use = (attemptID: string) => this.#channels.use(attemptID);
+  attended = (attemptID: string) => this.#streams.attended(attemptID);
+  releaseIdle = (attemptID: string) => this.#channels.releaseIdle(attemptID);
+  processes = (attemptID: string): RuntimeProcessSnapshot[] => this.#channels.processes(attemptID);
+  hasAppChannel = (attemptID: string, channel: string) =>
+    this.#channels.hasAppChannel(attemptID, channel);
+  appChannels = (attemptID: string) => this.#channels.appChannels(attemptID);
+  parentOperation = (
     attemptID: string,
     operation: Record<string, string | number> & { operationId: string; action: string },
     beforeSend?: (send: () => void) => Promise<void>,
-  ): Promise<ParentOperationResult> {
-    return this.#operations.parentOperation(attemptID, operation, beforeSend);
-  }
-  childOperation(
+  ): Promise<ParentOperationResult> =>
+    this.#operations.parentOperation(attemptID, operation, beforeSend);
+  childOperation = (
     attemptID: string,
     operation: Record<string, string>,
     timeoutMS?: number,
-  ): Promise<void> {
-    return this.#operations.childOperation(attemptID, operation, timeoutMS);
-  }
-  childRequest(
+  ): Promise<void> => this.#operations.childOperation(attemptID, operation, timeoutMS);
+  childRequest = (
     attemptID: string,
     operation: Record<string, string>,
     beforeSend?: (send: () => void) => Promise<void>,
     timeoutMS?: number,
-  ): Promise<string | undefined> {
-    return this.#operations.childRequest(attemptID, operation, beforeSend, timeoutMS);
-  }
-  openBrowserAppSocket(
+  ): Promise<string | undefined> =>
+    this.#operations.childRequest(attemptID, operation, beforeSend, timeoutMS);
+  openBrowserAppSocket = (
     attemptID: string,
     channel: string,
     request: Request,
     path: string,
     identity: BrowserAppIdentity,
     beforeSend?: (send: () => void) => Promise<void>,
-  ) {
-    return this.#streams.openBrowserApp(attemptID, channel, request, path, identity, beforeSend);
-  }
+  ) => this.#streams.openBrowserApp(attemptID, channel, request, path, identity, beforeSend);
 
   allow(
     attemptID: string,
@@ -408,17 +347,18 @@ export class RuntimeHub {
       }),
       beforeSend,
       accessToken,
-      () =>
-        this.hasAppChannel(attemptID, channel) &&
-        new URL(request.url).pathname.startsWith("/runtime/")
+      () => {
+        const pathname = new URL(request.url).pathname;
+        return this.hasAppChannel(attemptID, channel) && pathname.startsWith("/runtime/")
           ? {
-              appPath: new URL(request.url).pathname.slice(
+              appPath: pathname.slice(
                 0,
-                new URL(request.url).pathname.length - new URL(path, request.url).pathname.length,
+                pathname.length - new URL(path, request.url).pathname.length,
               ),
               originScopedCookies: originScoped,
             }
-          : {},
+          : {};
+      },
     );
   }
 
@@ -463,13 +403,19 @@ export class RuntimeHub {
     this.#failAttemptStreams(attemptID, "Runtime stopped");
   }
 
+  #hasActiveWork(attemptID: string) {
+    return (
+      this.#streams.hasAwakeHTTP(attemptID) || this.#operations.hasPendingForAttempt(attemptID)
+    );
+  }
+
   isIdleCandidate(attemptID: string, idleMS: number, quietMS = idleMS): boolean {
     return this.#channels.isIdleCandidate(
       attemptID,
       idleMS,
       quietMS,
       this.attended(attemptID),
-      this.#streams.hasAwakeHTTP(attemptID) || this.#operations.hasPendingForAttempt(attemptID),
+      this.#hasActiveWork(attemptID),
     );
   }
 
@@ -479,7 +425,7 @@ export class RuntimeHub {
       idleMS,
       quietMS,
       this.attended(attemptID),
-      this.#streams.hasAwakeHTTP(attemptID) || this.#operations.hasPendingForAttempt(attemptID),
+      this.#hasActiveWork(attemptID),
     );
   }
 

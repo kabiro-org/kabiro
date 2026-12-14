@@ -22,13 +22,17 @@ export interface PcmStreamCaptureHandle {
 
 const registeredProcessors = new WeakMap<AudioContext, Set<string>>();
 
+export function tryIgnore(fn: () => void): void {
+  try {
+    fn();
+  } catch {
+    // Teardown/audio/socket calls may throw if already closed or disconnected.
+  }
+}
+
 function safeDisconnect(node: AudioNode | undefined): void {
   if (!node) return;
-  try {
-    node.disconnect();
-  } catch {
-    // Audio node may already be disconnected during teardown.
-  }
+  tryIgnore(() => node.disconnect());
 }
 
 function buildPcmWorkletSource(

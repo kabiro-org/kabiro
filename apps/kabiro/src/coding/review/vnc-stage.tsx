@@ -1,5 +1,5 @@
 import RFB from "@novnc/novnc";
-import { createSignal, onCleanup, Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 
@@ -132,7 +132,6 @@ export function VncStage(props: {
       };
     },
   );
-  onCleanup(disconnectCurrent);
 
   props.onRegisterCapture?.(async () => {
     const canvas = container()?.querySelector("canvas");

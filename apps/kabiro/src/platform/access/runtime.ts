@@ -31,6 +31,7 @@ import { parseSystemContract } from "#domain/system-contract";
 import { createForgejoClient } from "#forge/forge";
 import { boundForgeRepositoryFromURL } from "#forge/repository";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 import { createAccessController } from "./controller";
 
 type Grant = {
@@ -43,31 +44,6 @@ type Grant = {
   expires: number;
   mode: "embedded" | "top-level";
 };
-
-const DEFAULT_VALIDATION_CACHE_TTL_MS = 10_000;
-const STATIC_ASSET_PATH =
-  /\.(?:m?js|cjs|css|map|wasm|woff2?|ttf|otf|eot|svg|png|jpe?g|gif|ico|webp|avif)$/i;
-
-function isCacheableAssetRequest(request: Request, url?: URL) {
-  if (
-    (request.method !== "GET" && request.method !== "HEAD") ||
-    request.headers.has("upgrade") ||
-    request.headers.get("sec-fetch-mode") === "navigate"
-  )
-    return false;
-  try {
-    const pathname = url ? url.pathname : new URL(request.url).pathname;
-    if (
-      pathname.includes("/__kabiro/") ||
-      pathname.startsWith("/api/") ||
-      pathname.startsWith("/_server/")
-    )
-      return false;
-    return STATIC_ASSET_PATH.test(pathname);
-  } catch {
-    return false;
-  }
-}
 
 export function readGrantCookies(request: Request, cookieName: string): string[] {
   const header = request.headers.get("cookie");
@@ -108,65 +84,36 @@ export function buildGrantRedeemResponse(options: {
   return new Response(null, { status: 302, headers });
 }
 
-type CachedGrantEntry<TGrant, TMeta> = {
-  grant: TGrant;
-  validUntil?: number;
-  meta?: TMeta;
-};
-
 export function createGrantValidationCache<TGrant extends { expires: number }, TMeta = undefined>(
   onRevoke: (token: string) => void,
   options?: { now?: () => number; validationCacheTTLMS?: number },
 ) {
   const now = options?.now ?? Date.now;
-  const ttlMS = options?.validationCacheTTLMS ?? DEFAULT_VALIDATION_CACHE_TTL_MS;
-  const entries = new Map<string, CachedGrantEntry<TGrant, TMeta>>();
-  let validationEpoch = 0;
-
-  function markValidated(token: string, grant: TGrant, meta?: TMeta) {
-    const t = now();
-    const until = Math.min(t + ttlMS, grant.expires);
-    entries.set(
-      token,
-      ttlMS > 0 && until > t
-        ? { grant, validUntil: until, ...(meta !== undefined ? { meta } : {}) }
-        : { grant },
-    );
-  }
-  function forget(token: string) {
-    validationEpoch++;
+  const entries = new Map<string, { grant: TGrant; meta?: TMeta }>();
+  const forget = (token: string) => {
     entries.delete(token);
     onRevoke(token);
-  }
-  function invalidate(predicate?: (grant: TGrant, token: string) => boolean) {
-    validationEpoch++;
-    for (const [token, entry] of entries) {
-      if (!predicate || predicate(entry.grant, token)) {
-        delete entry.validUntil;
-        delete entry.meta;
-      }
-    }
-  }
+  };
   return {
     now,
     entries,
-    epoch: () => validationEpoch,
+    epoch: () => 0,
     get: (token: string) => entries.get(token)?.grant,
     set: (token: string, grant: TGrant) => entries.set(token, { grant }),
-    markValidated,
+    markValidated: (token: string, grant: TGrant, _meta?: TMeta) => {
+      entries.set(token, { grant });
+    },
     forget,
-    invalidate,
+    invalidate: (_predicate?: (grant: TGrant, token: string) => boolean) => {},
     has: (token: string) => {
       const grant = entries.get(token)?.grant;
       return Boolean(grant && grant.expires > now());
     },
-    readCached(token: string, request: Request, url?: URL) {
-      if (!isCacheableAssetRequest(request, url)) return undefined;
-      const entry = entries.get(token);
-      const t = now();
-      if (!entry?.validUntil || entry.validUntil <= t || entry.grant.expires <= t) return undefined;
-      return { grant: entry.grant, meta: entry.meta };
-    },
+    readCached: (
+      _token: string,
+      _request: Request,
+      _url?: URL,
+    ): { grant: TGrant; meta?: TMeta } | undefined => undefined,
     deleteUnrevoked: (token: string) => entries.delete(token),
     prune(maxGrants: number) {
       const t = now();
@@ -226,9 +173,21 @@ export function createRuntimeAccess(
   options?: RuntimeAccessOptions,
 ) {
   const access = createAccessController(database);
-  const cache = createGrantValidationCache<Grant>(onRevoke, options);
-  const { entries, now } = cache;
-  const revoke = cache.forget;
+  const now = options?.now ?? Date.now;
+  const grants = new Map<string, Grant>();
+  function revoke(token: string) {
+    grants.delete(token);
+    onRevoke(token);
+  }
+  function prune(maxGrants: number) {
+    const t = now();
+    for (const [token, grant] of grants) if (grant.expires <= t) grants.delete(token);
+    while (grants.size >= maxGrants) {
+      const oldest = grants.keys().next().value;
+      if (oldest === undefined) break;
+      revoke(oldest);
+    }
+  }
 
   async function validCredential(
     grant: Grant,
@@ -283,9 +242,9 @@ export function createRuntimeAccess(
   return {
     async issue(grant: Grant) {
       if (!(await valid(grant))) throw new CommandError("forbidden", "Runtime access required");
-      cache.prune(MAX_GRANTS);
+      prune(MAX_GRANTS);
       const token = crypto.randomUUID();
-      cache.set(token, grant);
+      grants.set(token, grant);
       return token;
     },
     async authorize(
@@ -295,15 +254,12 @@ export function createRuntimeAccess(
       appChannel = "app",
     ) {
       for (const token of readGrantCookies(request, "kabiro_runtime_access")) {
-        const grant = cache.get(token);
+        const grant = grants.get(token);
         if (!matchesGrantScope(grant, attemptID, channel, appChannel)) continue;
-        if (cache.readCached(token, request)) return token;
-        const epochBefore = cache.epoch();
-        if (!(await valid(grant)) || cache.get(token) !== grant) {
+        if (!(await valid(grant)) || grants.get(token) !== grant) {
           revoke(token);
           continue;
         }
-        if (cache.epoch() === epochBefore) cache.markValidated(token, grant);
         return token;
       }
       return undefined;
@@ -316,15 +272,15 @@ export function createRuntimeAccess(
       appChannel = "app",
     ) {
       const token = url.searchParams.get("kabiro-grant");
-      const grant = token ? cache.get(token) : undefined;
+      const grant = token ? grants.get(token) : undefined;
       if (!token || !matchesGrantScope(grant, attemptID, channel, appChannel)) return undefined;
-      if (!(await valid(grant)) || cache.get(token) !== grant) {
+      if (!(await valid(grant)) || grants.get(token) !== grant) {
         revoke(token);
         return undefined;
       }
-      cache.deleteUnrevoked(token);
+      grants.delete(token);
       const accessToken = crypto.randomUUID();
-      cache.markValidated(accessToken, grant);
+      grants.set(accessToken, grant);
       url.searchParams.delete("kabiro-grant");
       if (channel === "app" && cookiePath === "/")
         stripInternalAppPrefix(url, attemptID, appChannel);
@@ -341,35 +297,36 @@ export function createRuntimeAccess(
             : undefined,
       });
     },
-    has: cache.has,
+    has(token: string) {
+      const grant = grants.get(token);
+      return Boolean(grant && grant.expires > now());
+    },
     async user(token: string) {
-      const grant = cache.get(token);
-      if (!grant || !(await valid(grant)) || cache.get(token) !== grant)
+      const grant = grants.get(token);
+      if (!grant || !(await valid(grant)) || grants.get(token) !== grant)
         throw new CommandError("forbidden", "Runtime access revoked");
       return grant.userID;
     },
     revoke,
     revokeAttempt(attemptID: string) {
-      for (const [token, { grant }] of entries) {
+      for (const [token, grant] of grants) {
         if (grant.attemptID === attemptID) revoke(token);
       }
     },
     async revokeMember(projectID: string, userID: string) {
-      cache.invalidate((grant) => grant.userID === userID);
       const attempts = await drizzleTransaction(database.client)
         .select({ id: runtimeAttempt.id })
         .from(runtimeAttempt)
         .where(eq(runtimeAttempt.projectId, projectID));
       const ids = new Set(attempts.map((attempt) => attempt.id));
-      for (const [token, { grant }] of entries) {
+      for (const [token, grant] of grants) {
         if (grant.userID === userID && ids.has(grant.attemptID)) revoke(token);
       }
     },
     async sweep(): Promise<boolean> {
-      if (entries.size === 0) return false;
-      cache.invalidate();
+      if (grants.size === 0) return false;
       let revoked = false;
-      for (const [token, { grant }] of entries) {
+      for (const [token, grant] of grants) {
         if (!(await valid(grant))) {
           revoke(token);
           revoked = true;
@@ -553,41 +510,38 @@ export function createProjectAppPreviews(
       : null;
     stagingRead?.catch(() => {});
     const nameReads = new Map<string, ReturnType<typeof contractApps>>();
-    for (let offset = 0; offset < attempts.length; offset += 4) {
-      const batch = await Promise.all(
-        attempts.slice(offset, offset + 4).map(async (attempt) => {
-          const retained = declaredApps.parse(attempt.apps);
-          const visible = retained.length ? retained : channels(attempt.id);
-          if (!visible.length) return [];
-          // The exact execution revision owns names, not the current branch or
-          // mutable checkout. Coalesce failures within this read as well, while
-          // allowing a later observation to recover from a temporary Forge outage.
-          const key = `${attempt.repositoryURL}:${attempt.revision}`;
-          let names = nameReads.get(key);
-          if (!names) {
-            names = contractApps(attempt.repositoryURL, attempt.revision).catch(() => []);
-            nameReads.set(key, names);
-          }
-          const labels = await names;
-          return visible.map((channel) => {
-            const declared = labels.find((app) => app.channel === channel);
-            const process = processes(attempt.id, channel);
-            return {
-              attemptID: attempt.id,
-              projectID,
-              channel,
-              label: `${declared?.label ?? (channel === "app" ? "App" : channel.slice(4))} · ${
-                attempt.title ?? attempt.owner ?? "Development"
-              }`,
-              state: attempt.state,
-              ...(declared ? { port: declared.port } : {}),
-              ...(process ? { process } : {}),
-            };
-          });
-        }),
-      );
-      development.push(...batch.flat());
-    }
+    const grouped: (typeof development)[] = Array.from({ length: attempts.length }, () => []);
+    await runBounded(attempts, 4, async (attempt, index) => {
+      const retained = declaredApps.parse(attempt.apps);
+      const visible = retained.length ? retained : channels(attempt.id);
+      if (!visible.length) return;
+      // The exact execution revision owns names, not the current branch or
+      // mutable checkout. Coalesce failures within this read as well, while
+      // allowing a later observation to recover from a temporary Forge outage.
+      const key = `${attempt.repositoryURL}:${attempt.revision}`;
+      let names = nameReads.get(key);
+      if (!names) {
+        names = contractApps(attempt.repositoryURL, attempt.revision).catch(() => []);
+        nameReads.set(key, names);
+      }
+      const labels = await names;
+      grouped[index] = visible.map((channel) => {
+        const declared = labels.find((app) => app.channel === channel);
+        const process = processes(attempt.id, channel);
+        return {
+          attemptID: attempt.id,
+          projectID,
+          channel,
+          label: `${declared?.label ?? (channel === "app" ? "App" : channel.slice(4))} · ${
+            attempt.title ?? attempt.owner ?? "Development"
+          }`,
+          state: attempt.state,
+          ...(declared ? { port: declared.port } : {}),
+          ...(process ? { process } : {}),
+        };
+      });
+    });
+    for (const entries of grouped) development.push(...entries);
     if (!staging || !stagingRead) return development;
     const apps = await stagingRead;
     const usable = [

@@ -28,11 +28,7 @@ import { workspaceAuthorityIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import type { ExternalCallContext, ExternalToolContext } from "./external";
-
-function iso(value: Date | string | null | undefined): string | null {
-  if (!value) return null;
-  return value instanceof Date ? value.toISOString() : value;
-}
+import { iso } from "./external-factory";
 
 const shaRegex = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
 
@@ -309,7 +305,7 @@ export function registerWorkspaceControlTools(
         commitError: change.failure,
         commitSource: query<string | null>`${change.meta}->>'commitSource'`,
         createdAt: change.createdAt,
-        deliveryApprovals: change.deliveryApprovals,
+        deliveryApproval: change.deliveryApproval,
         pullRequest: query<{
           number?: number | null;
           url?: string | null;
@@ -360,7 +356,7 @@ export function registerWorkspaceControlTools(
     ]);
 
     const {
-      deliveryApprovals,
+      deliveryApproval,
       pullRequest,
       commitSource,
       headSha,
@@ -376,10 +372,15 @@ export function registerWorkspaceControlTools(
           commitSha: headSha,
         }
       : null;
-    const approvals = [...deliveryApprovals]
-      .sort((a, b) => Date.parse(b.approvedAt) - Date.parse(a.approvedAt))
-      .slice(0, 5)
-      .map((a) => ({ id: a.id, commitSha: a.commitSha, approvedAt: iso(a.approvedAt) }));
+    const approvals = deliveryApproval
+      ? [
+          {
+            id: deliveryApproval.id,
+            commitSha: deliveryApproval.commitSha,
+            approvedAt: iso(deliveryApproval.approvedAt),
+          },
+        ]
+      : [];
     const latestVerification = verifications[0];
     const latestReview = reviews[0];
 

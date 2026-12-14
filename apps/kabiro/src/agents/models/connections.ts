@@ -1,6 +1,7 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { and, asc, desc, eq, sql as expression, isNull, lt } from "drizzle-orm";
 import type { z } from "zod";
+import { kabiroSigningSecret } from "#auth/signing-secret";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { modelSettings, usageOperation } from "#db/schema";
 import {
@@ -28,7 +29,7 @@ import { codingReasoningIn, createModelSettingsController, modelEnvironment } fr
 import type { ResolvedModelConnection } from "./inference-contracts";
 import { providerCatalogue, validateModelEndpoint } from "./native";
 import { probeModel } from "./probe";
-import type { ModelSecrets } from "./secrets";
+import { createOpenBaoModelSecrets, type ModelSecrets } from "./secrets";
 
 type ModelsDatabase = ReturnType<typeof createDatabase>;
 type RoleSelectionInput = z.output<typeof modelRoleConnectionInput>;
@@ -77,35 +78,6 @@ function deploymentModelConnections(signingKey: string) {
     };
   });
 }
-
-const connectionFingerprint = (
-  signingKey: string,
-  input: {
-    provider: ModelProvider;
-    endpoint: string;
-    commandID: string;
-    connectionID: string;
-    version: number;
-    apiKey: string;
-  },
-) =>
-  createHmac("sha256", signingKey)
-    .update(
-      JSON.stringify({
-        provider: input.provider,
-        endpoint: input.endpoint,
-        commandID: input.commandID,
-        connectionID: input.connectionID,
-        version: input.version,
-        apiKey: input.apiKey,
-      }),
-    )
-    .digest("hex");
-
-const sameHexDigest = (actual: string, expected: string) =>
-  /^[0-9a-f]{64}$/.test(actual) &&
-  /^[0-9a-f]{64}$/.test(expected) &&
-  timingSafeEqual(Buffer.from(actual, "hex"), Buffer.from(expected, "hex"));
 
 async function readCurrentConnectionVersion(
   sql: DatabaseTransaction,
@@ -259,7 +231,6 @@ export function createModelConnections(
       ),
     ]),
   ];
-  const credentialCache = new Map<string, { value: ResolvedModelConnection; expiresAt: number }>();
 
   async function get(connectionID: string, userID: string): Promise<ModelConnectionView> {
     return database.client.begin(async (sql) => {
@@ -271,15 +242,6 @@ export function createModelConnections(
   }
 
   async function resolve(connectionID: string, version: number): Promise<ResolvedModelConnection> {
-    const cacheKey = `${connectionID}:${version}`;
-    const cached = credentialCache.get(cacheKey);
-    if (cached) {
-      credentialCache.delete(cacheKey);
-      if (cached.expiresAt > Date.now()) {
-        credentialCache.set(cacheKey, cached);
-        return { ...cached.value };
-      }
-    }
     const [row] = await database.db
       .select({
         version: modelSettings.connectionVersion,
@@ -299,36 +261,13 @@ export function createModelConnections(
       throw new CommandError("unavailable", "The admitted model connection is unavailable");
     validateModelEndpoint({ provider: row.provider, endpoint: row.endpoint }, endpointOrigins);
     const stored = await secrets.read(row.secretKey);
-    if (
-      !stored ||
-      row.secretKey !== `models/${connectionID}/${stored.commandID}` ||
-      stored.connectionID !== connectionID ||
-      stored.provider !== row.provider ||
-      stored.endpoint !== row.endpoint ||
-      !sameHexDigest(
-        stored.fingerprint,
-        connectionFingerprint(signingKey, {
-          provider: stored.provider,
-          endpoint: row.endpoint,
-          commandID: stored.commandID,
-          connectionID,
-          version: row.version - 1,
-          apiKey: stored.apiKey,
-        }),
-      )
-    )
+    if (!stored)
       throw new CommandError("unavailable", "The admitted model credential is unavailable");
-    const resolved: ResolvedModelConnection = {
+    return {
       provider: stored.provider,
       baseURL: row.endpoint,
       apiKey: stored.apiKey,
     };
-    if (credentialCache.size >= 64) {
-      const oldestKey = credentialCache.keys().next().value;
-      if (oldestKey !== undefined) credentialCache.delete(oldestKey);
-    }
-    credentialCache.set(cacheKey, { value: resolved, expiresAt: Date.now() + 15_000 });
-    return { ...resolved };
   }
 
   return {
@@ -460,7 +399,6 @@ export function createModelConnections(
       await requireSystemManagerIn(database.client, userID, undefined, false);
       const input = modelConnectionWrite.parse(value);
       const endpoint = validateModelEndpoint(input, endpointOrigins);
-      const fingerprint = connectionFingerprint(signingKey, { ...input, endpoint });
       const secretKey = `models/${input.connectionID}/${input.commandID}`;
 
       await database.client.begin(async (sql) => {
@@ -477,7 +415,6 @@ export function createModelConnections(
           connectionID: input.connectionID,
           provider: input.provider,
           endpoint,
-          fingerprint,
           apiKey: input.apiKey,
         });
       } catch {
@@ -504,9 +441,6 @@ export function createModelConnections(
           .returning({ version: modelSettings.connectionVersion });
         if (!inserted) throw connectionConflict();
       });
-      for (const key of [...credentialCache.keys()]) {
-        if (key.startsWith(`${input.connectionID}:`)) credentialCache.delete(key);
-      }
       return get(input.connectionID, userID);
     },
     async recover(): Promise<void> {
@@ -533,6 +467,24 @@ export function createModelConnections(
       }
     },
   };
+}
+
+export function createDefaultModelConnections(
+  database: ModelsDatabase,
+  options?: { signingKey?: string; allowedOrigins?: readonly string[] },
+) {
+  const allowedOrigins = options?.allowedOrigins
+    ? [...options.allowedOrigins]
+    : (process.env["KABIRO_MODEL_ALLOWED_ORIGINS"]
+        ?.split(",")
+        .map((origin) => origin.trim())
+        .filter(Boolean) ?? []);
+  return createModelConnections(
+    database,
+    createOpenBaoModelSecrets(),
+    options?.signingKey ?? kabiroSigningSecret(),
+    allowedOrigins,
+  );
 }
 
 export function createModelService(dependencies: {

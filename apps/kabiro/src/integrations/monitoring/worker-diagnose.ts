@@ -30,6 +30,7 @@ import {
 import type { createSkillController } from "../../agents/skills/api";
 import type { createKnowledgeController } from "../../planning/knowledge/api";
 import { readTextBlob } from "../../platform/storage/objects";
+import { assertSpendingBudgetIn } from "../../platform/usage/api";
 import { recordedMastraUsage } from "../../platform/usage/record-mastra";
 import { CommandError } from "../../shared/command-error";
 import type { createMCPConnections } from "../mcp/api";
@@ -155,51 +156,6 @@ async function settleIncidentFailure(
       { projectId: settled[0].projectId, scope: "inputs" },
     ]);
   }
-}
-
-function createIncidentLease(
-  database: Database,
-  incidentId: string,
-  token: string,
-  controller: AbortController,
-) {
-  const authorize = async () => {
-    controller.signal.throwIfAborted();
-    return database.client.begin(async (sql) => {
-      const db = drizzleTransaction(sql);
-      const authority = await monitoringAuthorityIn(database, sql, incidentId);
-      await requireOwnedDiagnosingIncidentIn(
-        db,
-        incidentId,
-        token,
-        "Monitoring diagnosis lost execution ownership",
-      );
-      await db
-        .update(monitoringIncident)
-        .set({ ownerExpiresAt: query<Date>`now()+interval '2 minutes'` })
-        .where(
-          and(eq(monitoringIncident.id, incidentId), eq(monitoringIncident.ownerToken, token)),
-        );
-      return authority;
-    });
-  };
-  let renewal: Promise<unknown> | undefined;
-  const renewalTimer = setInterval(() => {
-    if (renewal) return;
-    renewal = authorize()
-      .catch(() => controller.abort())
-      .finally(() => {
-        renewal = undefined;
-      });
-  }, 45_000);
-  renewalTimer.unref();
-  return {
-    authorize,
-    async stop() {
-      clearInterval(renewalTimer);
-      await renewal;
-    },
-  };
 }
 
 type DiagnosisDeps = {
@@ -338,13 +294,6 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
       return await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
         await lockMonitoringProjectIn(db, incident.projectId);
-        const [queued] = await db
-          .select({ id: monitoringIncident.id })
-          .from(monitoringIncident)
-          .where(
-            and(eq(monitoringIncident.id, incident.id), eq(monitoringIncident.state, "queued")),
-          );
-        if (!queued) return null;
         if (await hasBusyProjectIncidentIn(db, incident.projectId)) return null;
         const authority = await monitoringAuthorityIn(database, sql, incident.id);
         // Intake locks Hook before Incident when counting duplicate deliveries.
@@ -363,6 +312,13 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
           personal: false,
         });
         const reference = await deps.connections.reference("planning", sql);
+        await assertSpendingBudgetIn(database, sql, {
+          projectID: incident.projectId,
+          userID: null,
+          purpose: "research",
+          modelID: modelId,
+          modelConnection: reference ?? undefined,
+        });
         const assigned = await deps.skills.resolveAssignment("planning", sql, {
           projectID: incident.projectId,
           userID: authority.userId,
@@ -385,7 +341,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
             startedAt: query<Date>`now()`,
             modelId,
             ownerToken: token,
-            ownerExpiresAt: query<Date>`now()+interval '2 minutes'`,
+            ownerExpiresAt: query<Date>`now()+interval '10 minutes'`,
             meta: query`${monitoringIncident.meta} || jsonb_build_object(
               'modelConnection', ${JSON.stringify(reference ?? null)}::jsonb,
               'skillAssignment', ${JSON.stringify(skillAssignment)}::jsonb
@@ -415,16 +371,21 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
     }
   }
 
-  async function persistOutcome(incident: Incident, token: string, result: InputClarification) {
+  async function persistOutcome(
+    incident: Incident,
+    userId: string,
+    token: string,
+    result: InputClarification,
+  ) {
     await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
-      const current = await monitoringAuthorityIn(database, sql, incident.id);
       await requireOwnedDiagnosingIncidentIn(
         db,
         incident.id,
         token,
         "Monitoring result lost execution ownership",
       );
+      await monitoringAuthorityIn(database, sql, incident.id);
       if (result.outcome !== "fix" && result.outcome !== "ticket") {
         await db
           .update(monitoringIncident)
@@ -447,7 +408,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
       const ticketId = await insertClarifiedTicketIn(db, {
         incident,
         result,
-        userId: current.userId,
+        userId,
       });
       await db
         .update(monitoringIncident)
@@ -485,7 +446,32 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
     const token = crypto.randomUUID();
     const admitted = await admitDiagnosis(incident, token);
     if (!admitted) return;
-    const lease = createIncidentLease(database, incident.id, token, controller);
+    const ensureLive = async () => {
+      controller.signal.throwIfAborted();
+      await database.client.begin(async (sql) => {
+        await requireOwnedDiagnosingIncidentIn(
+          drizzleTransaction(sql),
+          incident.id,
+          token,
+          "Monitoring execution lost ownership",
+        );
+        await monitoringAuthorityIn(database, sql, incident.id);
+      });
+    };
+    const leaseTimer = setInterval(() => {
+      void database.db
+        .update(monitoringIncident)
+        .set({ ownerExpiresAt: query<Date>`now()+interval '10 minutes'` })
+        .where(
+          and(
+            eq(monitoringIncident.id, incident.id),
+            eq(monitoringIncident.state, "diagnosing"),
+            eq(monitoringIncident.ownerToken, token),
+          ),
+        )
+        .catch(() => {});
+    }, 60_000);
+    leaseTimer.unref();
     try {
       const { authority } = admitted;
       const connection = admitted.reference
@@ -507,9 +493,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
           skills: await deps.skills.load(admitted.skillAssignment.revisionIds),
           skillAssignment: admitted.skillAssignment,
           signal: controller.signal,
-          authorize: async () => {
-            await lease.authorize();
-          },
+          authorize: ensureLive,
           usage: recordedMastraUsage(database, {
             id: monitoringUsageId(incident.id),
             projectID: incident.projectId,
@@ -519,18 +503,15 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
             provider: connection.provider ?? "openai",
             model: admitted.modelId,
           }),
-          observe: async () => {
-            await lease.authorize();
-          },
+          observe: ensureLive,
         }),
       );
-      await lease.authorize();
-      await persistOutcome(incident, token, result);
+      await persistOutcome(incident, authority.userId, token, result);
     } catch (cause) {
       const failure = classifyDiagnosisFailure(cause);
       await settleIncidentFailure(database, incident.id, failure.message, failure.state, { token });
     } finally {
-      await lease.stop();
+      clearInterval(leaseTimer);
     }
   };
 }

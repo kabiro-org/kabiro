@@ -1,10 +1,11 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import {
   type ProjectAgentEvalView,
   type ProjectAgentRunStep,
   slugifyAgentName,
 } from "#domain/project-agents";
 import { formatPlural, t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import {
   COMPOSER_FORM_CLASS,
@@ -23,13 +24,20 @@ import {
   parseEvalImportText,
   visibleRunSteps,
 } from "./agent-detail-helpers";
-import type { useAgentWorkbenchState } from "./agent-detail-workbench-state";
+import { useAgentDetailContext } from "./agent-detail-workbench-state";
 import { AgentOrb } from "./agent-orb";
 import { AgentVoiceOrb } from "./agent-voice-orb";
 import { McpAppFrame } from "./mcp-app-frame";
 
 const EVAL_ACTION_BTN =
   "inline-flex cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5";
+const DISMISS_BTN =
+  "cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink";
+export const STUDIO_ROW_HOVER =
+  "transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)]";
+export const STUDIO_LIST_DIVIDER = "divide-y divide-line-subtle border-b border-line-subtle";
+export const STUDIO_INLINE_BTN =
+  "inline-flex cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft transition-colors hover:bg-code hover:text-ink disabled:opacity-50";
 const WAVEFORM_BARS = [
   "h-1.5",
   "h-3 [animation-delay:120ms]",
@@ -38,19 +46,28 @@ const WAVEFORM_BARS = [
   "h-1.5 [animation-delay:480ms]",
 ] as const;
 
-function evalStatusIndicator(status: string) {
-  if (status === "pass")
-    return { dot: "bg-[var(--color-success)]", label: t("desktop.agentsEvalsPass") };
-  if (status === "fail")
-    return { dot: "bg-[var(--color-danger)]", label: t("desktop.agentsEvalsFail") };
-  return { dot: "bg-ink-faint", label: t("desktop.agentsEvalsPending") };
-}
+export const statusDotColor = (status: string) =>
+  status === "pass" || status === "ok"
+    ? "bg-[var(--color-success)]"
+    : status === "fail" || status === "error"
+      ? "bg-[var(--color-danger)]"
+      : "bg-ink-faint";
 
 export function EvalStatusTitle(props: { item: ProjectAgentEvalView; showInlineScore?: boolean }) {
-  const indicator = () => evalStatusIndicator(props.item.lastStatus);
+  const label = () =>
+    t(
+      props.item.lastStatus === "pass"
+        ? "desktop.agentsEvalsPass"
+        : props.item.lastStatus === "fail"
+          ? "desktop.agentsEvalsFail"
+          : "desktop.agentsEvalsPending",
+    );
   return (
     <div class="flex min-w-0 flex-wrap items-center gap-2">
-      <span class={`size-2 flex-none rounded-full ${indicator().dot}`} title={indicator().label} />
+      <span
+        class={`size-2 flex-none rounded-full ${statusDotColor(props.item.lastStatus)}`}
+        title={label()}
+      />
       <strong class="truncate text-xs font-semibold text-ink">{props.item.name}</strong>
       <Show when={props.showInlineScore && props.item.lastScore !== null}>
         <span class="font-mono text-[11px] tabular-nums text-ink-muted">
@@ -61,13 +78,11 @@ export function EvalStatusTitle(props: { item: ProjectAgentEvalView; showInlineS
   );
 }
 
-export function AgentStudioEvalsPane(props: {
-  evals: readonly ProjectAgentEvalView[];
-  canManage: boolean;
-  wb: ReturnType<typeof useAgentWorkbenchState>;
-  onGenerateWithOrchestrator: () => void;
-}) {
-  const wb = () => props.wb;
+export function AgentStudioEvalsPane() {
+  const ctx = useAgentDetailContext();
+  const wb = () => ctx.wb;
+  const evals = () => ctx.agentEvals();
+  const canManage = () => Boolean(ctx.detail.agent);
   const [evalFormOpen, setEvalFormOpen] = createSignal(false);
   const [evalName, setEvalName] = createSignal("");
   const [evalPrompt, setEvalPrompt] = createSignal("");
@@ -91,18 +106,19 @@ export function AgentStudioEvalsPane(props: {
       ? t("desktop.agentsEvalsImportProgress", { done: prog.done, total: prog.total })
       : null;
   };
-
-  function openImportPanel() {
+  const openImportPanel = () => {
     setEvalFormOpen(false);
     setImportError("");
     setImportOpen(true);
-  }
+  };
 
   async function submitNewEval(event: Event) {
     event.preventDefault();
-    const name = evalName().trim();
-    const prompt = evalPrompt().trim();
-    const expected = evalExpected().trim();
+    const [name, prompt, expected] = [
+      evalName().trim(),
+      evalPrompt().trim(),
+      evalExpected().trim(),
+    ];
     if (!name || !prompt || !expected) return;
     if (await wb().createEval({ name, prompt, expected })) {
       setEvalName("");
@@ -140,11 +156,8 @@ export function AgentStudioEvalsPane(props: {
         setImportProgress({ done, total }),
       );
       if (outcome.failed > 0) {
-        setImportError(
-          outcome.error
-            ? `${outcome.created}/${parsed.cases.length} imported: ${outcome.error}`
-            : `${outcome.created}/${parsed.cases.length} imported.`,
-        );
+        const prefix = `${outcome.created}/${parsed.cases.length} imported`;
+        setImportError(outcome.error ? `${prefix}: ${outcome.error}` : `${prefix}.`);
       } else {
         setImportText("");
         setImportOpen(false);
@@ -159,7 +172,7 @@ export function AgentStudioEvalsPane(props: {
     <div class="flex min-h-0 flex-1 flex-col">
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle bg-window/50 px-5 py-2.5">
         <span class="text-xs text-ink-muted">
-          {props.evals.filter((e) => e.lastStatus === "pass").length}/{props.evals.length}{" "}
+          {evals().filter((e) => e.lastStatus === "pass").length}/{evals().length}{" "}
           {t("desktop.agentsEvalsPass")}
         </span>
         <div class="flex items-center gap-2">
@@ -167,7 +180,7 @@ export function AgentStudioEvalsPane(props: {
             type="button"
             class="quiet-button h-7.5 px-2.5 text-xs"
             disabled={wb().runningEvals()}
-            onClick={props.onGenerateWithOrchestrator}
+            onClick={ctx.onGenerateEvals}
           >
             <Icon name="agent" />
             <span>{t("desktop.agentsEvalsGenerate")}</span>
@@ -175,14 +188,12 @@ export function AgentStudioEvalsPane(props: {
           <Button
             type="button"
             class="primary-button h-7.5 px-3 text-xs"
-            disabled={wb().runningEvals() || props.evals.length === 0}
+            disabled={wb().runningEvals() || evals().length === 0}
             onClick={() => void wb().runEvals()}
           >
             <Icon name="play" />
             <span>
-              {wb().runningEvals()
-                ? t("desktop.agentsEvalsRunning")
-                : t("desktop.agentsEvalsRunAll")}
+              {t(wb().runningEvals() ? "desktop.agentsEvalsRunning" : "desktop.agentsEvalsRunAll")}
             </span>
           </Button>
         </div>
@@ -191,24 +202,24 @@ export function AgentStudioEvalsPane(props: {
       <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
         <div class="grid gap-4">
           <Show
-            when={props.evals.length > 0}
+            when={evals().length > 0}
             fallback={
               <p class="m-0 py-6 text-center text-xs text-ink-muted">
                 {t("desktop.agentsEvalsEmpty")}
               </p>
             }
           >
-            <div class="divide-y divide-line-subtle border-b border-line-subtle">
-              <For each={props.evals}>
+            <div class={STUDIO_LIST_DIVIDER}>
+              <For each={evals()}>
                 {(item) => (
-                  <article class="grid gap-1.5 px-1.5 py-3 transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)]">
+                  <article class={`grid gap-1.5 px-1.5 py-3 ${STUDIO_ROW_HOVER}`}>
                     <div class="flex items-center justify-between gap-2">
                       <EvalStatusTitle item={item} showInlineScore />
-                      <Show when={props.canManage}>
+                      <Show when={canManage()}>
                         <div class="flex flex-none items-center gap-1">
                           <button
                             type="button"
-                            class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-0.5 text-xs font-medium text-ink-soft transition-colors hover:bg-code hover:text-ink disabled:opacity-50"
+                            class={STUDIO_INLINE_BTN}
                             disabled={wb().runningEvals()}
                             onClick={() => void wb().runEvals(item.id)}
                           >
@@ -248,7 +259,7 @@ export function AgentStudioEvalsPane(props: {
             </div>
           </Show>
 
-          <Show when={props.evals.length > 0 && !evalFormOpen() && !importOpen()}>
+          <Show when={evals().length > 0 && !evalFormOpen() && !importOpen()}>
             <div class="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -296,7 +307,7 @@ export function AgentStudioEvalsPane(props: {
                   </button>
                   <button
                     type="button"
-                    class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink"
+                    class={DISMISS_BTN}
                     aria-label="Close import"
                     disabled={importing()}
                     onClick={() => setImportOpen(false)}
@@ -350,7 +361,7 @@ export function AgentStudioEvalsPane(props: {
             </form>
           </Show>
 
-          <Show when={!importOpen() && (evalFormOpen() || props.evals.length === 0)}>
+          <Show when={!importOpen() && (evalFormOpen() || evals().length === 0)}>
             <form
               class="grid gap-2 border-t border-line-subtle pt-3"
               onSubmit={(e) => void submitNewEval(e)}
@@ -364,10 +375,10 @@ export function AgentStudioEvalsPane(props: {
                     <Icon name="attachment" />
                     <span>{t("desktop.agentsEvalsImportToggle")}</span>
                   </button>
-                  <Show when={props.evals.length > 0}>
+                  <Show when={evals().length > 0}>
                     <button
                       type="button"
-                      class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink"
+                      class={DISMISS_BTN}
                       onClick={() => setEvalFormOpen(false)}
                     >
                       ×
@@ -466,7 +477,6 @@ function ToolStepInspectorCard(props: {
   const hasUi = () => Boolean(props.step.uiHtml);
   const [expanded, setExpanded] = createSignal(false);
   const [showJson, setShowJson] = createSignal(false);
-
   const formattedOutput = () => {
     if (!props.step.structuredContent) return props.step.outputPreview ?? "";
     try {
@@ -493,9 +503,7 @@ function ToolStepInspectorCard(props: {
             onClick={() => setExpanded((v) => !v)}
           >
             <span class="text-[10px] text-ink-faint">{expanded() ? "▾" : "▸"}</span>
-            <span
-              class={`size-1.5 flex-none rounded-full ${props.step.status === "ok" ? "bg-[var(--color-success)]" : "bg-[var(--color-danger)]"}`}
-            />
+            <span class={`size-1.5 flex-none rounded-full ${statusDotColor(props.step.status)}`} />
             <span class="truncate">{props.step.name}</span>
             <Show when={hasUi()}>
               <span class="flex-none rounded-pill bg-accent px-1.5 py-0.5 text-[9.5px] font-medium text-river-deep">
@@ -552,16 +560,14 @@ function ToolStepInspectorCard(props: {
   );
 }
 
-export function AgentStudioChatPane(props: {
-  agentName: string;
-  hasModel: boolean;
-  modelMismatch?: string | undefined;
-  starterEvals: readonly ProjectAgentEvalView[];
-  wb: ReturnType<typeof useAgentWorkbenchState>;
-  onOpenSettings?: (() => void) | undefined;
-}) {
+export function AgentStudioChatPane() {
+  const ctx = useAgentDetailContext();
   let chatTextarea: HTMLTextAreaElement | undefined;
-  const wb = () => props.wb;
+  const wb = () => ctx.wb;
+  const agentName = () => ctx.draft.state.name || t("desktop.agentsUntitled");
+  const hasModel = () => Boolean(ctx.detail.defaultModelId || ctx.draft.state.modelId);
+  const modelMismatch = () => ctx.modelMismatch();
+  const starterEvals = () => ctx.agentEvals();
   const sendIfReady = () => {
     if (!wb().sending() && wb().chatInput().trim()) void wb().sendChat();
   };
@@ -570,7 +576,7 @@ export function AgentStudioChatPane(props: {
     void wb().sendChat();
   };
 
-  createEffect(
+  createChangeEffect(
     () => wb().chatInput(),
     () => {
       if (chatTextarea) resizeComposer(chatTextarea);
@@ -582,7 +588,7 @@ export function AgentStudioChatPane(props: {
       <Show when={wb().liveVoiceSession()} keyed>
         {(session) => (
           <AgentVoiceOrb
-            agentName={props.agentName}
+            agentName={agentName()}
             wsUrl={session.wsUrl}
             audio={session.audio}
             onAudioEvent={session.onAudioEvent}
@@ -591,18 +597,18 @@ export function AgentStudioChatPane(props: {
           />
         )}
       </Show>
-      <Show when={!props.hasModel || Boolean(props.modelMismatch)}>
+      <Show when={!hasModel() || Boolean(modelMismatch())}>
         <div class="flex items-center justify-between gap-2 border-b border-line-subtle bg-accent/60 px-5 py-2 text-xs text-ink">
           <span>
-            {!props.hasModel
+            {!hasModel()
               ? t("desktop.agentsNoModelWarning")
-              : t("desktop.agentsModelMismatchBanner", { model: props.modelMismatch ?? "" })}
+              : t("desktop.agentsModelMismatchBanner", { model: modelMismatch() ?? "" })}
           </span>
-          <Show when={props.onOpenSettings}>
+          <Show when={ctx.detail.onOpenSettings}>
             <button
               type="button"
               class="cursor-pointer border-0 bg-transparent font-medium text-river-deep underline"
-              onClick={() => props.onOpenSettings?.()}
+              onClick={() => ctx.detail.onOpenSettings?.()}
             >
               {t("desktop.shortcutOpenSettings")}
             </button>
@@ -614,7 +620,7 @@ export function AgentStudioChatPane(props: {
           <span>{t("desktop.agentsTraceReplayBanner")}</span>
           <button
             type="button"
-            class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink"
+            class={DISMISS_BTN}
             aria-label="Dismiss replay notice"
             onClick={() => wb().setReplayHintVisible(false)}
           >
@@ -625,25 +631,25 @@ export function AgentStudioChatPane(props: {
 
       <div ref={wb().setChatScrollRef} class="min-h-0 flex-1 overflow-y-auto px-5 py-5">
         <Show
-          when={wb().turns().length > 0}
+          when={wb().turns.length > 0}
           fallback={
             <div class="mx-auto flex max-w-md flex-col items-center gap-3.5 py-16 text-center">
-              <AgentOrb seed={slugifyAgentName(props.agentName || "agent")} size={44} />
+              <AgentOrb seed={slugifyAgentName(agentName() || "agent")} size={44} />
               <span class="inline-flex items-center gap-1.5 rounded-pill border border-line-accent/55 bg-accent/55 px-2.5 py-0.5 text-[11px] font-medium text-river-deep">
                 <span class="size-1.5 rounded-full bg-river-deep" />
                 <span>{t("desktop.agentsPlaygroundSandboxBadge")}</span>
               </span>
               <div class="grid gap-1">
                 <h2 class="m-0 font-sans text-sm font-semibold text-ink">
-                  {t("desktop.agentsChatEmptyTitle", { name: props.agentName })}
+                  {t("desktop.agentsChatEmptyTitle", { name: agentName() })}
                 </h2>
                 <p class="m-0 text-xs leading-relaxed text-ink-muted">
                   {t("desktop.agentsChatEmptyBody")}
                 </p>
               </div>
-              <Show when={props.starterEvals.length > 0}>
+              <Show when={starterEvals().length > 0}>
                 <div class="mt-1 flex flex-wrap justify-center gap-1.5">
-                  <For each={props.starterEvals.slice(0, 3)}>
+                  <For each={starterEvals().slice(0, 3)}>
                     {(sample) => (
                       <button
                         type="button"
@@ -660,7 +666,7 @@ export function AgentStudioChatPane(props: {
           }
         >
           <div class="mx-auto grid max-w-2xl gap-2.5">
-            <For each={wb().turns()}>
+            <For each={wb().turns}>
               {(turn) => (
                 <div
                   class={`grid gap-1 ${turn.role === "user" ? "justify-items-end" : "justify-items-start"}`}
@@ -715,7 +721,6 @@ export function AgentStudioChatPane(props: {
                       {(err) => <p class="m-0 mt-1 text-xs text-[var(--color-danger)]">{err()}</p>}
                     </Show>
                   </div>
-
                   <Show when={visibleRunSteps(turn.steps).length > 0}>
                     <div class="grid w-full max-w-[92%] gap-1.5">
                       <For each={visibleRunSteps(turn.steps)}>
@@ -723,7 +728,6 @@ export function AgentStudioChatPane(props: {
                       </For>
                     </div>
                   </Show>
-
                   <Show when={turn.role === "assistant" && turn.durationMs !== undefined}>
                     <div class="flex items-center gap-2 font-mono text-[10px] text-ink-faint">
                       <span>{formatDuration(turn.durationMs ?? 0)}</span>
@@ -764,8 +768,8 @@ export function AgentStudioChatPane(props: {
               rows={1}
               name="message"
               class={`${COMPOSER_TEXTAREA_CLASS} text-sm`}
-              aria-label={t("desktop.agentsChatPlaceholder", { name: props.agentName })}
-              placeholder={t("desktop.agentsChatPlaceholder", { name: props.agentName })}
+              aria-label={t("desktop.agentsChatPlaceholder", { name: agentName() })}
+              placeholder={t("desktop.agentsChatPlaceholder", { name: agentName() })}
               value={wb().chatInput()}
               onValueChange={(value) => {
                 wb().setChatInput(value);
@@ -832,22 +836,21 @@ export function AgentStudioChatPane(props: {
                   insertDictatedText(chatTextarea, transcript);
                   wb().setChatInput(chatTextarea.value);
                   resizeComposer(chatTextarea);
-                  if (wb().voiceActive() && !wb().realtimeVoiceActive() && wb().voiceAutoSend()) {
+                  if (wb().voiceActive() && !wb().realtimeVoiceActive() && wb().voiceAutoSend())
                     sendIfReady();
-                  }
                 }}
               />
               <button
                 type="submit"
                 class={COMPOSER_PRIMARY_BUTTON_CLASS}
                 disabled={wb().sending() || !wb().chatInput().trim()}
-                aria-label={wb().sending() ? t("desktop.agentsChatSending") : t("common.send")}
+                aria-label={t(wb().sending() ? "desktop.agentsChatSending" : "common.send")}
                 data-tip={t("desktop.sendMessage")}
                 data-tip-kbd="Enter"
               >
                 <Icon name="send" />
                 <span class="sr-only">
-                  {wb().sending() ? t("desktop.agentsChatSending") : t("common.send")}
+                  {t(wb().sending() ? "desktop.agentsChatSending" : "common.send")}
                 </span>
               </button>
             </div>

@@ -54,11 +54,12 @@ export type BoundedBodyResult =
   | { readonly ok: false; readonly reason: "missing" | "too-large" | "timeout" };
 
 export async function readBoundedRequestBody(
-  request: Request,
+  request: Pick<Request, "headers" | "body">,
   options: { readonly maxBytes: number; readonly timeoutMs?: number },
 ): Promise<BoundedBodyResult> {
   const declared = Number(request.headers.get("content-length") ?? "0");
   if (Number.isFinite(declared) && declared > options.maxBytes) {
+    await request.body?.cancel().catch(() => {});
     return { ok: false, reason: "too-large" };
   }
   const reader = request.body?.getReader();
@@ -103,7 +104,7 @@ export type BoundedJSONResult =
   | { readonly ok: false; readonly status: 400 | 408 | 413; readonly error: string };
 
 export async function readBoundedJSON(
-  request: Request,
+  request: Pick<Request, "headers" | "body">,
   options: { readonly maxBytes: number; readonly timeoutMs?: number },
 ): Promise<BoundedJSONResult> {
   const body = await readBoundedRequestBody(request, options);
@@ -119,6 +120,24 @@ export async function readBoundedJSON(
   } catch {
     return { ok: false, status: 400, error: "Invalid JSON request body." };
   }
+}
+
+export function maintenanceUnavailableResponse() {
+  return json(
+    {
+      error: "Kabiro is being updated. Your saved work is retained. Try again after maintenance.",
+    },
+    503,
+    { "retry-after": "30" },
+  );
+}
+
+export function requireKabiroOrigin(
+  request: Request,
+  kabiroOrigin?: string,
+  error = "Kabiro command origin is invalid",
+): Response | undefined {
+  return sameKabiroOrigin(request, kabiroOrigin) ? undefined : json({ error }, 403);
 }
 
 export function sameKabiroOrigin(request: Request, kabiroOrigin?: string) {

@@ -1,4 +1,4 @@
-import { getRequestEvent } from "@solidjs/web";
+import { createMiddleware } from "@tanstack/solid-start";
 import { z } from "zod";
 import type { createAgentService } from "../../agents/agent/service";
 import type { createLearningService } from "../../agents/learning/service";
@@ -66,6 +66,7 @@ export type KabiroFunctionContext = KabiroServices & {
   actorID: string;
   sessionID: string;
   signal: AbortSignal;
+  freshUntilMs?: number | null;
   assertSession(): Promise<void>;
   readBootstrap(): Promise<Bootstrap>;
   isFresh(): Promise<boolean>;
@@ -73,43 +74,36 @@ export type KabiroFunctionContext = KabiroServices & {
   run<T>(execute: () => Promise<T>): Promise<ServerResult<T>>;
 };
 
-export const noArgs = (args: never[]) => args;
-export const idArg = (args: [id: string]) => args;
-export const twoIdArgs = (args: [first: string, second: string]) => args;
-export const uuid = (value: string) => z.uuid().parse(value);
-export const optUuid = (value: string | undefined) => z.uuid().optional().parse(value);
-
-function kabiroFunctionContext(): KabiroFunctionContext {
-  const context = getRequestEvent()?.locals["kabiro"] as KabiroFunctionContext | undefined;
-  if (!context) throw new Error("Missing authenticated Kabiro request context");
-  return context;
+export function zodArgs<T extends [z.ZodType, ...z.ZodType[]]>(
+  ...schemas: T
+): (args: { [K in keyof T]: z.input<T[K]> }) => { [K in keyof T]: z.output<T[K]> } {
+  const tuple = z.tuple(schemas);
+  return (args) => tuple.parse(args) as { [K in keyof T]: z.output<T[K]> };
 }
 
-export async function kabiroRead<T>(
-  execute: (context: KabiroFunctionContext) => Promise<T>,
-): Promise<ServerResult<T>> {
-  // The host owns error classification too. A compiled bundle must not create
-  // another copy of an application's error classes and lose their identity.
-  const context = kabiroFunctionContext();
-  return context.run(() => execute(context));
+const emptyTuple = z.tuple([]);
+export const noArgs = (args: never[]): never[] => emptyTuple.parse(args) as never[];
+export const idArg = zodArgs(z.uuid());
+export const twoIdArgs = zodArgs(z.uuid(), z.uuid());
+
+function requireKabiroContext(context: unknown): KabiroFunctionContext {
+  const kabiro = (context as { kabiro?: KabiroFunctionContext } | undefined)?.kabiro;
+  if (!kabiro) throw new Error("Missing authenticated Kabiro request context");
+  return kabiro;
 }
 
-export async function kabiroWrite<T>(
-  execute: (context: KabiroFunctionContext) => Promise<T>,
-): Promise<ServerResult<T>> {
-  const context = kabiroFunctionContext();
-  return context.run(async () => {
-    await context.beforeWrite(false);
-    return execute(context);
-  });
-}
+export const writeMiddleware = createMiddleware({ type: "function" }).server(
+  async ({ context, next }) => {
+    const kabiro = requireKabiroContext(context);
+    await kabiro.beforeWrite(false);
+    return next({ context: { kabiro } });
+  },
+);
 
-export async function kabiroFreshWrite<T>(
-  execute: (context: KabiroFunctionContext) => Promise<T>,
-): Promise<ServerResult<T>> {
-  const context = kabiroFunctionContext();
-  return context.run(async () => {
-    await context.beforeWrite(true);
-    return execute(context);
-  });
-}
+export const freshWriteMiddleware = createMiddleware({ type: "function" }).server(
+  async ({ context, next }) => {
+    const kabiro = requireKabiroContext(context);
+    await kabiro.beforeWrite(true);
+    return next({ context: { kabiro } });
+  },
+);

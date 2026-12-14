@@ -7,6 +7,7 @@ import type { RuntimeAttemptView } from "../../coding/runtime/types";
 import type { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
 import { CommandError } from "../../shared/command-error";
 import { observedNativeSkillIds } from "../skills/api";
+import { appendLoadedSkillRevisionIdsIn } from "../turn-authority/api";
 import type { createBuildBrowserController } from "./browser-controller";
 import type { createAgentCandidates } from "./candidate-agent";
 import type { createChangeAdmission } from "./change-admission";
@@ -275,29 +276,8 @@ export async function recordNativeSkillLoads(
     .where(eq(agentTurn.id, turnID));
   const loaded = [...new Set(observedNativeSkillIds(messages, promptID, turn?.ids ?? []))];
   if (loaded.length) {
-    const encoded = JSON.stringify(loaded);
-    await turns.validateExecution(turnID, ownerToken, async (sql) => {
-      await drizzleTransaction(sql)
-        .update(agentTurn)
-        .set({
-          meta: expression`jsonb_set(
-            ${agentTurn.meta},
-            '{loadedSkillRevisionIds}',
-            COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb) || COALESCE(
-              (SELECT jsonb_agg(item ORDER BY ord)
-               FROM jsonb_array_elements(${encoded}::jsonb) WITH ORDINALITY AS elem(item, ord)
-               WHERE NOT (COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb) ? (item #>> '{}'))),
-              '[]'::jsonb
-            ),
-            true
-          )`,
-        })
-        .where(
-          and(
-            eq(agentTurn.id, turnID),
-            expression`NOT (COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb) ?& ARRAY(SELECT jsonb_array_elements_text(${encoded}::jsonb)))`,
-          ),
-        );
-    });
+    await turns.validateExecution(turnID, ownerToken, (sql) =>
+      appendLoadedSkillRevisionIdsIn(sql, turnID, loaded),
+    );
   }
 }

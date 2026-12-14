@@ -17,8 +17,34 @@ import {
   slugifyAgentName,
 } from "./project-agents";
 
-const lineNumberAt = (source: string, index: number): number =>
-  source.slice(0, index).split("\n").length;
+type RepoFile = { path: string; content: string };
+type StepDef = {
+  id: string;
+  label: string;
+  description?: string | undefined;
+  kind: RepoWorkflowNode["kind"];
+  line: number;
+  snippet: string;
+  referencedAgentId?: string | undefined;
+};
+
+const CODE_FILE_RE = /\.(?:ts|tsx|js|mjs)$/;
+const fileStem = (path: string, fallback: string) =>
+  path
+    .split("/")
+    .pop()
+    ?.replace(/\.\w+$/, "") ?? fallback;
+const strField = (source: string, key: string) =>
+  source.match(new RegExp(`\\b${key}\\s*:\\s*["'\`]([^"'\`]+)["'\`]`))?.[1];
+const lineNumberAt = (source: string, index: number) => source.slice(0, index).split("\n").length;
+
+function safeParseJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+}
 
 function extractBalancedBlock(source: string, startIndex: number, maxChars = 1400): string {
   const openBrace = source.indexOf("{", startIndex);
@@ -32,25 +58,15 @@ function extractBalancedBlock(source: string, startIndex: number, maxChars = 140
       break;
     }
   }
-  if (end <= openBrace) end = Math.min(source.length, openBrace + maxChars);
-  return source.slice(startIndex, end).trim();
+  return source
+    .slice(startIndex, end > openBrace ? end : Math.min(source.length, openBrace + maxChars))
+    .trim();
 }
-
-type StepDef = {
-  id: string;
-  label: string;
-  description?: string | undefined;
-  kind: RepoWorkflowNode["kind"];
-  line: number;
-  snippet: string;
-  referencedAgentId?: string | undefined;
-};
 
 function classifyStepKind(snippet: string): RepoWorkflowNode["kind"] {
   if (/\bsuspend\s*\(/.test(snippet)) return "suspend";
   if (/\.generate\s*\(|\.stream\s*\(|getAgent\s*\(/.test(snippet)) return "agent";
-  if (/\bexecute\s*:/.test(snippet) && /fetch\s*\(|tool/i.test(snippet)) return "tool";
-  return "step";
+  return /\bexecute\s*:/.test(snippet) && /fetch\s*\(|tool/i.test(snippet) ? "tool" : "step";
 }
 
 function collectWorkflowStepDefs(content: string): Map<string, StepDef> {
@@ -59,8 +75,8 @@ function collectWorkflowStepDefs(content: string): Map<string, StepDef> {
     const idx = match.index ?? 0;
     const varName = match[1] ?? "step";
     const snippet = extractBalancedBlock(content, idx);
-    const id = snippet.match(/\bid\s*:\s*["'`]([^"'`]+)["'`]/)?.[1] ?? varName;
-    const description = snippet.match(/\bdescription\s*:\s*["'`]([^"'`]+)["'`]/)?.[1];
+    const id = strField(snippet, "id") ?? varName;
+    const description = strField(snippet, "description");
     const referencedAgentId = snippet.match(/\bgetAgent\s*\(\s*["'`]([^"'`]+)["'`]\s*\)/)?.[1];
     stepDefs.set(varName, {
       id,
@@ -131,10 +147,8 @@ function applyBranchOp(
   };
   nodes.push(branchNode);
   linkNodes(nodes, prevIds, branchId);
-
   const refs = referencedStepVars(arg, stepDefs);
-  if (refs.length === 0) return [branchId];
-
+  if (!refs.length) return [branchId];
   const branchTargets: string[] = [];
   for (const varName of new Set(refs)) {
     const def = stepDefs.get(varName);
@@ -156,21 +170,13 @@ function applyBranchOp(
 }
 
 function parseSingleWorkflow(
-  file: { path: string; content: string },
+  file: RepoFile,
   mastraRoot: string,
   wfIdx: number,
   stepDefs: Map<string, StepDef>,
 ): RepoWorkflowSummary {
   const wfTail = file.content.slice(wfIdx, wfIdx + 4000);
-  const wfId =
-    wfTail.match(/\bid\s*:\s*["'`]([^"'`]+)["'`]/)?.[1] ??
-    file.path
-      .split("/")
-      .pop()
-      ?.replace(/\.\w+$/, "") ??
-    "workflow";
-  const nameMatch = wfTail.match(/\bdescription\s*:\s*["'`]([^"'`]+)["'`]/)?.[1];
-
+  const wfId = strField(wfTail, "id") ?? fileStem(file.path, "workflow");
   const nodes: RepoWorkflowNode[] = [
     {
       id: "__start__",
@@ -181,7 +187,6 @@ function parseSingleWorkflow(
       codeSnippet: extractBalancedBlock(file.content, wfIdx, 500),
     },
   ];
-
   const commitIdx = wfTail.indexOf(".commit()");
   const chainSource = commitIdx === -1 ? wfTail : wfTail.slice(0, commitIdx + 9);
   const chainOps = [
@@ -205,8 +210,7 @@ function parseSingleWorkflow(
       prevIds = [nodeId];
     } else if (method === "parallel") {
       const refs = referencedStepVars(arg, stepDefs);
-      const items = refs.length ? refs : [`parallel-${i + 1}`];
-      prevIds = items.map((varName) => {
+      prevIds = (refs.length ? refs : [`parallel-${i + 1}`]).map((varName) => {
         const def = stepDefs.get(varName);
         const nodeId = def?.id ?? varName;
         ensureLinkedStep(nodes, prevIds, nodeId, def, "parallel", opLine, `.parallel(${arg})`);
@@ -219,58 +223,21 @@ function parseSingleWorkflow(
 
   if (nodes.length === 1 && stepDefs.size > 0) {
     for (const def of stepDefs.values()) {
-      nodes.push({
-        id: def.id,
-        label: def.label,
-        kind: def.kind,
-        nextIds: [],
-        line: def.line,
-        codeSnippet: def.snippet,
-      });
-      linkNodes(nodes, prevIds, def.id);
+      ensureLinkedStep(nodes, prevIds, def.id, def, def.kind, def.line, def.snippet);
       prevIds = [def.id];
     }
   }
-
   nodes.push({ id: "__end__", label: "Output", kind: "end", nextIds: [] });
   linkNodes(nodes, prevIds, "__end__");
-
   return {
     id: wfId,
-    name: nameMatch || wfId,
+    name: strField(wfTail, "description") || wfId,
     path: file.path,
     mastraRoot,
     nodes,
     sourceCode: file.content,
   };
 }
-
-function parseWorkflowsFromFile(
-  file: { path: string; content: string },
-  mastraRoot: string,
-): RepoWorkflowSummary[] {
-  if (!/createWorkflow\s*\(/.test(file.content) || !/\.(?:ts|tsx|js|mjs)$/.test(file.path))
-    return [];
-  const stepDefs = collectWorkflowStepDefs(file.content);
-  return [...file.content.matchAll(/(?<!function\s+)\bcreateWorkflow\s*\(\s*\{/g)].map((m) =>
-    parseSingleWorkflow(file, mastraRoot, m.index ?? 0, stepDefs),
-  );
-}
-
-type RepoFile = { path: string; content: string };
-
-const CODE_FILE_RE = /\.(?:ts|tsx|js|mjs)$/;
-
-function safeParseJson(raw: string): unknown {
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return undefined;
-  }
-}
-
-const strField = (source: string, key: string) =>
-  source.match(new RegExp(`\\b${key}\\s*:\\s*["'\`]([^"'\`]+)["'\`]`))?.[1];
 
 function scanInstalledMastraPackages(files: readonly RepoFile[]): Set<string> {
   const installed = new Set<string>();
@@ -292,25 +259,60 @@ function scanInstalledMastraPackages(files: readonly RepoFile[]): Set<string> {
 
 function parseEvalList(raw: string): Array<{ name: string; prompt: string; expected: string }> {
   const parsed = safeParseJson(raw);
-  if (!Array.isArray(parsed)) return [];
-  return parsed.filter((item): item is { name: string; prompt: string; expected: string } =>
-    Boolean(
-      item &&
-        typeof item === "object" &&
-        typeof item.name === "string" &&
-        typeof item.prompt === "string" &&
-        typeof item.expected === "string",
-    ),
-  );
+  return Array.isArray(parsed)
+    ? parsed.filter((item): item is { name: string; prompt: string; expected: string } =>
+        Boolean(
+          item &&
+            typeof item === "object" &&
+            typeof item.name === "string" &&
+            typeof item.prompt === "string" &&
+            typeof item.expected === "string",
+        ),
+      )
+    : [];
 }
 
 function parseAgentReasoningEffort(source: string): AgentReasoningEffort | null {
   const raw = (strField(source, "reasoningEffort") ?? strField(source, "thinkingLevel"))
     ?.trim()
     .toLowerCase();
-  if (raw === "minimal" || raw === "low") return "low";
-  if (raw === "medium" || raw === "high") return raw;
-  return null;
+  return raw === "minimal" || raw === "low"
+    ? "low"
+    : raw === "medium" || raw === "high"
+      ? raw
+      : null;
+}
+
+function buildRepoAgentSummary(
+  source: string,
+  meta: {
+    id: string;
+    name: string;
+    path: string;
+    mastraRoot: string;
+    instructions: string;
+    skills?: ProjectAgentSkill[];
+    knowledgeDocs?: ProjectAgentKnowledgeDoc[];
+    capabilities?: ProjectAgentCapabilities;
+    evals?: Array<{ name: string; prompt: string; expected: string }>;
+  },
+): RepoAgentSummary {
+  return {
+    id: meta.id,
+    name: meta.name,
+    description: strField(source, "description") ?? "",
+    path: meta.path,
+    mastraRoot: meta.mastraRoot,
+    model: strField(source, "model") ?? null,
+    reasoningEffort: parseAgentReasoningEffort(source),
+    instructionsPreview: meta.instructions.slice(0, 400),
+    instructions: meta.instructions,
+    skills: meta.skills ?? [],
+    knowledgeDocs: meta.knowledgeDocs ?? [],
+    capabilities: meta.capabilities ?? { ...DEFAULT_AGENT_CAPABILITIES },
+    evals: meta.evals ?? [],
+    sourceCode: source,
+  };
 }
 
 function parseFileBasedRepoAgent(
@@ -321,10 +323,6 @@ function parseFileBasedRepoAgent(
   fileMap: ReadonlyMap<string, string>,
 ): RepoAgentSummary {
   const folderPrefix = file.path.replace(/config\.(?:ts|js|mjs)$/, "");
-  const id = strField(file.content, "id") ?? folder;
-  const reasoningEffort = parseAgentReasoningEffort(file.content);
-  const instructions = (fileMap.get(`${folderPrefix}instructions.md`) ?? "").trim();
-
   const skills: ProjectAgentSkill[] = [];
   const knowledgeDocs: ProjectAgentKnowledgeDoc[] = [];
   let evals: Array<{ name: string; prompt: string; expected: string }> = [];
@@ -357,64 +355,24 @@ function parseFileBasedRepoAgent(
       });
       continue;
     }
-    if (rel === "evals.json") {
-      evals = parseEvalList(candidate.content);
-    } else if (rel === "capabilities.json") {
+    if (rel === "evals.json") evals = parseEvalList(candidate.content);
+    else if (rel === "capabilities.json") {
       const parsed = safeParseJson(candidate.content);
-      if (parsed !== undefined) {
-        capabilities = normalizeProjectAgentCapabilities(parsed);
-      }
+      if (parsed !== undefined) capabilities = normalizeProjectAgentCapabilities(parsed);
     }
   }
 
-  return {
-    id,
+  return buildRepoAgentSummary(file.content, {
+    id: strField(file.content, "id") ?? folder,
     name: strField(file.content, "name") ?? folder,
-    description: strField(file.content, "description") ?? "",
     path: file.path,
     mastraRoot,
-    model: strField(file.content, "model") ?? null,
-    reasoningEffort,
-    instructionsPreview: instructions.slice(0, 400),
-    instructions,
+    instructions: (fileMap.get(`${folderPrefix}instructions.md`) ?? "").trim(),
     skills,
     knowledgeDocs,
     capabilities,
     evals,
-    sourceCode: file.content,
-  };
-}
-
-function parseInlineRepoAgents(file: RepoFile, mastraRoot: string): RepoAgentSummary[] {
-  if (!CODE_FILE_RE.test(file.path) || !/new\s+Agent\s*\(/.test(file.content)) return [];
-  const agents: RepoAgentSummary[] = [];
-  for (const match of file.content.matchAll(/new\s+Agent\s*\(\s*\{/g)) {
-    const snippet = extractBalancedBlock(file.content, match.index ?? 0);
-    // File-based agents are instantiated in index.ts via `new Agent({ ...fooConfig, ... })`;
-    // skip these wrappers so they don't show up as duplicate inline agents.
-    if (/\{\s*\.\.\.\w+Config\b/.test(snippet)) continue;
-    const idField = strField(snippet, "id");
-    const name = strField(snippet, "name") ?? idField ?? file.path.split("/").pop() ?? "Agent";
-    const instr =
-      snippet.match(/\binstructions\s*:\s*["'`]([\s\S]{1,1200}?)["'`]/)?.[1]?.trim() ?? "";
-    agents.push({
-      id: idField ?? slugifyAgentName(name),
-      name,
-      description: strField(snippet, "description") ?? "",
-      path: file.path,
-      mastraRoot,
-      model: strField(snippet, "model") ?? null,
-      reasoningEffort: parseAgentReasoningEffort(snippet),
-      instructionsPreview: instr.slice(0, 400),
-      instructions: instr,
-      skills: [],
-      knowledgeDocs: [],
-      capabilities: { ...DEFAULT_AGENT_CAPABILITIES },
-      evals: [],
-      sourceCode: snippet,
-    });
-  }
-  return agents;
+  });
 }
 
 function parseNamedComponents(
@@ -451,60 +409,87 @@ function parseNamedComponents(
   return found;
 }
 
-function parseRepoProcessors(
+function parseInlineRepoAgents(file: RepoFile, mastraRoot: string): RepoAgentSummary[] {
+  if (!/new\s+Agent\s*\(/.test(file.content)) return [];
+  const agents: RepoAgentSummary[] = [];
+  for (const match of file.content.matchAll(/new\s+Agent\s*\(\s*\{/g)) {
+    const snippet = extractBalancedBlock(file.content, match.index ?? 0);
+    // File-based agents are instantiated in index.ts via `new Agent({ ...fooConfig, ... })`.
+    if (/\{\s*\.\.\.\w+Config\b/.test(snippet)) continue;
+    const idField = strField(snippet, "id");
+    const name = strField(snippet, "name") ?? idField ?? file.path.split("/").pop() ?? "Agent";
+    agents.push(
+      buildRepoAgentSummary(snippet, {
+        id: idField ?? slugifyAgentName(name),
+        name,
+        path: file.path,
+        mastraRoot,
+        instructions:
+          snippet.match(/\binstructions\s*:\s*["'`]([\s\S]{1,1200}?)["'`]/)?.[1]?.trim() ?? "",
+      }),
+    );
+  }
+  return agents;
+}
+
+function parseRepoCodeComponents(
   file: RepoFile,
   mastraRoot: string,
-  existing: readonly RepoProcessorSummary[],
-): RepoProcessorSummary[] {
+  acc: {
+    repoAgents: RepoAgentSummary[];
+    repoWorkflows: RepoWorkflowSummary[];
+    repoTools: RepoToolSummary[];
+    repoProcessors: RepoProcessorSummary[];
+    repoScorers: RepoScorerSummary[];
+  },
+): void {
+  if (!CODE_FILE_RE.test(file.path)) return;
+  acc.repoAgents.push(...parseInlineRepoAgents(file, mastraRoot));
   if (
-    !CODE_FILE_RE.test(file.path) ||
-    !(
-      /(?:^|\/)processors\//i.test(file.path) ||
-      /\bsatisfies\s+Processor\b/.test(file.content) ||
-      /\bprocessInput\s*\(|\bprocessOutputResult\s*\(/.test(file.content)
-    )
-  )
-    return [];
-  return parseNamedComponents(file, mastraRoot, {
-    regex: /(?:const|export\s+const)\s+(\w+)\s*=\s*\{/g,
-    fallbackId: (match) => slugifyAgentName(match[1] ?? "processor"),
-    existing,
-    filter: (snippet) =>
-      /\b(?:processInput|processOutputResult|processOutputStream)\b/.test(snippet),
-  });
-}
-
-function parseRepoScorers(
-  file: RepoFile,
-  mastraRoot: string,
-  existing: readonly RepoScorerSummary[],
-): RepoScorerSummary[] {
-  if (!CODE_FILE_RE.test(file.path) || !/createScorer\s*\(/.test(file.content)) return [];
-  return parseNamedComponents(file, mastraRoot, {
-    regex: /(?:const|export\s+const)\s+(\w+)\s*=\s*createScorer\s*\(/g,
-    fallbackId: (match) => slugifyAgentName(match[1] ?? "scorer"),
-    existing,
-  });
-}
-
-function parseRepoTools(file: RepoFile, mastraRoot: string): RepoToolSummary[] {
-  if (!CODE_FILE_RE.test(file.path) || !/createTool\s*\(/.test(file.content)) return [];
-  const named = parseNamedComponents(file, mastraRoot, {
-    regex: /(?:const|export\s+const)\s+(\w+)\s*=\s*createTool\s*\(/g,
-    fallbackId: (match) => match[1] ?? "tool",
-    useNameField: false,
-  });
-  if (named.length > 0) return named;
-  const fallback =
-    file.path
-      .split("/")
-      .pop()
-      ?.replace(/\.\w+$/, "") ?? "tool";
-  return parseNamedComponents(file, mastraRoot, {
-    regex: /createTool\s*\(/g,
-    fallbackId: () => fallback,
-    useNameField: false,
-  });
+    /(?:^|\/)processors\//i.test(file.path) ||
+    /\bsatisfies\s+Processor\b|\bprocessInput\s*\(|\bprocessOutputResult\s*\(/.test(file.content)
+  ) {
+    acc.repoProcessors.push(
+      ...parseNamedComponents(file, mastraRoot, {
+        regex: /(?:const|export\s+const)\s+(\w+)\s*=\s*\{/g,
+        fallbackId: (match) => slugifyAgentName(match[1] ?? "processor"),
+        existing: acc.repoProcessors,
+        filter: (snippet) =>
+          /\b(?:processInput|processOutputResult|processOutputStream)\b/.test(snippet),
+      }),
+    );
+  }
+  if (/createScorer\s*\(/.test(file.content)) {
+    acc.repoScorers.push(
+      ...parseNamedComponents(file, mastraRoot, {
+        regex: /(?:const|export\s+const)\s+(\w+)\s*=\s*createScorer\s*\(/g,
+        fallbackId: (match) => slugifyAgentName(match[1] ?? "scorer"),
+        existing: acc.repoScorers,
+      }),
+    );
+  }
+  if (/createTool\s*\(/.test(file.content)) {
+    const named = parseNamedComponents(file, mastraRoot, {
+      regex: /(?:const|export\s+const)\s+(\w+)\s*=\s*createTool\s*\(/g,
+      fallbackId: (match) => match[1] ?? "tool",
+      useNameField: false,
+    });
+    acc.repoTools.push(
+      ...(named.length
+        ? named
+        : parseNamedComponents(file, mastraRoot, {
+            regex: /createTool\s*\(/g,
+            fallbackId: () => fileStem(file.path, "tool"),
+            useNameField: false,
+          })),
+    );
+  }
+  if (/createWorkflow\s*\(/.test(file.content)) {
+    const stepDefs = collectWorkflowStepDefs(file.content);
+    for (const m of file.content.matchAll(/(?<!function\s+)\bcreateWorkflow\s*\(\s*\{/g)) {
+      acc.repoWorkflows.push(parseSingleWorkflow(file, mastraRoot, m.index ?? 0, stepDefs));
+    }
+  }
 }
 
 /**
@@ -522,11 +507,13 @@ export function parseMastraRepoFiles(files: readonly RepoFile[]): {
 } {
   const mastraRootSet = new Set<string>();
   const installedPkgSet = scanInstalledMastraPackages(files);
-  const repoAgents: RepoAgentSummary[] = [];
-  const repoWorkflows: RepoWorkflowSummary[] = [];
-  const repoTools: RepoToolSummary[] = [];
-  const repoProcessors: RepoProcessorSummary[] = [];
-  const repoScorers: RepoScorerSummary[] = [];
+  const acc = {
+    repoAgents: [] as RepoAgentSummary[],
+    repoWorkflows: [] as RepoWorkflowSummary[],
+    repoTools: [] as RepoToolSummary[],
+    repoProcessors: [] as RepoProcessorSummary[],
+    repoScorers: [] as RepoScorerSummary[],
+  };
   const fileMap = new Map(files.map((f) => [f.path, f.content]));
 
   for (const file of files) {
@@ -537,25 +524,17 @@ export function parseMastraRepoFiles(files: readonly RepoFile[]): {
       /(?:^|\/)(?:src\/)?mastra\/agents\/([^/]+)\/config\.(?:ts|js|mjs)$/,
     );
     if (configMatch) {
-      repoAgents.push(
+      acc.repoAgents.push(
         parseFileBasedRepoAgent(file, configMatch[1] ?? "agent", mastraRoot, files, fileMap),
       );
       continue;
     }
-    repoAgents.push(...parseInlineRepoAgents(file, mastraRoot));
-    repoProcessors.push(...parseRepoProcessors(file, mastraRoot, repoProcessors));
-    repoScorers.push(...parseRepoScorers(file, mastraRoot, repoScorers));
-    repoTools.push(...parseRepoTools(file, mastraRoot));
-    repoWorkflows.push(...parseWorkflowsFromFile(file, mastraRoot));
+    parseRepoCodeComponents(file, mastraRoot, acc);
   }
 
   return {
     mastraRoots: [...mastraRootSet].sort(),
     installedMastraPackages: [...installedPkgSet].sort(),
-    repoAgents,
-    repoWorkflows,
-    repoTools,
-    repoProcessors,
-    repoScorers,
+    ...acc,
   };
 }

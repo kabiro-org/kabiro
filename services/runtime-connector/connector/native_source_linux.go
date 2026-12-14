@@ -269,10 +269,8 @@ func RunSubstrateSource(ctx context.Context) error {
 			return errors.New("native Source privileges could not be bounded")
 		}
 	}
-	var access workspacefiles.Access
-	decoder := json.NewDecoder(io.LimitReader(os.Stdin, 8193))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&access) != nil || decoder.Decode(new(any)) != io.EOF {
+	access, err := protocol.DecodeStrictJSON[workspacefiles.Access](io.LimitReader(os.Stdin, 8193))
+	if err != nil {
 		return errors.New("native Source assignment is invalid")
 	}
 	file := os.NewFile(3, "native-source-listener")

@@ -126,11 +126,19 @@ test("window close actions are at least 24 px", async ({ page }) => {
 });
 
 test("a failed start explains itself in plain words", async ({ page }) => {
-  await page.route("**/*", (route) =>
-    ["fetch", "xhr"].includes(route.request().resourceType())
+  // With SSR root bootstrap, the HTML document already hydrates session data on the server;
+  // aborting both client RPCs and the lazy authenticated desktop bundle exercises the
+  // start-time Errored/OpeningFallback recovery screen without reloading in a loop.
+  await page.addInitScript(() => {
+    window.sessionStorage.setItem("kabiro:chunk-reload", String(Date.now()));
+  });
+  await page.route("**/*", (route) => {
+    const request = route.request();
+    const isDesktopChunk = /\/assets\/kabiro-[^/]+\.js$/.test(new URL(request.url()).pathname);
+    return ["fetch", "xhr"].includes(request.resourceType()) || isDesktopChunk
       ? route.abort("failed")
-      : route.continue(),
-  );
+      : route.continue();
+  });
   await page.goto(`/projects/${projectID}`);
   await expect(page.getByRole("alert")).toContainText("could not reach the server");
   await expect(page.getByText(/failed to fetch/i)).toHaveCount(0);

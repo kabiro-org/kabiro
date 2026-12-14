@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
@@ -32,6 +32,9 @@ export type ReviewPanelBodyState = {
   visibleFeedback: ReviewFeedback[];
 };
 
+const STAGE_TOOLBAR_BTN_CLASS =
+  "inline-flex items-center gap-1.5 min-h-[1.75rem] px-2.5 py-0 border border-line-subtle rounded-sm bg-card shadow-none text-ink-muted font-sans text-xs font-medium leading-none cursor-pointer hover:text-ink hover:border-line-strong pointer-coarse:min-h-[var(--touch-target)] [&>svg]:size-[0.85rem]";
+
 function ReviewStageToolbar(props: {
   stageMode: "recording" | "preview";
   primaryTabLabel: string;
@@ -41,6 +44,7 @@ function ReviewStageToolbar(props: {
   onSwitchStage(): void;
   onToggleFullscreen(): void;
 }) {
+  const isPreview = () => props.stageMode === "preview";
   return (
     <div
       class="review-stage-bar flex flex-wrap items-center justify-between gap-2 min-h-[2rem]"
@@ -49,17 +53,17 @@ function ReviewStageToolbar(props: {
     >
       <div class="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0 text-xs font-medium text-ink-muted">
         <span class="truncate text-ink">
-          {props.stageMode === "preview"
-            ? t("workspace.feedbackLivePreview")
-            : props.primaryTabLabel}
+          {isPreview() ? t("workspace.feedbackLivePreview") : props.primaryTabLabel}
         </span>
         <Show when={!props.readOnly}>
           <span class="review-stage-comment-cue inline-flex items-center gap-1 text-[11px] font-normal text-ink-faint [&>svg]:size-3 [&>svg]:flex-none">
             <Icon name="comment" />
             <span>
-              {props.stageMode === "preview"
-                ? t("workspace.reviewStageCommentCuePreview")
-                : t("workspace.reviewStageCommentCueRecording")}
+              {t(
+                isPreview()
+                  ? "workspace.reviewStageCommentCuePreview"
+                  : "workspace.reviewStageCommentCueRecording",
+              )}
             </span>
           </span>
         </Show>
@@ -68,37 +72,33 @@ function ReviewStageToolbar(props: {
         <Show when={props.showStageTabs}>
           <button
             type="button"
-            class="review-stage-switch-action inline-flex items-center gap-1.5 min-h-[1.75rem] px-2.5 py-0 border border-line-subtle rounded-sm bg-card shadow-none text-ink-muted font-sans text-xs font-medium leading-none cursor-pointer hover:text-ink hover:border-line-strong pointer-coarse:min-h-[var(--touch-target)] [&>svg]:size-[0.85rem] [&>svg]:fill-none [&>svg]:stroke-current [&>svg]:[stroke-width:1.6] [&>svg]:[stroke-linecap:round] [&>svg]:[stroke-linejoin:round]"
+            class={`review-stage-switch-action ${STAGE_TOOLBAR_BTN_CLASS}`}
             onClick={props.onSwitchStage}
           >
-            <Icon name={props.stageMode === "preview" ? "play" : "preview"} />
-            <span>
-              {props.stageMode === "preview"
-                ? props.primaryTabLabel
-                : t("workspace.feedbackLivePreview")}
-            </span>
+            <Icon name={isPreview() ? "play" : "preview"} />
+            <span>{isPreview() ? props.primaryTabLabel : t("workspace.feedbackLivePreview")}</span>
           </button>
         </Show>
         <button
           type="button"
-          class="review-stage-fullscreen-btn inline-flex items-center gap-1.5 min-h-[1.75rem] px-2.5 py-0 border border-line-subtle rounded-sm bg-card shadow-none text-ink-muted font-sans text-xs font-medium leading-none cursor-pointer hover:text-ink hover:border-line-strong pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:min-w-[var(--touch-target)] [&>svg]:size-[0.85rem] [&>svg]:fill-none [&>svg]:stroke-current [&>svg]:[stroke-width:1.6] [&>svg]:[stroke-linecap:round] [&>svg]:[stroke-linejoin:round]"
-          aria-label={
+          class={`review-stage-fullscreen-btn ${STAGE_TOOLBAR_BTN_CLASS} pointer-coarse:min-w-[var(--touch-target)]`}
+          aria-label={t(
             props.isFullscreen
-              ? t("workspace.reviewStageExitFullscreenAria")
-              : t("workspace.reviewStageFullscreenAria")
-          }
-          title={
+              ? "workspace.reviewStageExitFullscreenAria"
+              : "workspace.reviewStageFullscreenAria",
+          )}
+          title={t(
             props.isFullscreen
-              ? t("workspace.reviewStageExitFullscreenTitle")
-              : t("workspace.reviewStageFullscreen")
-          }
+              ? "workspace.reviewStageExitFullscreenTitle"
+              : "workspace.reviewStageFullscreen",
+          )}
           onClick={props.onToggleFullscreen}
         >
           <Icon name={props.isFullscreen ? "close" : "fullscreen"} />
           <span>
-            {props.isFullscreen
-              ? t("workspace.reviewStageExit")
-              : t("workspace.reviewStageFullscreen")}
+            {t(
+              props.isFullscreen ? "workspace.reviewStageExit" : "workspace.reviewStageFullscreen",
+            )}
           </span>
         </button>
       </div>
@@ -256,9 +256,11 @@ function ReviewFeedbackList(props: {
         fallback={
           <Show when={!props.compact || props.feedbackID}>
             <p class="review-empty m-0 text-ink-muted">
-              {props.compact
-                ? t("workspace.reviewFeedbackUnavailable")
-                : t("workspace.reviewNoFeedbackYet")}
+              {t(
+                props.compact
+                  ? "workspace.reviewFeedbackUnavailable"
+                  : "workspace.reviewNoFeedbackYet",
+              )}
             </p>
           </Show>
         }
@@ -353,33 +355,32 @@ export function ReviewPanelBody(props: {
       mode: presentation(),
       hasPreview: Boolean(props.livePreview),
     }),
-    ({ chosen, mode, hasPreview }) => {
-      if (chosen) return;
-      setStageMode(defaultReviewStageTab(mode, hasPreview));
+    ({ chosen, mode, hasPreview: preview }) => {
+      if (!chosen) setStageMode(defaultReviewStageTab(mode, preview));
     },
   );
 
-  const onFullscreenChange = () => {
-    const active = Boolean(stageShell && document.fullscreenElement === stageShell);
-    setStageFullscreen(active);
-    if (!active) setPseudoFullscreen(false);
-  };
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === "Escape" && pseudoFullscreen()) {
-      setPseudoFullscreen(false);
-    }
-  };
-  document.addEventListener("fullscreenchange", onFullscreenChange);
-  window.addEventListener("keydown", onKeyDown);
-  onCleanup(() => {
-    document.removeEventListener("fullscreenchange", onFullscreenChange);
-    window.removeEventListener("keydown", onKeyDown);
+  onSettled(() => {
+    const onFullscreenChange = () => {
+      const active = Boolean(stageShell && document.fullscreenElement === stageShell);
+      setStageFullscreen(active);
+      if (!active) setPseudoFullscreen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && pseudoFullscreen()) setPseudoFullscreen(false);
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   });
 
   const toggleStageFullscreen = async () => {
     if (!stageShell) return;
     if (document.fullscreenElement === stageShell) {
-      await document.exitFullscreen().catch(() => {});
+      await document.exitFullscreen().catch(() => undefined);
       setPseudoFullscreen(false);
       return;
     }
@@ -418,12 +419,11 @@ export function ReviewPanelBody(props: {
         const mode = () => presentation();
         const showMediaStage = () => mode() !== "collapsed" || Boolean(props.livePreview);
         const showStageTabs = () => mode() !== "collapsed" && mode() !== "preview" && hasPreview();
-        const pinnedSource = () => props.state.composerPhase.capture?.context.source;
         const floatingPinnedComposerOpen = () =>
           !props.compact &&
           stageMode() === "recording" &&
           props.state.showComposer &&
-          pinnedSource() === "recording";
+          props.state.composerPhase.capture?.context.source === "recording";
         const showInlineGeneralBar = () =>
           !props.compact &&
           !props.readOnly &&
@@ -431,7 +431,6 @@ export function ReviewPanelBody(props: {
           props.state.composerPhase.kind !== "marking";
         const activeRunningScenario = () =>
           currentView().scenarios.find((item) => item.status === null)?.title;
-        const primaryTabLabel = () => t("workspace.reviewStageRecording");
 
         return (
           <div
@@ -473,19 +472,15 @@ export function ReviewPanelBody(props: {
                 >
                   <ReviewStageToolbar
                     stageMode={stageMode()}
-                    primaryTabLabel={primaryTabLabel()}
+                    primaryTabLabel={t("workspace.reviewStageRecording")}
                     showStageTabs={showStageTabs()}
                     readOnly={props.readOnly}
                     isFullscreen={isFullscreen()}
                     onSwitchStage={() => {
                       setUserChoseStageTab(true);
-                      if (stageMode() === "preview") {
-                        setStageMode("recording");
-                      } else if (props.livePreview) {
-                        setStageMode("preview");
-                      } else {
-                        props.onOpenPreview?.();
-                      }
+                      if (stageMode() === "preview") setStageMode("recording");
+                      else if (props.livePreview) setStageMode("preview");
+                      else props.onOpenPreview?.();
                     }}
                     onToggleFullscreen={() => void toggleStageFullscreen()}
                   />

@@ -5,7 +5,6 @@ import {
   defaultTooltipTiming,
   resolveTooltipDelay,
   type TooltipAnchorMode,
-  type TooltipSpeed,
   type TooltipWarmupState,
 } from "./client";
 
@@ -19,21 +18,13 @@ interface ActiveTooltip {
   readonly instant: boolean;
 }
 
-function parseShortcuts(raw: string | null): string[] {
-  if (!raw) return [];
-  return raw
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean);
-}
+const tooltipTargetFrom = (node: EventTarget | null): HTMLElement | null => {
+  const match = node instanceof Element ? node.closest<HTMLElement>("[data-tip]") : null;
+  return match?.getAttribute("data-tip")?.trim() ? match : null;
+};
 
-function tooltipTargetFrom(node: EventTarget | null): HTMLElement | null {
-  if (!(node instanceof Element)) return null;
-  const match = node.closest<HTMLElement>("[data-tip]");
-  if (!match) return null;
-  const text = match.getAttribute("data-tip")?.trim();
-  return text ? match : null;
-}
+const anchorModeOf = (el: HTMLElement): TooltipAnchorMode =>
+  el.getAttribute("data-tip-anchor") === "pointer" ? "pointer" : "edge";
 
 function updateDescribedBy(el: HTMLElement | null, id: string, add: boolean) {
   if (!el) return;
@@ -41,91 +32,78 @@ function updateDescribedBy(el: HTMLElement | null, id: string, add: boolean) {
     .split(/\s+/)
     .filter((token) => token && token !== id);
   if (add) tokens.push(id);
-  if (tokens.length > 0) el.setAttribute("aria-describedby", tokens.join(" "));
+  if (tokens.length) el.setAttribute("aria-describedby", tokens.join(" "));
   else el.removeAttribute("aria-describedby");
 }
 
-/**
- * Global OS-grade Smart Tooltip host (Linear craft):
- * - Attach `data-tip="Label"`, optional `data-tip-kbd="⌘J"` (comma-separated chords like `G,H`),
- *   and optional `data-tip-speed="quick"` to any interactive element.
- * - First hover waits calmly; hovering adjacent controls transfers instantaneously (0ms).
- */
+/** Global OS-grade Smart Tooltip host (`data-tip`, `data-tip-kbd`, `data-tip-speed`). */
 export function SmartTooltipHost() {
   const tooltipId = `kabiro-smart-tooltip-${createUniqueId()}`;
   const [active, setActive] = createSignal<ActiveTooltip | null>(null);
   let tooltipEl: HTMLDivElement | undefined;
-  let describedElement: HTMLElement | null = null;
+  let describedEl: HTMLElement | null = null;
   let pendingTimer: ReturnType<typeof setTimeout> | undefined;
   let exitTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingTarget: HTMLElement | null = null;
   let pendingPointerY: number | undefined;
   let activePointerY: number | undefined;
-  let shownAnchorTop = 0;
-  let shownAnchorLeft = 0;
+  let shownTop = 0;
+  let shownLeft = 0;
   let warmup: TooltipWarmupState = { active: false, lastHiddenAt: 0 };
 
-  function setDescribedBy(el: HTMLElement | null) {
-    if (describedElement === el) return;
-    updateDescribedBy(describedElement, tooltipId, false);
-    describedElement = el;
+  const setDescribedBy = (el: HTMLElement | null) => {
+    if (describedEl === el) return;
+    updateDescribedBy(describedEl, tooltipId, false);
+    describedEl = el;
     updateDescribedBy(el, tooltipId, true);
-  }
+  };
 
-  function anchorModeOf(element: HTMLElement): TooltipAnchorMode {
-    return element.getAttribute("data-tip-anchor") === "pointer" ? "pointer" : "edge";
-  }
-
-  function placeFor(
-    element: HTMLElement,
+  const placeFor = (
+    el: HTMLElement,
     size: { width: number; height: number },
-    anchor = element.getBoundingClientRect(),
-  ) {
-    return computeTooltipPlacement(
+    anchor = el.getBoundingClientRect(),
+  ) =>
+    computeTooltipPlacement(
       anchor,
       size,
       { width: window.innerWidth, height: window.innerHeight },
       8,
       8,
-      { anchorMode: anchorModeOf(element), pointerY: activePointerY },
+      { anchorMode: anchorModeOf(el), pointerY: activePointerY },
     );
-  }
 
-  function clearPending() {
+  const clearPending = () => {
     clearTimeout(pendingTimer);
-    pendingTimer = undefined;
+    pendingTimer = pendingPointerY = undefined;
     pendingTarget = null;
-    pendingPointerY = undefined;
-  }
-
-  function clearExit() {
+  };
+  const clearExit = () => {
     clearTimeout(exitTimer);
     exitTimer = undefined;
-  }
+  };
 
-  function hide(recordWarmup = true) {
+  const hide = (recordWarmup = true) => {
     clearPending();
     clearExit();
     activePointerY = undefined;
     setDescribedBy(null);
-    if (warmup.active && recordWarmup) {
-      warmup = { active: false, lastHiddenAt: Date.now() };
-    } else if (!recordWarmup) {
-      warmup = { active: false, lastHiddenAt: 0 };
-    }
+    warmup = {
+      active: false,
+      lastHiddenAt: warmup.active && recordWarmup ? Date.now() : 0,
+    };
     if (active()) setActive(null);
-  }
+  };
 
-  function scheduleHide(recordWarmup = true) {
+  const scheduleHide = (recordWarmup = true) => {
     clearPending();
     if (!active() || exitTimer !== undefined) return;
     exitTimer = setTimeout(() => {
       exitTimer = undefined;
       hide(recordWarmup);
     }, defaultTooltipTiming.exitGraceMs);
-  }
+  };
 
-  function showFor(element: HTMLElement, instant: boolean, pointerY?: number) {
+  const showFor = (element: HTMLElement, instant: boolean, pointerY?: number) => {
     clearExit();
     const text = element.isConnected ? element.getAttribute("data-tip")?.trim() : "";
     const anchor = text ? element.getBoundingClientRect() : undefined;
@@ -133,10 +111,13 @@ export function SmartTooltipHost() {
       hide(false);
       return;
     }
-    const shortcuts = parseShortcuts(element.getAttribute("data-tip-kbd"));
+    const shortcuts = (element.getAttribute("data-tip-kbd") ?? "")
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
     activePointerY = anchorModeOf(element) === "pointer" ? pointerY : undefined;
-    shownAnchorTop = anchor.top;
-    shownAnchorLeft = anchor.left;
+    shownTop = anchor.top;
+    shownLeft = anchor.left;
     warmup = { active: true, lastHiddenAt: 0 };
     const initial = placeFor(
       element,
@@ -147,21 +128,19 @@ export function SmartTooltipHost() {
     setActive({ element, text, shortcuts, ...initial, instant });
     queueMicrotask(() => {
       if (!tooltipEl || !element.isConnected || active()?.element !== element) return;
-      const measuredRect = element.getBoundingClientRect();
-      shownAnchorTop = measuredRect.top;
-      shownAnchorLeft = measuredRect.left;
+      const rect = element.getBoundingClientRect();
+      shownTop = rect.top;
+      shownLeft = rect.left;
       const measured = placeFor(
         element,
         { width: tooltipEl.offsetWidth, height: tooltipEl.offsetHeight },
-        measuredRect,
+        rect,
       );
-      setActive((current) =>
-        current?.element === element ? { ...current, ...measured } : current,
-      );
+      setActive((cur) => (cur?.element === element ? { ...cur, ...measured } : cur));
     });
-  }
+  };
 
-  function scheduleShow(element: HTMLElement, pointerY?: number) {
+  const scheduleShow = (element: HTMLElement, pointerY?: number) => {
     clearExit();
     if (active()?.element === element) return;
     if (pendingTarget === element) {
@@ -169,8 +148,7 @@ export function SmartTooltipHost() {
       return;
     }
     clearPending();
-    const speed: TooltipSpeed =
-      element.getAttribute("data-tip-speed") === "quick" ? "quick" : "normal";
+    const speed = element.getAttribute("data-tip-speed") === "quick" ? "quick" : "normal";
     const delay = resolveTooltipDelay(warmup, speed, Date.now());
     if (delay === 0) {
       showFor(element, true, pointerY);
@@ -180,113 +158,76 @@ export function SmartTooltipHost() {
     pendingPointerY = pointerY;
     pendingTimer = setTimeout(() => {
       const target = pendingTarget;
-      const savedPointerY = pendingPointerY;
+      const savedY = pendingPointerY;
       clearPending();
-      if (target) showFor(target, false, savedPointerY);
+      if (target) showFor(target, false, savedY);
     }, delay);
-  }
+  };
 
   onSettled(() => {
     const controller = new AbortController();
     const capture = { capture: true, signal: controller.signal };
-    const onImmediateDismiss = () => hide(false);
+    const dismiss = () => hide(false);
 
-    document.addEventListener(
-      "pointerover",
-      (event: PointerEvent) => {
-        if (event.pointerType === "touch") return;
-        const target = tooltipTargetFrom(event.target);
-        if (!target) {
-          if (active() || pendingTarget) scheduleHide(true);
-          return;
-        }
-        scheduleShow(target, event.clientY);
-      },
-      capture,
-    );
+    const on = <K extends keyof DocumentEventMap>(
+      type: K,
+      handler: (event: DocumentEventMap[K]) => void,
+    ) => document.addEventListener(type, handler, capture);
 
-    document.addEventListener(
-      "pointermove",
-      (event: PointerEvent) => {
-        if (event.pointerType === "touch") return;
-        if (pendingTarget && anchorModeOf(pendingTarget) === "pointer") {
-          pendingPointerY = event.clientY;
-          return;
-        }
-        const current = active();
-        if (!current || !tooltipEl || anchorModeOf(current.element) !== "pointer") return;
-        activePointerY = event.clientY;
-        const measured = placeFor(current.element, {
-          width: tooltipEl.offsetWidth,
-          height: tooltipEl.offsetHeight,
-        });
-        if (
-          measured.left !== current.left ||
-          measured.top !== current.top ||
-          measured.side !== current.side
-        ) {
-          setActive((prev) =>
-            prev?.element === current.element ? { ...prev, ...measured } : prev,
-          );
-        }
-      },
-      capture,
-    );
-
-    document.addEventListener(
-      "pointerout",
-      (event: PointerEvent) => {
-        if (event.pointerType === "touch") return;
-        const current = active()?.element ?? pendingTarget;
-        if (!current) return;
-        const related = event.relatedTarget;
-        if (related instanceof Node && current.contains(related)) return;
-        const next = tooltipTargetFrom(related);
-        if (next) scheduleShow(next, event.clientY);
-        else scheduleHide(true);
-      },
-      capture,
-    );
-
-    document.addEventListener("pointerdown", onImmediateDismiss, capture);
-
-    document.addEventListener(
-      "focusin",
-      (event: FocusEvent) => {
-        const target = tooltipTargetFrom(event.target);
-        if (!target) return;
-        // Show on keyboard focus-visible, not after a pointer click.
-        try {
-          if (!target.matches(":focus-visible")) return;
-        } catch {
-          return;
-        }
-        scheduleShow(target, undefined);
-      },
-      capture,
-    );
-
-    document.addEventListener(
-      "focusout",
-      () => {
-        if (active() || pendingTarget) hide(false);
-      },
-      capture,
-    );
-
-    document.addEventListener(
-      "keydown",
-      (event: KeyboardEvent) => {
-        if (event.key === "Escape") hide(false);
-      },
-      capture,
-    );
-
+    on("pointerover", (event) => {
+      if (event.pointerType === "touch") return;
+      const target = tooltipTargetFrom(event.target);
+      if (target) scheduleShow(target, event.clientY);
+      else if (active() || pendingTarget) scheduleHide(true);
+    });
+    on("pointermove", (event) => {
+      if (event.pointerType === "touch") return;
+      if (pendingTarget && anchorModeOf(pendingTarget) === "pointer") {
+        pendingPointerY = event.clientY;
+        return;
+      }
+      const cur = active();
+      if (!cur || !tooltipEl || anchorModeOf(cur.element) !== "pointer") return;
+      activePointerY = event.clientY;
+      const measured = placeFor(cur.element, {
+        width: tooltipEl.offsetWidth,
+        height: tooltipEl.offsetHeight,
+      });
+      if (measured.left !== cur.left || measured.top !== cur.top || measured.side !== cur.side) {
+        setActive((prev) => (prev?.element === cur.element ? { ...prev, ...measured } : prev));
+      }
+    });
+    on("pointerout", (event) => {
+      if (event.pointerType === "touch") return;
+      const cur = active()?.element ?? pendingTarget;
+      if (!cur) return;
+      const related = event.relatedTarget;
+      if (related instanceof Node && cur.contains(related)) return;
+      const next = tooltipTargetFrom(related);
+      if (next) scheduleShow(next, event.clientY);
+      else scheduleHide(true);
+    });
+    on("pointerdown", dismiss);
+    on("focusin", (event) => {
+      const target = tooltipTargetFrom(event.target);
+      if (!target) return;
+      try {
+        if (target.matches(":focus-visible")) scheduleShow(target, undefined);
+      } catch {
+        // Ignore unsupported pseudo-class checks.
+      }
+    });
+    on("focusout", () => {
+      if (active() || pendingTarget) hide(false);
+    });
+    on("keydown", (event) => {
+      if (event.key === "Escape") hide(false);
+    });
     window.addEventListener(
       "scroll",
-      (event: Event) => {
-        const current = active();
-        if (!current) {
+      (event) => {
+        const cur = active();
+        if (!cur) {
           if (pendingTarget) hide(false);
           return;
         }
@@ -294,21 +235,17 @@ export function SmartTooltipHost() {
         if (
           scrollTarget instanceof Node &&
           scrollTarget !== document &&
-          !scrollTarget.contains(current.element)
+          !scrollTarget.contains(cur.element)
         ) {
           return;
         }
-        const rect = current.element.getBoundingClientRect();
-        if (Math.abs(rect.top - shownAnchorTop) < 4 && Math.abs(rect.left - shownAnchorLeft) < 4) {
-          return;
-        }
-        hide(false);
+        const rect = cur.element.getBoundingClientRect();
+        if (Math.abs(rect.top - shownTop) >= 4 || Math.abs(rect.left - shownLeft) >= 4) hide(false);
       },
       capture,
     );
-
-    window.addEventListener("resize", onImmediateDismiss, { signal: controller.signal });
-    window.addEventListener("blur", onImmediateDismiss, { signal: controller.signal });
+    window.addEventListener("resize", dismiss, { signal: controller.signal });
+    window.addEventListener("blur", dismiss, { signal: controller.signal });
 
     return () => {
       controller.abort();
@@ -329,10 +266,7 @@ export function SmartTooltipHost() {
             role="tooltip"
             data-side={tip().side}
             data-instant={tip().instant ? "true" : "false"}
-            style={{
-              left: `${tip().left}px`,
-              top: `${tip().top}px`,
-            }}
+            style={{ left: `${tip().left}px`, top: `${tip().top}px` }}
           >
             <span class="kabiro-smart-tooltip-label overflow-hidden text-ellipsis">
               {tip().text}

@@ -8,9 +8,8 @@ import { isActiveTurnState } from "../../planning/tickets/client";
 import type { Session } from "../../platform/access/contracts";
 import type { UserProfileSnapshot } from "../../platform/access/profile-settings";
 import { getModelAvailability } from "../../platform/server-functions/platform";
-import { serverCall } from "../../platform/server-functions/result";
 import { createProjectSetupInteraction } from "../../platform/setup/panel";
-import type { Bootstrap } from "../bootstrap/contracts";
+import type { Bootstrap, BootstrapAttachmentLimits } from "../bootstrap/contracts";
 import { useKabiroNavigation } from "../navigation/router";
 import { PlanningProvider, usePlanning } from "../realtime/planning-state";
 import { KabiroReadProvider } from "../realtime/reads";
@@ -24,7 +23,7 @@ import {
   createKabiroStudioState,
 } from "./kabiro-desktop-persistence";
 import { KabiroDesktopShell } from "./kabiro-desktop-shell";
-import { createDesktopContext, DesktopWorkspaceProvider } from "./kabiro-view-models";
+import { createDesktopContext, DesktopWorkspaceContext } from "./kabiro-view-models";
 import {
   createDesktopCommandState,
   createDesktopLifecycleGuard,
@@ -46,13 +45,16 @@ export function AuthenticatedKabiro(props: Bootstrap & { session: Session }) {
           session={props.session}
           modelRelayConfigured={props.modelRelayConfigured}
           forgeOrigins={props.forgeOrigins}
+          attachmentLimits={props.attachmentLimits}
         />
       </PlanningProvider>
     </KabiroReadProvider>
   );
 }
 
-function KabiroWorkspace(props: KabiroDesktopProps) {
+function KabiroWorkspace(
+  props: KabiroDesktopProps & { attachmentLimits?: BootstrapAttachmentLimits | undefined },
+) {
   // Session-bound recovery identities are fixed for this authenticated desktop.
   const initialSession = untrack(() => props.session);
   const userID = initialSession.user.id;
@@ -88,7 +90,7 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
   onCleanup(() => lifecycle.dispose());
   async function refreshModelAvailability() {
     const generation = lifecycle.beginModelAvailabilityRead();
-    const value = await serverCall(getModelAvailability({ data: [] }));
+    const value = await getModelAvailability({ data: [] });
     if (lifecycle.isCurrentModelAvailabilityRead(generation))
       setModelRelayConfigured(value.modelRelayConfigured);
   }
@@ -234,8 +236,8 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
   });
 
   return (
-    <DesktopWorkspaceProvider value={desktop}>
-      <KabiroDesktopShell />
-    </DesktopWorkspaceProvider>
+    <DesktopWorkspaceContext value={desktop}>
+      <KabiroDesktopShell attachmentLimits={props.attachmentLimits} />
+    </DesktopWorkspaceContext>
   );
 }

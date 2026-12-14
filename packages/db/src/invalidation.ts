@@ -25,6 +25,7 @@ export const READ_INVALIDATION_SCOPES = [
   "personal-coding",
   "planning",
   "projects",
+  "usage",
 ] as const;
 
 export type ReadInvalidationScope = (typeof READ_INVALIDATION_SCOPES)[number];

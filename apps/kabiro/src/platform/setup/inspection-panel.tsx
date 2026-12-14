@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { createSignal, For, Show, untrack } from "solid-js";
 import {
   type SetupInspectionView,
   type SetupTask,
@@ -11,6 +11,7 @@ import { Textarea } from "../../app/ui/input";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { APIRequestError } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
+import { createSettingsAction } from "../../shared/settings-action";
 import {
   confirmSetupInspection,
   getSetupInspection,
@@ -19,7 +20,6 @@ import {
   startSetupInspection,
   stopSetupInspection,
 } from "../server-functions/platform";
-import { serverCall } from "../server-functions/result";
 
 type InspectionOperation = "inspect" | "confirm" | "stop";
 
@@ -34,10 +34,10 @@ function dispatchInspectionOperation(
   currentAnswers: Record<string, string>,
 ) {
   if (operation === "confirm" && current) {
-    return serverCall(confirmSetupInspection({ data: [projectID, current.id] }));
+    return confirmSetupInspection({ data: [projectID, current.id] });
   }
   if (operation === "stop" && current) {
-    return serverCall(stopSetupInspection({ data: [projectID, current.id] }));
+    return stopSetupInspection({ data: [projectID, current.id] });
   }
   const hasAnswers =
     current?.state === "proposal" &&
@@ -50,16 +50,15 @@ function dispatchInspectionOperation(
         ? { parentID: current.id }
         : {}),
   };
-  return serverCall(startSetupInspection({ data: [projectID, body] }));
+  return startSetupInspection({ data: [projectID, body] });
 }
 
 export function SetupInspection(props: { active?: boolean | undefined; projectID: string }) {
   const [activeOperation, setActiveOperation] = createSignal<InspectionOperation>();
-  const [actionError, setActionError] = createSignal("");
+  const mutation = createSettingsAction({ fallbackError: t("settingsCore.setupUnavailable") });
   const [answers, setAnswers] = createSignal<Record<string, string>>({});
   const [correcting, setCorrecting] = createSignal(false);
   const [filesOpen, setFilesOpen] = createSignal(false);
-  let disposed = false;
   let questionID: string | undefined;
 
   function syncDraft(next: SetupInspectionView | null) {
@@ -79,52 +78,54 @@ export function SetupInspection(props: { active?: boolean | undefined; projectID
     readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
     staleCacheKey: (scope) => `setup:inspection:${scope}`,
     fetch: (projectID, signal) =>
-      serverCall(getSetupInspection({ data: [projectID], ...(signal ? { signal } : {}) })),
+      getSetupInspection({ data: [projectID], ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsCore.setupInspectionUnavailable"),
     formatError: () => t("settingsCore.setupInspectionUnavailable"),
     onSuccess: (next) => {
       syncDraft(next);
-      setActionError("");
+      mutation.clearError();
     },
-    onError: () => setActionError(""),
+    onError: () => mutation.clearError(),
   });
   const initial = untrack(inspection.data);
   if (initial) syncDraft(initial);
 
   const value = inspection.data;
   const reading = inspection.loading;
-  const busy = () => activeOperation() !== undefined;
+  const busy = mutation.busy;
   const readFailed = () => Boolean(inspection.error());
-  const error = () => actionError() || inspection.error();
+  const error = () => mutation.error() || inspection.error();
   const blocked = () => busy() || readFailed();
-
-  onCleanup(() => {
-    disposed = true;
-  });
 
   async function act(operation: InspectionOperation = "inspect") {
     if (busy()) return;
     const projectID = props.projectID;
     setActiveOperation(operation);
-    setActionError("");
-    try {
-      const next = await dispatchInspectionOperation(projectID, operation, value(), answers());
-      if (disposed || props.projectID !== projectID) return;
-      inspection.mutate(next);
-      syncDraft(next);
-    } catch (cause) {
-      if (disposed) return;
-      if (cause instanceof APIRequestError && cause.status >= 400 && cause.status < 500) {
-        await inspection.reload();
-      }
-      setActionError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("settingsCore.setupUnavailable"),
-      );
-    } finally {
-      if (!disposed) setActiveOperation(undefined);
-    }
+    await mutation.run(
+      async () => {
+        try {
+          const next = await dispatchInspectionOperation(projectID, operation, value(), answers());
+          if (mutation.disposed() || props.projectID !== projectID) return;
+          inspection.mutate(next);
+          syncDraft(next);
+        } catch (cause) {
+          if (
+            !mutation.disposed() &&
+            cause instanceof APIRequestError &&
+            cause.status >= 400 &&
+            cause.status < 500
+          ) {
+            await inspection.reload();
+          }
+          throw cause;
+        }
+      },
+      {
+        onFinally: () => {
+          if (!mutation.disposed()) setActiveOperation(undefined);
+        },
+      },
+    );
   }
 
   return (
@@ -154,7 +155,9 @@ export function SetupInspection(props: { active?: boolean | undefined; projectID
                     <li>
                       <strong>{service.name}</strong> {service.description}
                       <Show when={service.port}>
-                        {(port) => t("settingsCore.setupServicePortSuffix", { port: port() })}
+                        {(port) => (
+                          <>{t("settingsCore.setupServicePortSuffix", { port: port() })}</>
+                        )}
                       </Show>
                     </li>
                   )}
@@ -359,7 +362,7 @@ export function SetupReadiness(props: {
     readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
     staleCacheKey: (scope) => `setup:readiness:${scope}`,
     fetch: (projectID, signal) =>
-      serverCall(getSetupReadiness({ data: [projectID], ...(signal ? { signal } : {}) })),
+      getSetupReadiness({ data: [projectID], ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsCore.setupReadinessUnavailable"),
     formatError: () => t("settingsCore.setupReadinessUnavailable"),
     onSuccess: () => setRetryError(""),
@@ -373,7 +376,7 @@ export function SetupReadiness(props: {
     setRetrying(task);
     setRetryError("");
     try {
-      const value = await serverCall(retrySetupTask({ data: [projectID, task] }));
+      const value = await retrySetupTask({ data: [projectID, task] });
       if (props.projectID === projectID) {
         readiness.mutate(value);
       }

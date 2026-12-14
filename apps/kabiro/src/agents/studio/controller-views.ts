@@ -32,7 +32,7 @@ import {
 import { CommandError } from "../../shared/command-error";
 import type { createModelConnections, createModelSettingsController } from "../models/api";
 import { createNativeAgent } from "../models/execution-policy";
-import type { ResolvedModelConnection } from "../models/inference-contracts";
+import { detectModelProvider, type ResolvedModelConnection } from "../models/inference-contracts";
 import { modelProviderOptions, nativeModel } from "../models/native";
 import type { createWorkspaceAgentExecutor } from "./agent-workspace-exec";
 import type { createProjectAgentRepoSync } from "./repo-sync";
@@ -188,11 +188,8 @@ function modelMatchesProvider(modelId: string, provider: string): boolean {
   const lower = modelId.trim().toLowerCase();
   const normalizedProvider = provider.toLowerCase();
   if (lower.includes("/")) return lower.startsWith(`${normalizedProvider}/`);
-  if (lower.startsWith("gemini-")) return normalizedProvider === "google";
-  if (lower.startsWith("claude-")) return normalizedProvider === "anthropic";
-  if (lower.startsWith("deepseek-")) return normalizedProvider === "deepseek";
-  if (/^(gpt-|o1|o3|o4)/.test(lower)) return normalizedProvider === "openai";
-  return true;
+  const detected = detectModelProvider(lower);
+  return detected === "custom" || detected === normalizedProvider;
 }
 
 export function resolveCompatibleModelId(

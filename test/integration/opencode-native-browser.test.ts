@@ -19,7 +19,11 @@ import {
 import upstream from "../../upstream.json";
 import { ownedBrowserJPEG } from "../fixtures/attachment-files";
 import { buildModelID } from "../fixtures/change-agent-turns";
-import { withMockHttpServer, withOwnedResource } from "../fixtures/integration-helpers";
+import {
+  chatCompletionResponse,
+  withMockHttpServer,
+  withOwnedResource,
+} from "../fixtures/integration-helpers";
 import { observe, pinnedOpenCode } from "../fixtures/pinned-opencode";
 
 test("local pinned OpenCode flushes a warm registry after explicitly observed delayed MCP connection", async () => {
@@ -83,16 +87,10 @@ test("local pinned OpenCode flushes a warm registry after explicitly observed de
       catalogues.push(
         (body.tools ?? []).map((tool: { function: { name: string } }) => tool.function.name),
       );
-      const chunk = (delta: unknown, finish_reason: string | null = null) => ({
-        id: "owned-readiness",
-        object: "chat.completion.chunk",
-        model: buildModelID,
-        choices: [{ index: 0, delta, finish_reason }],
-      });
-      return new Response(
-        `data: ${JSON.stringify(chunk({ content: "Owned readiness response." }))}\n\n` +
-          `data: ${JSON.stringify(chunk({}, "stop"))}\n\ndata: [DONE]\n\n`,
-        { headers: { "content-type": "text/event-stream" } },
+      return chatCompletionResponse(
+        true,
+        { id: "owned-readiness", model: buildModelID },
+        { content: "Owned readiness response." },
       );
     },
   });

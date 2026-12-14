@@ -7,7 +7,7 @@ import {
   selectedWorkspaceTab,
   type WorkspaceView,
 } from "../../shared/workspace-tabs";
-import { t } from "../i18n/client";
+import { type TranslationKey, t } from "../i18n/client";
 import type { PlanningClient } from "../realtime/planning-state";
 import { createChangeEffect } from "../realtime/reads";
 import {
@@ -36,16 +36,12 @@ import {
 
 export type DesktopMenuOverlay = "none" | "project-menu" | "wallpaper-menu" | "profile-menu";
 
-function isFocusableElement(element: HTMLElement | undefined): boolean {
-  return Boolean(
-    element?.isConnected && !element.closest("[inert]") && element.getClientRects().length > 0,
-  );
-}
+const isFocusableElement = (el: HTMLElement | undefined): boolean =>
+  Boolean(el?.isConnected && !el.closest("[inert]") && el.getClientRects().length > 0);
 
 function restoreOpenerFocus(opener: HTMLElement | undefined, workspaceVisible: () => boolean) {
   requestAnimationFrame(() => {
     if (workspaceVisible()) return;
-    // Cached Board updates and responsive navigation can replace the original button.
     const label = opener?.getAttribute("aria-label");
     const replacement = label
       ? Array.from(
@@ -88,8 +84,8 @@ export function createDesktopLifecycleGuard(): DesktopLifecycleGuard {
     ticketReadGeneration: 0,
     bumpTicketReadGeneration: () => ++guard.ticketReadGeneration,
     beginModelAvailabilityRead: () => ++modelAvailabilityReadGeneration,
-    isCurrentModelAvailabilityRead: (generation) =>
-      !guard.disposed && generation === modelAvailabilityReadGeneration,
+    isCurrentModelAvailabilityRead: (gen) =>
+      !guard.disposed && gen === modelAvailabilityReadGeneration,
     dispose: () => {
       guard.disposed = true;
     },
@@ -109,22 +105,23 @@ export function createDesktopCommandState(contextKey: () => string) {
   const [pendingContexts, setPendingContexts] = createSignal<Record<string, number>>({});
   const mutate: DesktopMutation = async (operation, contextIsCurrent, key = contextKey()) => {
     const isCurrent = contextIsCurrent ?? (() => contextKey() === key);
-    setPendingContexts((contexts) => ({ ...contexts, [key]: (contexts[key] ?? 0) + 1 }));
+    setPendingContexts((c) => ({ ...c, [key]: (c[key] ?? 0) + 1 }));
     setError("");
     try {
       return { ok: true, value: await operation() };
     } catch (cause) {
-      if (isCurrent())
+      if (isCurrent()) {
         setError(
           cause instanceof Error
             ? plainErrorMessage(cause.message)
             : t("desktop.errKabiroCommandFailed"),
         );
+      }
       return { ok: false };
     } finally {
-      setPendingContexts((contexts) => {
-        const next = { ...contexts };
-        const remaining = (contexts[key] ?? 1) - 1;
+      setPendingContexts((c) => {
+        const next = { ...c };
+        const remaining = (c[key] ?? 1) - 1;
         if (remaining > 0) next[key] = remaining;
         else delete next[key];
         return next;
@@ -133,6 +130,27 @@ export function createDesktopCommandState(contextKey: () => string) {
   };
   return { error, setError, pendingContexts, mutate };
 }
+
+const LOCALIZED_TAB_TITLES: Partial<Record<WorkspaceView, TranslationKey>> = {
+  settings: "common.settings",
+  inbox: "common.inbox",
+  knowledge: "common.wiki",
+  agents: "desktop.agents",
+  system: "common.system",
+  trash: "common.trash",
+};
+
+type PaneLayoutOptions = {
+  workspaceVisible?: boolean | undefined;
+  narrowPane?: "primary" | "secondary" | undefined;
+};
+
+type OpenDocumentPaneOptions = {
+  beside?: boolean | undefined;
+  space?: DesktopSpaceKind | undefined;
+  companion?: SplitPaneSlot | null | undefined;
+  leftSlot?: SplitPaneSlot | undefined;
+};
 
 export interface KabiroWindowStateDependencies {
   currentWorkspaceState: Accessor<ProjectWorkspaceState | undefined>;
@@ -162,7 +180,6 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
   const chatExpanded = () => layoutState().primary === "chat" && layoutState().secondary === null;
   const narrowSplitPane = () => layoutState().narrowPane;
   const projectMenuOpen = () => activeMenu() === "project-menu";
-
   const activeWorkspaceTab = () =>
     workspaceVisible() ? selectedWorkspaceTab(dependencies.currentWorkspaceState()) : undefined;
   const workspaceView = () => activeWorkspaceTab()?.view;
@@ -171,17 +188,17 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
   );
   const layout = createMemo(() => resolvePaneLayout(layoutState(), desktopSpace()));
   const hasPane = (slot: SplitPaneSlot) => {
-    const current = layout();
-    return current.primary === slot || current.secondary === slot;
+    const cur = layout();
+    return cur.primary === slot || cur.secondary === slot;
   };
   const currentStageSlot = (): StagePaneSlot => defaultStageSlot(untrack(desktopSpace));
 
   function updateLayout(updater: (current: DesktopLayoutState) => DesktopLayoutState) {
-    const previous = untrack(layoutState);
-    const next = updater(previous);
+    const prev = untrack(layoutState);
+    const next = updater(prev);
     const restore =
       !next.workspaceVisible &&
-      previous.workspaceVisible &&
+      prev.workspaceVisible &&
       typeof document !== "undefined" &&
       Boolean(
         refs.workspaceElement?.contains(document.activeElement) ||
@@ -193,135 +210,55 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     return next;
   }
 
-  function setNarrowSplitPane(pane: "primary" | "secondary") {
-    setLayoutState((current) =>
-      current.narrowPane === pane ? current : { ...current, narrowPane: pane },
-    );
-  }
-
-  function setWorkspaceVisible(value: boolean) {
-    updateLayout((current) => {
-      if (!value) return openLayoutStageSpace(current, "board", false);
-      const tab = selectedWorkspaceTab(dependencies.currentWorkspaceState());
-      const slot = defaultStageSlot(resolveDesktopSpace(true, tab));
-      return openLayoutStageSpace(current, slot, true);
-    });
-  }
-
-  function openStageTab(view: WorkspaceView) {
-    const slot: StagePaneSlot =
-      view === "ide" ? "ide" : view === "preview" ? "preview" : "document";
-    updateLayout((current) => openLayoutStageSpace(current, slot, true));
-  }
-
-  function openStageBoard() {
-    updateLayout((current) => openLayoutStageSpace(current, "board", false));
-  }
-
-  function openSolo(
-    slot: SplitPaneSlot,
-    options?: {
-      workspaceVisible?: boolean | undefined;
-      narrowPane?: "primary" | "secondary" | undefined;
-    },
-  ) {
-    updateLayout((current) => openLayoutSolo(current, slot, options));
-  }
-
-  function openBeside(
+  const openSolo = (slot: SplitPaneSlot, options?: PaneLayoutOptions) =>
+    void updateLayout((cur) => openLayoutSolo(cur, slot, options));
+  const openBeside = (
     left: SplitPaneSlot,
     right: SplitPaneSlot | null,
-    options?: {
-      workspaceVisible?: boolean | undefined;
-      narrowPane?: "primary" | "secondary" | undefined;
-    },
-  ) {
-    updateLayout((current) => openLayoutBeside(current, left, right, options));
-  }
-
-  function swapPanes() {
-    updateLayout(swapLayoutPanes);
-  }
-
-  function dockChat(options?: { openOnlyIfClosed?: boolean | undefined }) {
-    updateLayout((current) =>
-      dockLayoutChat(current, currentStageSlot(), {
+    options?: PaneLayoutOptions,
+  ) => void updateLayout((cur) => openLayoutBeside(cur, left, right, options));
+  const dockChat = (options?: { openOnlyIfClosed?: boolean | undefined }) =>
+    void updateLayout((cur) =>
+      dockLayoutChat(cur, currentStageSlot(), {
         narrow: untrack(narrowViewport),
         openOnlyIfClosed: options?.openOnlyIfClosed,
       }),
     );
-  }
-
-  function closeChat() {
-    updateLayout((current) => closeLayoutPane(current, "chat", currentStageSlot()));
-  }
-
-  function setAgentOpen(value: boolean | ((previous: boolean) => boolean)) {
-    const next = typeof value === "function" ? value(untrack(agentOpen)) : value;
-    if (next) dockChat({ openOnlyIfClosed: true });
-    else closeChat();
-    return next;
-  }
-
-  function clearStageSplit() {
-    updateLayout((current) => {
+  const closeChat = () =>
+    void updateLayout((cur) => closeLayoutPane(cur, "chat", currentStageSlot()));
+  const clearStageSplit = () =>
+    void updateLayout((cur) => {
       const slot = currentStageSlot();
-      return current.primary === "chat"
-        ? openLayoutBeside(current, "chat", slot)
-        : openLayoutSolo(current, slot);
+      return cur.primary === "chat"
+        ? openLayoutBeside(cur, "chat", slot)
+        : openLayoutSolo(cur, slot);
     });
-  }
 
   function applySplitCompanion(
     companion: SplitPaneSlot | null,
     ownSlot: StagePaneSlot,
     leftSlot?: SplitPaneSlot,
   ) {
-    if (companion === "chat") {
-      openBeside("chat", ownSlot);
-      return;
-    }
-    if (!companion || companion === ownSlot) {
-      openSolo(ownSlot);
-      return;
-    }
-    if (leftSlot === companion) openBeside(companion, ownSlot);
+    if (companion === "chat") openBeside("chat", ownSlot);
+    else if (!companion || companion === ownSlot) openSolo(ownSlot);
+    else if (leftSlot === companion) openBeside(companion, ownSlot);
     else openBeside(ownSlot, companion);
   }
 
-  function openDocumentPane(
-    openTab: () => void,
-    options?: {
-      beside?: boolean | undefined;
-      space?: DesktopSpaceKind | undefined;
-      companion?: SplitPaneSlot | null | undefined;
-      leftSlot?: SplitPaneSlot | undefined;
-    },
-  ): void;
+  function openDocumentPane(openTab: () => void, options?: OpenDocumentPaneOptions): void;
   function openDocumentPane(
     openTab: () => Promise<void>,
-    options?: {
-      beside?: boolean | undefined;
-      space?: DesktopSpaceKind | undefined;
-      companion?: SplitPaneSlot | null | undefined;
-      leftSlot?: SplitPaneSlot | undefined;
-    },
+    options?: OpenDocumentPaneOptions,
   ): Promise<void>;
   function openDocumentPane(
     openTab: () => void | Promise<void>,
-    options?: {
-      beside?: boolean | undefined;
-      space?: DesktopSpaceKind | undefined;
-      companion?: SplitPaneSlot | null | undefined;
-      leftSlot?: SplitPaneSlot | undefined;
-    },
+    options?: OpenDocumentPaneOptions,
   ): void | Promise<void> {
-    const beside = options?.beside ?? false;
-    const nextCompanion = !beside
+    const nextCompanion = !options?.beside
       ? undefined
-      : options?.companion !== undefined
+      : options.companion !== undefined
         ? options.companion
-        : !options?.space || desktopSpace() !== options.space
+        : !options.space || desktopSpace() !== options.space
           ? resolveBesideCompanion(layoutState())
           : undefined;
     if (nextCompanion === undefined) {
@@ -335,40 +272,13 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     applySplitCompanion(nextCompanion, "document", options?.leftSlot);
   }
 
-  function setActiveMenu(menu: DesktopMenuOverlay) {
+  const setActiveMenu = (menu: DesktopMenuOverlay) => {
     setActiveMenuSignal(menu);
     dependencies.setProjectMenuOpen(menu === "project-menu");
-  }
-
-  function toggleMenu(menu: Exclude<DesktopMenuOverlay, "none">) {
-    setActiveMenu(untrack(activeMenu) === menu ? "none" : menu);
-  }
-
-  function closeMenus() {
+  };
+  const closeMenus = () => {
     if (untrack(activeMenu) !== "none") setActiveMenu("none");
-  }
-
-  function setProjectMenuOpen(value: boolean | ((previous: boolean) => boolean)) {
-    const next = typeof value === "function" ? value(untrack(projectMenuOpen)) : value;
-    if (next) setActiveMenu("project-menu");
-    else if (untrack(activeMenu) === "project-menu") closeMenus();
-    return next;
-  }
-
-  function captureWorkspaceOpener() {
-    if (
-      typeof document !== "undefined" &&
-      document.activeElement instanceof HTMLElement &&
-      document.activeElement !== document.body &&
-      !refs.workspaceElement?.contains(document.activeElement)
-    )
-      workspaceOpener = document.activeElement;
-  }
-
-  function captureReopenOpener() {
-    if (typeof document !== "undefined" && document.activeElement instanceof HTMLElement)
-      workspaceOpener = document.activeElement;
-  }
+  };
 
   onSettled(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
@@ -382,28 +292,10 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     return () => query.removeEventListener("change", update);
   });
 
-  function tryFocusWorkspacePanel(panel: HTMLElement): boolean {
-    const active = document.activeElement;
-    const activeIsExternalControl =
-      active instanceof HTMLElement && active !== document.body && active !== workspaceOpener;
-    // A late document read must not steal a later control's focus.
-    if (panel.contains(active) || activeMenu() !== "none" || activeIsExternalControl) {
-      setWorkspaceFocusTarget(undefined);
-      return true;
-    }
-    const view = activeWorkspaceTab()?.view;
-    const selector =
-      view === "ticket-draft"
-        ? '.ticket-inline-title, [aria-label="Ticket title"]'
-        : view === "ticket"
-          ? "article.ticket-document:not([hidden])"
-          : null;
-    const target = selector ? panel.querySelector<HTMLElement>(selector) : panel;
-    if (!target || target.closest("[inert]")) return false;
-    target.focus({ preventScroll: true });
-    setWorkspaceFocusTarget(undefined);
-    return true;
-  }
+  const FOCUS_SELECTORS: Partial<Record<WorkspaceView, string>> = {
+    "ticket-draft": '.ticket-inline-title, [aria-label="Ticket title"]',
+    ticket: "article.ticket-document:not([hidden])",
+  };
 
   createChangeEffect(
     () => [workspaceVisible(), activeWorkspaceTab()?.id, workspaceFocusTarget()] as const,
@@ -413,8 +305,20 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
         const panel = document.getElementById("workspace-view-panel");
         if (!panel) return undefined;
         const handoff = () => {
-          if (signal.aborted || !workspaceVisible() || activeWorkspaceTab()?.id !== id) return;
-          tryFocusWorkspacePanel(panel);
+          const tab = activeWorkspaceTab();
+          if (signal.aborted || !workspaceVisible() || tab?.id !== id) return;
+          const active = document.activeElement;
+          const external =
+            active instanceof HTMLElement && active !== document.body && active !== workspaceOpener;
+          if (panel.contains(active) || activeMenu() !== "none" || external) {
+            setWorkspaceFocusTarget(undefined);
+            return;
+          }
+          const selector = FOCUS_SELECTORS[tab.view];
+          const target = selector ? panel.querySelector<HTMLElement>(selector) : panel;
+          if (!target || target.closest("[inert]")) return;
+          target.focus({ preventScroll: true });
+          setWorkspaceFocusTarget(undefined);
         };
         const observer = new MutationObserver(handoff);
         observer.observe(panel, { childList: true, subtree: true });
@@ -424,32 +328,12 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     },
   );
 
-  function localizedTabTitle(tab: ReturnType<typeof activeWorkspaceTab>): string | undefined {
-    if (!tab) return undefined;
-    switch (tab.view) {
-      case "settings":
-        return t("common.settings");
-      case "inbox":
-        return t("common.inbox");
-      case "knowledge":
-        return t("common.wiki");
-      case "agents":
-        return t("desktop.agents");
-      case "system":
-        return t("common.system");
-      case "trash":
-        return t("common.trash");
-      default:
-        return tab.label;
-    }
-  }
-
   createChangeEffect(
-    () =>
-      [
-        workspaceVisible() ? localizedTabTitle(activeWorkspaceTab()) : undefined,
-        dependencies.selectedProject()?.name,
-      ] as const,
+    () => {
+      const tab = workspaceVisible() ? activeWorkspaceTab() : undefined;
+      const titleKey = tab ? LOCALIZED_TAB_TITLES[tab.view] : undefined;
+      return [titleKey ? t(titleKey) : tab?.label, dependencies.selectedProject()?.name] as const;
+    },
     ([tab, project]) => {
       document.title = [tab, project, "Kabiro"].filter(Boolean).join(" · ");
     },
@@ -490,41 +374,22 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     () => [activeMenu(), dependencies.selectedProjectID()] as const,
     ([menu]) => {
       if (menu !== "wallpaper-menu") return;
-      // Snapshot on open, not on selection, so saving never moves the focused choice.
       setBackgroundPickerFirstKey(untrack(desktopBackgroundKey));
       setBackgroundPickerExpanded(false);
     },
   );
-
-  async function chooseDesktopBackground(key: DesktopBackgroundKey) {
-    const project = dependencies.selectedProject();
-    if (!project || !dependencies.canManageProject() || backgroundSaves()[project.id]) return;
-    if (key === project.desktopBackgroundKey) return;
-    writeCachedDesktopBackground(key, project.id);
-    setBackgroundSaves((current) => ({ ...current, [project.id]: true }));
-    try {
-      await dependencies.planningStore.mutate.projects.setBackground({
-        projectId: project.id,
-        desktopBackgroundKey: key,
-      });
-    } catch (cause) {
-      dependencies.setError(
-        t("desktop.backgroundSaveFailed", {
-          project: project.name,
-          reason: cause instanceof Error ? plainErrorMessage(cause.message) : t("desktop.tryAgain"),
-        }),
-      );
-    } finally {
-      setBackgroundSaves(({ [project.id]: _cleared, ...rest }) => rest);
-    }
-  }
 
   return {
     layoutState,
     layout,
     hasPane,
     workspaceVisible,
-    setWorkspaceVisible,
+    setWorkspaceVisible: (value: boolean) =>
+      void updateLayout((cur) => {
+        if (!value) return openLayoutStageSpace(cur, "board", false);
+        const tab = selectedWorkspaceTab(dependencies.currentWorkspaceState());
+        return openLayoutStageSpace(cur, defaultStageSlot(resolveDesktopSpace(true, tab)), true);
+      }),
     workspaceFocusTarget,
     setWorkspaceFocusTarget,
     activeWorkspaceTab,
@@ -532,34 +397,91 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     desktopSpace,
     agentOpen,
     chatExpanded,
-    setAgentOpen,
-    openStageTab,
-    openStageBoard,
+    setAgentOpen(value: boolean | ((previous: boolean) => boolean)) {
+      const next = typeof value === "function" ? value(untrack(agentOpen)) : value;
+      if (next) dockChat({ openOnlyIfClosed: true });
+      else closeChat();
+      return next;
+    },
+    openStageTab: (view: WorkspaceView) =>
+      void updateLayout((cur) =>
+        openLayoutStageSpace(
+          cur,
+          view === "ide" ? "ide" : view === "preview" ? "preview" : "document",
+          true,
+        ),
+      ),
+    openStageBoard: () => void updateLayout((cur) => openLayoutStageSpace(cur, "board", false)),
     openSolo,
     openBeside,
-    swapPanes,
+    swapPanes: () => void updateLayout(swapLayoutPanes),
     dockChat,
     closeChat,
     clearStageSplit,
     applySplitCompanion,
     openDocumentPane,
     narrowSplitPane,
-    setNarrowSplitPane,
+    setNarrowSplitPane: (pane: "primary" | "secondary") =>
+      setLayoutState((cur) => (cur.narrowPane === pane ? cur : { ...cur, narrowPane: pane })),
     narrowViewport,
     activeMenu,
     setActiveMenu,
-    toggleMenu,
+    toggleMenu: (menu: Exclude<DesktopMenuOverlay, "none">) =>
+      setActiveMenu(untrack(activeMenu) === menu ? "none" : menu),
     closeMenus,
     projectMenuOpen,
-    setProjectMenuOpen,
-    captureWorkspaceOpener,
-    captureReopenOpener,
+    setProjectMenuOpen(value: boolean | ((previous: boolean) => boolean)) {
+      const next = typeof value === "function" ? value(untrack(projectMenuOpen)) : value;
+      if (next) setActiveMenu("project-menu");
+      else if (untrack(activeMenu) === "project-menu") closeMenus();
+      return next;
+    },
+    captureWorkspaceOpener() {
+      if (
+        typeof document !== "undefined" &&
+        document.activeElement instanceof HTMLElement &&
+        document.activeElement !== document.body &&
+        !refs.workspaceElement?.contains(document.activeElement)
+      )
+        workspaceOpener = document.activeElement;
+    },
+    captureReopenOpener() {
+      if (typeof document !== "undefined" && document.activeElement instanceof HTMLElement)
+        workspaceOpener = document.activeElement;
+    },
     desktopBackgroundKey,
     backgroundSaves,
     backgroundPickerExpanded,
     setBackgroundPickerExpanded,
     backgroundChoices,
-    chooseDesktopBackground,
+    async chooseDesktopBackground(key: DesktopBackgroundKey) {
+      const project = dependencies.selectedProject();
+      if (
+        !project ||
+        !dependencies.canManageProject() ||
+        backgroundSaves()[project.id] ||
+        key === project.desktopBackgroundKey
+      )
+        return;
+      writeCachedDesktopBackground(key, project.id);
+      setBackgroundSaves((c) => ({ ...c, [project.id]: true }));
+      try {
+        await dependencies.planningStore.mutate.projects.setBackground({
+          projectId: project.id,
+          desktopBackgroundKey: key,
+        });
+      } catch (cause) {
+        dependencies.setError(
+          t("desktop.backgroundSaveFailed", {
+            project: project.name,
+            reason:
+              cause instanceof Error ? plainErrorMessage(cause.message) : t("desktop.tryAgain"),
+          }),
+        );
+      } finally {
+        setBackgroundSaves(({ [project.id]: _cleared, ...rest }) => rest);
+      }
+    },
     refs,
   };
 }

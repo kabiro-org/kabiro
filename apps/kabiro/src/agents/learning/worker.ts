@@ -11,13 +11,13 @@ import {
   validateLearningResult,
 } from "#domain/learning";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { createUsageJournal } from "../../platform/usage/api";
+import { assertSpendingBudgetIn, createUsageJournal } from "../../platform/usage/api";
 import { recordedMastraUsage } from "../../platform/usage/record-mastra";
 import { CommandError } from "../../shared/command-error";
 import {
-  createModelConnections,
+  createDefaultModelConnections,
+  type createModelConnections,
   createModelSettingsController,
-  createOpenBaoModelSecrets,
 } from "../models/api";
 import { knownModelRejection } from "../models/execution-policy";
 import { installationPlanningConnection } from "../models/resolver";
@@ -111,6 +111,7 @@ async function findAuthorizedActor(
 }
 
 async function admitInTransaction(
+  database: Database,
   sql: DatabaseTransaction,
   scope: Group,
   preview: ReadyBatch,
@@ -134,6 +135,18 @@ async function admitInTransaction(
   const fallback = reference ? null : installationPlanningConnection();
   if (!(await learningEnabledIn(sql, scope.projectId, scope.ownerId))) return null;
   if (await hasRunningReview(db, scope)) return null;
+  try {
+    await assertSpendingBudgetIn(database, sql, {
+      projectID: scope.projectId,
+      userID: null,
+      purpose: "learning",
+      modelID: modelId,
+      modelConnection: reference ?? undefined,
+    });
+  } catch (cause) {
+    if (cause instanceof CommandError && cause.code === "conflict") return null;
+    throw cause;
+  }
 
   const locked = await selectPendingCaseBatch(db, scope, decodedById, request, true);
   if (locked.status === "empty") return null;
@@ -206,15 +219,7 @@ export function createLearningWorker(
   input: { signingKey: string; review?: typeof reviewWork },
 ) {
   const models = createModelSettingsController(database);
-  const connections = createModelConnections(
-    database,
-    createOpenBaoModelSecrets(),
-    input.signingKey,
-    process.env["KABIRO_MODEL_ALLOWED_ORIGINS"]
-      ?.split(",")
-      .map((item) => item.trim())
-      .filter(Boolean) ?? [],
-  );
+  const connections = createDefaultModelConnections(database, { signingKey: input.signingKey });
   const running = new Set<AbortController>();
   let sweeping = false;
   let closed = false;
@@ -247,6 +252,7 @@ export function createLearningWorker(
       for (let attempt = 0; attempt < 4; attempt++) {
         const outcome = await database.client.begin((sql) =>
           admitInTransaction(
+            database,
             sql,
             scope,
             preview,

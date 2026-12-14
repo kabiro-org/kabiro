@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { createSignal, For, onSettled, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import {
@@ -53,9 +53,7 @@ export function WikiSearch(props: {
       }
     },
   );
-  onCleanup(() => {
-    clearTimeout(timer);
-  });
+  onSettled(() => () => clearTimeout(timer));
   const results = () =>
     props.results.filter((result) => props.canDevelop || result.kind === "page");
   const dispatchSearch = (query: string) => {

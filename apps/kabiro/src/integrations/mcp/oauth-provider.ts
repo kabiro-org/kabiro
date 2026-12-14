@@ -178,7 +178,6 @@ async function createOAuthProvider(
   ctx: MCPConnectionContext,
   id: string,
   epoch: string,
-  beforeRequest: () => Promise<void>,
   state?: string,
   flow?: OAuthFlowState,
 ) {
@@ -278,7 +277,6 @@ async function createOAuthProvider(
   };
 
   const guardedFetch: FetchLike = async (input, options) => {
-    await beforeRequest();
     const request = new Request(input instanceof URL ? input.href : input, options);
     const registrationEndpoint = data.discovery?.authorizationServerMetadata?.registration_endpoint;
     if (
@@ -341,32 +339,16 @@ export async function createRemoteConnection(
   id: string,
   state: string | undefined,
   expectedEpoch: string,
-  beforeRequest?: () => Promise<void>,
   signal?: AbortSignal,
   flow?: OAuthFlowState,
 ) {
   const connection = await ctx.database.client.begin((sql) => ctx.library.connectionIn(sql, id));
   assertConnectionActive(connection, expectedEpoch);
-  const guard =
-    beforeRequest ??
-    (() =>
-      ctx.database.client.begin(async (sql) => {
-        await ctx.library.authorizeIn(sql, id, connection.authorizedBy);
-        const current = await ctx.library.connectionIn(sql, id);
-        assertConnectionActive(current, expectedEpoch);
-      }));
   const revision = await ctx.database.client.begin((sql) =>
     ctx.library.revisionIn(sql, connection.revisionId),
   );
   if (revision.content.authentication === "oauth") {
-    const oauth = await createOAuthProvider(
-      ctx,
-      id,
-      connection.credentialEpoch,
-      guard,
-      state,
-      flow,
-    );
+    const oauth = await createOAuthProvider(ctx, id, connection.credentialEpoch, state, flow);
     const client = createRemoteMCP(revision.content.endpoint, oauth.provider, oauth.fetch, signal);
     return {
       ...client,
@@ -385,10 +367,7 @@ export async function createRemoteConnection(
     ...createRemoteMCP(
       revision.content.endpoint,
       revision.content.authentication === "bearer" ? { token: async () => data.bearer } : undefined,
-      async (url, init) => {
-        await guard();
-        return ctx.fetcher(url, init);
-      },
+      ctx.fetcher,
       signal,
     ),
     redirect: () => undefined,

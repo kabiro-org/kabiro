@@ -10,11 +10,7 @@ import { emergencyAdministratorID } from "#auth/policy";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import { hashConnectorToken } from "#domain/runtime";
 import { workspaceSSHUsername } from "#domain/workspace";
-import {
-  nativeActor,
-  type SubstrateCall,
-  SubstrateRPCError,
-} from "#runtime-kubernetes/substrate-control";
+import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
 import { removeRuntimeRepository } from "../../apps/kabiro/src/coding/runtime/git-http";
 import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
@@ -31,18 +27,21 @@ import { ownedMCPAuthorization } from "../fixtures/auth-providers";
 import { envForgejoClient } from "../fixtures/forge";
 import {
   type SqlExecutor,
+  seedUser as seedBaseUser,
   seedProjectGraph,
+  seedMember as seedProjectMember,
+  signInCookie,
+  uid,
   withMockHttpServer,
   withOwnedResource,
+  withTestDb,
 } from "../fixtures/integration-helpers";
-import { kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeProjectTemplate } from "../fixtures/native-project";
-import { substrateFixture } from "../fixtures/substrate";
+import { createMockSubstrateStore, substrateFixture } from "../fixtures/substrate";
 
 type McpFixture = Awaited<ReturnType<typeof mcpFirstStartFixture>>;
 type ToolResult = Awaited<ReturnType<Client["callTool"]>>;
 
-const uid = () => crypto.randomUUID();
 const sha = (ch: string) => ch.repeat(40);
 const fail = (label: string) => async () => {
   throw new Error(`Unexpected ${label}`);
@@ -185,7 +184,6 @@ async function mcpFirstStartFixture(
       },
       egressHosts: [],
     };
-    const objects = new Map<string, Record<string, unknown>>();
     const probe = {
       calls: [] as string[],
       creates: new Map<string, number>(),
@@ -193,56 +191,21 @@ async function mcpFirstStartFixture(
       afterStart: undefined as (() => Promise<void>) | undefined,
       previewGrants: [] as Array<{ attemptID: string; appChannel: string }>,
     };
+    const store = createMockSubstrateStore(f.config.runtime, {
+      allowOverwrite: true,
+      shouldLose: (method) => {
+        if (probe.lose !== method) return undefined;
+        probe.lose = "";
+        return "owned lost native reply";
+      },
+    });
+    probe.creates = store.creates;
     const call: SubstrateCall = async (method, input) => {
       probe.calls.push(method);
       expect(
         await sql`SELECT workspace_id FROM kabiro.runtime_attempt WHERE workspace_id=${f.workspaceID} AND provision_intent IS NOT NULL`,
       ).toHaveLength(1);
-      const request = input as Record<string, Record<string, unknown>>;
-      const resourceKind = method.replace(/^(Get|Create)/, "");
-      if (method.startsWith("Get")) {
-        const object = objects.get(resourceKind);
-        if (!object) throw new SubstrateRPCError("NotFound", "absent");
-        return structuredClone(object);
-      }
-      if (method.startsWith("Create")) {
-        probe.creates.set(resourceKind, (probe.creates.get(resourceKind) ?? 0) + 1);
-        const key =
-          resourceKind === "AtespaceAccessPolicy"
-            ? "accessPolicy"
-            : resourceKind === "ActorEgressPolicy"
-              ? "egressPolicy"
-              : `${resourceKind[0]?.toLowerCase()}${resourceKind.slice(1)}`;
-        const spec = request[key];
-        if (!spec) throw new Error(`Missing owned ${resourceKind}`);
-        const object = {
-          ...spec,
-          metadata: {
-            ...(spec["metadata"] as object),
-            uid: uid(),
-            version: "1",
-            createTime: new Date().toISOString(),
-          },
-          ...(resourceKind === "Actor" ? { status: { state: "ACTOR_STATE_SUSPENDED" } } : {}),
-        };
-        objects.set(resourceKind, object);
-        if (probe.lose === method) {
-          probe.lose = "";
-          throw new SubstrateRPCError("Unavailable", "owned lost native reply");
-        }
-        return structuredClone(object);
-      }
-      if (method === "ResumeActor") {
-        const actor = nativeActor.parse(objects.get("Actor"));
-        actor.metadata.version = "2";
-        actor.status = {
-          state: "ACTOR_STATE_RUNNING",
-          workerAssignment: { sandboxRuntime: f.config.runtime },
-        };
-        objects.set("Actor", actor);
-        return { actor };
-      }
-      throw new Error(`Unexpected owned native operation ${method}`);
+      return store.call(method, input);
     };
     const runtimeController = createRuntimeController(f.database, f.hub, "owned-native-secret", {
       configuration,
@@ -312,10 +275,13 @@ async function seedUser(
   membership?: { projectID: string; role: "developer" | "product-contributor"; updatedBy: string },
 ) {
   const id = uid();
-  await sql`INSERT INTO auth."user"(id, name, email) VALUES(${id}, ${name}, ${`${id}@kabiro.invalid`})`;
-  if (membership)
-    await sql`INSERT INTO kabiro.project_membership(project_id, user_id, role, updated_by)
-      VALUES(${membership.projectID}, ${id}, ${membership.role}, ${membership.updatedBy})`;
+  await seedBaseUser(sql, { id, name, email: `${id}@kabiro.invalid` });
+  if (membership) {
+    await seedProjectMember(sql, membership.projectID, id, {
+      role: membership.role,
+      updatedBy: membership.updatedBy,
+    });
+  }
   return id;
 }
 
@@ -374,10 +340,10 @@ test.each(["project", "workspace", "unopened project"])(
   60_000,
 );
 
-test(
-  "MCP explicit Project Start initializes a fresh personal native Workspace idempotently",
-  () =>
-    withMcp(async (f) => {
+test.each<[string, (f: McpFixture) => Promise<void>]>([
+  [
+    "initializes a fresh personal native Workspace idempotently",
+    async (f) => {
       const { client, probe, sql } = f;
       const requestID = uid();
       expect(await ws(client, "list", { projectID: f.projectID })).toEqual({ workspaces: [] });
@@ -429,14 +395,11 @@ test(
       );
       expect(probe.creates.get("Actor")).toBe(1);
       expect(probe.calls.slice(beforeBlocked)).not.toContain("ResumeActor");
-    }),
-  60_000,
-);
-
-test(
-  "MCP explicit Project Start requires exactly one target and current Developer and work authority",
-  () =>
-    withMcp(async (f) => {
+    },
+  ],
+  [
+    "requires exactly one target and current Developer and work authority",
+    async (f) => {
       const contributor = await seedMember(f, "Owned MCP user", "product-contributor");
       const stranger = await seedMember(f, "Owned MCP user", "developer", await cloneProject(f));
       for (const args of [
@@ -461,14 +424,11 @@ test(
       expect(f.probe.calls).toHaveLength(0);
       for (const table of ["development_workspace", "runtime_attempt"])
         expect(await f.sql.unsafe(`SELECT * FROM kabiro.${table}`)).toHaveLength(0);
-    }),
-  60_000,
-);
-
-test(
-  "MCP explicit Project Start enforces personal Workspace ownership and current role revocation",
-  () =>
-    withMcp(async (f) => {
+    },
+  ],
+  [
+    "enforces personal Workspace ownership and current role revocation",
+    async (f) => {
       const requestID = uid();
       await ws(f.client, "start", { projectID: f.projectID, requestID });
       const other = await f.connect(await seedMember(f, "Other MCP Developer", "developer"));
@@ -485,14 +445,11 @@ test(
       await f.sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
       await wsErr(f.client, "start", { projectID: f.projectID, requestID }, "forbidden");
       expect(f.probe.calls).toHaveLength(before);
-    }),
-  60_000,
-);
-
-test(
-  "MCP explicit Project Start recovers cleanly after a lost native reply without duplicating Substrate resources",
-  () =>
-    withMcp(async (f) => {
+    },
+  ],
+  [
+    "recovers cleanly after a lost native reply without duplicating Substrate resources",
+    async (f) => {
       f.probe.lose = "CreateAtespace";
       await wsErr(f.client, "start", { projectID: f.projectID, requestID: uid() }, "unavailable");
       const before = f.probe.calls.length;
@@ -506,14 +463,11 @@ test(
       );
       expect(f.probe.creates.get("Atespace")).toBe(1);
       expect(f.probe.creates.get("Actor")).toBe(1);
-    }),
-  60_000,
-);
-
-test(
-  "MCP explicit Project Start converges concurrent duplicates onto a single Workspace and Actor",
-  () =>
-    withMcp(async (f) => {
+    },
+  ],
+  [
+    "converges concurrent duplicates onto a single Workspace and Actor",
+    async (f) => {
       const requestID = uid();
       const [started, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
       let first: Promise<ToolResult> | undefined;
@@ -551,9 +505,9 @@ test(
         release.resolve();
         await first?.catch(() => undefined);
       }
-    }),
-  60_000,
-);
+    },
+  ],
+])("MCP explicit Project Start %s", (_name, run) => withMcp((f) => run(f)), 60_000);
 
 test(
   "MCP retained lists keep personal privacy and current Project grants separate from Ticket selection",
@@ -595,145 +549,137 @@ test(
 test(
   "public Kabiro MCP uses explicit OAuth and current Workspace grants through the real SDK",
   () =>
-    withOwnedResource(kabiroProcess, async (fixture) => {
-      const database = fixture.connect();
-      const sql = database.client;
-      const clients: Client[] = [];
-      const connect = (accessToken: string) =>
-        connectMcpClient(
-          fixture.base,
-          { authorization: `Bearer ${accessToken}` },
-          clients,
-          "owned-external-mcp",
-        );
-      try {
-        await fixture.start();
-        const cookie = await fixture.signIn();
-        const owner = emergencyAdministratorID;
-        const { projectId: project } = await seedProjectGraph(sql, {
-          existingUserId: owner,
-          projectName: "Owned external MCP",
-          repositoryUrl: "https://github.com/example/project",
-          membership: false,
-        });
-        const guest = await seedUser(sql, "MCP collaborator", {
-          projectID: project,
-          role: "developer",
-          updatedBy: owner,
-        });
-        const password = "owned-mcp-guest-password";
-        await sql`INSERT INTO auth.account(id,user_id,account_id,provider_id,password)
-          VALUES(${uid()},${guest},${guest},'credential',${await hashPassword(password)})`;
-        const workspaceID = await seedPersonalWorkspace(sql, project, owner);
-        const login = await fetch(`${fixture.base}/api/auth/sign-in/email`, {
-          method: "POST",
-          headers: { origin: fixture.base, "content-type": "application/json" },
-          body: JSON.stringify({ email: `${guest}@kabiro.invalid`, password }),
-        });
-        expect(login.status).toBe(200);
-        const guestCookie = login.headers
-          .getSetCookie()
-          .map((item) => item.split(";")[0])
-          .join("; ");
-        const [ownerGrant, guestGrant, readGrant] = await Promise.all([
-          ownedMCPAuthorization(fixture.base, cookie),
-          ownedMCPAuthorization(fixture.base, guestCookie),
-          ownedMCPAuthorization(fixture.base, guestCookie, false),
-        ]);
-        const [ownerClient, guestClient, readClient] = await Promise.all([
-          connect(ownerGrant.accessToken),
-          connect(guestGrant.accessToken),
-          connect(readGrant.accessToken),
-        ]);
-        expect((await ownerClient.listTools()).tools.map((t) => t.name).sort()).toEqual([
-          "agents",
-          "conversations",
-          "delivery",
-          "projects",
-          "releases",
-          "setup",
-          "system",
-          "ticket",
-          "wiki",
-          "workspace",
-        ]);
-        expect(ownerClient.getInstructions()).toContain(
-          "projects({ action: 'overview', projectID })",
-        );
-        const overview = await callOk(ownerClient, "projects", {
-          action: "overview",
-          projectID: project,
-        });
-        expect(overview.project.id).toBe(project);
-        expect(overview.role.developer).toBe(true);
-        expect(
-          (await callOk(readClient, "projects", { action: "overview", projectID: project })).project
-            .id,
-        ).toBe(project);
-        for (const [client, tool, args, code] of [
-          [
-            readClient,
-            "workspace",
-            { action: "exec", workspaceID, command: "echo nope" },
-            "forbidden",
-          ],
-          [
-            readClient,
-            "ticket",
-            { action: "create", projectID: project, title: "Must be blocked" },
-            "forbidden",
-          ],
-          [guestClient, "workspace", { action: "ssh", workspaceID }, "not-found"],
-          [
-            guestClient,
-            "workspace",
-            { action: "exec", workspaceID, command: "must-not-run" },
-            "not-found",
-          ],
-        ] as const)
-          await callErr(client, tool, args, code);
-        expect(
-          (
-            await callOk(ownerClient, "ticket", {
-              action: "create",
-              projectID: project,
-              title: "Created over consolidated MCP",
-              description: "Greenfield Factory MCP ticket creation",
-            })
-          ).ticket.title,
-        ).toBe("Created over consolidated MCP");
-
-        const anonymous = await fetch(`${fixture.base}/api/mcp`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
-        });
-        expect(anonymous.status).toBe(401);
-        expect(anonymous.headers.get("www-authenticate")).toContain("oauth-protected-resource");
-        const metadata = await fetch(
-          `${fixture.base}/.well-known/oauth-protected-resource/api/mcp`,
-        );
-        expect(metadata.ok).toBe(true);
-        expect((await metadata.json()).resource).toBe(`${fixture.base}/api/mcp`);
-        for (const discoveryPath of [
-          "/.well-known/oauth-authorization-server",
-          "/.well-known/oauth-authorization-server/api/auth",
-          "/api/auth/.well-known/oauth-authorization-server",
-        ]) {
-          const discovery = await fetch(`${fixture.base}${discoveryPath}`);
-          expect(discovery.ok).toBe(true);
-          expect((await discovery.json()).registration_endpoint).toBe(
-            `${fixture.base}/api/auth/mcp/register`,
+    withTestDb(
+      async (database, fixture) => {
+        const sql = database.client;
+        const clients: Client[] = [];
+        const connect = (accessToken: string) =>
+          connectMcpClient(
+            fixture.base,
+            { authorization: `Bearer ${accessToken}` },
+            clients,
+            "owned-external-mcp",
           );
+        try {
+          await fixture.start();
+          const cookie = await fixture.signIn();
+          const owner = emergencyAdministratorID;
+          const { projectId: project } = await seedProjectGraph(sql, {
+            existingUserId: owner,
+            projectName: "Owned external MCP",
+            repositoryUrl: "https://github.com/example/project",
+            membership: false,
+          });
+          const guest = await seedUser(sql, "MCP collaborator", {
+            projectID: project,
+            role: "developer",
+            updatedBy: owner,
+          });
+          const password = "owned-mcp-guest-password";
+          await sql`INSERT INTO auth.account(id,user_id,account_id,provider_id,password)
+            VALUES(${uid()},${guest},${guest},'credential',${await hashPassword(password)})`;
+          const workspaceID = await seedPersonalWorkspace(sql, project, owner);
+          const guestCookie = await signInCookie(fixture.base, `${guest}@kabiro.invalid`, password);
+          const [ownerGrant, guestGrant, readGrant] = await Promise.all([
+            ownedMCPAuthorization(fixture.base, cookie),
+            ownedMCPAuthorization(fixture.base, guestCookie),
+            ownedMCPAuthorization(fixture.base, guestCookie, false),
+          ]);
+          const [ownerClient, guestClient, readClient] = await Promise.all([
+            connect(ownerGrant.accessToken),
+            connect(guestGrant.accessToken),
+            connect(readGrant.accessToken),
+          ]);
+          expect((await ownerClient.listTools()).tools.map((t) => t.name).sort()).toEqual([
+            "agents",
+            "conversations",
+            "delivery",
+            "projects",
+            "releases",
+            "setup",
+            "system",
+            "ticket",
+            "wiki",
+            "workspace",
+          ]);
+          expect(ownerClient.getInstructions()).toContain(
+            "projects({ action: 'overview', projectID })",
+          );
+          const overview = await callOk(ownerClient, "projects", {
+            action: "overview",
+            projectID: project,
+          });
+          expect(overview.project.id).toBe(project);
+          expect(overview.role.developer).toBe(true);
+          expect(
+            (await callOk(readClient, "projects", { action: "overview", projectID: project }))
+              .project.id,
+          ).toBe(project);
+          for (const [client, tool, args, code] of [
+            [
+              readClient,
+              "workspace",
+              { action: "exec", workspaceID, command: "echo nope" },
+              "forbidden",
+            ],
+            [
+              readClient,
+              "ticket",
+              { action: "create", projectID: project, title: "Must be blocked" },
+              "forbidden",
+            ],
+            [guestClient, "workspace", { action: "ssh", workspaceID }, "not-found"],
+            [
+              guestClient,
+              "workspace",
+              { action: "exec", workspaceID, command: "must-not-run" },
+              "not-found",
+            ],
+          ] as const)
+            await callErr(client, tool, args, code);
+          expect(
+            (
+              await callOk(ownerClient, "ticket", {
+                action: "create",
+                projectID: project,
+                title: "Created over consolidated MCP",
+                description: "Greenfield Factory MCP ticket creation",
+              })
+            ).ticket.title,
+          ).toBe("Created over consolidated MCP");
+
+          const anonymous = await fetch(`${fixture.base}/api/mcp`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+          });
+          expect(anonymous.status).toBe(401);
+          expect(anonymous.headers.get("www-authenticate")).toContain("oauth-protected-resource");
+          const metadata = await fetch(
+            `${fixture.base}/.well-known/oauth-protected-resource/api/mcp`,
+          );
+          expect(metadata.ok).toBe(true);
+          expect((await metadata.json()).resource).toBe(`${fixture.base}/api/mcp`);
+          for (const discoveryPath of [
+            "/.well-known/oauth-authorization-server",
+            "/.well-known/oauth-authorization-server/api/auth",
+            "/api/auth/.well-known/oauth-authorization-server",
+          ]) {
+            const discovery = await fetch(`${fixture.base}${discoveryPath}`);
+            expect(discovery.ok).toBe(true);
+            expect((await discovery.json()).registration_endpoint).toBe(
+              `${fixture.base}/api/auth/mcp/register`,
+            );
+          }
+          expect(
+            await sql`SELECT id FROM kabiro.runtime_attempt WHERE project_id=${project}`,
+          ).toHaveLength(0);
+        } finally {
+          for (const client of clients) await client.close();
         }
-        expect(
-          await sql`SELECT id FROM kabiro.runtime_attempt WHERE project_id=${project}`,
-        ).toHaveLength(0);
-      } finally {
-        for (const client of clients) await client.close();
-        await sql.end({ timeout: 2 });
-      }
-    }),
+      },
+      { endTimeout: 2 },
+    ),
   60_000,
 );
 

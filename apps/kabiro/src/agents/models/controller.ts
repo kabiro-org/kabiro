@@ -157,6 +157,18 @@ export function createModelSettingsController(
     planning: { modelId: null, models: null, allowOverride: null },
     build: { modelId: null, models: null, allowOverride: null },
   };
+  async function readScopeRow(
+    db: ReturnType<typeof drizzleTransaction>,
+    scopeType: "default" | "project" | "personal",
+    scopeKey: string,
+  ) {
+    const [row] = await db
+      .select({ version: modelSettings.version, settings: modelSettings.settings })
+      .from(modelSettings)
+      .where(and(eq(modelSettings.scopeType, scopeType), eq(modelSettings.scopeKey, scopeKey)));
+    return row;
+  }
+
   async function get(
     client: DatabaseTransaction | typeof database.client = database.client,
   ): Promise<ModelSettingsView> {
@@ -180,35 +192,16 @@ export function createModelSettingsController(
       )
       .where(eq(modelSettings.scopeType, "role_connection"));
     const catalogue = await providerCatalogue();
-    const models = [
-      ...new Set([
-        ...environment.models,
-        ...connections.flatMap((binding) => [
-          binding.modelId,
-          ...(catalogue.find((entry) => entry.provider === binding.provider)?.models ?? []),
-        ]),
-      ]),
+    const bindingModels = (binding: (typeof connections)[number]) => [
+      binding.modelId,
+      ...(catalogue.find((entry) => entry.provider === binding.provider)?.models ?? []),
     ];
-    function permitted(role: ModelRole) {
+    const models = [...new Set([...environment.models, ...connections.flatMap(bindingModels)])];
+    const permitted = (role: ModelRole) => {
       const binding = connections.find((entry) => entry.role === role);
-      return binding
-        ? [
-            ...new Set([
-              binding.modelId,
-              ...(catalogue.find((entry) => entry.provider === binding.provider)?.models ?? []),
-            ]),
-          ]
-        : environment.models;
-    }
-    const [storedRow] = await db
-      .select({
-        version: modelSettings.version,
-        settings: modelSettings.settings,
-      })
-      .from(modelSettings)
-      .where(
-        and(eq(modelSettings.scopeType, "default"), eq(modelSettings.scopeKey, DEFAULT_SCOPE_KEY)),
-      );
+      return binding ? [...new Set(bindingModels(binding))] : environment.models;
+    };
+    const storedRow = await readScopeRow(db, "default", DEFAULT_SCOPE_KEY);
     const storedSettings = storedRow?.settings as DefaultModelSettingsPayload | undefined;
     const stored =
       storedRow && storedSettings
@@ -266,13 +259,12 @@ export function createModelSettingsController(
     const canManageProject = await projectAuthorityIn(sql, userID, projectID);
     const system = await get(sql);
     const db = drizzleTransaction(sql);
-    const [projectRow] = await db
-      .select({
-        version: modelSettings.version,
-        settings: modelSettings.settings,
-      })
-      .from(modelSettings)
-      .where(and(eq(modelSettings.scopeType, "project"), eq(modelSettings.scopeKey, projectID)));
+    const [projectRow, personalRow] = await Promise.all([
+      readScopeRow(db, "project", projectID),
+      personalSelection
+        ? readScopeRow(db, "personal", personalScopeKey(projectID, userID))
+        : Promise.resolve(undefined),
+    ]);
     const project = projectRow
       ? projectModelInput.parse({
           version: projectRow.version,
@@ -280,20 +272,6 @@ export function createModelSettingsController(
           build: projectRow.settings["build"],
         })
       : emptyProject;
-    const [personalRow] = personalSelection
-      ? await db
-          .select({
-            version: modelSettings.version,
-            settings: modelSettings.settings,
-          })
-          .from(modelSettings)
-          .where(
-            and(
-              eq(modelSettings.scopeType, "personal"),
-              eq(modelSettings.scopeKey, personalScopeKey(projectID, userID)),
-            ),
-          )
-      : [];
     const personal = personalRow
       ? personalModelInput.parse({
           version: personalRow.version,

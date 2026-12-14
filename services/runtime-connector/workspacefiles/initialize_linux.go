@@ -149,17 +149,16 @@ func preparedCheckout(ctx context.Context, directory, projectID string) bool {
 }
 
 func Initialize(ctx context.Context, parent string, input Initialization) error {
-	return initialize(ctx, parent, input, 1000, 1000, nil)
+	return initialize(ctx, parent, input, 1000, 1000)
 }
 
 // InitializeActor validates the private native namespace before publishing the
 // canonical checkout with development UID 1000. It never transfers Source ownership.
-// An optional verify callback runs on the staged checkout before atomic publication.
-func InitializeActor(ctx context.Context, parent string, input Initialization, verify func(checkoutDir string) error) error {
+func InitializeActor(ctx context.Context, parent string, input Initialization) error {
 	if err := ValidateActorSourceIdentity(parent); err != nil {
 		return err
 	}
-	return initialize(ctx, parent, input, 1000, 1000, verify)
+	return initialize(ctx, parent, input, 1000, 1000)
 }
 
 func ValidateActorSourceIdentity(parent string) error {
@@ -189,7 +188,7 @@ func validateInitialization(ctx context.Context, path string, input Initializati
 	return nil
 }
 
-func initialize(ctx context.Context, parent string, input Initialization, uid, gid int, verify func(checkoutDir string) error) error {
+func initialize(ctx context.Context, parent string, input Initialization, uid, gid int) error {
 	if err := validateInitialization(ctx, parent, input, "invalid source initialization identity"); err != nil {
 		return err
 	}
@@ -308,13 +307,8 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 		if err := ensureRevisionPresentAs(ctx, checkout, input.Branch, input.Revision, cloneUID, cloneGID); err != nil {
 			return err
 		}
-		checkoutArgs := []string{"checkout", "--detach", input.Revision}
-		if input.Branch != "" {
-			// This is still private initializer staging, never a retained tree.
-			checkoutArgs = []string{"checkout", "-B", input.Branch, input.Revision}
-		}
-		if _, err := initGitAs(ctx, checkout, cloneUID, cloneGID, checkoutArgs...); err != nil {
-			return errors.New("source revision checkout failed")
+		if err := checkoutRevisionAs(ctx, checkout, input.Branch, input.Revision, cloneUID, cloneGID, false); err != nil {
+			return err
 		}
 		if input.Branch != "" {
 			if _, err := initGitAs(ctx, checkout, cloneUID, cloneGID, "branch", "--set-upstream-to=origin/"+input.Branch, input.Branch); err != nil {
@@ -330,14 +324,8 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 		}
 		clonedAsTargetOwner = cloneAsTarget
 	}
-	head, err := initGit(ctx, checkout, "rev-parse", "HEAD")
-	if err != nil || head != input.Revision {
-		return errors.New("prepared source revision differs")
-	}
-	if verify != nil {
-		if err := verify(checkout); err != nil {
-			return err
-		}
+	if err := verifyHeadAs(ctx, checkout, input.Revision, -1, -1, "prepared source revision differs"); err != nil {
+		return err
 	}
 	if !clonedAsTargetOwner {
 		if err := chownCheckout(ctx, checkout, uid, gid); err != nil {

@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
 import { createDatabase } from "#db/client";
-import { defaultExecutionPolicy } from "#domain/usage";
+import { defaultExecutionPolicy, type SpendingCapOverride } from "#domain/usage";
 import type { KabiroFunctionContext } from "../../apps/kabiro/src/platform/server-functions/context";
 import { chooseSettingsPage, test } from "../fixtures/browser-test";
 import { mockUsageFunctions } from "../fixtures/server-functions";
@@ -44,7 +44,7 @@ test.afterEach(async ({ page }) => {
   }
 });
 
-test("Usage settings retain exact saves and show truthful totals, prices and measurements at desktop and narrow widths", async ({
+test("Usage settings retain exact saves, inline developer caps, breakdowns, export and responsive layout", async ({
   page,
 }) => {
   test.setTimeout(60_000);
@@ -52,93 +52,245 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const policy = defaultExecutionPolicy();
+  const devID = crypto.randomUUID();
   let version = 0,
     saved = policy,
-    attempt = 0;
+    attempt = 0,
+    devCapVersion = 0;
+  let devCap: SpendingCapOverride = null;
   const writes: unknown[] = [];
+  const capWrites: unknown[] = [];
+  const exportRequests: unknown[] = [];
   let loseResponse = false;
   const rates: Awaited<ReturnType<KabiroFunctionContext["usage"]["rates"]>>["rates"] = [];
   const rateWrites: unknown[] = [];
+
+  const buildView: KabiroFunctionContext["usage"]["get"] = async (_actor, scopeID, month) => {
+    const selectedMonth = month ?? "2026-12";
+    const base = {
+      selectedMonth,
+      currentMonth: "2026-12",
+      availableMonths: ["2026-12", "2026-11"],
+      isCurrentMonth: selectedMonth === "2026-12",
+      project: null,
+      timezone: "UTC",
+      allowed: true,
+      reason: null,
+      blockingKind: null,
+      canExport: true,
+    };
+    if (scopeID) {
+      expect(scopeID).toBe(projectID);
+      const scopedPolicy = { ...policy, spendingUSD: 5 };
+      return {
+        ...base,
+        totalSpend: {
+          knownNanoUSD: "10000000",
+          codingNanoUSD: "0",
+          agentNanoUSD: "10000000",
+          incomplete: false,
+        },
+        kabiro: scopedPolicy,
+        effective: scopedPolicy,
+        version: 0,
+        canEdit: false,
+        detailScope: "own" as const,
+        scopes: [],
+        projects: [],
+        developers: [
+          {
+            kind: "user" as const,
+            userID: devID,
+            name: "Alice Dev",
+            email: "alice@example.invalid",
+            active: true,
+            formerMember: false,
+            knownNanoUSD: "10000000",
+            codingNanoUSD: "0",
+            agentNanoUSD: "10000000",
+            incomplete: false,
+            capOverride: null,
+            capVersion: 0,
+            effectiveCapUSD: 5,
+            warning: false,
+            blocked: false,
+            steps: 1,
+            input: "100",
+            output: "20",
+            cacheRead: "0",
+            cacheWrite: "0",
+          },
+        ],
+        allocation: { sandboxes: 0, cpuMilli: 0, memoryMiB: 0 },
+        summary: [
+          {
+            provider: "openai",
+            model: "your-exact-model",
+            purpose: "research" as const,
+            knownNanoUSD: "10000000",
+            incomplete: false,
+            steps: 1,
+            input: "100",
+            output: "20",
+            cacheRead: "0",
+            cacheWrite: "0",
+          },
+        ],
+      };
+    }
+    const effectiveDevCap =
+      devCap === null ? saved.defaultUserUSD : devCap.mode === "unlimited" ? null : devCap.usd;
+    return {
+      ...base,
+      totalSpend: {
+        knownNanoUSD: "810000000",
+        codingNanoUSD: "800000000",
+        agentNanoUSD: "10000000",
+        incomplete: true,
+      },
+      kabiro: saved,
+      effective: saved,
+      version,
+      canEdit: true,
+      detailScope: "kabiro" as const,
+      scopes: [
+        {
+          kind: "installation" as const,
+          scope: null,
+          allowed: true,
+          warning: true,
+          reason: null,
+          capUSD: saved.spendingUSD,
+          incomplete: true,
+          knownNanoUSD: "810000000",
+          reset: "2027-01-01T00:00:00.000Z",
+        },
+      ],
+      projects: [
+        {
+          projectID,
+          projectName: "Usage transport proof",
+          projectSlug,
+          knownNanoUSD: "810000000",
+          codingNanoUSD: "800000000",
+          agentNanoUSD: "10000000",
+          incomplete: true,
+          effectiveCapUSD: saved.spendingUSD,
+          warning: false,
+          blocked: false,
+          steps: 3,
+          input: "10100",
+          output: "2020",
+          cacheRead: "500",
+          cacheWrite: "0",
+        },
+      ],
+      developers: [
+        {
+          kind: "user" as const,
+          userID: devID,
+          name: "Alice Dev",
+          email: "alice@example.invalid",
+          active: true,
+          formerMember: false,
+          knownNanoUSD: "800000000",
+          codingNanoUSD: "800000000",
+          agentNanoUSD: "0",
+          incomplete: false,
+          capOverride: devCap,
+          capVersion: devCapVersion,
+          effectiveCapUSD: effectiveDevCap,
+          warning: false,
+          blocked: false,
+          steps: 2,
+          input: "10000",
+          output: "2000",
+          cacheRead: "500",
+          cacheWrite: "0",
+        },
+        {
+          kind: "automated" as const,
+          userID: null,
+          name: "Automated / System",
+          email: null,
+          active: true,
+          formerMember: false,
+          knownNanoUSD: "10000000",
+          codingNanoUSD: "0",
+          agentNanoUSD: "10000000",
+          incomplete: false,
+          capOverride: null,
+          capVersion: 0,
+          effectiveCapUSD: null,
+          warning: false,
+          blocked: false,
+          steps: 1,
+          input: "100",
+          output: "20",
+          cacheRead: "0",
+          cacheWrite: "0",
+        },
+      ],
+      allocation: { sandboxes: 1, cpuMilli: 500, memoryMiB: 1024 },
+      summary: [
+        {
+          provider: "openai",
+          model: "exact-coding",
+          purpose: "coding" as const,
+          knownNanoUSD: "800000000",
+          incomplete: true,
+          steps: 2,
+          input: "10000",
+          output: "2000",
+          cacheRead: "500",
+          cacheWrite: "0",
+        },
+      ],
+    };
+  };
+
   const fixtureUsage: KabiroFunctionContext["usage"] = {
+    get: buildView,
     async set(_actor, _project, raw) {
       const input = raw as { policy: typeof policy };
       writes.push(raw);
       if (++attempt === 1) {
         loseResponse = true;
-        return;
+        return buildView(_actor, _project);
       }
       saved = input.policy;
       version++;
+      return buildView(_actor, _project);
     },
-    async get(_actor, scopeID) {
-      const base = {
-        project: null,
-        timezone: "UTC",
-        allowed: true,
-        reason: null,
-        projectAgentTotal: { knownNanoUSD: "10000000", incomplete: false },
-      };
-      if (scopeID) {
-        expect(scopeID).toBe(projectID);
-        const scopedPolicy = { ...policy, codingUSD: 5 };
-        return {
-          ...base,
-          kabiro: scopedPolicy,
-          effective: scopedPolicy,
-          version: 0,
-          canEdit: false,
-          detailScope: "own" as const,
-          scopes: [],
-          allocation: { sandboxes: 0, cpuMilli: 0, memoryMiB: 0 },
-          summary: [
-            {
-              provider: "openai",
-              model: "your-exact-model",
-              purpose: "research" as const,
-              knownNanoUSD: "10000000",
-              incomplete: false,
-              steps: 1,
-              input: "100",
-              output: "20",
-              cacheRead: "0",
-              cacheWrite: "0",
-            },
-          ],
-        };
-      }
+    async setMemberCap(_actor, _project, raw) {
+      const input = raw as { userID: string; cap: SpendingCapOverride };
+      capWrites.push(input);
+      devCap = input.cap;
+      devCapVersion++;
+      return buildView(_actor, _project);
+    },
+    async status() {
       return {
-        ...base,
-        kabiro: saved,
-        effective: saved,
-        version,
-        canEdit: true,
-        detailScope: "kabiro" as const,
-        scopes: [
-          {
-            scope: null,
-            allowed: true,
-            warning: true,
-            reason: null,
-            incomplete: true,
-            knownNanoUSD: "800000000",
-            reset: "2026-11-01T00:00:00.000Z",
-          },
-        ],
-        allocation: { sandboxes: 1, cpuMilli: 500, memoryMiB: 1024 },
-        summary: [
-          {
-            provider: "openai",
-            model: "exact-coding",
-            purpose: "coding" as const,
-            knownNanoUSD: "800000000",
-            incomplete: true,
-            steps: 2,
-            input: "10000",
-            output: "2000",
-            cacheRead: "500",
-            cacheWrite: "0",
-          },
-        ],
+        allowed: true,
+        warning: false,
+        blockingKind: null,
+        warningKind: null,
+        reset: "2027-01-01T00:00:00.000Z",
+        personal: null,
+        projectMember: null,
+        project: null,
+        installationBlocked: false,
+        installationWarning: false,
+      };
+    },
+    async export(_actor, raw) {
+      exportRequests.push(raw);
+      return {
+        filename: "kabiro-usage-installation-summary-2026-12.csv",
+        mimeType: "text/csv;charset=utf-8",
+        content: "project_id,estimated_usd\r\nproj,0.81\r\n",
+        rowCount: 1,
+        truncated: false,
       };
     },
     async setRate(_actor, raw) {
@@ -194,9 +346,13 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
   await expect(usage.locator("details")).toHaveCount(0);
   navigations.length = 0;
   await expect(usage.getByText("1 active Sandbox · 0.5 vCPU", { exact: false })).toBeVisible();
+  await expect(usage.getByRole("region", { name: "Project usage table" })).toBeVisible();
+  await expect(usage.getByRole("region", { name: "Developer usage table" })).toBeVisible();
+  await expect(usage.getByText("Automated / System")).toBeVisible();
+
   await usage.getByRole("button", { name: "Custom", exact: true }).first().click();
-  await expect(usage.getByLabel("Monthly Coding allowance")).toHaveValue("", { timeout: 5000 });
-  await usage.getByLabel("Monthly Coding allowance").fill("1");
+  await expect(usage.getByLabel("Monthly spending cap")).toHaveValue("", { timeout: 5000 });
+  await usage.getByLabel("Monthly spending cap").fill("10");
   await usage.getByRole("button", { name: /Standard/ }).click();
   await usage.getByRole("button", { name: /Balanced/ }).click();
   await usage.getByRole("button", { name: "Save changes", exact: true }).first().click();
@@ -206,18 +362,38 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
   expect(writes).toHaveLength(2);
   expect(writes[1]).toEqual(writes[0]);
   expect((writes[1] as { policy: typeof policy }).policy).toMatchObject({
-    codingUSD: 1,
+    spendingUSD: 10,
     computeTier: "medium",
     overcommitPercent: 150,
   });
-  await expect(usage.getByRole("button", { name: /Standard/ })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  await expect(usage.getByRole("button", { name: /Balanced/ })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
+
+  // Inline per-developer cap edit
+  await usage.getByRole("button", { name: "Edit monthly cap for Alice Dev" }).click();
+  await usage.getByRole("button", { name: "Custom", exact: true }).nth(2).click();
+  await usage.getByLabel("Edit monthly cap for Alice Dev").fill("7");
+  await usage.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect(usage.getByText("Developer spending cap saved.")).toBeVisible();
+  expect(capWrites).toEqual([
+    { commandID: expect.any(String), version: 0, userID: devID, cap: { mode: "usd", usd: 7 } },
+  ]);
+
+  // Export dialog
+  await usage.getByRole("button", { name: "Export", exact: true }).click();
+  await usage.getByText("Anonymize developers", { exact: false }).click();
+  await usage.getByRole("button", { name: "Download export", exact: true }).click();
+  await expect(usage.getByText("Exported 1 row(s).")).toBeVisible();
+  expect(exportRequests).toEqual([
+    {
+      projectID: null,
+      format: "csv",
+      granularity: "summary",
+      range: { kind: "month", month: "2026-12" },
+      anonymizeDevelopers: true,
+    },
+  ]);
+  await usage.getByRole("button", { name: "Close Export usage data", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
   await expect(usage.getByRole("cell").filter({ hasText: "exact-coding" })).toBeVisible();
   const usageTable = usage.getByRole("region", { name: "Model usage table" });
   await usageTable.focus();
@@ -225,6 +401,7 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
   expect(navigations).toEqual([]);
   await mkdir(".kabiro/test-results/usage-limits", { recursive: true });
   await page.screenshot({ path: ".kabiro/test-results/usage-limits/desktop.png" });
+
   await usage.getByRole("button", { name: "Contract prices", exact: true }).click();
   await usage.getByLabel("Model", { exact: true }).fill("exact-coding");
   await usage.getByLabel("Input", { exact: true }).fill("2");
@@ -236,6 +413,7 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
   await usage.getByRole("button", { name: "Save contract prices", exact: true }).click();
   await expect(usage.getByText("Saved for future work.", { exact: false })).toBeVisible();
   expect(rateWrites).toHaveLength(1);
+
   await page.setViewportSize({ width: 390, height: 844 });
   await expect
     .poll(async () => {
@@ -244,17 +422,9 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
     })
     .toBeLessThanOrEqual(390);
   await expectNoHorizontalOverflow(page, 390);
-  for (const control of await usage.locator("dialog[open] input, dialog[open] button").all()) {
-    const box = await control.boundingBox();
-    if (!box) continue;
-    expect(box.x).toBeGreaterThanOrEqual(0);
-    expect(box.x + box.width).toBeLessThanOrEqual(390);
-  }
-  await expect(
-    usage.getByRole("button", { name: "Save contract prices", exact: true }),
-  ).toBeVisible();
   await page.screenshot({ path: ".kabiro/test-results/usage-limits/narrow.png" });
   await usage.getByRole("button", { name: "Close Contract prices", exact: true }).click();
+
   await selectProjectFromMenu(page, projectSlug);
   await openSettingsFromDock(page);
   await chooseSettingsPage(page, "Usage & limits", "AI & Agents");

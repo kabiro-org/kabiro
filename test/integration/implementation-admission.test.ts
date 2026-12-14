@@ -12,6 +12,8 @@ import { envForgejoClient } from "../fixtures/forge";
 import {
   type SqlExecutor,
   seedProjectGraph,
+  signInCookie,
+  withEnv,
   withMockHttpServer,
   withOwnedResource,
 } from "../fixtures/integration-helpers";
@@ -19,19 +21,6 @@ import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeInstallationFixture } from "../fixtures/native-project";
 import { callKabiroFunction } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
-
-async function withEnv<T>(overrides: Record<string, string>, run: () => Promise<T>): Promise<T> {
-  const previous = Object.keys(overrides).map((k) => [k, process.env[k]] as const);
-  Object.assign(process.env, overrides);
-  try {
-    return await run();
-  } finally {
-    for (const [k, v] of previous) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
-}
 
 async function seedCommissionTicket(
   sql: SqlExecutor,
@@ -501,19 +490,11 @@ describe("implementation options", () => {
                     await database.client`INSERT INTO auth.account(id,account_id,provider_id,user_id,password)
                       SELECT ${crypto.randomUUID()},${seeded.userId},'credential',${seeded.userId},password
                       FROM auth.account WHERE user_id='01994a7d-0000-7000-8000-000000000001' AND provider_id='credential'`;
-                    const login = await fetch(`${proc.base}/api/auth/sign-in/email`, {
-                      method: "POST",
-                      headers: { origin: proc.base, "content-type": "application/json" },
-                      body: JSON.stringify({
-                        email: seeded.email,
-                        password: "owned-process-password-not-a-secret",
-                      }),
-                    });
-                    expect(login.status).toBe(200);
-                    const cookie = login.headers
-                      .getSetCookie()
-                      .map((value) => value.split(";")[0])
-                      .join("; ");
+                    const cookie = await signInCookie(
+                      proc.base,
+                      seeded.email,
+                      "owned-process-password-not-a-secret",
+                    );
                     return {
                       userID: seeded.userId,
                       projectID: seeded.projectId,

@@ -229,15 +229,15 @@ func TestActorCheckoutRequiresItsNativeControllerIdentity(t *testing.T) {
 	repo, rev := initTestRepo(t, "source", "initial")
 	ctx := context.Background()
 	intent := Initialization{WorkspaceID: "owned-workspace", ProjectID: "owned-project", Revision: rev, RepositoryURL: "file://" + repo, OriginURL: "https://kabiro.example/owned.git", Branch: "main"}
-	testutil.Must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), nil))
+	testutil.Must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid()))
 	source := filepath.Join(parent, "project", "source")
 	testutil.Must(t, os.WriteFile(source, []byte("dirty private Source"), 0600))
-	testutil.Must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), nil))
+	testutil.Must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid()))
 	c, _ := os.ReadFile(source)
-	testutil.Check(t, string(c) == "dirty private Source" && InitializeActor(ctx, parent, intent, nil) != nil, "native recovery overwrote Source or accepted arbitrary parent")
+	testutil.Check(t, string(c) == "dirty private Source" && InitializeActor(ctx, parent, intent) != nil, "native recovery overwrote Source or accepted arbitrary parent")
 }
 
-func TestSourceInitializationVerifyFailureIsAtomicAndPublishedMarkerRefusesLoss(t *testing.T) {
+func TestSourceInitializationPublishedMarkerRefusesLoss(t *testing.T) {
 	parent := t.TempDir()
 	repo, rev := initTestRepo(t, "source.txt", "verified-content")
 	ctx := context.Background()
@@ -246,30 +246,13 @@ func TestSourceInitializationVerifyFailureIsAtomicAndPublishedMarkerRefusesLoss(
 		RepositoryURL: "file://" + repo, OriginURL: "https://kabiro.example/atomic.git",
 	}
 	staging := filepath.Join(parent, ".kabiro-source-init-"+intent.WorkspaceID)
-	testutil.Must(t, os.Mkdir(staging, 0700))
-	testutil.Must(t, os.WriteFile(filepath.Join(staging, "identity.json"),
-		[]byte(fmt.Sprintf(`{"workspaceId":%q,"projectId":%q,"revision":%q,"originUrl":%q}`, intent.WorkspaceID, intent.ProjectID, intent.Revision, intent.OriginURL)), 0600))
-
-	verifyCalls, verifyErr := 0, errors.New("imported Project ActorTemplate differs from admitted configuration")
-	err := initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), func(checkoutDir string) error {
-		verifyCalls++
-		content, rErr := os.ReadFile(filepath.Join(checkoutDir, "source.txt"))
-		testutil.Check(t, rErr == nil && string(content) == "verified-content", "verify did not see staged checkout")
-		return verifyErr
-	})
+	testutil.Must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid()))
 	_, canonicalErr := os.Lstat(filepath.Join(parent, "project"))
 	_, publishedErr := os.Lstat(filepath.Join(staging, "published"))
-	testutil.Check(t, errors.Is(err, verifyErr) && verifyCalls == 1 && os.IsNotExist(canonicalErr) && os.IsNotExist(publishedErr), "failed verify published canonical checkout or marker", err)
-
-	testutil.Must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), func(string) error { verifyCalls++; return nil }))
-	_, canonicalErr = os.Lstat(filepath.Join(parent, "project"))
-	_, publishedErr = os.Lstat(filepath.Join(staging, "published"))
-	testutil.Check(t, verifyCalls == 2 && canonicalErr == nil && publishedErr == nil, "retry skipped verification or missed published marker")
-
-	testutil.Must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), func(string) error { t.Fatal("warm restart re-verified already published checkout"); return nil }))
+	testutil.Check(t, canonicalErr == nil && publishedErr == nil, "missed canonical checkout or published marker")
 
 	testutil.Must(t, os.RemoveAll(filepath.Join(parent, "project")))
-	err = initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), nil)
+	err := initialize(ctx, parent, intent, os.Geteuid(), os.Getegid())
 	testutil.Check(t, err != nil && strings.Contains(err.Error(), "original Actor Source is missing"), "reinitialized over deleted published checkout", err)
 }
 
@@ -494,7 +477,7 @@ func TestSourceInitializationCloneDepthAndFallbackCheckout(t *testing.T) {
 				RepositoryURL: "file://" + repo, OriginURL: "https://forge.kabiro.invalid/history.git",
 				Branch: tc.branch, Shallow: tc.shallow,
 			}
-			testutil.Must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), nil))
+			testutil.Must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid()))
 			canonical := filepath.Join(parent, "project")
 			content, rErr := os.ReadFile(filepath.Join(canonical, "source.txt"))
 			head, hErr := initGit(ctx, canonical, "rev-parse", "HEAD")
@@ -529,7 +512,7 @@ func TestReconcileForkedCheckoutAndUpdateCheckout(t *testing.T) {
 		uid, gid = 1000, 1000
 	}
 	initIntent := Initialization{WorkspaceID: "ws-base", ProjectID: "proj-fork", Revision: rev1, RepositoryURL: "file://" + repo, OriginURL: "https://forge.kabiro.invalid/proj-fork.git"}
-	testutil.Must(t, initialize(ctx, parent, initIntent, uid, gid, nil))
+	testutil.Must(t, initialize(ctx, parent, initIntent, uid, gid))
 	checkout := filepath.Join(parent, "project")
 	chownTree(t, repo, 1000, 1000)
 
@@ -559,18 +542,13 @@ func TestReconcileForkedCheckoutAndUpdateCheckout(t *testing.T) {
 	}
 	chownTree(t, checkout, 1000, 1000)
 
-	verifyCalled := false
 	forkIntent := Initialization{WorkspaceID: "ws-forked", ProjectID: "proj-fork", Revision: rev3, RepositoryURL: "file://" + repo, OriginURL: "https://forge.kabiro.invalid/proj-fork.git", Branch: "feature/fork"}
-	testutil.Must(t, ReconcileForkedCheckout(ctx, checkout, forkIntent, func(dir string) error {
-		verifyCalled = true
-		testutil.Check(t, dir == checkout, "verify received wrong checkout dir", dir)
-		return nil
-	}))
+	testutil.Must(t, ReconcileForkedCheckout(ctx, checkout, forkIntent))
 	branch, bErr := initGit(ctx, checkout, "symbolic-ref", "--short", "HEAD")
 	head, hErr := initGit(ctx, checkout, "rev-parse", "HEAD")
 	origin, oErr = initGit(ctx, checkout, "remote", "get-url", "origin")
 	cached, cErr = os.ReadFile(cacheFile)
-	testutil.Check(t, verifyCalled && bErr == nil && branch == "feature/fork" && hErr == nil && head == rev3 && oErr == nil && origin == forkIntent.OriginURL && cErr == nil && string(cached) == "keep-me", "fork reconcile mismatch")
+	testutil.Check(t, bErr == nil && branch == "feature/fork" && hErr == nil && head == rev3 && oErr == nil && origin == forkIntent.OriginURL && cErr == nil && string(cached) == "keep-me", "fork reconcile mismatch")
 	for _, removed := range append([]string{untrackedFile, untrackedDir}, dbFiles...) {
 		_, err = os.Stat(removed)
 		testutil.Check(t, os.IsNotExist(err), "fork reconcile left file behind", removed)
@@ -581,5 +559,5 @@ func TestReconcileForkedCheckoutAndUpdateCheckout(t *testing.T) {
 
 	badProject := forkIntent
 	badProject.ProjectID = "other-project"
-	testutil.Check(t, ReconcileForkedCheckout(ctx, checkout, badProject, nil) != nil, "fork reconcile adopted wrong project")
+	testutil.Check(t, ReconcileForkedCheckout(ctx, checkout, badProject) != nil, "fork reconcile adopted wrong project")
 }

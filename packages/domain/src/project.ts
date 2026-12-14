@@ -55,7 +55,7 @@ export function createRegisterProjectInput(localRepositoryOrigin?: string) {
   });
 }
 
-export const registerProjectInput = createRegisterProjectInput();
+const registerProjectInput = createRegisterProjectInput();
 
 export type RegisterProjectInput = z.infer<typeof registerProjectInput>;
 
@@ -349,7 +349,7 @@ const isCleanHttpsUrl = (url: URL, raw: string) =>
 export const isStarterProjectKind = (kind: string | null | undefined): kind is "starter" =>
   kind === "starter";
 
-export const projectSetupFields = z.strictObject({
+const projectSetupFields = z.strictObject({
   name: trimmedOpt(200),
   slug: trimmedOpt(63).refine((value) => !value || /^[a-z][a-z0-9-]{1,62}$/.test(value)),
   kind: z.enum(["starter", "import"]),

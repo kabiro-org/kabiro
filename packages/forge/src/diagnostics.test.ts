@@ -13,8 +13,7 @@ type BKey =
   | "extraJobs"
   | "noSteps"
   | "nextPage"
-  | "changedAttempt"
-  | "lateAttempt";
+  | "changedAttempt";
 type Opts = Partial<Record<"status" | "jobStatus" | "log", string>> &
   Partial<Record<BKey, boolean>> & {
     step?: number;
@@ -23,7 +22,6 @@ type Opts = Partial<Record<"status" | "jobStatus" | "log", string>> &
 
 function fx(o: Opts = {}) {
   const calls: string[] = [];
-  let lists = 0;
   const js = o.jobStatus ?? "failure";
   const job = {
     id: 8,
@@ -57,10 +55,9 @@ function fx(o: Opts = {}) {
         });
       }
       if (p.endsWith("/runs/7/jobs")) {
-        lists++;
         const body = o.extraJobs
           ? Array.from({ length: 9 }, (_, i) => ({ ...job, id: i + 8 }))
-          : [{ ...job, ...(o.lateAttempt && lists > 1 ? { attempt: 3 } : {}) }];
+          : [{ ...job }];
         const headers: Record<string, string> = o.nextPage
           ? { link: '<https://forge.invalid/next>; rel="next"' }
           : {};
@@ -127,10 +124,9 @@ test("receipts, diagnosis, log paging, sanitization, and streamed diagnostic out
     "passed" in rec,
   ]).toEqual([2, false, false]);
 
-  const flags =
-    "wrongCommit wrongJob noSteps extraJobs nextPage pending changedAttempt lateAttempt".split(
-      " ",
-    ) as BKey[];
+  const flags = "wrongCommit wrongJob noSteps extraJobs nextPage pending changedAttempt".split(
+    " ",
+  ) as BKey[];
   for (const o of [
     ...flags.map((k) => ({ [k]: true })),
     { status: "success", jobStatus: "failure" },

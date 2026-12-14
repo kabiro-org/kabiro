@@ -39,6 +39,8 @@ export function createBridgeSession(initialPage: string) {
   };
 
   const currentToken = () => (state.phase.kind === "disconnected" ? "" : state.phase.token);
+  const strMax = (value: unknown, max: number): value is string =>
+    typeof value === "string" && value.length <= max;
 
   return {
     phase: () => state.phase,
@@ -86,39 +88,26 @@ export function createBridgeSession(initialPage: string) {
       if (!raw || typeof raw !== "object") return false;
       const theme = raw as Record<string, unknown>;
       const validColor = (value: unknown): value is string =>
-        typeof value === "string" && value.length <= 80 && CSS.supports("color", value);
+        strMax(value, 80) && CSS.supports("color", value);
       if (validColor(theme["accent"])) state.theme.accent = theme["accent"];
       if (validColor(theme["foreground"])) state.theme.foreground = theme["foreground"];
-      if (
-        typeof theme["fontFamily"] === "string" &&
-        theme["fontFamily"].length <= 256 &&
-        CSS.supports("font-family", theme["fontFamily"])
-      )
+      if (strMax(theme["fontFamily"], 256) && CSS.supports("font-family", theme["fontFamily"]))
         state.theme.fontFamily = theme["fontFamily"];
       if (typeof theme["fontSize"] === "string" && /^(?:1[0-9]|20)px$/.test(theme["fontSize"]))
         state.theme.fontSize = theme["fontSize"];
       return true;
     },
     setPins(raw: unknown[]) {
-      state.pins = raw
-        .slice(0, 100)
-        .filter((pin: unknown): pin is BridgePin =>
-          Boolean(
-            pin &&
-              typeof pin === "object" &&
-              "id" in pin &&
-              typeof pin.id === "string" &&
-              "selector" in pin &&
-              typeof pin.selector === "string" &&
-              pin.selector.length <= 1_000 &&
-              "label" in pin &&
-              typeof pin.label === "string" &&
-              pin.label.length <= 12 &&
-              "element" in pin &&
-              typeof pin.element === "string" &&
-              pin.element.length <= 1_000,
-          ),
+      state.pins = raw.slice(0, 100).filter((pin: unknown): pin is BridgePin => {
+        if (!pin || typeof pin !== "object") return false;
+        const p = pin as Record<string, unknown>;
+        return (
+          typeof p["id"] === "string" &&
+          strMax(p["selector"], 1_000) &&
+          strMax(p["label"], 12) &&
+          strMax(p["element"], 1_000)
         );
+      });
     },
     invalidate(nextPage: string) {
       state.documentId = crypto.randomUUID();
@@ -153,13 +142,16 @@ export function previewBridge(origin: string) {
 // Self-contained DOM overlay helper serialized into the isolated App origin bridge script.
 // Must not reference any outer module bindings.
 function createBridgeDom() {
-  const decoration = document.createElement("div");
+  const mkDiv = (styles?: Partial<CSSStyleDeclaration>) => {
+    const el = document.createElement("div");
+    if (styles) Object.assign(el.style, styles);
+    return el;
+  };
+  const decoration = mkDiv();
   decoration.dataset["kabiroReview"] = "";
   decoration.tabIndex = -1;
 
-  const outline = document.createElement("div");
-  outline.setAttribute("aria-hidden", "true");
-  Object.assign(outline.style, {
+  const outline = mkDiv({
     position: "fixed",
     pointerEvents: "none",
     border: "2px solid Highlight",
@@ -169,19 +161,19 @@ function createBridgeDom() {
     boxSizing: "border-box",
     borderRadius: "4px",
   });
+  outline.setAttribute("aria-hidden", "true");
 
-  const announcement = document.createElement("div");
-  announcement.setAttribute("role", "status");
-  announcement.setAttribute("aria-live", "polite");
-  Object.assign(announcement.style, {
+  const announcement = mkDiv({
     position: "fixed",
     width: "1px",
     height: "1px",
     overflow: "hidden",
     clipPath: "inset(50%)",
   });
+  announcement.setAttribute("role", "status");
+  announcement.setAttribute("aria-live", "polite");
 
-  const pinLayer = document.createElement("div");
+  const pinLayer = mkDiv();
   decoration.append(outline, announcement, pinLayer);
 
   function label(node: Element) {
@@ -218,25 +210,19 @@ function createBridgeDom() {
 
   function selector(node: Element) {
     const path: string[] = [];
-    for (
-      let current: Element | null = node;
-      current && path.length < 12;
-      current = current.parentElement
-    ) {
-      if (current === document.documentElement) {
+    for (let cur: Element | null = node; cur && path.length < 12; cur = cur.parentElement) {
+      if (cur === document.documentElement) {
         path.unshift("html");
         break;
       }
-      if (current.id && document.querySelectorAll(`#${CSS.escape(current.id)}`).length === 1) {
-        path.unshift(`#${CSS.escape(current.id)}`);
+      if (cur.id && document.querySelectorAll(`#${CSS.escape(cur.id)}`).length === 1) {
+        path.unshift(`#${CSS.escape(cur.id)}`);
         break;
       }
-      const siblings = current.parentElement
-        ? [...current.parentElement.children].filter((item) => item.tagName === current.tagName)
+      const siblings = cur.parentElement
+        ? [...cur.parentElement.children].filter((item) => item.tagName === cur.tagName)
         : [];
-      path.unshift(
-        `${current.tagName.toLowerCase()}:nth-of-type(${siblings.indexOf(current) + 1})`,
-      );
+      path.unshift(`${cur.tagName.toLowerCase()}:nth-of-type(${siblings.indexOf(cur) + 1})`);
     }
     const value = path.join(" > ");
     return value.length <= 1_000 ? value : undefined;
@@ -254,9 +240,7 @@ function createBridgeDom() {
     ensureAttached() {
       if (!decoration.isConnected) document.documentElement.append(decoration);
     },
-    focusDecoration() {
-      decoration.focus({ preventScroll: true });
-    },
+    focusDecoration: () => decoration.focus({ preventScroll: true }),
     announce(text: string) {
       announcement.textContent = text;
     },
@@ -277,26 +261,22 @@ function createBridgeDom() {
     hideOutline() {
       outline.style.display = "none";
     },
-    clearPins() {
-      pinLayer.replaceChildren();
-    },
-    findPinButton(feedbackId: unknown) {
-      return [...pinLayer.querySelectorAll("button")].find(
+    clearPins: () => pinLayer.replaceChildren(),
+    findPinButton: (feedbackId: unknown) =>
+      [...pinLayer.querySelectorAll("button")].find(
         (node) => node.dataset["feedbackId"] === feedbackId,
-      );
-    },
+      ),
     targets() {
       return [
         ...document.querySelectorAll(
           "h1,h2,h3,p,label,button,a,input,select,textarea,[role=button],[tabindex]",
         ),
       ]
-        .filter(
-          (node) =>
-            !decoration.contains(node) &&
-            node.getBoundingClientRect().width > 0 &&
-            node.getBoundingClientRect().height > 0,
-        )
+        .filter((node) => {
+          if (decoration.contains(node)) return false;
+          const r = node.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        })
         .slice(0, 2_000)
         .concat([...pinLayer.querySelectorAll("button")]);
     },
@@ -366,16 +346,16 @@ function installPreviewBridge(
       method: "POST",
       credentials: "same-origin",
       signal: AbortSignal.timeout(420_000),
-    }).catch(() => {});
+    }).catch(() => undefined);
   };
   const activity = (event: Event) => {
     if (event.isTrusted) reportUse();
   };
-  document.addEventListener("pointerdown", activity, { passive: true });
-  document.addEventListener("wheel", activity, { passive: true });
-  document.addEventListener("keydown", activity);
+  for (const name of ["pointerdown", "wheel", "keydown"] as const) {
+    document.addEventListener(name, activity, name === "keydown" ? undefined : { passive: true });
+  }
 
-  const reportLocation = () => {
+  const reportLocation = () =>
     parent.postMessage(
       {
         type: "kabiro-preview-location",
@@ -383,28 +363,24 @@ function installPreviewBridge(
       },
       kabiroOrigin,
     );
-  };
 
   if (typeof history !== "undefined") {
-    const wrapHistory = (method: "pushState" | "replaceState") => {
+    for (const method of ["pushState", "replaceState"] as const) {
       const original = history[method];
-      if (typeof original !== "function") return;
+      if (typeof original !== "function") continue;
       history[method] = function (this: History, ...args: Parameters<History["pushState"]>) {
         const result = original.apply(this, args);
         reportLocation();
         return result;
       };
-    };
-    wrapHistory("pushState");
-    wrapHistory("replaceState");
+    }
   }
 
-  const send = (data: Record<string, unknown>) => {
+  const send = (data: Record<string, unknown>) =>
     parent.postMessage(
       { ...data, token: session.token(), documentId: session.documentId() },
       kabiroOrigin,
     );
-  };
 
   function invalidate() {
     dom.hideOutline();
@@ -414,14 +390,8 @@ function installPreviewBridge(
   }
 
   function drawPins() {
-    if (!session.isActive()) {
-      dom.clearPins();
-      return;
-    }
-    if (location.pathname !== session.page()) {
-      invalidate();
-      return;
-    }
+    if (!session.isActive()) return dom.clearPins();
+    if (location.pathname !== session.page()) return invalidate();
     dom.drawPins(session.pins(), session.theme(), (feedbackId) =>
       send({ type: "kabiro-review-open-feedback", feedbackId }),
     );
@@ -436,11 +406,10 @@ function installPreviewBridge(
     session.choose(node, selectionId);
     dom.showOutline(node);
     dom.announce("");
-    const page = location.pathname;
     send({
       type: "kabiro-review-selection",
       selectionId,
-      page,
+      page: location.pathname,
       element: dom.label(node),
       selector: dom.selector(node),
       region: {
@@ -453,12 +422,11 @@ function installPreviewBridge(
   }
 
   function handleNavigateMessage(data: { action?: unknown; path?: unknown }) {
-    const action = data.action;
-    if (action === "back") history.back();
-    else if (action === "forward") history.forward();
-    else if (action === "reload") location.reload();
+    if (data.action === "back") history.back();
+    else if (data.action === "forward") history.forward();
+    else if (data.action === "reload") location.reload();
     else if (
-      action === "goto" &&
+      data.action === "goto" &&
       typeof data.path === "string" &&
       data.path.startsWith("/") &&
       !data.path.startsWith("//")
@@ -500,15 +468,13 @@ function installPreviewBridge(
         session.focusElement(button);
         button.focus({ preventScroll: true });
       }
-      return;
-    }
-    if (data.type === "kabiro-review-pins") {
+    } else if (data.type === "kabiro-review-pins") {
       if (!session.matchesParent(data.token, data.documentId) || !Array.isArray(data.pins)) return;
       session.setPins(data.pins);
       drawPins();
-      return;
+    } else if (data.type === "kabiro-review-select") {
+      handleSelectMessage(data);
     }
-    if (data.type === "kabiro-review-select") handleSelectMessage(data);
   }
 
   window.addEventListener("message", (event) => {
@@ -516,14 +482,11 @@ function installPreviewBridge(
     if (event.isTrusted && event.data?.type === "kabiro-runtime-use") {
       reportUse();
       reportLocation();
-      return;
-    }
-    if (event.isTrusted && event.data?.type === "kabiro-preview-navigate") {
+    } else if (event.isTrusted && event.data?.type === "kabiro-preview-navigate") {
       handleNavigateMessage(event.data);
-      return;
+    } else if (typeof event.data?.token === "string") {
+      handleReviewMessage(event.data);
     }
-    if (typeof event.data?.token !== "string") return;
-    handleReviewMessage(event.data);
   });
 
   window.addEventListener(
@@ -565,13 +528,6 @@ function installPreviewBridge(
     dom.announce(dom.label(next));
   }
 
-  function activateSelectedElement() {
-    const current = session.selectedElement();
-    if (!current) return;
-    if (dom.isPinButton(current)) current.click();
-    else choose(current);
-  }
-
   window.addEventListener(
     "keydown",
     (event) => {
@@ -586,8 +542,14 @@ function installPreviewBridge(
         return;
       }
       if (!session.isWaiting()) return;
-      if (event.key === "Tab") stepFocusTarget(event.shiftKey);
-      else if (event.key === "Enter" || event.key === " ") activateSelectedElement();
+      if (event.key === "Tab") {
+        stepFocusTarget(event.shiftKey);
+      } else if (event.key === "Enter" || event.key === " ") {
+        const current = session.selectedElement();
+        if (!current) return;
+        if (dom.isPinButton(current)) current.click();
+        else choose(current);
+      }
     },
     true,
   );
@@ -598,18 +560,20 @@ function installPreviewBridge(
       if (current && session.isActive()) dom.showOutline(current);
       drawPins();
     });
-  window.addEventListener("scroll", reposition, true);
-  window.addEventListener("resize", reposition);
-  window.addEventListener("input", invalidate, true);
-  window.addEventListener("change", invalidate, true);
   const onRouteChange = () => {
     invalidate();
     reportLocation();
   };
+  window.addEventListener("scroll", reposition, true);
+  window.addEventListener("resize", reposition);
+  window.addEventListener("input", invalidate, true);
+  window.addEventListener("change", invalidate, true);
   window.addEventListener("popstate", onRouteChange);
   window.addEventListener("hashchange", onRouteChange);
-  const navigation = (window as unknown as { navigation?: EventTarget }).navigation;
-  navigation?.addEventListener("currententrychange", onRouteChange);
+  (window as unknown as { navigation?: EventTarget }).navigation?.addEventListener(
+    "currententrychange",
+    onRouteChange,
+  );
 
   new MutationObserver((records) => {
     if (

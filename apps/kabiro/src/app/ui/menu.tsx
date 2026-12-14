@@ -146,46 +146,46 @@ export function ContextMenuPopover(props: {
           >
             <For each={current.items} keyed={(item) => item.id}>
               {(item) => {
-                const currentItem = () => item();
+                const actionItem = () => {
+                  const currentItem = item();
+                  return currentItem.kind === "action" ? currentItem : undefined;
+                };
                 return (
                   <Show
-                    when={currentItem().kind === "action"}
+                    when={actionItem()}
                     fallback={<MenuSeparator class="kabiro-context-separator" />}
                   >
-                    {(() => {
-                      const action = currentItem() as Extract<ContextMenuItem, { kind: "action" }>;
-                      return (
-                        <MenuItem
-                          value={action.id}
-                          class="kabiro-context-item px-2 pointer-coarse:min-h-9"
-                          data-danger={action.danger ? "true" : undefined}
-                          destructive={Boolean(action.danger)}
-                          disabled={Boolean(action.disabled)}
-                          onSelect={() => {
-                            props.onClose();
-                            action.onSelect();
-                          }}
-                        >
-                          <Show when={action.icon}>
-                            {(icon) => (
-                              <MenuItemIcon class="kabiro-context-icon inline-grid size-3.5 flex-none place-items-center text-ink-muted group-data-[highlighted]:text-inherit group-focus-visible:text-inherit [&_svg]:size-3.5">
-                                <Icon name={icon()} />
-                              </MenuItemIcon>
-                            )}
-                          </Show>
-                          <span class="kabiro-context-label min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
-                            {action.label}
-                          </span>
-                          <Show when={action.shortcut}>
-                            {(shortcut) => (
-                              <kbd class="kabiro-context-shortcut flex-none font-mono text-[11px] font-medium leading-none text-ink-faint">
-                                {shortcut()}
-                              </kbd>
-                            )}
-                          </Show>
-                        </MenuItem>
-                      );
-                    })()}
+                    {(action) => (
+                      <MenuItem
+                        value={action().id}
+                        class="kabiro-context-item px-2 pointer-coarse:min-h-9"
+                        data-danger={action().danger ? "true" : undefined}
+                        destructive={Boolean(action().danger)}
+                        disabled={Boolean(action().disabled)}
+                        onSelect={() => {
+                          props.onClose();
+                          action().onSelect();
+                        }}
+                      >
+                        <Show when={action().icon}>
+                          {(icon) => (
+                            <MenuItemIcon class="kabiro-context-icon inline-grid size-3.5 flex-none place-items-center text-ink-muted group-data-[highlighted]:text-inherit group-focus-visible:text-inherit [&_svg]:size-3.5">
+                              <Icon name={icon()} />
+                            </MenuItemIcon>
+                          )}
+                        </Show>
+                        <span class="kabiro-context-label min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
+                          {action().label}
+                        </span>
+                        <Show when={action().shortcut}>
+                          {(shortcut) => (
+                            <kbd class="kabiro-context-shortcut flex-none font-mono text-[11px] font-medium leading-none text-ink-faint">
+                              {shortcut()}
+                            </kbd>
+                          )}
+                        </Show>
+                      </MenuItem>
+                    )}
                   </Show>
                 );
               }}

@@ -8,6 +8,7 @@ import {
 import { createInvalidatedRead } from "./invalidated-read";
 import { matchesSource, nextReconnectDelayMs, type ReadScope } from "./reads";
 
+const uid = () => crypto.randomUUID();
 const makeAuthority = (
   projects: ReadonlyArray<readonly [string, "developer" | "product-contributor"]> = [],
   opts: { active?: boolean; systemManager?: boolean } = {},
@@ -150,9 +151,25 @@ function createHubHarness(
     return unsub;
   };
 
+  const emit = (payload: unknown) => onNotify?.(JSON.stringify(payload));
+  const emitEvent = (projectId: string, scope: string, resourceId: string, audience = "shared") =>
+    emit({ projectId, scope, resourceId, audience });
+  const sendEvent = async (
+    projectId: string,
+    scope: string,
+    resourceId: string,
+    audience = "shared",
+    ms = 10,
+  ) => {
+    emitEvent(projectId, scope, resourceId, audience);
+    await Bun.sleep(ms);
+  };
+
   return {
     hub,
-    emit: (payload: unknown) => onNotify?.(JSON.stringify(payload)),
+    emit,
+    emitEvent,
+    sendEvent,
     reconnect: () => onListen?.(),
     openStream,
     subscribe,
@@ -217,6 +234,12 @@ class FakeEventSource {
   close() { this.closed = true; this.readyState = FakeEventSource.CLOSED; }
 }
 globalThis.EventSource = FakeEventSource;
+const mountReadProvider = (Provider, props) =>
+  createRoot((end) => {
+    const provided = Provider(props);
+    createRenderEffect(() => (typeof provided === "function" ? provided() : provided), () => {});
+    return end;
+  });
 `;
 
 test("invalidated-read coalesces in-flight refreshes, respects visibility, reports failures once, and aborts on stop", async () => {
@@ -297,9 +320,14 @@ test("invalidated-read coalesces in-flight refreshes, respects visibility, repor
 });
 
 test("read invalidation hub delivers user-targeted events in O(1) without checking other users", async () => {
-  const [userA, userB, userC, projectA, projectB, ticketId] = Array.from({ length: 6 }, () =>
-    crypto.randomUUID(),
-  ) as [string, string, string, string, string, string];
+  const [userA, userB, userC, projectA, projectB, ticketId] = [
+    uid(),
+    uid(),
+    uid(),
+    uid(),
+    uid(),
+    uid(),
+  ];
   const authA = createTrackedAuthority({ projects: new Map([[projectA, "developer"]]) });
   const authB = createTrackedAuthority({ projects: new Map([[projectB, "developer"]]) });
   const authC = createTrackedAuthority({ projects: new Map([[projectA, "developer"]]) });
@@ -333,13 +361,9 @@ test("read invalidation hub delivers user-targeted events in O(1) without checki
     authC.reset();
     loadCalls.length = 0;
 
-    h.emit({ projectId: projectA, scope: "inbox", resourceId: ticketId, audience: userA });
-    await Bun.sleep(10);
+    await h.sendEvent(projectA, "inbox", ticketId, userA);
     expect(eventsA).toEqual([{ projectId: projectA, scope: "inbox", resourceId: ticketId }]);
-    expect(eventsB).toEqual([]);
-    expect(eventsC).toEqual([]);
-    expect(authB.checks).toBe(0);
-    expect(authC.checks).toBe(0);
+    expect([eventsB, eventsC, authB.checks, authC.checks]).toEqual([[], [], 0, 0]);
 
     // After PG LISTEN reconnect clears authority cache, user-targeted delivery only reloads target user.
     h.reconnect();
@@ -347,29 +371,26 @@ test("read invalidation hub delivers user-targeted events in O(1) without checki
     expect(resyncsA).toBe(1);
     loadCalls.length = 0;
 
-    h.emit({ projectId: projectA, scope: "conversation", resourceId: projectA, audience: userA });
-    await Bun.sleep(10);
+    await h.sendEvent(projectA, "conversation", projectA, userA);
     expect(loadCalls).toEqual([userA]);
     expect(eventsA).toHaveLength(2);
-    expect(eventsB).toEqual([]);
-    expect(eventsC).toEqual([]);
+    expect([eventsB, eventsC]).toEqual([[], []]);
   } finally {
     await h.close();
   }
 });
 
 test("read invalidation hub routes project-scoped notifications via project and system-manager indexes", async () => {
-  const [memberA, contributorA, outsiderB, sysAdmin, adminMember, projectA, projectB, ticketId] =
-    Array.from({ length: 8 }, () => crypto.randomUUID()) as [
-      string,
-      string,
-      string,
-      string,
-      string,
-      string,
-      string,
-      string,
-    ];
+  const [memberA, contributorA, outsiderB, sysAdmin, adminMember, projectA, projectB, ticketId] = [
+    uid(),
+    uid(),
+    uid(),
+    uid(),
+    uid(),
+    uid(),
+    uid(),
+    uid(),
+  ];
   let outsiderTracked = createTrackedAuthority({ projects: new Map([[projectB, "developer"]]) });
   const authorities = new Map<string, () => UserAuthority>([
     [memberA, () => makeAuthority([[projectA, "developer"]])],
@@ -391,6 +412,12 @@ test("read invalidation hub routes project-scoped notifications via project and 
     sysAdmin: [] as ReadInvalidationEvent[],
     adminMember: [] as ReadInvalidationEvent[],
   };
+  const counts = () => [
+    buckets.member.length,
+    buckets.contributor.length,
+    buckets.sysAdmin.length,
+    buckets.adminMember.length,
+  ];
   try {
     await Promise.all([
       h.subscribe(memberA, (e) => buckets.member.push(e)),
@@ -402,27 +429,14 @@ test("read invalidation hub routes project-scoped notifications via project and 
     outsiderTracked.reset();
 
     // Shared projectA event reaches projectA members and system managers once; outsiderB is never checked.
-    h.emit({ projectId: projectA, scope: "ticket", resourceId: ticketId, audience: "shared" });
-    await Bun.sleep(10);
-    expect(buckets.member).toHaveLength(1);
-    expect(buckets.contributor).toHaveLength(1);
-    expect(buckets.sysAdmin).toHaveLength(1);
-    expect(buckets.adminMember).toHaveLength(1);
+    await h.sendEvent(projectA, "ticket", ticketId);
+    expect(counts()).toEqual([1, 1, 1, 1]);
     expect(buckets.outsider).toEqual([]);
     expect(outsiderTracked.checks).toBe(0);
 
     // Developer-only projectA event skips product-contributor and never touches outsiderB.
-    h.emit({
-      projectId: projectA,
-      scope: "conversation",
-      resourceId: ticketId,
-      audience: "developer",
-    });
-    await Bun.sleep(10);
-    expect(buckets.member).toHaveLength(2);
-    expect(buckets.contributor).toHaveLength(1);
-    expect(buckets.sysAdmin).toHaveLength(2);
-    expect(buckets.adminMember).toHaveLength(2);
+    await h.sendEvent(projectA, "conversation", ticketId, "developer");
+    expect(counts()).toEqual([2, 1, 2, 2]);
     expect(buckets.outsider).toEqual([]);
     expect(outsiderTracked.checks).toBe(0);
 
@@ -431,16 +445,14 @@ test("read invalidation hub routes project-scoped notifications via project and 
     h.emit({ kind: "auth", userId: outsiderB });
     await Bun.sleep(15);
 
-    h.emit({ projectId: projectA, scope: "lifecycle", resourceId: projectA, audience: "shared" });
-    await Bun.sleep(10);
+    await h.sendEvent(projectA, "lifecycle", projectA);
     expect(buckets.outsider).toEqual([
       { projectId: projectA, scope: "lifecycle", resourceId: projectA },
     ]);
 
     // Former projectB no longer visits outsiderB after re-index.
     outsiderTracked.reset();
-    h.emit({ projectId: projectB, scope: "ticket", resourceId: ticketId, audience: "shared" });
-    await Bun.sleep(10);
+    await h.sendEvent(projectB, "ticket", ticketId);
     expect(outsiderTracked.checks).toBe(0);
   } finally {
     await h.close();
@@ -448,18 +460,15 @@ test("read invalidation hub routes project-scoped notifications via project and 
 });
 
 test("read invalidation hub coalesces duplicate burst events per subscriber and flushes on close", async () => {
-  const [userA, projectA, ticket1, ticket2] = Array.from({ length: 4 }, () =>
-    crypto.randomUUID(),
-  ) as [string, string, string, string];
+  const [userA, projectA, ticket1, ticket2] = [uid(), uid(), uid(), uid()];
   const h = createHubHarness(() => makeAuthority([[projectA, "developer"]]), 25);
   const received: ReadInvalidationEvent[] = [];
   await h.subscribe(userA, (e) => received.push(e));
 
-  for (let i = 0; i < 4; i++)
-    h.emit({ projectId: projectA, scope: "ticket", resourceId: ticket1, audience: "shared" });
-  h.emit({ projectId: projectA, scope: "ticket", resourceId: ticket2, audience: "shared" });
-  h.emit({ projectId: projectA, scope: "lifecycle", resourceId: projectA, audience: "shared" });
-  h.emit({ projectId: projectA, scope: "lifecycle", resourceId: projectA, audience: "shared" });
+  for (let i = 0; i < 4; i++) h.emitEvent(projectA, "ticket", ticket1);
+  h.emitEvent(projectA, "ticket", ticket2);
+  h.emitEvent(projectA, "lifecycle", projectA);
+  h.emitEvent(projectA, "lifecycle", projectA);
 
   await Bun.sleep(45);
   expect(received).toEqual([
@@ -470,8 +479,8 @@ test("read invalidation hub coalesces duplicate burst events per subscriber and 
 
   // Pending coalesced events flush immediately on hub close.
   received.length = 0;
-  h.emit({ projectId: projectA, scope: "inbox", resourceId: ticket1, audience: userA });
-  h.emit({ projectId: projectA, scope: "inbox", resourceId: ticket1, audience: userA });
+  h.emitEvent(projectA, "inbox", ticket1, userA);
+  h.emitEvent(projectA, "inbox", ticket1, userA);
   await Bun.sleep(5);
   expect(received).toEqual([]);
   await h.hub.close();
@@ -480,9 +489,7 @@ test("read invalidation hub coalesces duplicate burst events per subscriber and 
 });
 
 test("read invalidation hub emits monotonic SSE id headers, replays missed authorized events, and resyncs stale Last-Event-ID clients", async () => {
-  const [userA, projectA, ticket1, ticket2] = Array.from({ length: 4 }, () =>
-    crypto.randomUUID(),
-  ) as [string, string, string, string];
+  const [userA, projectA, ticket1, ticket2] = [uid(), uid(), uid(), uid()];
   const h = createHubHarness(() => makeAuthority([[projectA, "developer"]]), 10);
   try {
     const reader1 = await h.openStream(userA);
@@ -491,9 +498,9 @@ test("read invalidation hub emits monotonic SSE id headers, replays missed autho
     expect(readyChunk).not.toContain("event: resync\n");
 
     // Emit duplicate + distinct notifications in one burst (seq 1, 2, 3).
-    h.emit({ projectId: projectA, scope: "ticket", resourceId: ticket1, audience: "shared" });
-    h.emit({ projectId: projectA, scope: "ticket", resourceId: ticket1, audience: "shared" });
-    h.emit({ projectId: projectA, scope: "review", resourceId: ticket2, audience: "shared" });
+    h.emitEvent(projectA, "ticket", ticket1);
+    h.emitEvent(projectA, "ticket", ticket1);
+    h.emitEvent(projectA, "review", ticket2);
 
     const frames = await readSseUntil(reader1, (buf) => buf.includes("id: 3\n"));
     expect(frames).toContain(
@@ -511,25 +518,20 @@ test("read invalidation hub emits monotonic SSE id headers, replays missed autho
       "event: ready\ndata: {}\n\n",
     );
 
-    // Stale Last-Event-ID behind current eventSeq=3 -> emits resync.
-    const staleReader = await h.openStream(userA, { "last-event-id": "2" });
-    const staleFrames = await readSseUntil(staleReader, (buf) => buf.includes("event: resync\n"));
-    expect(staleFrames).toBe(
-      'event: ready\ndata: {}\n\nid: 3\nevent: resync\ndata: {"reason":"connect"}\n\n',
-    );
-
-    // Last-Event-ID from a previous server instance -> emits resync without bumping seq for others.
-    const prevInstanceReader = await h.openStream(userA, { "last-event-id": "999" });
-    expect(await readSseUntil(prevInstanceReader, (buf) => buf.includes("event: resync\n"))).toBe(
-      'event: ready\ndata: {}\n\nid: 3\nevent: resync\ndata: {"reason":"connect"}\n\n',
-    );
+    // Stale Last-Event-ID behind current eventSeq=3 and prev-instance ID -> emits resync.
+    for (const id of ["2", "999"]) {
+      const reader = await h.openStream(userA, { "last-event-id": id });
+      expect(await readSseUntil(reader, (buf) => buf.includes("event: resync\n"))).toBe(
+        'event: ready\ndata: {}\n\nid: 3\nevent: resync\ndata: {"reason":"connect"}\n\n',
+      );
+    }
   } finally {
     await h.close();
   }
 });
 
 type ReconnectCtx = {
-  emit: (payload: unknown) => void;
+  emit: (projectId: string, scope: string, resourceId: string, audience?: string) => void;
   reconnect: () => void;
   userA: string;
   userB: string;
@@ -545,7 +547,7 @@ test.each<
   [
     "up-to-date reconnect emits nothing beyond ready",
     ({ emit, userA, projectA, res1 }) => {
-      emit({ projectId: projectA, scope: "ticket", resourceId: res1, audience: "shared" });
+      emit(projectA, "ticket", res1);
       return { userID: userA, lastEventId: "1" };
     },
     "none",
@@ -553,11 +555,11 @@ test.each<
   [
     "stale Last-Event-ID behind newer events emits resync",
     ({ emit, userA, userB, projectA, projectB, res1, res2 }) => {
-      emit({ projectId: projectA, scope: "ticket", resourceId: res1, audience: "shared" });
-      emit({ projectId: projectB, scope: "ticket", resourceId: res2, audience: "shared" });
-      emit({ projectId: projectA, scope: "conversation", resourceId: res2, audience: "developer" });
-      emit({ projectId: projectA, scope: "inbox", resourceId: res2, audience: userB });
-      emit({ projectId: projectA, scope: "review", resourceId: res2, audience: "shared" });
+      emit(projectA, "ticket", res1);
+      emit(projectB, "ticket", res2);
+      emit(projectA, "conversation", res2, "developer");
+      emit(projectA, "inbox", res2, userB);
+      emit(projectA, "review", res2);
       return { userID: userA, lastEventId: "1" };
     },
     "resync",
@@ -565,7 +567,7 @@ test.each<
   [
     "invalid non-numeric Last-Event-ID emits resync",
     ({ emit, userA, projectA, res1 }) => {
-      emit({ projectId: projectA, scope: "ticket", resourceId: res1, audience: "shared" });
+      emit(projectA, "ticket", res1);
       return { userID: userA, lastEventId: "not-a-number" };
     },
     "resync",
@@ -573,17 +575,15 @@ test.each<
   [
     "Last-Event-ID across PG LISTEN reconnect emits resync",
     ({ emit, reconnect, userA, projectA, res1 }) => {
-      emit({ projectId: projectA, scope: "ticket", resourceId: res1, audience: "shared" });
+      emit(projectA, "ticket", res1);
       reconnect();
-      emit({ projectId: projectA, scope: "review", resourceId: res1, audience: "shared" });
+      emit(projectA, "review", res1);
       return { userID: userA, lastEventId: "1" };
     },
     "resync",
   ],
 ])("read invalidation hub SSE reconnect: %s", async (_name, setup, expectedKind) => {
-  const [userA, userB, projectA, projectB, res1, res2] = Array.from({ length: 6 }, () =>
-    crypto.randomUUID(),
-  ) as [string, string, string, string, string, string];
+  const [userA, userB, projectA, projectB, res1, res2] = [uid(), uid(), uid(), uid(), uid(), uid()];
   const h = createHubHarness((userID) =>
     userID === userA
       ? makeAuthority([[projectA, "product-contributor"]])
@@ -592,7 +592,7 @@ test.each<
   try {
     await h.hub.start();
     const { userID, lastEventId } = setup({
-      emit: h.emit,
+      emit: h.emitEvent,
       reconnect: h.reconnect,
       userA,
       userB,
@@ -658,33 +658,23 @@ test("read invalidation hub supports planning & projects scopes, removed-member 
     );
 
     // 1. Shared planning event reaches member only, not removedUser.
-    h.emit({ projectId: projectA, scope: "planning", resourceId: boardId, audience: "shared" });
-    await Bun.sleep(10);
+    await h.sendEvent(projectA, "planning", boardId);
     expect(memberEvents).toEqual([{ projectId: projectA, scope: "planning", resourceId: boardId }]);
     expect(removedEvents).toEqual([]);
 
     // 2. Non-projects user-targeted event for a removed project is still denied.
-    h.emit({ projectId: projectA, scope: "planning", resourceId: boardId, audience: removedUser });
-    await Bun.sleep(10);
+    await h.sendEvent(projectA, "planning", boardId, removedUser);
     expect(removedEvents).toEqual([]);
 
     // 3. Projects user-targeted event delivers to removedUser even though they are no longer a member.
-    h.emit({ projectId: projectA, scope: "projects", resourceId: projectA, audience: removedUser });
-    await Bun.sleep(10);
+    await h.sendEvent(projectA, "projects", projectA, removedUser);
     expect(removedEvents).toEqual([
       { projectId: projectA, scope: "projects", resourceId: projectA },
     ]);
 
     // 4. System-scoped shared projects event reaches active subscribers.
-    h.emit({
-      projectId: SYSTEM_SCOPE_PROJECT_ID,
-      scope: "projects",
-      resourceId: projectA,
-      audience: "shared",
-    });
-    await Bun.sleep(10);
-    expect(memberEvents).toHaveLength(2);
-    expect(removedEvents).toHaveLength(2);
+    await h.sendEvent(SYSTEM_SCOPE_PROJECT_ID, "projects", projectA);
+    expect([memberEvents.length, removedEvents.length]).toEqual([2, 2]);
 
     // 5. Deactivating account cleanly closes active SSE stream and blocks further projects notifications.
     removedUserActive = false;
@@ -715,17 +705,14 @@ test("read invalidation hub supports planning & projects scopes, removed-member 
 const projectOne = "11111111-1111-4111-8111-111111111111";
 const projectTwo = "22222222-2222-4222-8222-222222222222";
 const resourceOne = "33333333-3333-4333-8333-333333333333";
-const projectsScope: ReadScope = {
-  projectId: SYSTEM_SCOPE_PROJECT_ID,
-  scope: "projects",
-  resourceId: SYSTEM_SCOPE_PROJECT_ID,
-};
-const planningScope: ReadScope = {
-  projectId: projectOne,
-  scope: "planning",
-  resourceId: resourceOne,
-};
-const sourcesScope: ReadScope = { projectId: projectOne, scope: "sources", resourceId: projectOne };
+const src = (projectId: string, scope: ReadScope["scope"], resourceId: string): ReadScope => ({
+  projectId,
+  scope,
+  resourceId,
+});
+const projectsScope = src(SYSTEM_SCOPE_PROJECT_ID, "projects", SYSTEM_SCOPE_PROJECT_ID);
+const planningScope = src(projectOne, "planning", resourceOne);
+const sourcesScope = src(projectOne, "sources", projectOne);
 
 test.each<
   [
@@ -738,43 +725,43 @@ test.each<
   [
     "projects scope matches system-scoped projects payload",
     projectsScope,
-    { projectId: SYSTEM_SCOPE_PROJECT_ID, scope: "projects", resourceId: projectOne },
+    src(SYSTEM_SCOPE_PROJECT_ID, "projects", projectOne),
     true,
   ],
   [
     "projects scope matches project-specific membership projects payload",
     projectsScope,
-    { projectId: projectOne, scope: "projects", resourceId: projectOne },
+    src(projectOne, "projects", projectOne),
     true,
   ],
   [
     "projects scope ignores planning payload",
     projectsScope,
-    { projectId: projectOne, scope: "planning", resourceId: projectOne },
+    src(projectOne, "planning", projectOne),
     false,
   ],
   [
     "planning scope matches exact projectId and resourceId",
     planningScope,
-    { projectId: projectOne, scope: "planning", resourceId: resourceOne },
+    src(projectOne, "planning", resourceOne),
     true,
   ],
   [
     "planning scope rejects different projectId",
     planningScope,
-    { projectId: projectTwo, scope: "planning", resourceId: resourceOne },
+    src(projectTwo, "planning", resourceOne),
     false,
   ],
   [
     "sources scope matches system-scoped sources payload",
     sourcesScope,
-    { projectId: SYSTEM_SCOPE_PROJECT_ID, scope: "sources", resourceId: SYSTEM_SCOPE_PROJECT_ID },
+    src(SYSTEM_SCOPE_PROJECT_ID, "sources", SYSTEM_SCOPE_PROJECT_ID),
     true,
   ],
   [
     "sources scope matches project-specific sources payload",
     sourcesScope,
-    { projectId: projectOne, scope: "sources", resourceId: projectOne },
+    src(projectOne, "sources", projectOne),
     true,
   ],
 ])("matchesSource: %s", (_name, current, payload, expected) => {
@@ -1092,19 +1079,15 @@ test("KabiroReadProvider skips focus/visibility resync while SSE is OPEN, closes
     ${BROWSER_SSE_PRELUDE}
     const { KabiroReadProvider, browserOnline, observeKabiroRead, useKabiroReadConnection } = await import(${JSON.stringify(readsPath)});
     let reads = 0, connection;
-    const dispose = createRoot((end) => {
-      const provided = KabiroReadProvider({
-        get children() {
-          connection = useKabiroReadConnection();
-          observeKabiroRead(
-            () => ({ projectId: "proj-1", scope: "ticket", resourceId: "ticket-1" }),
-            async () => { reads++; },
-          );
-          return null;
-        },
-      });
-      createRenderEffect(() => (typeof provided === "function" ? provided() : provided), () => {});
-      return end;
+    const dispose = mountReadProvider(KabiroReadProvider, {
+      get children() {
+        connection = useKabiroReadConnection();
+        observeKabiroRead(
+          () => ({ projectId: "proj-1", scope: "ticket", resourceId: "ticket-1" }),
+          async () => { reads++; },
+        );
+        return null;
+      },
     });
     flush(); await Bun.sleep(10);
     try {
@@ -1203,23 +1186,19 @@ test("KabiroReadProvider probes session on CLOSED SSE stream, stops on 401/null 
     const mountWithCachedEntry = async (userId, cacheKey, value) => {
       let connection;
       const [uid, setUid] = createSignal(userId);
-      const dispose = createRoot((end) => {
-        const provided = KabiroReadProvider({
-          get userId() { return uid(); },
-          get children() {
-            connection = useKabiroReadConnection();
-            createLiveQuery({
-              scope: () => "scope-1",
-              readSource: () => ({ projectId: "p1", scope: "inputs", resourceId: "r1" }),
-              staleCacheKey: () => cacheKey,
-              fetch: async () => value,
-              fallbackError: "err",
-            });
-            return null;
-          },
-        });
-        createRenderEffect(() => (typeof provided === "function" ? provided() : provided), () => {});
-        return end;
+      const dispose = mountReadProvider(KabiroReadProvider, {
+        get userId() { return uid(); },
+        get children() {
+          connection = useKabiroReadConnection();
+          createLiveQuery({
+            scope: () => "scope-1",
+            readSource: () => ({ projectId: "p1", scope: "inputs", resourceId: "r1" }),
+            staleCacheKey: () => cacheKey,
+            fetch: async () => value,
+            fallbackError: "err",
+          });
+          return null;
+        },
       });
       flush(); await Promise.resolve(); await Promise.resolve(); flush();
       return { connection, setUid, dispose };
@@ -1298,29 +1277,20 @@ test("KabiroReadProvider coalesces ready+resync on reconnect and deduplicates sh
 
     let reads = 0;
     let status;
-    const dispose = createRoot((end) => {
-      const provided = KabiroReadProvider({
-        get children() {
-          status = useKabiroReadStatus();
+    const dispose = mountReadProvider(KabiroReadProvider, {
+      get children() {
+        status = useKabiroReadStatus();
+        for (const resourceId of ["ticket-1", "ticket-2"]) {
           observeKabiroRead(
-            () => ({ projectId: "proj-1", scope: "ticket", resourceId: "ticket-1" }),
+            () => ({ projectId: "proj-1", scope: "ticket", resourceId }),
             async (signal) => {
               reads++;
               await sharedReadFetch("/_server/data/dedupRead", { method: "POST", body: "[]", signal });
             },
           );
-          observeKabiroRead(
-            () => ({ projectId: "proj-1", scope: "ticket", resourceId: "ticket-2" }),
-            async (signal) => {
-              reads++;
-              await sharedReadFetch("/_server/data/dedupRead", { method: "POST", body: "[]", signal });
-            },
-          );
-          return null;
-        },
-      });
-      createRenderEffect(() => (typeof provided === "function" ? provided() : provided), () => {});
-      return end;
+        }
+        return null;
+      },
     });
     flush(); await Bun.sleep(25);
     try {

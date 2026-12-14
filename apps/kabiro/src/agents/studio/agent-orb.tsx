@@ -1,4 +1,4 @@
-import { createMemo, createUniqueId, Match, Show, Switch } from "solid-js";
+import { createMemo, createUniqueId, For, Show } from "solid-js";
 
 export type OrbPalette = {
   base: string;
@@ -12,6 +12,46 @@ export type OrbPalette = {
 };
 
 type OrbPattern = 0 | 1 | 2 | 3;
+type OrbShape =
+  | {
+      kind: "ellipse";
+      cx: number;
+      cy: number;
+      rx: number;
+      ry: number;
+      rot?: number;
+      fill: "sa" | "sb";
+      opacity?: number;
+    }
+  | { kind: "path"; d: string; fill: "sa" | "sb"; opacity?: number };
+
+const ORB_PATTERNS: Record<OrbPattern, readonly OrbShape[]> = {
+  0: [
+    { kind: "ellipse", cx: 13.5, cy: 25.5, rx: 18, ry: 10, rot: -26, fill: "sa" },
+    { kind: "ellipse", cx: 27.5, cy: 14, rx: 15, ry: 8.5, rot: 24, fill: "sb" },
+    { kind: "ellipse", cx: 25, cy: 29.5, rx: 12.5, ry: 6.5, rot: -18, fill: "sa", opacity: 0.76 },
+  ],
+  1: [
+    { kind: "ellipse", cx: 17, cy: 22, rx: 13.5, ry: 13.5, fill: "sa" },
+    { kind: "ellipse", cx: 29, cy: 13, rx: 13, ry: 11, rot: 35, fill: "sb" },
+    { kind: "ellipse", cx: 27.5, cy: 28, rx: 8, ry: 8, fill: "sa", opacity: 0.82 },
+  ],
+  2: [
+    {
+      kind: "path",
+      d: "M4 25 C11 10, 29 10, 36 25 C28 34, 12 34, 4 25 Z",
+      fill: "sa",
+      opacity: 0.86,
+    },
+    { kind: "ellipse", cx: 21, cy: 12.5, rx: 16, ry: 7.5, rot: -12, fill: "sb" },
+    { kind: "ellipse", cx: 13, cy: 27.5, rx: 6.5, ry: 6.5, fill: "sa", opacity: 0.8 },
+  ],
+  3: [
+    { kind: "ellipse", cx: 11, cy: 16, rx: 14, ry: 16, rot: -22, fill: "sa", opacity: 0.84 },
+    { kind: "ellipse", cx: 29.5, cy: 25, rx: 15, ry: 13, rot: 18, fill: "sb" },
+    { kind: "ellipse", cx: 24, cy: 12, rx: 11, ry: 5.5, rot: 32, fill: "sa", opacity: 0.74 },
+  ],
+};
 
 // Curated Kabiro mineral & atmospheric pigments harmonized with Kabiro's
 // parchment/obsidian Liquid Glass surfaces and Old Master desktop backdrops.
@@ -177,118 +217,33 @@ export function AgentOrb(props: {
         <g clip-path={`url(#${ids.clip})`} stroke="none">
           <circle cx="20" cy="20" r="19" fill={`url(#${ids.base})`} stroke="none" />
           <g transform={`rotate(${variant().angle} 20 20)`} stroke="none">
-            <Switch>
-              {/* Pattern 0: Aurora ribbons */}
-              <Match when={variant().pattern === 0}>
-                <ellipse
-                  cx="13.5"
-                  cy="25.5"
-                  rx="18"
-                  ry="10"
-                  transform="rotate(-26 13.5 25.5)"
-                  fill={`url(#${ids.sa})`}
-                  stroke="none"
-                />
-                <ellipse
-                  cx="27.5"
-                  cy="14"
-                  rx="15"
-                  ry="8.5"
-                  transform="rotate(24 27.5 14)"
-                  fill={`url(#${ids.sb})`}
-                  stroke="none"
-                />
-                <ellipse
-                  cx="25"
-                  cy="29.5"
-                  rx="12.5"
-                  ry="6.5"
-                  transform="rotate(-18 25 29.5)"
-                  fill={`url(#${ids.sa})`}
-                  opacity="0.76"
-                  stroke="none"
-                />
-              </Match>
-              {/* Pattern 1: Nebula bloom */}
-              <Match when={variant().pattern === 1}>
-                <circle cx="17" cy="22" r="13.5" fill={`url(#${ids.sa})`} stroke="none" />
-                <ellipse
-                  cx="29"
-                  cy="13"
-                  rx="13"
-                  ry="11"
-                  transform="rotate(35 29 13)"
-                  fill={`url(#${ids.sb})`}
-                  stroke="none"
-                />
-                <circle
-                  cx="27.5"
-                  cy="28"
-                  r="8"
-                  fill={`url(#${ids.sa})`}
-                  opacity="0.82"
-                  stroke="none"
-                />
-              </Match>
-              {/* Pattern 2: Orbital crescent */}
-              <Match when={variant().pattern === 2}>
-                <path
-                  d="M4 25 C11 10, 29 10, 36 25 C28 34, 12 34, 4 25 Z"
-                  fill={`url(#${ids.sa})`}
-                  opacity="0.86"
-                  stroke="none"
-                />
-                <ellipse
-                  cx="21"
-                  cy="12.5"
-                  rx="16"
-                  ry="7.5"
-                  transform="rotate(-12 21 12.5)"
-                  fill={`url(#${ids.sb})`}
-                  stroke="none"
-                />
-                <circle
-                  cx="13"
-                  cy="27.5"
-                  r="6.5"
-                  fill={`url(#${ids.sa})`}
-                  opacity="0.8"
-                  stroke="none"
-                />
-              </Match>
-              {/* Pattern 3: Prism duet */}
-              <Match when={variant().pattern === 3}>
-                <ellipse
-                  cx="11"
-                  cy="16"
-                  rx="14"
-                  ry="16"
-                  transform="rotate(-22 11 16)"
-                  fill={`url(#${ids.sa})`}
-                  opacity="0.84"
-                  stroke="none"
-                />
-                <ellipse
-                  cx="29.5"
-                  cy="25"
-                  rx="15"
-                  ry="13"
-                  transform="rotate(18 29.5 25)"
-                  fill={`url(#${ids.sb})`}
-                  stroke="none"
-                />
-                <ellipse
-                  cx="24"
-                  cy="12"
-                  rx="11"
-                  ry="5.5"
-                  transform="rotate(32 24 12)"
-                  fill={`url(#${ids.sa})`}
-                  opacity="0.74"
-                  stroke="none"
-                />
-              </Match>
-            </Switch>
+            <For each={ORB_PATTERNS[variant().pattern]}>
+              {(shape) =>
+                shape.kind === "path" ? (
+                  <path
+                    d={shape.d}
+                    fill={`url(#${ids[shape.fill]})`}
+                    opacity={shape.opacity}
+                    stroke="none"
+                  />
+                ) : (
+                  <ellipse
+                    cx={shape.cx}
+                    cy={shape.cy}
+                    rx={shape.rx}
+                    ry={shape.ry}
+                    transform={
+                      shape.rot !== undefined
+                        ? `rotate(${shape.rot} ${shape.cx} ${shape.cy})`
+                        : undefined
+                    }
+                    fill={`url(#${ids[shape.fill]})`}
+                    opacity={shape.opacity}
+                    stroke="none"
+                  />
+                )
+              }
+            </For>
           </g>
           {/* Warm optical caustic bounce along the lower inner glass edge */}
           <circle cx="20" cy="20" r="19" fill={`url(#${ids.bounce})`} stroke="none" />
@@ -325,13 +280,13 @@ export function AgentOrb(props: {
 
       <Show when={props.status}>
         {(st) => {
-          const dot = `${Math.max(8, Math.round(size() * 0.26))}px`;
+          const dot = () => `${Math.max(8, Math.round(size() * 0.26))}px`;
           return (
             <span
               class={`absolute -right-0.5 -bottom-0.5 rounded-full border-[1.5px] border-card ${
                 st() === "published" ? "bg-[var(--color-success)]" : "bg-ink-faint"
               }`}
-              style={{ width: dot, height: dot }}
+              style={{ width: dot(), height: dot() }}
             />
           );
         }}

@@ -1,7 +1,8 @@
 import type { JSX } from "@solidjs/web";
-import { type Accessor, createEffect, createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import type { ReleaseSettingsView } from "#domain/project";
 import { type TranslationKey, t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { CopyButton } from "../../app/ui/feedback";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
@@ -26,6 +27,29 @@ export const RELEASE_FACTS_CLASS =
   "release-facts grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-y-2 gap-x-4 m-0 max-[760px]:grid-cols-[minmax(0,1fr)] max-[760px]:gap-1 max-[760px]:[&>dd+dt]:mt-2";
 export const RELEASE_ACTIONS_CLASS =
   "release-actions flex flex-wrap items-center gap-y-2 gap-x-3 min-w-0";
+export const RELEASE_PANEL_CLASS =
+  "grid gap-3 rounded-md border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-4 min-w-0";
+
+export function ReleaseSectionHeader(props: {
+  id: string;
+  title: string;
+  subtitle?: JSX.Element;
+  actions?: JSX.Element;
+}) {
+  return (
+    <div class="settings-section-header">
+      <div>
+        <h3 id={props.id} class="m-0 text-md font-semibold tracking-[-0.01em]">
+          {props.title}
+        </h3>
+        {props.subtitle}
+      </div>
+      <Show when={props.actions}>
+        <div class="settings-section-actions">{props.actions}</div>
+      </Show>
+    </div>
+  );
+}
 
 export function ReleaseFactRow(props: { label: string; ddClass?: string; children: JSX.Element }) {
   return (
@@ -60,12 +84,12 @@ export function ReleaseReference(props: { value: string; label: string }) {
 function ReleaseConfirmationShell(props: {
   ariaLabel: string;
   title: string;
-  focusKey?: Accessor<string | boolean>;
+  focusKey?: string | boolean;
   children: JSX.Element;
 }) {
   let heading: HTMLHeadingElement | undefined;
-  createEffect(
-    () => props.focusKey?.() ?? false,
+  createChangeEffect(
+    () => props.focusKey ?? false,
     (key) => {
       if (key) heading?.focus();
     },
@@ -88,21 +112,21 @@ function ReleaseConfirmationShell(props: {
 }
 
 export function PublishConfirmation(props: {
-  confirmation: Accessor<Extract<ReleaseDialog, { kind: "confirm-publish" }>>;
-  busy: Accessor<boolean>;
+  confirmation: Extract<ReleaseDialog, { kind: "confirm-publish" }>;
+  busy: boolean;
   onConfirm: (pending: Extract<ReleaseDialog, { kind: "confirm-publish" }>) => void;
   onEdit: () => void;
 }) {
   return (
     <ReleaseConfirmationShell
       ariaLabel={t("settingsOps.releaseConfirmPublishAria")}
-      title={t("settingsOps.releaseConfirmPublishTitle", { version: props.confirmation().version })}
-      focusKey={() => props.confirmation().commandID}
+      title={t("settingsOps.releaseConfirmPublishTitle", { version: props.confirmation.version })}
+      focusKey={props.confirmation.commandID}
     >
       <dl class={RELEASE_FACTS_CLASS}>
         <ReleaseFactRow label={t("settingsOps.skillsImportExactCommit")}>
           <ReleaseReference
-            value={props.confirmation().commitSHA}
+            value={props.confirmation.commitSHA}
             label={t("settingsOps.releaseRefCommit")}
           />
         </ReleaseFactRow>
@@ -110,7 +134,7 @@ export function PublishConfirmation(props: {
           label={t("settingsOps.releaseNotesLabel")}
           ddClass="release-notes whitespace-pre-wrap"
         >
-          {props.confirmation().notes || t("settingsOps.releaseNoNotes")}
+          {props.confirmation.notes || t("settingsOps.releaseNoNotes")}
         </ReleaseFactRow>
       </dl>
       <p class="m-0 max-w-[72ch]">{t("settingsOps.releaseConfirmPublishWarning")}</p>
@@ -118,19 +142,17 @@ export function PublishConfirmation(props: {
         <button
           type="button"
           class={RELEASE_BTN_PRIMARY}
-          disabled={props.busy()}
-          onClick={() => props.onConfirm(props.confirmation())}
+          disabled={props.busy}
+          onClick={() => props.onConfirm(props.confirmation)}
         >
-          {props.busy()
+          {props.busy
             ? t("settingsOps.releaseRequestingPublish")
-            : t("settingsOps.releasePublishVersionBtn", {
-                version: props.confirmation().version,
-              })}
+            : t("settingsOps.releasePublishVersionBtn", { version: props.confirmation.version })}
         </button>
         <button
           type="button"
           class={RELEASE_BTN_QUIET}
-          disabled={props.busy()}
+          disabled={props.busy}
           onClick={() => props.onEdit()}
         >
           {t("settingsOps.releaseEditVersionBtn")}
@@ -146,7 +168,7 @@ export function DangerConfirmation(props: {
   description: string;
   confirmLabel: string;
   cancelLabel: string;
-  busy: Accessor<boolean>;
+  busy: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -157,7 +179,7 @@ export function DangerConfirmation(props: {
         <button
           type="button"
           class={RELEASE_BTN_DANGER}
-          disabled={props.busy()}
+          disabled={props.busy}
           onClick={() => props.onConfirm()}
         >
           {props.confirmLabel}
@@ -165,7 +187,7 @@ export function DangerConfirmation(props: {
         <button
           type="button"
           class={RELEASE_BTN_QUIET}
-          disabled={props.busy()}
+          disabled={props.busy}
           onClick={() => props.onCancel()}
         >
           {props.cancelLabel}
@@ -175,74 +197,81 @@ export function DangerConfirmation(props: {
   );
 }
 
+function CredentialField(props: {
+  label: string;
+  value: string;
+  type?: "text" | "password";
+  copyAriaLabel: string;
+  extraAction?: JSX.Element;
+}) {
+  return (
+    <div class="release-credential-field grid grid-cols-[minmax(0,1fr)_auto] items-end gap-y-3 gap-x-4 max-[760px]:grid-cols-[minmax(0,1fr)]">
+      <label class="grid gap-3 min-w-0">
+        {props.label}
+        <Input
+          class="w-full font-mono text-sm placeholder:italic"
+          readonly
+          type={props.type}
+          value={props.value}
+          autocomplete="off"
+          spellcheck={false}
+        />
+      </label>
+      <div class={RELEASE_ACTIONS_CLASS}>
+        {props.extraAction}
+        <CopyButton
+          value={props.value}
+          label={t("common.copy")}
+          accessibleLabel={props.copyAriaLabel}
+          class={RELEASE_BTN_QUIET}
+        />
+      </div>
+    </div>
+  );
+}
+
 function CredentialCard(props: {
-  credential: Accessor<Extract<ReleaseDialog, { kind: "show-credential" }>>;
+  credential: Extract<ReleaseDialog, { kind: "show-credential" }>;
   onToggleReveal: () => void;
   onDismiss: () => void;
 }) {
-  const fieldClass =
-    "release-credential-field grid grid-cols-[minmax(0,1fr)_auto] items-end gap-y-3 gap-x-4 max-[760px]:grid-cols-[minmax(0,1fr)]";
   return (
     <ReleaseConfirmationShell
       ariaLabel={t("settingsOps.releaseNewCredentialAria")}
       title={t("settingsOps.releaseSaveCredentialTitle")}
-      focusKey={() => true}
+      focusKey={true}
     >
       <p class="m-0 max-w-[72ch]">{t("settingsOps.releaseSaveCredentialDesc")}</p>
-      <div class={fieldClass}>
-        <label class="grid gap-3 min-w-0">
-          {t("settingsOps.releaseUsernameLabel")}
-          <Input
-            class="w-full font-mono text-sm placeholder:italic"
-            readonly
-            value={props.credential().username}
-            autocomplete="off"
-            spellcheck={false}
-          />
-        </label>
-        <CopyButton
-          value={props.credential().username}
-          label={t("common.copy")}
-          accessibleLabel={t("settingsOps.releaseCopyUsernameAria")}
-          class={RELEASE_BTN_QUIET}
-        />
-      </div>
+      <CredentialField
+        label={t("settingsOps.releaseUsernameLabel")}
+        value={props.credential.username}
+        copyAriaLabel={t("settingsOps.releaseCopyUsernameAria")}
+      />
       <Show
-        when={props.credential().token}
+        when={props.credential.token}
         fallback={<p class="m-0 max-w-[72ch]">{t("settingsOps.releaseTokenUnavailable")}</p>}
       >
         {(token) => (
-          <div class={fieldClass}>
-            <label class="grid gap-3 min-w-0">
-              {t("settingsOps.releaseAccessTokenLabel")}
-              <Input
-                class="w-full font-mono text-sm placeholder:italic"
-                readonly
-                type={props.credential().revealed ? "text" : "password"}
-                value={token()}
-                autocomplete="off"
-                spellcheck={false}
-              />
-            </label>
-            <div class={RELEASE_ACTIONS_CLASS}>
+          <CredentialField
+            label={t("settingsOps.releaseAccessTokenLabel")}
+            value={token()}
+            type={props.credential.revealed ? "text" : "password"}
+            copyAriaLabel={t("settingsOps.releaseCopyTokenAria")}
+            extraAction={
               <button
                 type="button"
                 class={RELEASE_BTN_QUIET}
-                aria-pressed={props.credential().revealed ? "true" : "false"}
+                aria-pressed={props.credential.revealed ? "true" : "false"}
                 onClick={() => props.onToggleReveal()}
               >
-                {props.credential().revealed
-                  ? t("settingsOps.releaseHideToken")
-                  : t("settingsOps.releaseShowToken")}
+                {t(
+                  props.credential.revealed
+                    ? "settingsOps.releaseHideToken"
+                    : "settingsOps.releaseShowToken",
+                )}
               </button>
-              <CopyButton
-                value={token()}
-                label={t("common.copy")}
-                accessibleLabel={t("settingsOps.releaseCopyTokenAria")}
-                class={RELEASE_BTN_QUIET}
-              />
-            </div>
-          </div>
+            }
+          />
         )}
       </Show>
       <p class={RELEASE_NOTE_CLASS}>{t("settingsOps.releaseCredentialOperatorNote")}</p>
@@ -261,9 +290,29 @@ const grantStateKeys: Record<ReleaseGrant["state"], TranslationKey> = {
   uncertain: "settingsOps.releaseGrantStateUncertain",
 };
 
+const GRANT_CONFIRM_KEYS = {
+  "confirm-rotate": {
+    aria: "settingsOps.releaseRotateConfirmAria",
+    title: "settingsOps.releaseRotateConfirmTitle",
+    desc: "settingsOps.releaseRotateConfirmDesc",
+    confirm: "settingsOps.releaseConfirmRotationBtn",
+    cancel: "settingsOps.releaseKeepCredentialBtn",
+  },
+  "confirm-revoke": {
+    aria: "settingsOps.releaseRevokeConfirmAria",
+    title: "settingsOps.releaseRevokeConfirmTitle",
+    desc: "settingsOps.releaseRevokeConfirmDesc",
+    confirm: "settingsOps.releaseConfirmRevocationBtn",
+    cancel: "common.keepAccess",
+  },
+} as const satisfies Record<
+  "confirm-rotate" | "confirm-revoke",
+  Record<"aria" | "title" | "desc" | "confirm" | "cancel", TranslationKey>
+>;
+
 export function ReleaseAccessPanel(props: {
   active: boolean;
-  data: Accessor<ReleaseSettingsView>;
+  data: ReleaseSettingsView;
   state: ReleaseSettingsState;
 }) {
   const [createOpen, setCreateOpen] = createSignal(false);
@@ -279,7 +328,7 @@ export function ReleaseAccessPanel(props: {
       : undefined;
   };
 
-  createEffect(
+  createChangeEffect(
     () => props.state.dialog().kind,
     (kind) => {
       if (kind === "show-credential") setCreateOpen(false);
@@ -288,47 +337,44 @@ export function ReleaseAccessPanel(props: {
 
   return (
     <section class="settings-section grid gap-4! min-w-0" aria-labelledby="release-access-heading">
-      <div class="settings-section-header">
-        <div>
-          <h3 id="release-access-heading" class="m-0 text-md font-semibold tracking-[-0.01em]">
-            {t("settingsOps.releaseExternalAccessTitle")}
-          </h3>
-          <p class="m-0 max-w-[72ch]">{t("settingsOps.releaseExternalAccessDesc")}</p>
-        </div>
-        <div class="settings-section-actions">
+      <ReleaseSectionHeader
+        id="release-access-heading"
+        title={t("settingsOps.releaseExternalAccessTitle")}
+        subtitle={<p class="m-0 max-w-[72ch]">{t("settingsOps.releaseExternalAccessDesc")}</p>}
+        actions={
           <button
             type="button"
             class={RELEASE_BTN_QUIET}
-            disabled={props.state.busy() || !props.data().configured}
+            disabled={props.state.busy() || !props.data.configured}
             aria-expanded={createOpen() ? "true" : "false"}
             onClick={() => setCreateOpen((open) => !open)}
           >
-            {createOpen() ? t("common.cancel") : t("settingsOps.releaseAddReadAccessBtn")}
+            {t(createOpen() ? "common.cancel" : "settingsOps.releaseAddReadAccessBtn")}
           </button>
-        </div>
-      </div>
+        }
+      />
       <dl class={RELEASE_FACTS_CLASS}>
         <ReleaseFactRow label={t("settingsOps.releaseFactRepository")}>
           <ReleaseReference
-            value={props.data().repositoryURL}
+            value={props.data.repositoryURL}
             label={t("settingsOps.releaseRefRepoUrl")}
           />
         </ReleaseFactRow>
         <ReleaseFactRow label={t("settingsOps.releaseFactRegistry")}>
           <ReleaseReference
-            value={`${props.data().registryURL}/${props.data().packageOwner}`}
+            value={`${props.data.registryURL}/${props.data.packageOwner}`}
             label={t("settingsOps.releaseRefRegistryUrl")}
           />
         </ReleaseFactRow>
       </dl>
       <FreshAuthentication active={props.active} />
-      <Show when={!props.data().configured}>
+      <Show when={!props.data.configured}>
         <p class={RELEASE_NOTE_CLASS}>{t("settingsOps.releaseMachineAccessUnconfigured")}</p>
       </Show>
       <Show when={!createOpen() ? credential() : undefined}>
         {(value) => (
           <CredentialCard
-            credential={value}
+            credential={value()}
             onToggleReveal={() => props.state.toggleCredentialReveal()}
             onDismiss={() => props.state.setDialog({ kind: "none" })}
           />
@@ -343,20 +389,22 @@ export function ReleaseAccessPanel(props: {
           {t("settingsOps.releaseReadCredentialsTitle")}
         </h4>
         <Show
-          when={props.data().access.length}
+          when={props.data.access.length}
           fallback={<p class={RELEASE_NOTE_CLASS}>{t("settingsOps.releaseNoExternalAccess")}</p>}
         >
           <ul class="release-list list-none p-0 m-0 grid">
-            <For each={props.data().access} keyed={(grant) => grant.id}>
+            <For each={props.data.access} keyed={(grant) => grant.id}>
               {(grant) => (
                 <li class="release-grant grid gap-3 py-4 border-b border-line-subtle min-w-0">
                   <div class="release-section-heading flex flex-wrap items-center justify-between gap-y-2 gap-x-4 min-w-0">
                     <div>
                       <strong>{grant().name}</strong>
                       <p class={RELEASE_NOTE_CLASS}>
-                        {grant().scope === "git"
-                          ? t("settingsOps.releaseScopeGit")
-                          : t("settingsOps.releaseScopePackages")}{" "}
+                        {t(
+                          grant().scope === "git"
+                            ? "settingsOps.releaseScopeGit"
+                            : "settingsOps.releaseScopePackages",
+                        )}{" "}
                         · {t(grantStateKeys[grant().state])}
                       </p>
                     </div>
@@ -398,44 +446,26 @@ export function ReleaseAccessPanel(props: {
                     </Show>
                   </div>
                   <Show when={grantDialog(grant().id)}>
-                    {(pending) => (
-                      <DangerConfirmation
-                        ariaLabel={t(
-                          pending().kind === "confirm-rotate"
-                            ? "settingsOps.releaseRotateConfirmAria"
-                            : "settingsOps.releaseRevokeConfirmAria",
-                        )}
-                        title={t(
-                          pending().kind === "confirm-rotate"
-                            ? "settingsOps.releaseRotateConfirmTitle"
-                            : "settingsOps.releaseRevokeConfirmTitle",
-                          { name: grant().name },
-                        )}
-                        description={t(
-                          pending().kind === "confirm-rotate"
-                            ? "settingsOps.releaseRotateConfirmDesc"
-                            : "settingsOps.releaseRevokeConfirmDesc",
-                        )}
-                        confirmLabel={t(
-                          pending().kind === "confirm-rotate"
-                            ? "settingsOps.releaseConfirmRotationBtn"
-                            : "settingsOps.releaseConfirmRevocationBtn",
-                        )}
-                        cancelLabel={t(
-                          pending().kind === "confirm-rotate"
-                            ? "settingsOps.releaseKeepCredentialBtn"
-                            : "common.keepAccess",
-                        )}
-                        busy={props.state.busy}
-                        onConfirm={() => {
-                          const current = pending();
-                          if (current.kind === "confirm-rotate")
-                            props.state.confirmRotation(grant().id, current.commandID);
-                          else props.state.confirmRevocation(grant().id);
-                        }}
-                        onCancel={() => props.state.setDialog({ kind: "none" })}
-                      />
-                    )}
+                    {(pending) => {
+                      const keys = () => GRANT_CONFIRM_KEYS[pending().kind];
+                      return (
+                        <DangerConfirmation
+                          ariaLabel={t(keys().aria)}
+                          title={t(keys().title, { name: grant().name })}
+                          description={t(keys().desc)}
+                          confirmLabel={t(keys().confirm)}
+                          cancelLabel={t(keys().cancel)}
+                          busy={props.state.busy()}
+                          onConfirm={() => {
+                            const current = pending();
+                            if (current.kind === "confirm-rotate")
+                              props.state.confirmRotation(grant().id, current.commandID);
+                            else props.state.confirmRevocation(grant().id);
+                          }}
+                          onCancel={() => props.state.setDialog({ kind: "none" })}
+                        />
+                      );
+                    }}
                   </Show>
                 </li>
               )}
@@ -446,7 +476,7 @@ export function ReleaseAccessPanel(props: {
 
       <Show when={props.active && createOpen()}>
         <form
-          class="grid gap-3! rounded-md border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-4 min-w-0"
+          class={`${RELEASE_PANEL_CLASS} gap-3!`}
           onSubmit={(event) => {
             event.preventDefault();
             props.state.submitAccess();
@@ -454,7 +484,7 @@ export function ReleaseAccessPanel(props: {
         >
           <fieldset
             class="release-fields grid gap-3 min-w-0 p-0 m-0 border-0"
-            disabled={props.state.busy() || !props.data().configured}
+            disabled={props.state.busy() || !props.data.configured}
           >
             <div class="release-access-fields grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-end gap-y-3 gap-x-4 max-[760px]:grid-cols-[minmax(0,1fr)]">
               <label class="grid gap-2 min-w-0">
@@ -483,9 +513,11 @@ export function ReleaseAccessPanel(props: {
               </div>
             </div>
             <p class={RELEASE_NOTE_CLASS}>
-              {props.state.scope() === "git"
-                ? t("settingsOps.releaseScopeGitHelp")
-                : t("settingsOps.releaseScopePackagesHelp")}
+              {t(
+                props.state.scope() === "git"
+                  ? "settingsOps.releaseScopeGitHelp"
+                  : "settingsOps.releaseScopePackagesHelp",
+              )}
             </p>
           </fieldset>
           <Show when={props.state.error()}>
@@ -505,9 +537,7 @@ export function ReleaseAccessPanel(props: {
             <button
               type="submit"
               class="primary-button justify-self-start min-h-9 cursor-pointer"
-              disabled={
-                props.state.busy() || !props.data().configured || !props.state.name().trim()
-              }
+              disabled={props.state.busy() || !props.data.configured || !props.state.name().trim()}
             >
               {t("settingsOps.releaseCreateAccessTitle")}
             </button>

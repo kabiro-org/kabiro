@@ -520,7 +520,7 @@ test(
         const turn = await owned.turn(commandID);
         if (!turn) throw new Error("Owned native turn missing");
         await database.client`INSERT INTO kabiro.installation_setting(key,state,payload,updated_by)
-        VALUES('execution_policy','ready',${JSON.stringify({ version: 1, policy: { ...defaultExecutionPolicy(), codingUSD: 0 }, timezone: "UTC", updatedBy: owned.userID, updatedAt: new Date().toISOString() })}::jsonb,${owned.userID})`;
+        VALUES('execution_policy','ready',${JSON.stringify({ version: 1, policy: { ...defaultExecutionPolicy(), spendingUSD: 0 }, timezone: "UTC", updatedBy: owned.userID, updatedAt: new Date().toISOString() })}::jsonb,${owned.userID})`;
         await native.control("/deny", "POST");
         await native.control("/release", "POST");
         await observe(

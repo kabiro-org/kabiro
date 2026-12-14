@@ -16,11 +16,21 @@ import {
   createProjectAgentEval,
   runProjectAgentEvals,
 } from "../../platform/server-functions/agents";
-import { serverCall } from "../../platform/server-functions/result";
 import { MARKDOWN_BODY_CLASS } from "../conversations/conversation-components";
-import { formatDuration, formatScorePct, visibleRunSteps } from "./agent-detail-helpers";
+import {
+  formatDuration,
+  formatScorePct,
+  totalRunTokens,
+  visibleRunSteps,
+} from "./agent-detail-helpers";
 import { AgentOrb } from "./agent-orb";
-import { EvalStatusTitle } from "./agent-studio-evals-pane";
+import {
+  EvalStatusTitle,
+  STUDIO_INLINE_BTN,
+  STUDIO_LIST_DIVIDER,
+  STUDIO_ROW_HOVER,
+  statusDotColor,
+} from "./agent-studio-evals-pane";
 
 export function ActivityCatalogView(props: {
   projectID: string;
@@ -44,12 +54,10 @@ export function ActivityCatalogView(props: {
     setRunningTarget(item ? item.id : "__all__");
     try {
       if (item) {
-        await serverCall(runProjectAgentEvals({ data: [props.projectID, item.agentId, item.id] }));
+        await runProjectAgentEvals({ data: [props.projectID, item.agentId, item.id] });
       } else {
         for (const agentId of new Set(props.evals.map((e) => e.agentId))) {
-          await serverCall(runProjectAgentEvals({ data: [props.projectID, agentId] })).catch(
-            () => {},
-          );
+          await runProjectAgentEvals({ data: [props.projectID, agentId] }).catch(() => undefined);
         }
       }
       await props.onRefresh();
@@ -123,12 +131,14 @@ export function ActivityCatalogView(props: {
               <span>Score</span>
               <span class="text-right">Action</span>
             </div>
-            <div class="divide-y divide-line-subtle border-b border-line-subtle">
+            <div class={STUDIO_LIST_DIVIDER}>
               <For each={props.evals}>
                 {(item) => {
                   const agentName = () => agentNameById().get(item.agentId) ?? "Agent";
                   return (
-                    <article class="grid grid-cols-1 items-center gap-2 px-5 py-3.5 transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] md:grid-cols-[minmax(0,2fr)_160px_80px_110px] md:gap-4">
+                    <article
+                      class={`grid grid-cols-1 items-center gap-2 px-5 py-3.5 md:grid-cols-[minmax(0,2fr)_160px_80px_110px] md:gap-4 ${STUDIO_ROW_HOVER}`}
+                    >
                       <div class="grid min-w-0 gap-0.5">
                         <EvalStatusTitle item={item} />
                         <p class="m-0 line-clamp-1 pl-4 text-xs text-ink-muted">{item.prompt}</p>
@@ -152,15 +162,17 @@ export function ActivityCatalogView(props: {
                       <div class="flex justify-end">
                         <button
                           type="button"
-                          class="inline-flex cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft transition-colors hover:bg-code hover:text-ink disabled:opacity-50"
+                          class={STUDIO_INLINE_BTN}
                           disabled={runningTarget() !== null}
                           onClick={() => void runEvals(item)}
                         >
                           <Icon name="play" />
                           <span>
-                            {runningTarget() === item.id
-                              ? t("desktop.agentsEvalsRunning")
-                              : t("desktop.agentsEvalsRunOne")}
+                            {t(
+                              runningTarget() === item.id
+                                ? "desktop.agentsEvalsRunning"
+                                : "desktop.agentsEvalsRunOne",
+                            )}
                           </span>
                         </button>
                       </div>
@@ -222,8 +234,9 @@ function summarizePromptVersions(
     g.count += 1;
     if (run.status === "error") g.errors += 1;
     g.dur += run.durationMs;
-    if (run.inputTokens !== null || run.outputTokens !== null) {
-      g.tok += (run.inputTokens ?? 0) + (run.outputTokens ?? 0);
+    const tokens = totalRunTokens(run.inputTokens, run.outputTokens);
+    if (tokens !== undefined) {
+      g.tok += tokens;
       g.tokN += 1;
     }
     if (run.feedbackScore !== null) {
@@ -279,14 +292,14 @@ function VersionCompareTable(props: {
               type="button"
               data-active={props.activeVersion === row.version ? "true" : "false"}
               data-has-score={props.hasScoreData ? "true" : "false"}
-              class="grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-4 border-0 bg-transparent px-2 py-2.5 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] data-[active=true]:bg-accent/55 sm:grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(84px,auto))] data-[has-score=true]:sm:grid-cols-[minmax(0,1.3fr)_repeat(4,minmax(84px,auto))]"
+              class={`grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-4 border-0 bg-transparent px-2 py-2.5 text-left data-[active=true]:bg-accent/55 sm:grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(84px,auto))] data-[has-score=true]:sm:grid-cols-[minmax(0,1.3fr)_repeat(4,minmax(84px,auto))] ${STUDIO_ROW_HOVER}`}
               onClick={() =>
                 props.onSelectVersion(props.activeVersion === row.version ? "all" : row.version)
               }
             >
               <div class="flex min-w-0 items-center gap-2.5">
                 <span
-                  class={`size-1.5 flex-none rounded-full ${row.errorRatePct === 0 ? "bg-[var(--color-success)]" : "bg-[var(--color-danger)]"}`}
+                  class={`size-1.5 flex-none rounded-full ${statusDotColor(row.errorRatePct === 0 ? "ok" : "error")}`}
                 />
                 <span class="truncate font-mono text-xs font-semibold text-ink">{row.version}</span>
                 <span class="text-xs text-ink-faint">
@@ -417,9 +430,6 @@ const buildInvestigatePrompt = (run: ProjectAgentRunView) =>
     .filter(Boolean)
     .join("\n\n");
 
-const TRACE_ACTION_BTN =
-  "cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft transition-colors hover:bg-code hover:text-ink";
-
 function TraceRunCard(props: {
   run: ProjectAgentRunView;
   agents: readonly ProjectAgentView[];
@@ -435,14 +445,13 @@ function TraceRunCard(props: {
   const scorePct = () =>
     props.run.feedbackScore !== null ? Math.round(props.run.feedbackScore * 100) : null;
   const steps = () => visibleRunSteps(props.run.steps);
+  const tokens = () => totalRunTokens(props.run.inputTokens, props.run.outputTokens);
 
   return (
-    <article class="grid gap-1.5 px-2 py-3.5 transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)]">
+    <article class={`grid gap-1.5 px-2 py-3.5 ${STUDIO_ROW_HOVER}`}>
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-          <span
-            class={`size-2 flex-none rounded-full ${props.run.status === "ok" ? "bg-[var(--color-success)]" : "bg-[var(--color-danger)]"}`}
-          />
+          <span class={`size-2 flex-none rounded-full ${statusDotColor(props.run.status)}`} />
           <AgentOrb seed={slugifyAgentName(props.run.entityName)} size={16} />
           <span class="truncate font-semibold text-ink">{props.run.entityName}</span>
           <span class="text-ink-faint">·</span>
@@ -453,14 +462,13 @@ function TraceRunCard(props: {
           </span>
           <Show when={props.run.promptVersion}>
             {(ver) => (
-              <>
-                <span class="text-ink-faint">·</span>
-                <span class="font-mono text-[11px] text-ink-soft">{ver()}</span>
-              </>
+              <span class="font-mono text-[11px] text-ink-soft">
+                <span class="mr-2 font-sans text-ink-faint">·</span>
+                {ver()}
+              </span>
             )}
           </Show>
           <Show when={scorePct() !== null}>
-            <span class="text-ink-faint">·</span>
             <span
               class={`text-[11px] font-medium tabular-nums ${
                 (scorePct() ?? 0) >= 80
@@ -470,6 +478,7 @@ function TraceRunCard(props: {
                     : "text-ink-soft"
               }`}
             >
+              <span class="mr-2 font-normal text-ink-faint">·</span>
               {t("desktop.agentsTracesScoreLabel", { score: scorePct() ?? 0 })}
             </span>
           </Show>
@@ -477,13 +486,8 @@ function TraceRunCard(props: {
         <div class="flex flex-none flex-wrap items-center gap-1.5 font-mono text-[11px] tabular-nums text-ink-faint">
           <Show when={props.run.modelId}>{(m) => <span class="text-ink-muted">{m()}</span>}</Show>
           <span>· {formatDuration(props.run.durationMs)}</span>
-          <Show when={props.run.inputTokens !== null || props.run.outputTokens !== null}>
-            <span>
-              ·{" "}
-              {t("desktop.agentsTracesTokensLabel", {
-                count: (props.run.inputTokens ?? 0) + (props.run.outputTokens ?? 0),
-              })}
-            </span>
+          <Show when={tokens() !== undefined}>
+            <span>· {t("desktop.agentsTracesTokensLabel", { count: tokens() ?? 0 })}</span>
           </Show>
           <span>· {formatTime(props.run.createdAt)}</span>
         </div>
@@ -525,7 +529,7 @@ function TraceRunCard(props: {
             <Show when={props.onReplayWorkflow && props.run.kind === "workflow"}>
               <button
                 type="button"
-                class={TRACE_ACTION_BTN}
+                class={STUDIO_INLINE_BTN}
                 onClick={() =>
                   props.onReplayWorkflow?.(
                     props.run.threadId || props.run.entityName,
@@ -546,7 +550,7 @@ function TraceRunCard(props: {
             >
               <button
                 type="button"
-                class={TRACE_ACTION_BTN}
+                class={STUDIO_INLINE_BTN}
                 onClick={() => {
                   const targetAgentId = props.run.agentId ?? props.agents[0]?.id;
                   if (targetAgentId) props.onReplayInChat?.(targetAgentId, props.run.inputText);
@@ -558,7 +562,7 @@ function TraceRunCard(props: {
             <Show when={props.agents.length > 0}>
               <button
                 type="button"
-                class={`${TRACE_ACTION_BTN} disabled:opacity-50`}
+                class={STUDIO_INLINE_BTN}
                 disabled={props.promoted || props.promoting}
                 onClick={props.onPromoteToEval}
               >
@@ -623,23 +627,21 @@ function TracesList(props: {
     if (!targetAgentId || promotingId()) return;
     setPromotingId(run.id);
     try {
-      await serverCall(
-        createProjectAgentEval({
-          data: [
-            props.projectID,
-            targetAgentId,
-            {
-              name: `${run.source === "production" ? "Prod" : "Trace"}: ${run.inputText.slice(0, 48)}`,
-              prompt: run.inputText.slice(0, 3500),
-              expected: run.errorMessage
-                ? `Avoid previous error (${run.errorMessage.slice(0, 200)}) and answer accurately.`
-                : run.outputText
-                  ? `Consistent, verified response comparable to: ${run.outputText.slice(0, 240)}`
-                  : "Answer accurately using verified context.",
-            },
-          ],
-        }),
-      );
+      await createProjectAgentEval({
+        data: [
+          props.projectID,
+          targetAgentId,
+          {
+            name: `${run.source === "production" ? "Prod" : "Trace"}: ${run.inputText.slice(0, 48)}`,
+            prompt: run.inputText.slice(0, 3500),
+            expected: run.errorMessage
+              ? `Avoid previous error (${run.errorMessage.slice(0, 200)}) and answer accurately.`
+              : run.outputText
+                ? `Consistent, verified response comparable to: ${run.outputText.slice(0, 240)}`
+                : "Answer accurately using verified context.",
+          },
+        ],
+      });
       setPromotedIds((prev) => ({ ...prev, [run.id]: true }));
       await props.onCreatedEval?.();
     } finally {
@@ -716,7 +718,7 @@ function TracesList(props: {
           </p>
         }
       >
-        <div class="divide-y divide-line-subtle border-b border-line-subtle">
+        <div class={STUDIO_LIST_DIVIDER}>
           <For each={filteredRuns()}>
             {(run) => (
               <TraceRunCard

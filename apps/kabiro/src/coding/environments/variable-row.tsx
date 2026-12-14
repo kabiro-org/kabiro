@@ -4,7 +4,7 @@ import { t } from "../../app/i18n/client";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
-import { ENV_CHECK_LABEL_CLASS, ENV_PROTECTED_TEXTAREA_CLASS } from "./controls";
+import { ENV_CHECK_LABEL_CLASS, ENV_PROTECTED_TEXTAREA_CLASS, focusOnMount } from "./controls";
 import {
   type ActionMenuState,
   type EnvironmentVariable,
@@ -13,6 +13,9 @@ import {
   isVariableChanged,
   type VariableEditorState,
 } from "./settings-state";
+
+const ENV_EMPTY_CLASS =
+  "environment-empty grid justify-items-start gap-2 px-5 py-6 text-sm max-[600px]:px-4";
 
 function ProtectedValueField(props: {
   label: string;
@@ -98,7 +101,7 @@ function EnvironmentVariableRow(props: {
         <span class="environment-variable-uses text-ink-muted wrap-anywhere leading-[var(--leading-body)] max-[1100px]:col-[1/3] max-[1100px]:row-[2] max-[1100px]:text-xs max-[600px]:col-[1] max-[600px]:row-[3]">
           {grants
             .filter((grant) => props.variable[grant])
-            .map((grant) => grantLabel(grant))
+            .map(grantLabel)
             .join(" · ") || t("settingsCore.envNoAccess")}
         </span>
         <Show when={props.canManage}>
@@ -212,6 +215,7 @@ export function EnvironmentVariableList(props: {
       <For each={props.visibleVariables} keyed={(entry) => entry.index}>
         {(entry) => {
           const isEditing = () => editingIndex() === entry().index && props.current.canManage;
+          const saved = () => isSavedVariable(entry().variable);
           return (
             <div class="environment-variable">
               <EnvironmentVariableRow
@@ -237,11 +241,7 @@ export function EnvironmentVariableList(props: {
                       <label class="control-field grid gap-1.5 text-xs min-w-0">
                         {t("common.name")}
                         <Input
-                          ref={(element) =>
-                            queueMicrotask(() => {
-                              if (element.isConnected) element.focus();
-                            })
-                          }
+                          ref={focusOnMount}
                           class="h-auto max-[600px]:min-h-11"
                           aria-label={t("settingsCore.envVariableNameAria", {
                             index: entry().index + 1,
@@ -254,17 +254,15 @@ export function EnvironmentVariableList(props: {
                         />
                       </label>
                       <ProtectedValueField
-                        label={
-                          isSavedVariable(entry().variable)
-                            ? t("settingsCore.envReplaceValue")
-                            : t("settingsCore.envValueLabel")
-                        }
+                        label={t(
+                          saved() ? "settingsCore.envReplaceValue" : "settingsCore.envValueLabel",
+                        )}
                         name={entry().variable.name || t("settingsCore.envNewVariableLower")}
-                        placeholder={
-                          isSavedVariable(entry().variable)
-                            ? t("settingsCore.envReplaceValuePlaceholder")
-                            : t("settingsCore.envEnterValuePlaceholder")
-                        }
+                        placeholder={t(
+                          saved()
+                            ? "settingsCore.envReplaceValuePlaceholder"
+                            : "settingsCore.envEnterValuePlaceholder",
+                        )}
                         value={entry().variable.value ?? ""}
                         onInput={(value) => props.onChangeVariable(entry().index, { value })}
                       />
@@ -313,24 +311,27 @@ export function EnvironmentVariableList(props: {
         }}
       </For>
       <Show when={props.totalCount === 0}>
-        <div class="environment-empty grid justify-items-start gap-2 px-5 py-6 text-sm max-[600px]:px-4">
+        <div class={ENV_EMPTY_CLASS}>
           <p class="m-0">
             {t("settingsCore.envEmptyTitle", {
-              environment:
+              environment: t(
                 props.environment === "development"
-                  ? t("common.development")
-                  : t("settingsCore.envMainPreview"),
+                  ? "common.development"
+                  : "settingsCore.envMainPreview",
+              ),
             })}
           </p>
           <p class="model-settings-note m-0">
-            {props.current.canManage
-              ? t("settingsCore.envEmptyManagerHint")
-              : t("settingsCore.envEmptyViewerHint")}
+            {t(
+              props.current.canManage
+                ? "settingsCore.envEmptyManagerHint"
+                : "settingsCore.envEmptyViewerHint",
+            )}
           </p>
         </div>
       </Show>
       <Show when={props.totalCount > 0 && props.visibleVariables.length === 0}>
-        <div class="environment-empty grid justify-items-start gap-2 px-5 py-6 text-sm max-[600px]:px-4">
+        <div class={ENV_EMPTY_CLASS}>
           <p class="m-0">{t("settingsCore.envNoFilterMatch")}</p>
           <button
             type="button"

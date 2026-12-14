@@ -4,29 +4,17 @@ import { takeSettingsReturn } from "../../platform/access/settings-return";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
 import { createDesktopNavigation, unavailableLink } from "../navigation/desktop";
-import { type KabiroLocation, kabiroPath } from "../navigation/location";
+import type { KabiroLocation } from "../navigation/location";
 import { createChangeEffect } from "../realtime/reads";
 import type { createKabiroAgentState } from "./kabiro-agent-state";
 import type { DesktopCore } from "./kabiro-workspace-state";
 import type { createDesktopReads } from "./reads";
 
 export interface KabiroUrlSyncDependencies {
-  core: Pick<
-    DesktopCore,
-    | "userID"
-    | "systemManager"
-    | "navigation"
-    | "planning"
-    | "workspaces"
-    | "signals"
-    | "windowState"
-    | "conversationState"
-    | "projectSetup"
-    | "lifecycle"
-  >;
-  agentState: Pick<ReturnType<typeof createKabiroAgentState>, "resetAgentView">;
+  core: DesktopCore;
+  agentState: ReturnType<typeof createKabiroAgentState>;
   knowledge: ReturnType<typeof createKnowledgeState>;
-  reads: Pick<ReturnType<typeof createDesktopReads>, "refreshTicketDetail" | "refreshConversation">;
+  reads: ReturnType<typeof createDesktopReads>;
   returnToInbox: (publish?: boolean) => void;
   openWorkspaceTab: (tab: WorkspaceTab, publish?: boolean) => void;
   discardUnavailableTicket: (ticketID: string) => void;
@@ -312,20 +300,6 @@ export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
     );
   };
 
-  const shareableURL = () => {
-    const tab = windowState.activeWorkspaceTab();
-    return navigation &&
-      tab &&
-      ["ticket", "knowledge", "settings", "inbox"].includes(tab.view) &&
-      !(tab.view === "knowledge" && dependencies.knowledge.document()) &&
-      !desktopNavigation.pending() &&
-      !desktopNavigation.failure() &&
-      !navigation.failure() &&
-      !missingWikiLink()
-      ? new URL(kabiroPath(workspaceLocation(tab)), location.origin).href
-      : undefined;
-  };
-
   return {
     desktopNavigation,
     publishLocation,
@@ -334,6 +308,5 @@ export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
     archiveKnowledgePage,
     openDocument,
     missingWikiLink,
-    shareableURL,
   };
 }

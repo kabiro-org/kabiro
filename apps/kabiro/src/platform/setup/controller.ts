@@ -14,7 +14,6 @@ import {
   type createForgejoClient,
   ForgeAmbiguousWriteError,
   ForgeConflictError,
-  gitBlobSha1,
 } from "#forge/forge";
 import { CommandError } from "../../shared/command-error";
 import {
@@ -192,22 +191,14 @@ export function createProjectSetupController(options: {
     defaultBranch: string,
     setupID: string,
   ) {
-    const files = await starterFiles();
     const head = await options.forge.getBranch(repository, defaultBranch || "main");
-    if (!head) {
-      await options.forge.createSetupFiles({
-        repository,
-        branch: "main",
-        files,
-        setupID,
-      });
-      return;
-    }
-    const inventory = await options.forge.listFiles(repository, head.headSha);
-    if (inventory.length !== files.length) throw conflictError();
-    const shas = new Map(inventory.map((entry) => [entry.path, entry.sha]));
-    if (files.some((file) => shas.get(file.path) !== gitBlobSha1(file.content)))
-      throw conflictError();
+    if (head) return;
+    await options.forge.createSetupFiles({
+      repository,
+      branch: "main",
+      files: await starterFiles(),
+      setupID,
+    });
   }
 
   async function commitProject(userID: string, draft: ProjectSetupView, branch: string) {

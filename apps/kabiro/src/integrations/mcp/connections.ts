@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { type FetchLike, UnauthorizedError } from "@modelcontextprotocol/client";
 import { and, eq, sql as expression } from "drizzle-orm";
 import type { z } from "zod";
@@ -17,7 +17,6 @@ import { CommandError, parseBoundedCommand } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
 import { mcpGrantInput } from "./commands";
 import {
-  canonicalMCPJSON,
   mcpDigest,
   mcpInvalidationReturning,
   notifyMCPItemInvalidation,
@@ -173,15 +172,7 @@ async function connectMCP(ctx: MCPConnectionContext, id: string, userId: string,
         };
         ctx.oauthFlows.set(flowDigest, flow);
       }
-      client = await createRemoteConnection(
-        ctx,
-        id,
-        state,
-        input.commandId,
-        undefined,
-        undefined,
-        flow,
-      );
+      client = await createRemoteConnection(ctx, id, state, input.commandId, undefined, flow);
       try {
         await client.connect();
         const tools = await client.tools();
@@ -255,7 +246,6 @@ async function completeOAuthCallback(
         undefined,
         flow.credentialEpoch,
         undefined,
-        undefined,
         flow,
       );
       await client.transport.finishAuth(params);
@@ -272,7 +262,6 @@ async function completeOAuthCallback(
         const allowedTools = tools.map(({ name, digest }) => ({ name, digest }));
         await ctx.database.client.begin(async (sql) => {
           const db = drizzleTransaction(sql);
-          await ctx.library.authorizeIn(sql, flow.connectionId, userId);
           const [active] = await db
             .select({
               state: libraryItem.connectionState,
@@ -322,7 +311,7 @@ async function completeOAuthCallback(
 export function createMCPConnections(
   database: MCPDatabase,
   secrets: MCPSecrets,
-  signingKey: string,
+  _signingKey: string,
   kabiroOrigin: string,
   fetcher: FetchLike = secureMCPFetch,
   now: () => number = Date.now,
@@ -332,8 +321,6 @@ export function createMCPConnections(
     database,
     secrets,
     library,
-    fingerprint: (value: unknown) =>
-      createHmac("sha256", signingKey).update(canonicalMCPJSON(value)).digest("hex"),
     callback: new URL("/api/mcp/oauth/callback", kabiroOrigin).href,
     fetcher,
     now,
@@ -382,7 +369,6 @@ export function createMCPConnections(
         assignment.connectionId,
         undefined,
         assignment.credentialEpoch,
-        undefined,
         signal,
       );
       try {

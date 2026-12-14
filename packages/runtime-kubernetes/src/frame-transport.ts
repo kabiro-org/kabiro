@@ -1,0 +1,92 @@
+/** Shared pending-RPC tracker with per-entry timeout and bulk failure cleanup. */
+export type PendingRpcEntry<T, Meta = undefined> = {
+  meta: Meta;
+  promise: Promise<T>;
+  resolve(value: T): void;
+  reject(error: Error): void;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+export function createPendingRpcMap<T, Meta = undefined>() {
+  const entries = new Map<string, PendingRpcEntry<T, Meta>>();
+
+  const remove = (id: string, expected?: PendingRpcEntry<T, Meta>) => {
+    const entry = entries.get(id);
+    if (!entry || (expected && entry !== expected)) return undefined;
+    entries.delete(id);
+    clearTimeout(entry.timer);
+    return entry;
+  };
+
+  return {
+    has: (id: string) => entries.has(id),
+    get: (id: string) => entries.get(id),
+    values: () => entries.values(),
+    add(id: string, meta: Meta, timeoutMS: number, timeoutMessage: string) {
+      if (entries.has(id)) throw new Error("Duplicate pending RPC id");
+      const { promise, resolve, reject } = Promise.withResolvers<T>();
+      const entry: PendingRpcEntry<T, Meta> = {
+        meta,
+        promise,
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          if (remove(id, entry)) reject(new Error(timeoutMessage));
+        }, timeoutMS),
+      };
+      entries.set(id, entry);
+      return entry;
+    },
+    take(id: string, match?: (entry: PendingRpcEntry<T, Meta>) => boolean) {
+      const entry = entries.get(id);
+      if (!entry || (match && !match(entry))) return undefined;
+      entries.delete(id);
+      clearTimeout(entry.timer);
+      return entry;
+    },
+    cancel(id: string, error: Error, expected?: PendingRpcEntry<T, Meta>) {
+      remove(id, expected)?.reject(error);
+    },
+    failAll(error: Error, match?: (entry: PendingRpcEntry<T, Meta>) => boolean) {
+      for (const [id, entry] of entries) {
+        if (match && !match(entry)) continue;
+        entries.delete(id);
+        clearTimeout(entry.timer);
+        entry.reject(error);
+      }
+    },
+  };
+}
+
+export function decodeStrictBase64(
+  encoded: string | undefined,
+  maxBytes: number,
+  errorMessage: string,
+): Buffer<ArrayBuffer> {
+  const raw = encoded ?? "";
+  const data = Buffer.from(raw, "base64");
+  if (data.byteLength > maxBytes || data.toString("base64") !== raw) throw new Error(errorMessage);
+  return data;
+}
+
+export function forEachBase64Chunk(
+  bytes: Uint8Array,
+  chunkSize: number,
+  emit: (encoded: string) => void,
+) {
+  for (let offset = 0; offset < bytes.byteLength; offset += chunkSize)
+    emit(Buffer.from(bytes.subarray(offset, offset + chunkSize)).toString("base64"));
+}
+
+export function validateLocalAppPath(path: string | undefined, errorMessage: string): URL {
+  if (
+    !path?.startsWith("/") ||
+    path.startsWith("//") ||
+    path.length > 16 << 10 ||
+    /[\r\n\0\\]/.test(path)
+  )
+    throw new Error(errorMessage);
+  const target = new URL(path, "http://browser.internal");
+  if (target.origin !== "http://browser.internal" || target.hash) throw new Error(errorMessage);
+  return target;
+}

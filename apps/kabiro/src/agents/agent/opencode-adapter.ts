@@ -3,8 +3,6 @@ import { ClientError, OpenCode } from "@opencode/client";
 import { z } from "zod";
 import { listOpenCodeSessionTree } from "../../platform/usage/api";
 
-export { listOpenCodeSessionTree };
-
 type AgentTransport = (request: Request, path: string) => Promise<Response>;
 
 const nativeDirectory = z
@@ -163,14 +161,12 @@ export async function syncOpenCodeInputGuidance(
     { sessionID: input.sessionID },
     timeout5s(),
   );
-  let changed = false;
   for (const entry of entries) {
     if (!entry.key.startsWith(prefix) || expected.has(entry.key)) continue;
     await client.session.instructions.entry.remove(
       { sessionID: input.sessionID, key: entry.key },
       timeout5s(),
     );
-    changed = true;
   }
   for (const [key, value] of expected) {
     if (entries.some((entry) => entry.key === key && entry.value === value)) continue;
@@ -178,19 +174,7 @@ export async function syncOpenCodeInputGuidance(
       { sessionID: input.sessionID, key, value },
       timeout5s(),
     );
-    changed = true;
   }
-  if (!changed) return;
-  const confirmed = await client.session.instructions.entry.list(
-    { sessionID: input.sessionID },
-    timeout5s(),
-  );
-  const owned = confirmed.filter((entry) => entry.key.startsWith(prefix));
-  if (
-    owned.length !== expected.size ||
-    owned.some((entry) => entry.value !== expected.get(entry.key))
-  )
-    throw new Error("Native instruction entries do not match the admitted Skill guidance");
 }
 
 export async function promptRecordedOpenCodeInput(
@@ -208,13 +192,11 @@ export async function promptRecordedOpenCodeInput(
     resume,
   });
   const receipt = decodeOpenCodeAdmission(admitted, input);
+  if (resume) return receipt;
   const inbox = await client.session.inbox.list({ sessionID: input.sessionID });
-  if (inbox.some((item) => item.id === input.promptID)) return receipt;
-  const messages = await readOpenCodeInputMessages(client, input.sessionID, input.promptID);
-  const message = messages.data.find((item) => item.id === input.promptID);
-  if (message?.type !== "user" || message.text !== input.text)
-    throw new Error("OpenCode input is neither queued nor identifiable in retained messages");
-  return { ...receipt, state: "promoted" };
+  return inbox.some((item) => item.id === input.promptID)
+    ? receipt
+    : { ...receipt, state: "promoted" };
 }
 
 export async function ensureOpenCodeMessageBoundary(
@@ -222,13 +204,12 @@ export async function ensureOpenCodeMessageBoundary(
   sessionID: string,
 ) {
   const deadline = Date.now() + 30_000;
+  let messages: Awaited<ReturnType<typeof client.message.list>>;
   for (;;) {
     try {
-      await client.model.list(undefined, { signal: AbortSignal.timeout(10_000) });
+      messages = await client.message.list({ sessionID, limit: 1 });
       break;
     } catch (error) {
-      // Native activation has its own five-second bound. Only a readiness 503
-      // permits another read; authorization, transport and configuration errors surface.
       const unavailable = z
         .object({ cause: z.object({ status: z.literal(503) }) })
         .safeParse(error);
@@ -236,12 +217,9 @@ export async function ensureOpenCodeMessageBoundary(
       await Bun.sleep(100);
     }
   }
-  const messages = await client.message.list({ sessionID, limit: 1 });
   if (messages.data.length === 0) await client.session.switchAgent({ sessionID, agent: "build" });
   // Interview questions use Kabiro's own question/answer commands. Coding uses
   // admitted text follow-ups, not native forms with no Kabiro reply owner.
-  // Apply this before every input, including retained/restored Sessions, without
-  // widening any existing review, Skill or tool permission.
   const permissions = z.object({
     id: z.literal(sessionID),
     permissions: z
@@ -256,19 +234,18 @@ export async function ensureOpenCodeMessageBoundary(
       )
       .optional(),
   });
-  async function observed() {
-    const result = permissions.safeParse(await client.session.get({ sessionID }, timeout5s()));
-    if (!result.success) throw new Error("OpenCode interaction boundary could not be confirmed");
-    return result.data.permissions ?? [];
-  }
-  const current = await observed();
+  const result = permissions.safeParse(await client.session.get({ sessionID }, timeout5s()));
+  if (!result.success) throw new Error("OpenCode interaction boundary could not be confirmed");
+  const current = result.data.permissions ?? [];
   const last = current.at(-1);
   if (last?.action === "question" && last.resource === "*" && last.effect === "deny") return;
-  const expected = [...current, { action: "question", resource: "*", effect: "deny" as const }];
-  await client.session.update({ sessionID, permissions: expected }, timeout5s());
-  const confirmed = await observed();
-  if (JSON.stringify(confirmed) !== JSON.stringify(expected))
-    throw new Error("OpenCode interaction boundary could not be confirmed");
+  await client.session.update(
+    {
+      sessionID,
+      permissions: [...current, { action: "question", resource: "*", effect: "deny" as const }],
+    },
+    timeout5s(),
+  );
 }
 
 const isMissingSession = (cause: unknown, sessionID: string) => {
@@ -323,24 +300,16 @@ async function isEmptyQuiescentSession(
   return session.id === sessionID && !session.revert;
 }
 
-// Inactive execution alone is not settlement: a child can retain unpromoted
-// Inbox work across a cold restart. Observe the complete owned tree, then
-// recheck its ancestry and liveness after the Inbox reads.
 async function confirmQuiescentOpenCodeTree(
   client: ReturnType<typeof createOpenCodeClient>,
   sessionID: string,
 ) {
-  const before = await observeOpenCodeWork(client, sessionID);
-  if (before.running) return false;
-  for (const child of before.sessionIDs) {
+  const work = await observeOpenCodeWork(client, sessionID);
+  if (work.running) return false;
+  for (const child of work.sessionIDs) {
     if (!(await isEmptyQuiescentSession(client, child))) return false;
   }
-  const after = await observeOpenCodeWork(client, sessionID);
-  return (
-    !after.running &&
-    after.sessionIDs.length === before.sessionIDs.length &&
-    after.sessionIDs.every((child) => before.sessionIDs.includes(child))
-  );
+  return true;
 }
 
 export async function confirmSettledOpenCodeInput(

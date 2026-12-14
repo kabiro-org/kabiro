@@ -22,7 +22,10 @@ import { createPlanningService } from "../../planning/board/service";
 import { createInboxService } from "../../planning/inbox/service";
 import { createKnowledgeService } from "../../planning/knowledge/controller";
 import { installationInMaintenance } from "../installation/maintenance";
-import { createServerFunctionEndpoint } from "../server-functions/endpoint";
+import {
+  createKabiroContextBuilder,
+  createServerFunctionEndpoint,
+} from "../server-functions/endpoint";
 import { createSetupService } from "../setup/service";
 import { kabiroBuildDirectory } from "./build-directory";
 import type { ServerConfig } from "./config";
@@ -58,20 +61,26 @@ export function applyHtmlDocumentSecurityHeaders(
   kabiroOrigin: string,
   pageHint?: string,
 ): Response {
-  response.headers.set("cache-control", "no-store");
-  response.headers.set("x-content-type-options", "nosniff");
-  response.headers.set("x-frame-options", "DENY");
-  response.headers.set("referrer-policy", "strict-origin-when-cross-origin");
-  response.headers.set("content-security-policy", HTML_DOCUMENT_CSP);
+  const headers = new Headers(response.headers);
+  headers.set("cache-control", "no-store, no-transform");
+  headers.set("x-accel-buffering", "no");
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("x-frame-options", "DENY");
+  headers.set("referrer-policy", "strict-origin-when-cross-origin");
+  headers.set("content-security-policy", HTML_DOCUMENT_CSP);
   try {
     if (new URL(kabiroOrigin).protocol === "https:") {
-      response.headers.set("strict-transport-security", "max-age=31536000; includeSubDomains");
+      headers.set("strict-transport-security", "max-age=31536000; includeSubDomains");
     }
   } catch {
     // Ignore malformed origins; never emit HSTS on non-HTTPS origins.
   }
-  if (pageHint) response.headers.append("link", pageHint);
-  return response;
+  if (pageHint) headers.append("link", pageHint);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 type RevocableAgentVoiceLiveHandler = {
@@ -203,8 +212,7 @@ export async function wireServerServices({
 
   const serverFunctionEntry = pathToFileURL(resolve(buildDirectory, "server/entry.js")).href;
   const serverFunctions: typeof import("../../start-server") = await import(serverFunctionEntry);
-  const serverFunctionEndpoint = createServerFunctionEndpoint({
-    origin: kabiroOrigin,
+  const contextDependencies = {
     session: platform.requireSession,
     services: {
       repositoryMirrors,
@@ -271,7 +279,12 @@ export async function wireServerServices({
     },
     maintenance: () =>
       config.helmRelease ? installationInMaintenance(database) : Promise.resolve(false),
-    requireFresh: (request) => platform.kabiroAuth.requireFresh(request),
+    requireFresh: (request: Request) => platform.kabiroAuth.requireFresh(request),
+  };
+  const buildKabiroContext = createKabiroContextBuilder(contextDependencies);
+  const serverFunctionEndpoint = createServerFunctionEndpoint({
+    origin: kabiroOrigin,
+    ...contextDependencies,
     handle: async (request, options) => serverFunctions.default.fetch(request, options),
     publicFunctionIDs: serverFunctions.publicFunctionIDs,
     functionIDs: serverFunctions.functionIDs,
@@ -280,7 +293,8 @@ export async function wireServerServices({
   const clientDirectory = resolve(buildDirectory, "client");
   const pageHint = createPageHint(clientDirectory);
   const staticAssets = createStaticAssets(clientDirectory, async (request) => {
-    const response = await serverFunctions.default.fetch(request, { context: {} });
+    const kabiro = await buildKabiroContext(request);
+    const response = await serverFunctions.default.fetch(request, { context: { kabiro } });
     return applyHtmlDocumentSecurityHeaders(response, kabiroOrigin, pageHint);
   });
 

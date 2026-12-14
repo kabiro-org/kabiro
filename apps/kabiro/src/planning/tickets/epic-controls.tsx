@@ -18,7 +18,7 @@ export function EpicEditor(props: {
   onSave(input: EpicEdit): Promise<void>;
 }) {
   const [error, setError] = createSignal("");
-  const [parentId, setParentId] = createSignal(props.current?.parentId ?? "");
+  const [parentId, setParentId] = createSignal(() => props.current?.parentId ?? "");
   const excluded = () =>
     props.current ? epicFamilyIds(props.epics, props.current.id) : new Set<string>();
   return (

@@ -3,7 +3,6 @@ package connector
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -61,10 +60,8 @@ func decodeNativeProject(text string) (nativeProject, error) {
 	if len(text) > 1<<20 {
 		return nativeProject{}, errors.New("native Project entry is invalid")
 	}
-	var raw nativeProject
-	decoder := json.NewDecoder(strings.NewReader(text))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&raw) != nil || decoder.Decode(new(any)) != io.EOF {
+	raw, err := protocol.DecodeStrictJSON[nativeProject](strings.NewReader(text))
+	if err != nil {
 		return nativeProject{}, errors.New("native Project entry is invalid")
 	}
 	if raw.Version != 2 {
@@ -160,10 +157,8 @@ func fetchControlJSON[T any](
 				if readErr != nil || len(content) > 2<<20 {
 					return zero, errors.New(msgs.boundExceeded)
 				}
-				var result T
-				decoder := json.NewDecoder(bytes.NewReader(content))
-				decoder.DisallowUnknownFields()
-				if decoder.Decode(&result) != nil || decoder.Decode(new(any)) != io.EOF {
+				result, decodeErr := protocol.DecodeStrictJSON[T](bytes.NewReader(content))
+				if decodeErr != nil {
 					return zero, errors.New(msgs.invalid)
 				}
 				return result, nil

@@ -3,7 +3,7 @@ import { fixtureValue } from "../../../test/fixtures/value";
 import * as E from "./project";
 import * as R from "./project";
 import * as S from "./project";
-import { createRegisterProjectInput, projectCapabilities, registerProjectInput } from "./project";
+import { createRegisterProjectInput, projectCapabilities } from "./project";
 
 const uid = () => crypto.randomUUID();
 
@@ -20,6 +20,7 @@ const reg = (o: Record<string, unknown> = {}) => ({
 });
 
 test("project registration, capabilities, release, environment, and setup", () => {
+  const registerProjectInput = createRegisterProjectInput();
   const local = createRegisterProjectInput("http://127.0.0.1:63653");
   const lOk = (repositoryUrl: string) => ok(local, reg({ repositoryUrl }));
   const rOk = (o: Record<string, unknown>) => ok(registerProjectInput, reg(o));
@@ -239,9 +240,18 @@ test("project registration, capabilities, release, environment, and setup", () =
     }),
   ).toBe(true);
   expect(ok(S.projectSetupRetry, { id: uid(), importToken: "secret-tok" })).toBe(true);
+  const sv = (o: Record<string, unknown>) =>
+    ok(S.projectSetupView, {
+      id: uid(),
+      state: "creating",
+      projectID: null,
+      commandID: null,
+      failure: null,
+      ...o,
+    });
   expect([
-    ok(S.projectSetupFields, { name: "", slug: "", kind: "starter", sourceURL: "" }),
-    ok(S.projectSetupFields, {
+    sv({ name: "", slug: "", kind: "starter", sourceURL: "" }),
+    sv({
       name: "App",
       slug: "app-one",
       kind: "import",

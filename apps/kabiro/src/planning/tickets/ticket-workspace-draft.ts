@@ -1,4 +1,4 @@
-import { createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
+import { createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
 import {
   parseRequirementMarkdown,
   type RequirementContent,
@@ -7,6 +7,7 @@ import {
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import type { TicketDocumentSave, TicketDraft } from "../../coding/change/contracts";
+import { createAutosaveTimer } from "../local-draft";
 import { ticketLifecycleSnapshot } from "./ticket-section-state";
 import {
   canEditTicketSpecification,
@@ -42,7 +43,7 @@ function isDraftDirtyAgainst(draft: TicketDraft, source: DraftSnapshot): boolean
 export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
   const ownerTicketID = untrack(() => options.props.current.ticket.id);
   let disposed = false;
-  let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
+  const autosave = createAutosaveTimer(650, () => saveChanges());
 
   const ownsEditor = () => !disposed && options.props.current.ticket.id === ownerTicketID;
   const canEditSpecification = () => canEditTicketSpecification(options.props.current.ticket);
@@ -196,16 +197,16 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
   function scheduleAutosave() {
     if (!ownsEditor()) return;
     retainDraft();
-    clearTimeout(autosaveTimer);
+    autosave.cancel();
     if (proposal() || conflict()) return;
-    autosaveTimer = setTimeout(() => void saveChanges(), 650);
+    autosave.schedule();
   }
 
   if (restoreRetained && !initialProposalID) onSettled(scheduleAutosave);
 
   onCleanup(() => {
     disposed = true;
-    clearTimeout(autosaveTimer);
+    autosave.cancel();
     retainDraft();
   });
 
@@ -223,7 +224,7 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
         const stored = options.props.drafts.get(ownerTicketID);
         if (stored?.proposalEntryId === current.proposalID) return;
         if (untrack(editing) && !current.proposalID) return;
-        clearTimeout(autosaveTimer);
+        autosave.cancel();
         syncBase(current.version, current.documentID, current.revisionID);
         setSaveState({ kind: "pristine", saved: false });
         applyDraftFields(current.source);
@@ -248,11 +249,12 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
 
   function keepMyDraft() {
     rebaseOnSaved({ kind: "dirty" });
-    onSettled(() => void saveChanges());
+    flush();
+    void saveChanges();
   }
 
   function useSavedVersion() {
-    clearTimeout(autosaveTimer);
+    autosave.cancel();
     rebaseOnSaved({ kind: "pristine", saved: false });
     options.props.drafts.delete(ownerTicketID);
     applyDraftFields(draftSource());
@@ -328,7 +330,7 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
 
   async function confirmProposal() {
     if (!ownsEditor()) return;
-    clearTimeout(autosaveTimer);
+    autosave.cancel();
     const parsed = ticketDocumentInput.safeParse({
       commandId: crypto.randomUUID(),
       expectedVersion: proposal()?.base.version,
@@ -377,7 +379,7 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
 
   async function restoreRevision(revision: RequirementRevisionView) {
     if (!ownsEditor() || !canEditSpecification()) return;
-    clearTimeout(autosaveTimer);
+    autosave.cancel();
     const description = revision.description ?? options.props.current.ticket.description;
     beginEditing();
     applyDraftFields({
@@ -389,7 +391,7 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
         nonGoals: [],
       },
     });
-    await new Promise<void>((resolve) => onSettled(resolve));
+    flush();
     if (ownsEditor()) await saveChanges();
   }
 

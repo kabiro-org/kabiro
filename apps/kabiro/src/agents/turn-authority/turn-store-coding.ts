@@ -322,3 +322,25 @@ export async function offloadTurnMetaBlobs(database: Database, turnId: string): 
   );
   await database.db.update(agentTurn).set({ meta: nextMeta }).where(eq(agentTurn.id, turnId));
 }
+
+export async function appendLoadedSkillRevisionIdsIn(
+  sql: DatabaseTransaction,
+  turnID: string,
+  revisionIDs: readonly string[],
+) {
+  const uniqueIDs = [...new Set(revisionIDs)];
+  if (!uniqueIDs.length) return;
+  const encoded = JSON.stringify(uniqueIDs);
+  const existing = expression`COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb)`;
+  await drizzleTransaction(sql)
+    .update(agentTurn)
+    .set({
+      meta: expression`jsonb_set(${agentTurn.meta}, '{loadedSkillRevisionIds}', ${existing} || COALESCE((SELECT jsonb_agg(to_jsonb(id) ORDER BY ord) FROM jsonb_array_elements_text(${encoded}::jsonb) WITH ORDINALITY AS incoming(id, ord) WHERE NOT (${existing} ? incoming.id)), '[]'::jsonb), true)`,
+    })
+    .where(
+      and(
+        eq(agentTurn.id, turnID),
+        expression`NOT (${existing} ?& ARRAY(SELECT jsonb_array_elements_text(${encoded}::jsonb)))`,
+      ),
+    );
+}

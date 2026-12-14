@@ -918,10 +918,10 @@ function createFakeInspectionDatabase(initial: {
   projectId: string;
   repositoryUrl: string;
   defaultBranch: string;
-  inspections: SetupInspectionRecord[];
+  inspection: SetupInspectionRecord | null;
   setupReadiness?: Record<string, { state: string }>;
 }) {
-  let setupState: Record<string, unknown> = { inspections: initial.inspections };
+  let setupState: Record<string, unknown> = { inspection: initial.inspection };
   const setupReadiness = initial.setupReadiness ?? {};
 
   const db = {
@@ -994,7 +994,7 @@ function createFakeInspectionDatabase(initial: {
     database: { client: fakeSql, db } as unknown as Parameters<
       typeof createSetupInspection
     >[0]["database"],
-    getInspections: () => (setupState["inspections"] as SetupInspectionRecord[]) ?? [],
+    getInspection: () => (setupState["inspection"] as SetupInspectionRecord | null) ?? null,
   };
 }
 
@@ -1028,37 +1028,35 @@ test.each([
     projectId,
     repositoryUrl: "https://forge.test/owned/demo",
     defaultBranch: "main",
-    inspections: [
-      {
-        id: inspectionId,
-        projectId,
-        sourceCommit,
-        state: "proposal",
-        output: {
-          purpose: "Demo app",
-          services: [],
-          uncertainty: [],
-          questions: [],
-          files: [
-            {
-              path: ".forgejo/workflows/kabiro-verification.yml",
-              content:
-                "on: pull_request\njobs:\n  verify:\n    runs-on: kabiro-verification\n    steps:\n      - run: bun test\n",
-            },
-          ],
-        },
-        failure: null,
-        modelId: "owned-model",
-        connectionId: null,
-        connectionVersion: null,
-        parentId: null,
-        answers: {},
-        createdBy: userId,
-        createdAt: now,
-        updatedAt: now,
-        completedAt: null,
+    inspection: {
+      id: inspectionId,
+      projectId,
+      sourceCommit,
+      state: "proposal",
+      output: {
+        purpose: "Demo app",
+        services: [],
+        uncertainty: [],
+        questions: [],
+        files: [
+          {
+            path: ".forgejo/workflows/kabiro-verification.yml",
+            content:
+              "on: pull_request\njobs:\n  verify:\n    runs-on: kabiro-verification\n    steps:\n      - run: bun test\n",
+          },
+        ],
       },
-    ],
+      failure: null,
+      modelId: "owned-model",
+      connectionId: null,
+      connectionVersion: null,
+      parentId: null,
+      answers: {},
+      createdBy: userId,
+      createdAt: now,
+      updatedAt: now,
+      completedAt: null,
+    },
   });
 
   let defaultBranchCalls = 0;
@@ -1116,7 +1114,7 @@ test.each([
 
   await expect(inspection.confirm(projectId, userId, inspectionId)).rejects.toThrow();
   expect(defaultBranchCalls).toBe(0);
-  const updated = fakeDb.getInspections()[0];
+  const updated = fakeDb.getInspection();
   expect(updated?.state).toBe(expectedState);
   if (expectedState === "failed") {
     expect(updated?.failure).toBeTruthy();
@@ -1137,37 +1135,35 @@ test("confirm() avoids duplicate protectSetupWorkflow and stop() unlocks confirm
     projectId,
     repositoryUrl: "https://forge.test/owned/demo",
     defaultBranch: "main",
-    inspections: [
-      {
-        id: confirmId,
-        projectId,
-        sourceCommit,
-        state: "proposal",
-        output: {
-          purpose: "Demo app",
-          services: [],
-          uncertainty: [],
-          questions: [],
-          files: [
-            {
-              path: ".forgejo/workflows/kabiro-verification.yml",
-              content:
-                "on: pull_request\njobs:\n  verify:\n    runs-on: kabiro-verification\n    steps:\n      - run: bun test\n",
-            },
-          ],
-        },
-        failure: null,
-        modelId: "owned-model",
-        connectionId: null,
-        connectionVersion: null,
-        parentId: null,
-        answers: {},
-        createdBy: userId,
-        createdAt: now,
-        updatedAt: now,
-        completedAt: null,
+    inspection: {
+      id: confirmId,
+      projectId,
+      sourceCommit,
+      state: "proposal",
+      output: {
+        purpose: "Demo app",
+        services: [],
+        uncertainty: [],
+        questions: [],
+        files: [
+          {
+            path: ".forgejo/workflows/kabiro-verification.yml",
+            content:
+              "on: pull_request\njobs:\n  verify:\n    runs-on: kabiro-verification\n    steps:\n      - run: bun test\n",
+          },
+        ],
       },
-    ],
+      failure: null,
+      modelId: "owned-model",
+      connectionId: null,
+      connectionVersion: null,
+      parentId: null,
+      answers: {},
+      createdBy: userId,
+      createdAt: now,
+      updatedAt: now,
+      completedAt: null,
+    },
   });
   let protectCalls = 0;
   let defaultBranchCalls = 0;
@@ -1234,26 +1230,23 @@ test("confirm() avoids duplicate protectSetupWorkflow and stop() unlocks confirm
     projectId,
     repositoryUrl: "https://forge.test/owned/demo",
     defaultBranch: "main",
-    inspections: [
-      {
-        id: stopId,
-        projectId,
-        sourceCommit,
-        state: "confirming",
-        confirmCommit: setupCommit,
-        output: null,
-        failure: null,
-        modelId: "owned-model",
-        connectionId: null,
-        connectionVersion: null,
-        parentId: null,
-        answers: {},
-        createdBy: userId,
-        createdAt: now,
-        updatedAt: now,
-        completedAt: null,
-      },
-    ],
+    inspection: {
+      id: stopId,
+      projectId,
+      sourceCommit,
+      state: "confirming",
+      output: null,
+      failure: null,
+      modelId: "owned-model",
+      connectionId: null,
+      connectionVersion: null,
+      parentId: null,
+      answers: {},
+      createdBy: userId,
+      createdAt: now,
+      updatedAt: now,
+      completedAt: null,
+    },
   });
   let currentMainSha = setupCommit;
   forge.getBranch = async (_repo, branch) =>
@@ -1287,11 +1280,12 @@ test("confirm() avoids duplicate protectSetupWorkflow and stop() unlocks confirm
 });
 
 test.each([
-  { configState: "ready", expectReadyCalls: 0 },
-  { configState: "pending", expectReadyCalls: 1 },
+  { configState: "ready", inspectionState: "confirmed" as const, expectReadyCalls: 0 },
+  { configState: "pending", inspectionState: "confirmed" as const, expectReadyCalls: 1 },
+  { configState: "pending", inspectionState: "complete" as const, expectReadyCalls: 1 },
 ])(
-  "recover() skips ready() when configuration readiness is already $configState",
-  async ({ configState, expectReadyCalls }) => {
+  "recover() handles $inspectionState inspection when configuration readiness is $configState",
+  async ({ configState, inspectionState, expectReadyCalls }) => {
     const projectId = crypto.randomUUID();
     const userId = crypto.randomUUID();
     const now = new Date().toISOString();
@@ -1300,42 +1294,23 @@ test.each([
       repositoryUrl: "https://forge.test/owned/demo",
       defaultBranch: "main",
       setupReadiness: { configuration: { state: configState } },
-      inspections: [
-        {
-          id: crypto.randomUUID(),
-          projectId,
-          sourceCommit: "1".repeat(40),
-          state: "confirmed",
-          output: null,
-          failure: null,
-          modelId: "owned-model",
-          connectionId: null,
-          connectionVersion: null,
-          parentId: null,
-          answers: {},
-          createdBy: userId,
-          createdAt: now,
-          updatedAt: now,
-          completedAt: now,
-        },
-        {
-          id: crypto.randomUUID(),
-          projectId,
-          sourceCommit: "2".repeat(40),
-          state: "complete",
-          output: null,
-          failure: null,
-          modelId: null,
-          connectionId: null,
-          connectionVersion: null,
-          parentId: null,
-          answers: {},
-          createdBy: userId,
-          createdAt: now,
-          updatedAt: now,
-          completedAt: now,
-        },
-      ],
+      inspection: {
+        id: crypto.randomUUID(),
+        projectId,
+        sourceCommit: "1".repeat(40),
+        state: inspectionState,
+        output: null,
+        failure: null,
+        modelId: "owned-model",
+        connectionId: null,
+        connectionVersion: null,
+        parentId: null,
+        answers: {},
+        createdBy: userId,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: now,
+      },
     });
     let readyCalls = 0;
     const forge = createForgejoClient({

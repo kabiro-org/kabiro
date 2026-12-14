@@ -48,13 +48,11 @@ type ActorColumns = {
   deletedAt: AnyPgColumn;
 };
 type GenerationColumns = { workspaceId: AnyPgColumn; generation: AnyPgColumn };
-
 export type SubstrateIsolatedOwner = {
   isolatedKind: "staging" | "publication";
   isolatedID: string;
   promotionID: string | null;
 };
-
 type SubstrateIsolatedScope = {
   revision: string;
   repository: string;
@@ -66,32 +64,44 @@ type SubstrateIsolatedScope = {
 };
 
 const attemptAlias = alias(runtimeAttempt, "a");
+const CONFIRMED_STATES = new Set([
+  "provisioning",
+  "create-intended",
+  "starting",
+  "ready",
+  "paused",
+  "resuming",
+]);
 
 export const substrateStagingOwner = (projectID: string) =>
   runtimeIdentity(`staging:${projectID}`, 1).attemptID;
 
 /** True when a runtime_attempt owns a live, undeleted native Actor. */
-export function liveNativeActorWhere(table: ActorColumns = runtimeAttempt): SQL {
-  return expression`(${table.actorUid} IS NOT NULL AND ${table.state} NOT IN ('stopping', 'stopped') AND ${table.deletedAt} IS NULL)`;
-}
+export const liveNativeActorWhere = (table: ActorColumns = runtimeAttempt): SQL =>
+  expression`(${table.actorUid} IS NOT NULL AND ${table.state} NOT IN ('stopping', 'stopped') AND ${table.deletedAt} IS NULL)`;
 
 /** True when no newer generation exists for the same workspace. */
-export function latestWorkspaceAttemptWhere(
+export const latestWorkspaceAttemptWhere = (
   table: GenerationColumns = runtimeAttempt,
   workspace: AnyPgColumn | SQL | string = table.workspaceId,
-): SQL {
-  return expression`NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer WHERE newer.workspace_id=${workspace} AND newer.generation>${table.generation} AND newer.state <> 'provisioning')`;
-}
+): SQL =>
+  expression`NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer WHERE newer.workspace_id=${workspace} AND newer.generation>${table.generation} AND newer.state <> 'provisioning')`;
 
 /** True when the Change has an in-flight agent turn. */
-export function activeAgentTurnExistsSQL(changeIdExpr: SQL): SQL {
-  return expression`EXISTS(SELECT 1 FROM kabiro.agent_turn active WHERE active.change_id=${changeIdExpr} AND active.state IN ('pending','dispatching','running','uncertain'))`;
-}
+export const activeAgentTurnExistsSQL = (changeIdExpr: SQL): SQL =>
+  expression`EXISTS(SELECT 1 FROM kabiro.agent_turn active WHERE active.change_id=${changeIdExpr} AND active.state IN ('pending','dispatching','running','uncertain'))`;
 
 /** True when any Change coding session is actively starting, working, or awaiting stop on this attempt. */
-export function activeChangeSessionExistsSQL(attemptIdExpr: SQL): SQL {
-  return expression`EXISTS(SELECT 1 FROM kabiro.change session WHERE session.session_runtime_attempt_id=${attemptIdExpr} AND (session.session_stop_pending OR session.session_state IN ('starting','working')))`;
-}
+export const activeChangeSessionExistsSQL = (attemptIdExpr: SQL): SQL =>
+  expression`EXISTS(SELECT 1 FROM kabiro.change session WHERE session.session_runtime_attempt_id=${attemptIdExpr} AND (session.session_stop_pending OR session.session_state IN ('starting','working')))`;
+
+/** True when a Change (or optionally its session runtime attempt) has an active coding session. */
+export const activeChangeSessionByChangeSQL = (changeIdExpr: SQL, attemptIdExpr?: SQL): SQL => {
+  const match = attemptIdExpr
+    ? expression`(session.id=${changeIdExpr} OR session.session_runtime_attempt_id=${attemptIdExpr})`
+    : expression`session.id=${changeIdExpr}`;
+  return expression`EXISTS(SELECT 1 FROM kabiro.change session WHERE ${match} AND (session.session_stop_pending OR session.session_state IN ('starting','working')))`;
+};
 
 const attemptWorkspaceJoin = () =>
   and(
@@ -127,22 +137,6 @@ const activeChangeWhere = (projectID: string) =>
     eq(change.sessionStopPending, false),
   );
 
-export const stagingPromotionExistsWhere = (predicate: SQL) =>
-  expression`EXISTS (SELECT 1 FROM jsonb_array_elements(${change.stagingPromotions}) AS el WHERE ${predicate})`;
-
-const CONFIRMED_STATES = new Set([
-  "provisioning",
-  "create-intended",
-  "starting",
-  "ready",
-  "paused",
-  "resuming",
-]);
-
-function hasConfirmedProvisionResources(res: SubstrateProvisionResources | null | undefined) {
-  return (["atespace", "policy", "template"] as const).every((k) => res?.[k]?.value != null);
-}
-
 async function assertConfirmedProvisioningIn(
   sql: DatabaseTransaction,
   kind: "verification" | "staging" | "publication",
@@ -166,6 +160,7 @@ async function assertConfirmedProvisioningIn(
     })
     .from(runtimeAttempt)
     .where(eq(runtimeAttempt.id, attemptID));
+  const res = attempt?.provisionResources as SubstrateProvisionResources | null | undefined;
   const ok =
     Boolean(attempt) &&
     attempt?.projectId === projectID &&
@@ -173,7 +168,7 @@ async function assertConfirmedProvisioningIn(
     (isVerification ? attempt.verificationId === ownerID : attempt.isolatedOwnerId === ownerID) &&
     attempt.revision === revision &&
     CONFIRMED_STATES.has(attempt.state) &&
-    hasConfirmedProvisionResources(attempt.provisionResources) &&
+    (["atespace", "policy", "template"] as const).every((k) => res?.[k]?.value != null) &&
     (kind === "staging" || attempt.createdBy === userID);
   if (!ok)
     throw new CommandError(
@@ -310,8 +305,8 @@ export async function substrateWorkspaceGrantIn(
     return workspace;
   }
   if (!workspace.changeID) throw new CommandError("forbidden", "Ticket Workspace identity missing");
-  const locked = await lockChangeIn(sql, workspace.changeID);
-  if (!locked.available) throw new CommandError("conflict", "Ticket execution is no longer active");
+  if (!(await lockChangeIn(sql, workspace.changeID)).available)
+    throw new CommandError("conflict", "Ticket execution is no longer active");
   if (newExecution) {
     const [pendingStop] = await db
       .select({ changeID: change.id })
@@ -328,11 +323,7 @@ export async function substrateWorkspaceGrantIn(
     return workspace;
   }
   const [activeTurn] = await db
-    .select({
-      id: agentTurn.id,
-      createdBy: agentTurn.createdBy,
-      ownerToken: agentTurn.ownerToken,
-    })
+    .select({ id: agentTurn.id, createdBy: agentTurn.createdBy, ownerToken: agentTurn.ownerToken })
     .from(agentTurn)
     .where(
       and(
@@ -467,19 +458,18 @@ async function authorizeStagingPromotionIn(
     sql,
     and(
       eq(change.projectId, projectID),
-      stagingPromotionExistsWhere(expression`el->>'id' = ${promotionID}`),
+      expression`${change.stagingPromotion}->>'id' = ${promotionID}`,
     ),
   );
   const c = row?.change;
-  const promotion = c?.stagingPromotions.find((el) => el.id === promotionID);
+  const promotion = c?.stagingPromotion?.id === promotionID ? c.stagingPromotion : null;
   const merge = (c?.meta as { merge?: { state?: string; commitSha?: string } } | undefined)?.merge;
   if (
     !row ||
     !c ||
     !promotion ||
     merge?.state !== "succeeded" ||
-    merge.commitSha !== promotion.commitSha ||
-    c.stagingPromotions.some((newer) => Number(newer.ordinal) > Number(promotion.ordinal))
+    merge.commitSha !== promotion.commitSha
   )
     throw conflict();
   const stateValid =
@@ -522,8 +512,7 @@ export async function substrateIsolatedAuthorityIn(
       FROM kabiro.project_release release
       JOIN kabiro.project project ON project.id=release.project_id
       WHERE (release.id=${owner.isolatedID} OR release.attempt->>'id'=${owner.isolatedID})
-        AND release.attempt IS NOT NULL
-        AND release.project_id=${projectID}
+        AND release.attempt IS NOT NULL AND release.project_id=${projectID}
         AND release.created_by=${userID} AND release.state='running' AND release.attempt->>'state'='running'
         AND (release.attempt->>'dispatchIntendedAt') IS NOT NULL AND (release.attempt->>'runId') IS NOT NULL
         AND (release.attempt->>'runnerUuid') IS NOT NULL AND (release.attempt->>'runnerToken') IS NOT NULL
@@ -551,26 +540,6 @@ export async function substrateIsolatedAuthorityIn(
   if (!scope)
     throw new CommandError("conflict", "Current native Staging Preview intent is required");
   return scope;
-}
-
-export async function substrateIsolatedGrantIn(
-  sql: DatabaseTransaction,
-  projectID: string,
-  owner: SubstrateIsolatedOwner,
-  attemptID: string,
-  userID: string,
-) {
-  const scope = await substrateIsolatedAuthorityIn(sql, projectID, owner, userID, attemptID);
-  await assertConfirmedProvisioningIn(
-    sql,
-    owner.isolatedKind,
-    projectID,
-    owner.isolatedID,
-    attemptID,
-    userID,
-    scope.revision,
-  );
-  return { ...scope, projectID, changeID: null };
 }
 
 export async function substrateVerificationAuthorityIn(
@@ -638,6 +607,26 @@ export async function substrateVerificationAuthorityIn(
   };
 }
 
+export async function substrateIsolatedGrantIn(
+  sql: DatabaseTransaction,
+  projectID: string,
+  owner: SubstrateIsolatedOwner,
+  attemptID: string,
+  userID: string,
+) {
+  const scope = await substrateIsolatedAuthorityIn(sql, projectID, owner, userID, attemptID);
+  await assertConfirmedProvisioningIn(
+    sql,
+    owner.isolatedKind,
+    projectID,
+    owner.isolatedID,
+    attemptID,
+    userID,
+    scope.revision,
+  );
+  return { ...scope, projectID, changeID: null };
+}
+
 export async function substrateVerificationGrantIn(
   sql: DatabaseTransaction,
   projectID: string,
@@ -664,41 +653,6 @@ export async function substrateVerificationGrantIn(
   return { ...scope, projectID, changeID: null };
 }
 
-async function authorizeDeliveringPromotionSourceIn(
-  sql: DatabaseTransaction,
-  projectID: string,
-  attemptID: string,
-): Promise<boolean> {
-  const [delivering] = await drizzleTransaction(sql)
-    .select({ stagingPromotions: change.stagingPromotions })
-    .from(change)
-    .where(
-      and(
-        eq(change.projectId, projectID),
-        eq(change.state, "delivering"),
-        isNull(change.cancelRequestedAt),
-        stagingPromotionExistsWhere(
-          expression`el->>'state' IN ('pending','starting') AND el->>'previousRuntimeAttemptId' = ${attemptID}`,
-        ),
-      ),
-    )
-    .limit(1);
-  const promotion = delivering?.stagingPromotions.find(
-    (el) =>
-      (el.state === "pending" || el.state === "starting") &&
-      el.previousRuntimeAttemptId === attemptID,
-  );
-  if (!promotion?.createdBy) return false;
-  await substrateIsolatedAuthorityIn(
-    sql,
-    projectID,
-    { isolatedKind: "staging", isolatedID: promotion.id, promotionID: promotion.id },
-    promotion.createdBy,
-    attemptID,
-  );
-  return true;
-}
-
 async function authorizeIsolatedSourceIn(
   sql: DatabaseTransaction,
   a: typeof runtimeAttempt.$inferSelect,
@@ -707,8 +661,8 @@ async function authorizeIsolatedSourceIn(
   initialSourceReady: boolean,
   attemptID: string,
 ): Promise<boolean> {
-  if (a.isolatedKind !== "staging" && a.isolatedKind !== "publication") return false;
-  if (!a.isolatedOwnerId) return false;
+  if ((a.isolatedKind !== "staging" && a.isolatedKind !== "publication") || !a.isolatedOwnerId)
+    return false;
   if (["create-intended", "starting"].includes(a.state) && initialSourceReady) {
     await substrateIsolatedGrantIn(
       sql,
@@ -723,12 +677,31 @@ async function authorizeIsolatedSourceIn(
     );
     return true;
   }
-  return (
-    a.isolatedKind === "staging" &&
-    ["starting", "ready"].includes(a.state) &&
-    repoMatches &&
-    authorizeDeliveringPromotionSourceIn(sql, a.projectId, attemptID)
+  if (a.isolatedKind !== "staging" || !["starting", "ready"].includes(a.state) || !repoMatches)
+    return false;
+  const [delivering] = await drizzleTransaction(sql)
+    .select({ stagingPromotion: change.stagingPromotion })
+    .from(change)
+    .where(
+      and(
+        eq(change.projectId, a.projectId),
+        eq(change.state, "delivering"),
+        isNull(change.cancelRequestedAt),
+        expression`${change.stagingPromotion}->>'state' IN ('pending','starting')`,
+        expression`${change.stagingPromotion}->>'previousRuntimeAttemptId' = ${attemptID}`,
+      ),
+    )
+    .limit(1);
+  const promotion = delivering?.stagingPromotion ?? null;
+  if (!promotion?.createdBy) return false;
+  await substrateIsolatedAuthorityIn(
+    sql,
+    a.projectId,
+    { isolatedKind: "staging", isolatedID: promotion.id, promotionID: promotion.id },
+    promotion.createdBy,
+    attemptID,
   );
+  return true;
 }
 
 /** Unified source repository authorization for workspace, verification, publication, and staging attempts. */
@@ -778,19 +751,46 @@ export async function authorizeRuntimeSourceIn(
     await substrateWorkspaceGrantIn(database, sql, a.workspaceId, userID, true, sourceOnlyStart);
     return row.repository;
   }
-
   if (a.isolatedKind === "verification" && a.verificationId) {
     if (!["create-intended", "starting"].includes(a.state) || !initialSourceReady)
       throw new CommandError("forbidden", "Current native Verification Source grant required");
     await substrateVerificationGrantIn(sql, a.projectId, a.verificationId, attemptID, a.createdBy);
     return row.repository;
   }
-
   if ((a.isolatedKind === "staging" || a.isolatedKind === "publication") && a.isolatedOwnerId) {
     if (await authorizeIsolatedSourceIn(sql, a, intent, repoMatches, initialSourceReady, attemptID))
       return row.repository;
     throw new CommandError("forbidden", "Current native isolated Source grant required");
   }
-
   throw new CommandError("forbidden", "Current native Source grant required");
+}
+
+/** Atomically binds a pending staging promotion entry to its replacement runtime attempt. */
+export async function bindStagingPromotionAttemptIn(
+  tx: DatabaseTransaction,
+  projectID: string,
+  promotionID: string,
+  attemptID: string,
+): Promise<string> {
+  const linked = await drizzleTransaction(tx)
+    .update(change)
+    .set({
+      stagingPromotion: expression`${change.stagingPromotion} || jsonb_build_object(
+        'replacementRuntimeAttemptId', ${attemptID}::text,
+        'state', 'starting',
+        'updatedAt', now()
+      )`,
+    })
+    .where(
+      and(
+        eq(change.projectId, projectID),
+        expression`${change.stagingPromotion}->>'id' = ${promotionID}`,
+        expression`(${change.stagingPromotion}->>'replacementRuntimeAttemptId') IS NULL`,
+        expression`${change.stagingPromotion}->>'state' = 'pending'`,
+      ),
+    )
+    .returning({ id: change.id });
+  if (linked.length !== 1 || !linked[0])
+    throw new Error("Promotion execution owner changed before binding");
+  return linked[0].id;
 }

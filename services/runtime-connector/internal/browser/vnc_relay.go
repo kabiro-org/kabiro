@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 const (
@@ -185,21 +186,12 @@ func (relay *vncRelay) runSession(s *vncSession) {
 			s.stop()
 			relay.sendClose(s, "")
 		}()
-		buf := make([]byte, vncMaxChunkBytes)
-		for s.ctx.Err() == nil {
-			n, err := conn.Read(buf)
-			if n > 0 {
-				if relay.send(nativeBrowserFrame{
-					Type: "vnc-data", ID: s.id,
-					Data: base64.StdEncoding.EncodeToString(buf[:n]),
-				}) != nil {
-					return
-				}
+		_ = protocol.StreamBase64Chunks(conn, vncMaxChunkBytes, 0, func(encoded string) error {
+			if s.ctx.Err() != nil {
+				return s.ctx.Err()
 			}
-			if err != nil {
-				return
-			}
-		}
+			return relay.send(nativeBrowserFrame{Type: "vnc-data", ID: s.id, Data: encoded})
+		})
 	}()
 	defer func() {
 		s.stop()

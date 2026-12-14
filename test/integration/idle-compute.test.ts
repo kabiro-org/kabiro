@@ -9,10 +9,9 @@ import {
   preemptIdleAttemptForCapacity,
 } from "../../apps/kabiro/src/coding/runtime/idle";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
-import { withOwnedResource } from "../fixtures/integration-helpers";
-import { kabiroProcess } from "../fixtures/kabiro-process";
+import { type TestDb, withTestDb } from "../fixtures/integration-helpers";
 
-type Db = ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
+type Db = TestDb;
 type Owned = Awaited<ReturnType<typeof fixture>>;
 
 const attemptMeta = (id: string) =>
@@ -44,24 +43,25 @@ async function withIdleHost<T>(
     track: (idle: ReturnType<typeof createIdleCompute>) => ReturnType<typeof createIdleCompute>;
   }) => Promise<T>,
 ): Promise<T> {
-  return withOwnedResource(kabiroProcess, async (proc) => {
-    const database = proc.connect();
-    const tracked: ReturnType<typeof createIdleCompute>[] = [];
-    try {
-      const owned = await fixture(undefined, undefined, database);
-      return await run({
-        database,
-        owned,
-        track: (idle) => {
-          tracked.push(idle);
-          return idle;
-        },
-      });
-    } finally {
-      for (const idle of tracked) await idle.close();
-      await database.client.end({ timeout: 2 });
-    }
-  });
+  return withTestDb(
+    async (database) => {
+      const tracked: ReturnType<typeof createIdleCompute>[] = [];
+      try {
+        const owned = await fixture(undefined, undefined, database);
+        return await run({
+          database,
+          owned,
+          track: (idle) => {
+            tracked.push(idle);
+            return idle;
+          },
+        });
+      } finally {
+        for (const idle of tracked) await idle.close();
+      }
+    },
+    { endTimeout: 2 },
+  );
 }
 
 test(
@@ -483,25 +483,23 @@ test.each([
           await database.client`UPDATE kabiro.change SET state='delivering' WHERE id=${owned.changeID}`;
         } else {
           await database.client`UPDATE kabiro.change
-            SET staging_promotions = ${JSON.stringify([
-              {
-                id: crypto.randomUUID(),
-                ordinal: 1,
-                commitSha: "a".repeat(40),
-                previousRuntimeAttemptId: null,
-                replacementRuntimeAttemptId: stagingAttemptID,
-                supersedesId: null,
-                retryCommandId: null,
-                state: "starting",
-                lastError: null,
-                activeKey: null,
-                idempotencyKey: "promo-1",
-                createdBy: owned.userID,
-                requestedAt: new Date().toISOString(),
-                updatedAt: new Date().toISOString(),
-                completedAt: null,
-              },
-            ])}::jsonb WHERE id=${owned.changeID}`;
+            SET staging_promotion = ${JSON.stringify({
+              id: crypto.randomUUID(),
+              ordinal: 1,
+              commitSha: "a".repeat(40),
+              previousRuntimeAttemptId: null,
+              replacementRuntimeAttemptId: stagingAttemptID,
+              supersedesId: null,
+              retryCommandId: null,
+              state: "starting",
+              lastError: null,
+              activeKey: null,
+              idempotencyKey: "promo-1",
+              createdBy: owned.userID,
+              requestedAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              completedAt: null,
+            })}::jsonb WHERE id=${owned.changeID}`;
         }
         expect(
           await preemptIdleAttemptForCapacity(database, { pause: async () => {} }, excludeID, {

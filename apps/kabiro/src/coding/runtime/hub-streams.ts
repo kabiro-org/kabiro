@@ -1,4 +1,5 @@
 import type { ServerWebSocket } from "bun";
+import { decodeStrictBase64 } from "#runtime-kubernetes/frame-transport";
 import type { RuntimeChannelState } from "./hub-channels";
 import {
   type BrowserAppFrame,
@@ -16,7 +17,6 @@ import {
 } from "./hub-frames";
 
 type BrowserSocketFrame = { messageType: 1 | 2; data: string };
-
 type SocketStream = {
   kind: "socket";
   attemptID: string;
@@ -25,7 +25,6 @@ type SocketStream = {
   ready: boolean;
   pending: BrowserSocketFrame[];
 };
-
 type AppStream = {
   kind: "app";
   attemptID: string;
@@ -40,9 +39,7 @@ type AppStream = {
   detach(): void;
   assertCurrent(): void;
 };
-
 type WebSocketStream = SocketStream | AppStream;
-
 type HTTPStream = {
   attemptID: string;
   connector: ServerWebSocket<RuntimeSocketData>;
@@ -59,6 +56,14 @@ type HTTPStream = {
   timer: Timer;
   detach(): void;
 };
+
+function sendStreamClose(connector: ServerWebSocket<RuntimeSocketData>, streamID: string) {
+  try {
+    connector.send(JSON.stringify({ type: "stream-close", streamId: streamID }));
+  } catch {
+    /* Release is final; ignore closed transport. */
+  }
+}
 
 export class RuntimeStreamManager {
   readonly #channels: RuntimeChannelState;
@@ -120,23 +125,21 @@ export class RuntimeStreamManager {
     const expected = { ...identity };
     const child = this.#channels.connector(attemptID, "child");
     if (!child) throw new Error("Browser App WebSocket requires its original Child");
-    const authority = this.#channels.authority(attemptID);
+    const initial = this.#channels.authority(attemptID);
+    if (child.data.kind !== "connector" || child.data.generation !== expected.generation)
+      throw new Error("Browser App WebSocket execution changed");
     const assertCurrent = () => {
       request.signal.throwIfAborted();
       this.#channels.requireBrowserAppChannel(attemptID, channel);
       const live = this.#channels.authority(attemptID);
       if (
-        !authority ||
         !live ||
+        !initial ||
         this.#channels.connector(attemptID, "child") !== child ||
-        live.actorUID !== authority.actorUID ||
-        live.generation !== authority.generation ||
-        live.parentHash !== authority.parentHash ||
-        live.childHash !== authority.childHash ||
-        authority.actorUID !== expected.actorUID ||
-        authority.generation !== expected.generation ||
-        child.data.kind !== "connector" ||
-        child.data.generation !== expected.generation ||
+        live.actorUID !== expected.actorUID ||
+        live.generation !== expected.generation ||
+        live.parentHash !== initial.parentHash ||
+        live.childHash !== initial.childHash ||
         this.#channels.appTarget(attemptID, channel) !== expected.target ||
         this.#channels.isIdleClaimed(attemptID)
       )
@@ -216,13 +219,12 @@ export class RuntimeStreamManager {
             this.#closeAppStream(streamID, "Browser App WebSocket frame exceeds its bound");
             throw new Error("Browser App WebSocket frame exceeds its bound");
           }
-          const encoded = Buffer.from(data).toString("base64");
           try {
             transmit({
               type: "websocket-message",
               streamId: streamID,
               messageType,
-              data: encoded,
+              data: Buffer.from(data).toString("base64"),
             });
           } catch (cause) {
             this.#closeAppStream(streamID, "Browser App WebSocket authority ended");
@@ -288,9 +290,8 @@ export class RuntimeStreamManager {
     if (socket.data.kind !== "browser") return;
     const streamID = this.#browserStreams.get(socket);
     if (streamID) {
-      this.#channels
-        .connector(socket.data.attemptID, "child")
-        ?.send(JSON.stringify({ type: "stream-close", streamId: streamID }));
+      const child = this.#channels.connector(socket.data.attemptID, "child");
+      if (child) sendStreamClose(child, streamID);
       this.#browsers.delete(streamID);
     }
     this.#browserStreams.delete(socket);
@@ -306,18 +307,12 @@ export class RuntimeStreamManager {
     accessToken?: string,
     appCookies?: () => { appPath?: string; originScopedCookies?: boolean },
   ) {
-    if (this.#channels.isIdleClaimed(attemptID))
-      return new Response("Runtime is stopping", {
-        status: 503,
-        headers: { "x-kabiro-runtime-unavailable": "1" },
-      });
+    const unavailable = (body: string) =>
+      new Response(body, { status: 503, headers: { "x-kabiro-runtime-unavailable": "1" } });
+    if (this.#channels.isIdleClaimed(attemptID)) return unavailable("Runtime is stopping");
     const connectorRole = channel === "source" ? "parent" : "child";
     const child = this.#channels.connector(attemptID, connectorRole);
-    if (!child)
-      return new Response("Runtime is not ready", {
-        status: 503,
-        headers: { "x-kabiro-runtime-unavailable": "1" },
-      });
+    if (!child) return unavailable("Runtime is not ready");
     if (channel === "source" && !this.#channels.sourceConnected(attemptID))
       return new Response("Native Source protocol is unavailable", { status: 503 });
     const body =
@@ -340,7 +335,7 @@ export class RuntimeStreamManager {
       () => {
         const entry = this.#httpPending.get(streamID);
         if (entry) this.#releaseHTTP(streamID, entry);
-        child.send(JSON.stringify({ type: "stream-close", streamId: streamID }));
+        sendStreamClose(child, streamID);
       },
       { highWaterMark: 1 << 20, size: (chunk) => chunk?.byteLength ?? 0 },
     );
@@ -392,11 +387,10 @@ export class RuntimeStreamManager {
         throw new Error("Connector send failed");
       if (keepsAwake) this.#channels.touch(attemptID);
     };
-    const forward = async () => {
+    void (async () => {
       if (beforeSend) await beforeSend(send);
       else send();
-    };
-    void forward().catch((cause: unknown) => {
+    })().catch((cause: unknown) => {
       const pending = this.#httpPending.get(streamID);
       if (pending)
         this.#failHTTP(
@@ -485,12 +479,14 @@ export class RuntimeStreamManager {
         delete entry.reject;
         resolve?.(message.protocol ?? "");
       } else if (message.type === "websocket-message") {
-        const data = Buffer.from(message.data ?? "", "base64");
+        const data = decodeStrictBase64(
+          message.data,
+          MAX_BROWSER_SOCKET_FRAME_BYTES,
+          "Browser App WebSocket output exceeds its bound",
+        );
         if (
           !entry.ready ||
           (message.messageType !== 1 && message.messageType !== 2) ||
-          data.toString("base64") !== (message.data ?? "") ||
-          data.byteLength > MAX_BROWSER_SOCKET_FRAME_BYTES ||
           entry.bytes + data.byteLength > 16 << 20 ||
           // Count empty frames as well, so they cannot make an unbounded queue.
           Math.max(1, data.byteLength) > (entry.controller.desiredSize ?? 0)
@@ -586,9 +582,8 @@ export class RuntimeStreamManager {
       this.#channels.processEvents.closeAttempt(attemptID);
     for (const [streamID, entry] of this.#browsers) {
       if (entry.attemptID !== attemptID || (connector && entry.connector !== connector)) continue;
-      if (entry.kind === "app") {
-        this.#closeAppStream(streamID, message);
-      } else {
+      if (entry.kind === "app") this.#closeAppStream(streamID, message);
+      else {
         entry.socket.close(1012, message);
         this.#browsers.delete(streamID);
         this.#browserStreams.delete(entry.socket);
@@ -615,11 +610,7 @@ export class RuntimeStreamManager {
     } catch {
       /* The consumer may already have cancelled its readable side. */
     }
-    try {
-      entry.connector.send(JSON.stringify({ type: "stream-close", streamId: streamID }));
-    } catch {
-      /* Release is final; never reconnect or send through another Child. */
-    }
+    sendStreamClose(entry.connector, streamID);
   }
 
   #releaseHTTP(streamID: string, entry: HTTPStream) {
@@ -633,10 +624,6 @@ export class RuntimeStreamManager {
     const error = new Error(message);
     if (entry.streaming) entry.controller.error(error);
     else entry.reject(error);
-    try {
-      entry.connector.send(JSON.stringify({ type: "stream-close", streamId: streamID }));
-    } catch {
-      /* The request is already failed and released. */
-    }
+    sendStreamClose(entry.connector, streamID);
   }
 }

@@ -89,6 +89,18 @@ func (state *sessionState) reply(request *ssh.Request, ok bool) {
 	}
 }
 
+func (state *sessionState) updatePtySize(cols, rows uint32, applyLive bool) {
+	if cols == 0 || cols > 1000 || rows == 0 || rows > 500 {
+		return
+	}
+	state.ptyLock.Lock()
+	state.ptySize = pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)}
+	if applyLive && state.ptyFile != nil {
+		_ = pty.Setsize(state.ptyFile, &state.ptySize)
+	}
+	state.ptyLock.Unlock()
+}
+
 func (state *sessionState) applyPtyRequest(request *ssh.Request) {
 	var req ptyRequest
 	if err := ssh.Unmarshal(request.Payload, &req); err != nil {
@@ -99,24 +111,14 @@ func (state *sessionState) applyPtyRequest(request *ssh.Request) {
 	if req.Term != "" && len(req.Term) <= 64 {
 		state.termName = req.Term
 	}
-	if req.Cols > 0 && req.Cols <= 1000 && req.Rows > 0 && req.Rows <= 500 {
-		state.ptyLock.Lock()
-		state.ptySize = pty.Winsize{Cols: uint16(req.Cols), Rows: uint16(req.Rows)}
-		state.ptyLock.Unlock()
-	}
+	state.updatePtySize(req.Cols, req.Rows, false)
 	state.reply(request, true)
 }
 
 func (state *sessionState) applyWindowChange(request *ssh.Request) {
 	var req windowChangeRequest
-	if err := ssh.Unmarshal(request.Payload, &req); err == nil &&
-		req.Cols > 0 && req.Cols <= 1000 && req.Rows > 0 && req.Rows <= 500 {
-		state.ptyLock.Lock()
-		state.ptySize = pty.Winsize{Cols: uint16(req.Cols), Rows: uint16(req.Rows)}
-		if state.ptyFile != nil {
-			_ = pty.Setsize(state.ptyFile, &state.ptySize)
-		}
-		state.ptyLock.Unlock()
+	if ssh.Unmarshal(request.Payload, &req) == nil {
+		state.updatePtySize(req.Cols, req.Rows, true)
 	}
 	state.reply(request, true)
 }

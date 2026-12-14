@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, eq, inArray, isNotNull, isNull, ne, notExists, or, sql as query } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, notExists, or, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyChangeById, notifyInvalidation } from "#db/invalidation";
@@ -11,7 +11,7 @@ import { hasActiveCodingTurnIn, lockChangeIn } from "../../platform/access/works
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError, plainErrorMessage } from "../../shared/command-error";
 import { type RuntimeHub, RuntimeParentOperationError } from "../runtime/api";
-import { currentPromotionSubquery, isChangeBlockedForDelivery } from "./controller-projection";
+import { isChangeBlockedForDelivery } from "./controller-projection";
 
 function deterministicIntegrationOperationId(
   changeID: string,
@@ -30,17 +30,14 @@ function deterministicIntegrationOperationId(
 
 export function createDeliveryCoordination(database: ReturnType<typeof createDatabase>) {
   // Both queue operations retain the same unsettled merge/promotion fence.
-  const unsettledPromotionFor = (
-    changeRef: typeof change,
-    promotionState: ReturnType<typeof currentPromotionSubquery>["state"],
-  ) =>
+  const unsettledPromotionFor = (changeRef: typeof change) =>
     and(
       query`${changeRef.meta}->'merge' IS NOT NULL`,
       query`(${changeRef.meta}->'merge'->>'state') <> 'failed'`,
       or(
         query`(${changeRef.meta}->'merge'->>'state') <> 'succeeded'`,
-        isNull(promotionState),
-        ne(promotionState, "succeeded"),
+        isNull(changeRef.stagingPromotion),
+        query`(${changeRef.stagingPromotion}->>'state') IS DISTINCT FROM 'succeeded'`,
       ),
     );
   return {
@@ -53,17 +50,10 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
           .where(eq(project.id, projectID))
           .for("update");
         if (!slot) return false;
-        const currentPromotion = currentPromotionSubquery(db);
         const [promotion] = await db
           .select({ changeID: change.id })
           .from(change)
-          .leftJoin(currentPromotion, eq(currentPromotion.changeId, change.id))
-          .where(
-            and(
-              eq(change.projectId, projectID),
-              unsettledPromotionFor(change, currentPromotion.state),
-            ),
-          )
+          .where(and(eq(change.projectId, projectID), unsettledPromotionFor(change)))
           .orderBy(change.id)
           .limit(1);
         if (promotion && promotion.changeID !== changeID) return false;
@@ -104,7 +94,6 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
         if (!slot) return;
         // A concurrent approval can persist its merge intent while this waits.
         // Check that intent in a fresh statement after acquiring the slot.
-        const currentPromotion = currentPromotionSubquery(db);
         const released = await db
           .update(project)
           .set({
@@ -119,13 +108,7 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
                 db
                   .select({ id: change.id })
                   .from(change)
-                  .leftJoin(currentPromotion, eq(currentPromotion.changeId, change.id))
-                  .where(
-                    and(
-                      eq(change.id, changeID),
-                      unsettledPromotionFor(change, currentPromotion.state),
-                    ),
-                  ),
+                  .where(and(eq(change.id, changeID), unsettledPromotionFor(change))),
               ),
             ),
           )

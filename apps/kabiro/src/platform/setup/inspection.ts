@@ -2,7 +2,11 @@ import { eq, sql as expression } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
-import { project as projectTable } from "#db/schema";
+import {
+  project as projectTable,
+  type SetupInspectionRecord,
+  type SetupStateRecord,
+} from "#db/schema";
 import {
   type SetupInspectionOutput,
   setupFeedbackKey,
@@ -24,7 +28,7 @@ import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
 import { assertInstallationAdmittingIn } from "../installation/maintenance";
 import { logFailure } from "../server/failure-log";
-import { createUsageJournal } from "../usage/api";
+import { assertSpendingBudgetIn, createUsageJournal } from "../usage/api";
 import { recordedMastraUsage } from "../usage/record-mastra";
 import {
   configurationPath,
@@ -47,41 +51,22 @@ type InspectionState =
   | "confirmed"
   | "superseded";
 
-export type SetupInspectionRecord = {
-  id: string;
-  projectId: string;
-  sourceCommit: string;
-  state: InspectionState;
-  output: unknown;
-  failure: string | null;
-  modelId: string | null;
-  connectionId: string | null;
-  connectionVersion: number | null;
-  parentId: string | null;
-  answers: Record<string, string>;
-  context?: { question: string; answer: string }[];
-  previousProposal?: SetupInspectionOutput | null;
-  configurationFeedback?: string | null;
-  confirmCommit?: string | null;
-  createdBy: string;
-  createdAt: string;
-  updatedAt: string;
-  completedAt: string | null;
-};
+export type { SetupInspectionRecord };
 
 const ACTIVE_STATES: readonly InspectionState[] = ["inspecting", "proposal", "confirming"];
 
 function parseSetupState(raw: unknown): {
-  raw: Record<string, unknown>;
-  inspections: SetupInspectionRecord[];
+  raw: SetupStateRecord;
   current: SetupInspectionRecord | undefined;
 } {
   const value =
-    raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-  const inspections = Array.isArray(value["inspections"])
-    ? (value["inspections"] as SetupInspectionRecord[])
-    : [];
-  return { raw: value, inspections, current: inspections.at(-1) };
+    raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as SetupStateRecord) : {};
+  const inspection = value.inspection;
+  const current =
+    inspection && typeof inspection === "object" && !Array.isArray(inspection)
+      ? (inspection as SetupInspectionRecord)
+      : undefined;
+  return { raw: value, current };
 }
 
 const toView = (record: SetupInspectionRecord) =>
@@ -217,33 +202,11 @@ function isTimeoutError(cause: unknown, signal: AbortSignal | undefined): boolea
   return false;
 }
 
-function isNonAmbiguousClientHttpError(cause: unknown): boolean {
-  if (!cause || typeof cause !== "object") return false;
-  const record = cause as { status?: unknown; statusCode?: unknown };
-  const status = record.status ?? record.statusCode;
-  return (
-    typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 429
-  );
-}
-
-function isConfirmedUnmergedFailure(cause: unknown): boolean {
-  if (cause instanceof ForgeAmbiguousWriteError) return false;
-  if (cause instanceof ForgeConflictError) return true;
-  if (cause instanceof CommandError) return true;
-  if (isNonAmbiguousClientHttpError(cause)) return true;
-  return false;
-}
-
 function formatConfirmationFailure(cause: unknown): string {
   if (cause instanceof CommandError && cause.message.trim())
     return plainErrorMessage(cause.message, cause.reason);
   if (cause instanceof ForgeConflictError && cause.message.trim())
     return `${cause.message}. Source was not merged; inspect the current branch before confirming again.`;
-  if (isNonAmbiguousClientHttpError(cause)) {
-    const record = cause as { status?: number; statusCode?: number };
-    const status = record.status ?? record.statusCode;
-    return `Forge rejected the setup confirmation (HTTP ${status}). Source was not merged; retry or inspect the current branch before confirming again.`;
-  }
   return "Setup confirmation could not merge the files. Source was not merged; inspect the current branch before confirming again.";
 }
 
@@ -375,9 +338,6 @@ function newInspectionRecord(params: {
   };
 }
 
-const activeConfirmations = new Set<string>();
-const activeInspections = new Set<string>();
-
 export function createSetupInspection(input: {
   database: Database;
   forge: ReturnType<typeof createForgejoClient>;
@@ -408,6 +368,7 @@ export function createSetupInspection(input: {
   const access = input.access ?? createAccessController(input.database);
   const executions = new Map<string, Promise<void>>();
   const aborts = new Map<string, AbortController>();
+  const confirmations = new Set<string>();
 
   async function loadProject(projectID: string, userID: string) {
     await access.requireProject(userID, projectID, true);
@@ -450,12 +411,12 @@ export function createSetupInspection(input: {
         .for("no key update");
       if (!row) return false;
       const parsed = parseSetupState(row.setupState);
-      const target = parsed.inspections.find((entry) => entry.id === id);
+      const target = parsed.current?.id === id ? parsed.current : undefined;
       if (!target || !fromStates.includes(target.state)) return false;
       const updated = { ...target, ...patch, updatedAt: new Date().toISOString() };
       await runner
         .update(projectTable)
-        .set({ setupState: { ...parsed.raw, inspections: [updated] } })
+        .set({ setupState: { ...parsed.raw, inspection: updated } })
         .where(eq(projectTable.id, projectID));
       await notifyInvalidation(runner, { projectId: projectID, scope: "lifecycle" });
       return true;
@@ -507,53 +468,6 @@ export function createSetupInspection(input: {
     return input.forge.getDefaultBranch(repository);
   }
 
-  async function isSetupCommitConfirmedUnmerged(params: {
-    repository: ForgeRepository;
-    branch: string;
-    setupBranch: string;
-    sourceCommit: string;
-    commit: string | undefined;
-  }): Promise<boolean> {
-    try {
-      const observed = await input.forge.getBranch(params.repository, params.branch);
-      if (!observed) return false;
-      if (params.commit !== undefined) return observed.headSha !== params.commit;
-      if (observed.headSha === params.sourceCommit) return true;
-      const setupBranch = await input.forge.getBranch(params.repository, params.setupBranch);
-      return setupBranch === null || observed.headSha !== setupBranch.headSha;
-    } catch {
-      // Read-only verification failed; keep "confirming" for idempotent re-check.
-      return false;
-    }
-  }
-
-  async function settleConfirmationFailure(params: {
-    projectID: string;
-    id: string;
-    repository: ForgeRepository;
-    branch: string;
-    setupBranch: string;
-    sourceCommit: string;
-    commit: string | undefined;
-    cause: unknown;
-  }): Promise<void> {
-    if (isConfirmedUnmergedFailure(params.cause)) {
-      if (await isSetupCommitConfirmedUnmerged(params)) {
-        await updateInspection(params.projectID, params.id, ["confirming"], {
-          state: "failed",
-          failure: formatConfirmationFailure(params.cause),
-          completedAt: new Date().toISOString(),
-        });
-      }
-      return;
-    }
-    if (params.commit !== undefined) {
-      await updateInspection(params.projectID, params.id, ["confirming"], {
-        confirmCommit: params.commit,
-      });
-    }
-  }
-
   async function applyAndMergeProposal(params: {
     projectID: string;
     userID: string;
@@ -563,23 +477,24 @@ export function createSetupInspection(input: {
     files: SetupInspectionOutput["files"];
   }) {
     const branchName = `kabiro/setup-${params.id}`;
-    let commit: string | undefined;
+    let merged = false;
     try {
-      commit = await input.forge.applySetupFiles({
+      const commit = await input.forge.applySetupFiles({
         repository: params.current.repository,
         branch: branchName,
         baseCommit: params.sourceCommit,
         files: params.files,
         proposalID: params.id,
       });
-      await access.requireProject(params.userID, params.projectID, true);
       const observed = await loadBranchHead(params.current.repository, params.current.branch);
       if (observed.headSha !== params.sourceCommit && observed.headSha !== commit)
         throw new CommandError("conflict", "Main branch changed; confirmed files were not merged");
       const hasWorkflow = params.files.some(
         (f) => f.path === ".forgejo/workflows/kabiro-verification.yml",
       );
-      if (observed.headSha !== commit) {
+      if (observed.headSha === commit) {
+        merged = true;
+      } else {
         await mergeConfirmedPR(
           params.current.repository,
           params.current.branch,
@@ -588,29 +503,27 @@ export function createSetupInspection(input: {
           commit,
           hasWorkflow,
         );
+        merged = true;
       }
       if (observed.headSha === commit || !hasWorkflow)
         await input.forge.protectSetupWorkflow(params.current.repository, params.current.branch);
     } catch (cause) {
-      await settleConfirmationFailure({
-        projectID: params.projectID,
-        id: params.id,
-        repository: params.current.repository,
-        branch: params.current.branch,
-        setupBranch: branchName,
-        sourceCommit: params.sourceCommit,
-        commit,
-        cause,
-      });
+      if (!merged && !(cause instanceof ForgeAmbiguousWriteError)) {
+        await updateInspection(params.projectID, params.id, ["confirming"], {
+          state: "failed",
+          failure: formatConfirmationFailure(cause),
+          completedAt: new Date().toISOString(),
+        });
+      }
       throw cause;
     }
   }
 
   async function confirm(projectID: string, userID: string, id: string) {
     const current = await loadProject(projectID, userID);
-    if (activeConfirmations.has(id))
+    if (confirmations.has(id))
       throw new CommandError("conflict", "Confirmation is already running");
-    activeConfirmations.add(id);
+    confirmations.add(id);
     try {
       const record = await readCurrentInspection(projectID);
       if (
@@ -652,13 +565,11 @@ export function createSetupInspection(input: {
       await input.ready(projectID, userID);
       return view(projectID, userID);
     } finally {
-      activeConfirmations.delete(id);
+      confirmations.delete(id);
     }
   }
 
   async function inspect(record: SetupInspectionRecord): Promise<void> {
-    if (activeInspections.has(record.id)) return;
-    activeInspections.add(record.id);
     let signal: AbortSignal | undefined;
     try {
       const current = await loadProject(record.projectId, record.createdBy);
@@ -716,7 +627,6 @@ export function createSetupInspection(input: {
         },
       });
       validateSetupProposal(output, existing);
-      await access.requireProject(record.createdBy, record.projectId, true);
       await updateInspection(record.projectId, record.id, ["inspecting"], {
         state: "proposal",
         output,
@@ -729,7 +639,6 @@ export function createSetupInspection(input: {
       });
     } finally {
       aborts.delete(record.id);
-      activeInspections.delete(record.id);
     }
   }
 
@@ -803,6 +712,18 @@ export function createSetupInspection(input: {
           })();
       const model = complete ? undefined : await input.model(projectID, userID, transaction);
       await assertInstallationAdmittingIn(tx);
+      if (!complete && model) {
+        await assertSpendingBudgetIn(input.database, transaction, {
+          projectID,
+          userID,
+          purpose: "setup",
+          modelID: model.modelID,
+          modelConnection:
+            model.connectionID && model.connectionVersion !== null
+              ? { connectionID: model.connectionID, version: model.connectionVersion }
+              : undefined,
+        });
+      }
       const record = newInspectionRecord({
         id: commandID,
         projectID,
@@ -818,7 +739,7 @@ export function createSetupInspection(input: {
       });
       await tx
         .update(projectTable)
-        .set({ setupState: { ...parsed.raw, inspections: [record] } })
+        .set({ setupState: { ...parsed.raw, inspection: record } })
         .where(eq(projectTable.id, projectID));
       await notifyInvalidation(tx, { projectId: projectID, scope: "lifecycle" });
       return record;
@@ -837,35 +758,26 @@ export function createSetupInspection(input: {
     const current = await loadProject(projectID, userID);
     const record = await readCurrentInspection(projectID);
     if (!record || record.id !== id) throw new CommandError("not-found", "Inspection not found");
-    if (record.state === "confirming") {
-      if (activeConfirmations.has(id))
+    if (ACTIVE_STATES.includes(record.state)) {
+      if (confirmations.has(id))
         throw new CommandError("conflict", "Confirmation is already running");
-      const defaultBranch = await input.forge.getBranch(current.repository, current.branch);
-      const commit =
-        record.confirmCommit ??
-        (await input.forge.getBranch(current.repository, `kabiro/setup-${id}`))?.headSha ??
-        null;
-      const confirmedUnmerged =
-        defaultBranch !== null &&
-        (commit !== null
-          ? defaultBranch.headSha !== commit
-          : defaultBranch.headSha === record.sourceCommit);
-      if (!confirmedUnmerged)
-        throw new CommandError(
-          "conflict",
-          "Configuration was confirmed. Check its result before starting another inspection.",
-        );
-      await updateInspection(projectID, id, ["confirming"], {
-        state: "superseded",
-        failure: null,
-        completedAt: new Date().toISOString(),
-      });
-      return view(projectID, userID);
-    }
-    if (record.state === "inspecting" || record.state === "proposal") {
-      if (activeConfirmations.has(id))
-        throw new CommandError("conflict", "Confirmation is already running");
-      await updateInspection(projectID, id, ["inspecting", "proposal"], {
+      if (record.state === "confirming") {
+        const [defaultBranch, setupBranch] = await Promise.all([
+          input.forge.getBranch(current.repository, current.branch),
+          input.forge.getBranch(current.repository, `kabiro/setup-${id}`),
+        ]);
+        if (
+          !defaultBranch ||
+          (setupBranch === null
+            ? defaultBranch.headSha !== record.sourceCommit
+            : defaultBranch.headSha === setupBranch.headSha)
+        )
+          throw new CommandError(
+            "conflict",
+            "Configuration was confirmed. Check its result before starting another inspection.",
+          );
+      }
+      await updateInspection(projectID, id, ACTIVE_STATES, {
         state: "superseded",
         failure: null,
         completedAt: new Date().toISOString(),
@@ -885,40 +797,26 @@ export function createSetupInspection(input: {
       .from(projectTable)
       .where(
         expression`(
-          EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements(COALESCE(${projectTable.setupState}->'inspections', '[]'::jsonb)) AS item
-            WHERE item->>'state' = 'inspecting'
-          )
+          ${projectTable.setupState}->'inspection'->>'state' = 'inspecting'
           OR (
             COALESCE(${projectTable.setupReadiness}->'configuration'->>'state', '') <> 'ready'
-            AND EXISTS (
-              SELECT 1
-              FROM jsonb_array_elements(COALESCE(${projectTable.setupState}->'inspections', '[]'::jsonb)) AS item
-              WHERE item->>'state' IN ('confirmed', 'complete')
-            )
+            AND ${projectTable.setupState}->'inspection'->>'state' IN ('confirmed', 'complete')
           )
         )`,
       );
     for (const row of rows) {
-      let configurationReady = row.setupReadiness?.["configuration"]?.state === "ready";
-      for (const entry of parseSetupState(row.setupState).inspections) {
-        if ((entry.state === "confirmed" || entry.state === "complete") && !configurationReady) {
-          await input.ready(row.id, entry.createdBy);
-          configurationReady = true;
-        } else if (entry.state === "inspecting" && !activeInspections.has(entry.id)) {
-          activeInspections.add(entry.id);
-          try {
-            await createUsageJournal(input.database).abandon(`setup:${entry.id}`);
-            await updateInspection(row.id, entry.id, ["inspecting"], {
-              state: "failed",
-              failure: "Inspection was interrupted. Retry explicitly; source is unchanged.",
-              completedAt: new Date().toISOString(),
-            });
-          } finally {
-            activeInspections.delete(entry.id);
-          }
-        }
+      const configurationReady = row.setupReadiness?.["configuration"]?.state === "ready";
+      const entry = parseSetupState(row.setupState).current;
+      if (!entry) continue;
+      if ((entry.state === "confirmed" || entry.state === "complete") && !configurationReady) {
+        await input.ready(row.id, entry.createdBy);
+      } else if (entry.state === "inspecting" && !executions.has(entry.id)) {
+        await createUsageJournal(input.database).abandon(`setup:${entry.id}`);
+        await updateInspection(row.id, entry.id, ["inspecting"], {
+          state: "failed",
+          failure: "Inspection was interrupted. Retry explicitly; source is unchanged.",
+          completedAt: new Date().toISOString(),
+        });
       }
     }
   }

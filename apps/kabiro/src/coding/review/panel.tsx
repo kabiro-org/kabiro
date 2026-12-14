@@ -1,19 +1,10 @@
 import type { JSX } from "@solidjs/web";
-import {
-  type Accessor,
-  createEffect,
-  createMemo,
-  createSignal,
-  onSettled,
-  Show,
-  untrack,
-} from "solid-js";
+import { type Accessor, createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
 import { pendingReviewThreads, type ReviewFeedback, type VisualReview } from "#domain/review";
 import { formatPlural, t } from "../../app/i18n/client";
 import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { TicketActionBar } from "../../app/ui/ticket-action-bar";
 import { getVisualReview } from "../../platform/server-functions/coding";
-import { serverCall } from "../../platform/server-functions/result";
 import { ReviewComposer } from "./feedback-item";
 import { ReviewPanelBody } from "./panel-body";
 import {
@@ -27,6 +18,7 @@ import {
 } from "./panel-commands";
 import {
   type ComposerPhase,
+  createObjectURL,
   createReviewSessionTracker,
   type PanelReviewCapture,
   type ReviewBannerState,
@@ -68,14 +60,14 @@ export function ReviewThreadStatus(props: { count: number }) {
 
 export type ReviewCapture = PanelReviewCapture;
 
-function localizedComposerSource(capture: PanelReviewCapture | undefined): string | undefined {
-  if (!capture) return undefined;
-  return capture.context.source === "recording"
-    ? t("workspace.feedbackVideoTime", {
-        time: reviewTime((capture.timestampMs ?? 0) / 1000, true),
-      })
-    : (capture.element ?? capture.page);
-}
+const localizedComposerSource = (capture: PanelReviewCapture | undefined): string | undefined =>
+  !capture
+    ? undefined
+    : capture.context.source === "recording"
+      ? t("workspace.feedbackVideoTime", {
+          time: reviewTime((capture.timestampMs ?? 0) / 1000, true),
+        })
+      : (capture.element ?? capture.page);
 
 function ReviewPanelHeader(props: {
   compact: boolean;
@@ -92,27 +84,52 @@ function ReviewPanelHeader(props: {
   onOpenPreview?: (() => void) | undefined;
   onAddFeedback(): void;
 }) {
-  const revisionActions = () => {
-    const action = props.revision;
-    if (!action) return [];
-    return [
-      {
-        id: "revision",
-        label: t(action.sending ? "common.requestingChangesCount" : "common.requestChangesCount", {
-          count: action.count,
-        }),
-        disabled: action.disabled,
-        title:
-          action.disabledReason ??
-          formatPlural(action.count, {
-            one: "common.requestChangesTipOne",
-            other: "common.requestChangesTipOther",
-          }),
-        primary: true,
-        run: () => props.revision?.request(),
-      },
-    ];
-  };
+  const actions = () => [
+    { id: "reload", label: t("workspace.reviewReload"), run: props.onReload },
+    ...(props.onOpenPreview
+      ? [{ id: "preview", label: t("workspace.reviewOpenLivePreview"), run: props.onOpenPreview }]
+      : []),
+    ...(!props.readOnly
+      ? [
+          {
+            id: "feedback",
+            label: t("common.addFeedback"),
+            disabled: !props.canAddFeedback,
+            title: !props.hasView
+              ? t(
+                  props.loadFailed
+                    ? "workspace.reviewReloadBeforeFeedback"
+                    : "workspace.reviewWaitBeforeFeedback",
+                )
+              : undefined,
+            run: props.onAddFeedback,
+          },
+        ]
+      : []),
+    ...(props.revision
+      ? [
+          {
+            id: "revision",
+            label: t(
+              props.revision.sending
+                ? "common.requestingChangesCount"
+                : "common.requestChangesCount",
+              { count: props.revision.count },
+            ),
+            disabled: props.revision.disabled,
+            title:
+              props.revision.disabledReason ??
+              formatPlural(props.revision.count, {
+                one: "common.requestChangesTipOne",
+                other: "common.requestChangesTipOther",
+              }),
+            primary: true,
+            run: () => props.revision?.request(),
+          },
+        ]
+      : []),
+  ];
+
   return (
     <header
       class={`review-heading ${
@@ -131,47 +148,20 @@ function ReviewPanelHeader(props: {
               : "m-0 font-sans text-lg font-medium leading-[1.4]"
           }
         >
-          {props.compact
-            ? props.feedbackID
-              ? t("common.feedback")
-              : t("workspace.reviewCommentOnPreviewHeading")
-            : t("common.review")}
+          {t(
+            props.compact
+              ? props.feedbackID
+                ? "common.feedback"
+                : "workspace.reviewCommentOnPreviewHeading"
+              : "common.review",
+          )}
         </h3>
         <Show when={props.showThreadStatus}>
           <ReviewThreadStatus count={props.openCount} />
         </Show>
       </div>
       <Show when={!props.compact && !props.hasExternalActions}>
-        <TicketActionBar
-          actions={[
-            { id: "reload", label: t("workspace.reviewReload"), run: props.onReload },
-            ...(props.onOpenPreview
-              ? [
-                  {
-                    id: "preview",
-                    label: t("workspace.reviewOpenLivePreview"),
-                    run: props.onOpenPreview,
-                  },
-                ]
-              : []),
-            ...(!props.readOnly
-              ? [
-                  {
-                    id: "feedback",
-                    label: t("common.addFeedback"),
-                    disabled: !props.canAddFeedback,
-                    title: !props.hasView
-                      ? props.loadFailed
-                        ? t("workspace.reviewReloadBeforeFeedback")
-                        : t("workspace.reviewWaitBeforeFeedback")
-                      : undefined,
-                    run: props.onAddFeedback,
-                  },
-                ]
-              : []),
-            ...revisionActions(),
-          ]}
-        />
+        <TicketActionBar actions={actions()} />
       </Show>
     </header>
   );
@@ -276,7 +266,6 @@ export function ReviewPanel(props: {
   const [banner, setBanner] = createSignal<ReviewBannerState>({ error: "", notice: "" });
   const [resolvedOpen, setResolvedOpen] = createSignal(false);
   const [selectedScenario, setSelectedScenario] = createSignal("");
-  const [frameURL, setFrameURL] = createSignal("");
   const tracker = createReviewSessionTracker();
   let surface: HTMLElement | undefined;
   let stage: RecordingStageHandle | undefined;
@@ -300,7 +289,7 @@ export function ReviewPanel(props: {
         ? { projectId: props.projectID, scope: "review", resourceId: changeID }
         : null,
     fetch: ({ changeID }, signal) =>
-      serverCall(getVisualReview({ data: [changeID], ...(signal ? { signal } : {}) })),
+      getVisualReview({ data: [changeID], ...(signal ? { signal } : {}) }),
     fallbackError: t("workspace.reviewLoadFailed"),
     shouldRefresh: () => !tracker.isInFlight(),
     onError: () => {
@@ -325,14 +314,13 @@ export function ReviewPanel(props: {
   const viewKey = () =>
     `${props.userID}:${props.changeID}:${props.compact ? (props.viewID ?? "preview") : "ticket"}`;
   const readOnly = () => Boolean(props.readOnly || view()?.readOnly);
-  const capturedBlob = createMemo(() => composerPhase().capture?.frame);
+  const frameURL = createObjectURL(() => composerPhase().capture?.frame);
   const visibleFeedback = () =>
     view()?.feedback.filter((item) => !props.compact || item.id === props.feedbackID) ?? [];
-  const scopeIdentity = createMemo(viewKey);
   const setError = (error: string) => setBanner((prev) => ({ ...prev, error }));
   const setNotice = (notice: string) => setBanner((prev) => ({ ...prev, notice }));
 
-  createEffect(
+  createChangeEffect(
     () => reviewQuery.data(),
     (result) => {
       if (!result) return;
@@ -364,29 +352,25 @@ export function ReviewPanel(props: {
     onCaptureCleared: () => props.onCaptureCleared?.(),
   };
 
-  createEffect(
-    () => draft().body,
-    (value) => props.onDraftChange?.(Boolean(value.trim())),
+  createChangeEffect(
+    () => Boolean(draft().body.trim()),
+    (dirty) => props.onDraftChange?.(dirty),
   );
 
   // Reset only for a new view identity, not when its current Change snapshot updates.
-  createEffect(
-    () => {
-      const key = scopeIdentity();
-      return untrack(() => ({ key, compact: Boolean(props.compact) }));
-    },
-    (scope) =>
-      mountReviewScope(commandContext, {
-        ...scope,
-        getSelectedScenario: selectedScenario,
-        setSelectedScenario,
-        setResolvedOpen,
-        getRecordingID: () => view()?.recording?.id,
-        getStage: () => stage,
-        clearStage: () => {
-          stage = undefined;
-        },
-      }),
+  createChangeEffect(viewKey, (key) =>
+    mountReviewScope(commandContext, {
+      key,
+      compact: untrack(() => Boolean(props.compact)),
+      getSelectedScenario: selectedScenario,
+      setSelectedScenario,
+      setResolvedOpen,
+      getRecordingID: () => view()?.recording?.id,
+      getStage: () => stage,
+      clearStage: () => {
+        stage = undefined;
+      },
+    }),
   );
 
   createChangeEffect(
@@ -401,15 +385,6 @@ export function ReviewPanel(props: {
     () => props.feedbackID,
     () => setNotice(""),
   );
-  createEffect(capturedBlob, (value) => {
-    if (!value) {
-      setFrameURL("");
-      return;
-    }
-    const url = URL.createObjectURL(value);
-    setFrameURL(url);
-    return () => URL.revokeObjectURL(url);
-  });
   createChangeEffect(
     () => props.active,
     (active) => {
@@ -517,7 +492,7 @@ export function ReviewPanel(props: {
   return (
     <section
       ref={surface}
-      class={`visual-review relative min-w-0 text-ink font-sans text-sm font-normal leading-[1.5] [.ticket-document.has-review>&]:mt-2 [.ticket-document.has-review>&]:mb-0 [&_p]:my-2 [&_p]:[overflow-wrap:anywhere] [&_p]:max-w-[70ch] [&_small]:text-ink-muted [&_textarea]:w-full [&_textarea]:block [&_textarea]:my-2 [&_select]:w-full pointer-coarse:[&_textarea]:text-lg pointer-coarse:[&_select]:text-lg pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_.bare-icon]:size-[var(--touch-target)] [&_button>svg]:size-[var(--control-icon-size)] [&_button>svg]:fill-none [&_button>svg]:stroke-current [&_button>svg]:[stroke-width:1.6] [&_button>svg]:[stroke-linecap:round] [&_button>svg]:[stroke-linejoin:round] [&_button>svg]:flex-none [&_summary:focus-visible]:outline-2 [&_summary:focus-visible]:outline-focus [&_summary:focus-visible]:outline-offset-[3px] [&_.quiet-button]:inline-flex [&_.quiet-button]:items-center [&_.quiet-button]:gap-2 [&_button:not(.primary-button,.review-video-selection,.review-text-action,.review-composer-send,.review-stage-tab,.review-chapter-pill):hover:not(:disabled)]:bg-chrome-hover ${
+      class={`visual-review relative min-w-0 text-ink font-sans text-sm font-normal leading-[1.5] [.ticket-document.has-review>&]:mt-2 [.ticket-document.has-review>&]:mb-0 [&_p]:my-2 [&_p]:[overflow-wrap:anywhere] [&_p]:max-w-[70ch] [&_small]:text-ink-muted [&_textarea]:w-full [&_textarea]:block [&_textarea]:my-2 [&_select]:w-full pointer-coarse:[&_textarea]:text-lg pointer-coarse:[&_select]:text-lg pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_.bare-icon]:size-[var(--touch-target)] [&_button>svg]:size-[var(--control-icon-size)] [&_button>svg]:flex-none [&_summary:focus-visible]:outline-2 [&_summary:focus-visible]:outline-focus [&_summary:focus-visible]:outline-offset-[3px] [&_.quiet-button]:inline-flex [&_.quiet-button]:items-center [&_.quiet-button]:gap-2 [&_button:not(.primary-button,.review-video-selection,.review-text-action,.review-composer-send,.review-stage-tab,.review-chapter-pill):hover:not(:disabled)]:bg-chrome-hover ${
         props.compact ? "compact m-0 p-0 bg-popover rounded-md [&>p]:px-3" : "mt-0 mb-3"
       }${!props.compact && loadState().kind === "loading" ? " is-loading min-h-96" : ""}`}
       aria-label={t("workspace.reviewSectionAria")}

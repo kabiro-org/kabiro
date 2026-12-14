@@ -3,6 +3,14 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { change, conversationEntry, ticket, ticketConversation } from "#db/schema";
 import { appendConversationEntry, ensureConversationIn } from "./store";
 
+export function shortTicketRef(ticketID: string): string {
+  const clean = ticketID
+    .replace(/[^a-zA-Z0-9]/g, "")
+    .slice(0, 6)
+    .toUpperCase();
+  return clean ? `TCK-${clean}` : "TCK";
+}
+
 export type WorkerGateKind = "needs-reply" | "ready-for-review" | "blocked" | "delivered";
 
 interface WorkerBroadcastPayload {
@@ -10,14 +18,6 @@ interface WorkerBroadcastPayload {
   readonly gate: WorkerGateKind;
   readonly gateKey: string;
   readonly summary: string;
-}
-
-function shortTicketRef(ticketID: string): string {
-  const clean = ticketID
-    .replace(/[^a-zA-Z0-9]/g, "")
-    .slice(0, 6)
-    .toUpperCase();
-  return clean ? `TCK-${clean}` : "TCK";
 }
 
 function looksGerman(text: string): boolean {

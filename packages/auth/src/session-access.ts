@@ -8,10 +8,10 @@ import { accountAccess, authAccount, authSession, authUser } from "#db/schema";
 import type { AuthDatabase } from "./adapter-bridge";
 import {
   checkPasswordChange,
+  deferSessionAccessCheck,
   developmentAdministratorPassword,
   emergencyAdministratorID,
   type IdentityPolicy,
-  isSessionPolicyDisallowed,
   PasswordChangeError,
   passwordChangeMessage,
 } from "./policy";
@@ -317,19 +317,10 @@ export function createSessionAccessHelpers(deps: {
     },
 
     async session(request: Request) {
-      const session = await auth.api.getSession({ headers: request.headers });
+      const session = await deferSessionAccessCheck.run(true, () =>
+        auth.api.getSession({ headers: request.headers }),
+      );
       if (!session) return null;
-      if (
-        isSessionPolicyDisallowed(
-          {
-            loginMethod: session.session.loginMethod,
-            authenticatedAt: new Date(session.session.authenticatedAt),
-          },
-          session.user.id,
-          policy,
-        )
-      )
-        return null;
       const [access] = await db
         .select({
           disabledAt: accountAccess.disabledAt,
@@ -338,8 +329,8 @@ export function createSessionAccessHelpers(deps: {
         })
         .from(accountAccess)
         .where(eq(accountAccess.userId, session.user.id));
-      if (access?.disabledAt || access?.directoryDisabledAt) return null;
-      return { ...session, systemManager: Boolean(access?.administratorSince) };
+      if (!access || access.disabledAt || access.directoryDisabledAt) return null;
+      return { ...session, systemManager: Boolean(access.administratorSince) };
     },
   };
 }

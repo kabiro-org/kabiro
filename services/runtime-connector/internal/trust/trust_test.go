@@ -2,17 +2,14 @@ package trust
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -186,56 +183,5 @@ func TestNativeBootstrapTrustRefusesUnsafeRetainedPathsWithoutRepair(t *testing.
 				t.Fatal("unrelated trust target was changed")
 			}
 		})
-	}
-}
-
-func TestNativeProjectTemplateFirstImportIntegrity(t *testing.T) {
-	root, rel := t.TempDir(), ".kabiro/actor-template.json"
-	content := []byte("{\"containers\":[]}\n")
-	must(t, os.Mkdir(filepath.Join(root, ".kabiro"), 0700))
-	file := filepath.Join(root, filepath.FromSlash(rel))
-	must(t, os.WriteFile(file, content, 0600))
-	d := sha256.Sum256(content)
-	exp := ProjectTemplate{rel, hex.EncodeToString(d[:])}
-	must(t, VerifyProjectTemplate(root, rel, &exp))
-	must(t, os.WriteFile(file, append(content, '\n'), 0600))
-	if VerifyProjectTemplate(root, rel, &exp) == nil {
-		t.Fatal("a different saved byte sequence was admitted")
-	}
-	for _, inv := range []ProjectTemplate{
-		{"../escape", exp.SHA256}, {"/absolute", exp.SHA256}, {".kabiro//template.json", exp.SHA256},
-		{`C:\escape`, exp.SHA256}, {rel, strings.ToUpper(exp.SHA256)}, {rel, "unconfirmed"},
-		{rel, strings.Repeat("0", 62)}, {rel, strings.Repeat("0", 66)},
-	} {
-		if VerifyProjectTemplate(root, rel, &inv) == nil {
-			t.Fatalf("invalid template identity accepted: %+v", inv)
-		}
-	}
-	if VerifyProjectTemplate(root, ".kabiro/another.json", &exp) == nil {
-		t.Fatal("another selected template path was admitted")
-	}
-	must(t, os.Remove(file))
-	if VerifyProjectTemplate(root, rel, &exp) == nil {
-		t.Fatal("a missing selected template was admitted")
-	}
-	for _, inv := range [][]byte{make([]byte, (64<<10)+1), {0xff, 0xfe}} {
-		must(t, os.WriteFile(file, inv, 0600))
-		h := sha256.Sum256(inv)
-		cur := ProjectTemplate{rel, hex.EncodeToString(h[:])}
-		if VerifyProjectTemplate(root, rel, &cur) == nil {
-			t.Fatal("oversized or invalid UTF-8 bytes were admitted")
-		}
-		must(t, os.Remove(file))
-	}
-	outside := filepath.Join(t.TempDir(), "outside.json")
-	must(t, os.WriteFile(outside, content, 0600))
-	must(t, os.Symlink(outside, file))
-	if VerifyProjectTemplate(root, rel, &exp) == nil {
-		t.Fatal("a symlink escaped the admitted Source file")
-	}
-	must(t, os.Remove(file))
-	must(t, os.Mkdir(file, 0700))
-	if VerifyProjectTemplate(root, rel, &exp) == nil {
-		t.Fatal("a directory was admitted as template bytes")
 	}
 }

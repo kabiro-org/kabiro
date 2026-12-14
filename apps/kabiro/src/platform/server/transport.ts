@@ -21,9 +21,10 @@ import { logFailure } from "./failure-log";
 import {
   json,
   kabiroRequestURL,
+  maintenanceUnavailableResponse,
   maximumHTTPRequestBytes,
+  requireKabiroOrigin,
   runtimeAppRequest,
-  sameKabiroOrigin,
 } from "./http";
 import { createKabiroProtocols, type KabiroProtocolServices } from "./protocols";
 
@@ -32,22 +33,17 @@ const IPV6_UNAVAILABLE_CODES = new Set(["EADDRNOTAVAIL", "EAFNOSUPPORT", "EPROTO
 function isIPv6UnavailableError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const code = "code" in error && typeof error.code === "string" ? error.code : undefined;
-  if (code) {
-    if (IPV6_UNAVAILABLE_CODES.has(code)) return true;
-    if (code === "EADDRINUSE" || code === "EACCES") return false;
-  }
-  const message =
+  if (code) return IPV6_UNAVAILABLE_CODES.has(code);
+  const msg =
     error instanceof Error
       ? error.message
       : "message" in error && typeof error.message === "string"
         ? error.message
         : "";
-  if (message.includes("in use") || message.includes("EADDRINUSE")) return false;
   return (
-    message.includes("EADDRNOTAVAIL") ||
-    message.includes("EAFNOSUPPORT") ||
-    message.includes("EPROTONOSUPPORT") ||
-    message.includes("Failed to start server")
+    !msg.includes("in use") &&
+    !msg.includes("EADDRINUSE") &&
+    /EADDRNOTAVAIL|EAFNOSUPPORT|EPROTONOSUPPORT|Failed to start server/.test(msg)
   );
 }
 
@@ -164,31 +160,16 @@ const APP_SOCKET_PATTERN =
 const handled = (response?: Response): WebSocketUpgradeResult =>
   response ? { handled: true, response } : { handled: true };
 
-function negotiateBinaryVncProtocol(request: Request): string | undefined {
-  return request.headers
-    .get("sec-websocket-protocol")
-    ?.split(",")
-    .map((value) => value.trim())
-    .find((value) => value === "binary");
-}
+const isWebSocketUpgrade = (request: Request): boolean =>
+  request.headers.get("upgrade")?.toLowerCase() === "websocket";
 
-function isWebSocketUpgrade(request: Request): boolean {
-  return request.headers.get("upgrade")?.toLowerCase() === "websocket";
-}
-
-function upgradeVncSocket(
+function finishUpgrade(
   server: Server<KabiroSocketData>,
-  request: Request,
   connectionRequest: Request,
-  data: DesktopVncSocketData,
-  failureMessage: string,
+  options: { data: KabiroSocketData; headers?: Record<string, string> },
+  failure: Response,
 ): WebSocketUpgradeResult {
-  const vncProto = negotiateBinaryVncProtocol(request);
-  const upgraded = server.upgrade(connectionRequest, {
-    ...(vncProto ? { headers: { "sec-websocket-protocol": vncProto } } : {}),
-    data,
-  });
-  return upgraded ? handled() : handled(json({ error: failureMessage }, 500));
+  return server.upgrade(connectionRequest, options) ? handled() : handled(failure);
 }
 
 function createWebSocketAuthorizer(
@@ -203,22 +184,14 @@ function createWebSocketAuthorizer(
     checkMaintenance?: boolean;
     authorize?: (userID: string) => Promise<void>;
   }): Promise<{ userID: string; sessionID: string } | Response> {
-    if (!sameKabiroOrigin(options.request, kabiroOrigin)) {
-      return json({ error: options.originError }, 403);
-    }
+    const invalidOrigin = requireKabiroOrigin(options.request, kabiroOrigin, options.originError);
+    if (invalidOrigin) return invalidOrigin;
     if (
       options.checkMaintenance &&
       hasHelmRelease() &&
       (await installationInMaintenance(database))
     ) {
-      return json(
-        {
-          error:
-            "Kabiro is being updated. Your saved work is retained. Try again after maintenance.",
-        },
-        503,
-        { "retry-after": "30" },
-      );
+      return maintenanceUnavailableResponse();
     }
     const session = await requireSession(options.request);
     if (!session) return json({ error: "Authentication required" }, 401);
@@ -297,16 +270,20 @@ function createWebSocketUpgradeDispatcher(
     }
     const language = normalizeVoiceLanguage(url.searchParams.get("language"));
     const prompt = normalizeVoicePrompt(url.searchParams.get("prompt"));
-    const upgraded = server.upgrade(connectionRequest, {
-      data: {
-        kind: "voice-stream",
-        userID: auth.userID,
-        sessionID: auth.sessionID,
-        ...(language ? { language } : {}),
-        ...(prompt ? { prompt } : {}),
+    return finishUpgrade(
+      server,
+      connectionRequest,
+      {
+        data: {
+          kind: "voice-stream",
+          userID: auth.userID,
+          sessionID: auth.sessionID,
+          ...(language ? { language } : {}),
+          ...(prompt ? { prompt } : {}),
+        },
       },
-    });
-    return upgraded ? handled() : handled(json({ error: "Voice stream upgrade failed" }, 500));
+      json({ error: "Voice stream upgrade failed" }, 500),
+    );
   }
 
   async function upgradeAgentVoiceLive(
@@ -325,23 +302,26 @@ function createWebSocketUpgradeDispatcher(
     }
     const allowed = await agentVoiceLiveHandler.authorizeUpgrade(auth.userID, projectID, agentID);
     if (!allowed.ok) return handled(json({ error: allowed.error }, allowed.status));
-    const upgraded = server.upgrade(connectionRequest, {
-      data: {
-        kind: "agent-voice-live",
-        userID: auth.userID,
-        sessionID: auth.sessionID,
-        projectID,
-        agentID,
+    return finishUpgrade(
+      server,
+      connectionRequest,
+      {
+        data: {
+          kind: "agent-voice-live",
+          userID: auth.userID,
+          sessionID: auth.sessionID,
+          projectID,
+          agentID,
+        },
       },
-    });
-    return upgraded ? handled() : handled(json({ error: "Live voice upgrade failed" }, 500));
+      json({ error: "Live voice upgrade failed" }, 500),
+    );
   }
 
   async function upgradePreviewVnc(
-    context: WebSocketUpgradeRequest,
+    { request, connectionRequest, server }: WebSocketUpgradeRequest,
     attemptID: string | undefined,
   ): Promise<WebSocketUpgradeResult> {
-    const { request, connectionRequest, server } = context;
     if (!attemptID || !desktopVncHandler) {
       return handled(json({ error: "Remote desktop preview is unavailable" }, 404));
     }
@@ -355,17 +335,24 @@ function createWebSocketUpgradeDispatcher(
     if (!(await runtimeReady(attemptID))) {
       return handled(json({ error: "Runtime is not ready" }, 409));
     }
-    return upgradeVncSocket(
+    const vncProto = request.headers
+      .get("sec-websocket-protocol")
+      ?.split(",")
+      .map((v) => v.trim())
+      .find((v) => v === "binary");
+    return finishUpgrade(
       server,
-      request,
       connectionRequest,
       {
-        kind: "desktop-vnc",
-        userID: auth.userID,
-        sessionID: auth.sessionID,
-        attemptID,
+        ...(vncProto ? { headers: { "sec-websocket-protocol": vncProto } } : {}),
+        data: {
+          kind: "desktop-vnc",
+          userID: auth.userID,
+          sessionID: auth.sessionID,
+          attemptID,
+        },
       },
-      "Remote desktop preview upgrade failed",
+      json({ error: "Remote desktop preview upgrade failed" }, 500),
     );
   }
 
@@ -380,10 +367,12 @@ function createWebSocketUpgradeDispatcher(
         ? await developerIDEEdge.executionSocketData(request)
         : await developerIDEEdge.socketData(request);
       if (data instanceof Response) return handled(data);
-      if (!server.upgrade(connectionRequest, { data })) {
-        return handled(json({ error: "Editor connection failed" }, 500));
-      }
-      return handled();
+      return finishUpgrade(
+        server,
+        connectionRequest,
+        { data },
+        json({ error: "Editor connection failed" }, 500),
+      );
     } catch (cause) {
       if (cause instanceof CommandError)
         return handled(json({ error: cause.message }, cause.status));
@@ -400,11 +389,12 @@ function createWebSocketUpgradeDispatcher(
     if (!data || !(await runtimeController.authorizeConnector(request))) {
       return handled(new Response("Unauthorized", { status: 401 }));
     }
-    const upgraded = server.upgrade(connectionRequest, {
-      data,
-      headers: { "sec-websocket-protocol": RuntimeHub.protocol() },
-    });
-    return upgraded ? handled() : handled(new Response("Upgrade failed", { status: 500 }));
+    return finishUpgrade(
+      server,
+      connectionRequest,
+      { data, headers: { "sec-websocket-protocol": RuntimeHub.protocol() } },
+      new Response("Upgrade failed", { status: 500 }),
+    );
   }
 
   async function upgradeRuntimeApp(
@@ -433,20 +423,24 @@ function createWebSocketUpgradeDispatcher(
       path,
       originApp?.attemptID === attemptID && originApp.channel === appChannel,
     );
-    const upgraded = server.upgrade(connectionRequest, {
-      ...(socketContext.protocol
-        ? { headers: { "sec-websocket-protocol": socketContext.protocol } }
-        : {}),
-      data: {
-        kind: "browser",
-        attemptID,
-        channel: appChannel,
-        path,
-        ...socketContext,
-        accessToken,
+    return finishUpgrade(
+      server,
+      connectionRequest,
+      {
+        ...(socketContext.protocol
+          ? { headers: { "sec-websocket-protocol": socketContext.protocol } }
+          : {}),
+        data: {
+          kind: "browser",
+          attemptID,
+          channel: appChannel,
+          path,
+          ...socketContext,
+          accessToken,
+        },
       },
-    });
-    return upgraded ? handled() : handled(new Response("Upgrade failed", { status: 500 }));
+      new Response("Upgrade failed", { status: 500 }),
+    );
   }
 
   function matchSpecializedUpgrade(
@@ -598,31 +592,32 @@ function renderPrometheusMetrics(counters: {
   activeWebSockets: number;
 }): Response {
   const memory = process.memoryUsage();
-  const lines = [
-    "# HELP kabiro_up Whether Kabiro HTTP server is running.",
-    "# TYPE kabiro_up gauge",
-    "kabiro_up 1",
-    "# HELP kabiro_process_uptime_seconds Process uptime in seconds.",
-    "# TYPE kabiro_process_uptime_seconds gauge",
-    `kabiro_process_uptime_seconds ${process.uptime().toFixed(3)}`,
-    "# HELP kabiro_process_resident_memory_bytes Resident set size in bytes.",
-    "# TYPE kabiro_process_resident_memory_bytes gauge",
-    `kabiro_process_resident_memory_bytes ${memory.rss}`,
-    "# HELP kabiro_process_heap_used_bytes JS heap used in bytes.",
-    "# TYPE kabiro_process_heap_used_bytes gauge",
-    `kabiro_process_heap_used_bytes ${memory.heapUsed}`,
-    "# HELP kabiro_http_requests_total Total HTTP requests handled.",
-    "# TYPE kabiro_http_requests_total counter",
-    `kabiro_http_requests_total ${counters.httpRequestsTotal}`,
-    "# HELP kabiro_http_errors_total Total 5xx HTTP responses.",
-    "# TYPE kabiro_http_errors_total counter",
-    `kabiro_http_errors_total ${counters.httpErrorsTotal}`,
-    "# HELP kabiro_websockets_active Active WebSocket connections.",
-    "# TYPE kabiro_websockets_active gauge",
-    `kabiro_websockets_active ${counters.activeWebSockets}`,
-    "",
-  ];
-  return new Response(lines.join("\n"), {
+  const metrics = [
+    ["kabiro_up", "gauge", "Whether Kabiro HTTP server is running.", 1],
+    [
+      "kabiro_process_uptime_seconds",
+      "gauge",
+      "Process uptime in seconds.",
+      process.uptime().toFixed(3),
+    ],
+    ["kabiro_process_resident_memory_bytes", "gauge", "Resident set size in bytes.", memory.rss],
+    ["kabiro_process_heap_used_bytes", "gauge", "JS heap used in bytes.", memory.heapUsed],
+    [
+      "kabiro_http_requests_total",
+      "counter",
+      "Total HTTP requests handled.",
+      counters.httpRequestsTotal,
+    ],
+    ["kabiro_http_errors_total", "counter", "Total 5xx HTTP responses.", counters.httpErrorsTotal],
+    [
+      "kabiro_websockets_active",
+      "gauge",
+      "Active WebSocket connections.",
+      counters.activeWebSockets,
+    ],
+  ] as const;
+  const body = `${metrics.map(([n, type, help, val]) => `# HELP ${n} ${help}\n# TYPE ${n} ${type}\n${n} ${val}`).join("\n")}\n`;
+  return new Response(body, {
     status: 200,
     headers: {
       "content-type": "text/plain; version=0.0.4; charset=utf-8",

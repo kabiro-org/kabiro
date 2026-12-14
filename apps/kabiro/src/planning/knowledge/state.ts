@@ -11,7 +11,6 @@ import {
   saveKnowledgePage,
   searchKnowledge,
 } from "../../platform/server-functions/planning";
-import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import type {
@@ -102,9 +101,10 @@ export function createKnowledgeState(options: {
   async function refresh(signal?: AbortSignal) {
     const projectId = options.projectID();
     if (!projectId) return;
-    const value = await serverCall(
-      getKnowledgeGeneration({ ...(signal ? { signal } : {}), data: [projectId] }),
-    );
+    const value = await getKnowledgeGeneration({
+      ...(signal ? { signal } : {}),
+      data: [projectId],
+    });
     if (options.projectID() !== projectId) return;
     setGeneration(value ?? undefined);
     const next = `${projectId}:${options.canDevelop()}:${value?.id ?? ""}:${value?.state ?? ""}`;
@@ -124,9 +124,10 @@ export function createKnowledgeState(options: {
     const epoch = accessEpoch;
     const key = inventory;
     const read = (async () => {
-      const source = await serverCall(
-        getRepositoryDocuments({ ...(signal ? { signal } : {}), data: [projectId] }),
-      );
+      const source = await getRepositoryDocuments({
+        ...(signal ? { signal } : {}),
+        data: [projectId],
+      });
       if (options.projectID() !== projectId || accessEpoch !== epoch || !options.canDevelop())
         return;
       setDocuments(source.documents);
@@ -195,13 +196,13 @@ export function createKnowledgeState(options: {
     async generate() {
       const projectId = options.projectID();
       if (!projectId) return;
-      const value = await serverCall(generateKnowledge({ data: [projectId] }));
+      const value = await generateKnowledge({ data: [projectId] });
       if (options.projectID() === projectId) setGeneration(value ?? undefined);
     },
     async save(pageId: string, expectedVersion: number, title: string, body: string) {
-      const saved = await serverCall(
-        saveKnowledgePage({ data: [pageId, { expectedVersion, title, body }] }),
-      );
+      const saved = await saveKnowledgePage({
+        data: [pageId, { expectedVersion, title, body }],
+      });
       if (selectedPageID() === pageId) setHistory([]);
       return saved;
     },
@@ -210,7 +211,7 @@ export function createKnowledgeState(options: {
       if (!current) return false;
       let archived = false;
       await options.mutate(async () => {
-        await serverCall(archiveKnowledgePage({ data: [current.id, current.version] }));
+        await archiveKnowledgePage({ data: [current.id, current.version] });
         archived = true;
         if (selectedPageID() === current.id) {
           setSelectedPageID(undefined);
@@ -221,7 +222,7 @@ export function createKnowledgeState(options: {
     },
     async loadHistory(pageID: string) {
       const epoch = accessEpoch;
-      const body = await serverCall(getKnowledgeHistory({ data: [pageID] }));
+      const body = await getKnowledgeHistory({ data: [pageID] });
       if (selectedPageID() === pageID && epoch === accessEpoch) setHistory(body.revisions);
     },
     async openDocument(path: string) {
@@ -229,7 +230,7 @@ export function createKnowledgeState(options: {
         projectId = options.projectID();
       if (!projectId || !options.canDevelop()) return false;
       try {
-        const value = await serverCall(getRepositoryDocument({ data: [projectId, path] }));
+        const value = await getRepositoryDocument({ data: [projectId, path] });
         if (
           options.projectID() !== projectId ||
           request !== documentRequest ||
@@ -259,7 +260,7 @@ export function createKnowledgeState(options: {
         return "found";
       }
       try {
-        const body = await serverCall(searchKnowledge({ data: [projectId, text.trim()] }));
+        const body = await searchKnowledge({ data: [projectId, text.trim()] });
         if (request !== searchRequest || options.projectID() !== projectId) return "superseded";
         setResults(body.results);
         return "found";

@@ -9,6 +9,7 @@ import { planningDesign } from "../../../../../test/fixtures/technical-planning"
 import { CommandError } from "../../shared/command-error";
 import type { ConversationEntry } from "../conversations/store";
 import { installationPlanningConnection } from "../models/resolver";
+import { projectAgentStructuredOutput } from "./adapter";
 import {
   compressOmittedBackground,
   ProjectContextLimitError,
@@ -16,7 +17,7 @@ import {
   projectModelContext,
 } from "./context";
 import type { ConversationStreamEvent, ConversationView } from "./contracts";
-import { createProjectAgentController, projectAgentStructuredOutput } from "./controller";
+import { createProjectAgentController } from "./controller";
 import { projectResponseStream } from "./response-stream";
 import { createConversationService } from "./service";
 import {

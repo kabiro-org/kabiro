@@ -1,16 +1,16 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
-import { type ProjectAgentKnowledgeDoc, slugifyAgentName } from "#domain/project-agents";
+import { slugifyAgentName } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import { formatBytes } from "./agent-detail-helpers";
-import type { AgentDraftState, useAgentRepoActions } from "./agent-detail-workbench-state";
+import { useAgentDetailContext } from "./agent-detail-workbench-state";
 import { AgentOrb } from "./agent-orb";
-import type { AgentStudioDetailProps } from "./agent-studio-detail";
 import { AGENT_STARTER_PRESETS } from "./agents-workspace-catalog";
 import { CodeSnippetBlock } from "./code-snippet-block";
 import { ModelCombobox } from "./model-combobox";
@@ -22,15 +22,12 @@ const REASONING_OPTIONS = [
   { value: "high", key: "common.high" },
 ] as const;
 
-export function AgentCoreSection(props: {
-  detail: AgentStudioDetailProps;
-  draft: AgentDraftState;
-  isBrandNew?: boolean | undefined;
-  readOnly?: boolean | undefined;
-}) {
-  const dp = () => props.detail;
-  const draft = () => props.draft;
-  const isReadOnly = () => Boolean(props.readOnly);
+export function AgentCoreSection() {
+  const ctx = useAgentDetailContext();
+  const dp = () => ctx.detail;
+  const draft = () => ctx.draft;
+  const isBrandNew = () => !dp().agent && !dp().repoAgent;
+  const isReadOnly = () => !dp().canPublishToRepo;
   const updateField = (field: "name" | "description" | "instructions") => (value: string) => {
     if (isReadOnly()) return;
     draft().setField(field, value);
@@ -53,7 +50,7 @@ export function AgentCoreSection(props: {
           <Input
             type="text"
             readonly={isReadOnly()}
-            autofocus={!isReadOnly() && props.isBrandNew}
+            autofocus={!isReadOnly() && isBrandNew()}
             class="w-full rounded-sm border-0! bg-transparent! px-0! py-0.5! font-sans text-2xl font-semibold tracking-tight text-ink shadow-none! focus:bg-card! focus:px-2! focus:outline-none focus:ring-1 focus:ring-line-accent read-only:focus:bg-transparent! read-only:focus:px-0! read-only:focus:ring-0"
             aria-label={t("common.name")}
             placeholder={t("desktop.agentsUntitled")}
@@ -74,7 +71,7 @@ export function AgentCoreSection(props: {
         </div>
       </div>
 
-      <Show when={!isReadOnly() && props.isBrandNew && !draft().state.instructions.trim()}>
+      <Show when={!isReadOnly() && isBrandNew() && !draft().state.instructions.trim()}>
         <div class="flex flex-wrap items-center gap-1.5">
           <For each={AGENT_STARTER_PRESETS}>
             {(preset) => (
@@ -275,25 +272,25 @@ function CapabilityItemPill(props: {
   );
 }
 
-export function AgentRepoInventorySection(props: {
-  detail: AgentStudioDetailProps;
-  draft: AgentDraftState;
-  knowledgeDocs: readonly ProjectAgentKnowledgeDoc[];
-  repoActions: ReturnType<typeof useAgentRepoActions>;
-}) {
-  const dp = () => props.detail;
-  const draft = () => props.draft;
+export function AgentRepoInventorySection() {
+  const ctx = useAgentDetailContext();
+  const dp = () => ctx.detail;
+  const draft = () => ctx.draft;
+  const repoActions = () => ctx.repoActions;
   const caps = () => draft().capabilities();
   const isDeveloper = () => dp().canPublishToRepo;
   const [expandedPillKey, setExpandedPillKey] = createSignal<string | null>(null);
   const [selectedIds, setSelectedIds] = createSignal<CapabilityCardId[]>([]);
   let docInputRef: HTMLInputElement | undefined;
 
-  const activeOptionKey = createMemo(() => dp().activeOptionKey);
-  createEffect(activeOptionKey, () => {
-    setExpandedPillKey(null);
-    setSelectedIds([]);
-  });
+  createChangeEffect(
+    () => dp().activeOptionKey,
+    () => {
+      setExpandedPillKey(null);
+      setSelectedIds([]);
+    },
+    { defer: true },
+  );
 
   const mastraRoot = () =>
     dp().repoAgent?.mastraRoot ||
@@ -408,7 +405,7 @@ export function AgentRepoInventorySection(props: {
         id: "knowledge",
         title: t("desktop.agentsCapCardKnowledgeTitle"),
         description: t("desktop.agentsCapCardKnowledgeDesc"),
-        items: props.knowledgeDocs.map((doc) => ({
+        items: ctx.knowledgeDocs().map((doc) => ({
           key: `doc:${doc.id}`,
           label: doc.name,
           detail: formatBytes(doc.bytes),
@@ -579,7 +576,7 @@ export function AgentRepoInventorySection(props: {
         accept=".md,.markdown,.txt,.pdf,.docx,.csv,.json"
         class="sr-only"
         onChange={(e) => {
-          void props.repoActions.handleFileUpload(e.currentTarget.files?.[0]);
+          void repoActions().handleFileUpload(e.currentTarget.files?.[0]);
           if (docInputRef) docInputRef.value = "";
         }}
       />
@@ -598,13 +595,13 @@ export function AgentRepoInventorySection(props: {
           <button
             type="button"
             title={t("desktop.agentsKnowledgeHint")}
-            disabled={props.repoActions.uploading()}
+            disabled={repoActions().uploading()}
             class="quiet-button inline-flex min-h-7 cursor-pointer items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium disabled:opacity-50 [&_svg]:size-3.5"
             onClick={() => docInputRef?.click()}
           >
             <Icon name="attachment" />
             <span>
-              {props.repoActions.uploading()
+              {repoActions().uploading()
                 ? t("desktop.agentsKnowledgeUploading")
                 : t("desktop.agentsKnowledgeUpload")}
             </span>
@@ -682,7 +679,7 @@ export function AgentRepoInventorySection(props: {
                             setExpandedPillKey((cur) => (cur === item.key ? null : item.key))
                           }
                           onOpenIDE={dp().onOpenIDE}
-                          onRemoveDoc={(docId) => void props.repoActions.removeKnowledge(docId)}
+                          onRemoveDoc={(docId) => void repoActions().removeKnowledge(docId)}
                         />
                       )}
                     </For>

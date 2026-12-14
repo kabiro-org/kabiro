@@ -55,9 +55,14 @@ import {
   absentBoundNativeResource,
   ensureActorEgressPolicy,
   ensureProjectBaseTag,
-  invalidateCachedBaseTag,
   isSourceTagFallbackRPC,
   projectAtespaceName,
+  substrateConnectorURLSchema,
+  substrateDatabaseSchema,
+  substrateDeploymentSchema,
+  substrateEgressHostsSchema,
+  substrateResourceNameSchema,
+  substrateTemplateNameSchema,
 } from "./substrate-configuration";
 import {
   requireDurableROOTFS,
@@ -67,39 +72,23 @@ import {
 import { substrateResourceReservation, substrateResources } from "./substrate-resources";
 import { substrateTemplateSHA256 } from "./substrate-template";
 
-export { requireDurableROOTFS, requireSubstrateActor, substrateTemplateSHA256 };
+export { substrateTemplateSHA256 };
 export type Database = ReturnType<typeof createDatabase>;
 
 const configurationSchema = z.strictObject({
-  deployment: z.enum(["owned-test", "fresh-workspaces"]),
-  database: z.string().regex(/^[a-z][a-z0-9_]{0,62}$/),
+  deployment: substrateDeploymentSchema,
+  database: substrateDatabaseSchema,
   projectID: z.uuid(),
   workspaceID: z.uuid(),
   generation: z.number().int().positive(),
   connection: substrateConnection,
-  connectorURL: z.url().refine((value) => {
-    const url = new URL(value);
-    return (
-      url.protocol === "wss:" &&
-      !url.username &&
-      !url.password &&
-      !url.search &&
-      !url.hash &&
-      url.pathname === "/internal/runtime-connect"
-    );
-  }, "Native Connector requires an exact WSS Kabiro endpoint"),
-  atespace: z
-    .string()
-    .regex(/^[a-z0-9][a-z0-9-]{0,62}$/)
-    .optional(),
-  templateName: z
-    .string()
-    .regex(/^(?:runtime(?:-[a-f0-9]{32})?|tpl-[a-f0-9]{8,58})$/)
-    .optional(),
+  connectorURL: substrateConnectorURLSchema(true),
+  atespace: substrateResourceNameSchema.optional(),
+  templateName: substrateTemplateNameSchema.optional(),
   sourceTag: z
     .strictObject({
-      atespace: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
-      name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+      atespace: substrateResourceNameSchema,
+      name: substrateResourceNameSchema,
     })
     .optional(),
   atespaceUID: z.uuid(),
@@ -110,7 +99,7 @@ const configurationSchema = z.strictObject({
   runtime: nativeRuntime,
   resources: substrateResources.optional(),
   workerSelector: z.record(z.string(), z.string()).optional(),
-  egressHosts: z.array(z.string().regex(/^[a-z0-9.-]+$/)).optional(),
+  egressHosts: substrateEgressHostsSchema.optional(),
   openRegistryEgress: z.boolean().optional(),
   environment: z
     .object({ version: z.number().int().nonnegative(), secretKey: z.string().nullable() })
@@ -204,10 +193,8 @@ export function createSubstrateExecContext(
   const ownerID = workspaceID ?? verificationID ?? isolated?.isolatedID;
   if (!ownerID) throw new Error("Native execution owner is missing");
   const attemptID = runtimeIdentity(ownerID, config.generation).attemptID;
-  const compactID = attemptID.replaceAll("-", "");
   const atespace = config.atespace ?? projectAtespaceName(config.projectID);
-  const templateName = config.templateName ?? "runtime";
-  const actorName = `runtime-${compactID}`;
+  const actorName = `runtime-${attemptID.replaceAll("-", "")}`;
   const endpoint = new URL(config.connectorURL);
   return {
     database,
@@ -221,7 +208,7 @@ export function createSubstrateExecContext(
     ownerID,
     attemptID,
     atespace,
-    templateName,
+    templateName: config.templateName ?? "runtime",
     actorName,
     ref: { atespace, name: actorName },
     tokens: runtimeConnectorTokens(secret, attemptID, config.generation),
@@ -258,7 +245,7 @@ export async function updateAttemptIn(
   values: PgUpdateSetSource<typeof runtimeAttempt>,
   extraWhere: SQL[] = [],
   forceNotify = false,
-) {
+): Promise<boolean> {
   const updated = await drizzleTransaction(sql)
     .update(runtimeAttempt)
     .set(values)
@@ -270,9 +257,10 @@ export async function updateAttemptIn(
   ) {
     await notifyRuntimeAttemptById(sql, attemptID);
   }
+  return updated.length > 0;
 }
 
-function patchAttemptMetaIn(
+export function patchAttemptMetaIn(
   sql: Database["client"] | DatabaseTransaction,
   attemptID: string,
   metaExpr: SQL,
@@ -466,47 +454,40 @@ export async function createNativeActorOnce(
 ) {
   await currentGrant(ctx, sql, userID, true, grantMode);
   let saved = await binding(ctx, sql);
-  const createActor = (includeSourceTag: boolean) =>
-    ctx.call("CreateActor", {
-      actor: {
-        metadata: ctx.ref,
-        actorTemplate: { atespace: ctx.atespace, name: ctx.templateName },
-        workerSelector: { matchLabels: ctx.retainedIntent.actorSelector },
-        ...(includeSourceTag && ctx.config.sourceTag ? { sourceTag: ctx.config.sourceTag } : {}),
-      },
-    });
-  let created: unknown;
-  try {
-    created = await createActor(true);
-  } catch (error) {
-    if (error instanceof SubstrateRPCError && error.code === "AlreadyExists") {
-      created = await getActor(ctx);
-      if (!created) throw error;
-    } else if (ctx.config.sourceTag && isSourceTagFallbackRPC(error)) {
-      invalidateCachedBaseTag(ctx.config.sourceTag.atespace, ctx.config.sourceTag.name);
-      delete ctx.config.sourceTag;
-      delete ctx.retainedIntent.sourceTag;
-      await drizzleTransaction(sql)
-        .update(runtimeAttempt)
-        .set({
-          meta: expression`jsonb_set(${runtimeAttempt.meta}, '{bindingIntent}', COALESCE(${runtimeAttempt.meta}->'bindingIntent', '{}'::jsonb) - 'sourceTag', false)`,
-          provisionIntent: expression`CASE WHEN ${runtimeAttempt.provisionIntent} IS NOT NULL THEN ${runtimeAttempt.provisionIntent} - 'sourceTag' ELSE NULL END`,
-        })
-        .where(eq(runtimeAttempt.id, ctx.attemptID));
-      saved = await binding(ctx, sql);
-      try {
-        created = await createActor(false);
-      } catch (retryError) {
-        if (retryError instanceof SubstrateRPCError && retryError.code === "AlreadyExists") {
-          created = await getActor(ctx);
-          if (!created) throw retryError;
-        } else {
-          throw retryError;
-        }
+  const createOrGet = async (includeSourceTag: boolean) => {
+    try {
+      return await ctx.call("CreateActor", {
+        actor: {
+          metadata: ctx.ref,
+          actorTemplate: { atespace: ctx.atespace, name: ctx.templateName },
+          workerSelector: { matchLabels: ctx.retainedIntent.actorSelector },
+          ...(includeSourceTag && ctx.config.sourceTag ? { sourceTag: ctx.config.sourceTag } : {}),
+        },
+      });
+    } catch (error) {
+      if (error instanceof SubstrateRPCError && error.code === "AlreadyExists") {
+        const existing = await getActor(ctx);
+        if (existing) return existing;
       }
-    } else {
       throw error;
     }
+  };
+  let created: unknown;
+  try {
+    created = await createOrGet(true);
+  } catch (error) {
+    if (!ctx.config.sourceTag || !isSourceTagFallbackRPC(error)) throw error;
+    delete ctx.config.sourceTag;
+    delete ctx.retainedIntent.sourceTag;
+    await drizzleTransaction(sql)
+      .update(runtimeAttempt)
+      .set({
+        meta: expression`jsonb_set(${runtimeAttempt.meta}, '{bindingIntent}', COALESCE(${runtimeAttempt.meta}->'bindingIntent', '{}'::jsonb) - 'sourceTag', false)`,
+        provisionIntent: expression`CASE WHEN ${runtimeAttempt.provisionIntent} IS NOT NULL THEN ${runtimeAttempt.provisionIntent} - 'sourceTag' ELSE NULL END`,
+      })
+      .where(eq(runtimeAttempt.id, ctx.attemptID));
+    saved = await binding(ctx, sql);
+    created = await createOrGet(false);
   }
   await remember(ctx, sql, saved, created);
   return binding(ctx, sql);
@@ -579,33 +560,30 @@ async function currentGrantIn(
   return workspace;
 }
 
-export async function currentGrant(
+export const currentGrant = (
   ctx: SubstrateExecContext,
   sql: Database["client"] | DatabaseTransaction,
   userID: string,
   newExecution = false,
   sourceOnly: boolean | "start" = false,
-) {
-  return sql.begin((tx) => currentGrantIn(ctx, tx, userID, newExecution, sourceOnly));
-}
+) => sql.begin((tx) => currentGrantIn(ctx, tx, userID, newExecution, sourceOnly));
 
-function resolveExecutionPrincipalIn(
+const resolveExecutionPrincipalIn = (
   ctx: SubstrateExecContext,
   tx: DatabaseTransaction,
   allowRetainedSource: boolean,
-) {
-  if (ctx.verificationID) return substrateVerificationPrincipalIn(tx, ctx.attemptID);
-  if (ctx.isolated) return substrateIsolatedPrincipalIn(tx, ctx.attemptID);
-  return substrateRuntimePrincipalIn(tx, ctx.attemptID, allowRetainedSource);
-}
+) =>
+  ctx.verificationID
+    ? substrateVerificationPrincipalIn(tx, ctx.attemptID)
+    : ctx.isolated
+      ? substrateIsolatedPrincipalIn(tx, ctx.attemptID)
+      : substrateRuntimePrincipalIn(tx, ctx.attemptID, allowRetainedSource);
 
-export function resolveExecutionPrincipal(
+export const resolveExecutionPrincipal = (
   ctx: SubstrateExecContext,
   sql: Database["client"],
   allowRetainedSource: boolean,
-) {
-  return sql.begin((tx) => resolveExecutionPrincipalIn(ctx, tx, allowRetainedSource));
-}
+) => sql.begin((tx) => resolveExecutionPrincipalIn(ctx, tx, allowRetainedSource));
 
 export async function authorizeWithPrincipalFallback(
   ctx: SubstrateExecContext,
@@ -647,19 +625,6 @@ export async function recordCrashedAttemptIn(
   );
 }
 
-async function assertFreshPauseAllowed(ctx: SubstrateExecContext, sql: Database["client"]) {
-  if (!ctx.workspaceID) return;
-  const [active] = await drizzleTransaction(sql).execute<{ id: string }>(expression`
-    SELECT a.id FROM kabiro.runtime_attempt a WHERE a.id=${ctx.attemptID}
-    AND (${activeAgentTurnExistsSQL(expression`a.change_id`)}
-      OR ${activeChangeSessionExistsSQL(expression`a.id`)})`);
-  if (active)
-    throw new CommandError(
-      "conflict",
-      "Stop Coding before pausing this Workspace. File access may resume compute, never AI work.",
-    );
-}
-
 export type SuspendDurability = "asynchronous" | "synchronous";
 
 // Only shared Ticket Workspaces (changeId !== null) may publish a project-wide base tag;
@@ -670,18 +635,16 @@ function baseTagEnvVersion(
   wasHealthy: boolean,
 ): number | null {
   const envVersion = ctx.config.environment?.version;
-  if (
-    ctx.workspaceID === undefined ||
-    changeId == null ||
-    ctx.isolated ||
-    ctx.verificationID ||
-    !wasHealthy ||
-    !ctx.atespace.startsWith("proj-") ||
-    !ctx.templateName.startsWith("tpl-") ||
-    envVersion == null
-  )
-    return null;
-  return envVersion;
+  return ctx.workspaceID !== undefined &&
+    changeId != null &&
+    !ctx.isolated &&
+    !ctx.verificationID &&
+    wasHealthy &&
+    ctx.atespace.startsWith("proj-") &&
+    ctx.templateName.startsWith("tpl-") &&
+    envVersion != null
+    ? envVersion
+    : null;
 }
 
 export async function suspendIn(
@@ -716,8 +679,17 @@ export async function suspendIn(
   const tagEnvVersion = baseTagEnvVersion(ctx, recorded?.changeId, wasHealthy);
   const durability: SuspendDurability =
     options?.durability ?? (tagEnvVersion !== null ? "synchronous" : "asynchronous");
-  const allowPendingDurable = durability === "asynchronous";
-  if (before.status.state === "ACTOR_STATE_RUNNING") await assertFreshPauseAllowed(ctx, sql);
+  if (before.status.state === "ACTOR_STATE_RUNNING" && ctx.workspaceID) {
+    const [active] = await drizzleTransaction(sql).execute<{ id: string }>(expression`
+      SELECT a.id FROM kabiro.runtime_attempt a WHERE a.id=${ctx.attemptID}
+      AND (${activeAgentTurnExistsSQL(expression`a.change_id`)}
+        OR ${activeChangeSessionExistsSQL(expression`a.id`)})`);
+    if (active)
+      throw new CommandError(
+        "conflict",
+        "Stop Coding before pausing this Workspace. File access may resume compute, never AI work.",
+      );
+  }
   await updateAttemptIn(sql, ctx.attemptID, { state: "pausing", updatedAt: expression`now()` }, [
     notInArray(runtimeAttempt.state, ["stopping", "stopped"]),
   ]);
@@ -739,7 +711,9 @@ export async function suspendIn(
         ).actor,
         boundActor,
       );
-  const checkpoint = requireDurableROOTFS(returned, boundActor, { allowPendingDurable });
+  const checkpoint = requireDurableROOTFS(returned, boundActor, {
+    allowPendingDurable: durability === "asynchronous",
+  });
   if (
     before.status.state === "ACTOR_STATE_RUNNING" &&
     checkpoint.generation <= (before.status.lastAssignedGeneration ?? 0)
@@ -777,39 +751,28 @@ export async function suspendIn(
   }
 }
 
-async function deleteNativeActor(
-  ctx: SubstrateExecContext,
-  sql: Database["client"],
-  saved: Binding,
-) {
-  const value = await getActor(ctx);
-  if (!value) return;
-  const actor = await remember(ctx, sql, saved, value);
-  try {
-    await ctx.call("DeleteActor", {
-      actor: ctx.ref,
-      options: { uid: actor.metadata.uid, version: actor.metadata.version },
-    });
-  } catch (error) {
-    if (error instanceof SubstrateRPCError && error.code === "NotFound") return;
-    throw error;
-  }
-}
-
 export async function stopIn(ctx: SubstrateExecContext, sql: Database["client"]) {
   let saved = await binding(ctx, sql);
   if (!saved.deleted) {
     if (ctx.workspaceID) await requireStoppedAgentInputsIn(sql, ctx.attemptID);
-    await updateAttemptIn(sql, ctx.attemptID, {
-      state: "stopping",
-      updatedAt: expression`now()`,
-    });
+    await updateAttemptIn(sql, ctx.attemptID, { state: "stopping", updatedAt: expression`now()` });
     await ctx.shutdownCoding(ctx.attemptID);
     ctx.hub.suspend(ctx.attemptID);
     ctx.hub.revoke(ctx.attemptID);
     saved = await binding(ctx, sql);
     if (ctx.workspaceID) await requireStoppedAgentInputsIn(sql, ctx.attemptID);
-    await deleteNativeActor(ctx, sql, saved);
+    const value = await getActor(ctx);
+    if (value) {
+      const actor = await remember(ctx, sql, saved, value);
+      try {
+        await ctx.call("DeleteActor", {
+          actor: ctx.ref,
+          options: { uid: actor.metadata.uid, version: actor.metadata.version },
+        });
+      } catch (error) {
+        if (!(error instanceof SubstrateRPCError && error.code === "NotFound")) throw error;
+      }
+    }
     await removeRuntimeRepository(ctx.attemptID).catch(
       reportFailure("Runtime repository cleanup failed"),
     );

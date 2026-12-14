@@ -220,7 +220,7 @@ const annotationPosition = {
   element: z.string().max(1_000).optional(),
 };
 
-export const annotationInput = z.discriminatedUnion("source", [
+const annotationInput = z.discriminatedUnion("source", [
   z.strictObject({
     ...annotationPosition,
     source: z.literal("recording"),

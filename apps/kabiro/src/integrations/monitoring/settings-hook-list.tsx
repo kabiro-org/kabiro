@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { type Accessor, createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import { formatPlural, t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
@@ -38,17 +38,17 @@ function InputActions(props: { name: string; children: JSX.Element }) {
 
 export function MonitoringHookList(props: {
   active?: boolean;
-  view: Accessor<MonitoringView>;
+  view: MonitoringView;
   projectId: string | undefined;
   state: MonitoringSettingsState;
   onOpenTicket?: ((id: string, projectId: string) => void) | undefined;
 }) {
   const [detailHookID, setDetailHookID] = createSignal<string | undefined>();
   const detailHook = (): MonitoringHook | undefined =>
-    detailHookID() ? props.view().hooks.find((item) => item.id === detailHookID()) : undefined;
+    detailHookID() ? props.view.hooks.find((item) => item.id === detailHookID()) : undefined;
 
   const receivedLabel = (hook: MonitoringHook) => {
-    const event = props.view().incidents.find((item) => item.hookId === hook.id);
+    const event = props.view.incidents.find((item) => item.hookId === hook.id);
     const timestamp = event?.lastSeenAt ?? hook.lastReceivedAt;
     return timestamp
       ? t("settingsOps.monitoringLastReceived", { time: formatMonitoringTime(timestamp) })
@@ -61,7 +61,7 @@ export function MonitoringHookList(props: {
 
   return (
     <>
-      <Show when={!props.view().canManage}>
+      <Show when={!props.view.canManage}>
         <p class="input-help m-0 mb-4 wrap-anywhere max-w-[70ch] text-ink-muted text-xs">
           {t("settingsOps.monitoringViewerHint")}
         </p>
@@ -72,27 +72,30 @@ export function MonitoringHookList(props: {
         description={t("settingsOps.monitoringEndpointsCardDesc")}
         ariaLabel={t("settingsOps.monitoringConfiguredListAria")}
         footerHint={
-          props.view().prodTraceCount > 0 ? (
+          props.view.prodTraceCount > 0 ? (
             <span>
               {t("settingsOps.monitoringProdTracesRecorded", {
-                count: props.view().prodTraceCount,
+                count: props.view.prodTraceCount,
               })}
             </span>
           ) : undefined
         }
       >
         <div class="input-list settings-rows divide-y divide-line-subtle">
-          <Show when={!props.view().hooks.length}>
-            <div class="input-empty px-5 py-5">
-              <h3 class="mt-0 mx-0 mb-1.5 wrap-anywhere text-sm font-semibold text-ink">
-                {t("settingsOps.monitoringEmptyTitle")}
-              </h3>
-              <p class="m-0 wrap-anywhere max-w-[66ch] text-xs leading-relaxed text-ink-muted">
-                {t("settingsOps.monitoringEmptyBody")}
-              </p>
-            </div>
-          </Show>
-          <For each={props.view().hooks} keyed={(hook) => hook.id}>
+          <For
+            each={props.view.hooks}
+            keyed={(hook) => hook.id}
+            fallback={
+              <div class="input-empty px-5 py-5">
+                <h3 class="mt-0 mx-0 mb-1.5 wrap-anywhere text-sm font-semibold text-ink">
+                  {t("settingsOps.monitoringEmptyTitle")}
+                </h3>
+                <p class="m-0 wrap-anywhere max-w-[66ch] text-xs leading-relaxed text-ink-muted">
+                  {t("settingsOps.monitoringEmptyBody")}
+                </p>
+              </div>
+            }
+          >
             {(hook) => (
               <article
                 class="input-row px-5 py-3.5"
@@ -142,9 +145,9 @@ export function MonitoringHookList(props: {
                     >
                       {t("settingsOps.details")}
                     </button>
-                    <Show when={props.view().canDisable}>
+                    <Show when={props.view.canDisable}>
                       <InputActions name={hook().name}>
-                        <Show when={props.view().canManage}>
+                        <Show when={props.view.canManage}>
                           <MenuItem
                             value="edit"
                             class="py-2 px-3"
@@ -265,14 +268,14 @@ export function MonitoringHookList(props: {
         </Show>
       </SettingsDialog>
 
-      <Show when={props.view().incidents.length > 0}>
+      <Show when={props.view.incidents.length > 0}>
         <SettingsCard
           class="input-events mt-5"
           title={t("settingsOps.monitoringRecentRequestsTitle")}
           ariaLabel={t("settingsOps.monitoringRecentActivityAria")}
         >
           <div class="settings-rows divide-y divide-line-subtle">
-            <For each={props.view().incidents} keyed={(event) => event.id}>
+            <For each={props.view.incidents} keyed={(event) => event.id}>
               {(event) => (
                 <article
                   class="input-event px-5 py-3.5"
@@ -283,7 +286,7 @@ export function MonitoringHookList(props: {
                     <div>
                       <strong class="block text-sm font-medium text-ink">{event().title}</strong>
                       <small class="text-xs text-ink-muted">
-                        {props.view().hooks.find((hook) => hook.id === event().hookId)?.name ??
+                        {props.view.hooks.find((hook) => hook.id === event().hookId)?.name ??
                           t("settingsOps.monitoringInputFallbackName")}{" "}
                         ·{" "}
                         {formatPlural(event().occurrences, {

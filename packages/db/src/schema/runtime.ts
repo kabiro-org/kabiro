@@ -16,12 +16,28 @@ import {
 import { authUser } from "./auth";
 import { agentTurn } from "./coding";
 import { change, verification } from "./delivery";
-import type { IsolatedRuntimeKind, RuntimeAttemptState } from "./enums";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { developmentWorkspace } from "./workspace";
 
-type RuntimeComputeWaitReason = "compute-capacity" | "accounting-incomplete" | "coding-budget-used";
+type IsolatedRuntimeKind = "staging" | "verification" | "publication";
+
+export type RuntimeAttemptState =
+  | "provisioning"
+  | "create-intended"
+  | "starting"
+  | "ready"
+  | "stopping"
+  | "stopped"
+  | "failed"
+  | "pausing"
+  | "paused"
+  | "resuming";
+
+type RuntimeComputeWaitReason =
+  | "compute-capacity"
+  | "accounting-incomplete"
+  | "spending-budget-used";
 
 export type RuntimeActorObservation = {
   state: string;

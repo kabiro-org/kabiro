@@ -12,8 +12,6 @@ export {
 } from "../access/authority";
 
 const INSTALLATION_MAINTENANCE_KEY = "maintenance";
-const MAINTENANCE_CACHE_TTL_MS = 2_000;
-const maintenanceCache = new WeakMap<Database, { value: boolean; expiresAt: number }>();
 
 const runtimeQueue = createKeyedQueue();
 
@@ -85,17 +83,12 @@ export async function quarantineExpiredProjectTurn(
 }
 
 export async function installationInMaintenance(database: Database) {
-  const now = Date.now();
-  const cached = maintenanceCache.get(database);
-  if (cached && now < cached.expiresAt) return cached.value;
   const [state] = await database.db
     .select({ state: installationSetting.state })
     .from(installationSetting)
     .where(eq(installationSetting.key, INSTALLATION_MAINTENANCE_KEY));
   if (!state) throw new Error("Installation maintenance state is unavailable");
-  const value = state.state === "enabled";
-  maintenanceCache.set(database, { value, expiresAt: now + MAINTENANCE_CACHE_TTL_MS });
-  return value;
+  return state.state === "enabled";
 }
 
 export async function beginInstallationMaintenance(
@@ -180,9 +173,8 @@ export async function beginInstallationMaintenance(
           WHERE gen->>'state' IN ('pending','running')
         )
         OR EXISTS(
-          SELECT 1 FROM kabiro.project p,
-            jsonb_array_elements(COALESCE(p.setup_state->'inspections', '[]'::jsonb)) AS insp
-          WHERE insp->>'state' IN ('inspecting','confirming')
+          SELECT 1 FROM kabiro.project p
+          WHERE p.setup_state->'inspection'->>'state' IN ('inspecting','confirming')
         )
         OR EXISTS(SELECT 1 FROM kabiro.change session WHERE session.session_stop_pending
           AND NOT EXISTS(
@@ -212,22 +204,17 @@ export async function beginInstallationMaintenance(
         );
     });
   } finally {
-    maintenanceCache.delete(database);
     for (const release of singleflightReleases.values()) release();
   }
 }
 
 export async function finishInstallationMaintenance(database: Database) {
-  try {
-    await database.db
-      .update(installationSetting)
-      .set({
-        state: "disabled",
-        payload: { enabled: false, requestedAt: null },
-        updatedAt: expression`now()`,
-      })
-      .where(eq(installationSetting.key, INSTALLATION_MAINTENANCE_KEY));
-  } finally {
-    maintenanceCache.delete(database);
-  }
+  await database.db
+    .update(installationSetting)
+    .set({
+      state: "disabled",
+      payload: { enabled: false, requestedAt: null },
+      updatedAt: expression`now()`,
+    })
+    .where(eq(installationSetting.key, INSTALLATION_MAINTENANCE_KEY));
 }

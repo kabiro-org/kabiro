@@ -15,9 +15,9 @@ const defPol = (o = {}) => ({ ...EP.defaultExecutionPolicy(), ...o });
 test("execution policy, model settings, role inheritance, and usage pricing", () => {
   const pol = EP.defaultExecutionPolicy();
   const dec = (spent: bigint, unknown = false) =>
-    EP.codingDecision({ policy: pol, knownNanoUSD: spent, unknown });
+    EP.spendingDecision({ capUSD: pol.spendingUSD, knownNanoUSD: spent, unknown });
   expect(dec(1000n, true).allowed).toBe(true);
-  pol.codingUSD = 1;
+  pol.spendingUSD = 1;
   expect([
     dec(800_000_000n).warning,
     dec(1_000_000_000n).allowed,
@@ -25,15 +25,59 @@ test("execution policy, model settings, role inheritance, and usage pricing", ()
     dec(0n, true).allowed,
     dec(0n, true).reason,
     dec(0n, true).warning,
-  ]).toEqual([true, false, "coding-budget-used", true, null, true]);
+  ]).toEqual([true, false, "spending-budget-used", true, null, false]);
 
-  const k = defPol({ codingUSD: 100, cpuMilli: 2000 });
-  const p = defPol({ codingUSD: 50, cpuMilli: 1000 });
+  const k = defPol({ spendingUSD: 100, defaultUserUSD: 50, cpuMilli: 2000 });
+  const p = defPol({ spendingUSD: 50, defaultUserUSD: 25, cpuMilli: 1000 });
   expect([
     EP.tighterExecutionPolicy(k, p),
-    EP.tighterExecutionPolicy(k, { ...p, codingUSD: 200 }),
-  ]).toEqual([true, false]);
-  expect(EP.effectiveExecutionPolicy(k, null)).toEqual(k);
+    EP.tighterExecutionPolicy(k, { ...p, spendingUSD: 200 }),
+    EP.tighterExecutionPolicy(k, { ...p, defaultUserUSD: 75 }),
+    EP.validExecutionPolicy(defPol({ spendingUSD: 50, defaultUserUSD: 60 })),
+    EP.validExecutionPolicy(defPol({ spendingUSD: 50, defaultUserUSD: 50 })),
+  ]).toEqual([true, false, false, false, true]);
+  expect(EP.effectiveExecutionPolicy(k, null)).toEqual({ ...k, defaultUserUSD: null });
+  expect(
+    EP.parseStoredExecutionPolicy({ codingUSD: 42, finishPercent: 15, computeTier: "medium" }),
+  ).toEqual({
+    ...EP.defaultExecutionPolicy(),
+    spendingUSD: 42,
+    computeTier: "medium",
+  });
+  expect(EP.resolveEffectiveMemberCap(100, null)).toBe(100);
+  expect(EP.resolveEffectiveMemberCap(100, { mode: "unlimited" })).toBeNull();
+  expect(EP.resolveEffectiveMemberCap(100, { mode: "usd", usd: 250 })).toBe(250);
+  expect([
+    EP.validateMemberCapOverride(200, null),
+    EP.validateMemberCapOverride(200, { mode: "unlimited" }),
+    EP.validateMemberCapOverride(200, { mode: "usd", usd: 200 }),
+    EP.validateMemberCapOverride(200, { mode: "usd", usd: 201 }),
+    EP.validateMemberCapOverride(null, { mode: "usd", usd: 500 }),
+  ]).toEqual([true, true, true, false, true]);
+  expect([
+    EP.isCappedUsagePurpose("coding"),
+    EP.isCappedUsagePurpose("research"),
+    EP.isCappedUsagePurpose("probe"),
+    EP.isUserAttributedUsagePurpose("coding"),
+    EP.isUserAttributedUsagePurpose("requirements"),
+    EP.isUserAttributedUsagePurpose("research"),
+    EP.isUserAttributedUsagePurpose("learning"),
+  ]).toEqual([true, true, false, true, true, false, false]);
+  const exportCmd = (range: unknown) =>
+    ok(EP.usageExportCommand, {
+      projectID: null,
+      format: "csv",
+      granularity: "summary",
+      range,
+      anonymizeDevelopers: true,
+    });
+  expect([
+    ok(EP.usageMonth, "2026-12"),
+    ok(EP.usageMonth, "2026-13"),
+    exportCmd({ kind: "custom", from: "2026-02-28", to: "2026-02-28" }),
+    exportCmd({ kind: "custom", from: "2026-02-30", to: "2026-02-30" }),
+    exportCmd({ kind: "month", month: "2026-12" }),
+  ]).toEqual([true, false, true, false, true]);
   const cOk = (ex = {}) =>
     ok(EP.executionPolicyCommand, { commandID: uid(), version: 0, policy: {}, ...ex });
   expect([
@@ -246,7 +290,7 @@ test.each([
   { host: "router.home.arpa", valid: false },
 ])("egressHost validation ($host -> $valid)", ({ host, valid }) => {
   expect(EP.isAllowedEgressHostname(host)).toBe(valid);
-  expect(ok(EP.egressHost, host)).toBe(valid);
+  expect(ok(EP.executionPolicy, { egressHosts: [host] })).toBe(valid);
 });
 
 test("effectiveExecutionPolicy merges global and project egressHosts and tierOomCeiling bounds step-ups", () => {

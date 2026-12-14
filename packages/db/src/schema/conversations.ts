@@ -10,17 +10,23 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { SourceCitation } from "#domain/conversation";
-import { authUser } from "./auth";
 import type {
-  ConversationActor,
-  ConversationEntryKind,
   ConversationMode,
-  ConversationSpace,
-} from "./enums";
+  NonTicketConversationSpace,
+  SourceCitation,
+} from "#domain/conversation";
+import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { ticket, ticketRevision } from "./tickets";
+
+type ConversationActor = "user" | "project-agent" | "change-agent" | "system";
+type ConversationEntryKind =
+  | "user-message"
+  | "agent-message"
+  | "question"
+  | "answer"
+  | "requirement";
 
 export type ConversationContextRecord = {
   id: string;
@@ -97,7 +103,7 @@ export const ticketConversation = kabiroSchema.table(
     id: uuid("id").primaryKey().notNull(),
     projectId: uuid("project_id").notNull(),
     ticketId: uuid("ticket_id"),
-    space: text("space").$type<ConversationSpace>().default("project").notNull(),
+    space: text("space").$type<NonTicketConversationSpace>().default("project").notNull(),
     mode: text("mode").$type<ConversationMode>().default("plan").notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
     createdBy: uuid("created_by").notNull(),

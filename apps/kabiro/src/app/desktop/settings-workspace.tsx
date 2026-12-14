@@ -1,9 +1,10 @@
 import type { JSX } from "@solidjs/web";
-import { type Component, createSignal, For, latest, lazy, Show, untrack } from "solid-js";
+import { createSignal, For, latest, Show, untrack } from "solid-js";
 import type { UserProfileSnapshot } from "../../platform/access/profile-settings";
 import { rememberSettingsReturn } from "../../platform/access/settings-return";
-import { ensureI18nNamespaces, type LazyI18nNamespace, t } from "../i18n/client";
-import { PaneBoundary } from "../ui/feedback";
+import { t } from "../i18n/client";
+import { createChangeEffect } from "../realtime/reads";
+import { definePanel, PaneBoundary } from "../ui/feedback";
 import { SettingsCardSkeleton } from "../ui/settings-controls";
 import { createWorkspaceNavigation, WorkspaceNavigationToggle } from "../ui/workspace-navigation";
 
@@ -20,20 +21,6 @@ type Category =
   | "limits"
   | "security"
   | "repositories";
-
-function definePanel<P extends object>(
-  namespaces: readonly LazyI18nNamespace[],
-  load: () => Promise<Component<P>>,
-) {
-  const loadWithI18n = async () => {
-    const [, component] = await Promise.all([ensureI18nNamespaces(...namespaces), load()]);
-    return component;
-  };
-  return {
-    View: lazy(async () => ({ default: await loadWithI18n() })),
-    preload: () => void loadWithI18n().catch(() => {}),
-  };
-}
 
 const PANELS = {
   repositories: definePanel(
@@ -107,7 +94,7 @@ export function SettingsWorkspace(props: {
   initialSelection?:
     | {
         scope: Scope;
-        category: "people" | "security" | "monitoring" | "environment";
+        category: "people" | "security" | "monitoring" | "environment" | "limits";
       }
     | undefined;
 }) {
@@ -138,6 +125,12 @@ export function SettingsWorkspace(props: {
     setVisited((prev) => (prev.has(next.category) ? prev : new Set([...prev, next.category])));
     select(next);
   };
+  createChangeEffect(
+    () => props.initialSelection,
+    (next) => {
+      if (next) setSelection(next);
+    },
+  );
   const category = () => selection().category;
   const tabActive = (id: Category) => props.active !== false && category() === id;
   const [monitoringSetup, setMonitoringSetup] = createSignal<{

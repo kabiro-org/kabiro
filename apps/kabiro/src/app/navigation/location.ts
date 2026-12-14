@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 export type KabiroLocation =
   | { view: "home" }
   | { view: "project"; projectID: string }
@@ -9,51 +11,127 @@ export type KabiroLocation =
   | { view: "settings"; projectID?: string }
   | { view: "unavailable" };
 
-const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+export type KabiroDestination = Exclude<KabiroLocation, { view: "unavailable" }>;
+export type KabiroRouteView = KabiroLocation["view"];
 
-export function kabiroLocation(path: string): KabiroLocation {
-  if (!path.startsWith("/") || path.includes("//")) return { view: "unavailable" };
-  const pathname = path.replace(/\/$/, "") || "/";
-  if (pathname === "/") return { view: "home" };
-  if (pathname === "/inbox") return { view: "inbox" };
-  if (pathname === "/settings") return { view: "settings" };
-  let parts: string[];
-  try {
-    parts = pathname.slice(1).split("/").map(decodeURIComponent);
-  } catch {
-    return { view: "unavailable" };
-  }
-  const [, projectID, resource, id] = parts;
-  if (parts[0] !== "projects" || !projectID || !uuid.test(projectID))
-    return { view: "unavailable" };
-  if (parts.length === 2) return { view: "project", projectID };
-  if (parts.length === 3 && resource === "settings") return { view: "settings", projectID };
-  if (parts.length === 3 && resource === "agents") return { view: "agents", projectID };
-  if (parts.length === 3 && resource === "system") return { view: "system", projectID };
-  if (parts.length === 3 && resource === "wiki") return { view: "knowledge", projectID };
-  if (parts.length !== 4 || !id || !uuid.test(id)) return { view: "unavailable" };
-  if (resource === "tickets") return { view: "ticket", projectID, ticketID: id };
-  if (resource === "wiki") return { view: "knowledge", projectID, pageID: id };
-  return { view: "unavailable" };
+export type KabiroRouteMatch = {
+  routeId: string;
+  params: Record<string, unknown>;
+  staticData?: { view?: KabiroRouteView } | undefined;
+  status?: string | undefined;
+  globalNotFound?: boolean | undefined;
+};
+
+const uuidSchema = z.uuid();
+
+function parseUuid(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const parsed = uuidSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
 }
 
-export function kabiroPath(location: Exclude<KabiroLocation, { view: "unavailable" }>): string {
-  switch (location.view) {
+export function sameKabiroLocation(a: KabiroLocation, b: KabiroLocation): boolean {
+  if (a.view !== b.view) return false;
+  switch (a.view) {
     case "home":
-      return "/";
     case "inbox":
-      return "/inbox";
+    case "unavailable":
+      return true;
     case "project":
-      return `/projects/${location.projectID}`;
-    case "ticket":
-      return `/projects/${location.projectID}/tickets/${location.ticketID}`;
     case "agents":
-      return `/projects/${location.projectID}/agents`;
     case "system":
-      return `/projects/${location.projectID}/system`;
-    case "knowledge":
-      return `/projects/${location.projectID}/wiki${location.pageID ? `/${location.pageID}` : ""}`;
+      return a.projectID === (b as typeof a).projectID;
     case "settings":
-      return location.projectID ? `/projects/${location.projectID}/settings` : "/settings";
+      return a.projectID === (b as typeof a).projectID;
+    case "ticket": {
+      const other = b as typeof a;
+      return a.projectID === other.projectID && a.ticketID === other.ticketID;
+    }
+    case "knowledge": {
+      const other = b as typeof a;
+      return a.projectID === other.projectID && a.pageID === other.pageID;
+    }
+  }
+}
+
+function resolveProjectLocation(
+  view: "project" | "agents" | "system" | "ticket" | "knowledge" | "settings",
+  params: Record<string, unknown>,
+): KabiroLocation {
+  if (view === "settings" && !("projectId" in params)) return { view: "settings" };
+  const projectID = parseUuid(params["projectId"]);
+  if (!projectID) return { view: "unavailable" };
+  if (view === "ticket") {
+    const ticketID = parseUuid(params["ticketId"]);
+    return ticketID ? { view: "ticket", projectID, ticketID } : { view: "unavailable" };
+  }
+  if (view === "knowledge") {
+    if (!("pageId" in params)) return { view: "knowledge", projectID };
+    const pageID = parseUuid(params["pageId"]);
+    return pageID ? { view: "knowledge", projectID, pageID } : { view: "unavailable" };
+  }
+  return { view, projectID };
+}
+
+export function kabiroLocationFromMatches(
+  matches: readonly KabiroRouteMatch[],
+  pathname?: string,
+): KabiroLocation {
+  if (pathname !== undefined && (!pathname.startsWith("/") || pathname.includes("//"))) {
+    return { view: "unavailable" };
+  }
+  const leaf = matches.at(-1);
+  if (!leaf || leaf.routeId === "__root__" || leaf.status === "notFound" || leaf.globalNotFound) {
+    return { view: "unavailable" };
+  }
+  const view = leaf.staticData?.view;
+  if (view === "home" || view === "inbox") return { view };
+  if (!view || view === "unavailable") return { view: "unavailable" };
+  return resolveProjectLocation(view, leaf.params);
+}
+
+export function kabiroRouteTarget(destination: KabiroDestination) {
+  switch (destination.view) {
+    case "home":
+      return { to: "/" as const };
+    case "inbox":
+      return { to: "/inbox" as const };
+    case "project":
+      return {
+        to: "/projects/$projectId" as const,
+        params: { projectId: destination.projectID },
+      };
+    case "ticket":
+      return {
+        to: "/projects/$projectId/tickets/$ticketId" as const,
+        params: { projectId: destination.projectID, ticketId: destination.ticketID },
+      };
+    case "agents":
+      return {
+        to: "/projects/$projectId/agents" as const,
+        params: { projectId: destination.projectID },
+      };
+    case "system":
+      return {
+        to: "/projects/$projectId/system" as const,
+        params: { projectId: destination.projectID },
+      };
+    case "knowledge":
+      return destination.pageID
+        ? {
+            to: "/projects/$projectId/wiki/$pageId" as const,
+            params: { projectId: destination.projectID, pageId: destination.pageID },
+          }
+        : {
+            to: "/projects/$projectId/wiki" as const,
+            params: { projectId: destination.projectID },
+          };
+    case "settings":
+      return destination.projectID
+        ? {
+            to: "/projects/$projectId/settings" as const,
+            params: { projectId: destination.projectID },
+          }
+        : { to: "/settings" as const };
   }
 }

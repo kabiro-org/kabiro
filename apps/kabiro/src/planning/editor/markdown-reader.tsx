@@ -1,4 +1,4 @@
-import { createMemo, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import { documentationLanguage } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
@@ -25,15 +25,13 @@ export function MarkdownReader(props: {
   const [copyButton, setCopyButton] = createSignal<HTMLButtonElement>();
   createChangeEffect(
     () => ({ button: copyButton(), state: clipboard.state() }),
-    (current, previous) => {
-      if (previous?.button && previous.button !== current.button)
-        setCopyButtonState(previous.button, "idle");
+    (current) => {
       if (current.button) setCopyButtonState(current.button, current.state);
     },
   );
-  onCleanup(() => {
-    const button = copyButton();
-    if (button) setCopyButtonState(button, "idle");
+  createEffect(copyButton, (button) => {
+    if (!button) return;
+    return () => setCopyButtonState(button, "idle");
   });
   return (
     <>

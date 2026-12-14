@@ -12,7 +12,6 @@ import {
   sendReviewRevision,
   updateReviewFeedback,
 } from "../../platform/server-functions/coding";
-import { serverCall } from "../../platform/server-functions/result";
 import { APIRequestError, protocolRequest } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
 import {
@@ -164,17 +163,11 @@ export async function executeReviewCommand(
     async (epoch) => {
       const changeID = ctx.changeID();
       if (action === "feedback") {
-        await serverCall(
-          createReviewFeedback({ data: [changeID, feedbackCreateInput.parse(input)] }),
-        );
+        await createReviewFeedback({ data: [changeID, feedbackCreateInput.parse(input)] });
       } else if (action === "update") {
-        await serverCall(
-          updateReviewFeedback({ data: [changeID, feedbackUpdateInput.parse(input)] }),
-        );
+        await updateReviewFeedback({ data: [changeID, feedbackUpdateInput.parse(input)] });
       } else {
-        await serverCall(
-          sendReviewRevision({ data: [changeID, feedbackDispatchInput.parse(input)] }),
-        );
+        await sendReviewRevision({ data: [changeID, feedbackDispatchInput.parse(input)] });
       }
       if (!ctx.tracker.isCurrent(epoch)) return false;
       if (action === "feedback") {

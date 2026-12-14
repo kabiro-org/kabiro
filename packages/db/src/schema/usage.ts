@@ -49,6 +49,12 @@ export const usageOperation = kabiroSchema.table(
       table.projectId.asc().nullsLast(),
       table.createdAt.asc().nullsLast(),
     ),
+    index("usage_operation_user_time_idx").using(
+      "btree",
+      table.userId.asc().nullsLast(),
+      table.createdAt.asc().nullsLast(),
+    ),
+    index("usage_operation_created_at_idx").using("btree", table.createdAt.asc().nullsLast()),
     foreignKey({
       columns: [table.projectId],
       foreignColumns: [project.id],

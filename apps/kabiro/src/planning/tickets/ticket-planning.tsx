@@ -1,4 +1,13 @@
-import { createMemo, createSignal, createUniqueId, For, onSettled, Show, untrack } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onSettled,
+  Repeat,
+  Show,
+  untrack,
+} from "solid-js";
 import type { TechnicalDesignContent } from "#domain/requirement";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
@@ -7,6 +16,7 @@ import { Input, Textarea } from "../../app/ui/input";
 import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { plainErrorMessage } from "../../shared/command-error";
 import { MarkdownReader } from "../editor/markdown-reader";
+import { removeLocalDraft, writeLocalDraft } from "../local-draft";
 import {
   beginTechnicalDesignEdit,
   formatTechnicalDesignHTML,
@@ -249,11 +259,11 @@ function TechnicalArchitectureSection(props: { revision: TechnicalDesignRevision
         <div class={CHAPTER_HEADING_CLASS}>
           <h2 class={CHAPTER_TITLE_CLASS}>{t("tickets.chapterArchitecture")}</h2>
         </div>
-        <For each={props.revision.content.diagrams} keyed={false}>
+        <For each={props.revision.content.diagrams}>
           {(diagram, index) => (
             <ArchitectureFigure
-              diagram={diagram()}
-              svg={props.revision.diagramRenders[index] ?? null}
+              diagram={diagram}
+              svg={props.revision.diagramRenders[index()] ?? null}
             />
           )}
         </For>
@@ -277,16 +287,16 @@ function TechnicalValidationSection(props: { revision: TechnicalDesignRevision }
         {t("tickets.designValidationDescription")}
       </p>
       <ol class="ticket-validation-list m-0 grid list-none gap-2 p-0">
-        <For each={props.revision.content.validation} keyed={false}>
+        <For each={props.revision.content.validation}>
           {(item) => (
             <li class="grid gap-1.5 [&+li]:border-t [&+li]:border-line-subtle [&+li]:pt-2">
               <span class="ticket-validation-reference inline-flex w-fit items-center rounded-pill bg-metadata px-2 py-0.5 font-mono text-xs font-medium leading-[var(--leading-label)] text-ink-muted">
-                {t("tickets.designCriterionBadge", { criterion: item().criterion })}
+                {t("tickets.designCriterionBadge", { criterion: item.criterion })}
               </span>
               <TechnicalProse
-                value={item().check}
+                value={item.check}
                 label={t("tickets.designValidationForCriterion", {
-                  criterion: item().criterion,
+                  criterion: item.criterion,
                 })}
                 citations={props.revision.citations}
               />
@@ -352,7 +362,7 @@ function TechnicalDesignEditorForm(props: {
         </div>
         <Show when={props.draft.validation.length}>
           <div class={DESIGN_CARD_CLASS}>
-            <For each={props.draft.validation.map((_, index) => index)}>
+            <Repeat count={props.draft.validation.length}>
               {(index) => (
                 <label class={FIELD_LABEL_CLASS}>
                   {t("tickets.designValidationForCriterion", {
@@ -373,10 +383,10 @@ function TechnicalDesignEditorForm(props: {
                   />
                 </label>
               )}
-            </For>
+            </Repeat>
           </div>
         </Show>
-        <For each={props.draft.diagrams.map((_, index) => index)}>
+        <Repeat count={props.draft.diagrams.length}>
           {(index) => (
             <div class={`${DESIGN_CARD_CLASS} ticket-diagram-editor gap-3`}>
               <label class={FIELD_LABEL_CLASS}>
@@ -441,7 +451,7 @@ function TechnicalDesignEditorForm(props: {
               </button>
             </div>
           )}
-        </For>
+        </Repeat>
         <Show when={props.draft.diagrams.length < 2}>
           <button
             type="button"
@@ -529,11 +539,7 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
     const current = editorState();
     if (current.kind !== "editing") return;
     setEditorState({ ...current, draft: content });
-    try {
-      localStorage.setItem(props.storageKey, JSON.stringify({ id: current.baseID, content }));
-    } catch {
-      /* The mounted editor still retains the draft. */
-    }
+    writeLocalDraft(props.storageKey, { id: current.baseID, content });
   }
 
   function beginEdit() {
@@ -542,7 +548,7 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
 
   function discardEdits() {
     setEditorState({ kind: "viewing" });
-    localStorage.removeItem(props.storageKey);
+    removeLocalDraft(props.storageKey);
   }
 
   onSettled(() => {

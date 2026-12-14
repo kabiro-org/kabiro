@@ -5,6 +5,7 @@ import { installationSetting } from "#db/schema";
 import { type UsageRate, usageRate } from "#domain/usage";
 import { CommandError } from "../../shared/command-error";
 import { requireSystemManagerIn } from "../access/authority";
+import { readBoundedRequestBody } from "../server/http";
 
 const cost = z.number().finite().nonnegative().max(1_000_000).optional();
 const prices = z.object({ input: cost, output: cost, cache_read: cost, cache_write: cost });
@@ -65,24 +66,9 @@ export function createUsageCatalogue(
         redirect: "error",
       });
       if (!response.ok || !response.body) return;
-      const limit = 12 * 1024 * 1024;
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let text = "";
-      let size = 0;
-      try {
-        while (true) {
-          const item = await reader.read();
-          if (item.done) break;
-          size += item.value.byteLength;
-          if (size > limit) throw new Error("Usage catalogue exceeded its bound");
-          text += decoder.decode(item.value, { stream: true });
-        }
-        text += decoder.decode();
-      } finally {
-        await reader.cancel();
-      }
-      const parsed = catalogue.safeParse(JSON.parse(text));
+      const body = await readBoundedRequestBody(response, { maxBytes: 12 * 1024 * 1024 });
+      if (!body.ok) return;
+      const parsed = catalogue.safeParse(JSON.parse(new TextDecoder().decode(body.bytes)));
       if (!parsed.success) return;
       cached = {
         body: parsed.data,

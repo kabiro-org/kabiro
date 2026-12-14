@@ -267,7 +267,7 @@ describe("gzipped unique-key S3 blobs", () => {
   });
 
   test.each(["tampered-byte", "wrong-length"] as const)(
-    "fails integrity verification on %s for both text and JSON blobs",
+    "fails decompression on %s for both text and JSON blobs",
     async (corruption) => {
       const store = createMockObjects();
       const rawText = "Integrity-checked text content. ".repeat(30);
@@ -292,10 +292,10 @@ describe("gzipped unique-key S3 blobs", () => {
       }
 
       await expect(readTextBlob(storedText, { objects: store.objects })).rejects.toThrow(
-        "integrity verification",
+        CommandError,
       );
       await expect(readJsonBlob(storedJson, { objects: store.objects })).rejects.toThrow(
-        "integrity verification",
+        CommandError,
       );
     },
   );

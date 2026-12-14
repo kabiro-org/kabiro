@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { For, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import { type MCPDefinition, recommendedMCPs } from "#domain/skills-and-mcp";
 import { formatPlural, t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
@@ -242,52 +242,54 @@ export function MCPLibraryScopeContext(props: {
   canManageSystem: boolean;
   onChangeScope: (scope: MCPScope) => void;
 }) {
-  const options = (): SettingsScopeOption<MCPScope>[] => {
-    const items: SettingsScopeOption<MCPScope>[] = [
-      {
-        id: "personal",
-        label: t("settingsOps.mcpScopePersonalLabel"),
-        hint: t("settingsOps.mcpScopePersonalHint"),
-      },
-    ];
-    if (props.canManageProject) {
-      items.push({
-        id: "project",
-        label: t("common.projectNamed", {
-          name: props.projectName ?? t("common.project"),
+  const options = createMemo<SettingsScopeOption<MCPScope>[]>(() => [
+    {
+      id: "personal",
+      label: t("settingsOps.mcpScopePersonalLabel"),
+      hint: t("settingsOps.mcpScopePersonalHint"),
+    },
+    ...(props.canManageProject
+      ? [
+          {
+            id: "project" as const,
+            label: t("common.projectNamed", { name: props.projectName ?? t("common.project") }),
+            hint: t("common.projectScopeHint"),
+          },
+        ]
+      : []),
+    ...(props.canManageSystem
+      ? [
+          {
+            id: "system" as const,
+            label: t("common.brandName"),
+            hint: t("settingsOps.mcpScopeSystemHint"),
+          },
+        ]
+      : []),
+  ]);
+  const authority = createMemo(() => {
+    if (props.scope === "system") {
+      return {
+        label: t("settingsOps.authorityKabiroLabel"),
+        tone: "system" as const,
+        detail: t("settingsOps.authorityKabiroDetail"),
+      };
+    }
+    if (props.scope === "project") {
+      return {
+        label: t("settingsOps.authorityProjectLabel"),
+        tone: "project" as const,
+        detail: t("settingsOps.authorityProjectDetail", {
+          project: props.projectName ?? t("common.thisProjectLower"),
         }),
-        hint: t("common.projectScopeHint"),
-      });
+      };
     }
-    if (props.canManageSystem) {
-      items.push({
-        id: "system",
-        label: t("common.brandName"),
-        hint: t("settingsOps.mcpScopeSystemHint"),
-      });
-    }
-    return items;
-  };
-  const authority = () =>
-    props.scope === "system"
-      ? {
-          label: t("settingsOps.authorityKabiroLabel"),
-          tone: "system" as const,
-          detail: t("settingsOps.authorityKabiroDetail"),
-        }
-      : props.scope === "project"
-        ? {
-            label: t("settingsOps.authorityProjectLabel"),
-            tone: "project" as const,
-            detail: t("settingsOps.authorityProjectDetail", {
-              project: props.projectName ?? t("common.thisProjectLower"),
-            }),
-          }
-        : {
-            label: t("settingsOps.authorityPersonalLabel"),
-            tone: "personal" as const,
-            detail: t("settingsOps.authorityPersonalDetail"),
-          };
+    return {
+      label: t("settingsOps.authorityPersonalLabel"),
+      tone: "personal" as const,
+      detail: t("settingsOps.authorityPersonalDetail"),
+    };
+  });
 
   return (
     <Show when={options().length > 1}>
@@ -348,6 +350,11 @@ function MCPCardTile(props: {
   );
 }
 
+const RECOMMENDED_DESC_KEYS = {
+  sentry: "settingsOps.mcpRecommendedDescSentry",
+  datadog: "settingsOps.mcpRecommendedDescDatadog",
+} as const;
+
 export function MCPLibraryGallery(props: {
   hidden: boolean;
   monitoringSetup: boolean;
@@ -372,29 +379,29 @@ export function MCPLibraryGallery(props: {
           class="skill-gallery mcp-gallery grid grid-cols-3 items-start gap-x-5 gap-y-6 @max-[680px]/skill-library:grid-cols-2 @max-[440px]/skill-library:gap-x-4 @max-[360px]/skill-library:grid-cols-1"
           aria-label={t("settingsOps.mcpGalleryAria")}
         >
-          <For each={props.entries}>
+          <For each={props.entries} keyed={(item) => item.id}>
             {(item) => (
               <article
                 class="skill-gallery-card mcp-gallery-card min-w-0"
-                aria-label={item.revisions[0]?.content.name}
+                aria-label={item().revisions[0]?.content.name}
               >
                 <MCPCardTile
-                  id={`mcp-open-${item.id}`}
-                  src={cover(item.revisions[0]?.content.provider ?? "custom", item.cover)}
-                  name={item.revisions[0]?.content.name}
-                  endpoint={item.revisions[0]?.content.endpoint}
-                  description={item.revisions[0]?.content.description}
-                  onClick={() => props.onOpenEntry(item)}
+                  id={`mcp-open-${item().id}`}
+                  src={cover(item().revisions[0]?.content.provider ?? "custom", item().cover)}
+                  name={item().revisions[0]?.content.name}
+                  endpoint={item().revisions[0]?.content.endpoint}
+                  description={item().revisions[0]?.content.description}
+                  onClick={() => props.onOpenEntry(item())}
                 />
                 <div class="mcp-card-meta mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-muted">
                   <span
                     class="mcp-connection-state flex items-center gap-1 data-[state=ready]:text-river-deep [&_svg]:size-[14px]! [&_svg]:shrink-0"
-                    data-state={item.connection?.state ?? "disconnected"}
+                    data-state={item().connection?.state ?? "disconnected"}
                   >
                     <Icon name="link" />
-                    {localizedMCPState(item.connection?.state)}
+                    {localizedMCPState(item().connection?.state)}
                   </span>
-                  <span>{localizedMCPScope(item.scope)}</span>
+                  <span>{localizedMCPScope(item().scope)}</span>
                 </div>
               </article>
             )}
@@ -433,11 +440,13 @@ export function MCPLibraryGallery(props: {
                   name={suggestion.name}
                   endpoint={suggestion.endpoint}
                   description={
-                    suggestion.provider === "sentry"
-                      ? t("settingsOps.mcpRecommendedDescSentry")
-                      : suggestion.provider === "datadog"
-                        ? t("settingsOps.mcpRecommendedDescDatadog")
-                        : suggestion.description
+                    suggestion.provider in RECOMMENDED_DESC_KEYS
+                      ? t(
+                          RECOMMENDED_DESC_KEYS[
+                            suggestion.provider as keyof typeof RECOMMENDED_DESC_KEYS
+                          ],
+                        )
+                      : suggestion.description
                   }
                   disabled={props.hasDraft || props.setupBlocked}
                   onClick={() => props.onSelectRecommendation(suggestion)}

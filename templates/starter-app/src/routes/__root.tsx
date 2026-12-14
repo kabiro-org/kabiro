@@ -1,6 +1,15 @@
 import type { JSX } from "@solidjs/web";
-import { createRootRoute, HeadContent, Link, Scripts } from "@tanstack/solid-router";
+import {
+  createRootRoute,
+  type ErrorComponentProps,
+  HeadContent,
+  Link,
+  Scripts,
+  useRouter,
+} from "@tanstack/solid-router";
+import { Loading, Show } from "solid-js";
 import { applicationBase } from "../base.ts";
+import { isStaleDeploymentError } from "../web.tsx";
 import "../web.css";
 
 export const Route = createRootRoute({
@@ -20,15 +29,41 @@ export const Route = createRootRoute({
       </section>
     </main>
   ),
-  errorComponent: () => (
+  errorComponent: RootError,
+});
+
+function RootError(props: ErrorComponentProps) {
+  const router = useRouter();
+  return (
     <main>
       <section>
-        <h1>Could not load this page</h1>
-        <a href={`${applicationBase()}/`}>Try again</a>
+        <Show
+          when={isStaleDeploymentError(props.error)}
+          fallback={
+            <>
+              <h1>Could not load this page</h1>
+              <button
+                type="button"
+                onClick={() => {
+                  props.reset();
+                  void router.invalidate();
+                }}
+              >
+                Try again
+              </button>
+            </>
+          }
+        >
+          <h1>This app was updated</h1>
+          <p role="alert">Reload the page to load the latest version.</p>
+          <button type="button" onClick={() => window.location.reload()}>
+            Reload page
+          </button>
+        </Show>
       </section>
     </main>
-  ),
-});
+  );
+}
 
 function Document(props: { children: JSX.Element }) {
   return (
@@ -38,7 +73,7 @@ function Document(props: { children: JSX.Element }) {
         <HeadContent />
       </head>
       <body>
-        {props.children}
+        <Loading fallback={<p role="status">Loading…</p>}>{props.children}</Loading>
         <Scripts />
       </body>
     </html>

@@ -13,9 +13,5 @@ export function AttachmentPendingProvider(props: {
 }
 
 export function useAttachmentPending() {
-  try {
-    return useContext(AttachmentPendingContext);
-  } catch {
-    return () => false;
-  }
+  return useContext(AttachmentPendingContext);
 }

@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn } from "#db/schema";
@@ -8,6 +9,18 @@ import {
   toTurnRecord,
   turnLeasePredicate,
 } from "./turn-store-types";
+
+export function deterministicUuidV5(seed: string): string {
+  const hash = createHash("sha256").update(seed).digest("hex");
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+}
+
+export function timingSafeEqualString(candidate: string | null, expected: string): boolean {
+  if (candidate === null) return false;
+  const left = Buffer.from(candidate);
+  const right = Buffer.from(expected);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
 
 export async function validateTurnExecutionIn(
   _database: Database,

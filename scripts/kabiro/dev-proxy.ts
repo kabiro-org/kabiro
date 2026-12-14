@@ -4,6 +4,28 @@ import { pathToFileURL } from "node:url";
 import type { Plugin, ProxyOptions } from "vite";
 import { kabiroBuildDirectory } from "../../apps/kabiro/src/platform/server/build-directory.js";
 
+export function loopbackURL(
+  value: string | undefined,
+  options?: { path?: string; errorMessage?: string },
+): URL {
+  const url = new URL(value ?? "");
+  if (
+    url.protocol !== "http:" ||
+    !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    (options?.path !== undefined && url.pathname !== options.path)
+  ) {
+    throw new Error(
+      options?.errorMessage ??
+        "Kabiro development services must use credential-free loopback HTTP URLs",
+    );
+  }
+  return url;
+}
+
 async function backendFunctionPaths() {
   const entry: typeof import("../../apps/kabiro/src/start-server") = await import(
     pathToFileURL(resolve(kabiroBuildDirectory(), "server/entry.js")).href
@@ -32,20 +54,6 @@ function developmentFunctionPath(path: string, functions: ReadonlyMap<string, st
   } catch {
     return path;
   }
-}
-
-function loopbackURL(value: string) {
-  const url = new URL(value);
-  if (
-    url.protocol !== "http:" ||
-    !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash
-  )
-    throw new Error("Kabiro development services must use credential-free loopback HTTP URLs");
-  return url;
 }
 
 function requestOrigin(request: IncomingMessage) {

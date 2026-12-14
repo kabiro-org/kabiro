@@ -18,31 +18,34 @@ import {
 import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import { fixture } from "../fixtures/change-agent-turns";
 import { envForgejoClient } from "../fixtures/forge";
-import { withMockHttpServer, withOwnedResource } from "../fixtures/integration-helpers";
-import { kabiroProcess } from "../fixtures/kabiro-process";
-import { withEnv } from "../fixtures/substrate";
+import {
+  chatCompletionResponse,
+  seedTicket,
+  type TestDb,
+  uid,
+  withEnv,
+  withMockHttpServer,
+  withTestDb,
+} from "../fixtures/integration-helpers";
 import { planningDesign, planningProduct } from "../fixtures/technical-planning";
 import { fixtureValue } from "../fixtures/value";
 
-const uid = () => crypto.randomUUID();
 const must = <T>(v: T | undefined | null, label = "fixture") => fixtureValue(v, label);
-type Db = ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
+type Db = TestDb;
 
 const withTechDb = <T>(
   run: (ctx: { db: Db; o: Awaited<ReturnType<typeof fixture>>; tid: string }) => Promise<T>,
   description = "",
   title = "Export invoices",
 ) =>
-  withOwnedResource(kabiroProcess, async (host) => {
-    const db = host.connect();
-    try {
-      const o = await fixture(undefined, undefined, db);
-      const tid = uid();
-      await db.client`INSERT INTO kabiro.ticket(id,project_id,title,description,state,created_by) VALUES(${tid},${o.projectID},${title},${description},'ready',${o.userID})`;
-      return await run({ db, o, tid });
-    } finally {
-      await db.client.end();
-    }
+  withTestDb(async (db) => {
+    const o = await fixture(undefined, undefined, db);
+    const tid = await seedTicket(db.client, o.projectID, o.userID, {
+      title,
+      description,
+      state: "ready",
+    });
+    return run({ db, o, tid });
   });
 
 function readOnlySvc(db: Db, documents: ReturnType<typeof createTicketDocumentController>) {
@@ -489,42 +492,12 @@ describe("technical planning publication", () => {
                     },
                   }),
                 };
-            const common = {
-              id: `owned-planning-${requests}`,
-              created: 1,
-              model: "owned-planning",
-            };
-            const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
-            const finishReason = tooling ? "tool_calls" : "stop";
-            if (!body.stream)
-              return Response.json({
-                ...common,
-                object: "chat.completion",
-                choices: [{ index: 0, message, finish_reason: finishReason }],
-                usage,
-              });
-            const delta = tooling
-              ? {
-                  ...message,
-                  tool_calls: message.tool_calls?.map((call, index) => ({ ...call, index })),
-                }
-              : message;
-            const chunks = [
-              {
-                ...common,
-                object: "chat.completion.chunk",
-                choices: [{ index: 0, delta, finish_reason: null }],
-              },
-              {
-                ...common,
-                object: "chat.completion.chunk",
-                choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
-                usage,
-              },
-            ];
-            return new Response(
-              `${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("")}data: [DONE]\n\n`,
-              { headers: { "content-type": "text/event-stream" } },
+            return chatCompletionResponse(
+              body.stream,
+              { id: `owned-planning-${requests}`, created: 1, model: "owned-planning" },
+              tooling
+                ? { toolCalls: message.tool_calls ?? [] }
+                : { content: message.content ?? "" },
             );
           },
           ({ url }) =>

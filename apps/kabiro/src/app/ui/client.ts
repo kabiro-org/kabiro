@@ -1,4 +1,5 @@
-import { createEffect, createSignal, onCleanup } from "solid-js";
+import { createSignal, onCleanup } from "solid-js";
+import { createChangeEffect } from "../../shared/change-effect";
 
 export type FeedbackState = "idle" | "pending" | "success" | "error";
 export type SaveFeedbackState = "idle" | "dirty" | "saving" | "saved" | "error";
@@ -18,29 +19,6 @@ export function mergePartClass<State>(
     : joinClass(base, extra);
 }
 
-export function copyFeedbackLabel(state: FeedbackState, label = "Copy") {
-  return {
-    idle: label,
-    pending: "Copying…",
-    success: "Copied",
-    error: "Copy failed",
-  }[state];
-}
-
-export function saveFeedback(state: SaveFeedbackState): {
-  state: FeedbackState;
-  message: string;
-} {
-  const messages = {
-    idle: { state: "idle", message: "" },
-    dirty: { state: "idle", message: "Changes will save automatically" },
-    saving: { state: "pending", message: "Saving…" },
-    saved: { state: "success", message: "Saved" },
-    error: { state: "error", message: "Not saved. Your draft is retained." },
-  } satisfies Record<SaveFeedbackState, { state: FeedbackState; message: string }>;
-  return messages[state];
-}
-
 // Clipboard requests cannot be cancelled. Scope and request identity fence their UI results.
 export function createClipboardFeedback(scope: () => unknown) {
   const [state, setState] = createSignal<FeedbackState>("idle");
@@ -54,7 +32,7 @@ export function createClipboardFeedback(scope: () => unknown) {
     clearTimeout(timer);
     setState("idle");
   }
-  createEffect(scope, reset);
+  createChangeEffect(scope, reset);
   onCleanup(() => {
     disposed = true;
     request += 1;
@@ -91,7 +69,14 @@ export function setCopyButtonState(button: HTMLButtonElement, state: FeedbackSta
   button.dataset["feedback"] = state;
   button.setAttribute("aria-busy", String(state === "pending"));
   const label = button.querySelector("[data-copy-label]");
-  if (label) label.textContent = copyFeedbackLabel(state);
+  if (label) {
+    label.textContent = {
+      idle: "Copy",
+      pending: "Copying…",
+      success: "Copied",
+      error: "Copy failed",
+    }[state];
+  }
 }
 
 export type TooltipSpeed = "normal" | "quick";

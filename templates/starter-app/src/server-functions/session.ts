@@ -1,9 +1,10 @@
 import { createServerFn } from "@tanstack/solid-start";
-import { getRequest } from "@tanstack/solid-start/server";
-import { requestAuth } from "../services.server.ts";
+import { z } from "zod";
+import { sessionMiddleware } from "./middleware.ts";
 
-export const getSession = createServerFn({ method: "POST" }).handler(async () => {
-  const request = getRequest();
-  const session = await requestAuth(request).api.getSession({ headers: request.headers });
-  return session ? { name: session.user.name } : null;
-});
+const emptyInputSchema = z.undefined().optional();
+
+export const getSession = createServerFn({ method: "POST" })
+  .middleware([sessionMiddleware])
+  .validator(emptyInputSchema)
+  .handler(async ({ context }) => (context.session ? { name: context.session.user.name } : null));

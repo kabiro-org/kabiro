@@ -305,7 +305,6 @@ export const oauthClientResource = authSchema.table(
     createdAt: timestamp("createdAt", { withTimezone: true }),
   },
   (table): PgTableExtraConfigValue[] => [
-    index("oauthClientResource_clientId_idx").using("btree", table.clientId.asc().nullsLast()),
     uniqueIndex("oauthClientResource_clientId_resourceId_idx").using(
       "btree",
       table.clientId.asc().nullsLast(),

@@ -1,7 +1,7 @@
-import { constants } from "node:fs";
-import { open, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import type { z } from "zod";
 import { CommandError } from "../../shared/command-error";
+import { readBoundedJSON } from "../server/http";
 
 export type OpenBaoOptions = {
   address?: string | undefined;
@@ -43,40 +43,9 @@ export function createOpenBaoKV(input: OpenBaoOptions = openBaoEnvironment()) {
     );
   async function token() {
     if (!input.tokenFile) throw unavailable();
-    const file = await open(input.tokenFile, constants.O_RDONLY | constants.O_NOFOLLOW);
-    try {
-      const info = await file.stat();
-      if (
-        !info.isFile() ||
-        (info.mode & 0o077) !== 0 ||
-        info.size > 4096 ||
-        info.uid !== process.getuid?.()
-      )
-        throw unavailable();
-      const value = (await file.readFile("utf8")).trim();
-      if (!value || /[\r\n]/.test(value)) throw unavailable();
-      return value;
-    } finally {
-      await file.close();
-    }
-  }
-  async function readBoundedJSON(response: Response): Promise<unknown> {
-    const reader = response.body?.getReader();
-    if (!reader) throw unavailable();
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    try {
-      for (;;) {
-        const next = await reader.read();
-        if (next.done) break;
-        size += next.value.byteLength;
-        if (size > 2_097_152) throw unavailable();
-        chunks.push(next.value);
-      }
-    } finally {
-      await reader.cancel();
-    }
-    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+    const value = (await readFile(input.tokenFile, "utf8")).trim();
+    if (!value || /[\r\n]/.test(value)) throw unavailable();
+    return value;
   }
   async function request(path: string, method: "GET" | "POST", body?: unknown) {
     if (!configured || !address) throw unavailable();
@@ -107,7 +76,9 @@ export function createOpenBaoKV(input: OpenBaoOptions = openBaoEnvironment()) {
         await response.body?.cancel();
         return undefined;
       }
-      return await readBoundedJSON(response);
+      const parsed = await readBoundedJSON(response, { maxBytes: 2_097_152 });
+      if (!parsed.ok) throw unavailable();
+      return parsed.value;
     } catch {
       throw unavailable();
     }

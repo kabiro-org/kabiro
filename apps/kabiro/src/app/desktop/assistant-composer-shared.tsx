@@ -1,24 +1,26 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
 import { insertDictatedText, VoiceInputButton } from "../../integrations/voice/client";
 import { readAttachmentContent } from "../../planning/attachments/composer";
+import { TextareaAttachments } from "../../planning/attachments/ui";
 import { type TranslationKey, t } from "../i18n/client";
-import { createChangeEffect } from "../realtime/reads";
+import { browserOnline, createChangeEffect } from "../realtime/reads";
 import {
   COMPOSER_FORM_CLASS,
   COMPOSER_PRIMARY_BUTTON_CLASS,
   COMPOSER_TEXTAREA_CLASS,
   resizeComposer,
 } from "../ui/client";
-import { Icon } from "../ui/icon";
+import { NotificationBadge } from "../ui/feedback";
+import { Icon, type IconName } from "../ui/icon";
+import { Textarea } from "../ui/input";
+import { composerKeyDown, followConversation } from "./assistant-interaction";
 import { buildAgentHint } from "./kabiro-agent-state";
 import type { ComposerRequest, DesktopContext, InterviewReplyTarget } from "./kabiro-view-models";
 import { insertTicketIntoComposer } from "./orchestrator-objects";
 import { StudioFocusChip } from "./studio-focus-chip";
 import { DOCK_DRAG_MIME, readDockDragPayload } from "./top-dock";
-
-export { COMPOSER_PRIMARY_BUTTON_CLASS, COMPOSER_TEXTAREA_CLASS };
 
 const COMPOSER_INPUT_SHELL_BASE_CLASS = [
   "agent-input-shell pointer-events-auto flex flex-col shrink-0",
@@ -27,6 +29,9 @@ const COMPOSER_INPUT_SHELL_BASE_CLASS = [
   "has-[textarea:focus-visible]:outline-2 has-[textarea:focus-visible]:outline-focus has-[textarea:focus-visible]:outline-offset-0",
   "has-[textarea:focus-visible]:border-line-accent has-[textarea:focus-visible]:bg-chrome-hover has-[textarea:focus-visible]:[box-shadow:var(--shadow-float),var(--shadow-selection-ring)]",
 ].join(" ");
+
+const STOP_BUTTON_BASE_CLASS =
+  "agent-control inline-flex items-center justify-center gap-1 border border-line-subtle text-ink-muted text-xs cursor-pointer transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-standard hover:border-line-danger hover:text-danger [&>svg]:size-3 max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11";
 
 export function ComposerShell(props: { class?: string | undefined; children: JSX.Element }) {
   return (
@@ -53,27 +58,281 @@ export function ComposerFocusStrip(props: {
   );
 }
 
-export function ComposerDropForm(props: {
-  desktop: DesktopContext;
-  class: string;
-  showDropHint?: boolean | undefined;
-  onSubmit: (event: SubmitEvent) => void;
+export function ChatScrollViewport(props: {
+  resetKey: string;
+  itemCount: number;
+  ariaLive?: "polite" | "off" | undefined;
+  class?: string | undefined;
+  ref?: ((el: HTMLDivElement) => void) | undefined;
+  onScroller?: ((scroller: ReturnType<typeof followConversation> | undefined) => void) | undefined;
   children: JSX.Element;
 }) {
+  const [atBottom, setAtBottom] = createSignal(true);
+  const [unreadWhileScrolled, setUnreadWhileScrolled] = createSignal(0);
+  let scroller: ReturnType<typeof followConversation> | undefined;
+  let lastCount = 0;
+
+  onSettled(() => () => {
+    scroller?.dispose();
+    scroller = undefined;
+    props.onScroller?.(undefined);
+  });
+
+  createChangeEffect(
+    () => props.resetKey,
+    () => {
+      lastCount = props.itemCount;
+      setUnreadWhileScrolled(0);
+      setAtBottom(true);
+      scroller?.reset();
+    },
+  );
+
+  createChangeEffect(
+    () => props.itemCount,
+    (count) => {
+      if (atBottom()) {
+        setUnreadWhileScrolled(0);
+      } else if (count > lastCount) {
+        setUnreadWhileScrolled((prev) => prev + (count - lastCount));
+      }
+      lastCount = count;
+    },
+  );
+
+  return (
+    <div class="relative flex min-h-0 flex-1 flex-col">
+      <div
+        class={`agent-messages conversation-history flex min-h-0 flex-1 flex-col gap-0.5 overflow-auto overflow-x-hidden overscroll-y-contain pt-2.5 px-2.5 pb-3.5 [scrollbar-gutter:stable] [scrollbar-width:thin] [scrollbar-color:var(--line-strong)_transparent]${props.class ? ` ${props.class}` : ""}`}
+        aria-live={props.ariaLive}
+        ref={(element) => {
+          props.ref?.(element);
+          scroller?.dispose();
+          scroller = followConversation(element, {
+            onAtBottomChange: (next) => {
+              setAtBottom(next);
+              if (next) setUnreadWhileScrolled(0);
+            },
+          });
+          props.onScroller?.(scroller);
+        }}
+      >
+        {props.children}
+      </div>
+      <Show when={!atBottom()}>
+        <button
+          type="button"
+          class="chat-scroll-bottom-fab absolute right-3 bottom-2.5 z-[3] inline-flex items-center justify-center gap-1 min-w-8 h-8 max-[760px]:min-w-11 max-[760px]:h-11 pointer-coarse:min-w-11 pointer-coarse:h-11 px-2 rounded-pill border border-glass-border-strong bg-popover [backdrop-filter:var(--backdrop-chrome)] text-ink shadow-control cursor-pointer transition-[background-color,border-color,transform] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-chrome-hover active:scale-95"
+          aria-label={t("desktop.scrollToBottomAria")}
+          onClick={() => scroller?.scrollToBottom("smooth")}
+        >
+          <NotificationBadge count={unreadWhileScrolled()} tone="accent" />
+          <span
+            class="inline-grid place-items-center text-ink-muted [&_svg]:size-3.5 [&_svg]:-rotate-90"
+            aria-hidden="true"
+          >
+            <Icon name="arrow-left" />
+          </span>
+        </button>
+      </Show>
+    </div>
+  );
+}
+
+export interface UnifiedChatComposerProps {
+  desktop?: DesktopContext | undefined;
+  layout?: "grid" | "stacked" | undefined;
+  formClass?: string | undefined;
+  showDropHint?: boolean | undefined;
+  onSubmit: (event: SubmitEvent) => void;
+  beforeTextarea?: JSX.Element | undefined;
+  afterTextarea?: JSX.Element | undefined;
+  showTextarea?: boolean | undefined;
+  textareaClass?: string | undefined;
+  textareaRef?: ((element: HTMLTextAreaElement) => void) | undefined;
+  value?: string | undefined;
+  onValueChange?: ((value: string) => void) | undefined;
+  onKeyDown?: ((event: KeyboardEvent) => void) | undefined;
+  placeholder: string;
+  ariaLabel: string;
+  disabled?: boolean | undefined;
+  attachments?:
+    | {
+        readonly scopeKey: string;
+        readonly privacy?: "send" | "personal" | undefined;
+      }
+    | undefined;
+  toolbarStart?: JSX.Element | undefined;
+  showVoice?: boolean | undefined;
+  voiceDisabled?: boolean | undefined;
+  onTranscript?: ((transcript: string) => void) | undefined;
+  showStop?: boolean | undefined;
+  stopDisabled?: boolean | undefined;
+  stopAriaLabel?: string | undefined;
+  stopTip?: string | undefined;
+  stopSrLabel?: string | undefined;
+  stopGuardActive?: boolean | undefined;
+  stopClass?: string | undefined;
+  onStop?: (() => void) | undefined;
+  extraActions?: JSX.Element | undefined;
+  showSubmit?: boolean | undefined;
+  submitDisabled?: boolean | undefined;
+  submitIcon?: IconName | undefined;
+  submitLabel?: string | undefined;
+  submitSrLabel?: string | undefined;
+  submitAriaLabel: string;
+  submitTip?: string | undefined;
+  submitTipKbd?: string | undefined;
+  submitTitle?: string | undefined;
+}
+
+export function UnifiedChatComposer(props: UnifiedChatComposerProps) {
+  let textareaElement: HTMLTextAreaElement | undefined;
   const drop = createComposerTicketDrop(() => props.desktop);
+  const stacked = () => props.layout === "stacked";
+
+  const renderTextarea = () => (
+    <Textarea
+      rows={1}
+      name="message"
+      class={`${COMPOSER_TEXTAREA_CLASS}${props.textareaClass ? ` ${props.textareaClass}` : ""}`}
+      aria-label={props.ariaLabel}
+      placeholder={props.placeholder}
+      disabled={props.disabled}
+      {...(props.value !== undefined ? { value: props.value } : {})}
+      onKeyDown={(event) => {
+        if (props.onKeyDown) props.onKeyDown(event);
+        else composerKeyDown(event);
+      }}
+      onValueChange={(value) => {
+        props.onValueChange?.(value);
+        resizeIfMounted(textareaElement);
+      }}
+      ref={(element) => {
+        textareaElement = element;
+        props.textareaRef?.(element);
+      }}
+    />
+  );
+
+  const renderTextareaSlot = () => (
+    <Show when={props.showTextarea ?? true}>
+      <Show when={props.attachments} fallback={renderTextarea()}>
+        {(attachments) => (
+          <TextareaAttachments
+            disabled={Boolean(props.disabled)}
+            scopeKey={attachments().scopeKey}
+            privacy={attachments().privacy ?? "send"}
+          >
+            {renderTextarea()}
+          </TextareaAttachments>
+        )}
+      </Show>
+    </Show>
+  );
+
+  const renderActions = () => (
+    <div
+      class={`composer-actions flex flex-none items-center gap-1.5${
+        stacked() ? "" : " [grid-area:send] m-0 justify-self-end self-center"
+      }`}
+    >
+      <Show when={(props.showVoice ?? true) && props.onTranscript}>
+        <VoiceInputButton
+          compact
+          disabled={props.voiceDisabled ?? props.disabled}
+          onTranscript={(transcript) => props.onTranscript?.(transcript)}
+        />
+      </Show>
+      <Show when={props.showStop && props.onStop}>
+        <button
+          type="button"
+          class={`${STOP_BUTTON_BASE_CLASS} ${props.stopClass ?? "h-7 px-2 rounded-pill bg-card-hover/80"}`}
+          aria-label={props.stopAriaLabel ?? t("common.stop")}
+          data-tip={props.stopTip ?? props.stopAriaLabel ?? t("common.stop")}
+          disabled={props.stopDisabled}
+          data-stop-guard={props.stopGuardActive ? "true" : undefined}
+          onClick={() => {
+            if (props.stopGuardActive) return;
+            props.onStop?.();
+          }}
+        >
+          <Icon name="stop" />
+          <span class="sr-only">
+            {props.stopSrLabel ?? props.stopAriaLabel ?? t("common.stop")}
+          </span>
+        </button>
+      </Show>
+      {props.extraActions}
+      <Show when={props.showSubmit ?? true}>
+        <button
+          type="submit"
+          class={COMPOSER_PRIMARY_BUTTON_CLASS}
+          aria-label={props.submitAriaLabel}
+          data-tip={props.submitTip}
+          data-tip-kbd={props.submitTipKbd}
+          disabled={props.submitDisabled}
+          title={props.submitTitle}
+        >
+          <Icon name={props.submitIcon ?? "send"} />
+          <Show
+            when={props.submitLabel}
+            fallback={<span class="sr-only">{props.submitSrLabel ?? props.submitAriaLabel}</span>}
+          >
+            {(label) => label()}
+          </Show>
+        </button>
+      </Show>
+    </div>
+  );
+
   return (
     <form
-      class={`agent-composer ${props.class} ${COMPOSER_FORM_CLASS}`}
-      data-drop-target={drop.dropTarget() ? "true" : undefined}
-      onDragEnter={drop.onDragEnter}
-      onDragOver={drop.onDragOver}
-      onDragLeave={drop.onDragLeave}
-      onDrop={drop.onDrop}
+      class={
+        stacked()
+          ? `flex flex-col${props.formClass ? ` ${props.formClass}` : ""}`
+          : `agent-composer ${props.formClass ?? ""} ${COMPOSER_FORM_CLASS}`
+      }
+      data-drop-target={props.desktop && drop.dropTarget() ? "true" : undefined}
+      onDragEnter={props.desktop ? drop.onDragEnter : undefined}
+      onDragOver={props.desktop ? drop.onDragOver : undefined}
+      onDragLeave={props.desktop ? drop.onDragLeave : undefined}
+      onDrop={props.desktop ? drop.onDrop : undefined}
       onSubmit={props.onSubmit}
       onReset={handleComposerFormReset}
     >
-      <ComposerDropHint visible={drop.dropTarget() && (props.showDropHint ?? true)} />
-      {props.children}
+      <Show when={props.desktop && drop.dropTarget() && (props.showDropHint ?? true)}>
+        <span
+          class="composer-drop-hint col-span-full inline-flex items-center gap-1.5 justify-self-start mb-1 py-0.5 px-2 border border-line-accent rounded-pill text-river-deep bg-window text-xs font-medium"
+          role="status"
+        >
+          {t("desktop.dropTicketToReference")}
+        </span>
+      </Show>
+      <Show
+        when={stacked()}
+        fallback={
+          <>
+            {props.beforeTextarea}
+            {renderTextareaSlot()}
+            {props.afterTextarea}
+            <div class="agent-compose-toolbar contents">
+              {props.toolbarStart}
+              {renderActions()}
+            </div>
+          </>
+        }
+      >
+        <div class="px-3 pt-2 pb-1">
+          {props.beforeTextarea}
+          {renderTextareaSlot()}
+          {props.afterTextarea}
+        </div>
+        <div class="flex items-center justify-between gap-2 px-2.5 pb-2 pt-0.5 min-w-0">
+          <div class="flex items-center gap-1.5 min-w-0">{props.toolbarStart}</div>
+          {renderActions()}
+        </div>
+      </Show>
     </form>
   );
 }
@@ -155,7 +414,7 @@ const hasDockDragType = (event: DragEvent): boolean =>
     event.dataTransfer?.types && Array.from(event.dataTransfer.types).includes(DOCK_DRAG_MIME),
   );
 
-function createComposerTicketDrop(getDesktop: () => DesktopContext) {
+function createComposerTicketDrop(getDesktop: () => DesktopContext | undefined) {
   const [dropTarget, setDropTarget] = createSignal(false);
 
   const onDragEnter = (event: DragEvent) => {
@@ -182,10 +441,12 @@ function createComposerTicketDrop(getDesktop: () => DesktopContext) {
   const onDrop = (event: DragEvent) => {
     setDropTarget(false);
     if (!hasDockDragType(event)) return;
+    const desktop = getDesktop();
+    if (!desktop) return;
     const payload = readDockDragPayload(event);
     if (payload?.kind !== "ticket") return;
-    const ticket = getDesktop()
-      .core.board.ticketList()
+    const ticket = desktop.core.board
+      .ticketList()
       .find((candidate) => candidate.id === payload.ticketID);
     if (!ticket) return;
     event.preventDefault();
@@ -202,19 +463,6 @@ function createComposerTicketDrop(getDesktop: () => DesktopContext) {
 export function findReviewTicketID(desktop: DesktopContext): string | undefined {
   const next = desktop.controllers.inboxState.nextInboxItem();
   return next && next.target === "review" && next.ticketId ? next.ticketId : undefined;
-}
-
-function ComposerDropHint(props: { visible: boolean }) {
-  return (
-    <Show when={props.visible}>
-      <span
-        class="composer-drop-hint col-span-full inline-flex items-center gap-1.5 justify-self-start mb-1 py-0.5 px-2 border border-line-accent rounded-pill text-river-deep bg-window text-xs font-medium"
-        role="status"
-      >
-        {t("desktop.dropTicketToReference")}
-      </span>
-    </Show>
-  );
 }
 
 const CHANGE_STATE_KEYS: Readonly<Record<string, TranslationKey>> = {
@@ -248,14 +496,14 @@ export function buildTextareaPlaceholder(desktop: DesktopContext): string {
   return t("desktop.placeholderBuildDefault");
 }
 
-function buildSubmitAriaLabel(desktop: DesktopContext): string {
+export function buildSubmitAriaLabel(desktop: DesktopContext): string {
   if (desktop.presentation.canPromptBuild()) return t("desktop.sendMessage");
   return desktop.agentState.agent().state === "failed"
     ? t("desktop.retryImplementation")
     : t("desktop.startImplementation");
 }
 
-function isBuildSubmitDisabled(desktop: DesktopContext): boolean {
+export function isBuildSubmitDisabled(desktop: DesktopContext): boolean {
   const agent = desktop.agentState.agent();
   if (desktop.core.pending() || desktop.core.assistantContextLoading()) return true;
   if (!desktop.presentation.agentViewLoaded() || desktop.presentation.agentNeedsResolution())
@@ -265,24 +513,25 @@ function isBuildSubmitDisabled(desktop: DesktopContext): boolean {
   return desktop.core.board.blockersFor(desktop.core.signals.assistantTicketID() ?? "").length > 0;
 }
 
-function buildSubmitTitle(desktop: DesktopContext): string | undefined {
+export function buildSubmitTitle(desktop: DesktopContext): string | undefined {
   if (!desktop.modelRelayConfigured()) return t("desktop.connectModelBeforeImplement");
   return buildAgentHint(desktop.agentState.agent());
 }
 
 export function createStopGuard(showingStop: () => boolean) {
   const [stopGuardActive, setStopGuardActive] = createSignal(false);
-  let wasShowingStop = untrack(showingStop);
-  createEffect(showingStop, (active) => {
-    if (active && !wasShowingStop) {
-      wasShowingStop = true;
-      setStopGuardActive(true);
-      const timer = setTimeout(() => setStopGuardActive(false), 350);
-      return () => clearTimeout(timer);
-    }
-    wasShowingStop = active;
-    if (!active) setStopGuardActive(false);
-  });
+  createChangeEffect(
+    showingStop,
+    (active, previous) => {
+      if (active && !previous) {
+        setStopGuardActive(true);
+        const timer = setTimeout(() => setStopGuardActive(false), 350);
+        return () => clearTimeout(timer);
+      }
+      if (!active) setStopGuardActive(false);
+    },
+    { defer: true },
+  );
   return stopGuardActive;
 }
 
@@ -333,94 +582,6 @@ export function AttachedIDEFileChip(props: { path: string; onDismiss: (path: str
   );
 }
 
-export function BuildComposerActions(props: {
-  desktop: DesktopContext;
-  showingStop: boolean;
-  stopGuardActive: boolean;
-  onTranscript: (transcript: string) => void;
-}) {
-  const isReviewTurn = () => props.desktop.agentState.agent().turn?.purpose === "review";
-  const canQueueWhileBusy = () =>
-    props.showingStop &&
-    props.desktop.presentation.canPromptBuild() &&
-    !props.desktop.presentation.agentNeedsResolution() &&
-    !isReviewTurn();
-
-  return (
-    <div class="composer-actions [grid-area:send] m-0 justify-self-end self-center flex flex-none items-center gap-1.5">
-      <Show when={props.desktop.presentation.canPromptBuild() && !isReviewTurn()}>
-        <VoiceInputButton
-          compact
-          disabled={props.desktop.core.pending() || props.desktop.core.assistantContextLoading()}
-          onTranscript={props.onTranscript}
-        />
-      </Show>
-      <Show when={props.showingStop}>
-        <button
-          type="button"
-          class="agent-control inline-flex items-center justify-center gap-1 h-7 px-2 border border-line-subtle rounded-pill text-ink-muted bg-card-hover/80 text-xs cursor-pointer transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-standard hover:border-line-danger hover:text-danger [&>svg]:size-3 max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11"
-          aria-label={
-            props.desktop.presentation.agentNeedsResolution()
-              ? t("desktop.stopUnresolvedTurn")
-              : t("desktop.stopCoding")
-          }
-          data-tip={
-            props.desktop.presentation.agentNeedsResolution()
-              ? t("desktop.stopUnresolvedTurn")
-              : t("desktop.stopCoding")
-          }
-          disabled={props.desktop.core.pending() || props.desktop.agentState.agent().stopPending}
-          data-stop-guard={props.stopGuardActive ? "true" : undefined}
-          onClick={() => {
-            if (props.stopGuardActive) return;
-            void props.desktop.commands.codingCommands.stopAgent();
-          }}
-        >
-          <Icon name="stop" />
-          <span class="sr-only">
-            {props.desktop.presentation.agentNeedsResolution()
-              ? t("desktop.stopUnresolvedTurn")
-              : t("common.stop")}
-          </span>
-        </button>
-      </Show>
-      <Show when={!props.showingStop || canQueueWhileBusy()}>
-        <button
-          type="submit"
-          class={COMPOSER_PRIMARY_BUTTON_CLASS}
-          aria-label={
-            canQueueWhileBusy()
-              ? t("desktop.queueMessageAria")
-              : buildSubmitAriaLabel(props.desktop)
-          }
-          data-tip={canQueueWhileBusy() ? t("desktop.queueNextMessageTip") : undefined}
-          data-tip-kbd={canQueueWhileBusy() ? "Enter" : undefined}
-          disabled={isBuildSubmitDisabled(props.desktop)}
-          title={canQueueWhileBusy() ? undefined : buildSubmitTitle(props.desktop)}
-        >
-          <Icon name={props.desktop.presentation.canPromptBuild() ? "send" : "play"} />
-          <Show
-            when={!props.desktop.presentation.canPromptBuild()}
-            fallback={
-              <span class="sr-only">
-                {canQueueWhileBusy()
-                  ? t("desktop.queueShort")
-                  : props.desktop.agentState.agent().state === "stopped"
-                    ? t("common.resume")
-                    : t("common.send")}
-              </span>
-            }
-          >
-            {props.desktop.agentState.agent().state === "failed"
-              ? t("common.retry")
-              : t("common.start")}
-          </Show>
-        </button>
-      </Show>
-    </div>
-  );
-}
-
 export function prependActiveIDEFile(
   textarea: HTMLTextAreaElement | undefined,
   filePath: string,
@@ -431,69 +592,6 @@ export function prependActiveIDEFile(
     textarea.value = `${prefix}${textarea.value}`;
   }
 }
-
-export function createKeyedPromptQueue<T extends { readonly id: string }>(options: {
-  key: () => string;
-  canDrain: () => boolean;
-  initial?: Record<string, readonly T[]>;
-  onPersist?: (map: Record<string, readonly T[]>) => void;
-  onDrain: (key: string, items: readonly T[], restore: (failed: readonly T[]) => void) => void;
-}) {
-  const [byKey, setByKey] = createSignal<Record<string, readonly T[]>>(options.initial ?? {});
-  if (options.onPersist) {
-    const persist = options.onPersist;
-    createEffect(byKey, persist);
-  }
-
-  const items = () => byKey()[options.key()] ?? [];
-
-  function enqueue(item: T, prepend = false, key = options.key()) {
-    setByKey((prev) => {
-      const list = prev[key] ?? [];
-      if (list.some((existing) => existing.id === item.id)) return prev;
-      return { ...prev, [key]: prepend ? [item, ...list] : [...list, item] };
-    });
-  }
-
-  function remove(id: string, key = options.key()) {
-    setByKey((prev) => ({
-      ...prev,
-      [key]: (prev[key] ?? []).filter((item) => item.id !== id),
-    }));
-  }
-
-  function take(count: number, key = options.key()): readonly T[] {
-    const current = untrack(byKey)[key] ?? [];
-    const batch = current.slice(0, count);
-    if (batch.length === 0) return batch;
-    setByKey((prev) => ({ ...prev, [key]: (prev[key] ?? []).slice(batch.length) }));
-    return batch;
-  }
-
-  function restore(key: string, batch: readonly T[]) {
-    if (batch.length === 0) return;
-    setByKey((prev) => {
-      const current = prev[key] ?? [];
-      const existingIDs = new Set(current.map((item) => item.id));
-      const missing = batch.filter((item) => !existingIDs.has(item.id));
-      return missing.length ? { ...prev, [key]: [...missing, ...current] } : prev;
-    });
-  }
-
-  createChangeEffect(
-    () => [options.key(), options.canDrain(), items().length] as const,
-    ([key, ready, count]) => {
-      if (!ready || count === 0) return;
-      const current = untrack(byKey)[key] ?? [];
-      if (current.length === 0) return;
-      options.onDrain(key, current, (failed) => restore(key, failed));
-    },
-  );
-
-  return { items, enqueue, remove, take, restore };
-}
-
-const OUTBOX_STORAGE_KEY = "kabiro:chat-outbox:v1";
 
 export type StoredQueuedItem = { readonly id: string; readonly text: string };
 type QueuedItem = StoredQueuedItem & { readonly studioFocus?: StudioFocus | undefined };
@@ -553,24 +651,94 @@ export function createPersistedQueueStorage<T extends StoredQueuedItem>(
   };
 }
 
-const outboxStorage = createPersistedQueueStorage<QueuedItem>("local", OUTBOX_STORAGE_KEY);
-
-function createBrowserOnlineSignal() {
-  const [browserOnline, setBrowserOnline] = createSignal(
-    typeof navigator === "undefined" ? true : navigator.onLine !== false,
+/**
+ * Keyed prompt queue with built-in drain coordination, optional persistence,
+ * and automatic restore on failed or rejected dispatches.
+ */
+export function createKeyedPromptQueue<T extends { readonly id: string }>(options: {
+  key: () => string;
+  canDrain: () => boolean;
+  mode?: "all" | "one";
+  storage?: {
+    read(): Record<string, readonly T[]>;
+    write(map: Record<string, readonly T[]>): void;
+  };
+  send: (batch: readonly T[], key: string) => Promise<boolean>;
+  onSendFailure?: () => void;
+}) {
+  const [byKey, setByKey] = createSignal<Record<string, readonly T[]>>(
+    options.storage ? options.storage.read() : {},
   );
-  if (typeof window !== "undefined") {
-    const onOnline = () => setBrowserOnline(true);
-    const onOffline = () => setBrowserOnline(false);
-    window.addEventListener("online", onOnline);
-    window.addEventListener("offline", onOffline);
-    onCleanup(() => {
-      window.removeEventListener("online", onOnline);
-      window.removeEventListener("offline", onOffline);
+  const [draining, setDraining] = createSignal(false);
+
+  if (options.storage) {
+    const write = options.storage.write;
+    createEffect(byKey, write);
+  }
+
+  const items = () => byKey()[options.key()] ?? [];
+
+  function enqueue(item: T, prepend = false, key = options.key()) {
+    setByKey((prev) => {
+      const list = prev[key] ?? [];
+      if (list.some((existing) => existing.id === item.id)) return prev;
+      return { ...prev, [key]: prepend ? [item, ...list] : [...list, item] };
     });
   }
-  return browserOnline;
+
+  function remove(id: string, key = options.key()) {
+    setByKey((prev) => ({
+      ...prev,
+      [key]: (prev[key] ?? []).filter((item) => item.id !== id),
+    }));
+  }
+
+  function take(count: number, key = options.key()): readonly T[] {
+    const current = untrack(byKey)[key] ?? [];
+    const batch = current.slice(0, count);
+    if (batch.length === 0) return batch;
+    setByKey((prev) => ({ ...prev, [key]: (prev[key] ?? []).slice(batch.length) }));
+    return batch;
+  }
+
+  function restore(key: string, batch: readonly T[]) {
+    if (batch.length === 0) return;
+    setByKey((prev) => {
+      const current = prev[key] ?? [];
+      const existingIDs = new Set(current.map((item) => item.id));
+      const missing = batch.filter((item) => !existingIDs.has(item.id));
+      return missing.length ? { ...prev, [key]: [...missing, ...current] } : prev;
+    });
+  }
+
+  createChangeEffect(
+    () => [options.key(), options.canDrain() && !draining(), items().length] as const,
+    ([key, ready, count]) => {
+      if (!ready || count === 0) return;
+      const takeCount = options.mode === "one" ? 1 : count;
+      const taken = take(takeCount, key);
+      if (taken.length === 0) return;
+      setDraining(true);
+      void options
+        .send(taken, key)
+        .then((sent) => {
+          if (!sent) {
+            options.onSendFailure?.();
+            restore(key, taken);
+          }
+        })
+        .catch(() => {
+          options.onSendFailure?.();
+          restore(key, taken);
+        })
+        .finally(() => setDraining(false));
+    },
+  );
+
+  return { items, enqueue, remove, take, restore };
 }
+
+const outboxStorage = createPersistedQueueStorage<QueuedItem>("local", "kabiro:chat-outbox:v1");
 
 export function conversationTextareaPlaceholder(
   desktop: DesktopContext,
@@ -587,37 +755,20 @@ export function conversationTextareaPlaceholder(
 }
 
 export function createConversationOutbox(getDesktop: () => DesktopContext) {
-  const browserOnline = createBrowserOnlineSignal();
-  const [dispatchingQueue, setDispatchingQueue] = createSignal(false);
-
   const queue = createKeyedPromptQueue<QueuedItem>({
     key: () => getDesktop().core.conversationSelection.key(),
+    storage: outboxStorage,
     canDrain: () =>
       browserOnline() &&
       !getDesktop().core.assistantPending() &&
-      !getDesktop().core.assistantContextLoading() &&
-      !dispatchingQueue(),
-    initial: outboxStorage.read(),
-    onPersist: outboxStorage.write,
-    onDrain: (key, batch, restore) => {
-      const taken = queue.take(batch.length, key);
-      if (taken.length === 0) return;
-      const combinedText = taken.map((item) => item.text).join("\n\n");
-      const queuedFocus = taken[taken.length - 1]?.studioFocus;
-      setDispatchingQueue(true);
-      void getDesktop()
-        .commands.conversationCommands.sendProjectMessage(
-          combinedText,
-          undefined,
-          undefined,
-          queuedFocus,
-        )
-        .then((sent) => {
-          if (sent === false) restore(taken);
-        })
-        .catch(() => restore(taken))
-        .finally(() => setDispatchingQueue(false));
-    },
+      !getDesktop().core.assistantContextLoading(),
+    send: (taken) =>
+      getDesktop().commands.conversationCommands.sendProjectMessage(
+        taken.map((item) => item.text).join("\n\n"),
+        undefined,
+        undefined,
+        taken[taken.length - 1]?.studioFocus,
+      ),
   });
 
   return {

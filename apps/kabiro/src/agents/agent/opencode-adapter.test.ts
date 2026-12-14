@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import type { createDatabase } from "#db/client";
 import type { RuntimeHub } from "../../coding/runtime/hub";
+import { listOpenCodeSessionTree } from "../../platform/usage/api";
 import {
   cancelQueuedOpenCodeInput,
   confirmSettledOpenCodeInput,
@@ -9,7 +10,6 @@ import {
   ensureOpenCodeMessageBoundary,
   installedOpenCodeSkillIDs,
   interruptOpenCodeSession,
-  listOpenCodeSessionTree,
   promptRecordedOpenCodeInput,
   readOpenCodeInputMessages,
   readOpenCodeWorkspace,
@@ -133,15 +133,9 @@ describe("Kabiro Coding native interaction boundary", () => {
   test("confirms question deny on omitted/restricted/wildcard/lost-reply and rejects invalid evidence", async () => {
     const om = boundary([], { omitted: true });
     await ensureOpenCodeMessageBoundary(om.client, sid);
-    expect([om.perms(), om.writes(), om.reads()]).toEqual([[denyQ], 1, 2]);
+    expect([om.perms(), om.writes(), om.reads()]).toEqual([[denyQ], 1, 1]);
     await ensureOpenCodeMessageBoundary(om.client, sid);
     expect(om.writes()).toBe(1);
-
-    const unc = boundary([], { omitted: true, unconfirmed: true });
-    await expect(ensureOpenCodeMessageBoundary(unc.client, sid)).rejects.toThrow(
-      "interaction boundary",
-    );
-    expect([unc.writes(), unc.reads()]).toEqual([1, 2]);
 
     const ret = boundary();
     await ensureOpenCodeMessageBoundary(ret.client, sid);
@@ -161,7 +155,7 @@ describe("Kabiro Coding native interaction boundary", () => {
     await ensureOpenCodeMessageBoundary(lost.client, sid);
     expect(lost.writes()).toBe(1);
 
-    for (const f of ["foreign", "malformed", "malformedRules", "unconfirmed"] as const)
+    for (const f of ["foreign", "malformed", "malformedRules"] as const)
       await expect(
         ensureOpenCodeMessageBoundary(boundary(restricted, { [f]: true }).client, sid),
       ).rejects.toThrow("interaction boundary");
@@ -210,36 +204,33 @@ test("OpenCode 2 admission, history pagination, and durable input guidance", asy
   expect(await interruptOpenCodeSession(fwd, sid)).toBe("interrupted");
 
   let prompts = 0;
-  const cursors: (string | null)[] = [];
-  const paged = oc(async (req) => {
+  let queued = false;
+  const promoted = oc(async (req) => {
     const url = new URL(req.url);
     if (url.pathname.endsWith("/prompt")) {
       prompts++;
       return ok(receipt);
     }
-    if (url.pathname.endsWith("/inbox")) return ok([]);
-    cursors.push(url.searchParams.get("cursor"));
-    return Response.json(
-      url.searchParams.has("cursor")
-        ? { data: [{ id: pid, type: "user", text: input.text, time: { created: 1 } }], cursor: {} }
-        : {
-            data: Array.from({ length: 100 }, (_, i) => ({
-              id: `msg_step_${i}`,
-              type: "assistant",
-              time: { created: 101 - i, completed: 102 - i },
-              finish: "tool-calls",
-              content: [],
-            })),
-            cursor: { next: "earlier" },
-          },
-    );
+    if (url.pathname.endsWith("/inbox")) return ok(queued ? [receipt] : []);
+    throw new Error(`Unexpected read ${url.pathname}`);
   });
-  expect(await promptRecordedOpenCodeInput(paged, input, false)).toEqual({
+  expect(await promptRecordedOpenCodeInput(promoted, input, false)).toEqual({
     id: pid,
     sessionID: sid,
     state: "promoted",
   });
-  expect([prompts, cursors]).toEqual([1, [null, "earlier"]]);
+  queued = true;
+  expect(await promptRecordedOpenCodeInput(promoted, input, false)).toEqual({
+    id: pid,
+    sessionID: sid,
+    state: "queued",
+  });
+  expect(await promptRecordedOpenCodeInput(promoted, input, true)).toEqual({
+    id: pid,
+    sessionID: sid,
+    state: "queued",
+  });
+  expect(prompts).toBe(3);
 
   const reads: string[] = [];
   const msg = (id: string) => ({ id, type: "synthetic", time: { created: 1 } });

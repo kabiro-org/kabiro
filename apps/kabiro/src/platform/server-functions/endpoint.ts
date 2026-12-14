@@ -29,19 +29,83 @@ type FunctionHandler = (
 
 const FRESH_SESSION_WINDOW_MS = 5 * 60_000;
 
-export function createServerFunctionEndpoint(dependencies: {
-  origin: string;
-  session(request: Request): Promise<{
-    user: { id: string };
-    session?: { id: string; authenticatedAt?: Date | string | null };
-  } | null>;
+export type KabiroSession = {
+  user: { id: string };
+  session?: { id: string; authenticatedAt?: Date | string | null };
+} | null;
+
+export type KabiroContextBuilderDependencies = {
+  session(request: Request): Promise<KabiroSession>;
   services: KabiroServices;
   maintenance(): Promise<boolean>;
   requireFresh(request: Request): Promise<unknown>;
-  publicFunctionIDs?: ReadonlySet<string>;
-  functionIDs?: ReadonlySet<string>;
-  handle: FunctionHandler;
-}) {
+};
+
+export function createKabiroContextBuilder(dependencies: KabiroContextBuilderDependencies) {
+  return async (
+    request: Request,
+    resolved?: { session: KabiroSession },
+  ): Promise<KabiroFunctionContext> => {
+    const session = resolved ? resolved.session : await dependencies.session(request);
+    const authenticatedAt = session?.session?.authenticatedAt;
+    const hasAuthenticatedAt = authenticatedAt !== undefined && authenticatedAt !== null;
+    const authenticatedAtMs = hasAuthenticatedAt ? new Date(authenticatedAt).getTime() : undefined;
+    const freshUntilMs =
+      authenticatedAtMs !== undefined && Number.isFinite(authenticatedAtMs)
+        ? authenticatedAtMs + FRESH_SESSION_WINDOW_MS
+        : null;
+    async function isFresh() {
+      if (hasAuthenticatedAt) return freshUntilMs !== null && Date.now() <= freshUntilMs;
+      try {
+        await dependencies.requireFresh(request);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return {
+      ...dependencies.services,
+      freshUntilMs,
+      get actorID() {
+        if (!session) throw new CommandError("forbidden", "Authentication required");
+        return session.user.id;
+      },
+      get sessionID() {
+        if (!session?.session) throw new CommandError("forbidden", "Authentication required");
+        return session.session.id;
+      },
+      readBootstrap: () => dependencies.services.bootstrap.get(session),
+      signal: request.signal,
+      async assertSession() {
+        const current = await dependencies.session(request);
+        if (!session || !current || current.user.id !== session.user.id)
+          throw new CommandError("forbidden", "Session access ended");
+      },
+      run,
+      isFresh,
+      async beforeWrite(fresh) {
+        if (!session) throw new CommandError("forbidden", "Authentication required");
+        if (await dependencies.maintenance())
+          throw new CommandError(
+            "unavailable",
+            "Kabiro is being updated. Your saved work is retained. Try again after maintenance.",
+          );
+        if (fresh && !(await isFresh()))
+          throw new CommandError("forbidden", "Sign in again before changing protected settings");
+      },
+    };
+  };
+}
+
+export function createServerFunctionEndpoint(
+  dependencies: KabiroContextBuilderDependencies & {
+    origin: string;
+    publicFunctionIDs?: ReadonlySet<string>;
+    functionIDs?: ReadonlySet<string>;
+    handle: FunctionHandler;
+  },
+) {
+  const buildKabiroContext = createKabiroContextBuilder(dependencies);
   return async (request: Request) => {
     if (request.method !== "POST")
       return json({ error: "Method not allowed" }, 405, { "cache-control": "no-store" });
@@ -64,68 +128,7 @@ export function createServerFunctionEndpoint(dependencies: {
         "cache-control": "no-store",
         "x-server-function-unknown": "true",
       });
-    const authenticatedAt = session?.session?.authenticatedAt;
-    const hasAuthenticatedAt = authenticatedAt !== undefined && authenticatedAt !== null;
-    const authenticatedAtMs = hasAuthenticatedAt ? new Date(authenticatedAt).getTime() : undefined;
-    const freshUntilMs =
-      authenticatedAtMs !== undefined && Number.isFinite(authenticatedAtMs)
-        ? authenticatedAtMs + FRESH_SESSION_WINDOW_MS
-        : null;
-    const kabiro: KabiroFunctionContext & { freshUntilMs?: number | null } = {
-      ...dependencies.services,
-      freshUntilMs,
-      get actorID() {
-        if (!session) throw new CommandError("forbidden", "Authentication required");
-        return session.user.id;
-      },
-      get sessionID() {
-        if (!session?.session) throw new CommandError("forbidden", "Authentication required");
-        return session.session.id;
-      },
-      readBootstrap: () => dependencies.services.bootstrap.get(session),
-      signal: request.signal,
-      async assertSession() {
-        const current = await dependencies.session(request);
-        if (!session || !current || current.user.id !== session.user.id)
-          throw new CommandError("forbidden", "Session access ended");
-      },
-      run,
-      async isFresh() {
-        if (hasAuthenticatedAt) return freshUntilMs !== null && Date.now() <= freshUntilMs;
-        try {
-          await dependencies.requireFresh(request);
-          return true;
-        } catch {
-          return false;
-        }
-      },
-      async beforeWrite(fresh) {
-        if (!session) throw new CommandError("forbidden", "Authentication required");
-        if (await dependencies.maintenance())
-          throw new CommandError(
-            "unavailable",
-            "Kabiro is being updated. Your saved work is retained. Try again after maintenance.",
-          );
-        if (fresh) {
-          if (hasAuthenticatedAt) {
-            if (freshUntilMs === null || Date.now() > freshUntilMs)
-              throw new CommandError(
-                "forbidden",
-                "Sign in again before changing protected settings",
-              );
-          } else {
-            try {
-              await dependencies.requireFresh(request);
-            } catch {
-              throw new CommandError(
-                "forbidden",
-                "Sign in again before changing protected settings",
-              );
-            }
-          }
-        }
-      },
-    };
+    const kabiro = await buildKabiroContext(request, { session });
     const canonical = new URL(`${target.pathname}${target.search}`, dependencies.origin);
     const canonicalRequest = new Request(canonical, request);
     // TLS termination can leave Fetch Metadata describing the proxy hop.

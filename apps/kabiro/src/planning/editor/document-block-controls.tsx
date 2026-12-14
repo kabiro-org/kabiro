@@ -4,6 +4,7 @@ import { createChangeEffect } from "../../app/realtime/reads";
 import { CopyButton } from "../../app/ui/feedback";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
 import { ChoiceSelect } from "../../app/ui/select";
+import { observeFloatingPosition } from "./document-editor-popovers";
 import {
   type DocumentBlockState,
   type DocumentEditor,
@@ -66,11 +67,6 @@ export function DocumentBlockControls(props: {
           controls.style.right = `${Math.max(0, root.right - block.right)}px`;
         }
       };
-      let disposed = false;
-      const resize = new ResizeObserver(place);
-      resize.observe(host);
-      if (editorElement && editorElement !== host) resize.observe(editorElement);
-      resize.observe(state.element);
       const scrollContainer = findScrollContainer(host);
       const blockScrollContainer = findScrollContainer(state.element);
       const scrollTargets: Array<HTMLElement | Window> = [scrollContainer ?? window];
@@ -81,22 +77,18 @@ export function DocumentBlockControls(props: {
       ) {
         scrollTargets.push(blockScrollContainer);
       }
-      for (const target of scrollTargets) {
-        target.addEventListener("scroll", place, { passive: true });
-      }
-      window.addEventListener("resize", place, { passive: true });
-      queueMicrotask(() => {
-        if (disposed) return;
-        if (controls) resize.observe(controls);
-        place();
+      const stopPositioning = observeFloatingPosition({
+        targets: [
+          host,
+          editorElement !== host ? editorElement : undefined,
+          state.element,
+          controls,
+        ],
+        scrollTargets,
+        place,
       });
       return () => {
-        disposed = true;
-        resize.disconnect();
-        for (const target of scrollTargets) {
-          target.removeEventListener("scroll", place);
-        }
-        window.removeEventListener("resize", place);
+        stopPositioning();
         if (state.kind === "code") {
           state.element.removeAttribute("data-code-controls");
         }

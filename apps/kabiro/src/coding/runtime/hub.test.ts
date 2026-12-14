@@ -5,12 +5,15 @@ import {
   appRuntimeSocketContext,
   RuntimeHub,
   type RuntimeSocketData,
-  safeRuntimeHeaders,
   scopeAppCookies,
   scopeTheiaConnectionCookie,
   theiaConnectionToken,
 } from "./hub";
-import { RuntimeProcessEvents, type RuntimeProcessSnapshot } from "./hub-frames";
+import {
+  RuntimeProcessEvents,
+  type RuntimeProcessSnapshot,
+  safeRuntimeHeaders,
+} from "./hub-frames";
 
 const LoopbackWS = WebSocket as typeof WebSocket & {
   new (url: string, options: Bun.WebSocketOptions): Bun.WebSocket;
@@ -256,6 +259,56 @@ async function runHeldGuard(
   }
 }
 
+const validAuths = [
+  "Bearer isolated-app",
+  `Bearer ${"x".repeat((16 << 10) - 7)}`,
+  `Basic ${"é".repeat(((16 << 10) - 6) / 2)}`,
+];
+const invalidAuthHeaders: Record<string, string>[] = [
+  { authorization: `Bearer ${"x".repeat(16 << 10)}` },
+  { authorization: `Basic ${"é".repeat(8 << 10)}` },
+];
+
+function openChildStream(
+  f: ReturnType<typeof createHub>,
+  path = "/events",
+  headers: Record<string, string> = {},
+  access?: string,
+) {
+  const res = f.req("app", path, R(`http://kabiro${path}`), undefined, access);
+  const sid = f.lastId();
+  f.replyHTTP(f.child, sid, 200, { headers }, false);
+  return { res, sid };
+}
+
+function applyHubBoundary(
+  f: ReturnType<typeof createHub>,
+  boundary: string,
+  opts: { abort?: AbortController; onTarget?: () => void; onDeny?: () => void } = {},
+) {
+  const actions: Record<string, () => void> = {
+    actor: () => f.hub.allow("attempt", 1, "parent", "child", "other-actor"),
+    generation: () => f.hub.allow("attempt", 2, "parent", "child", "original-actor"),
+    target: () => opts.onTarget?.(),
+    child: () => void f.replace("child"),
+    replacement: () => void f.replace("child"),
+    "parent replacement": () => void f.replace("parent"),
+    cancel: () => opts.abort?.abort(),
+    abort: () => opts.abort?.abort(),
+    stop: () => void f.hub.stop("attempt"),
+    suspend: () => void f.hub.suspend("attempt"),
+    revoke: () => f.hub.revoke("attempt"),
+    withdrawn: () => f.helloC([]),
+    "owner revoked": () => opts.onDeny?.(),
+    "terminal status": () => f.status(f.child, "stopped"),
+    idle: () => {
+      f.setNow(1000);
+      expect(f.hub.claimIdle("attempt", 100)).toBe(true);
+    },
+  };
+  actions[boundary]?.();
+}
+
 function appSocketFx() {
   const f = createHub({ c: true, actor: "original-actor" });
   const hello = (target = "http://127.0.0.1:3000") =>
@@ -280,15 +333,8 @@ function appSocketFx() {
     f.msg(f.child, { type: "websocket-ready", streamId: sid });
     return sid as string;
   };
-  const endAuth = (ended: string) => {
-    if (ended === "actor") f.hub.allow("attempt", 1, "parent", "child", "other-actor");
-    if (ended === "generation") f.hub.allow("attempt", 2, "parent", "child", "original-actor");
-    if (ended === "target") hello("http://127.0.0.1:3999");
-    if (ended === "child") f.replace("child");
-    if (ended === "cancel") abort.abort();
-    if (ended === "stop") f.hub.stop("attempt");
-    if (ended === "suspend") f.hub.suspend("attempt");
-  };
+  const endAuth = (ended: string) =>
+    applyHubBoundary(f, ended, { abort, onTarget: () => hello("http://127.0.0.1:3999") });
   return { ...f, sent: f.sent.child, hello, identity, abort, open, ready, endAuth };
 }
 
@@ -455,11 +501,7 @@ test.each("frame queue total invalid-type".split(" "))(
 );
 
 test("Browser App WS: separates bounded App Authorization and rejects invalid handshake headers", async () => {
-  for (const auth of [
-    "Bearer isolated-app",
-    `Bearer ${"x".repeat((16 << 10) - 7)}`,
-    `Basic ${"é".repeat(((16 << 10) - 6) / 2)}`,
-  ]) {
+  for (const auth of validAuths) {
     await withAppSocketFx(async (f) => {
       const opening = f.open(undefined, {
         authorization: auth,
@@ -481,8 +523,7 @@ test("Browser App WS: separates bounded App Authorization and rejects invalid ha
     });
   }
   for (const headers of [
-    { authorization: `Bearer ${"x".repeat(16 << 10)}` },
-    { authorization: `Basic ${"é".repeat(8 << 10)}` },
+    ...invalidAuthHeaders,
     { authorization: "Bearer isolated-app\r\nX-Injected: owned" },
     { authorization: "Bearer isolated\tapp" },
     { "sec-websocket-protocol": "invalid protocol" },
@@ -1051,54 +1092,47 @@ await Bun.sleep(30); console.log(JSON.stringify({alive: true, closed})); hub.rev
 );
 
 test("Hub status observer: retries terminal/readiness safely, cancels on revoke, isolates old failures", async () => {
-  const t1 = (async () => {
-    const phases: string[] = [];
-    const done = Promise.withResolvers<void>();
-    await withHub(
-      {
-        p: true,
-        actor: "",
-        onStatus: async (_id, phase) => {
-          phases.push(phase);
-          if (phases.length === 1) throw new Error("unavailable");
-          done.resolve();
+  const runRetry = (
+    label: "stopped" | "ready",
+    expected: readonly string[],
+    trigger: (f: ReturnType<typeof createHub>, p: WS, c: WS) => void,
+  ) =>
+    (async () => {
+      const phases: string[] = [];
+      let closes = 0;
+      const done = Promise.withResolvers<void>();
+      await withHub(
+        {
+          actor: "",
+          onStatus: async (_id, phase) => {
+            phases.push(phase);
+            if (phases.length === 1) throw new Error("unavailable");
+            done.resolve();
+          },
         },
-      },
-      async (f) => {
-        f.status(f.parent, "stopped");
-        f.hub.close(f.parent);
-        await done.promise;
-        expect(phases).toEqual(["stopped", "stopped"]);
-      },
-    );
-  })();
-  const t2 = (async () => {
-    let calls = 0;
-    let closes = 0;
-    const done = Promise.withResolvers<void>();
-    await withHub(
-      {
-        actor: "",
-        onStatus: async (_id, phase) => {
-          expect(phase).toBe("ready");
-          if (++calls === 1) throw new Error("unavailable");
-          done.resolve();
+        async (f) => {
+          const p = connSock("parent", "attempt", undefined, () => closes++);
+          const c = connSock("child", "attempt", undefined, () => closes++);
+          f.hub.open(p);
+          if (label === "ready") f.hub.open(c);
+          trigger(f, p, c);
+          await done.promise;
+          expect(phases).toEqual([...expected]);
+          if (label === "ready") {
+            expect(f.hub.connected("attempt")).toBe(true);
+            expect(closes).toBe(0);
+          }
         },
-      },
-      async (f) => {
-        const p = connSock("parent", "attempt", undefined, () => closes++);
-        const c = connSock("child", "attempt", undefined, () => closes++);
-        f.hub.open(p);
-        f.hub.open(c);
-        f.helloP(false, {}, p);
-        f.helloC([], {}, c);
-        await done.promise;
-        expect(calls).toBe(2);
-        expect(f.hub.connected("attempt")).toBe(true);
-        expect(closes).toBe(0);
-      },
-    );
-  })();
+      );
+    })();
+  const t1 = runRetry("stopped", ["stopped", "stopped"], (f, p) => {
+    f.status(p, "stopped");
+    f.hub.close(p);
+  });
+  const t2 = runRetry("ready", ["ready", "ready"], (f, p, c) => {
+    f.helloP(false, {}, p);
+    f.helloC([], {}, c);
+  });
   const t3 = (async () => {
     let revokedCalls = 0;
     let ready4 = 0;
@@ -1230,24 +1264,19 @@ test("Idle admission: commands, terminals, freshness, quiet/IDE grace, and HTTP 
 
   await withHub({ p: true, c: true }, async (f) => {
     const idle = (a = 100) => f.hub.claimIdle("attempt", a);
-    f.setNow(1000);
-    expect(idle()).toBe(false);
-    f.term(1, 1);
-    f.setNow(2000);
-    expect(idle()).toBe(false);
-    f.term(0, 0);
-    expect(idle()).toBe(false);
-    f.term(1, 2, 0);
-    f.setNow(20_000);
-    expect(idle()).toBe(false);
-    f.term(1, 2, 0);
-    expect(idle()).toBe(false);
-    f.setNow(21_000);
-    f.term(1, 2, 1);
-    expect(idle()).toBe(false);
-    f.term(0, 3, 0);
-    f.setNow(41_000);
-    expect(idle()).toBe(false);
+    for (const [now, t] of [
+      [1000, undefined],
+      [2000, [1, 1]],
+      [2000, [0, 0]],
+      [20_000, [1, 2, 0]],
+      [20_000, [1, 2, 0]],
+      [21_000, [1, 2, 1]],
+      [41_000, [0, 3, 0]],
+    ] as Array<[number, [number, number, number?] | undefined]>) {
+      if (t) f.term(t[0], t[1], t[2]);
+      f.setNow(now);
+      expect(idle()).toBe(false);
+    }
     f.term(0, 3, 0);
     const view = f.hub.processEvents.subscribe("attempt", "viewer", new AbortController().signal);
     expect(idle()).toBe(true);
@@ -1354,18 +1383,13 @@ test("Revocation blocks streaming request, closes only revoked sockets and live 
         s.close = () => closed.push(`${tok}:${ch}`);
         f.hub.open(s);
       }
-    const revHTTP = f.req("app", "/events", R("http://kabiro/events"), undefined, "revoked");
-    const retHTTP = f.req("app", "/events", R("http://kabiro/events"), undefined, "retained");
-    const [revId, retId] = f.sent.child
-      .filter((v) => v.type === "http-request")
-      .map((v) => v.streamId);
-    f.replyHTTP(f.child, revId, 200, {}, false);
-    f.replyHTTP(f.child, retId, 200, {}, false);
-    const revRead = (await revHTTP).text().then(
+    const rev = openChildStream(f, "/events", {}, "revoked");
+    const ret = openChildStream(f, "/events", {}, "retained");
+    const revRead = (await rev.res).text().then(
       () => undefined,
       (e: unknown) => e,
     );
-    const retRead = (await retHTTP).text();
+    const retRead = (await ret.res).text();
     permitted = false;
     f.hub.revokeAccess("revoked");
     stream.close();
@@ -1373,8 +1397,8 @@ test("Revocation blocks streaming request, closes only revoked sockets and live 
     expect(closed.sort()).toEqual(["revoked:app", "revoked:ide", "revoked:terminal"]);
     expect(f.sent.child.some((v) => v.type === "stop")).toBe(false);
     expect(await revRead).toMatchObject({ message: "Runtime access revoked" });
-    f.msg(f.child, { type: "stream-data", streamId: retId, data: b64("still connected") });
-    f.msg(f.child, { type: "stream-end", streamId: retId });
+    f.msg(f.child, { type: "stream-data", streamId: ret.sid, data: b64("still connected") });
+    f.msg(f.child, { type: "stream-end", streamId: ret.sid });
     expect(await retRead).toBe("still connected");
     expect(f.hub.connected("attempt")).toBe(true);
   }));
@@ -1515,11 +1539,7 @@ test.each(["suspend", "revoke", "parent replacement"] as const)(
     withHub({ p: true }, async (f) => {
       const res = await runHeldGuard(
         (g) => f.hub.parentOperation("attempt", parentOp, g),
-        () => {
-          if (boundary === "suspend") f.hub.suspend("attempt");
-          if (boundary === "revoke") f.hub.revoke("attempt");
-          if (boundary === "parent replacement") f.replace("parent");
-        },
+        () => applyHubBoundary(f, boundary),
       );
       expect(res).not.toBe("sent");
       expect(f.sent.parent).toHaveLength(0);
@@ -1948,8 +1968,7 @@ test("HTTP streaming: isolated Browser App creds, hop-by-hop stripping, bounds, 
     expect(f.sent.child).toHaveLength(before);
 
     for (const headers of [
-      { authorization: `Bearer ${"x".repeat((16 << 10) - 7)}` },
-      { authorization: `Basic ${"é".repeat(((16 << 10) - 6) / 2)}` },
+      ...validAuths.slice(1).map((authorization) => ({ authorization })),
       { cookie: "x".repeat((64 << 10) - 6) },
       Object.fromEntries(Array.from({ length: 128 }, (_, n) => [`x-app-${n}`, "owned"])),
     ] as Record<string, string>[]) {
@@ -1959,8 +1978,7 @@ test("HTTP streaming: isolated Browser App creds, hop-by-hop stripping, bounds, 
       expect((await bp).status).toBe(204);
     }
     for (const headers of [
-      { authorization: `Bearer ${"x".repeat(16 << 10)}` },
-      { authorization: `Basic ${"é".repeat(8 << 10)}` },
+      ...invalidAuthHeaders,
       { authorization: "Bearer browser\tapp" },
       { authorization: "Bearer browser-app\u001f" },
       { cookie: "x".repeat(64 << 10) },
@@ -2005,19 +2023,13 @@ test.each([
     });
     const res = await runHeldGuard(
       (g) => f.appReq("app", "/", req, g),
-      () => {
-        if (boundary === "abort") abort.abort();
-        if (boundary === "suspend") f.hub.suspend("attempt");
-        if (boundary === "revoke") f.hub.revoke("attempt");
-        if (boundary === "replacement") f.replace("child");
-        if (boundary === "withdrawn") f.helloC([]);
-        if (boundary === "owner revoked") denied = true;
-        if (boundary === "terminal status") f.status(f.child, "stopped");
-        if (boundary === "idle") {
-          f.setNow(1000);
-          expect(f.hub.claimIdle("attempt", 100)).toBe(true);
-        }
-      },
+      () =>
+        applyHubBoundary(f, boundary, {
+          abort,
+          onDeny: () => {
+            denied = true;
+          },
+        }),
       () => denied,
     );
     expect(res).not.toBe("sent");
@@ -2086,34 +2098,28 @@ test("HTTP streaming: response cookies bounds/rejections, SSE, cancel, slow cons
     }
 
     let resolved: Response | undefined;
-    const sse = f.req("app", "/events", R("http://kabiro/events"));
-    void sse.then((v) => {
+    const sse = openChildStream(f, "/events", { "content-type": "text/event-stream" });
+    void sse.res.then((v) => {
       resolved = v;
     });
-    const sseId = f.lastId();
-    f.replyHTTP(f.child, sseId, 200, { headers: { "content-type": "text/event-stream" } }, false);
-    f.msg(f.child, { type: "stream-data", streamId: sseId, data: b64("data: first\n\n") });
+    f.msg(f.child, { type: "stream-data", streamId: sse.sid, data: b64("data: first\n\n") });
     await Bun.sleep(0);
     const streamed = resolved !== undefined;
-    f.msg(f.child, { type: "stream-end", streamId: sseId });
+    f.msg(f.child, { type: "stream-end", streamId: sse.sid });
     expect(streamed).toBe(true);
-    expect(await (await sse).text()).toBe("data: first\n\n");
+    expect(await (await sse.res).text()).toBe("data: first\n\n");
 
-    const cReq = f.req("app", "/events", R("http://kabiro/events"));
-    const cId = f.lastId();
-    f.replyHTTP(f.child, cId, 200, { headers: {} }, false);
-    await (await cReq).body?.cancel();
-    expect(f.sent.child.at(-1)).toMatchObject({ type: "stream-close", streamId: cId });
+    const cancelled = openChildStream(f);
+    await (await cancelled.res).body?.cancel();
+    expect(f.sent.child.at(-1)).toMatchObject({ type: "stream-close", streamId: cancelled.sid });
 
-    const sReq = f.req("app", "/events", R("http://kabiro/events"));
-    const sId = f.lastId();
-    f.replyHTTP(f.child, sId, 200, { headers: {} }, false);
-    const sRes = await sReq;
+    const slow = openChildStream(f);
+    const sRes = await slow.res;
     const chunk = b64(Buffer.alloc(32 << 10));
     for (let i = 0; i < 33; i++)
-      f.msg(f.child, { type: "stream-data", streamId: sId, data: chunk });
+      f.msg(f.child, { type: "stream-data", streamId: slow.sid, data: chunk });
     await expect(sRes.text()).rejects.toThrow("too slow");
-    expect(f.sent.child.at(-1)).toMatchObject({ type: "stream-close", streamId: sId });
+    expect(f.sent.child.at(-1)).toMatchObject({ type: "stream-close", streamId: slow.sid });
 
     const hReq = f.req("app", "/", R("http://kabiro/", { method: "HEAD" }));
     f.replyHTTP(f.child, f.lastId(), 200, { headers: {} });

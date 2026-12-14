@@ -22,13 +22,7 @@ import {
   ticketRevision,
 } from "#db/schema";
 
-function shortTicketRef(ticketID: string): string {
-  const clean = ticketID
-    .replace(/[^a-zA-Z0-9]/g, "")
-    .slice(0, 6)
-    .toUpperCase();
-  return clean ? `TCK-${clean}` : "TCK";
-}
+import { shortTicketRef } from "../conversations/api";
 
 const ticketContext = z
   .object({

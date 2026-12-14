@@ -230,7 +230,7 @@ function BoardStageLane(props: {
         <Show when={props.stageId === "ideas" && props.canCreateEpic !== false}>
           <button
             type="button"
-            class="workspace-action board-new-epic mt-1 gap-1.5 border border-dashed border-line-default bg-chrome px-3 text-ink [backdrop-filter:var(--backdrop-chrome)] [&_svg]:size-4 [&_svg]:flex-none [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:[stroke-width:1.6] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]"
+            class="workspace-action board-new-epic mt-1 gap-1.5 border border-dashed border-line-default bg-chrome px-3 text-ink [backdrop-filter:var(--backdrop-chrome)] [&_svg]:size-4 [&_svg]:flex-none"
             disabled={props.pending}
             onClick={(event) => props.onCreateEpic(event.currentTarget)}
           >

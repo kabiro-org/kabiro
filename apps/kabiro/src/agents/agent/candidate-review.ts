@@ -10,7 +10,6 @@ import {
   candidateReviewToolCatalogue,
   reviewNeedsBrowser,
 } from "#domain/review";
-import { createForgejoClient } from "#forge/forge";
 import {
   type BlobRef,
   objectStorageConfigured,
@@ -21,6 +20,7 @@ import { CommandError } from "../../shared/command-error";
 import {
   actualAppObservation,
   createBoundedReviewCache,
+  createEnvForgeClient,
   createReviewSourceReader,
   type Database,
   executeReviewSourceTool,
@@ -30,6 +30,7 @@ import {
   type ReviewCall,
   type ReviewForgeClient,
   type ReviewScope,
+  readForgeEnvBinding,
 } from "./candidate-review-tools";
 import { createAgentTurnStore } from "./turn-store";
 
@@ -323,17 +324,8 @@ export function createCandidateReviewController(
   forgeOverride?: ReviewForgeClient,
 ) {
   const turns = createAgentTurnStore(database);
-  const binding = {
-    apiURL: process.env["KABIRO_FORGEJO_API_URL"] ?? "",
-    publicURL: process.env["KABIRO_FORGEJO_PUBLIC_URL"],
-    owner: process.env["KABIRO_FORGEJO_OWNER"] ?? "",
-  };
-  const forge =
-    forgeOverride ??
-    createForgejoClient({
-      apiURL: binding.apiURL,
-      token: process.env["KABIRO_FORGEJO_TOKEN"] ?? "",
-    });
+  const binding = readForgeEnvBinding();
+  const forge = forgeOverride ?? createEnvForgeClient(binding);
   const sourceReader = createReviewSourceReader(forge, binding, createBoundedReviewCache());
 
   // Exact immutable source only. No checkout file service, shell, test execution,
@@ -532,19 +524,16 @@ export function createCandidateReviewController(
       requestID: string | number,
     ): Promise<BuildBrowserResult> {
       const call = candidateReviewCallInput.parse(raw);
-      if (call.name === "review_scenario") {
-        await authorized(turnID, ownerToken, async (sql, current) => {
-          if (current.result) {
-            throw new CommandError("conflict", "Review report is already recorded");
-          }
-          await startReviewScenarioIn(sql, current, call.arguments);
-        });
-        return formatReviewTextResult(
-          "Case recorded. Continue with the actual observations; do not replay App actions.",
-        );
-      }
-      if (call.name === "review_scenario_result") {
-        await completeScenarioResult(turnID, ownerToken, call.arguments);
+      if (call.name === "review_scenario" || call.name === "review_scenario_result") {
+        if (call.name === "review_scenario") {
+          await authorized(turnID, ownerToken, async (sql, current) => {
+            if (current.result)
+              throw new CommandError("conflict", "Review report is already recorded");
+            await startReviewScenarioIn(sql, current, call.arguments);
+          });
+        } else {
+          await completeScenarioResult(turnID, ownerToken, call.arguments);
+        }
         return formatReviewTextResult(
           "Case recorded. Continue with the actual observations; do not replay App actions.",
         );

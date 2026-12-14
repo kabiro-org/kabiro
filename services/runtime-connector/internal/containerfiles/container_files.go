@@ -16,8 +16,10 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 )
 
-const maxContainerTransfer = 128 << 20
-const maxContainerChunk = 256 << 10
+const (
+	maxContainerTransfer = 128 << 20
+	maxContainerChunk    = 256 << 10
+)
 
 type Request struct {
 	ID          string `json:"id,omitempty"`
@@ -47,7 +49,7 @@ type View struct {
 
 type Listing struct {
 	Entries    []View `json:"entries"`
-	NextOffset *int64              `json:"nextOffset"`
+	NextOffset *int64 `json:"nextOffset"`
 }
 
 type containerTransfer struct {
@@ -101,21 +103,60 @@ func containerPath(value string) (string, error) {
 	return clean, nil
 }
 
-func (manager *Manager) open(path string) (*os.File, os.FileInfo, error) {
-	name, err := containerPath(path)
-	if err != nil {
-		return nil, nil, err
-	}
+func fileUnchanged(before, after os.FileInfo) bool {
+	return before.Size() == after.Size() && before.ModTime().Equal(after.ModTime())
+}
+
+func (manager *Manager) openEntry(name string, dirOnly bool) (*os.File, os.FileInfo, error) {
 	file, err := manager.root.OpenFile(name, os.O_RDONLY|containerNonblocking, 0)
 	if err != nil {
 		return nil, nil, err
 	}
 	info, err := file.Stat()
-	if err != nil || (!info.Mode().IsRegular() && !info.IsDir()) || !allowedContainerFilesystem(file) {
+	valid := err == nil && allowedContainerFilesystem(file) &&
+		((dirOnly && info.IsDir()) || (!dirOnly && (info.Mode().IsRegular() || info.IsDir())))
+	if !valid {
 		file.Close()
+		if dirOnly {
+			return nil, nil, errors.New("container destination directory is unavailable")
+		}
 		return nil, nil, errors.New("container file is not an ordinary accessible entry")
 	}
 	return file, info, nil
+}
+
+func (manager *Manager) open(path string) (*os.File, os.FileInfo, error) {
+	name, err := containerPath(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return manager.openEntry(name, false)
+}
+
+func (manager *Manager) openDirectory(path string) (*os.File, error) {
+	file, _, err := manager.openEntry(path, true)
+	return file, err
+}
+
+func readAtUnchanged(file *os.File, before os.FileInfo, offset, length int64, changedErr string) ([]byte, error) {
+	content := make([]byte, length)
+	count, err := file.ReadAt(content, offset)
+	if err != nil && err != io.EOF {
+		return nil, err
+	}
+	if after, err := file.Stat(); count != len(content) || err != nil || !fileUnchanged(before, after) {
+		return nil, errors.New(changedErr)
+	}
+	return content, nil
+}
+
+func (manager *Manager) verifyParentDir(path string) error {
+	parent, err := manager.openDirectory(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	parent.Close()
+	return nil
 }
 
 func containerFileVersion(file *os.File, before os.FileInfo) (string, error) {
@@ -127,10 +168,26 @@ func containerFileVersion(file *os.File, before os.FileInfo) (string, error) {
 		return "", err
 	}
 	after, err := file.Stat()
-	if err != nil || !os.SameFile(before, after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
+	if err != nil || !os.SameFile(before, after) || !fileUnchanged(before, after) {
 		return "", errors.New("container file changed during observation")
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+func (manager *Manager) verifyUploadDestination(absPath, expectedVersion, changedErr string) (os.FileMode, error) {
+	existing, info, err := manager.open(absPath)
+	if err == nil {
+		version, hashErr := containerFileVersion(existing, info)
+		existing.Close()
+		if hashErr != nil || expectedVersion == "" || version != expectedVersion {
+			return 0, errors.New(changedErr)
+		}
+		return info.Mode().Perm(), nil
+	}
+	if !errors.Is(err, os.ErrNotExist) || expectedVersion != "" {
+		return 0, errors.New("upload destination is unavailable")
+	}
+	return 0644, nil
 }
 
 func (manager *Manager) Read(input Request) (View, error) {
@@ -161,13 +218,9 @@ func (manager *Manager) Read(input Request) (View, error) {
 	// inside the byte budget. At most three lookahead bytes validate a split
 	// tail without returning it or buffering the whole file.
 	readEnd := min(info.Size(), end+utf8.UTFMax-1)
-	content := make([]byte, readEnd-input.Offset)
-	count, err := file.ReadAt(content, input.Offset)
-	if err != nil && err != io.EOF {
+	content, err := readAtUnchanged(file, info, input.Offset, readEnd-input.Offset, "container file changed during read")
+	if err != nil {
 		return View{}, err
-	}
-	if after, err := file.Stat(); count != len(content) || err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
-		return View{}, errors.New("container file changed during read")
 	}
 	if input.Offset > 0 && len(content) > 0 && !utf8.RuneStart(content[0]) {
 		return View{}, errors.New("UTF-8 text page offset must be a character boundary")
@@ -242,11 +295,9 @@ func (manager *Manager) Mutate(action string, input Request) (View, error) {
 	}
 	manager.mutex.Lock()
 	defer manager.mutex.Unlock()
-	parent, err := manager.openDirectory(filepath.Dir(path))
-	if err != nil {
+	if err := manager.verifyParentDir(path); err != nil {
 		return View{}, err
 	}
-	parent.Close()
 	switch action {
 	case "file-mkdir":
 		err = manager.root.Mkdir(path, 0755)
@@ -264,12 +315,7 @@ func (manager *Manager) Mutate(action string, input Request) (View, error) {
 		}
 		if !input.Overwrite {
 			err = manager.renameExclusive(path, destination)
-		} else {
-			parent, openErr := manager.openDirectory(filepath.Dir(destination))
-			if openErr != nil {
-				return View{}, openErr
-			}
-			parent.Close()
+		} else if err = manager.verifyParentDir(destination); err == nil {
 			err = manager.root.Rename(path, destination)
 		}
 	default:
@@ -313,24 +359,11 @@ func (manager *Manager) BeginUpload(input Request) (View, error) {
 		return view, err
 	}
 
-	mode := os.FileMode(0644)
-	if existing, info, err := manager.open(input.Path); err == nil {
-		version, hashErr := containerFileVersion(existing, info)
-		existing.Close()
-		if hashErr != nil || input.Version == "" || version != input.Version {
-			return View{}, errors.New("upload destination version changed")
-		}
-		mode = info.Mode().Perm()
-	} else if !errors.Is(err, os.ErrNotExist) || input.Version != "" {
-		return View{}, errors.New("upload destination is unavailable")
-	}
-	parent, err := manager.root.Open(filepath.Dir(path))
+	mode, err := manager.verifyUploadDestination(input.Path, input.Version, "upload destination version changed")
 	if err != nil {
 		return View{}, err
 	}
-	allowed := allowedContainerFilesystem(parent)
-	parent.Close()
-	if !allowed {
+	if err := manager.verifyParentDir(path); err != nil {
 		return View{}, errors.New("upload destination filesystem is unavailable")
 	}
 
@@ -407,14 +440,8 @@ func (manager *Manager) CommitUpload(input Request) (View, error) {
 	if err != nil || version != transfer.version {
 		return View{}, errors.New("upload checksum does not match")
 	}
-	if file, info, err := manager.open("/" + transfer.path); err == nil {
-		current, hashErr := containerFileVersion(file, info)
-		file.Close()
-		if hashErr != nil || current != transfer.expected {
-			return View{}, errors.New("upload destination changed before commit")
-		}
-	} else if !errors.Is(err, os.ErrNotExist) || transfer.expected != "" {
-		return View{}, errors.New("upload destination is unavailable")
+	if _, err := manager.verifyUploadDestination("/"+transfer.path, transfer.expected, "upload destination changed before commit"); err != nil {
+		return View{}, err
 	}
 	if err := transfer.file.Chmod(transfer.mode); err != nil {
 		return View{}, err
@@ -493,16 +520,13 @@ func (manager *Manager) Download(input Request) (View, error) {
 		return View{}, errors.New("download chunk exceeds its bound")
 	}
 	info, err := transfer.file.Stat()
-	if err != nil || info.Size() != transfer.before.Size() || !info.ModTime().Equal(transfer.before.ModTime()) {
+	if err != nil || !fileUnchanged(transfer.before, info) {
 		return View{}, errors.New("download file changed")
 	}
 	end := min(transfer.bytes, input.Offset+limit)
-	content := make([]byte, end-input.Offset)
-	if _, err := transfer.file.ReadAt(content, input.Offset); err != nil && err != io.EOF {
+	content, err := readAtUnchanged(transfer.file, info, input.Offset, end-input.Offset, "download file changed during read")
+	if err != nil {
 		return View{}, err
-	}
-	if after, err := transfer.file.Stat(); err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
-		return View{}, errors.New("download file changed during read")
 	}
 	view := manager.transferView(transfer)
 	view.Offset, view.NextOffset, view.Content = input.Offset, end, content
@@ -518,19 +542,6 @@ func (manager *Manager) Status(input Request) (View, error) {
 		return View{}, errors.New("transfer handle is unavailable; do not recreate it")
 	}
 	return manager.transferView(transfer), nil
-}
-
-func (manager *Manager) openDirectory(path string) (*os.File, error) {
-	file, err := manager.root.OpenFile(path, os.O_RDONLY|containerNonblocking, 0)
-	if err != nil {
-		return nil, err
-	}
-	info, err := file.Stat()
-	if err != nil || !info.IsDir() || !allowedContainerFilesystem(file) {
-		file.Close()
-		return nil, errors.New("container destination directory is unavailable")
-	}
-	return file, nil
 }
 
 func (manager *Manager) Sweep() {
@@ -566,13 +577,9 @@ func (manager *Manager) releaseLocked(id string) {
 
 func (manager *Manager) Close() {
 	manager.mutex.Lock()
-	ids := make([]string, 0, len(manager.transfers))
 	for id := range manager.transfers {
-		ids = append(ids, id)
+		manager.releaseLocked(id)
 	}
 	manager.mutex.Unlock()
-	for _, id := range ids {
-		_ = manager.Release(Request{ID: id})
-	}
 	manager.root.Close()
 }

@@ -1,9 +1,9 @@
-import { createHash } from "node:crypto";
 import type { LLMStepResult } from "@mastra/core/stream";
 import type { SessionLogOutput } from "@opencode/client";
 import { and, eq, sql as expression, isNotNull, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import { usageOperation } from "#db/schema";
 import {
   estimateUsage,
@@ -46,15 +46,6 @@ function parseCursor(sessionID: string, sequence: number) {
   nonNegSafeInt.parse(sequence);
 }
 
-function entryFingerprint(value: UsageEntry): string {
-  return createHash("sha256")
-    .update(
-      JSON.stringify([value.source, value.outcome, value.counters, Date.parse(value.occurredAt)]),
-    )
-    .digest("hex")
-    .slice(0, 16);
-}
-
 type LockedUsageRow = {
   rate: UsageOperation["rate"];
   settledAt: Date | null;
@@ -65,16 +56,10 @@ type LockedUsageRow = {
 function shouldApplyUsageEntry(
   row: LockedUsageRow,
   value: Pick<UsageEntry, "eventID" | "source">,
-  fingerprint: string,
   cursor?: { sessionID: string; sequence: number },
 ): boolean {
   if (row.settledAt === null) {
-    const existing = Object.hasOwn(row.activeEventIds, value.eventID)
-      ? row.activeEventIds[value.eventID]
-      : undefined;
-    if (existing === undefined) return true;
-    if (existing !== fingerprint) throw new Error("Usage event replay changed observation");
-    return false;
+    return !Object.hasOwn(row.activeEventIds, value.eventID);
   }
   if (!cursor) return value.source === "unobserved";
   const prevSeq = Number(row.replayCursors?.[cursor.sessionID]?.sequence ?? 0);
@@ -161,7 +146,6 @@ export function createUsageJournal(database: Database) {
     operationID: string,
     row: LockedUsageRow,
     value: UsageEntry,
-    fingerprint: string,
   ) {
     const estimate = estimateUsage(value.counters, row.rate ? usageRate.parse(row.rate) : null);
     const stepDelta = value.source === "unobserved" ? 0 : 1;
@@ -182,7 +166,7 @@ export function createUsageJournal(database: Database) {
         hasUnknown: expression`${usageOperation.hasUnknown} OR ${entryUnknown}`,
         ...(row.settledAt === null
           ? {
-              activeEventIds: expression`jsonb_set(${usageOperation.activeEventIds}, ARRAY[${value.eventID}]::text[], to_jsonb(${fingerprint}::text), true)`,
+              activeEventIds: expression`jsonb_set(${usageOperation.activeEventIds}, ARRAY[${value.eventID}]::text[], to_jsonb('1'::text), true)`,
             }
           : {}),
       })
@@ -196,7 +180,6 @@ export function createUsageJournal(database: Database) {
   ) {
     const value = entry.parse(input);
     if (cursor) parseCursor(cursor.sessionID, cursor.sequence);
-    const fingerprint = entryFingerprint(value);
     await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
       const [row] = await db
@@ -210,15 +193,21 @@ export function createUsageJournal(database: Database) {
         .where(eq(usageOperation.id, operationID))
         .for("update");
       if (!row) throw new Error("Usage must be admitted before observation");
-      if (shouldApplyUsageEntry(row, value, fingerprint, cursor)) {
-        await applyUsageDeltaIn(db, operationID, row, value, fingerprint);
+      if (shouldApplyUsageEntry(row, value, cursor)) {
+        await applyUsageDeltaIn(db, operationID, row, value);
       }
       if (cursor) await advanceIn(db, operationID, cursor.sessionID, cursor.sequence);
     });
   }
 
+  async function emitUsageInvalidation(projectId: string | null | undefined) {
+    const events = [{ projectId: SYSTEM_PROJECT_ID, scope: "usage" as const }];
+    if (projectId) events.push({ projectId, scope: "usage" as const });
+    await notifyInvalidation(database.db, events);
+  }
+
   async function settle(operationID: string, outcome: UsageEntry["outcome"]) {
-    await database.db
+    const settled = await database.db
       .update(usageOperation)
       .set({
         outcome,
@@ -226,7 +215,9 @@ export function createUsageJournal(database: Database) {
         activeEventIds: {},
         replayCursors: expression`CASE WHEN ${usageOperation.engine} = 'opencode' THEN ${usageOperation.replayCursors} ELSE '{}'::jsonb END`,
       })
-      .where(and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt)));
+      .where(and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt)))
+      .returning({ projectId: usageOperation.projectId });
+    if (settled.length > 0) await emitUsageInvalidation(settled[0]?.projectId);
   }
 
   return {
@@ -234,7 +225,7 @@ export function createUsageJournal(database: Database) {
     record,
     settle,
     async abandon(operationID: string) {
-      await database.db
+      const abandoned = await database.db
         .update(usageOperation)
         .set({
           hasUnknown: true,
@@ -243,7 +234,9 @@ export function createUsageJournal(database: Database) {
           activeEventIds: {},
           replayCursors: expression`CASE WHEN ${usageOperation.engine} = 'opencode' THEN ${usageOperation.replayCursors} ELSE '{}'::jsonb END`,
         })
-        .where(and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt)));
+        .where(and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt)))
+        .returning({ projectId: usageOperation.projectId });
+      if (abandoned.length > 0) await emitUsageInvalidation(abandoned[0]?.projectId);
     },
     async advance(operationID: string, sessionID: string, sequence: number) {
       parseCursor(sessionID, sequence);
@@ -257,7 +250,7 @@ export function createUsageJournal(database: Database) {
       return Number(row?.replayCursors?.[sessionID]?.sequence ?? 0);
     },
     async prune(now = new Date()): Promise<boolean> {
-      const cutoff = expression`${now.toISOString()}::timestamptz - interval '2 months'`;
+      const cutoff = expression`${now.toISOString()}::timestamptz - interval '13 months'`;
       const deleted = await database.db
         .delete(usageOperation)
         .where(and(isNotNull(usageOperation.settledAt), lt(usageOperation.createdAt, cutoff)))

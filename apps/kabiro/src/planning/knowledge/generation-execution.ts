@@ -46,7 +46,12 @@ function updateGenerationEntry<T = undefined>(
   generationID: string,
   match: { states: readonly string[]; attemptId?: string },
   patch: (now: string) => GenerationPatch,
-  extract?: (entry: { sourceCommitSha: string; createdBy: string; modelId: string | null }) => T,
+  extract?: (entry: {
+    sourceCommitSha: string;
+    createdBy: string;
+    automatic?: boolean;
+    modelId: string | null;
+  }) => T,
 ) {
   return mutateProjectKnowledgeState(database, projectID, (state) => {
     const matches = (entry: (typeof state.generations)[number]) =>
@@ -103,6 +108,7 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
         projectID: owner.id,
         commitSha: target.sourceCommitSha,
         userID: target.createdBy,
+        automatic: Boolean(target.automatic),
         modelId: target.modelId,
       }),
     );
@@ -114,7 +120,6 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
       attemptId,
       generation,
     );
-    const AUTHORIZE_CACHE_MS = 2_500;
     const verifyAuthority = async () => {
       signal.throwIfAborted();
       await database.client.begin(async (sql) => {
@@ -129,25 +134,8 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
         if (!current) throw new CommandError("conflict", "Wiki execution authority changed.");
       });
     };
-    let authorizedUntil = 0;
-    let pendingAuth: Promise<void> | undefined;
     const authorize = async () => {
-      signal.throwIfAborted();
-      if (Date.now() < authorizedUntil) return;
-      if (!pendingAuth) {
-        pendingAuth = verifyAuthority()
-          .then(() => {
-            authorizedUntil = Date.now() + AUTHORIZE_CACHE_MS;
-          })
-          .catch((cause) => {
-            authorizedUntil = 0;
-            throw cause;
-          })
-          .finally(() => {
-            pendingAuth = undefined;
-          });
-      }
-      await pendingAuth;
+      await verifyAuthority();
       signal.throwIfAborted();
     };
     const recordProgress = async (progress: unknown) => {
@@ -209,7 +197,7 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
             recordedMastraUsage(database, {
               id: `wiki:${generationID}:${attemptId}:${callID}`,
               projectID: generation.projectID,
-              userID: generation.userID,
+              userID: generation.automatic ? null : generation.userID,
               purpose: "wiki",
               provider: connection.provider ?? "openai",
               model: modelId,

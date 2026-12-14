@@ -217,7 +217,10 @@ function DockOrchestratorButton(props: { desktop: DesktopContext }) {
           void props.desktop.commands.spaceActions.openOrchestrator(true, { toggle: true })
         }
       >
-        <Icon name={orchestratorActive() ? "agent-panel" : "agent"} />
+        <Icon
+          name={orchestratorActive() ? "agent-panel" : "agent"}
+          weight={orchestratorActive() ? "duotone" : "regular"}
+        />
         <Show
           when={needsYouCount() > 0}
           fallback={
@@ -307,7 +310,10 @@ function DockTicketPills(props: { desktop: DesktopContext; onPointerEnter: () =>
                     props.desktop.derived.openTicketPill(pill().ticketID, event.altKey)
                   }
                 >
-                  <Show when={isDraft()} fallback={<Icon name="ticket" />}>
+                  <Show
+                    when={isDraft()}
+                    fallback={<Icon name="ticket" weight={pill().active ? "duotone" : "regular"} />}
+                  >
                     <span class="size-1.5 flex-none rounded-full bg-warning" aria-hidden="true" />
                   </Show>
                   <span class="dock-ticket-ref max-w-[116px] truncate">
@@ -445,7 +451,7 @@ function DockAppNav(props: { desktop: DesktopContext }) {
               }}
               onClick={(event) => app.onClick(event.altKey)}
             >
-              <Icon name={app.icon} />
+              <Icon name={app.icon} weight={app.active() ? "duotone" : "regular"} />
               <span class="dock-app-label max-[820px]:hidden">{app.label()}</span>
             </Button>
           )}

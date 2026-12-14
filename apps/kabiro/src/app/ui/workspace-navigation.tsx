@@ -1,4 +1,11 @@
-import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+  onSettled,
+} from "solid-js";
 import { resolvedLocale, t } from "../i18n/client";
 import { Icon } from "./icon";
 import { bindSurfaceLayer } from "./popover";
@@ -79,7 +86,7 @@ export function createWorkspaceNavigation(options: {
   breakpoint: number;
   active?: (() => boolean) | undefined;
 }) {
-  const id = `workspace-navigation-${crypto.randomUUID()}`;
+  const id = `workspace-navigation-${createUniqueId()}`;
   const [compact, setCompact] = createSignal(false);
   const [open, setOpen] = createSignal(false);
   let opener: HTMLButtonElement | undefined;
@@ -103,33 +110,30 @@ export function createWorkspaceNavigation(options: {
     stopFocusFollow = followRestoredFocus(options.root(), restore);
   };
 
-  createEffect(
-    () => undefined,
-    () => {
-      const query = matchMedia(`(max-width: ${options.breakpoint}px)`);
-      let revealFrame = 0;
-      const measure = () => {
-        const narrow = query.matches;
-        setCompact(narrow);
-        if (!narrow) {
-          close();
-          cancelAnimationFrame(revealFrame);
-          revealFrame = requestAnimationFrame(() => {
-            options
-              .panel()
-              ?.querySelector<HTMLElement>('[aria-current="page"]')
-              ?.scrollIntoView({ block: "nearest" });
-          });
-        }
-      };
-      query.addEventListener("change", measure);
-      measure();
-      return () => {
+  onSettled(() => {
+    const query = matchMedia(`(max-width: ${options.breakpoint}px)`);
+    let revealFrame = 0;
+    const measure = () => {
+      const narrow = query.matches;
+      setCompact(narrow);
+      if (!narrow) {
+        close();
         cancelAnimationFrame(revealFrame);
-        query.removeEventListener("change", measure);
-      };
-    },
-  );
+        revealFrame = requestAnimationFrame(() => {
+          options
+            .panel()
+            ?.querySelector<HTMLElement>('[aria-current="page"]')
+            ?.scrollIntoView({ block: "nearest" });
+        });
+      }
+    };
+    query.addEventListener("change", measure);
+    measure();
+    return () => {
+      cancelAnimationFrame(revealFrame);
+      query.removeEventListener("change", measure);
+    };
+  });
 
   const layerState = createMemo(
     () => ({

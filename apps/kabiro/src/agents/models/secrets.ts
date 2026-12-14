@@ -6,7 +6,10 @@ const storedModelConnection = modelConnectionMetadata
   .extend({
     commandID: z.uuid(),
     connectionID: z.uuid(),
-    fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+    fingerprint: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
     apiKey: modelConnectionWrite.shape.apiKey,
   })
   .strict();

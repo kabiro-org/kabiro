@@ -14,7 +14,7 @@ import {
 } from "#domain/project";
 import { projectAccessIn, projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { type EnvironmentSecrets, emptyEnvironment, environmentBundleFingerprint } from "./openbao";
+import { type EnvironmentSecrets, emptyEnvironment } from "./openbao";
 
 type Database = ReturnType<typeof createDatabase>;
 type SettingsRow = {
@@ -26,7 +26,7 @@ type SettingsRow = {
 export function createEnvironmentController(
   database: Database,
   secrets: EnvironmentSecrets,
-  signingKey: string,
+  _signingKey?: string,
 ) {
   const conflict = () =>
     new CommandError("conflict", "Environment settings changed. Reload before saving.");
@@ -104,13 +104,8 @@ export function createEnvironmentController(
 
     const bundle = await loadReplacementBundle(active, input);
     const secretKey = `projects/${projectID}/${environment}/${input.commandID}`;
-    const fingerprint = environmentBundleFingerprint(signingKey, {
-      commandID: input.commandID,
-      version: input.version,
-      variables: bundle.variables,
-    });
     try {
-      await secrets.create(secretKey, { commandID: input.commandID, fingerprint, bundle });
+      await secrets.create(secretKey, { commandID: input.commandID, bundle });
     } catch {
       throw new CommandError(
         "unavailable",

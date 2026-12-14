@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createSignal, onSettled, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
@@ -132,7 +132,7 @@ export function PreviewReview(props: {
       });
   }
 
-  createEffect(
+  createChangeEffect(
     () => Boolean(feedbackID() && popup() && props.active),
     (visible) => {
       if (visible) queueMicrotask(() => feedbackHeading?.focus({ preventScroll: true }));
@@ -196,7 +196,7 @@ export function PreviewReview(props: {
     setPreviewDoc({ kind: "unloaded" });
     if (commenting() && props.active) start();
   };
-  createEffect(
+  createChangeEffect(
     () => props.frame(),
     (frame) => {
       frame?.addEventListener("load", reload);
@@ -221,22 +221,24 @@ export function PreviewReview(props: {
     },
   );
 
-  const hidden = () => {
-    if (document.visibilityState === "hidden") stop();
-  };
-  window.addEventListener("message", receive);
-  document.addEventListener("visibilitychange", hidden);
-  window.addEventListener("resize", positionPopup);
-  onCleanup(() => {
-    stop();
-    window.removeEventListener("message", receive);
-    window.removeEventListener("resize", positionPopup);
-    document.removeEventListener("visibilitychange", hidden);
+  onSettled(() => {
+    const hidden = () => {
+      if (document.visibilityState === "hidden") stop();
+    };
+    window.addEventListener("message", receive);
+    document.addEventListener("visibilitychange", hidden);
+    window.addEventListener("resize", positionPopup);
+    return () => {
+      stop();
+      window.removeEventListener("message", receive);
+      window.removeEventListener("resize", positionPopup);
+      document.removeEventListener("visibilitychange", hidden);
+    };
   });
 
   return (
     <div
-      class={`preview-review ${commenting() ? "is-commenting" : ""} absolute inset-0 z-10 pointer-events-none pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_.bare-icon]:size-[var(--touch-target)] [&_button>svg]:size-[var(--control-icon-size)] [&_button>svg]:fill-none [&_button>svg]:stroke-current [&_button>svg]:[stroke-width:1.6] [&_button>svg]:[stroke-linecap:round] [&_button>svg]:[stroke-linejoin:round] [&_button>svg]:flex-none [&_.quiet-button]:inline-flex [&_.quiet-button]:items-center [&_.quiet-button]:gap-2`}
+      class={`preview-review ${commenting() ? "is-commenting" : ""} absolute inset-0 z-10 pointer-events-none pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_.bare-icon]:size-[var(--touch-target)] [&_button>svg]:size-[var(--control-icon-size)] [&_button>svg]:flex-none [&_.quiet-button]:inline-flex [&_.quiet-button]:items-center [&_.quiet-button]:gap-2`}
     >
       <div class="preview-review-toolbar flex items-center flex-wrap gap-2 absolute end-4 bottom-4 pointer-events-auto">
         <Show when={props.onOpenTicket}>

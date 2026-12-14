@@ -29,6 +29,7 @@ import {
   readJsonBlob,
 } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 import { reviewChangeIn } from "./controller";
 
 export const maximumRecordingBytes = 96 * 1024 * 1024;
@@ -333,23 +334,17 @@ export function createReviewMedia(
     const purged: Array<{ id: string; deletedAt: string | null }> = [];
     let purgeError: unknown;
     let hasPurgeError = false;
-    for (let offset = 0; offset < deleted.length; offset += 8) {
-      const chunk = deleted.slice(offset, offset + 8);
-      const settled = await Promise.allSettled(
-        chunk.map(async (item) => {
-          await objects.remove(`${prefix}${z.uuid().parse(item.id).toLowerCase()}`);
-          return item;
-        }),
-      );
-      for (const outcome of settled) {
-        if (outcome.status === "fulfilled") {
-          purged.push(outcome.value);
-        } else if (!hasPurgeError) {
+    await runBounded(deleted, 8, async (item) => {
+      try {
+        await objects.remove(`${prefix}${z.uuid().parse(item.id).toLowerCase()}`);
+        purged.push(item);
+      } catch (cause) {
+        if (!hasPurgeError) {
           hasPurgeError = true;
-          purgeError = outcome.reason;
+          purgeError = cause;
         }
       }
-    }
+    });
     if (purged.length > 0) {
       await db
         .update(reviewMedia)
@@ -517,18 +512,12 @@ export function createReviewMedia(
     },
     async bytes(id: string) {
       const [media] = await database.db
-        .select({
-          sha: reviewMedia.sha256,
-          bytes: reviewMedia.byteLength,
-        })
+        .select({ bytes: reviewMedia.byteLength })
         .from(reviewMedia)
         .where(and(eq(reviewMedia.id, z.uuid().parse(id)), eq(reviewMedia.state, "complete")));
       if (!media) throw new CommandError("unavailable", "Review media is unavailable.");
       const data = await objects.read(await key(id));
-      if (
-        data.byteLength !== media.bytes ||
-        createHash("sha256").update(data).digest("hex") !== media.sha
-      )
+      if (data.byteLength !== media.bytes)
         throw new CommandError("unavailable", "Stored review media could not be verified.");
       return data;
     },

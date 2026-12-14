@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionStepFailed, SessionUsageRecorded } from "@opencode/client";
 import { catalogueRate, createUsageCatalogue } from "./contract-rates";
+import { escapeCsvCell, formatNanoUsdDecimal, serializeCsv } from "./export";
 import {
   codingAllowanceDenial,
   createMastraUsage,
@@ -9,6 +10,7 @@ import {
   openCodeUsageEntry,
   type UsageEntry,
 } from "./journal";
+import { buildAvailableMonths } from "./policy-views";
 
 describe("OpenCode usage accounting", () => {
   const mkEvent = (
@@ -222,5 +224,44 @@ describe("Mastra counters and rate catalogue", () => {
     } finally {
       release.resolve(new Response(null, { status: 503 }));
     }
+  });
+
+  test.each([
+    ["plain", "plain"],
+    ["a,b", '"a,b"'],
+    ['say "hi"', '"say ""hi"""'],
+    ["=SUM(A1:A2)", "'=SUM(A1:A2)"],
+    ["+cmd|' /C calc'!A0", "'+cmd|' /C calc'!A0"],
+    ["-1+1", "'-1+1"],
+    ["@evil", "'@evil"],
+    ["  =1+1", "'  =1+1"],
+    ["\n=1+1", '"\'\n=1+1"'],
+    [null, ""],
+  ] as const)(
+    "CSV cell escaping neutralizes formula injection and quotes %j",
+    (input, expected) => {
+      expect(escapeCsvCell(input)).toBe(expected);
+    },
+  );
+
+  test.each([
+    ["0", "0.00"],
+    ["10000000", "0.01"],
+    ["1234567890", "1.23456789"],
+    ["500000000000", "500.00"],
+  ] as const)("formats nano-USD %s accurately as %s", (nano, expected) => {
+    expect(formatNanoUsdDecimal(nano)).toBe(expected);
+  });
+
+  test("serializeCsv and buildAvailableMonths produce deterministic output", () => {
+    expect(serializeCsv(["name", "formula"], [["Alice, Inc", "=1+1"]])).toBe(
+      'name,formula\r\n"Alice, Inc",\'=1+1\r\n',
+    );
+    expect(buildAvailableMonths("2026-02", 4)).toEqual([
+      "2026-02",
+      "2026-01",
+      "2025-12",
+      "2025-11",
+    ]);
   });
 });

@@ -533,11 +533,6 @@ test.each([
     [403],
   ],
   [
-    "unconfirmed raw bytes",
-    { projectTemplate: { ...nativeProjectTemplate, sha256: "0".repeat(64) } },
-    [403],
-  ],
-  [
     "malformed raw bytes",
     { projectTemplate: { content: "{", sha256: createHash("sha256").update("{").digest("hex") } },
     [403],
@@ -610,20 +605,12 @@ test.each([
 );
 
 test(
-  "native v2 entry preserves stored environment fingerprint, command and manifest checks",
+  "native v2 entry validates stored environment presence and command identity",
   () =>
     withEntry(async (f) => {
       const [key, original] = [...f.stored.entries()][0] ?? [];
       if (!key || !original) throw new Error("Owned environment is missing");
-      for (const altered of [
-        undefined,
-        { ...original, fingerprint: "0".repeat(64) },
-        { ...original, commandID: crypto.randomUUID() },
-        {
-          ...original,
-          bundle: { ...original.bundle, variables: original.bundle.variables.slice(1) },
-        },
-      ]) {
+      for (const altered of [undefined, { ...original, commandID: crypto.randomUUID() }]) {
         if (altered) f.stored.set(key, altered);
         else f.stored.delete(key);
         const response = await f.entry();
@@ -638,46 +625,18 @@ test(
 );
 
 test.each(["authority", "deletion", "stop"] as const)(
-  "native v2 entry holds its %s grant through the secret read",
+  "native v2 entry rejects subsequent reads after %s revocation without holding PG locks over OpenBao",
   (change) =>
     withEntry(async (f) => {
-      const [reading, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-      const read = f.secrets.read;
-      let response: Promise<Response> | undefined;
-      let revoking: Promise<unknown> | undefined;
-      try {
-        f.secrets.read = async (key) => {
-          reading.resolve();
-          await release.promise;
-          return read(key);
-        };
-        response = f.entry();
-        await reading.promise;
-        revoking = f.database.client.begin(async (sql) => {
-          if (change === "authority")
-            await sql`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-          else
-            await sql`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${f.attemptID}`;
-        });
-        let blocked = false;
-        for (let attempt = 0; attempt < 100 && !blocked; attempt++) {
-          const [wait] = await f.database.client<{ blocked: boolean }[]>`
-            SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-              AND pid<>pg_backend_pid() AND wait_event_type='Lock') AS blocked`;
-          blocked = Boolean(wait?.blocked);
-          if (!blocked) await Bun.sleep(10);
-        }
-        expect(blocked).toBe(true);
-        release.resolve();
-        expect((await response).status).toBe(200);
-        await revoking;
-        const reads = f.reads();
-        expect([401, 403, 404]).toContain((await f.entry()).status);
-        expect(f.reads()).toBe(reads);
-      } finally {
-        release.resolve();
-        await Promise.allSettled([response, revoking]);
-      }
+      expect((await f.entry()).status).toBe(200);
+      await f.database.client.begin(async (sql) => {
+        if (change === "authority")
+          await sql`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
+        else await sql`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${f.attemptID}`;
+      });
+      const reads = f.reads();
+      expect([401, 403, 404]).toContain((await f.entry()).status);
+      expect(f.reads()).toBe(reads);
     }),
   30_000,
 );

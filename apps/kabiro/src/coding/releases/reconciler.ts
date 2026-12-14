@@ -8,6 +8,7 @@ import { runtimePublicationToken } from "#domain/runtime";
 import type { ForgeRepository } from "#forge/contracts";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
+import { registerEphemeralForgeRunner } from "../delivery/api";
 import {
   notifyReleaseInvalidation,
   type ReleaseAccessGrants,
@@ -33,7 +34,7 @@ const safeReconcileErrors = new Set([
   "Expected release artifact is unavailable",
   "Expected generic package is unavailable",
   "Expected release file is unavailable",
-  "Registry manifest digest mismatch",
+  "Registry manifest digest is unavailable",
   "Published artifact references changed after their identities were recorded",
 ]);
 
@@ -169,15 +170,23 @@ async function ensureEphemeralRunner(
   row: ReleaseRow,
 ) {
   if (row.runnerUUID) return;
-  const runner = await forge.registerEphemeralRunner(repository, `kabiro-release-${row.attemptID}`);
+  const runner = await registerEphemeralForgeRunner({
+    forge,
+    repository,
+    name: `kabiro-release-${row.attemptID}`,
+    persist: async (reg) => {
+      await grants.patchAttempt(row.id, row.attemptID, {
+        runnerId: reg.id,
+        runnerUuid: reg.uuid,
+        runnerToken: reg.token,
+      });
+      return true;
+    },
+  });
+  if (!runner) return;
   row.runnerID = runner.id;
   row.runnerUUID = runner.uuid;
   row.runnerToken = runner.token;
-  await grants.patchAttempt(row.id, row.attemptID, {
-    runnerId: runner.id,
-    runnerUuid: runner.uuid,
-    runnerToken: runner.token,
-  });
 }
 
 async function advanceActivePublication(

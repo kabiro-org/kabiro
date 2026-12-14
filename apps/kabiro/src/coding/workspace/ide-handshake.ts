@@ -1,78 +1,32 @@
-import { APIRequestError } from "../../shared/api-client";
-import { CommandError } from "../../shared/command-error";
-
 type TimerAPI = {
   setTimeout: (callback: () => void, milliseconds: number) => ReturnType<typeof setTimeout>;
   clearTimeout: (id: ReturnType<typeof setTimeout>) => void;
 };
 
 export const WORKSPACE_SELECTION_RETRY_DELAYS_MS = [500, 1_500, 3_000, 5_000] as const;
-const PERSONAL_WORKSPACE_RETRY_DELAYS_MS = [3_000, 8_000, 15_000] as const;
-
-function waitWithAbort(ms: number, signal?: AbortSignal): Promise<boolean> {
-  if (signal?.aborted) return Promise.resolve(false);
-  return new Promise((resolve) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      resolve(false);
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve(true);
-    }, ms);
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
-function isNonTransientClientStatus(status: number): boolean {
-  return status >= 400 && status < 500 && status !== 408 && status !== 429;
-}
-
-function isNonTransientError(cause: unknown): boolean {
-  if (cause instanceof CommandError) {
-    return cause.status >= 400 && cause.status < 500;
-  }
-  if (cause instanceof APIRequestError) {
-    return isNonTransientClientStatus(cause.status);
-  }
-  if (cause && typeof cause === "object" && "status" in cause && typeof cause.status === "number") {
-    return isNonTransientClientStatus(cause.status);
-  }
-  return false;
-}
 
 /**
- * Runs a Personal Workspace start/wake request with bounded silent exponential backoff
- * so transient startup glitches self-heal without surfacing noisy Retry controls.
+ * Runs a Personal Workspace start/wake request once without manual client retry loops;
+ * transient startup errors settle silently while SSE live queries reflect state changes.
  */
 export async function retryPersonalWorkspaceStart(
   invoke: (signal?: AbortSignal) => Promise<{ workspaceId?: string | null | undefined }>,
   options?: {
     signal?: AbortSignal | undefined;
-    delaysMS?: readonly number[] | undefined;
     onWorkspaceID?: ((workspaceID: string) => void) | undefined;
   },
 ): Promise<string | undefined> {
   const signal = options?.signal;
-  const delays = options?.delaysMS ?? PERSONAL_WORKSPACE_RETRY_DELAYS_MS;
-  for (let attempt = 0; attempt <= delays.length; attempt++) {
+  if (signal?.aborted) return undefined;
+  try {
+    const res = await invoke(signal);
     if (signal?.aborted) return undefined;
-    try {
-      const res = await invoke(signal);
-      if (signal?.aborted) return undefined;
-      const workspaceID = res?.workspaceId ?? undefined;
-      if (workspaceID) options?.onWorkspaceID?.(workspaceID);
-      return workspaceID;
-    } catch (cause) {
-      if (isNonTransientError(cause) || signal?.aborted || attempt >= delays.length) {
-        return undefined;
-      }
-      const delay = delays[attempt] ?? 15_000;
-      const continued = await waitWithAbort(delay, signal);
-      if (!continued) return undefined;
-    }
+    const workspaceID = res?.workspaceId ?? undefined;
+    if (workspaceID) options?.onWorkspaceID?.(workspaceID);
+    return workspaceID;
+  } catch {
+    return undefined;
   }
-  return undefined;
 }
 
 export function scheduleWorkspaceSelectionHandshake(options: {

@@ -82,13 +82,10 @@ export default function RichDocumentEditor(props: RichDocumentSurfaceProps) {
       onKeyDown: (event, element) => props.onKeyDown(event, element),
       onSelection: (element) => props.onSelection(element),
       onBlock: setBlock,
+      onChooseAttachment: (imagesOnly) => attachments?.choose(imagesOnly),
     });
-    const element = root;
-    const choose = (event: Event) => attachments?.choose((event as CustomEvent).detail === "image");
-    element.addEventListener("kabiro-choose-attachment", choose);
     setEditor(instance);
     return () => {
-      element.removeEventListener("kabiro-choose-attachment", choose);
       instance.destroy();
     };
   });

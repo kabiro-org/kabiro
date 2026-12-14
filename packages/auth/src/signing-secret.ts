@@ -1,4 +1,4 @@
-export const developmentSigningSecret = "local-development-secret-change-before-production";
+const developmentSigningSecret = "local-development-secret-change-before-production";
 
 const loopbackHosts = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 

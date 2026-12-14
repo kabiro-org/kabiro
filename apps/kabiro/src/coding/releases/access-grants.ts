@@ -21,6 +21,7 @@ import { createTypedOpenBaoStore, type OpenBaoOptions } from "../../platform/sec
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
+import { teardownEphemeralRunnerResources } from "../delivery/api";
 
 const credential = z
   .object({ username: z.string(), password: z.string(), token: z.string().optional() })
@@ -315,8 +316,7 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   function pruneReleaseGrants(grants: ReleaseAccessGrantRecord[]): ReleaseAccessGrantRecord[] {
     const active = grants.filter((g) => g.state !== "revoked");
     const revokedExternal = grants.filter((g) => g.state === "revoked" && g.scope !== "publish");
-    const revokedPublish = grants.filter((g) => g.state === "revoked" && g.scope === "publish");
-    return [...active, ...revokedExternal.slice(-50), ...revokedPublish.slice(-20)];
+    return [...active, ...revokedExternal.slice(-10)];
   }
 
   async function mutateProjectGrants<T>(
@@ -508,11 +508,17 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
       (g) => g.releaseId === row.id && g.state !== "revoked",
     );
     for (const grant of grants) await revoke(row.projectID, grant.id);
-    if (row.runtimeAttemptID) await runtime.stop(row.runtimeAttemptID);
-    if (row.runnerID) {
-      const context = await project(row.projectID);
-      await forge.deleteRunner(context.repository, row.runnerID);
-    }
+    const runtimeAttemptID = row.runtimeAttemptID;
+    const runnerID = row.runnerID;
+    await teardownEphemeralRunnerResources({
+      stopRuntime: runtimeAttemptID ? () => runtime.stop(runtimeAttemptID) : undefined,
+      revokeRunner: runnerID
+        ? async () => {
+            const context = await project(row.projectID);
+            await forge.deleteRunner(context.repository, runnerID);
+          }
+        : undefined,
+    });
     await patchAttempt(row.id, row.attemptID, (_attempt, now) => ({
       cleanedAt: now,
       completedAt: now,

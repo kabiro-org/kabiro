@@ -1,6 +1,6 @@
 # Kabiro Starter
 
-This application uses TanStack Start for Solid 2, Node.js 24, Better Auth and PostgreSQL.
+This application uses TanStack Start for Solid 2, Node.js 26, Better Auth and PostgreSQL.
 Kabiro supplies the approved environment and starts the Web app in the native `work` container.
 The generated `.kabiro/actor-template.json` uses the installation's published, immutable
 Starter images for its selected Linux arm64 or amd64 Substrate workers. No Docker daemon,
@@ -59,21 +59,29 @@ Project image-preparation feature; publication never changes an existing Project
 
 ## Application and tests
 
+- `src/start.ts` creates the Start instance (`createStart`) with global request and function
+  middleware and registers typed server request context (`AppRequestContext`).
 - `src/routes/` contains Start's file-based routes. `__root.tsx` owns the streamed HTML document,
-  shared styles and page boundaries; `index.tsx` renders the session interface.
-  Add routes there and use TanStack Router's typed `Link`, navigation and search-parameter APIs.
+  shared styles, outer `<Loading>` boundary and in-place error recovery (with full reload on stale
+  deployment chunks); `index.tsx` preloads the session in its route `loader` (`Route.useLoaderData()`)
+  so `defaultPreload: "intent"` works out of the box. Use `beforeLoad` / `loader` for route data
+  and TanStack Router's typed `Link`, navigation and search-parameter APIs.
   Start generates `src/routeTree.gen.ts`; do not edit it manually.
 - `src/router.tsx` creates a fresh router per request. Kabiro's scoped Preview paths use
   request-local URL rewriting rather than a fixed deployment prefix.
 - `src/web.tsx` contains the session interface, rendered on the server and hydrated in the browser.
-  Server reads use async `createMemo`, `Loading` and `Errored`. Call Solid's `refresh` after a
-  successful write; retrying a failed read must not repeat that write. Signals hold local UI
-  and form-submission state, not copies of server data. Submission guards also block duplicate
-  events before Solid's batched updates reach the DOM.
-- `src/server-functions/session.ts` defines the typed read with Start's `createServerFn`.
-  Start's Solid 2 adapter uses Solid's native Server Function transport and serialization.
-  Validate inputs and check the caller's authority inside each new Server Function.
-  Reads can be reactive; writes must remain explicit event-driven calls.
+  Browser-only singletons use `createClientOnlyFn`; client calls to Server Functions use
+  `useServerFn`. Server reads compose route `loader` data with async `createMemo`, `Loading` and
+  `Errored` (reading `error()` as an accessor). Auth mutations use Solid 2 `action()` and
+  `createOptimistic()` with a synchronous re-entry guard, and reconcile via `refresh` so retrying a
+  failed read never repeats an auth write.
+- `src/server-functions/middleware.ts` defines reusable `createMiddleware({ type: "function" })`
+  helpers (`sessionMiddleware`, `requireAuthMiddleware`) and `safeError` (using Solid 2's
+  `markSafeError`) so intentional user errors survive production sanitization.
+- `src/server-functions/session.ts` defines `getSession` with `createServerFn`, composing
+  `sessionMiddleware` and Zod `.validator(...)`. Start's Solid 2 adapter uses Solid's native Server
+  Function transport and serialization. Validate inputs with Zod and check authority inside each
+  new Server Function. Reads can be reactive; writes must remain explicit event-driven calls.
 - Better Auth owns the `/api/auth/*` server route; `/health` checks PostgreSQL.
   `src/services.server.ts` keeps the database and authentication configuration server-only.
   Other application access belongs in Server Functions rather than separate JSON routes.

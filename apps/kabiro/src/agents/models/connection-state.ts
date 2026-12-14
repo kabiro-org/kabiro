@@ -57,10 +57,7 @@ export function modelProbeExplanation(
   return t(probeExplanationKeys[status]);
 }
 
-export type Catalogue = Extract<
-  Awaited<ReturnType<typeof getModelConnections>>,
-  { ok: true }
->["value"];
+export type Catalogue = Awaited<ReturnType<typeof getModelConnections>>;
 export type ModelRole = "planning" | "build";
 export type RoleSelection = {
   connectionID: string;

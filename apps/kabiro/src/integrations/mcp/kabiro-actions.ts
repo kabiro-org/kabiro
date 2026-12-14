@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { and, eq, sql as expression, gt, inArray, isNull } from "drizzle-orm";
+import { and, eq, sql as expression, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
-import { agentTurn, conversationEntry, epic, ticket } from "#db/schema";
+import { conversationEntry, epic, ticket } from "#db/schema";
 import { createPlanningTicketIn } from "#db/ticket-authoring";
 import type { AgentTurnRecord } from "../../agents/agent/turn-record";
 import { appendConversationEntry } from "../../agents/conversations/api";
@@ -225,21 +225,6 @@ export async function appendActionReceipt(
   });
 }
 
-async function assertTurnLive(db: DrizzleDB, turnID: string, ownerToken: string) {
-  const [live] = await db
-    .select({ id: agentTurn.id })
-    .from(agentTurn)
-    .where(
-      and(
-        eq(agentTurn.id, turnID),
-        eq(agentTurn.ownerToken, ownerToken),
-        gt(agentTurn.ownerExpiresAt, expression`clock_timestamp()`),
-        inArray(agentTurn.state, ["dispatching", "running"]),
-      ),
-    );
-  if (!live) throw new CommandError("forbidden", "Kabiro action ownership expired before commit.");
-}
-
 function createIdempotentChatAction<Input extends { key: string }, Outcome>(
   database: ReturnType<typeof createDatabase>,
   config: {
@@ -247,7 +232,6 @@ function createIdempotentChatAction<Input extends { key: string }, Outcome>(
     kind: string;
     forbiddenMessage: string;
     conflictMessage: string;
-    verifyLiveBeforeCommit?: boolean;
     execute(context: {
       db: ReturnType<typeof drizzleTransaction>;
       turn: AgentTurnRecord;
@@ -294,10 +278,6 @@ function createIdempotentChatAction<Input extends { key: string }, Outcome>(
         result: executed.outcome,
         citations: executed.citations,
       });
-      if (config.verifyLiveBeforeCommit !== false) {
-        signal.throwIfAborted();
-        await assertTurnLive(db, turnID, ownerToken);
-      }
     });
     if (!allowed || outcome === undefined)
       throw new CommandError("forbidden", "Kabiro action no longer owns this conversation.");
@@ -468,7 +448,6 @@ export function openKabiroViewCommand(database: ReturnType<typeof createDatabase
     kind: "open-view",
     forbiddenMessage: "Opening views requires an active personal Project chat.",
     conflictMessage: "This action key already requested a different view.",
-    verifyLiveBeforeCommit: false,
     async execute({ db, turn, input }) {
       if (input.target === "ticket") {
         if (!input.id) throw new CommandError("invalid", "Opening a Ticket requires its id.");

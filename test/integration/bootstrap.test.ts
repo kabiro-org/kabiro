@@ -29,8 +29,8 @@ describe("Bootstrap and native Bun host", () => {
           ]),
         );
         expect(await decodeKabiroResponse(forged)).toMatchObject({
-          ok: true,
-          value: { session: null },
+          ok: false,
+          status: 400,
         });
         expect(
           (await fetch(await kabiroFunctionRequest(owned.base, "getModelAvailability", []))).status,
@@ -80,9 +80,22 @@ describe("Bootstrap and native Bun host", () => {
         const headers = { accept: "text/html" };
         const response = await fetch(page, { headers });
         expect(response.status).toBe(200);
-        expect(response.headers.get("cache-control")).toBe("no-store");
+        expect(response.headers.get("cache-control")).toBe("no-store, no-transform");
+        expect(response.headers.get("x-accel-buffering")).toBe("no");
         expect(response.headers.get("x-content-type-options")).toBe("nosniff");
-        expect(await response.text()).toContain("Kabiro");
+        const html = await response.text();
+        expect(html).toContain("Kabiro");
+        expect(html).toContain('id="email"');
+        expect(html).not.toContain('role="alert"');
+        const cookie = await fixture.signIn();
+        const authedResponse = await fetch(page, { headers: { ...headers, cookie } });
+        expect(authedResponse.status).toBe(200);
+        expect(authedResponse.headers.get("cache-control")).toBe("no-store, no-transform");
+        expect(authedResponse.headers.get("x-accel-buffering")).toBe("no");
+        const authedHtml = await authedResponse.text();
+        expect(authedHtml).toContain("Kabiro");
+        expect(authedHtml).not.toContain('id="email"');
+        expect(authedHtml).not.toContain('role="alert"');
         const head = await fetch(page, { method: "HEAD", headers });
         expect(head.status).toBe(200);
         expect(await head.text()).toBe("");

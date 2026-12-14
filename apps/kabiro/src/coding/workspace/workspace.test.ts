@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
-import { APIRequestError } from "../../shared/api-client";
 import { CommandError } from "../../shared/command-error";
 import { deriveWorkspaceID } from "./client";
 import { developerIDEOrigin } from "./developer-ide-origin";
@@ -302,129 +301,47 @@ describe("workspace self-healing startup transitions", () => {
 
   test.each([
     {
-      name: "succeeds on first attempt",
-      failuresBeforeSuccess: 0,
-      abortOnCall: null,
+      name: "succeeds on single call and reports workspace ID",
+      shouldFail: false,
+      preAborted: false,
       expectedCalls: 1,
       expectedWorkspaceID: "ws-ready",
     },
     {
-      name: "recovers silently after two transient failures",
-      failuresBeforeSuccess: 2,
-      abortOnCall: null,
-      expectedCalls: 3,
-      expectedWorkspaceID: "ws-ready",
-    },
-    {
-      name: "stops quietly after bounded retries exhaust",
-      failuresBeforeSuccess: 10,
-      abortOnCall: null,
-      expectedCalls: 4,
+      name: "returns undefined on failure without manual client retry loops",
+      shouldFail: true,
+      preAborted: false,
+      expectedCalls: 1,
       expectedWorkspaceID: undefined,
     },
     {
-      name: "stops immediately when aborted",
-      failuresBeforeSuccess: 10,
-      abortOnCall: 1,
-      expectedCalls: 1,
+      name: "skips invocation when already aborted",
+      shouldFail: false,
+      preAborted: true,
+      expectedCalls: 0,
       expectedWorkspaceID: undefined,
     },
   ])(
     "retryPersonalWorkspaceStart: $name",
-    async ({ failuresBeforeSuccess, abortOnCall, expectedCalls, expectedWorkspaceID }) => {
+    async ({ shouldFail, preAborted, expectedCalls, expectedWorkspaceID }) => {
       let calls = 0;
       const discovered: string[] = [];
       const controller = new AbortController();
+      if (preAborted) controller.abort();
       const result = await retryPersonalWorkspaceStart(
         async () => {
           calls++;
-          if (abortOnCall === calls) controller.abort();
-          if (calls <= failuresBeforeSuccess) throw new Error("transient startup failure");
+          if (shouldFail) throw new CommandError("unavailable", "Substrate warming");
           return { workspaceId: "ws-ready" };
         },
         {
           signal: controller.signal,
-          delaysMS: [1, 1, 1],
           onWorkspaceID: (id) => discovered.push(id),
         },
       );
       expect(calls).toBe(expectedCalls);
       expect(result).toBe(expectedWorkspaceID);
       expect(discovered).toEqual(expectedWorkspaceID ? [expectedWorkspaceID] : []);
-    },
-  );
-
-  test.each([
-    {
-      name: "fails fast on 403 CommandError with 0 retries",
-      makeError: () => new CommandError("forbidden", "Developers only"),
-      failLimit: 10,
-      expectedCalls: 1,
-      expectedWorkspaceID: undefined,
-    },
-    {
-      name: "fails fast on 400 CommandError with 0 retries",
-      makeError: () => new CommandError("invalid", "Bad project ID"),
-      failLimit: 10,
-      expectedCalls: 1,
-      expectedWorkspaceID: undefined,
-    },
-    {
-      name: "fails fast on 401 APIRequestError with 0 retries",
-      makeError: () => new APIRequestError(401, "Session expired"),
-      failLimit: 10,
-      expectedCalls: 1,
-      expectedWorkspaceID: undefined,
-    },
-    {
-      name: "fails fast on 403 APIRequestError with 0 retries",
-      makeError: () => new APIRequestError(403, "Forbidden"),
-      failLimit: 10,
-      expectedCalls: 1,
-      expectedWorkspaceID: undefined,
-    },
-    {
-      name: "fails fast on 400 APIRequestError with 0 retries",
-      makeError: () => new APIRequestError(400, "Bad request"),
-      failLimit: 10,
-      expectedCalls: 1,
-      expectedWorkspaceID: undefined,
-    },
-    {
-      name: "retries 503 CommandError unavailable with backoff",
-      makeError: () => new CommandError("unavailable", "Substrate warming"),
-      failLimit: 2,
-      expectedCalls: 3,
-      expectedWorkspaceID: "ws-recovered",
-    },
-    {
-      name: "retries 503 APIRequestError with backoff",
-      makeError: () => new APIRequestError(503, "Service unavailable"),
-      failLimit: 2,
-      expectedCalls: 3,
-      expectedWorkspaceID: "ws-recovered",
-    },
-    {
-      name: "retries network TypeError with backoff",
-      makeError: () => new TypeError("Failed to fetch"),
-      failLimit: 2,
-      expectedCalls: 3,
-      expectedWorkspaceID: "ws-recovered",
-    },
-  ])(
-    "retryPersonalWorkspaceStart error classification: $name",
-    async ({ makeError, failLimit, expectedCalls, expectedWorkspaceID }) => {
-      let calls = 0;
-      const result = await retryPersonalWorkspaceStart(
-        async () => {
-          calls++;
-          if (calls <= failLimit) throw makeError();
-          return { workspaceId: "ws-recovered" };
-        },
-        { delaysMS: [1, 1, 1] },
-      );
-      expect(calls).toBe(expectedCalls);
-      expect(result).toBe(expectedWorkspaceID);
     },
   );
 });

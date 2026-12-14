@@ -1,14 +1,11 @@
-import { createSignal, For, Show, untrack } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import type { ProjectSetupFields, ProjectSetupView } from "#domain/project";
 import { t } from "../../app/i18n/client";
-import {
-  createChangeEffect,
-  createLiveQuery,
-  SYSTEM_SCOPE_PROJECT_ID,
-} from "../../app/realtime/reads";
+import { createLiveQuery, SYSTEM_SCOPE_PROJECT_ID } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import { plainErrorMessage } from "../../shared/command-error";
+import { createSettingsAction } from "../../shared/settings-action";
 import {
   checkSetupProject,
   createSetupProject,
@@ -16,7 +13,6 @@ import {
   resetSetupDraft,
   retrySetupProject,
 } from "../server-functions/platform";
-import { serverCall } from "../server-functions/result";
 import { SetupInspection, SetupReadiness } from "./inspection-panel";
 
 const slugifySetupName = (value: string) =>
@@ -34,8 +30,9 @@ const emptyFields = (): ProjectSetupFields => ({
 
 export function createProjectSetupInteraction(userID: string) {
   const [visible, setVisible] = createSignal(false);
-  const [pending, setPending] = createSignal(false);
-  const [error, setError] = createSignal("");
+  const mutation = createSettingsAction({
+    fallbackError: t("settingsCore.setupUnavailableDraftRetained"),
+  });
 
   const draftQuery = createLiveQuery<ProjectSetupView | null, string>({
     scope: () => (visible() ? userID : undefined),
@@ -45,103 +42,65 @@ export function createProjectSetupInteraction(userID: string) {
       resourceId: id,
     }),
     staleCacheKey: (id) => `setup:draft:${id}`,
-    fetch: (_id, signal) => serverCall(getSetupDraft({ data: [], ...(signal ? { signal } : {}) })),
+    fetch: (_id, signal) => getSetupDraft({ data: [], ...(signal ? { signal } : {}) }),
     fallbackError: "",
   });
   const draft = () => draftQuery.data() ?? undefined;
   const loaded = () => draftQuery.data() !== undefined || !draftQuery.loading();
 
-  async function action(work: () => Promise<ProjectSetupView | null>) {
-    if (pending()) return false;
-    setPending(true);
-    setError("");
-    try {
-      draftQuery.mutate(await work());
-      return true;
-    } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("settingsCore.setupUnavailableDraftRetained"),
-      );
-      return false;
-    } finally {
-      setPending(false);
-    }
+  async function runAction(work: () => Promise<ProjectSetupView | null>) {
+    const result = await mutation.run(async () => {
+      const next = await work();
+      if (!mutation.disposed()) draftQuery.mutate(next);
+    });
+    return result.ok;
   }
-
-  // Fallback poll while in-flight in case SSE reconnects across a transition.
-  createChangeEffect(
-    () => [visible(), draft()?.id, draft()?.state] as const,
-    ([shown, setupID, state]) => {
-      if (!shown || !setupID || (state !== "creating" && state !== "checking")) return;
-      let disposed = false;
-      let timer: ReturnType<typeof setTimeout>;
-      const observe = async () => {
-        try {
-          if (!untrack(pending) && untrack(draft)?.id === setupID) await draftQuery.reload();
-        } finally {
-          if (!disposed && untrack(draft)?.id === setupID)
-            timer = setTimeout(() => void observe(), 3_000);
-        }
-      };
-      timer = setTimeout(() => void observe(), 3_000);
-      return () => {
-        disposed = true;
-        clearTimeout(timer);
-      };
-    },
-  );
 
   return {
     draft,
     loaded,
     visible,
-    pending,
-    error,
-    setError,
+    pending: mutation.busy,
+    error: mutation.error,
+    setError: mutation.setError,
     show: setVisible,
     async open() {
       setVisible(true);
-      if (pending()) return;
-      setError("");
+      if (mutation.busy()) return;
+      mutation.clearError();
       await draftQuery.reload();
     },
     async create(fields: ProjectSetupFields, token: string | undefined, commandID: string) {
-      return action(() =>
-        serverCall(
-          createSetupProject({
-            data: [
-              {
-                commandID,
-                name: fields.name,
-                slug: fields.slug,
-                kind: fields.kind,
-                ...(fields.kind === "import" ? { sourceURL: fields.sourceURL } : {}),
-                ...(fields.kind === "import" && token ? { importToken: token } : {}),
-              },
-            ],
-          }),
-        ),
+      return runAction(() =>
+        createSetupProject({
+          data: [
+            {
+              commandID,
+              name: fields.name,
+              slug: fields.slug,
+              kind: fields.kind,
+              ...(fields.kind === "import" ? { sourceURL: fields.sourceURL } : {}),
+              ...(fields.kind === "import" && token ? { importToken: token } : {}),
+            },
+          ],
+        }),
       );
     },
     async check(token?: string) {
       const value = draft();
       if (!value) return;
-      await action(() =>
-        serverCall(
-          value.state === "failed"
-            ? retrySetupProject({
-                data: [{ id: value.id, ...(token ? { importToken: token } : {}) }],
-              })
-            : checkSetupProject({ data: [value.id] }),
-        ),
+      await runAction(() =>
+        value.state === "failed"
+          ? retrySetupProject({
+              data: [{ id: value.id, ...(token ? { importToken: token } : {}) }],
+            })
+          : checkSetupProject({ data: [value.id] }),
       );
     },
     async reset() {
       const value = draft();
       if (!value) return;
-      await action(() => serverCall(resetSetupDraft({ data: [value.id] })));
+      await runAction(() => resetSetupDraft({ data: [value.id] }));
     },
   };
 }

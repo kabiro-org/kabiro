@@ -1,18 +1,49 @@
 import type { JSX } from "@solidjs/web";
-import { createRootRoute, HeadContent, Outlet, Scripts } from "@tanstack/solid-router";
+import {
+  createRootRoute,
+  type ErrorComponentProps,
+  HeadContent,
+  Outlet,
+  Scripts,
+  useRouter,
+} from "@tanstack/solid-router";
+import { Loading } from "solid-js";
 import "@fontsource-variable/inter/wght.css";
 import "@fontsource/sansita/latin-400-italic.css";
 import "@fontsource/ibm-plex-mono/latin-400.css";
 import "@fontsource/ibm-plex-mono/latin-500.css";
-import { Kabiro } from "../app/desktop/kabiro-entry";
+import { Kabiro, OpeningFallback } from "../app/desktop/kabiro-entry";
 import { PREPAINT_LOCALE_SCRIPT } from "../app/i18n/client";
-import { KabiroNavigationProvider } from "../app/navigation/router";
 import { PREPAINT_THEME_SCRIPT } from "../app/ui/theme";
+import { getBootstrap } from "../platform/server-functions/platform";
 import "../app/styles/tokens.css";
 import "../app/styles/style.css";
 
+function RootComponent() {
+  return (
+    <>
+      <Kabiro />
+      <Outlet />
+    </>
+  );
+}
+
+function RootErrorComponent(props: ErrorComponentProps) {
+  const router = useRouter();
+  return (
+    <OpeningFallback
+      cause={() => props.error}
+      retry={() => {
+        props.reset?.();
+        void router.invalidate();
+      }}
+    />
+  );
+}
+
 export const Route = createRootRoute({
-  ssr: false,
+  loader: () => getBootstrap({ data: [] }),
+  staleTime: 30_000,
   head: () => ({
     meta: [
       { charSet: "utf-8" },
@@ -22,14 +53,9 @@ export const Route = createRootRoute({
     ],
     links: [{ rel: "icon", href: "/favicon.svg", type: "image/svg+xml" }],
   }),
-  component: () => (
-    <>
-      <KabiroNavigationProvider>
-        <Kabiro />
-      </KabiroNavigationProvider>
-      <Outlet />
-    </>
-  ),
+  component: RootComponent,
+  pendingComponent: () => <OpeningFallback />,
+  errorComponent: RootErrorComponent,
   shellComponent: Document,
 });
 
@@ -45,7 +71,7 @@ function Document(props: { children: JSX.Element }) {
         <script innerHTML={PREPAINT_THEME_SCRIPT} />
       </head>
       <body>
-        {props.children}
+        <Loading fallback={<OpeningFallback />}>{props.children}</Loading>
         <Scripts />
       </body>
     </html>

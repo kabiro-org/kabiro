@@ -16,28 +16,25 @@ import { createSetupInspection } from "../../apps/kabiro/src/platform/setup/insp
 import { createSetupReadiness } from "../../apps/kabiro/src/platform/setup/readiness";
 import { createSetupService } from "../../apps/kabiro/src/platform/setup/service";
 import { starterFiles } from "../../apps/kabiro/src/platform/setup/starter";
-import { seedProjectGraph, withOwnedResource } from "../fixtures/integration-helpers";
-import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
+import {
+  seedProjectGraph,
+  type TestDb,
+  type TestHost,
+  uid,
+  withTestDb,
+} from "../fixtures/integration-helpers";
+import { eventually } from "../fixtures/kabiro-process";
 import { controlledStarterInput, installControlledStarterCatalog } from "../fixtures/starter";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/substrate";
 
-const uid = () => crypto.randomUUID();
-type Host = Awaited<ReturnType<typeof kabiroProcess>>;
-type Db = ReturnType<Host["connect"]>;
+type Host = TestHost;
+type Db = TestDb;
 type SetupOpts = Parameters<typeof createProjectSetupController>[0];
 type InspectionOpts = Parameters<typeof createSetupInspection>[0];
 type Coordinator = ReturnType<typeof createSetupReadiness>;
 
-async function withDb<T>(run: (db: Db, host: Host) => Promise<T>, maxConnections?: number) {
-  return withOwnedResource(kabiroProcess, async (host) => {
-    const db = host.connect(maxConnections);
-    try {
-      return await run(db, host);
-    } finally {
-      await db.client.end({ timeout: 2 });
-    }
-  });
-}
+const withDb = <T>(run: (db: Db, host: Host) => Promise<T>, maxConnections?: number) =>
+  withTestDb(run, { ...(maxConnections !== undefined ? { maxConnections } : {}), endTimeout: 2 });
 
 async function seedUsers(
   db: Db,
@@ -598,7 +595,7 @@ describe("project setup inspection", () => {
         await ctrl.stop(pid, mgr, revID);
 
         const now = new Date().toISOString();
-        await db.client`UPDATE kabiro.project SET setup_state=jsonb_set(setup_state,'{inspections}',COALESCE(setup_state->'inspections','[]'::jsonb) || ${JSON.stringify([{ id: uid(), projectId: pid, sourceCommit: head, state: "inspecting", output: null, failure: null, modelId: null, connectionId: null, connectionVersion: null, parentId: null, answers: { port: "4321" }, createdBy: mgr, createdAt: now, updatedAt: now, completedAt: null }])}::jsonb) WHERE id=${pid}`;
+        await db.client`UPDATE kabiro.project SET setup_state=jsonb_set(setup_state,'{inspection}',${JSON.stringify({ id: uid(), projectId: pid, sourceCommit: head, state: "inspecting", output: null, failure: null, modelId: null, connectionId: null, connectionVersion: null, parentId: null, answers: { port: "4321" }, createdBy: mgr, createdAt: now, updatedAt: now, completedAt: null })}::jsonb) WHERE id=${pid}`;
         await ctrl.recover();
         expect((await ctrl.view(pid, mgr))?.state).toBe("failed");
       } finally {

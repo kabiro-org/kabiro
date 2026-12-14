@@ -8,7 +8,6 @@ import {
   removeRepositoryMirror,
   syncRepositoryMirrors,
 } from "../../platform/server-functions/integrations";
-import { serverCall } from "../../platform/server-functions/result";
 import { createSettingsAction, readableSettingsError } from "../../shared/settings-action";
 import { MirrorAddForm, MirrorTargetCard } from "./mirror-form";
 import { clearMirrorToken, emptyMirrorDraft, type MirrorDraftState } from "./mirror-state";
@@ -29,7 +28,7 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
     readSource: () => null,
     staleCacheKey: (projectID) => `mirrors:project:${projectID}`,
     fetch: (projectID, signal) =>
-      serverCall(getRepositoryMirrors({ data: [projectID], ...(signal ? { signal } : {}) })),
+      getRepositoryMirrors({ data: [projectID], ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsOps.mirrorStatusUnavailable"),
     formatError: (cause) => readableSettingsError(cause, t("settingsOps.mirrorStatusUnavailable")),
     onSuccess: (current) => {
@@ -105,20 +104,18 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
     void runCommand(
       "adding",
       () =>
-        serverCall(
-          createRepositoryMirror({
-            data: [
-              props.projectID,
-              {
-                commandID: crypto.randomUUID(),
-                targetURL: current.target,
-                username: current.username,
-                token: current.token,
-                confirmOverwrite: true,
-              },
-            ],
-          }),
-        ),
+        createRepositoryMirror({
+          data: [
+            props.projectID,
+            {
+              commandID: crypto.randomUUID(),
+              targetURL: current.target,
+              username: current.username,
+              token: current.token,
+              confirmOverwrite: true,
+            },
+          ],
+        }),
       t("settingsOps.mirrorConfiguredNotice"),
       () => {
         setDraft(emptyMirrorDraft(false));
@@ -131,18 +128,16 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
     return runCommand(
       "removing",
       () =>
-        serverCall(
-          removeRepositoryMirror({
-            data: [
-              props.projectID,
-              {
-                commandID: crypto.randomUUID(),
-                remoteName: mirror.remoteName,
-                targetURL: mirror.targetURL,
-              },
-            ],
-          }),
-        ),
+        removeRepositoryMirror({
+          data: [
+            props.projectID,
+            {
+              commandID: crypto.randomUUID(),
+              remoteName: mirror.remoteName,
+              targetURL: mirror.targetURL,
+            },
+          ],
+        }),
       t("settingsOps.mirrorRemovedNotice"),
       undefined,
       mirror.remoteName,
@@ -187,11 +182,9 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
               void runCommand(
                 "syncing",
                 () =>
-                  serverCall(
-                    syncRepositoryMirrors({
-                      data: [props.projectID, { commandID: crypto.randomUUID() }],
-                    }),
-                  ),
+                  syncRepositoryMirrors({
+                    data: [props.projectID, { commandID: crypto.randomUUID() }],
+                  }),
                 t("settingsOps.mirrorSyncedNotice"),
               )
             }
@@ -223,15 +216,15 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
               fallback={<p>{t("settingsOps.mirrorNoneConfigured")}</p>}
             >
               <div class="repository-mirror-list grid gap-3 min-w-0">
-                <For each={current().mirrors}>
+                <For each={current().mirrors} keyed={(mirror) => mirror.remoteName}>
                   {(mirror) => (
                     <MirrorTargetCard
-                      mirror={mirror}
-                      confirming={confirmingRemote() === mirror.remoteName}
+                      mirror={mirror()}
+                      confirming={confirmingRemote() === mirror().remoteName}
                       busy={busy()}
-                      onStartRemove={() => setConfirmingRemote(mirror.remoteName)}
+                      onStartRemove={() => setConfirmingRemote(mirror().remoteName)}
                       onCancelRemove={() => setConfirmingRemote(undefined)}
-                      onConfirmRemove={() => void remove(mirror)}
+                      onConfirmRemove={() => void remove(mirror())}
                     />
                   )}
                 </For>

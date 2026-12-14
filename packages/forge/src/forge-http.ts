@@ -24,7 +24,6 @@ export const posInt = z.int().positive();
 export const nonNegInt = z.int().nonnegative();
 export const nonEmpty = z.string().min(1);
 export const ownerLoginSchema = z.looseObject({ login: nonEmpty });
-export const permissionSchema = z.looseObject({ permission: z.string() });
 export const RESTRICTED_ACCOUNT_PATCH = {
   admin: false,
   restricted: true,
@@ -59,7 +58,6 @@ export async function ensureBranchProtection<T>(options: {
   read: (endpoint: string) => Promise<unknown | null>;
   write: (method: "POST" | "PATCH", path: string) => Promise<unknown>;
   updateExisting: boolean;
-  verifyReadback?: boolean;
   confirm: (value: unknown) => T;
   ambiguousMessage?: string;
 }): Promise<T> {
@@ -77,14 +75,7 @@ export async function ensureBranchProtection<T>(options: {
   } catch (error) {
     writeError = error;
   }
-  if (writeError === undefined) {
-    return options.confirm(options.verifyReadback ? await options.read(endpoint) : written);
-  }
-  if (options.verifyReadback) {
-    const observed = await options.read(endpoint);
-    if (observed === null) throw writeError;
-    return options.confirm(observed);
-  }
+  if (writeError === undefined) return options.confirm(written);
   try {
     const observed = await options.read(endpoint);
     if (observed !== null) return options.confirm(observed);

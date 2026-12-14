@@ -22,7 +22,7 @@ const reservedKeys = new Set(["timestamp", "level", "event", "cause"]);
 const sensitiveKeyPattern =
   /^(?:authorization|cookie|set[-_]?cookie|x[-_]?api[-_]?key|api[-_]?key|password|secret|token|signature|kabiro[-_]?grant)$/i;
 
-export type LogLevel = "info" | "warn" | "error";
+type LogLevel = "info" | "warn" | "error";
 
 export type LogContext = {
   requestId?: string | null | undefined;

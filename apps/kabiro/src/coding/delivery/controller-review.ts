@@ -46,21 +46,6 @@ import {
 
 type ApprovalTx = ReturnType<typeof drizzleTransaction>;
 
-export const MAX_DELIVERY_APPROVALS = 10;
-
-export function appendDeliveryApproval(
-  existing: readonly DeliveryApprovalRecord[],
-  record: DeliveryApprovalRecord,
-  pinnedApprovalId?: string | null,
-): DeliveryApprovalRecord[] {
-  const combined = [...existing, record];
-  if (combined.length <= MAX_DELIVERY_APPROVALS) return combined;
-  const tail = combined.slice(-MAX_DELIVERY_APPROVALS);
-  if (!pinnedApprovalId || tail.some((item) => item.id === pinnedApprovalId)) return tail;
-  const pinned = combined.find((item) => item.id === pinnedApprovalId);
-  return pinned ? [pinned, ...combined.slice(-(MAX_DELIVERY_APPROVALS - 1))] : tail;
-}
-
 function eligibleReviewPredicate(sql: Database["client"] | DatabaseTransaction) {
   return sql`(
     review.state = 'passed'
@@ -520,7 +505,7 @@ export async function approveDelivery(
       const [lockedRow] = await tx
         .select({
           id: lockedChange.id,
-          deliveryApprovals: lockedChange.deliveryApprovals,
+          deliveryApproval: lockedChange.deliveryApproval,
           merge: query<{
             state?: string;
             approvalId?: string;
@@ -535,29 +520,24 @@ export async function approveDelivery(
         commitSHA,
         baseSHA: change.baseSHA,
       });
-      const currentApprovals = lockedRow?.deliveryApprovals ?? [];
-      const existingApproval = currentApprovals.find(
-        (a) =>
-          a.verificationId === verification.id &&
-          a.candidateReviewId === verification.reviewID &&
-          a.approvedBy === userID,
-      );
+      const currentApproval = lockedRow?.deliveryApproval ?? null;
+      const existingApproval =
+        currentApproval &&
+        currentApproval.verificationId === verification.id &&
+        currentApproval.candidateReviewId === verification.reviewID &&
+        currentApproval.approvedBy === userID
+          ? currentApproval
+          : null;
       const effectiveApprovalID = existingApproval?.id ?? approvalID;
       const currentMerge = lockedRow?.merge ?? null;
-      const nextApprovals = existingApproval
-        ? currentApprovals
-        : appendDeliveryApproval(
-            currentApprovals,
-            {
-              id: approvalID,
-              verificationId: verification.id,
-              commitSha: verification.commitSHA,
-              approvedBy: userID,
-              approvedAt: new Date().toISOString(),
-              candidateReviewId: verification.reviewID,
-            },
-            currentMerge?.approvalId,
-          );
+      const nextApproval: DeliveryApprovalRecord = existingApproval ?? {
+        id: approvalID,
+        verificationId: verification.id,
+        commitSha: verification.commitSHA,
+        approvedBy: userID,
+        approvedAt: new Date().toISOString(),
+        candidateReviewId: verification.reviewID,
+      };
       const shouldCreateMerge =
         !currentMerge ||
         (currentMerge.state === "failed" && currentMerge.approvalId !== effectiveApprovalID);
@@ -567,7 +547,7 @@ export async function approveDelivery(
           state: "delivering",
           failure: null,
           version: query`${changeTable.version}+1`,
-          ...(existingApproval ? {} : { deliveryApprovals: nextApprovals }),
+          ...(existingApproval ? {} : { deliveryApproval: nextApproval }),
           ...(shouldCreateMerge
             ? {
                 meta: query`${changeTable.meta} || jsonb_build_object(

@@ -7,20 +7,22 @@ const root = resolve(import.meta.dir, "../..");
 const sourceExtension = /\.[cm]?tsx?$/;
 const testModule = /\.(?:test|spec)\.[cm]?tsx?$/;
 const domain = /^packages\/domain\/src\//;
-const product = /^(?:apps\/kabiro\/src\/|packages\/[^/]+\/src\/)/;
+const product = /^(?:apps\/kabiro\/src\/|packages\/[^/]+\/src\/|templates\/starter-app\/src\/)/;
 const browserEntry =
-  /^apps\/kabiro\/src\/(?:.*\.tsx$|(?:app\/(?:desktop|ui|navigation)|shared)\/|[^/]+\/[^/]+\/(?:contracts|client)\.[cm]?ts$)/;
+  /^(?:apps\/kabiro\/src\/(?:.*\.tsx$|(?:app\/(?:desktop|ui|navigation)|shared)\/|[^/]+\/[^/]+\/(?:contracts|client)\.[cm]?ts$)|templates\/starter-app\/src\/(?:.*\.tsx$|base\.ts$))/;
 const domainLibraries = new Set(["zod", "diff", "node:crypto", "node:path"]);
 const nodeLibraries = new Set(builtinModules.map((name) => name.replace(/^node:/, "")));
 const browserServerLibraries =
-  /^(?:postgres(?:\/|$)|drizzle-orm(?:\/|$)|@(?:ai-sdk|mastra|opencode)\/|@modelcontextprotocol\/(?:server|client)(?:\/|$)|@napi-rs\/canvas(?:\/|$)|mammoth(?:\/|$)|pdfjs-dist(?:\/|$)|@tanstack\/solid-start\/server(?:\/|$)|bun$)/;
+  /^(?:postgres(?:\/|$)|drizzle-orm(?:\/|$)|@(?:ai-sdk|mastra|opencode)\/|@modelcontextprotocol\/(?:server|client)(?:\/|$)|@napi-rs\/canvas(?:\/|$)|mammoth(?:\/|$)|pdfjs-dist(?:\/|$)|@tanstack\/solid-start\/server(?:-entry)?(?:\/|$)|@solidjs\/web\/server-functions\/server(?:\/|$)|bun$)/;
 // Feature directories also contain public contracts, validators and browser helpers.
 // Classify implementation owners, not entire features. Their other helpers are
 // checked through the resolved graph, including type-only edges.
 const serverImplementation =
-  /^(?:packages\/(?:db|auth|forge|runtime-kubernetes)\/|apps\/kabiro\/src\/(?:platform\/(?:secrets|storage|installation|server)\/|(?:server|start-server)(?:\.|$)|platform\/server-functions\/(?:context|entry|endpoint)(?:\.|$)|[^/]+\/[^/]+\/(?:(?:[^/]*-)?(?:controller|service|store|secrets|openbao|native|integration|hub|routes)|(?:controller|hub)-[^/]+)(?:\.|\/|$)))/;
+  /^(?:packages\/(?:db|auth|forge|runtime-kubernetes)\/|apps\/kabiro\/src\/(?:platform\/(?:secrets|storage|installation|server)\/|(?:server|start-server)(?:\.|$)|platform\/server-functions\/(?:context|entry|endpoint)(?:\.|$)|[^/]+\/[^/]+\/(?:(?:[^/]*-)?(?:controller|service|store|secrets|openbao|native|integration|hub|routes)|(?:controller|hub)-[^/]+)(?:\.|\/|$))|templates\/starter-app\/src\/(?:(?:services\.server|auth|server|dev|otel)\.[cm]?ts$|db\/))/;
 const serverRoute = /^apps\/kabiro\/src\/routes\/(?:api|editor|health|hooks|internal|runtime)\//;
 const generatedRouteTree = "apps/kabiro/src/routeTree.gen.ts";
+const starterServerRoute = /^templates\/starter-app\/src\/routes\/(?:health\.[cm]?ts$|api\/)/;
+const starterGeneratedRouteTree = "templates/starter-app/src/routeTree.gen.ts";
 
 function sourcePath(path: string, repositoryRoot = root) {
   return relative(repositoryRoot, resolve(repositoryRoot, path)).split(sep).join("/");
@@ -49,7 +51,11 @@ type Options = {
 };
 
 function serverFunctionModule(file: string, syntax: ts.SourceFile) {
-  if (!file.startsWith("apps/kabiro/src/platform/server-functions/")) return false;
+  if (
+    !file.startsWith("apps/kabiro/src/platform/server-functions/") &&
+    !file.startsWith("templates/starter-app/src/server-functions/")
+  )
+    return false;
   const factories = new Set<string>();
   for (const statement of syntax.statements) {
     if (
@@ -305,6 +311,7 @@ const publicFeatureEntries = new Set([
   "platform/storage/objects",
   "platform/server-functions/result",
   "platform/server-functions/shared-reads",
+  "app/ui/icon-glyphs",
   "app/ui/theme",
   "app/ui/wait-elapsed",
 ]);
@@ -405,7 +412,7 @@ function featureViolations(graph: ReadonlyMap<string, Module>) {
 // execution. Exempt only schema-to-schema edges so a schema importing feature code
 // still participates. TanStack's generated registration points back at router types;
 // it is not an authored dependency direction and is still inspected for boundary violations.
-const generatedCycleModules = new Set([generatedRouteTree]);
+const generatedCycleModules = new Set([generatedRouteTree, starterGeneratedRouteTree]);
 function cycleEdge(from: string, to: string) {
   return (
     product.test(from) &&
@@ -578,6 +585,7 @@ export function analyzeArchitecture(sources: ReadonlyMap<string, string>, option
     moduleResolution: ts.ModuleResolutionKind.Bundler,
     module: ts.ModuleKind.ESNext,
     ...options.compilerOptions,
+    allowImportingTsExtensions: options.compilerOptions?.allowImportingTsExtensions ?? true,
   };
   const cache = ts.createModuleResolutionCache(repositoryRoot, (path) => path, compilerOptions);
   const graph = new Map<string, Module>();
@@ -667,6 +675,15 @@ export function analyzeArchitecture(sources: ReadonlyMap<string, string>, option
       for (const edge of module.edges) {
         const location = `${file}:${edge.line}`;
         const chain = [...trail, location];
+        // Starter's shared proxy helper accepts Node's IncomingHttpHeaders only as
+        // an erased type so dev.ts/server.ts and SSR base.ts share one parser.
+        if (
+          boundary === "browser" &&
+          file === "templates/starter-app/src/proxy.ts" &&
+          edge.typeOnly &&
+          edge.name === "node:http"
+        )
+          continue;
         if (forbidden(edge, boundary)) {
           errors.push(
             `${location}: Kabiro ${boundary} boundary ${
@@ -685,9 +702,13 @@ export function analyzeArchitecture(sources: ReadonlyMap<string, string>, option
         // Authored imports and all other type edges remain checked.
         if (
           boundary === "browser" &&
-          file === generatedRouteTree &&
           target &&
-          (serverRoute.test(target) || (edge.typeOnly && target === "apps/kabiro/src/start.ts"))
+          ((file === generatedRouteTree &&
+            (serverRoute.test(target) ||
+              (edge.typeOnly && target === "apps/kabiro/src/start.ts"))) ||
+            (file === starterGeneratedRouteTree &&
+              (starterServerRoute.test(target) ||
+                (edge.typeOnly && target === "templates/starter-app/src/start.ts"))))
         )
           continue;
         if (target && graph.has(target) && !paths.has(target)) {
@@ -718,7 +739,7 @@ export function architectureViolations(path: string, source: string) {
 
 if (import.meta.main) {
   const sources = new Map<string, string>();
-  for (const base of ["packages", "apps/kabiro/src", "scripts"])
+  for (const base of ["packages", "apps/kabiro/src", "scripts", "templates/starter-app/src"])
     for await (const path of new Bun.Glob("**/*.{ts,tsx,mts,cts,json}").scan(resolve(root, base))) {
       if (/(?:^|\/)(?:node_modules|dist)\//.test(path)) continue;
       const file = `${base}/${path}`;

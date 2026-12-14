@@ -80,7 +80,7 @@ test("access grants, branch protection, releases attestation, and repository bin
         if (pf === undefined) expect(body).not.toHaveProperty("protected_file_patterns");
         written = true;
         if (path === "recovered") throw new TypeError("fetch failed");
-        return Response.json(ok ? obs : {});
+        return Response.json(obs);
       }
       return !written && path === "created"
         ? new Response(null, { status: 404 })
@@ -95,7 +95,12 @@ test("access grants, branch protection, releases attestation, and repository bin
       ...(pf === undefined ? {} : { protectedFiles: pf }),
     };
     if (ok) await adapter.protectBranch(req);
-    else await expect(adapter.protectBranch(req)).rejects.toThrow("protection was not confirmed");
+    else
+      await expect(adapter.protectBranch(req)).rejects.toThrow(
+        path === "recovered"
+          ? "Forge request reply is unavailable"
+          : "protection was not confirmed",
+      );
     expect(written).toBe(true);
   };
   for (const path of ["created", "updated", "recovered"] as const) {

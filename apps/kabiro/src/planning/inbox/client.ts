@@ -1,8 +1,7 @@
-import { createEffect, createMemo, createSignal, untrack } from "solid-js";
+import { createMemo, createSignal, onSettled, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createLiveQuery } from "../../app/realtime/reads";
 import { getInbox, markInboxItem } from "../../platform/server-functions/planning";
-import { serverCall } from "../../platform/server-functions/result";
 import { APIRequestError } from "../../shared/api-client";
 import { genericFailure } from "../../shared/command-error";
 import type { InboxItem, InboxView } from "./contracts";
@@ -40,7 +39,7 @@ export function createInboxClient() {
     scope: () => "inbox",
     staleCacheKey: () => "inbox:main",
     readSource: () => "inbox",
-    fetch: (_scope, signal) => serverCall(getInbox({ data: [], ...(signal ? { signal } : {}) })),
+    fetch: (_scope, signal) => getInbox({ data: [], ...(signal ? { signal } : {}) }),
     fallbackError: REFRESH_ERROR,
     formatError: (cause) => failureMessage(cause, REFRESH_ERROR),
     onSuccess: () => setActionError(""),
@@ -80,9 +79,7 @@ export function createInboxClient() {
     inbox.reset();
     let succeeded = false;
     try {
-      await serverCall(
-        markInboxItem({ data: [{ itemId: item.id, eventId: item.eventId, action }] }),
-      );
+      await markInboxItem({ data: [{ itemId: item.id, eventId: item.eventId, action }] });
       succeeded = true;
       const base = !disposed ? untrack(inbox.data) : undefined;
       if (base) {
@@ -101,19 +98,16 @@ export function createInboxClient() {
       if (succeeded && !disposed && !busy()) void inbox.reload();
     }
   }
-  createEffect(
-    () => true,
-    () => {
-      const wake = () => {
-        if (!document.hidden && !busy()) void inbox.reload();
-      };
-      window.addEventListener("kabiro-review-changed", wake);
-      return () => {
-        disposed = true;
-        window.removeEventListener("kabiro-review-changed", wake);
-      };
-    },
-  );
+  onSettled(() => {
+    const wake = () => {
+      if (!document.hidden && !busy()) void inbox.reload();
+    };
+    window.addEventListener("kabiro-review-changed", wake);
+    return () => {
+      disposed = true;
+      window.removeEventListener("kabiro-review-changed", wake);
+    };
+  });
   return { view, loading: inbox.loading, busy, pendingActions, error, refresh, mark };
 }
 

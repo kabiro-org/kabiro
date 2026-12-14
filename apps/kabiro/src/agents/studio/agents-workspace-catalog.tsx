@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Repeat, Show } from "solid-js";
 import {
   type ProjectAgentView,
   type RepoAgentSummary,
@@ -244,17 +244,11 @@ export function AgentsCatalogHome(props: {
 
         <Show when={props.entries.length > 0 && props.entries.length < 4}>
           <section class="grid gap-3.5 px-5 py-6">
-            <div class="flex flex-wrap items-center justify-between gap-3">
-              <div class="grid min-w-0 gap-0.5">
-                <h3 class="m-0 font-sans text-xs font-semibold text-ink">
-                  {t("desktop.agentsSparseTitle")}
-                </h3>
-                <p class="m-0 text-xs text-ink-muted">{t("desktop.agentsSparseSubtitle")}</p>
-              </div>
-              <Button variant="quiet" size="sm" onClick={props.onOpenCreate}>
-                <Icon name="plus" />
-                <span>{t("desktop.agentsNewAgent")}</span>
-              </Button>
+            <div class="grid min-w-0 gap-0.5">
+              <h3 class="m-0 font-sans text-xs font-semibold text-ink">
+                {t("desktop.agentsSparseTitle")}
+              </h3>
+              <p class="m-0 text-xs text-ink-muted">{t("desktop.agentsSparseSubtitle")}</p>
             </div>
 
             <Show when={remainingPresets().length > 0}>
@@ -327,7 +321,7 @@ export function AgentsStudioSkeleton(props: { windowChrome?: StudioWindowChrome 
         }
       />
       <div class="divide-y divide-line-subtle border-b border-line-subtle">
-        <For each={[0, 1, 2]}>
+        <Repeat count={3}>
           {() => (
             <div class="flex items-center justify-between gap-4 px-5 py-4">
               <div class="flex min-w-0 items-center gap-3">
@@ -340,7 +334,7 @@ export function AgentsStudioSkeleton(props: { windowChrome?: StudioWindowChrome 
               <div class="h-3 w-28 animate-pulse rounded-xs bg-code/70" />
             </div>
           )}
-        </For>
+        </Repeat>
       </div>
     </div>
   );
@@ -379,7 +373,7 @@ export function AgentsStudioTopNav(props: {
     },
   ];
 
-  const hasCreateAction = () => props.section === "agents";
+  const hasCreateAction = () => props.section === "agents" && props.agentCount > 0;
 
   return (
     <WindowChromeBar
@@ -430,7 +424,12 @@ export function AgentsStudioTopNav(props: {
       }
       actions={
         <Show when={hasCreateAction()}>
-          <Button variant="primary" size="sm" onClick={props.onOpenCreateAgent}>
+          <Button
+            variant="primary"
+            size="xs"
+            class="h-7 min-h-7 px-2.5 py-0 text-xs"
+            onClick={props.onOpenCreateAgent}
+          >
             <Icon name="plus" />
             <span>{t("desktop.agentsNewAgent")}</span>
           </Button>

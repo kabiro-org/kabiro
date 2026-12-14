@@ -16,6 +16,7 @@ export {
   scopeTheiaConnectionCookie,
   theiaConnectionToken,
 } from "./hub";
+export { createExponentialBackoffMap } from "./idle";
 export {
   authorizeRuntimeSourceIn,
   latestWorkspaceAttemptWhere,

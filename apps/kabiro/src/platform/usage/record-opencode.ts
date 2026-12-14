@@ -32,6 +32,29 @@ export function createRecordedOpenCodeUsage(database: Database) {
       )
       .orderBy(asc(usageOperation.createdAt));
 
+  const operationExists = async (operationID: string) =>
+    (
+      await database.db
+        .select({ id: usageOperation.id })
+        .from(usageOperation)
+        .where(eq(usageOperation.id, operationID))
+    ).length > 0;
+
+  async function captureBaselines(client: Client, root: string) {
+    const baselines: Array<{ sessionID: string; sequence: number }> = [];
+    for (const sessionID of await listOpenCodeSessionTree(client, root)) {
+      const sequence = await drainOpenCodeUsage({
+        sessionID,
+        after: 0,
+        log: sessionLog(client, sessionID),
+        record: async () => {},
+        advance: async () => {},
+      });
+      baselines.push({ sessionID, sequence });
+    }
+    return baselines;
+  }
+
   async function drain(
     turnID: string,
     client: Client,
@@ -39,11 +62,7 @@ export function createRecordedOpenCodeUsage(database: Database) {
     sessionIDs?: readonly string[],
   ) {
     const operationID = `turn:${turnID}`;
-    const [admitted] = await database.db
-      .select({ id: usageOperation.id })
-      .from(usageOperation)
-      .where(eq(usageOperation.id, operationID));
-    if (!admitted) return;
+    if (!(await operationExists(operationID))) return;
     const current = alias(usageOperation, "current");
     const currentTurn = alias(agentTurn, "current_turn");
     const [next] = await database.db
@@ -94,11 +113,7 @@ export function createRecordedOpenCodeUsage(database: Database) {
     drain,
     async prepare(turnID: string, client: Client, root: string) {
       const operationID = `turn:${turnID}`;
-      const [existing] = await database.db
-        .select({ id: usageOperation.id })
-        .from(usageOperation)
-        .where(eq(usageOperation.id, operationID));
-      if (existing) return;
+      if (await operationExists(operationID)) return;
       const [turn] = await database.db
         .select({
           projectID: agentTurn.projectId,
@@ -138,17 +153,6 @@ export function createRecordedOpenCodeUsage(database: Database) {
         .limit(1);
       if (previous) await drain(previous.turnID, client, root);
       // Capture prior Session watermarks before this turn can dispatch paid inference.
-      const baselines: Array<{ sessionID: string; sequence: number }> = [];
-      for (const sessionID of await listOpenCodeSessionTree(client, root)) {
-        const sequence = await drainOpenCodeUsage({
-          sessionID,
-          after: 0,
-          log: sessionLog(client, sessionID),
-          record: async () => {},
-          advance: async () => {},
-        });
-        baselines.push({ sessionID, sequence });
-      }
       await journal.begin(
         {
           id: operationID,
@@ -160,7 +164,7 @@ export function createRecordedOpenCodeUsage(database: Database) {
           model: turn.model,
           rate: await createContractRates(database).get(provider, turn.model),
         },
-        baselines,
+        await captureBaselines(client, root),
       );
     },
     async settle(
@@ -182,6 +186,73 @@ export function createRecordedOpenCodeUsage(database: Database) {
           counters: unknownCounters(),
           occurredAt: operation.createdAt.toISOString(),
         });
+      await journal.settle(operationID, outcome);
+    },
+    async preparePersonal(input: {
+      operationID: string;
+      projectID: string;
+      userID: string;
+      modelID: string;
+      modelConnection?: { connectionID: string; version: number } | undefined;
+      client: Client;
+      root: string;
+    }) {
+      if (await operationExists(input.operationID)) return;
+      const [connRow] = input.modelConnection
+        ? await database.db
+            .select({
+              provider: sql<ModelProvider | null>`${modelSettings.settings}->>'provider'`,
+            })
+            .from(modelSettings)
+            .where(
+              and(
+                eq(modelSettings.scopeType, "connection"),
+                eq(modelSettings.connectionId, input.modelConnection.connectionID),
+                eq(modelSettings.connectionVersion, input.modelConnection.version),
+              ),
+            )
+        : [];
+      const provider =
+        connRow?.provider || process.env["KABIRO_MODEL_PROVIDER"]?.trim() || "openai";
+      await journal.begin(
+        {
+          id: input.operationID,
+          projectID: input.projectID,
+          userID: input.userID,
+          purpose: "coding",
+          engine: "opencode",
+          provider,
+          model: input.modelID,
+          rate: await createContractRates(database).get(provider, input.modelID),
+        },
+        await captureBaselines(input.client, input.root),
+      );
+    },
+    async settlePersonal(
+      operationID: string,
+      client: Client,
+      root: string,
+      outcome: "completed" | "failed" | "interrupted" | "unknown",
+    ) {
+      const [admitted] = await database.db
+        .select({ id: usageOperation.id, settledAt: usageOperation.settledAt })
+        .from(usageOperation)
+        .where(eq(usageOperation.id, operationID));
+      if (!admitted || admitted.settledAt !== null) return;
+      try {
+        for (const sessionID of await listOpenCodeSessionTree(client, root)) {
+          await drainOpenCodeUsage({
+            sessionID,
+            after: await journal.cursor(operationID, sessionID),
+            log: sessionLog(client, sessionID),
+            record: (entry, sequence) =>
+              journal.record(operationID, entry, { sessionID, sequence }),
+            advance: (sequence) => journal.advance(operationID, sessionID, sequence),
+          });
+        }
+      } catch {
+        // Best-effort log drain before settlement; settlement marks unknown if unobserved.
+      }
       await journal.settle(operationID, outcome);
     },
     async drainAttempt(attemptID: string, client: Client) {

@@ -1,5 +1,5 @@
 import { formatShortcut } from "@ui-sdk/solid/shortcuts";
-import { createEffect, For, onCleanup, Show, untrack } from "solid-js";
+import { For, onSettled, Show, untrack } from "solid-js";
 import type { Change, Ticket } from "../../coding/change/contracts";
 import type { RuntimeAttempt } from "../../coding/runtime/contracts";
 import { deriveWorkspaceID } from "../../coding/workspace/client";
@@ -190,7 +190,7 @@ export function DesktopNotices(props: {
   assistantTicketID?: (() => string | undefined) | undefined;
   onOpenInboxItem?: ((item: InboxItem) => void | Promise<void>) | undefined;
 }) {
-  createEffect(
+  createChangeEffect(
     () => props.pendingNavigation(),
     (pending) => {
       if (!pending) {
@@ -210,7 +210,7 @@ export function DesktopNotices(props: {
     },
   );
 
-  createEffect(
+  createChangeEffect(
     () => props.navigationFailure(),
     (failure) => {
       if (!failure) {
@@ -235,7 +235,7 @@ export function DesktopNotices(props: {
     },
   );
 
-  createEffect(
+  createChangeEffect(
     () => props.error(),
     (rawError) => {
       const cleaned = rawError ? plainErrorMessage(rawError) : "";
@@ -285,7 +285,7 @@ export function DesktopNotices(props: {
     },
   );
 
-  onCleanup(() => {
+  onSettled(() => () => {
     notify.dismiss(NAV_PENDING_TOAST_ID);
     notify.dismiss(NAV_FAILURE_TOAST_ID);
     notify.dismiss(DESKTOP_ERROR_TOAST_ID);

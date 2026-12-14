@@ -12,7 +12,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction, isUniqueViolation } from "#db/client";
-import { projectRelease, project as projectTable, runtimeAttempt } from "#db/schema";
+import { change, projectRelease, project as projectTable, runtimeAttempt } from "#db/schema";
 import {
   publishRelease,
   type ReleaseSettingsView,
@@ -25,7 +25,7 @@ import type { ForgeRepository } from "#forge/contracts";
 import { projectAccessIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
-import { currentPromotionSubquery } from "../delivery/api";
+import { createExponentialBackoffMap } from "../runtime/api";
 import {
   createReleaseAccessGrants,
   notifyReleaseInvalidation,
@@ -36,15 +36,13 @@ import {
 } from "./access-grants";
 import { createReleaseCredentialsEndpoint, createReleaseReconciler } from "./reconciler";
 
-const UNCERTAIN_BACKOFF_MS = [60_000, 300_000, 900_000] as const;
-
 export function createReleaseController(options: ReleaseControllerOptions) {
   const { database, forge, publication, secrets } = options;
   const grants = createReleaseAccessGrants(options);
   const { access, authorize, cleanup, lock, project, record, revoke } = grants;
   const { reconcileOne } = createReleaseReconciler(options, grants);
   const { credentials } = createReleaseCredentialsEndpoint(options, grants);
-  const uncertainCooldowns = new Map<string, { failures: number; nextAt: number }>();
+  const uncertainCooldowns = createExponentialBackoffMap({ baseMS: 60_000, maxMS: 900_000 });
 
   async function configuration(repo: ForgeRepository, sha: string) {
     const source = await forge.getOptionalFile(repo, ".kabiro/release.json", sha);
@@ -67,7 +65,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
   }
 
   async function candidate(projectID: string) {
-    const promotion = currentPromotionSubquery(database.db);
     const [row] = await database.db
       .select({ sha: query<string>`${projectTable.stagingPreview}->>'revision'` })
       .from(projectTable)
@@ -87,16 +84,13 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           isNotNull(projectTable.stagingPreview),
           exists(
             database.db
-              .select({ id: promotion.id })
-              .from(promotion)
+              .select({ id: change.id })
+              .from(change)
               .where(
                 and(
-                  eq(promotion.projectId, projectID),
-                  eq(
-                    promotion.commitSha,
-                    query<string>`${projectTable.stagingPreview}->>'revision'`,
-                  ),
-                  eq(promotion.state, "succeeded"),
+                  eq(change.projectId, projectID),
+                  query`${change.stagingPromotion}->>'commitSha' = ${projectTable.stagingPreview}->>'revision'`,
+                  query`${change.stagingPromotion}->>'state' = 'succeeded'`,
                 ),
               ),
           ),
@@ -122,10 +116,9 @@ export function createReleaseController(options: ReleaseControllerOptions) {
   }): Promise<boolean> {
     const isUncertain = row.state === "uncertain" && row.endedAt === null;
     if (isUncertain) {
-      const cooldown = uncertainCooldowns.get(row.id);
-      if (cooldown && Date.now() < cooldown.nextAt) return false;
+      if (uncertainCooldowns.isBlocked(row.id)) return false;
     } else {
-      uncertainCooldowns.delete(row.id);
+      uncertainCooldowns.clear(row.id);
     }
     await reconcileOne(row.id).catch(reportFailure("Release reconciliation"));
     if (!isUncertain) return true;
@@ -134,12 +127,9 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       .from(projectRelease)
       .where(eq(projectRelease.id, row.id));
     if (after?.state === "uncertain" && after.endedAt === null) {
-      const failures = (uncertainCooldowns.get(row.id)?.failures ?? 0) + 1;
-      const delay =
-        UNCERTAIN_BACKOFF_MS[Math.min(failures - 1, UNCERTAIN_BACKOFF_MS.length - 1)] ?? 900_000;
-      uncertainCooldowns.set(row.id, { failures, nextAt: Date.now() + delay });
+      uncertainCooldowns.recordFailure(row.id);
     } else {
-      uncertainCooldowns.delete(row.id);
+      uncertainCooldowns.clear(row.id);
     }
     return true;
   }
@@ -330,7 +320,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       const row = await record(id);
       if (!row || row.projectID !== projectID)
         throw new CommandError("not-found", "Release not found");
-      uncertainCooldowns.delete(id);
+      uncertainCooldowns.clear(id);
       await reconcileOne(id);
     },
     async end(userID: string, projectID: string, id: string) {
@@ -341,7 +331,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           throw new CommandError("not-found", "Release not found");
         if (row.state === "published")
           throw new CommandError("conflict", "A published release cannot be withdrawn");
-        uncertainCooldowns.delete(id);
+        uncertainCooldowns.clear(id);
         await drizzleTransaction(sql)
           .update(projectRelease)
           .set({
@@ -387,9 +377,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           ),
         );
       const activeIDs = new Set(rows.map((r) => r.id));
-      for (const id of uncertainCooldowns.keys()) {
-        if (!activeIDs.has(id)) uncertainCooldowns.delete(id);
-      }
+      uncertainCooldowns.prune((id) => activeIDs.has(id));
       let reconciledReleases = 0;
       for (const row of rows) {
         if (await reconcileRecoveredRelease(row)) reconciledReleases += 1;

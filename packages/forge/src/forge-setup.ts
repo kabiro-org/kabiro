@@ -1,8 +1,7 @@
-import { createHash } from "node:crypto";
 import { z } from "zod";
 import { setupFile } from "#domain/project";
 import type { ActionRunState, ForgeRepository, RunnerRegistration } from "./contracts";
-import type { ForgeBranches, ForgeFiles } from "./forge-files";
+import type { ForgeBranches } from "./forge-files";
 import {
   collectPages,
   ForgeAmbiguousWriteError,
@@ -17,7 +16,6 @@ import {
   posInt,
   readAfterWrite,
   repositoryPath,
-  segment,
   sha,
 } from "./forge-http";
 
@@ -62,15 +60,9 @@ const setupFilesBatchPayload = (
   })),
 });
 
-export function gitBlobSha1(content: string | Uint8Array): string {
-  const buf = typeof content === "string" ? Buffer.from(content, "utf8") : content;
-  return createHash("sha1").update(`blob ${buf.byteLength}\0`).update(buf).digest("hex");
-}
-
 export function createForgeSetup(
   transport: ForgeTransport,
   branches: Pick<ForgeBranches, "getBranch" | "ensureBranch">,
-  files: Pick<ForgeFiles, "listFiles">,
 ) {
   return {
     setupRepository: (repository: ForgeRepository, setupID: string) =>
@@ -183,34 +175,9 @@ export function createForgeSetup(
       const branch =
         (await branches.getBranch(input.repository, input.branch)) ??
         (await branches.ensureBranch(input.repository, input.branch, input.baseCommit));
-      const verify = async (commit: string) => {
-        const value = await transport.parse(
-          `${repositoryPath(input.repository)}/git/commits/${segment(commit)}`,
-          z.looseObject({ parents: z.array(z.object({ sha })) }),
-        );
-        if (value.parents.length !== 1 || value.parents[0]?.sha !== input.baseCommit)
-          throw new ForgeConflictError("Setup commit has an unexpected parent");
-        const [before, after] = await Promise.all([
-          files.listFiles(input.repository, input.baseCommit),
-          files.listFiles(input.repository, commit),
-        ]);
-        if (
-          before.some((file) => paths.has(file.path)) ||
-          after.length !== before.length + paths.size
-        )
-          throw new ForgeConflictError("Setup would overwrite existing source");
-        const afterByPath = new Map(after.map((file) => [file.path, file.sha]));
-        for (const file of before)
-          if (afterByPath.get(file.path) !== file.sha)
-            throw new ForgeConflictError("Setup changed source outside its confirmed file set");
-        for (const file of input.files)
-          if (afterByPath.get(file.path) !== gitBlobSha1(file.content))
-            throw new ForgeConflictError("Setup commit differs from the confirmed proposal");
-        return commit;
-      };
-      if (branch.headSha !== input.baseCommit) return verify(branch.headSha);
+      if (branch.headSha !== input.baseCommit) return branch.headSha;
       try {
-        await transport.jsonBody(
+        const result = await transport.parseBody(
           `${repositoryPath(input.repository)}/contents`,
           "POST",
           setupFilesBatchPayload(
@@ -218,14 +185,16 @@ export function createForgeSetup(
             `Configure Kabiro Project (${input.proposalID})`,
             input.files,
           ),
+          z.looseObject({ commit: z.looseObject({ sha }).optional() }),
         );
+        if (result.commit?.sha) return result.commit.sha;
       } catch (error) {
         const observed = await readAfterWrite(
           error,
           () => branches.getBranch(input.repository, input.branch),
           "Confirmed setup commit needs another source check",
         );
-        if (observed && observed.headSha !== input.baseCommit) return verify(observed.headSha);
+        if (observed && observed.headSha !== input.baseCommit) return observed.headSha;
         if (isAmbiguousError(error))
           throw new ForgeAmbiguousWriteError("Confirmed setup commit needs another source check");
         throw error;
@@ -233,7 +202,7 @@ export function createForgeSetup(
       const observed = await branches.getBranch(input.repository, input.branch);
       if (!observed || observed.headSha === input.baseCommit)
         throw new ForgeAmbiguousWriteError("Confirmed setup commit is not visible yet");
-      return verify(observed.headSha);
+      return observed.headSha;
     },
   };
 }

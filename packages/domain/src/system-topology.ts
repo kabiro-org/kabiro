@@ -5,7 +5,6 @@ import {
   discoverMastraAndStudioEntities,
   discoverMcpNodes,
   discoverRepoServicesAndDatastores,
-  emptyNodeMetrics,
   type ObservedOtelEdge,
   type ObservedOtelService,
   type SystemTopologyIncidentRef,
@@ -34,22 +33,23 @@ type ParsedOtelIncident = {
   error?: string;
 };
 
+const resolveServiceNodeId = (builder: TopologyGraphBuilder, name: string): string => {
+  const slug = slugifyAgentName(name);
+  return builder.agentNodeBySlug.get(slug) ?? `service:${slug}`;
+};
+
 function ensureOtelNode(
   builder: TopologyGraphBuilder,
   spec: Pick<SystemTopologyNode, "id" | "kind" | "label"> &
     Partial<Pick<SystemTopologyNode, "health" | "environment" | "version" | "metrics">>,
-): SystemTopologyNode | undefined {
-  if (!builder.nodes.has(spec.id)) {
-    builder.addNode({
-      subtitle: "Observed via OTLP",
-      health: "healthy",
-      source: "otel",
-      metrics: emptyNodeMetrics(),
-      recentIncidents: [],
-      ...spec,
-    });
-  }
-  return builder.nodes.get(spec.id);
+): SystemTopologyNode {
+  if (spec.environment) builder.envSet.add(spec.environment);
+  return builder.ensureNode({
+    subtitle: "Observed via OTLP",
+    health: "healthy",
+    source: "otel",
+    ...spec,
+  });
 }
 
 function parseOtelIncidentContext(raw: string): ParsedOtelIncident | null {
@@ -145,16 +145,13 @@ function overlayObservedServices(
   let observedSpanRuns = 0;
   for (const svc of observedServices) {
     observedSpanRuns += svc.runs;
-    if (svc.environment) builder.envSet.add(svc.environment);
-    const slug = slugifyAgentName(svc.name);
     const node = ensureOtelNode(builder, {
-      id: builder.agentNodeBySlug.get(slug) ?? `service:${slug}`,
+      id: resolveServiceNodeId(builder, svc.name),
       kind: "service",
       label: svc.name,
       environment: svc.environment,
       version: svc.version,
     });
-    if (!node) continue;
     node.metrics.runs += svc.runs;
     node.metrics.errors += svc.errors;
     node.metrics.avgDurationMs =
@@ -176,15 +173,13 @@ function overlayObservedEdges(
   observedEdges: readonly ObservedOtelEdge[],
 ): void {
   for (const edge of observedEdges) {
-    const fromSlug = slugifyAgentName(edge.fromService);
-    const fromId = builder.agentNodeBySlug.get(fromSlug) ?? `service:${fromSlug}`;
+    const fromId = resolveServiceNodeId(builder, edge.fromService);
     ensureOtelNode(builder, { id: fromId, kind: "service", label: edge.fromService });
 
-    const toSlug = slugifyAgentName(edge.toTarget);
     const toId =
       edge.targetKind === "datastore"
-        ? `datastore:${toSlug}`
-        : (builder.agentNodeBySlug.get(toSlug) ?? `service:${toSlug}`);
+        ? `datastore:${slugifyAgentName(edge.toTarget)}`
+        : resolveServiceNodeId(builder, edge.toTarget);
     const existing = builder.nodes.get(toId);
     if (!existing) {
       ensureOtelNode(builder, {
@@ -252,17 +247,14 @@ function overlayIncidents(
     };
     if (recentIncidents.length < 25) recentIncidents.push(ref);
     if (!parsed) continue;
-    if (parsed.environment) builder.envSet.add(parsed.environment);
-    const slug = slugifyAgentName(service);
     const node = ensureOtelNode(builder, {
-      id: builder.agentNodeBySlug.get(slug) ?? `service:${slug}`,
+      id: resolveServiceNodeId(builder, service),
       kind: "service",
       label: service,
       health: isOpen ? "error" : "degraded",
       environment: parsed.environment,
       version: parsed.version,
     });
-    if (!node) continue;
     node.version ||= parsed.version;
     node.environment ||= parsed.environment;
     if (isOpen) {
@@ -297,26 +289,6 @@ function owningServiceForPath(
   return best?.id;
 }
 
-function wireUnattachedNode(
-  builder: TopologyGraphBuilder,
-  serviceNodes: readonly SystemTopologyNode[],
-  primaryServiceId: string,
-  node: SystemTopologyNode,
-): void {
-  if (node.kind === "datastore") {
-    builder.addEdge(primaryServiceId, node.id, "uses", "inferred", true);
-  } else if (node.kind === "workflow" || node.kind === "agent") {
-    const ownerId = owningServiceForPath(serviceNodes, node.repoPath);
-    builder.addEdge(
-      ownerId ?? primaryServiceId,
-      node.id,
-      node.kind === "workflow" ? "calls" : "serves",
-      node.kind,
-      !ownerId,
-    );
-  }
-}
-
 function wireTopologyEdges(builder: TopologyGraphBuilder, input: SystemTopologyInput): void {
   for (const agent of input.studioAgents) {
     const fromId = builder.agentNodeById.get(agent.id);
@@ -340,8 +312,19 @@ function wireTopologyEdges(builder: TopologyGraphBuilder, input: SystemTopologyI
   if (!primaryServiceId) return;
 
   for (const node of nodes) {
-    if (!explicitIncoming.has(node.id))
-      wireUnattachedNode(builder, serviceNodes, primaryServiceId, node);
+    if (explicitIncoming.has(node.id)) continue;
+    if (node.kind === "datastore") {
+      builder.addEdge(primaryServiceId, node.id, "uses", "inferred", true);
+    } else if (node.kind === "workflow" || node.kind === "agent") {
+      const ownerId = owningServiceForPath(serviceNodes, node.repoPath);
+      builder.addEdge(
+        ownerId ?? primaryServiceId,
+        node.id,
+        node.kind === "workflow" ? "calls" : "serves",
+        node.kind,
+        !ownerId,
+      );
+    }
   }
 }
 
@@ -357,7 +340,7 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
   const { totalOpenIncidents, recentIncidents } = overlayIncidents(builder, input.incidents);
 
   if (input.latestRelease) {
-    builder.addNode({
+    builder.ensureNode({
       id: `release:${input.latestRelease.version}`,
       kind: "release",
       label: `v${input.latestRelease.version}`,
@@ -365,8 +348,6 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
       health: "healthy",
       source: "release",
       version: `v${input.latestRelease.version}`,
-      metrics: emptyNodeMetrics(),
-      recentIncidents: [],
     });
   }
 

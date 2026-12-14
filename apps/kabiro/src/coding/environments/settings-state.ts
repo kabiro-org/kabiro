@@ -8,11 +8,8 @@ import { t } from "../../app/i18n/client";
 export const grants = ["runtime", "verification"] as const;
 export type EnvironmentGrant = (typeof grants)[number];
 
-export function grantLabel(grant: EnvironmentGrant): string {
-  return grant === "runtime"
-    ? t("settingsCore.envGrantRuntime")
-    : t("settingsCore.envGrantVerification");
-}
+export const grantLabel = (grant: EnvironmentGrant): string =>
+  t(grant === "runtime" ? "settingsCore.envGrantRuntime" : "settingsCore.envGrantVerification");
 
 export type EnvironmentVariable = EnvironmentWrite["variables"][number];
 
@@ -39,19 +36,17 @@ export type VariableFilters = {
   state: "all" | "saved" | "draft";
 };
 
-export type ActionMenuState = {
-  open: boolean;
-  index: number | undefined;
-};
+export type ActionMenuState = { open: boolean; index: number | undefined };
 
-export function defaultVariableFilters(open = false): VariableFilters {
-  return { open, search: "", usage: "all", state: "all" };
-}
+export const defaultVariableFilters = (open = false): VariableFilters => ({
+  open,
+  search: "",
+  usage: "all",
+  state: "all",
+});
 
-export function activeFilterCount(filters: VariableFilters, sort: string): number {
-  return [filters.usage !== "all", filters.state !== "all", sort !== "name-asc"].filter(Boolean)
-    .length;
-}
+export const activeFilterCount = (filters: VariableFilters, sort: string): number =>
+  [filters.usage !== "all", filters.state !== "all", sort !== "name-asc"].filter(Boolean).length;
 
 export function isVariableChanged(
   variable: EnvironmentVariable,
@@ -65,16 +60,15 @@ export function isVariableChanged(
   );
 }
 
-export function isEnvironmentDirty(
+export const isEnvironmentDirty = (
   variables: EnvironmentVariable[],
   savedView: EnvironmentSettingsView | undefined,
-): boolean {
-  return Boolean(
+): boolean =>
+  Boolean(
     savedView &&
       (variables.length !== savedView.variables.length ||
         variables.some((variable) => isVariableChanged(variable, savedView))),
   );
-}
 
 export function filterAndSortVariables(
   variables: EnvironmentVariable[],
@@ -85,6 +79,10 @@ export function filterAndSortVariables(
 ): Array<{ variable: EnvironmentVariable; index: number }> {
   const query = filters.search.trim().toLowerCase();
   const editingIndex = editor.kind === "editing" ? editor.index : undefined;
+  const sortKey = (entry: { variable: EnvironmentVariable; index: number }) =>
+    editor.kind === "editing" && editor.index === entry.index
+      ? editor.sortAnchor
+      : { name: entry.variable.name, changed: isVariableChanged(entry.variable, savedView) };
   return variables
     .map((variable, index) => ({ variable, index }))
     .filter(({ variable, index }) => {
@@ -98,14 +96,8 @@ export function filterAndSortVariables(
     })
     .sort((left, right) => {
       // Keep the active editor in place while its name or value changes.
-      const a =
-        editor.kind === "editing" && editor.index === left.index
-          ? editor.sortAnchor
-          : { name: left.variable.name, changed: isVariableChanged(left.variable, savedView) };
-      const b =
-        editor.kind === "editing" && editor.index === right.index
-          ? editor.sortAnchor
-          : { name: right.variable.name, changed: isVariableChanged(right.variable, savedView) };
+      const a = sortKey(left);
+      const b = sortKey(right);
       if (sort === "draft-first" && a.changed !== b.changed) return a.changed ? -1 : 1;
       const names = a.name.localeCompare(b.name);
       return sort === "name-desc" ? -names : names;
@@ -120,10 +112,7 @@ export function mergeImportedVariables(
   for (const entry of entries) {
     const index = result.findIndex((item) => item.name === entry.name);
     if (index < 0) result.push({ ...entry, runtime: true, verification: false });
-    else {
-      const existing = result[index];
-      if (existing) result[index] = { ...existing, value: entry.value };
-    }
+    else if (result[index]) result[index] = { ...result[index], value: entry.value };
   }
   return result;
 }
@@ -131,17 +120,8 @@ export function mergeImportedVariables(
 export function previewEnvironmentImport(state: EnvImportState): EnvImportState {
   if (state.kind !== "open") return state;
   try {
-    return {
-      ...state,
-      result: { kind: "preview", entries: parseEnvironmentPaste(state.text) },
-    };
+    return { ...state, result: { kind: "preview", entries: parseEnvironmentPaste(state.text) } };
   } catch {
-    return {
-      ...state,
-      result: {
-        kind: "error",
-        message: t("settingsCore.envImportError"),
-      },
-    };
+    return { ...state, result: { kind: "error", message: t("settingsCore.envImportError") } };
   }
 }

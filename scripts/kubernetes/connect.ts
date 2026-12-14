@@ -3,6 +3,7 @@ import { isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import upstream from "../../upstream.json";
+import { loopbackURL } from "../kabiro/dev-proxy";
 import { runCommand } from "./command";
 
 const help = `Connect to a local Helm-installed Kabiro:
@@ -85,21 +86,6 @@ const configSchema = z.object({
   data: z.record(z.string(), z.string()),
 });
 
-function loopbackURL(value: string | undefined, path: string) {
-  const url = new URL(value ?? "");
-  if (
-    url.protocol !== "http:" ||
-    !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    url.pathname !== path
-  )
-    throw new Error("Local access requires HTTP loopback browser addresses from the local values.");
-  return url;
-}
-
 function forgeOrigin(value: string | undefined) {
   const message = "Native Forgejo access requires its configured HTTPS DNS origin on port 443.";
   let url: URL;
@@ -140,7 +126,10 @@ export function localAccessConfiguration(value: unknown, options: Options) {
     throw new Error(
       "Select the exact Kabiro development Helm release, not an Ingress installation.",
     );
-  const kabiro = loopbackURL(config.data["KABIRO_BASE_URL"], "/");
+  const kabiro = loopbackURL(config.data["KABIRO_BASE_URL"], {
+    path: "/",
+    errorMessage: "Local access requires HTTP loopback browser addresses from the local values.",
+  });
   const forgejoURL = forgeOrigin(config.data["KABIRO_FORGEJO_PUBLIC_URL"]);
   const targets = [
     {

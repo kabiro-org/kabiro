@@ -1,27 +1,14 @@
 import { timingSafeEqual } from "node:crypto";
-import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { type createDatabase, drizzleTransaction } from "#db/client";
-import { type ProjectEnvironmentsMap, project } from "#db/schema";
-import {
-  type EnvironmentBundle,
-  environmentManifest,
-  environmentMetadata,
-  type ProjectEnvironment,
-} from "#domain/project";
+import type { createDatabase } from "#db/client";
+import type { EnvironmentBundle, ProjectEnvironment } from "#domain/project";
 import { runtimeProjectEntryTokenV2 } from "#domain/runtime";
 import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import { resolveActorEnvironmentEntryIn, waitForRuntimeCondition } from "../runtime/api";
-import {
-  type EnvironmentSecrets,
-  emptyEnvironment,
-  environmentBundleFingerprint,
-  sameHexDigest,
-} from "./openbao";
+import { type EnvironmentSecrets, emptyEnvironment } from "./openbao";
 
 type Database = ReturnType<typeof createDatabase>;
-type ProjectEnvironmentEntry = ProjectEnvironmentsMap[ProjectEnvironment];
 
 export type SourceTransport = {
   sourceConnected(attemptID: string): boolean;
@@ -118,77 +105,30 @@ function validateNativeDelivery(
   return null;
 }
 
-async function loadVerifiedEnvironmentBundle(
-  secrets: EnvironmentSecrets,
-  projectID: string,
-  environment: ProjectEnvironment,
-  secretKey: string,
-  version: number,
-  signingKey: string | undefined,
-  envRow: ProjectEnvironmentEntry | undefined,
-): Promise<EnvironmentBundle | null> {
-  if (!envRow) return null;
-  const stored = await secrets.read(secretKey);
-  if (
-    !stored ||
-    !/^[0-9a-f]{64}$/.test(stored.fingerprint) ||
-    secretKey !== `projects/${projectID}/${environment}/${stored.commandID}`
-  )
-    return null;
-  if (signingKey !== undefined) {
-    if (!Number.isInteger(version) || version < 1) return null;
-    let expectedFingerprint: string;
-    try {
-      expectedFingerprint = environmentBundleFingerprint(signingKey, {
-        commandID: stored.commandID,
-        version: version - 1,
-        variables: stored.bundle.variables,
-      });
-    } catch {
-      return null;
-    }
-    if (!sameHexDigest(stored.fingerprint, expectedFingerprint)) return null;
-  }
-  if (envRow.secretKey === secretKey) {
-    const expectedMetadata = environmentManifest.safeParse(envRow.manifest);
-    const storedMetadata = environmentManifest.safeParse(environmentMetadata(stored.bundle));
-    if (
-      !expectedMetadata.success ||
-      !storedMetadata.success ||
-      JSON.stringify(storedMetadata.data) !== JSON.stringify(expectedMetadata.data)
-    )
-      return null;
-  }
-  return stored.bundle;
-}
-
 async function loadSelectedEnvironmentBundle(input: {
   secrets: EnvironmentSecrets;
-  signingKey: string | undefined;
   projectID: string;
   verification: boolean;
   secretKey: string | null;
   environment: ProjectEnvironment | null;
   version: number;
-  envRow: ProjectEnvironmentEntry | undefined;
 }): Promise<{ version: number; selected: EnvironmentBundle } | null> {
-  const bundle = input.secretKey
-    ? input.environment
-      ? await loadVerifiedEnvironmentBundle(
-          input.secrets,
-          input.projectID,
-          input.environment,
-          input.secretKey,
-          input.version,
-          input.signingKey,
-          input.envRow,
-        )
-      : null
-    : emptyEnvironment;
-  if (!bundle) return null;
+  if (!input.secretKey) {
+    return {
+      version: input.version,
+      selected: selectRuntimeEnvironment(emptyEnvironment, input.verification),
+    };
+  }
+  if (!input.environment) return null;
+  const stored = await input.secrets.read(input.secretKey);
+  if (
+    !stored ||
+    input.secretKey !== `projects/${input.projectID}/${input.environment}/${stored.commandID}`
+  )
+    return null;
   return {
     version: input.version,
-    selected: selectRuntimeEnvironment(bundle, input.verification),
+    selected: selectRuntimeEnvironment(stored.bundle, input.verification),
   };
 }
 
@@ -222,80 +162,69 @@ async function resolveByActorEnvironmentOnce(input: {
   actorUID: string;
   container: string;
 }): Promise<ByActorAttemptOutcome> {
-  // Hold the FOR SHARE grant locks through the bounded OpenBao secret read so
-  // concurrent authority revocation, deletion, or runtime stop cannot race
-  // with secret delivery.
-  return input.database.client.begin(async (sql): Promise<ByActorAttemptOutcome> => {
-    const entry = await resolveActorEnvironmentEntryIn(
+  // Authorize and snapshot the entry inside a short transaction, then release
+  // Postgres locks before reading secrets from internal mTLS OpenBao over HTTP.
+  const entry = await input.database.client.begin((sql) =>
+    resolveActorEnvironmentEntryIn(
       input.database,
       sql,
       input.secret,
       input.projectID,
       input.actorUID,
       input.container,
-    );
-    if (!entry.ok) {
-      return {
-        done: true,
-        response: entry.status === 404 ? notFoundResponse() : forbiddenResponse(),
-      };
-    }
-    const admittedSourceEpoch = input.sourceTransport?.sourceConnected(entry.attemptID)
-      ? input.sourceTransport.sourceEpoch(entry.attemptID)
-      : undefined;
-    if (admittedSourceEpoch === undefined || admittedSourceEpoch <= 0) {
-      return { done: false, attemptID: entry.attemptID };
-    }
-    const secretKey =
-      typeof entry.environmentPayload["secretKey"] === "string"
-        ? entry.environmentPayload["secretKey"]
-        : null;
-    const rawEnvironment = entry.environmentPayload["environment"];
-    const environment: ProjectEnvironment | null =
-      rawEnvironment === "development" || rawEnvironment === "main-preview" ? rawEnvironment : null;
-    const version = Number(entry.environmentPayload["version"]);
-    let envRow: ProjectEnvironmentEntry | undefined;
-    if (secretKey && environment) {
-      const [projectRow] = await drizzleTransaction(sql)
-        .select({ environments: project.environments })
-        .from(project)
-        .where(eq(project.id, entry.projectID));
-      envRow = projectRow?.environments?.[environment];
-    }
-    const resolved = await withTimeout(
-      loadSelectedEnvironmentBundle({
-        secrets: input.secrets,
-        signingKey: input.secret,
-        projectID: entry.projectID,
-        verification: entry.verification,
-        secretKey,
-        environment,
-        version,
-        envRow,
-      }),
-      SECRET_READ_TIMEOUT_MS,
-    );
-    if (!resolved) return { done: true, response: unavailableResponse() };
-    const failure = validateNativeDelivery(
-      resolved.selected,
-      entry.attemptID,
-      admittedSourceEpoch,
-      input.sourceTransport,
-    );
-    if (failure) return { done: true, response: failure };
+    ),
+  );
+  if (!entry.ok) {
     return {
       done: true,
-      response: json(
-        {
-          environment: { version: resolved.version, bundle: resolved.selected },
-          assignment: entry.assignment,
-          ...(entry.childToken ? { childToken: entry.childToken } : {}),
-        },
-        200,
-        { "cache-control": "no-store" },
-      ),
+      response: entry.status === 404 ? notFoundResponse() : forbiddenResponse(),
     };
-  });
+  }
+  const admittedSourceEpoch = input.sourceTransport?.sourceConnected(entry.attemptID)
+    ? input.sourceTransport.sourceEpoch(entry.attemptID)
+    : undefined;
+  if (admittedSourceEpoch === undefined || admittedSourceEpoch <= 0) {
+    return { done: false, attemptID: entry.attemptID };
+  }
+  const secretKey =
+    typeof entry.environmentPayload["secretKey"] === "string"
+      ? entry.environmentPayload["secretKey"]
+      : null;
+  const rawEnvironment = entry.environmentPayload["environment"];
+  const environment: ProjectEnvironment | null =
+    rawEnvironment === "development" || rawEnvironment === "main-preview" ? rawEnvironment : null;
+  const version = Number(entry.environmentPayload["version"]);
+  const resolved = await withTimeout(
+    loadSelectedEnvironmentBundle({
+      secrets: input.secrets,
+      projectID: entry.projectID,
+      verification: entry.verification,
+      secretKey,
+      environment,
+      version,
+    }),
+    SECRET_READ_TIMEOUT_MS,
+  );
+  if (!resolved) return { done: true, response: unavailableResponse() };
+  const failure = validateNativeDelivery(
+    resolved.selected,
+    entry.attemptID,
+    admittedSourceEpoch,
+    input.sourceTransport,
+  );
+  if (failure) return { done: true, response: failure };
+  return {
+    done: true,
+    response: json(
+      {
+        environment: { version: resolved.version, bundle: resolved.selected },
+        assignment: entry.assignment,
+        ...(entry.childToken ? { childToken: entry.childToken } : {}),
+      },
+      200,
+      { "cache-control": "no-store" },
+    ),
+  };
 }
 
 export function createRuntimeEnvironmentByActorEndpoint(

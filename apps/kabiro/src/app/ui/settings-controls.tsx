@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { For, Show } from "solid-js";
+import { For, Repeat, Show } from "solid-js";
 import { Popover, PopoverContent, PopoverTrigger } from "./popover";
 import { Toggle, ToggleGroup } from "./tabs";
 
@@ -158,7 +158,7 @@ export function SettingsCardSkeleton(props: {
         </div>
       </Show>
       <div class="grid min-w-0 divide-y divide-line-subtle">
-        <For each={Array.from({ length: rowCount() }, (_, index) => index)}>
+        <Repeat count={rowCount()}>
           {(index) => (
             <div class="flex min-w-0 items-center justify-between gap-4 px-5 py-3.5 max-[600px]:px-4">
               <div class="grid min-w-0 flex-1 gap-1.5">
@@ -179,7 +179,7 @@ export function SettingsCardSkeleton(props: {
               />
             </div>
           )}
-        </For>
+        </Repeat>
       </div>
       <Show when={props.hasFooter}>
         <div class="flex min-w-0 items-center justify-between gap-4 rounded-b-[calc(var(--radius-md)-1px)] border-t border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_52%,transparent)] px-5 py-3 max-[600px]:px-4">
@@ -210,7 +210,7 @@ export function SettingsGallerySkeleton(props: {
   variant: "skills" | "mcp";
   label?: string;
 }) {
-  const items = () => Array.from({ length: props.count ?? (props.variant === "skills" ? 8 : 6) });
+  const count = () => props.count ?? (props.variant === "skills" ? 8 : 6);
   return (
     <div
       class={
@@ -224,7 +224,7 @@ export function SettingsGallerySkeleton(props: {
       <Show when={props.label}>
         <span class="sr-only">{props.label}</span>
       </Show>
-      <For each={items()}>
+      <Repeat count={count()}>
         {() => (
           <div class="grid min-w-0 gap-2" aria-hidden="true">
             <span
@@ -234,7 +234,7 @@ export function SettingsGallerySkeleton(props: {
             <span class="settings-skeleton-bar h-3 w-full" />
           </div>
         )}
-      </For>
+      </Repeat>
     </div>
   );
 }

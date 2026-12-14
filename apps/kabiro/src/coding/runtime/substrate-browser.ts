@@ -4,7 +4,7 @@ import type { z } from "zod";
 import { drizzleTransaction } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { type BuildBrowserNativeState, browserSession, runtimeAttempt } from "#db/schema";
-import { type ComputeSize, nextOomStepUp } from "#domain/usage";
+import { nextOomStepUp } from "#domain/usage";
 import {
   connectSubstrateBrowser,
   type SubstrateBrowserOperation,
@@ -22,6 +22,7 @@ import { resumeWithIdlePreemption } from "./idle";
 import { trackNativeOperation } from "./native-lock";
 import { withRuntimeSingleflight } from "./substrate-authority";
 import {
+  admitBrowserCall,
   type BrowserAppSpec,
   type BrowserConnection,
   type BrowserDatabase,
@@ -29,12 +30,13 @@ import {
   type BrowserExecutionScope,
   type BrowserInstallation,
   browserInstallation,
-  buildBrowserConnectInput,
   configuredSubstrateBrowser,
   createBrowserRelay,
   createPreviewDesktopController,
   deleteBrowserActorAndTemplate,
-  loadWorkspaceContractApps,
+  initialNativeActorState,
+  loadAttemptApps,
+  maxComputeSize,
   parentInput,
   renderBrowserTemplate,
   resolveBrowserComputeSize,
@@ -53,39 +55,6 @@ type SavedIntent = {
   installation: BrowserInstallation;
   apps: BrowserAppSpec[];
 };
-
-function readAttemptBrowserStepUp(
-  sessions: Array<{ native: BuildBrowserNativeState | null }>,
-): ComputeSize | null {
-  let max: ComputeSize | null = null;
-  for (const s of sessions) {
-    const n = s.native;
-    if (
-      n?.oomCrashed &&
-      n.resumeConfirmedAt &&
-      n.memoryMiB &&
-      n.cpuMilli &&
-      (!max || n.memoryMiB > max.memoryMiB)
-    )
-      max = { cpuMilli: n.cpuMilli, memoryMiB: n.memoryMiB };
-  }
-  return max ? nextOomStepUp(max) : null;
-}
-
-async function admitBrowserCall<T>(
-  authorize: BrowserExecutionAuthority | undefined,
-  send: () => Promise<T>,
-): Promise<T> {
-  if (authorize) {
-    let admitted = false;
-    await authorize(() => {
-      if (admitted) throw new Error("Native Browser operation was already dispatched");
-      admitted = true;
-    });
-    if (!admitted) throw new Error("Native Browser dispatch was not admitted");
-  }
-  return send();
-}
 
 export function createSubstrateBrowsers(
   database: BrowserDatabase,
@@ -106,27 +75,35 @@ export function createSubstrateBrowsers(
   const locked = <T>(id: string, work: () => Promise<T>) =>
     trackNativeOperation(withRuntimeSingleflight(`native-browser:${id}`, work));
 
-  async function ensureResource(
-    authorize: BrowserExecutionAuthority | undefined,
-    createMethod: string,
-    createReq: unknown,
-    getMethod: string,
-    getReq: unknown,
-    signal?: AbortSignal,
-  ): Promise<NativeMeta> {
-    return (await admitBrowserCall(authorize, async () => {
-      signal?.throwIfAborted();
+  async function ensureNativeUid(opts: {
+    existing: string | null | undefined;
+    authorize: BrowserExecutionAuthority | undefined;
+    createMethod: string;
+    createReq: unknown;
+    getMethod: string;
+    getReq: unknown;
+    missingError: string;
+    signal?: AbortSignal | undefined;
+    onUid: (uid: string) => Promise<void> | undefined;
+  }): Promise<string> {
+    if (opts.existing) return opts.existing;
+    const created = (await admitBrowserCall(opts.authorize, async () => {
+      opts.signal?.throwIfAborted();
       try {
-        return await call(createMethod, createReq);
+        return await call(opts.createMethod, opts.createReq);
       } catch (cause) {
         if (cause instanceof SubstrateRPCError && cause.code === "AlreadyExists")
-          return call(getMethod, getReq);
+          return call(opts.getMethod, opts.getReq);
         throw cause;
       }
     })) as NativeMeta;
+    const uid = created.metadata?.uid ?? "";
+    if (!uid) throw new Error(opts.missingError);
+    await opts.onUid(uid);
+    return uid;
   }
 
-  async function resumeActor(
+  async function resumeBrowserActor(
     ref: { atespace: string; name: string },
     opts: Pick<
       Parameters<StartBrowserActor>[0],
@@ -158,66 +135,63 @@ export function createSubstrateBrowsers(
   const startActor: StartBrowserActor = async (opts) => {
     const ref = { atespace: opts.atespace, name: opts.actorName };
     const authToken = token(opts.scope.id);
-    let templateUid = opts.existing?.templateUid ?? "";
-    if (!templateUid) {
-      const declaration = renderBrowserTemplate(
-        opts.atespace,
-        opts.installation.image,
-        opts.workerSelector,
-        opts.resources,
-        opts.scope,
-        authToken,
-        opts.apps,
-        opts.actorName,
-      );
-      const created = await ensureResource(
-        opts.authorize,
-        "CreateActorTemplate",
-        { actorTemplate: declaration },
-        "GetActorTemplate",
-        { actorTemplate: ref },
-        opts.signal,
-      );
-      templateUid = created.metadata?.uid ?? "";
-      if (!templateUid) throw new Error("Native Browser ActorTemplate UID is missing");
-      await opts.onPatch?.({ templateUid });
-    }
-    let actorUid = opts.existing?.actorUid ?? "";
-    if (!actorUid) {
-      const created = await ensureResource(
-        opts.authorize,
-        "CreateActor",
-        {
-          actor: {
-            metadata: ref,
-            actorTemplate: ref,
-            workerSelector: { matchLabels: opts.workerSelector },
-          },
+    const templateUid = await ensureNativeUid({
+      existing: opts.existing?.templateUid,
+      authorize: opts.authorize,
+      createMethod: "CreateActorTemplate",
+      createReq: {
+        actorTemplate: renderBrowserTemplate({
+          ...opts,
+          image: opts.installation.image,
+          token: authToken,
+        }),
+      },
+      getMethod: "GetActorTemplate",
+      getReq: { actorTemplate: ref },
+      missingError: "Native Browser ActorTemplate UID is missing",
+      signal: opts.signal,
+      onUid: (uid) => opts.onPatch?.({ templateUid: uid }),
+    });
+    const actorUid = await ensureNativeUid({
+      existing: opts.existing?.actorUid,
+      authorize: opts.authorize,
+      createMethod: "CreateActor",
+      createReq: {
+        actor: {
+          metadata: ref,
+          actorTemplate: ref,
+          workerSelector: { matchLabels: opts.workerSelector },
         },
-        "GetActor",
-        { actor: ref },
-        opts.signal,
-      );
-      actorUid = created.metadata?.uid ?? "";
-      if (!actorUid) throw new Error("Native Browser Actor UID is missing");
-      await opts.onPatch?.({ actorUid });
-    }
-    if (!opts.existing?.resumed) await resumeActor(ref, opts);
+      },
+      getMethod: "GetActor",
+      getReq: { actor: ref },
+      missingError: "Native Browser Actor UID is missing",
+      signal: opts.signal,
+      onUid: (uid) => opts.onPatch?.({ actorUid: uid }),
+    });
+    if (!opts.existing?.resumed) await resumeBrowserActor(ref, opts);
     await opts.onPatch?.({ state: "active" });
     try {
-      const authorize = opts.authorize;
-      const client = await admitBrowserCall(authorize, () =>
+      const { image: _image, ...transport } = opts.installation;
+      const client = await admitBrowserCall(opts.authorize, () =>
         connect(
-          buildBrowserConnectInput(
-            opts.installation,
-            opts.atespace,
-            opts.actorName,
-            actorUid,
-            opts.scope,
-            authToken,
-            opts.apps,
-          ),
-          createBrowserRelay(hub, opts.scope, opts.parentActorUID, opts.apps, authorize),
+          {
+            ...transport,
+            atespace: opts.atespace,
+            actorName: opts.actorName,
+            actorUID: actorUid,
+            runtimeAttemptId: opts.scope.attemptID,
+            generation: opts.scope.generation,
+            scope: {
+              sessionId: opts.scope.id,
+              turnId: opts.scope.turnID,
+              agentSessionId: opts.scope.agentSessionID,
+              ownerId: opts.scope.ownerID,
+            },
+            token: authToken,
+            apps: opts.apps.map((app) => app.name),
+          },
+          createBrowserRelay(hub, opts.scope, opts.parentActorUID, opts.apps, opts.authorize),
           opts.signal,
         ),
       );
@@ -263,14 +237,6 @@ export function createSubstrateBrowsers(
       await notifyRuntimeAttemptById(sql, scope.attemptID);
     });
   }
-
-  const flagBuildOom = (scope: BrowserExecutionScope) =>
-    patchBrowserNative(scope, { oomCrashed: true }).catch(
-      reportFailure("Native Browser OOM flag update failed", {
-        attemptId: scope.attemptID,
-        sessionId: scope.id,
-      }),
-    );
 
   async function readSavedNative(scope: BrowserExecutionScope) {
     const [s] = await database.db
@@ -330,10 +296,7 @@ export function createSubstrateBrowsers(
         .where(eq(runtimeAttempt.id, scope.attemptID))
         .for("share");
       const [session] = await db
-        .select({
-          state: browserSession.state,
-          native: browserSession.native,
-        })
+        .select({ state: browserSession.state, native: browserSession.native })
         .from(browserSession)
         .where(
           and(
@@ -357,7 +320,11 @@ export function createSubstrateBrowsers(
         !a.workspaceId
       )
         throw new Error("Native Browser requires its confirmed Workspace Actor");
-      const apps = await loadWorkspaceContractApps(db, a.workspaceId, a.generation);
+      const apps = await loadAttemptApps(db, {
+        id: scope.attemptID,
+        workspaceId: a.workspaceId,
+        generation: a.generation,
+      });
       if (!apps) throw new Error("Native Browser requires its confirmed Workspace Actor");
       if (!apps.every((app) => hub.hasAppChannel(scope.attemptID, app.name)))
         throw new Error("Native Browser requires the current declared App channels");
@@ -370,6 +337,13 @@ export function createSubstrateBrowsers(
             isNotNull(browserSession.native),
           ),
         );
+      const maxOom = maxComputeSize(
+        priorSessions.map(({ native: n }) =>
+          n?.oomCrashed && n.resumeConfirmedAt && n.memoryMiB && n.cpuMilli
+            ? { cpuMilli: n.cpuMilli, memoryMiB: n.memoryMiB }
+            : null,
+        ),
+      );
       const frozen = parentInput.parse(a.intent);
       const selected = browserInstallation.parse(options.browser ?? configuredSubstrateBrowser());
       const allocated = await resolveBrowserComputeSize(
@@ -377,32 +351,22 @@ export function createSubstrateBrowsers(
         a.projectID,
         "browser",
         installation,
-        readAttemptBrowserStepUp(priorSessions),
+        maxOom ? nextOomStepUp(maxOom) : null,
       );
-      const rendered = renderBrowserTemplate(
-        a.atespace,
-        selected.image,
-        frozen.actorSelector,
-        allocated,
+      const rendered = renderBrowserTemplate({
+        atespace: a.atespace,
+        image: selected.image,
+        workerSelector: frozen.actorSelector,
+        resources: allocated,
         scope,
-        token(scope.id),
+        token: token(scope.id),
         apps,
-      );
+      });
       const reserved = await admitComputeIn(sql, a.projectID, allocated, { burstable: true });
       created = {
-        state: "intended",
-        atespace: a.atespace,
-        actorName: rendered.metadata.name,
-        ...allocated,
-        reservedCpuMilli: reserved.cpuMilli,
-        reservedMemoryMiB: reserved.memoryMiB,
-        intent: { version: 1, parent: frozen, parentActorUID: a.uid, installation: selected, apps },
-        templateUid: null,
-        actorUid: null,
+        ...initialNativeActorState(a.atespace, rendered.metadata.name, allocated, reserved),
         resumeConfirmedAt: null,
-        actorDeletedAt: null,
-        templateDeletedAt: null,
-        completedAt: null,
+        intent: { version: 1, parent: frozen, parentActorUID: a.uid, installation: selected, apps },
       };
       await db
         .update(browserSession)
@@ -469,7 +433,13 @@ export function createSubstrateBrowsers(
           if (patch.state === "active") connectStarted = true;
           return patchBrowserNative(scope, patch);
         },
-        onOom: () => flagBuildOom(scope),
+        onOom: () =>
+          patchBrowserNative(scope, { oomCrashed: true }).catch(
+            reportFailure("Native Browser OOM flag update failed", {
+              attemptId: scope.attemptID,
+              sessionId: scope.id,
+            }),
+          ),
       });
       connections.set(scope.id, {
         scope: { ...scope },
@@ -510,15 +480,11 @@ export function createSubstrateBrowsers(
       }
       if (!sameBrowserScope(live.scope, scope))
         throw new Error("Native Browser operation changed owner");
-      if (beforeSend) {
-        let admitted = false;
-        await beforeSend(() => {
-          admitted = true;
-        });
-        if (!admitted) throw new Error("Native Browser dispatch was not admitted");
-      }
       try {
-        return await live.client.operation(operation, async (send) => send());
+        return await admitBrowserCall(
+          beforeSend ? (send) => beforeSend(() => send("")) : undefined,
+          () => live.client.operation(operation, async (send) => send()),
+        );
       } catch (cause) {
         if (cause instanceof SubstrateBrowserOperationError)
           throw new RuntimeParentOperationError(cause.action, cause.message);
@@ -527,10 +493,7 @@ export function createSubstrateBrowsers(
     },
     async openVnc(
       sessionId: string,
-      opts: {
-        onData: (chunk: Uint8Array) => void;
-        onClose: (reason?: string) => void;
-      },
+      opts: { onData: (chunk: Uint8Array) => void; onClose: (reason?: string) => void },
     ) {
       const live = connections.get(sessionId);
       if (!live) throw new Error("Virtual desktop session is not currently active");

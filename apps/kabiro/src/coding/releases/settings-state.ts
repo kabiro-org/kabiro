@@ -11,7 +11,6 @@ import {
   revokeReleaseAccess,
   rotateReleaseAccess,
 } from "../../platform/server-functions/coding";
-import { serverCall } from "../../platform/server-functions/result";
 import { APIRequestError } from "../../shared/api-client";
 import { createSettingsAction } from "../../shared/settings-action";
 
@@ -85,14 +84,14 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     readSource: (projectId) => ({ projectId, scope: "releases", resourceId: projectId }),
     staleCacheKey: (id) => `releases:project:${id}`,
     fetch: (projectID, signal) =>
-      serverCall(getProjectReleases({ data: [projectID], ...(signal ? { signal } : {}) })),
+      getProjectReleases({ data: [projectID], ...(signal ? { signal } : {}) }),
     fallbackError: "Could not refresh releases. Refresh to try again.",
     formatError: () => "Could not refresh releases. Refresh to try again.",
   });
   const view = releases.data;
   const loadError = releases.error;
 
-  function runAction(execute: (current: () => boolean) => Promise<string | undefined>) {
+  const runAction = (execute: (current: () => boolean) => Promise<string | undefined>) => {
     const epoch = generation;
     const isCurrent = () => !action.disposed() && epoch === generation;
     void action.run(
@@ -107,7 +106,7 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
       },
       { isCurrent, notice: (msg) => msg },
     );
-  }
+  };
 
   createChangeEffect(
     () => [props.projectID, props.active] as const,
@@ -131,14 +130,12 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
         (item) => !item.endedAt && !["published", "failed"].includes(item.state),
       ),
     );
-
   const versionError = () =>
     version() && !releaseVersion.safeParse(version()).success
       ? "Use a stable version such as 1.4.0, without a v prefix."
       : view()?.releases.some((item) => item.version === version())
         ? "This version is already reserved. Choose a new version."
         : "";
-
   const publishReady = () =>
     Boolean(
       view()?.canPublish &&
@@ -148,17 +145,10 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
         (!view()?.contract || view()?.configured) &&
         !activePublication(),
     );
-
   const versionHint = () => Boolean(!version() && publishReady());
   const canReview = () => Boolean(publishReady() && version() && !versionError());
-
   const showCredential = (result: { username: string; token: string | null }) =>
-    setDialog({
-      kind: "show-credential",
-      username: result.username,
-      token: result.token,
-      revealed: false,
-    });
+    setDialog({ kind: "show-credential", ...result, revealed: false });
 
   return {
     view,
@@ -193,19 +183,10 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     },
     confirmPublish: (pending: Extract<ReleaseDialog, { kind: "confirm-publish" }>) =>
       runAction(async (current) => {
-        await serverCall(
-          publishProjectRelease({
-            data: [
-              props.projectID,
-              {
-                version: pending.version,
-                commitSHA: pending.commitSHA,
-                notes: pending.notes,
-                commandID: pending.commandID,
-              },
-            ],
-          }),
-        );
+        const { version: v, commitSHA, notes: n, commandID } = pending;
+        await publishProjectRelease({
+          data: [props.projectID, { version: v, commitSHA, notes: n, commandID }],
+        });
         if (!current()) return undefined;
         setDialog({ kind: "none" });
         setVersion("");
@@ -214,12 +195,12 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
       }),
     reconcileRelease: (releaseID: string) =>
       runAction(async (current) => {
-        await serverCall(reconcileProjectRelease({ data: [props.projectID, releaseID] }));
+        await reconcileProjectRelease({ data: [props.projectID, releaseID] });
         return current() ? "Outcome checked. No new run was started." : undefined;
       }),
     confirmEndAttempt: (releaseID: string) =>
       runAction(async (current) => {
-        await serverCall(endProjectPublication({ data: [props.projectID, releaseID] }));
+        await endProjectPublication({ data: [props.projectID, releaseID] });
         if (current()) setDialog({ kind: "none" });
         return undefined;
       }),
@@ -229,9 +210,7 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
         if (accessCommand?.name !== name() || accessCommand?.scope !== scope()) {
           accessCommand = { commandID: crypto.randomUUID(), name: name(), scope: scope() };
         }
-        const result = await serverCall(
-          createReleaseAccess({ data: [props.projectID, accessCommand] }),
-        );
+        const result = await createReleaseAccess({ data: [props.projectID, accessCommand] });
         if (!current()) return undefined;
         accessCommand = undefined;
         showCredential(result);
@@ -240,16 +219,14 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
       }),
     confirmRotation: (grantID: string, commandID: string) =>
       runAction(async (current) => {
-        const result = await serverCall(
-          rotateReleaseAccess({ data: [props.projectID, grantID, commandID] }),
-        );
+        const result = await rotateReleaseAccess({ data: [props.projectID, grantID, commandID] });
         if (!current()) return undefined;
         showCredential(result);
         return "Old access revoked. Install the replacement credential in the consumer.";
       }),
     confirmRevocation: (grantID: string) =>
       runAction(async (current) => {
-        await serverCall(revokeReleaseAccess({ data: [props.projectID, grantID] }));
+        await revokeReleaseAccess({ data: [props.projectID, grantID] });
         if (!current()) return undefined;
         setDialog({ kind: "none" });
         return "Read access revoked. Already downloaded content cannot be recalled.";

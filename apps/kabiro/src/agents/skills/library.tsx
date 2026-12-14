@@ -20,8 +20,7 @@ import {
   saveSkillChoice,
   saveSkillCover,
 } from "../../platform/server-functions/agents";
-import { serverCall } from "../../platform/server-functions/result";
-import { plainErrorMessage } from "../../shared/command-error";
+import { createSettingsAction } from "../../shared/settings-action";
 import { type ChooseSkill, SkillGalleryDetail } from "./gallery-detail";
 import { SkillLibraryGallery, SkillLibraryHeader, SkillManageContextBar } from "./library-gallery";
 import {
@@ -35,6 +34,9 @@ import {
   visibleSkillEntries,
 } from "./library-state";
 import { SkillRevisionEditor } from "./revision-editor";
+
+const SKILL_SCREEN_CLASS =
+  "skill-editor-screen min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1 [scrollbar-color:var(--line-strong)_transparent] [scrollbar-width:thin] [&[hidden]]:hidden!";
 
 export function SkillLibrary(props: {
   projectId?: string | undefined;
@@ -50,9 +52,7 @@ export function SkillLibrary(props: {
   const [panel, setPanel] = createSignal<"browser" | "editor" | "import">("browser");
   const [selectedId, setSelectedId] = createSignal<string | undefined>();
   const [draft, setDraft] = createSignal<SkillEditorDraft | undefined>();
-  const [saving, setSaving] = createSignal(false);
-  const [status, setStatus] = createSignal("");
-  const [actionError, setActionError] = createSignal("");
+  const mutation = createSettingsAction({ fallbackError: t("settingsOps.skillsLoadError") });
 
   const activeScope = createMemo<string | null | undefined>(() =>
     props.active === false ? undefined : (props.projectId ?? null),
@@ -61,11 +61,9 @@ export function SkillLibrary(props: {
     scope: activeScope,
     readSource: () => null,
     fetch: (projectId, signal) =>
-      serverCall(
-        projectId
-          ? getSkillLibrary({ data: [projectId], ...(signal ? { signal } : {}) })
-          : getSkillLibrary({ data: [], ...(signal ? { signal } : {}) }),
-      ),
+      projectId
+        ? getSkillLibrary({ data: [projectId], ...(signal ? { signal } : {}) })
+        : getSkillLibrary({ data: [], ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsOps.skillsLoadError"),
     staleCacheKey: (projectId) => `skills:library:${projectId ?? "system"}`,
     onSuccess: (next) => {
@@ -83,7 +81,7 @@ export function SkillLibrary(props: {
       ? `${cur.entry?.id ?? "new"}:${cur.content.key}:${cur.warnings?.length ?? 0}`
       : undefined;
   };
-  const error = () => actionError() || query.error();
+  const error = () => mutation.error() || query.error();
   const selectedEntry = () => view()?.entries.find((entry) => entry.id === selectedId());
   const entries = () => visibleSkillEntries(view(), managing(), scope(), filters());
 
@@ -94,55 +92,45 @@ export function SkillLibrary(props: {
   let galleryScroll: HTMLDivElement | undefined;
   let savedScroll = 0;
 
-  const clearFeedback = () => {
-    setStatus("");
-    setActionError("");
-  };
-  const focusWorkflow = (selector: string) =>
+  const focusHeading = (resolve: () => HTMLHeadingElement | null | undefined, container: string) =>
     requestAnimationFrame(() => {
-      const heading = libraryRoot?.querySelector<HTMLHeadingElement>(selector);
-      heading?.closest(".skill-editor-screen")?.scrollTo(0, 0);
+      const heading = resolve();
+      heading?.closest(container)?.scrollTo(0, 0);
       heading?.focus({ preventScroll: true });
     });
+  const focusWorkflow = (selector: string) =>
+    focusHeading(
+      () => libraryRoot?.querySelector<HTMLHeadingElement>(selector),
+      ".skill-editor-screen",
+    );
 
-  async function mutate(action: () => Promise<unknown>, message: string) {
-    if (saving()) return false;
-    setSaving(true);
-    clearFeedback();
-    try {
-      const result = await action();
-      setStatus(typeof result === "string" ? result : message);
-      await query.reload();
-      if (query.error()) setActionError(t("settingsOps.skillsRefreshError"));
-      return true;
-    } catch (cause) {
-      setActionError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("settingsOps.skillsLoadError"),
-      );
-      return false;
-    } finally {
-      setSaving(false);
-    }
+  async function mutate(run: () => Promise<unknown>, message: string) {
+    const outcome = await mutation.run(
+      async () => {
+        const result = await run();
+        await query.reload();
+        return typeof result === "string" ? result : message;
+      },
+      { notice: (text) => text },
+    );
+    if (outcome.ok && query.error()) mutation.setError(t("settingsOps.skillsRefreshError"));
+    return outcome.ok;
   }
 
   const choose: ChooseSkill = (entry, target, role, nextState) => {
     void mutate(
       () =>
-        serverCall(
-          saveSkillChoice({
-            data: [
-              {
-                libraryId: entry.id,
-                scope: target,
-                ...(props.projectId ? { projectId: props.projectId } : {}),
-                role,
-                state: nextState,
-              },
-            ],
-          }),
-        ),
+        saveSkillChoice({
+          data: [
+            {
+              libraryId: entry.id,
+              scope: target,
+              ...(props.projectId ? { projectId: props.projectId } : {}),
+              role,
+              state: nextState,
+            },
+          ],
+        }),
       target === "personal"
         ? "Choice saved for your new work in this Project"
         : `Default saved for new ${target === "system" ? "Kabiro" : "Project"} work`,
@@ -153,11 +141,9 @@ export function SkillLibrary(props: {
     if (draft()) return;
     void mutate(async () => {
       const rev = entry.current;
-      const result = await serverCall(
-        props.projectId
-          ? checkSkillSourceUpdate({ data: [rev.id, props.projectId] })
-          : checkSkillSourceUpdate({ data: [rev.id] }),
-      );
+      const result = await (props.projectId
+        ? checkSkillSourceUpdate({ data: [rev.id, props.projectId] })
+        : checkSkillSourceUpdate({ data: [rev.id] }));
       if (result.current) return "The pinned source is current";
       setDraft({
         entry,
@@ -176,10 +162,7 @@ export function SkillLibrary(props: {
     savedScroll = galleryScroll?.scrollTop ?? 0;
     setFiltersOpen(false);
     setSelectedId(id);
-    requestAnimationFrame(() => {
-      detailHeading?.closest(".skill-gallery-detail")?.scrollTo(0, 0);
-      detailHeading?.focus({ preventScroll: true });
-    });
+    focusHeading(() => detailHeading, ".skill-gallery-detail");
   }
 
   function closeSkill() {
@@ -195,7 +178,7 @@ export function SkillLibrary(props: {
   }
 
   function edit(entry?: SkillLibraryEntry) {
-    clearFeedback();
+    mutation.reset();
     setDraft(
       (cur) =>
         cur ?? {
@@ -219,12 +202,8 @@ export function SkillLibrary(props: {
     if (saved.scope === "personal") setManaging(false);
     else if (managing()) setManageTarget(saved.scope);
     void mutate(async () => saved, t("settingsOps.skillsSavedNotice")).then(() => {
-      if (selectedEntry()?.id === saved.libraryId) {
-        requestAnimationFrame(() => {
-          detailHeading?.closest(".skill-gallery-detail")?.scrollTo(0, 0);
-          detailHeading?.focus({ preventScroll: true });
-        });
-      }
+      if (selectedEntry()?.id === saved.libraryId)
+        focusHeading(() => detailHeading, ".skill-gallery-detail");
     });
   }
 
@@ -244,7 +223,7 @@ export function SkillLibrary(props: {
         hasView={Boolean(view())}
         entryCount={entries().length}
         navigation={props.navigation}
-        busy={saving()}
+        busy={mutation.busy()}
         hasDraft={Boolean(draft())}
         managing={managing()}
         filters={filters()}
@@ -257,7 +236,7 @@ export function SkillLibrary(props: {
         }}
         onOpenImport={() => {
           if (draft()) return;
-          clearFeedback();
+          mutation.reset();
           setPanel("import");
           focusWorkflow(".skill-import-panel h3");
         }}
@@ -265,10 +244,7 @@ export function SkillLibrary(props: {
         onUpdateFilters={(patch) => setFilters((cur) => ({ ...cur, ...patch }))}
         onFiltersOpenChange={setFiltersOpen}
       />
-      <div
-        class="skill-editor-screen min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1 [scrollbar-color:var(--line-strong)_transparent] [scrollbar-width:thin] [&[hidden]]:hidden!"
-        hidden={panel() !== "editor"}
-      >
+      <div class={SKILL_SCREEN_CLASS} hidden={panel() !== "editor"}>
         <Show keyed when={draftKey()}>
           {(_key) => (
             <Show when={draft()}>
@@ -297,17 +273,14 @@ export function SkillLibrary(props: {
           )}
         </Show>
       </div>
-      <div
-        class="skill-editor-screen min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1 [scrollbar-color:var(--line-strong)_transparent] [scrollbar-width:thin] [&[hidden]]:hidden!"
-        hidden={panel() !== "import"}
-      >
+      <div class={SKILL_SCREEN_CLASS} hidden={panel() !== "import"}>
         <SkillImportPanel
           onCancel={() => {
             setPanel("browser");
             requestAnimationFrame(() => importButton?.focus({ preventScroll: true }));
           }}
           onPreview={(preview) => {
-            clearFeedback();
+            mutation.reset();
             setDraft(preview);
             setPanel("editor");
             focusWorkflow(".skill-editor h3");
@@ -373,7 +346,7 @@ export function SkillLibrary(props: {
                     scope={scope()}
                     projectId={props.projectId}
                     projectName={props.projectName}
-                    busy={saving()}
+                    busy={mutation.busy()}
                     hasDraft={Boolean(draft())}
                     onChoose={choose}
                     onClose={closeSkill}
@@ -382,11 +355,9 @@ export function SkillLibrary(props: {
                     onCover={(key: LibraryCoverKey, expectedVersion: number) =>
                       mutate(
                         () =>
-                          serverCall(
-                            saveSkillCover({
-                              data: [{ libraryId: entry().id, key, expectedVersion }],
-                            }),
-                          ),
+                          saveSkillCover({
+                            data: [{ libraryId: entry().id, key, expectedVersion }],
+                          }),
                         "Cover saved.",
                       )
                     }
@@ -401,11 +372,11 @@ export function SkillLibrary(props: {
         </div>
       </div>
       <p role="status" class="skill-library-status text-ink-muted not-empty:mt-3">
-        {saving()
+        {mutation.busy()
           ? t("common.saving")
           : query.loading()
             ? t("settingsOps.skillsLoading")
-            : status()}
+            : mutation.notice()}
       </p>
       <Show when={error()}>
         <div class="skill-library-error mt-3 flex flex-wrap items-center gap-3 text-danger">
@@ -413,9 +384,9 @@ export function SkillLibrary(props: {
           <button
             type="button"
             class="quiet-button"
-            disabled={saving() || query.loading()}
+            disabled={mutation.busy() || query.loading()}
             onClick={() => {
-              setActionError("");
+              mutation.clearError();
               void query.reload();
             }}
           >
@@ -432,28 +403,15 @@ function SkillImportPanel(props: {
   onCancel: () => void;
 }) {
   const [source, setSource] = createSignal("file");
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal("");
+  const importAction = createSettingsAction({
+    fallbackError: t("settingsOps.skillsImportPreviewError"),
+  });
   const [repository, setRepository] = createSignal("");
   const [commit, setCommit] = createSignal("");
   const [path, setPath] = createSignal("");
 
-  async function preview(action: () => Promise<{ content: SkillContent; warnings: string[] }>) {
-    if (busy()) return;
-    setBusy(true);
-    setError("");
-    try {
-      props.onPreview(await action());
-    } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("settingsOps.skillsImportPreviewError"),
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
+  const preview = (run: () => Promise<{ content: SkillContent; warnings: string[] }>) =>
+    importAction.run(async () => props.onPreview(await run()));
 
   async function files(list: FileList | null) {
     if (!list?.length) return;
@@ -474,7 +432,7 @@ function SkillImportPanel(props: {
         const { body, encoding } = await decodeUploadedFile(file);
         encodedFiles.push({ path: relative.slice(prefix.length), body, encoding });
       }
-      return serverCall(previewSkillImport({ data: [{ files: encodedFiles }] }));
+      return previewSkillImport({ data: [{ files: encodedFiles }] });
     });
   }
 
@@ -492,7 +450,7 @@ function SkillImportPanel(props: {
         <ChoiceSelect
           aria-label={t("settingsOps.skillsImportSource")}
           value={source()}
-          disabled={busy()}
+          disabled={importAction.busy()}
           options={[
             { value: "file", label: t("settingsOps.skillsImportSourceFile") },
             { value: "directory", label: t("settingsOps.skillsImportSourceDirectory") },
@@ -500,7 +458,7 @@ function SkillImportPanel(props: {
           ]}
           onChange={(value) => {
             setSource(value);
-            setError("");
+            importAction.clearError();
           }}
         />
       </div>
@@ -510,7 +468,7 @@ function SkillImportPanel(props: {
           <input
             type="file"
             accept=".md"
-            disabled={busy()}
+            disabled={importAction.busy()}
             onChange={(event) => void files(event.currentTarget.files)}
           />
         </label>
@@ -523,7 +481,7 @@ function SkillImportPanel(props: {
             type="file"
             multiple
             {...{ webkitdirectory: "" }}
-            disabled={busy()}
+            disabled={importAction.busy()}
             onChange={(event) => void files(event.currentTarget.files)}
           />
         </label>
@@ -533,11 +491,9 @@ function SkillImportPanel(props: {
           onSubmit={(event) => {
             event.preventDefault();
             void preview(() =>
-              serverCall(
-                previewRepositorySkill({
-                  data: [{ repository: repository(), commit: commit(), path: path() }],
-                }),
-              ),
+              previewRepositorySkill({
+                data: [{ repository: repository(), commit: commit(), path: path() }],
+              }),
             );
           }}
         >
@@ -548,7 +504,7 @@ function SkillImportPanel(props: {
               required
               type="url"
               placeholder="https://github.com/owner/repository"
-              disabled={busy()}
+              disabled={importAction.busy()}
               value={repository()}
               onValueChange={setRepository}
             />
@@ -559,7 +515,7 @@ function SkillImportPanel(props: {
               required
               pattern="[a-f0-9]{40}"
               placeholder={t("settingsOps.skillsImportCommitPlaceholder")}
-              disabled={busy()}
+              disabled={importAction.busy()}
               value={commit()}
               onValueChange={setCommit}
             />
@@ -569,21 +525,26 @@ function SkillImportPanel(props: {
             <Input
               required
               placeholder="skills/my-skill/SKILL.md"
-              disabled={busy()}
+              disabled={importAction.busy()}
               value={path()}
               onValueChange={setPath}
             />
           </label>
-          <button class="primary-button" type="submit" disabled={busy()}>
+          <button class="primary-button" type="submit" disabled={importAction.busy()}>
             {t("common.previewImport")}
           </button>
         </form>
       </Show>
-      <Show when={error()}>
-        <p role="alert">{error()}</p>
+      <Show when={importAction.error()}>
+        <p role="alert">{importAction.error()}</p>
       </Show>
-      <p role="status">{busy() ? t("settingsOps.skillsImportPreparing") : ""}</p>
-      <button type="button" class="quiet-button" disabled={busy()} onClick={props.onCancel}>
+      <p role="status">{importAction.busy() ? t("settingsOps.skillsImportPreparing") : ""}</p>
+      <button
+        type="button"
+        class="quiet-button"
+        disabled={importAction.busy()}
+        onClick={props.onCancel}
+      >
         {t("settingsOps.backToLibrary")}
       </button>
     </section>

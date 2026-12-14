@@ -34,8 +34,13 @@ import {
   createBuildBrowserFixture as createBuildBrowserController,
 } from "../fixtures/candidate-review";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
-import { type SqlExecutor, withOwnedResource } from "../fixtures/integration-helpers";
-import { kabiroProcess } from "../fixtures/kabiro-process";
+import {
+  type SqlExecutor,
+  type TestDb,
+  uid,
+  withOwnedResource,
+  withTestDb,
+} from "../fixtures/integration-helpers";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
 import { nativeProjectTemplate } from "../fixtures/native-project";
 import { observe } from "../fixtures/pinned-opencode";
@@ -53,8 +58,19 @@ type ReviewTurn = { id: string; ownerToken: string };
 type ForgeClient = ReturnType<typeof createForgejoClient>;
 type DeliveryFixture = Awaited<ReturnType<typeof setupDelivery>>;
 type NativeJobs = Awaited<ReturnType<typeof nativeJobsFixture>>;
+type ReviewClientCtx = Omit<ReviewFixture, "turn"> & {
+  f: ReviewFixture;
+  source: ReturnType<typeof sourceFixture>;
+  ctl: ReviewCtl;
+  turn: ReviewTurn;
+  rc: ReturnType<typeof reviewClient>;
+};
+type ReviewClientOpts = {
+  ui?: boolean;
+  canonical?: string;
+  forge?: ForgeClient | ((f: ReviewFixture) => ForgeClient);
+};
 
-const uid = () => crypto.randomUUID();
 const sha = (ch: string) => ch.repeat(40);
 const jsonText = (res: { content: Array<{ type: string; text?: string }> }) => {
   const part = res.content[0];
@@ -109,16 +125,8 @@ const checkFailedDiagnosis = (
   ],
 });
 
-async function markStoppedChange(
-  sql: SqlExecutor,
-  changeId: string,
-  stopId: string,
-  pending = false,
-) {
-  await sql`UPDATE kabiro.change SET session_state='stopped',
-    meta=meta || jsonb_build_object('sessionStopId', ${stopId}::text),
-    session_stop_pending=${pending} WHERE id=${changeId}`;
-}
+const markStoppedChange = (sql: SqlExecutor, changeId: string, stopId: string, pending = false) =>
+  sql`UPDATE kabiro.change SET session_state='stopped', meta=meta || jsonb_build_object('sessionStopId', ${stopId}::text), session_stop_pending=${pending} WHERE id=${changeId}`;
 
 async function seedChangePullRequest(f: ReviewFixture, title: string, runningVerification = false) {
   const sql = f.database.client;
@@ -143,8 +151,7 @@ async function seedChangePullRequest(f: ReviewFixture, title: string, runningVer
     completedAt: now,
   };
   await sql`UPDATE kabiro.change
-    SET meta = meta || jsonb_build_object('pullRequest',
-      ${JSON.stringify(pr)}::jsonb || jsonb_build_object('headBranch', branch_name, 'createdBy', created_by::text))
+    SET meta = meta || jsonb_build_object('pullRequest', ${JSON.stringify(pr)}::jsonb || jsonb_build_object('headBranch', branch_name, 'createdBy', created_by::text))
     WHERE id=${f.changeID}`;
 }
 
@@ -177,8 +184,7 @@ async function startPendingNativeVerification(
     runnerToken: "owned-unused",
     runnerJobHandle: jobHandle,
   };
-  await sql`UPDATE kabiro.verification SET state='pending',completed_at=NULL,summary=NULL,
-    meta=meta||${JSON.stringify(meta)}::jsonb WHERE id=${f.verificationID}`;
+  await sql`UPDATE kabiro.verification SET state='pending',completed_at=NULL,summary=NULL,meta=meta||${JSON.stringify(meta)}::jsonb WHERE id=${f.verificationID}`;
   const attemptID = await native.startVerification(f.verificationID, f.userID);
   expect(native.projectReads).toEqual([
     {
@@ -194,11 +200,8 @@ async function setupDelivery() {
   const f = await candidateReviewFixture();
   const sql = f.database.client;
   await seedChangePullRequest(f, "Owned review");
-  let head = f.commit;
-  let base = sha("a");
-  let merges = 0;
-  const reviews: string[] = [];
-  const corrections: string[] = [];
+  let [head, base, merges] = [f.commit, sha("a"), 0];
+  const [reviews, corrections]: [string[], string[]] = [[], []];
   const forge = {
     getPullRequest: async () => ({ number: 1, headSha: head, merged: false }),
     getDefaultBranch: async () => ({ headSha: base }),
@@ -246,7 +249,7 @@ async function setupDelivery() {
     async () => {},
     { client: forge, owner: "owned" },
   );
-  async function complete(result: CandidateReviewResult | null) {
+  const complete = async (result: CandidateReviewResult | null) => {
     const turn = await f.activeReview();
     await f.turns.settle(
       turn.id,
@@ -254,12 +257,11 @@ async function setupDelivery() {
       "completed",
       result?.summary ?? "Incomplete",
       async (tx) => {
-        await tx`UPDATE kabiro.candidate_review SET state=${result?.verdict ?? "incomplete"},
-          result=${result === null ? null : JSON.stringify(result)}::jsonb,completed_at=now() WHERE id=${f.reviewID}`;
+        await tx`UPDATE kabiro.candidate_review SET state=${result?.verdict ?? "incomplete"},result=${result === null ? null : JSON.stringify(result)}::jsonb,completed_at=now() WHERE id=${f.reviewID}`;
         await tx`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
       },
     );
-  }
+  };
   const origin = "https://owned-candidate-delivery.test";
   const endpoint = await compiledKabiroEndpoint({
     origin,
@@ -270,13 +272,13 @@ async function setupDelivery() {
       delivery: createDeliveryService({ access: createAccessController(f.database), controller }),
     } as unknown as KabiroServices,
   });
-  async function native(name: string, args: unknown[], userID = f.userID) {
+  const native = async (name: string, args: unknown[], userID = f.userID) => {
     const result = await decodeResponse<ServerResult<unknown>>(
       await endpoint(await kabiroFunctionRequest(origin, name, args, { "x-owned-actor": userID })),
     );
     if (!result) throw new Error("Owned Delivery command returned no result");
     return serverCall(Promise.resolve(result));
-  }
+  };
   return {
     ...f,
     sql,
@@ -300,40 +302,36 @@ const withSetup = <T>(fn: (f: DeliveryFixture) => Promise<T>) =>
 const withReview = <T>(fn: (f: ReviewFixture) => Promise<T>, canonical?: string) =>
   withOwnedResource(() => candidateReviewFixture(canonical), fn);
 const approvalRows = (f: DeliveryFixture) =>
-  f.sql`SELECT el->>'id' AS id FROM kabiro.change, jsonb_array_elements(delivery_approvals) AS el WHERE id=${f.changeID}`;
+  f.sql`SELECT delivery_approval->>'id' AS id FROM kabiro.change WHERE id=${f.changeID} AND delivery_approval IS NOT NULL`;
 const changeRow = async <T extends object>(
   sql: SqlExecutor,
   id: string,
   cols = "session_state AS state",
 ) => (await sql.unsafe<T[]>(`SELECT ${cols} FROM kabiro.change WHERE id=$1`, [id]))[0];
 
-async function withNativeHost<T>(
-  fn: (
-    f: ReviewFixture,
-    database: ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>,
-    startNative: () => Promise<NativeJobs>,
-  ) => Promise<T>,
-) {
-  return withOwnedResource(kabiroProcess, async (host) => {
-    const database = host.connect();
-    let owned: ReviewFixture | undefined;
-    let native: NativeJobs | undefined;
-    try {
-      owned = await candidateReviewFixture(undefined, database);
-      return await fn(owned, database, async () => {
-        native = await nativeJobsFixture(database, owned?.projectID ?? "");
-        return native;
-      });
-    } finally {
+const withNativeHost = <T>(
+  fn: (f: ReviewFixture, database: TestDb, startNative: () => Promise<NativeJobs>) => Promise<T>,
+) =>
+  withTestDb(
+    async (database) => {
+      let owned: ReviewFixture | undefined;
+      let native: NativeJobs | undefined;
       try {
-        await native?.close();
-        await database.client.end({ timeout: 0 });
+        owned = await candidateReviewFixture(undefined, database);
+        return await fn(owned, database, async () => {
+          native = await nativeJobsFixture(database, owned?.projectID ?? "");
+          return native;
+        });
       } finally {
-        owned?.restoreEnvironment();
+        try {
+          await native?.close();
+        } finally {
+          owned?.restoreEnvironment();
+        }
       }
-    }
-  });
-}
+    },
+    { endTimeout: 0 },
+  );
 
 function sourceFixture(ui = false) {
   const path = ui ? "src/app.tsx" : "src/sum.ts";
@@ -370,34 +368,40 @@ function reviewClient(ctl: ReviewCtl, turn: ReviewTurn) {
       turn.ownerToken,
       { name, arguments: {} } as Parameters<ReviewCtl["observeBrowser"]>[2],
       id,
-      { structuredContent, content },
+      {
+        structuredContent,
+        content,
+      },
     );
-  const screenshot = (
-    id: string | number,
-    structuredContent: Parameters<ReviewCtl["observeBrowser"]>[4]["structuredContent"],
-  ) =>
-    obs("browser_screenshot", id, structuredContent, [
-      { type: "image", mimeType: "image/jpeg", data: "aGVsbG8=" },
-    ]);
-  const scenario = (
-    id: string,
-    title: string,
-    expected: string,
-    callId: string | number,
-    extra: Record<string, unknown> = {},
-  ) =>
-    call(
-      "review_scenario",
-      { id, title, category: "normal", criterion: 1, expected, ...extra },
-      callId,
-    );
-  const scenarioResult = (
-    id: string,
-    status: "passed" | "failed" | "unverified",
-    observed: string,
-    callId: string | number,
-  ) => call("review_scenario_result", { id, status, observed }, callId);
-  return { call, obs, screenshot, scenario, scenarioResult };
+  return {
+    call,
+    obs,
+    screenshot: (
+      id: string | number,
+      structuredContent: Parameters<ReviewCtl["observeBrowser"]>[4]["structuredContent"],
+    ) =>
+      obs("browser_screenshot", id, structuredContent, [
+        { type: "image", mimeType: "image/jpeg", data: "aGVsbG8=" },
+      ]),
+    scenario: (
+      id: string,
+      title: string,
+      expected: string,
+      callId: string | number,
+      extra: Record<string, unknown> = {},
+    ) =>
+      call(
+        "review_scenario",
+        { id, title, category: "normal", criterion: 1, expected, ...extra },
+        callId,
+      ),
+    scenarioResult: (
+      id: string,
+      status: "passed" | "failed" | "unverified",
+      observed: string,
+      callId: string | number,
+    ) => call("review_scenario_result", { id, status, observed }, callId),
+  };
 }
 
 const appContext = (
@@ -431,7 +435,10 @@ async function observedCases(
       category === "normal" ? "Ordinary sum" : "Zero boundary",
       "Adds operands correctly",
       `start-${id}`,
-      { category, observationKind: context ? "app" : "source" },
+      {
+        category,
+        observationKind: context ? "app" : "source",
+      },
     );
     await call("review_read", { path }, `source-${id}`);
     if (context) await obs("browser_snapshot", `browser-${id}`, context);
@@ -445,20 +452,8 @@ async function observedCases(
 }
 
 const withReviewClient = <T>(
-  fn: (
-    ctx: Omit<ReviewFixture, "turn"> & {
-      f: ReviewFixture;
-      source: ReturnType<typeof sourceFixture>;
-      ctl: ReviewCtl;
-      turn: ReviewTurn;
-      rc: ReturnType<typeof reviewClient>;
-    },
-  ) => Promise<T>,
-  opts: {
-    ui?: boolean;
-    canonical?: string;
-    forge?: ForgeClient | ((f: ReviewFixture) => ForgeClient);
-  } = {},
+  fn: (ctx: ReviewClientCtx) => Promise<T>,
+  opts: ReviewClientOpts = {},
 ) =>
   withReview(async (f) => {
     const source = sourceFixture(opts.ui);
@@ -468,7 +463,7 @@ const withReviewClient = <T>(
     return fn({ ...f, f, source, ctl, turn, rc: reviewClient(ctl, turn) });
   }, opts.canonical);
 
-function makeRepairVerification(
+const makeRepairVerification = (
   f: ReviewFixture,
   opts: {
     status?: () => string;
@@ -476,8 +471,8 @@ function makeRepairVerification(
     onRepair: (text: string, replayed: boolean) => Promise<void> | void;
     extraForge?: Record<string, unknown>;
   },
-) {
-  return createDeliveryController(
+) =>
+  createDeliveryController(
     f.database,
     {
       startVerification: async () => null,
@@ -516,132 +511,239 @@ function makeRepairVerification(
       } as unknown as ForgeClient,
     },
   );
-}
 
 describe("Candidate review delivery gating", () => {
-  test("ordinary comments do not block Delivery, but open and implemented Threads do", () =>
-    withSetup(async (f) => {
-      await f.complete(deliveryPassed);
-      const human = createVisualReviewController(f.database);
-      await human.create(f.changeID, f.userID, {
-        commandId: uid(),
-        kind: "comment",
-        body: "Looks good.",
-      });
-      const thread = await human.create(f.changeID, f.userID, {
-        commandId: uid(),
-        kind: "thread",
-        body: "Please check the empty state.",
-      });
-      expect((await f.controller.get(f.changeID))?.["openReviewThreads"]).toBe(1);
-      await expect(f.controller.approve(f.changeID, f.userID)).rejects.toThrow(
-        "open review Threads",
-      );
-      await f.sql`UPDATE kabiro.review_feedback SET state='implemented' WHERE id=${fixtureValue(thread.feedbackId, "thread.feedbackId")}`;
-      await expect(f.controller.approve(f.changeID, f.userID)).rejects.toThrow(
-        "open review Threads",
-      );
-      await human.update(f.changeID, f.userID, {
-        commandId: uid(),
-        feedbackId: thread.feedbackId,
-        expectedVersion: 1,
-        action: "resolve",
-      });
-      await f.controller.approve(f.changeID, f.userID);
-      expect((await f.controller.get(f.changeID))?.["approvedAt"]).toBeDefined();
-      await expect(
-        human.create(f.changeID, f.userID, {
+  test.each([
+    [
+      "ordinary comments do not block Delivery, but open and implemented Threads do",
+      async (f: DeliveryFixture) => {
+        await f.complete(deliveryPassed);
+        const human = createVisualReviewController(f.database);
+        await human.create(f.changeID, f.userID, {
+          commandId: uid(),
+          kind: "comment",
+          body: "Looks good.",
+        });
+        const thread = await human.create(f.changeID, f.userID, {
           commandId: uid(),
           kind: "thread",
-          body: "Too late to race the merge",
-        }),
-      ).rejects.toThrow("read-only");
-    }));
-
-  test("Delivery rechecks Threads after waiting on the shared Change lock", () =>
-    withSetup(async (f) => {
-      const [locked, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-      let writer: Promise<unknown> | undefined;
-      try {
-        await f.complete(deliveryPassed);
-        writer = f.sql.begin(async (tx) => {
-          await tx`SELECT id FROM kabiro.change WHERE id=${f.changeID} FOR UPDATE`;
-          await tx`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,commit_sha)
-            VALUES(${uid()},${f.changeID},${f.userID},'thread',${f.commit})`;
-          locked.resolve();
-          await release.promise;
+          body: "Please check the empty state.",
         });
-        await locked.promise;
-        const approving = f.controller.approve(f.changeID, f.userID).then(
-          () => null,
-          (cause: unknown) => cause,
+        expect((await f.controller.get(f.changeID))?.["openReviewThreads"]).toBe(1);
+        await expect(f.controller.approve(f.changeID, f.userID)).rejects.toThrow(
+          "open review Threads",
         );
+        await f.sql`UPDATE kabiro.review_feedback SET state='implemented' WHERE id=${fixtureValue(thread.feedbackId, "thread.feedbackId")}`;
+        await expect(f.controller.approve(f.changeID, f.userID)).rejects.toThrow(
+          "open review Threads",
+        );
+        await human.update(f.changeID, f.userID, {
+          commandId: uid(),
+          feedbackId: thread.feedbackId,
+          expectedVersion: 1,
+          action: "resolve",
+        });
+        await f.controller.approve(f.changeID, f.userID);
+        expect((await f.controller.get(f.changeID))?.["approvedAt"]).toBeDefined();
+        await expect(
+          human.create(f.changeID, f.userID, {
+            commandId: uid(),
+            kind: "thread",
+            body: "Too late to race the merge",
+          }),
+        ).rejects.toThrow("read-only");
+      },
+    ],
+    [
+      "Delivery rechecks Threads after waiting on the shared Change lock",
+      async (f: DeliveryFixture) => {
+        const [locked, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+        let writer: Promise<unknown> | undefined;
+        try {
+          await f.complete(deliveryPassed);
+          writer = f.sql.begin(async (tx) => {
+            await tx`SELECT id FROM kabiro.change WHERE id=${f.changeID} FOR UPDATE`;
+            await tx`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,commit_sha) VALUES(${uid()},${f.changeID},${f.userID},'thread',${f.commit})`;
+            locked.resolve();
+            await release.promise;
+          });
+          await locked.promise;
+          const approving = f.controller.approve(f.changeID, f.userID).then(
+            () => null,
+            (cause: unknown) => cause,
+          );
+          await observe(
+            async () =>
+              (
+                await f.sql<
+                  { waiting: boolean }[]
+                >`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND LOWER(query) LIKE '%for update of%' AND LOWER(query) LIKE '%change%' AND LOWER(query) LIKE '%ticket%') AS waiting`
+              )[0]?.waiting,
+            Boolean,
+            "Delivery did not contend for the Change lock",
+          );
+          release.resolve();
+          await writer;
+          const failure = await approving;
+          expect(failure).toBeInstanceOf(Error);
+          expect((failure as Error).message).toContain("open review Threads");
+          expect(await approvalRows(f)).toHaveLength(0);
+        } finally {
+          release.resolve();
+          await writer?.catch(() => {});
+        }
+      },
+    ],
+    [
+      "a settled Stop can resume submitted checks without repeating implementation or clearing a later Stop",
+      async (f: DeliveryFixture) => {
+        const stopID = uid();
+        await markStoppedChange(f.sql, f.changeID, stopID);
+        await f.controller.reconcile(f.changeID);
+        expect(f.reviews).toHaveLength(0);
+        expect(await f.native("getDelivery", [f.changeID])).toMatchObject({ checksStopId: stopID });
+        const resumeArgs = [
+          f.changeID,
+          { commandId: uid(), verificationId: f.verificationID, stopId: stopID },
+        ];
+        await Promise.all([
+          f.native("resumeVerification", resumeArgs),
+          f.native("resumeVerification", resumeArgs),
+        ]);
+        await f.controller.reconcile(f.changeID);
+        expect([f.reviews.length, f.requests(), f.corrections.length]).toEqual([1, 0, 0]);
+        expect(
+          (
+            await f.sql<
+              { state: string }[]
+            >`SELECT state FROM kabiro.agent_turn WHERE id=${f.initial.id}`
+          )[0]?.state,
+        ).toBe("completed");
+        const laterStopID = uid();
+        await f.sql`UPDATE kabiro.agent_turn SET state='stopped',updated_at=now() WHERE id=${fixtureValue(f.reviews[0], "review turn")}`;
+        await markStoppedChange(f.sql, f.changeID, laterStopID);
+        await f.native("resumeVerification", resumeArgs);
+        expect(
+          await changeRow(
+            f.sql,
+            f.changeID,
+            "session_state AS state,meta->>'sessionStopId' AS \"stopID\"",
+          ),
+        ).toMatchObject({ state: "stopped", stopID: laterStopID });
+        await f.native("resumeVerification", [
+          f.changeID,
+          { commandId: uid(), verificationId: uid(), stopId: uid() },
+        ]);
+        expect(await changeRow(f.sql, f.changeID)).toMatchObject({ state: "committed" });
+      },
+    ],
+    [
+      "successful CI alone cannot deliver and admits just one independent review",
+      async (f: DeliveryFixture) => {
+        await expect(f.controller.approve(f.changeID, f.userID)).rejects.toThrow("not eligible");
+        await f.controller.reconcile(f.changeID);
+        await f.controller.reconcile(f.changeID);
+        expect([f.reviews.length, f.corrections.length, (await approvalRows(f)).length]).toEqual([
+          1, 0, 0,
+        ]);
+        expect((await f.controller.get(f.changeID))?.["reviewState"]).toBe("pending");
+      },
+    ],
+    [
+      "human approval records the exact completed review and newer source cannot reuse it",
+      async (f: DeliveryFixture) => {
+        await f.complete(deliveryPassed);
+        expect((await approvalRows(f))[0]).toBeUndefined();
+        await f.native("approveDelivery", [f.changeID]);
+        const [approval] = await f.sql<{ review: string; sha: string }[]>`
+          SELECT delivery_approval->>'candidateReviewId' AS review,delivery_approval->>'commitSha' AS sha FROM kabiro.change WHERE id=${f.changeID} AND delivery_approval IS NOT NULL`;
+        expect(approval).toEqual({ review: f.reviewID, sha: f.commit });
         await observe(
           async () =>
             (
-              await f.sql<{ waiting: boolean }[]>`
-                SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-                  AND wait_event_type='Lock' AND LOWER(query) LIKE '%for update of%'
-                  AND LOWER(query) LIKE '%change%' AND LOWER(query) LIKE '%ticket%') AS waiting`
-            )[0]?.waiting,
-          Boolean,
-          "Delivery did not contend for the Change lock",
+              await changeRow<{ state: string }>(
+                f.sql,
+                f.changeID,
+                "meta->'merge'->>'state' AS state",
+              )
+            )?.state,
+          (state) => state === "succeeded",
         );
-        release.resolve();
-        await writer;
-        const failure = await approving;
-        expect(failure).toBeInstanceOf(Error);
-        expect((failure as Error).message).toContain("open review Threads");
-        expect(await approvalRows(f)).toHaveLength(0);
-      } finally {
-        release.resolve();
-        await writer?.catch(() => {});
-      }
-    }));
-
-  test("a settled Stop can resume submitted checks without repeating implementation or clearing a later Stop", () =>
-    withSetup(async (f) => {
-      const stopID = uid();
-      await markStoppedChange(f.sql, f.changeID, stopID);
-      await f.controller.reconcile(f.changeID);
-      expect(f.reviews).toHaveLength(0);
-      expect(await f.native("getDelivery", [f.changeID])).toMatchObject({ checksStopId: stopID });
-      const resumeArgs = [
-        f.changeID,
-        { commandId: uid(), verificationId: f.verificationID, stopId: stopID },
-      ];
-      await Promise.all([
-        f.native("resumeVerification", resumeArgs),
-        f.native("resumeVerification", resumeArgs),
-      ]);
-      await f.controller.reconcile(f.changeID);
-      expect(f.reviews).toHaveLength(1);
-      expect(f.requests()).toBe(0);
-      expect(f.corrections).toHaveLength(0);
-      expect(
-        (
-          await f.sql<
-            { state: string }[]
-          >`SELECT state FROM kabiro.agent_turn WHERE id=${f.initial.id}`
-        )[0]?.state,
-      ).toBe("completed");
-      const laterStopID = uid();
-      await f.sql`UPDATE kabiro.agent_turn SET state='stopped',updated_at=now() WHERE id=${fixtureValue(f.reviews[0], "review turn")}`;
-      await markStoppedChange(f.sql, f.changeID, laterStopID);
-      await f.native("resumeVerification", resumeArgs);
-      expect(
-        await changeRow(
-          f.sql,
-          f.changeID,
-          "session_state AS state,meta->>'sessionStopId' AS \"stopID\"",
-        ),
-      ).toMatchObject({ state: "stopped", stopID: laterStopID });
-      await f.native("resumeVerification", [
-        f.changeID,
-        { commandId: uid(), verificationId: uid(), stopId: uid() },
-      ]);
-      expect(await changeRow(f.sql, f.changeID)).toMatchObject({ state: "committed" });
-    }));
+      },
+    ],
+    [
+      "a changed candidate needs new Verification and review, not the previous pass",
+      async (f: DeliveryFixture) => {
+        await f.complete(deliveryPassed);
+        const newer = sha("e");
+        f.setHead(newer);
+        await seedNextCandidate(f, newer);
+        await expect(f.controller.approve(f.changeID, f.userID)).rejects.toThrow("not eligible");
+        const replay = await createReviewAdmission(f.database)(f.changeID, f.reviewID, f.userID);
+        expect([replay.replayed, replay.turn.state]).toEqual([true, "completed"]);
+        await f.controller.reconcile(f.changeID);
+        expect(f.reviews).toHaveLength(1);
+        const [fresh] = await f.sql<{ id: string; focus: string; prompt: string }[]>`
+          SELECT review.id,review.focus_review_id AS focus,turn.meta->>'codingPromptText' AS prompt
+          FROM kabiro.candidate_review review JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
+          WHERE review.change_id=${f.changeID} AND review.commit_sha=${newer} AND turn.coding_prompt_id IS NOT NULL`;
+        expect(fresh?.focus).toBe(f.reviewID);
+        expect(fresh?.prompt).toContain("Focused correction review");
+        expect(fresh?.prompt).toContain(f.commit);
+        if (!fresh) throw new Error("Missing fresh correction review");
+        const turn = await f.activeReview(fresh.id);
+        const source = createCandidateReviewController(f.database, {
+          listFiles: async () => [{ path: "src/invoice.ts", sha: sha("c"), size: 100 }],
+          getFile: async (_repo: unknown, _path: string, ref: string) =>
+            ref === f.commit ? "export const fixed = false;" : "export const fixed = true;",
+        } as unknown as ForgeClient);
+        const diff = await reviewClient(source, turn).call(
+          "review_diff",
+          { path: "src/invoice.ts", comparison: "previous" },
+          "correction-diff",
+        );
+        expect(JSON.stringify(diff)).toContain("-export const fixed = false;");
+        expect(JSON.stringify(diff)).toContain("+export const fixed = true;");
+        expect(
+          await f.sql`SELECT id FROM kabiro.candidate_review WHERE change_id=${f.changeID}`,
+        ).toHaveLength(2);
+      },
+    ],
+    [
+      "explicit incomplete-review retry gets a fresh identity and does not rewrite or replay the first attempt",
+      async (f: DeliveryFixture) => {
+        await f.complete(null);
+        const old = await f.review();
+        await f.sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
+        const commandID = uid();
+        const args = [f.changeID, { commandId: commandID, reviewId: f.reviewID }];
+        await Promise.all([
+          f.native("retryCandidateReview", args),
+          f.native("retryCandidateReview", args),
+        ]);
+        for (const bad of [
+          { commandId: commandID, reviewId: uid() },
+          { commandId: uid(), reviewId: f.reviewID },
+        ])
+          await expect(f.native("retryCandidateReview", [f.changeID, bad])).rejects.toMatchObject({
+            status: 409,
+          });
+        expect(f.reviews).toHaveLength(1);
+        const sessions = await f.sql<{ session: string }[]>`
+          SELECT turn.coding_session_id AS session FROM kabiro.agent_turn turn
+          JOIN kabiro.candidate_review review ON review.turn_id=turn.id
+          WHERE review.change_id=${f.changeID} AND turn.coding_prompt_id IS NOT NULL`;
+        expect(new Set(sessions.map((i) => i.session)).size).toBe(2);
+        expect(await f.review()).toEqual(old);
+        expect(await f.native("getDelivery", [f.changeID])).toMatchObject({
+          reviewState: "pending",
+        });
+        await expect(f.native("approveDelivery", [f.changeID])).rejects.toMatchObject({
+          status: 403,
+        });
+      },
+    ],
+  ] as const)("%s", (_label, run) => withSetup(run));
 
   test.each(["unconfirmed-stop", "unfinished-source", "contributor", "cancelling"])(
     "resuming checks refuses %s instead of bypassing its authority",
@@ -659,23 +761,13 @@ describe("Candidate review delivery gating", () => {
           expect((await f.controller.get(f.changeID))?.["checksStopId"]).toBeNull();
         await expect(
           f.controller.resumeChecks(f.changeID, f.userID, uid(), f.verificationID, stopID),
-        ).rejects.toMatchObject({ code: condition === "contributor" ? "forbidden" : "conflict" });
+        ).rejects.toMatchObject({
+          code: condition === "contributor" ? "forbidden" : "conflict",
+        });
         expect((await changeRow<{ state: string }>(f.sql, f.changeID))?.state).toBe("stopped");
-        expect(f.reviews).toHaveLength(0);
-        expect(f.requests()).toBe(0);
+        expect([f.reviews.length, f.requests()]).toEqual([0, 0]);
       }),
   );
-
-  test("successful CI alone cannot deliver and admits just one independent review", () =>
-    withSetup(async (f) => {
-      await expect(f.controller.approve(f.changeID, f.userID)).rejects.toThrow("not eligible");
-      await f.controller.reconcile(f.changeID);
-      await f.controller.reconcile(f.changeID);
-      expect(f.reviews).toHaveLength(1);
-      expect(f.corrections).toHaveLength(0);
-      expect(await approvalRows(f)).toHaveLength(0);
-      expect((await f.controller.get(f.changeID))?.["reviewState"]).toBe("pending");
-    }));
 
   test.each([
     "missing-candidate",
@@ -720,70 +812,9 @@ describe("Candidate review delivery gating", () => {
         expect(
           await f.sql`SELECT meta->'merge' AS merge FROM kabiro.change WHERE id=${f.changeID} AND meta->'merge' IS NOT NULL`,
         ).toHaveLength(0);
-        expect(f.merges()).toBe(0);
-        expect(f.reviews).toHaveLength(0);
-        expect(f.corrections).toHaveLength(0);
+        expect([f.merges(), f.reviews.length, f.corrections.length]).toEqual([0, 0, 0]);
       }),
   );
-
-  test("human approval records the exact completed review and newer source cannot reuse it", () =>
-    withSetup(async (f) => {
-      await f.complete(deliveryPassed);
-      expect((await approvalRows(f))[0]).toBeUndefined();
-      await f.native("approveDelivery", [f.changeID]);
-      const [approval] = await f.sql<{ review: string; sha: string }[]>`
-        SELECT el->>'candidateReviewId' AS review,el->>'commitSha' AS sha FROM kabiro.change, jsonb_array_elements(delivery_approvals) AS el WHERE id=${f.changeID}`;
-      expect(approval).toEqual({ review: f.reviewID, sha: f.commit });
-      await observe(
-        async () =>
-          (
-            await changeRow<{ state: string }>(
-              f.sql,
-              f.changeID,
-              "meta->'merge'->>'state' AS state",
-            )
-          )?.state,
-        (state) => state === "succeeded",
-      );
-    }));
-
-  test("a changed candidate needs new Verification and review, not the previous pass", () =>
-    withSetup(async (f) => {
-      await f.complete(deliveryPassed);
-      const newer = sha("e");
-      f.setHead(newer);
-      await seedNextCandidate(f, newer);
-      await expect(f.controller.approve(f.changeID, f.userID)).rejects.toThrow("not eligible");
-      const replay = await createReviewAdmission(f.database)(f.changeID, f.reviewID, f.userID);
-      expect(replay.replayed).toBe(true);
-      expect(replay.turn.state).toBe("completed");
-      await f.controller.reconcile(f.changeID);
-      expect(f.reviews).toHaveLength(1);
-      const [fresh] = await f.sql<{ id: string; focus: string; prompt: string }[]>`
-        SELECT review.id,review.focus_review_id AS focus,turn.meta->>'codingPromptText' AS prompt
-        FROM kabiro.candidate_review review JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
-        WHERE review.change_id=${f.changeID} AND review.commit_sha=${newer} AND turn.coding_prompt_id IS NOT NULL`;
-      expect(fresh?.focus).toBe(f.reviewID);
-      expect(fresh?.prompt).toContain("Focused correction review");
-      expect(fresh?.prompt).toContain(f.commit);
-      if (!fresh) throw new Error("Missing fresh correction review");
-      const turn = await f.activeReview(fresh.id);
-      const source = createCandidateReviewController(f.database, {
-        listFiles: async () => [{ path: "src/invoice.ts", sha: sha("c"), size: 100 }],
-        getFile: async (_repo: unknown, _path: string, ref: string) =>
-          ref === f.commit ? "export const fixed = false;" : "export const fixed = true;",
-      } as unknown as ForgeClient);
-      const diff = await reviewClient(source, turn).call(
-        "review_diff",
-        { path: "src/invoice.ts", comparison: "previous" },
-        "correction-diff",
-      );
-      expect(JSON.stringify(diff)).toContain("-export const fixed = false;");
-      expect(JSON.stringify(diff)).toContain("+export const fixed = true;");
-      expect(
-        await f.sql`SELECT id FROM kabiro.candidate_review WHERE change_id=${f.changeID}`,
-      ).toHaveLength(2);
-    }));
 
   test.each([
     [
@@ -847,43 +878,11 @@ describe("Candidate review delivery gating", () => {
       );
       await f.controller.reconcile(f.changeID);
       await f.controller.reconcile(f.changeID);
-      expect(f.reviews).toHaveLength(0);
-      expect(f.corrections).toHaveLength(1);
+      expect([f.reviews.length, f.corrections.length]).toEqual([0, 1]);
       spec.check(fixtureValue(f.corrections[0], "f.corrections[0]"));
       expect((await f.review())?.state).toBe("changes-requested");
     }),
   );
-
-  test("explicit incomplete-review retry gets a fresh identity and does not rewrite or replay the first attempt", () =>
-    withSetup(async (f) => {
-      await f.complete(null);
-      const old = await f.review();
-      await f.sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-      const commandID = uid();
-      const args = [f.changeID, { commandId: commandID, reviewId: f.reviewID }];
-      await Promise.all([
-        f.native("retryCandidateReview", args),
-        f.native("retryCandidateReview", args),
-      ]);
-      for (const bad of [
-        { commandId: commandID, reviewId: uid() },
-        { commandId: uid(), reviewId: f.reviewID },
-      ])
-        await expect(f.native("retryCandidateReview", [f.changeID, bad])).rejects.toMatchObject({
-          status: 409,
-        });
-      expect(f.reviews).toHaveLength(1);
-      const sessions = await f.sql<{ session: string }[]>`
-        SELECT turn.coding_session_id AS session FROM kabiro.agent_turn turn
-        JOIN kabiro.candidate_review review ON review.turn_id=turn.id
-        WHERE review.change_id=${f.changeID} AND turn.coding_prompt_id IS NOT NULL`;
-      expect(new Set(sessions.map((i) => i.session)).size).toBe(2);
-      expect(await f.review()).toEqual(old);
-      expect(await f.native("getDelivery", [f.changeID])).toMatchObject({ reviewState: "pending" });
-      await expect(f.native("approveDelivery", [f.changeID])).rejects.toMatchObject({
-        status: 403,
-      });
-    }));
 
   test.each(
     (["starting", "failed"] as const).flatMap((changeState) =>
@@ -905,8 +904,7 @@ describe("Candidate review delivery gating", () => {
           );
         } else await f.complete(null);
         const originalReview = await f.review(f.reviewID);
-        await f.sql`UPDATE kabiro.change SET state=${changeState},
-          session_state=${changeState === "failed" ? "failed" : "stopped"},session_stop_pending=false WHERE id=${f.changeID}`;
+        await f.sql`UPDATE kabiro.change SET state=${changeState},session_state=${changeState === "failed" ? "failed" : "stopped"},session_stop_pending=false WHERE id=${f.changeID}`;
         await f.sql`UPDATE kabiro.runtime_attempt SET state=${runtimeState} WHERE id=${f.attemptID}`;
         const commandID = uid();
         if (["stopped", "failed"].includes(runtimeState)) {
@@ -928,92 +926,99 @@ describe("Candidate review delivery gating", () => {
           expect(f.reviews).toHaveLength(0);
         }
         expect(await f.review(f.reviewID)).toEqual(originalReview);
-        expect(f.requests()).toBe(0);
-        expect(f.corrections).toEqual([]);
+        expect([f.requests(), f.corrections]).toEqual([0, []]);
         await expect(f.controller.approve(f.changeID, f.userID)).rejects.toThrow();
       }),
   );
 });
 
 describe("Candidate review admission, source tools and App QA", () => {
-  test("direct review admission also waits for exact Verification cleanup and runner revocation", () =>
-    withNativeHost(async (f, database, startNative) => {
-      const sql = database.client;
-      const native = await startNative();
-      const admit = createReviewAdmission(f.database);
-      const attemptID = await startPendingNativeVerification(
-        sql,
-        native,
-        f,
-        "owned-review-job",
-        27,
-      );
-      const [provision] = await sql`
-        SELECT provision_intent AS intent FROM kabiro.runtime_attempt WHERE isolated_kind='verification' AND id=${attemptID}`;
-      expect(provision?.["intent"]).toMatchObject({
-        repository: "https://owned-build.kabiro.invalid/owned/review.git",
-        revision: f.commit,
-        actorTemplatePath: nativeProjectTemplate.path,
-        projectTemplate: nativeProjectTemplate,
-      });
-      await sql`UPDATE kabiro.verification SET state='succeeded',completed_at=now(),summary='Owned exact CI' WHERE id=${f.verificationID}`;
-      for (const state of ["ready", "stopping", "stopped"] as const) {
-        await sql`UPDATE kabiro.runtime_attempt SET state=${state} WHERE id=${attemptID}`;
-        await expect(admit(f.changeID, f.reviewID, f.userID)).rejects.toMatchObject({
-          code: "conflict",
+  test.each([
+    [
+      "direct review admission also waits for exact Verification cleanup and runner revocation",
+      async (f: ReviewFixture, database: TestDb, startNative: () => Promise<NativeJobs>) => {
+        const sql = database.client;
+        const native = await startNative();
+        const admit = createReviewAdmission(f.database);
+        const attemptID = await startPendingNativeVerification(
+          sql,
+          native,
+          f,
+          "owned-review-job",
+          27,
+        );
+        const [provision] =
+          await sql`SELECT provision_intent AS intent FROM kabiro.runtime_attempt WHERE isolated_kind='verification' AND id=${attemptID}`;
+        expect(provision?.["intent"]).toMatchObject({
+          repository: "https://owned-build.kabiro.invalid/owned/review.git",
+          revision: f.commit,
+          actorTemplatePath: nativeProjectTemplate.path,
+          projectTemplate: nativeProjectTemplate,
         });
+        await sql`UPDATE kabiro.verification SET state='succeeded',completed_at=now(),summary='Owned exact CI' WHERE id=${f.verificationID}`;
+        for (const state of ["ready", "stopping", "stopped"] as const) {
+          await sql`UPDATE kabiro.runtime_attempt SET state=${state} WHERE id=${attemptID}`;
+          await expect(admit(f.changeID, f.reviewID, f.userID)).rejects.toMatchObject({
+            code: "conflict",
+          });
+          expect(await f.turns.getByCommand(f.reviewID)).toBeNull();
+        }
+        await sql`UPDATE kabiro.verification SET meta=meta||jsonb_build_object('runnerId',NULL::bigint) WHERE id=${f.verificationID}`;
+        for (const state of ["stopping", "stopped"] as const) {
+          await sql`UPDATE kabiro.runtime_attempt SET state=${state} WHERE id=${attemptID}`;
+          await expect(admit(f.changeID, f.reviewID, f.userID)).rejects.toMatchObject({
+            code: "conflict",
+          });
+        }
         expect(await f.turns.getByCommand(f.reviewID)).toBeNull();
-      }
-      await sql`UPDATE kabiro.verification SET meta=meta||jsonb_build_object('runnerId',NULL::bigint) WHERE id=${f.verificationID}`;
-      for (const state of ["stopping", "stopped"] as const) {
-        await sql`UPDATE kabiro.runtime_attempt SET state=${state} WHERE id=${attemptID}`;
-        await expect(admit(f.changeID, f.reviewID, f.userID)).rejects.toMatchObject({
-          code: "conflict",
-        });
-      }
-      expect(await f.turns.getByCommand(f.reviewID)).toBeNull();
-      await native.stop(attemptID);
-      expect(
-        (
-          await sql`SELECT deleted_at IS NOT NULL AS confirmed FROM kabiro.runtime_attempt WHERE id=${attemptID}`
-        )[0],
-      ).toEqual({ confirmed: true });
-      const accepted = await admit(f.changeID, f.reviewID, f.userID);
-      expect(accepted.replayed).toBe(false);
-      expect((await admit(f.changeID, f.reviewID, f.userID)).turn.id).toBe(accepted.turn.id);
-      const claimed = await f.turns.claimPending(accepted.turn.id);
-      if (!claimed?.ownerToken) throw new Error("Missing owned pending review");
-      await sql`UPDATE kabiro.verification SET meta=meta||jsonb_build_object('runnerId',27) WHERE id=${f.verificationID}`;
-      expect(await f.turns.beginDispatch(claimed.id, claimed.ownerToken)).toBeNull();
-      await sql`UPDATE kabiro.verification SET meta=meta||jsonb_build_object('runnerId',NULL::bigint) WHERE id=${f.verificationID}`;
-      await sql`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${attemptID}`;
-      expect(await f.turns.beginDispatch(claimed.id, claimed.ownerToken)).toBeNull();
-      await sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${attemptID}`;
-      expect((await f.turns.beginDispatch(claimed.id, claimed.ownerToken))?.id).toBe(claimed.id);
-      expect(f.requests()).toBe(0);
-    }));
-
-  test("a queued review rechecks original Actor deletion immediately before dispatch", () =>
-    withNativeHost(async (f, database, startNative) => {
-      const sql = database.client;
-      const accepted = await createReviewAdmission(database)(f.changeID, f.reviewID, f.userID);
-      const claimed = await f.turns.claimPending(accepted.turn.id);
-      if (!claimed?.ownerToken) throw new Error("Missing owned pending review");
-      const native = await startNative();
-      const attemptID = await startPendingNativeVerification(
-        sql,
-        native,
-        f,
-        "owned-queued-review-job",
-      );
-      await sql`UPDATE kabiro.verification SET state='succeeded',completed_at=now() WHERE id=${f.verificationID}`;
-      await sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${attemptID}`;
-      expect(await f.turns.beginDispatch(claimed.id, claimed.ownerToken)).toBeNull();
-      expect(f.requests()).toBe(0);
-      await native.stop(attemptID);
-      expect((await f.turns.beginDispatch(claimed.id, claimed.ownerToken))?.id).toBe(claimed.id);
-      expect(f.requests()).toBe(0);
-    }));
+        await native.stop(attemptID);
+        expect(
+          (
+            await sql`SELECT deleted_at IS NOT NULL AS confirmed FROM kabiro.runtime_attempt WHERE id=${attemptID}`
+          )[0],
+        ).toEqual({ confirmed: true });
+        const accepted = await admit(f.changeID, f.reviewID, f.userID);
+        expect(accepted.replayed).toBe(false);
+        expect((await admit(f.changeID, f.reviewID, f.userID)).turn.id).toBe(accepted.turn.id);
+        const claimed = await f.turns.claimPending(accepted.turn.id);
+        if (!claimed?.ownerToken) throw new Error("Missing owned pending review");
+        await sql`UPDATE kabiro.verification SET meta=meta||jsonb_build_object('runnerId',27) WHERE id=${f.verificationID}`;
+        expect(await f.turns.beginDispatch(claimed.id, claimed.ownerToken)).toBeNull();
+        await sql`UPDATE kabiro.verification SET meta=meta||jsonb_build_object('runnerId',NULL::bigint) WHERE id=${f.verificationID}`;
+        await sql`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${attemptID}`;
+        expect(await f.turns.beginDispatch(claimed.id, claimed.ownerToken)).toBeNull();
+        await sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${attemptID}`;
+        expect((await f.turns.beginDispatch(claimed.id, claimed.ownerToken))?.id).toBe(claimed.id);
+        expect(f.requests()).toBe(0);
+      },
+    ],
+    [
+      "a queued review rechecks original Actor deletion immediately before dispatch",
+      async (f: ReviewFixture, database: TestDb, startNative: () => Promise<NativeJobs>) => {
+        const sql = database.client;
+        const accepted = await createReviewAdmission(database)(f.changeID, f.reviewID, f.userID);
+        const claimed = await f.turns.claimPending(accepted.turn.id);
+        if (!claimed?.ownerToken) throw new Error("Missing owned pending review");
+        const native = await startNative();
+        const attemptID = await startPendingNativeVerification(
+          sql,
+          native,
+          f,
+          "owned-queued-review-job",
+        );
+        await sql`UPDATE kabiro.verification SET state='succeeded',completed_at=now() WHERE id=${f.verificationID}`;
+        await sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${attemptID}`;
+        expect([await f.turns.beginDispatch(claimed.id, claimed.ownerToken), f.requests()]).toEqual(
+          [null, 0],
+        );
+        await native.stop(attemptID);
+        expect((await f.turns.beginDispatch(claimed.id, claimed.ownerToken))?.id).toEqual(
+          claimed.id,
+        );
+        expect(f.requests()).toBe(0);
+      },
+    ],
+  ] as const)("%s", (_label, run) => withNativeHost(run));
 
   test.each([true, false])(
     "an ended browser retains current review source/report authority without App authority, cleanup confirmed=%s",
@@ -1022,8 +1027,7 @@ describe("Candidate review admission, source tools and App QA", () => {
         async ({ source, ctl: review, turn, rc, ...f }) => {
           const secret = "owned-review-browser-failure";
           const browser = createBuildBrowserController(f.database, f.hub, secret);
-          let closeUnavailable = !cleanupConfirmed;
-          let browserCalls = 0;
+          let [closeUnavailable, browserCalls] = [!cleanupConfirmed, 0];
           try {
             f.hub.parentOperation = async (_attempt, payload, beforeSend) => {
               await beforeSend?.(() => {});
@@ -1125,8 +1129,9 @@ describe("Candidate review admission, source tools and App QA", () => {
             );
           } finally {
             closeUnavailable = false;
-            const [current] = await f.database.client<{ turn_id: string | null }[]>`
-              SELECT turn_id FROM kabiro.candidate_review WHERE id=${f.reviewID}`;
+            const [current] = await f.database.client<
+              { turn_id: string | null }[]
+            >`SELECT turn_id FROM kabiro.candidate_review WHERE id=${f.reviewID}`;
             if (current?.turn_id) await browser.closeTurn(current.turn_id);
           }
         },
@@ -1163,12 +1168,14 @@ describe("Candidate review admission, source tools and App QA", () => {
       await expect(
         createReviewAdmission(aborting)(f.changeID, f.reviewID, f.userID),
       ).rejects.toThrow("Owned review admission rollback");
-      expect(await f.turns.getByCommand(f.reviewID)).toBeNull();
-      expect((await f.review())?.turnID).toBeNull();
+      expect(await f.turns.getByCommand(f.reviewID)).toBe(null);
+      expect((await f.review())?.turnID).toBe(null);
       expect(f.requests()).toBe(0);
       const admission = createReviewAdmission(f.database);
-      const a = await admission(f.changeID, f.reviewID, f.userID);
-      const b = await admission(f.changeID, f.reviewID, f.userID);
+      const [a, b] = [
+        await admission(f.changeID, f.reviewID, f.userID),
+        await admission(f.changeID, f.reviewID, f.userID),
+      ];
       expect(a.turn.id).toBe(b.turn.id);
       expect(a.turn.authority).toMatchObject({
         mode: "build",
@@ -1197,33 +1204,254 @@ describe("Candidate review admission, source tools and App QA", () => {
       ).rejects.toThrow();
     }));
 
-  test("review source comes only from immutable Git refs and a report needs observed evidence", () =>
-    withReviewClient(async ({ source, rc: { call }, ...f }) => {
-      await expect(call("review_report", reviewPassed, 1)).rejects.toThrow("source evidence");
-      expect(JSON.stringify(await call("review_diff", { path: source.path }, 2))).toContain(
-        "+export const sum = (a, b) => a + b",
-      );
-      expect(source.refs.every((ref) => [f.commit, sha("a")].includes(ref))).toBe(true);
-      await expect(
-        call(
+  test.each([
+    [
+      "review source comes only from immutable Git refs and a report needs observed evidence",
+      {} as ReviewClientOpts,
+      async ({ source, rc: { call }, ...f }: ReviewClientCtx) => {
+        await expect(call("review_report", reviewPassed, 1)).rejects.toThrow("source evidence");
+        expect(JSON.stringify(await call("review_diff", { path: source.path }, 2))).toContain(
+          "+export const sum = (a, b) => a + b",
+        );
+        expect(source.refs.every((ref) => [f.commit, sha("a")].includes(ref))).toBe(true);
+        await expect(
+          call(
+            "review_report",
+            { ...reviewPassed, criteria: [{ ...reviewPassed.criteria[0], criterion: 2 }] },
+            3,
+          ),
+        ).rejects.toThrow("every approved");
+        await call("review_report", reviewPassed, 4);
+        expect((await f.review())?.state).toBe("running");
+        await call("review_report", reviewPassed, 4);
+        await expect(
+          call("review_report", { ...reviewPassed, summary: "Changed report" }, 5),
+        ).rejects.toThrow("immutable");
+        await expect(call("review_diff", { path: source.path }, 6)).rejects.toThrow(
+          "already recorded",
+        );
+        await f.controller().stop(f.changeID);
+        await expect(call("review_report", reviewPassed, 7)).rejects.toThrow();
+        expect((await f.review())?.state).not.toBe("passed");
+      },
+    ],
+    [
+      "frontend review rejects missing, dirty and different-commit screenshots",
+      { ui: true } as ReviewClientOpts,
+      async ({ source, ctl, turn, rc: { call, screenshot }, ...f }: ReviewClientCtx) => {
+        await call("review_diff", { path: source.path }, 1);
+        await expect(call("review_report", reviewPassed, 2)).rejects.toThrow("actual App review");
+        const checked = { ...reviewPassed, ui: "checked" };
+        await expect(call("review_report", checked, 3)).rejects.toThrow("screenshot");
+        const ctx = appContext(f, turn.id);
+        for (const changed of [{ headCommit: sha("b") }, { workingTreeModified: true }])
+          await expect(screenshot(4, { ...ctx, ...changed })).rejects.toThrow(
+            "clean reviewed commit",
+          );
+        await screenshot(5, ctx);
+        await observedCases(ctl, turn, source.path, ctx);
+        await call("review_report", checked, 6);
+        expect((await f.review())?.result).toMatchObject({ verdict: "passed", ui: "checked" });
+        expect(JSON.stringify((await f.review())?.evidence)).toContain("screenshotSHA256");
+        expect(JSON.stringify((await f.review())?.evidence)).not.toContain("aGVsbG8=");
+      },
+    ],
+    [
+      "frontend review passes with observed source and screenshot without scenario lockstep",
+      { ui: true } as ReviewClientOpts,
+      async ({ source, turn, rc: { call, screenshot }, ...f }: ReviewClientCtx) => {
+        await call("review_diff", { path: source.path }, "diff-before-case");
+        await screenshot("global-screenshot", appContext(f, turn.id));
+        await call("review_report", { ...reviewPassed, ui: "checked" }, "passes-without-lockstep");
+        expect((await f.review())?.result).toMatchObject({ verdict: "passed", ui: "checked" });
+      },
+    ],
+    [
+      "App scenarios retain compact recording positions independently of observation wall time",
+      { ui: true } as ReviewClientOpts,
+      async ({ turn, rc: { obs, scenario, scenarioResult }, ...f }: ReviewClientCtx) => {
+        const browser = createBuildBrowserController(f.database, f.hub, "owned-compact-positions");
+        const grant = await browser.prepare(turn.id, turn.ownerToken);
+        const cases = [
+          { id: "first-app", observedAt: "2020-01-01T00:00:00.000Z", positions: [0, 250] },
+          { id: "second-app", observedAt: "2026-01-01T00:00:00.000Z", positions: [750, 1000] },
+        ];
+        for (const item of cases) {
+          await scenario(item.id, item.id, "The App retains the draft", `start-${item.id}`, {
+            observationKind: "app",
+          });
+          for (const recordingTimeMs of item.positions)
+            await obs(
+              "browser_snapshot",
+              `${item.id}-${recordingTimeMs}`,
+              appContext(f, turn.id, {
+                sessionId: grant.sessionID,
+                observedAt: item.observedAt,
+                recordingTimeMs,
+              }),
+              [{ type: "text", text: "The draft remains visible." }],
+            );
+          await scenarioResult(item.id, "passed", "The draft remains visible.", `end-${item.id}`);
+        }
+        expect((await f.review())?.evidence).toMatchObject(
+          cases.flatMap((item) =>
+            item.positions.map((recordingTimeMs) => ({
+              scenarioId: item.id,
+              context: { sessionId: grant.sessionID, observedAt: item.observedAt, recordingTimeMs },
+            })),
+          ),
+        );
+        const scenarios = await f.database.client<
+          { id: string; position: number; session: string }[]
+        >`
+          SELECT scenario->>'id' AS id,(scenario->>'mediaStartedMs')::float8 AS position,scenario->>'mediaSessionId' AS session
+          FROM kabiro.candidate_review, LATERAL jsonb_array_elements(scenarios) AS scenario
+          WHERE id=${f.reviewID} ORDER BY scenario->>'startedAt',scenario->>'id'`;
+        expect([...scenarios]).toEqual([
+          { id: "first-app", position: 0, session: grant.sessionID },
+          { id: "second-app", position: 750, session: grant.sessionID },
+        ]);
+      },
+    ],
+    [
+      "a frontend review can cover protected checks with an observed source-only case",
+      {
+        ui: true,
+        canonical: canonicalRequirementContent({
+          summary: "Review the App and its protected checks",
+          acceptanceCriteria: ["The App behaves correctly", "The protected repository checks pass"],
+          nonGoals: [],
+        }),
+      } as ReviewClientOpts,
+      async ({
+        source,
+        ctl,
+        turn,
+        rc: { call, obs, screenshot, scenario, scenarioResult },
+        ...f
+      }: ReviewClientCtx) => {
+        const ctx = appContext(f, turn.id);
+        await screenshot("candidate-screenshot", ctx);
+        await observedCases(ctl, turn, source.path, ctx);
+        await scenario(
+          "protected-checks",
+          "Protected source checks",
+          "The exact verified candidate has relevant protected checks",
+          "checks-start",
+          { observationKind: "source", criterion: 2 },
+        );
+        await expect(
+          scenario(
+            "protected-checks",
+            "Protected source checks",
+            "Cannot replace an active case with a different observation kind",
+            "checks-overwrite",
+            { observationKind: "app", criterion: 2 },
+          ),
+        ).rejects.toThrow("Finish the current case");
+        await call("review_read", { path: source.path }, "checks-read");
+        await obs(
+          "browser_snapshot",
+          "incidental-source-case-app-view",
+          { ...ctx, recordingTimeMs: 5000 },
+          [{ type: "text", text: "The App remained visible during source inspection" }],
+        );
+        await scenarioResult(
+          "protected-checks",
+          "passed",
+          "Inspected the immutable source; Kabiro already confirmed this exact candidate's CI",
+          "checks-result",
+        );
+        await expect(
+          scenarioResult(
+            "protected-checks",
+            "failed",
+            "Completed case cannot be mutated",
+            "checks-mutate",
+          ),
+        ).rejects.toThrow("Case is not currently active");
+        const [sourceCase] = await f.database.client<
+          { kind: string; position: string | null; session: string | null }[]
+        >`
+          SELECT scenario->>'observationKind' AS kind,scenario->>'mediaStartedMs' AS position,scenario->>'mediaSessionId' AS session
+          FROM kabiro.candidate_review, LATERAL jsonb_array_elements(scenarios) AS scenario WHERE id=${f.reviewID} AND scenario->>'id'='protected-checks'`;
+        expect(sourceCase).toEqual({ kind: "source", position: null, session: null });
+        await call(
           "review_report",
-          { ...reviewPassed, criteria: [{ ...reviewPassed.criteria[0], criterion: 2 }] },
-          3,
-        ),
-      ).rejects.toThrow("every approved");
-      await call("review_report", reviewPassed, 4);
-      expect((await f.review())?.state).toBe("running");
-      await call("review_report", reviewPassed, 4);
-      await expect(
-        call("review_report", { ...reviewPassed, summary: "Changed report" }, 5),
-      ).rejects.toThrow("immutable");
-      await expect(call("review_diff", { path: source.path }, 6)).rejects.toThrow(
-        "already recorded",
-      );
-      await f.controller().stop(f.changeID);
-      await expect(call("review_report", reviewPassed, 7)).rejects.toThrow();
-      expect((await f.review())?.state).not.toBe("passed");
-    }));
+          {
+            ...reviewPassed,
+            ui: "checked",
+            criteria: [
+              reviewPassed.criteria[0],
+              {
+                criterion: 2,
+                status: "passed",
+                evidence: "Exact successful CI and inspected source",
+              },
+            ],
+          },
+          "mixed-report",
+        );
+        expect((await f.review())?.result).toMatchObject({ verdict: "passed" });
+        await expect(
+          scenario(
+            "after-report",
+            "Late case",
+            "Cannot add scenarios after review report is recorded",
+            "after-report",
+            { observationKind: "source", criterion: 2 },
+          ),
+        ).rejects.toThrow("Review report is already recorded");
+      },
+    ],
+    [
+      "an App case cannot be closed as passing before its own App observation",
+      { ui: true } as ReviewClientOpts,
+      async ({
+        source,
+        turn,
+        rc: { call, obs, scenario, scenarioResult },
+        ...f
+      }: ReviewClientCtx) => {
+        await scenario(
+          "app-case",
+          "Actual App behavior",
+          "The visible App behaves correctly",
+          "app-start",
+        );
+        await call("review_read", { path: source.path }, "source-only");
+        await expect(
+          scenarioResult("app-case", "passed", "Only source was inspected", "premature-result"),
+        ).rejects.toThrow("actual App observation");
+        await obs("browser_http_observations", "response-metadata-only", appContext(f, turn.id), [
+          { type: "text", text: '{"observations":[]}' },
+        ]);
+        await expect(
+          scenarioResult(
+            "app-case",
+            "passed",
+            "Only prior HTTP metadata was read",
+            "metadata-cannot-replace-app-case",
+          ),
+        ).rejects.toThrow("actual App observation");
+        const readCase = () =>
+          f.database.client<{ active: boolean; status: string | null }[]>`
+            SELECT (scenario->>'endedAt') IS NULL AS active,scenario->>'status' AS status
+            FROM kabiro.candidate_review, LATERAL jsonb_array_elements(scenarios) AS scenario WHERE id=${f.reviewID} AND scenario->>'id'='app-case'`;
+        expect((await readCase())[0]).toEqual({ active: true, status: null });
+        await obs("browser_snapshot", "actual-app-observation", appContext(f, turn.id), [
+          { type: "text", text: "The active case inspected the actual App" },
+        ]);
+        await scenarioResult(
+          "app-case",
+          "passed",
+          "The App matched its expected state",
+          "observed-result",
+        );
+        expect((await readCase())[0]).toEqual({ active: false, status: "passed" });
+      },
+    ],
+  ] as const)("%s", (_label, opts, run) => withReviewClient(run, opts));
 
   test("literal source search is revision-bound, paginated, cached and never searches the checkout", () => {
     let reads = 0;
@@ -1234,9 +1462,8 @@ describe("Candidate review admission, source tools and App QA", () => {
             await call("review_search", { query: "guard", pathPrefix: "src/", ...args }, id),
           );
         const first = await search({}, "first");
-        expect(first.commit).toBe(f.commit);
+        expect([first.commit, first.nextOffset]).toEqual([f.commit, 0]);
         expect(first.matches.length).toBeGreaterThan(0);
-        expect(first.nextOffset).toBe(0);
         expect(first.nextLine).toBeGreaterThan(1);
         expect((await search({}, "again")).matches).toEqual(first.matches);
         expect(reads).toBe(1);
@@ -1327,226 +1554,6 @@ describe("Candidate review admission, source tools and App QA", () => {
     },
   );
 
-  test("frontend review rejects missing, dirty and different-commit screenshots", () =>
-    withReviewClient(
-      async ({ source, ctl, turn, rc: { call, screenshot }, ...f }) => {
-        await call("review_diff", { path: source.path }, 1);
-        await expect(call("review_report", reviewPassed, 2)).rejects.toThrow("actual App review");
-        const checked = { ...reviewPassed, ui: "checked" };
-        await expect(call("review_report", checked, 3)).rejects.toThrow("screenshot");
-        const ctx = appContext(f, turn.id);
-        for (const changed of [{ headCommit: sha("b") }, { workingTreeModified: true }])
-          await expect(screenshot(4, { ...ctx, ...changed })).rejects.toThrow(
-            "clean reviewed commit",
-          );
-        await screenshot(5, ctx);
-        await observedCases(ctl, turn, source.path, ctx);
-        await call("review_report", checked, 6);
-        expect((await f.review())?.result).toMatchObject({ verdict: "passed", ui: "checked" });
-        expect(JSON.stringify((await f.review())?.evidence)).toContain("screenshotSHA256");
-        expect(JSON.stringify((await f.review())?.evidence)).not.toContain("aGVsbG8=");
-      },
-      { ui: true },
-    ));
-
-  test("frontend review passes with observed source and screenshot without scenario lockstep", () =>
-    withReviewClient(
-      async ({ source, turn, rc: { call, screenshot }, ...f }) => {
-        await call("review_diff", { path: source.path }, "diff-before-case");
-        await screenshot("global-screenshot", appContext(f, turn.id));
-        await call("review_report", { ...reviewPassed, ui: "checked" }, "passes-without-lockstep");
-        expect((await f.review())?.result).toMatchObject({ verdict: "passed", ui: "checked" });
-      },
-      { ui: true },
-    ));
-
-  test("App scenarios retain compact recording positions independently of observation wall time", () =>
-    withReviewClient(
-      async ({ turn, rc: { obs, scenario, scenarioResult }, ...f }) => {
-        const browser = createBuildBrowserController(f.database, f.hub, "owned-compact-positions");
-        const grant = await browser.prepare(turn.id, turn.ownerToken);
-        const cases = [
-          { id: "first-app", observedAt: "2020-01-01T00:00:00.000Z", positions: [0, 250] },
-          { id: "second-app", observedAt: "2026-01-01T00:00:00.000Z", positions: [750, 1000] },
-        ];
-        for (const item of cases) {
-          await scenario(item.id, item.id, "The App retains the draft", `start-${item.id}`, {
-            observationKind: "app",
-          });
-          for (const recordingTimeMs of item.positions)
-            await obs(
-              "browser_snapshot",
-              `${item.id}-${recordingTimeMs}`,
-              appContext(f, turn.id, {
-                sessionId: grant.sessionID,
-                observedAt: item.observedAt,
-                recordingTimeMs,
-              }),
-              [{ type: "text", text: "The draft remains visible." }],
-            );
-          await scenarioResult(item.id, "passed", "The draft remains visible.", `end-${item.id}`);
-        }
-        expect((await f.review())?.evidence).toMatchObject(
-          cases.flatMap((item) =>
-            item.positions.map((recordingTimeMs) => ({
-              scenarioId: item.id,
-              context: {
-                sessionId: grant.sessionID,
-                observedAt: item.observedAt,
-                recordingTimeMs,
-              },
-            })),
-          ),
-        );
-        const scenarios = await f.database.client<
-          { id: string; position: number; session: string }[]
-        >`SELECT scenario->>'id' AS id,(scenario->>'mediaStartedMs')::float8 AS position,scenario->>'mediaSessionId' AS session
-          FROM kabiro.candidate_review, LATERAL jsonb_array_elements(scenarios) AS scenario
-          WHERE id=${f.reviewID} ORDER BY scenario->>'startedAt',scenario->>'id'`;
-        expect([...scenarios]).toEqual([
-          { id: "first-app", position: 0, session: grant.sessionID },
-          { id: "second-app", position: 750, session: grant.sessionID },
-        ]);
-      },
-      { ui: true },
-    ));
-
-  test("a frontend review can cover protected checks with an observed source-only case", () =>
-    withReviewClient(
-      async ({
-        source,
-        ctl,
-        turn,
-        rc: { call, obs, screenshot, scenario, scenarioResult },
-        ...f
-      }) => {
-        const ctx = appContext(f, turn.id);
-        await screenshot("candidate-screenshot", ctx);
-        await observedCases(ctl, turn, source.path, ctx);
-        await scenario(
-          "protected-checks",
-          "Protected source checks",
-          "The exact verified candidate has relevant protected checks",
-          "checks-start",
-          { observationKind: "source", criterion: 2 },
-        );
-        await expect(
-          scenario(
-            "protected-checks",
-            "Protected source checks",
-            "Cannot replace an active case with a different observation kind",
-            "checks-overwrite",
-            { observationKind: "app", criterion: 2 },
-          ),
-        ).rejects.toThrow("Finish the current case");
-        await call("review_read", { path: source.path }, "checks-read");
-        await obs(
-          "browser_snapshot",
-          "incidental-source-case-app-view",
-          { ...ctx, recordingTimeMs: 5000 },
-          [{ type: "text", text: "The App remained visible during source inspection" }],
-        );
-        await scenarioResult(
-          "protected-checks",
-          "passed",
-          "Inspected the immutable source; Kabiro already confirmed this exact candidate's CI",
-          "checks-result",
-        );
-        await expect(
-          scenarioResult(
-            "protected-checks",
-            "failed",
-            "Completed case cannot be mutated",
-            "checks-mutate",
-          ),
-        ).rejects.toThrow("Case is not currently active");
-        const [sourceCase] = await f.database.client<
-          { kind: string; position: string | null; session: string | null }[]
-        >`SELECT scenario->>'observationKind' AS kind,scenario->>'mediaStartedMs' AS position,scenario->>'mediaSessionId' AS session
-          FROM kabiro.candidate_review, LATERAL jsonb_array_elements(scenarios) AS scenario
-          WHERE id=${f.reviewID} AND scenario->>'id'='protected-checks'`;
-        expect(sourceCase).toEqual({ kind: "source", position: null, session: null });
-        await call(
-          "review_report",
-          {
-            ...reviewPassed,
-            ui: "checked",
-            criteria: [
-              reviewPassed.criteria[0],
-              {
-                criterion: 2,
-                status: "passed",
-                evidence: "Exact successful CI and inspected source",
-              },
-            ],
-          },
-          "mixed-report",
-        );
-        expect((await f.review())?.result).toMatchObject({ verdict: "passed" });
-        await expect(
-          scenario(
-            "after-report",
-            "Late case",
-            "Cannot add scenarios after review report is recorded",
-            "after-report",
-            { observationKind: "source", criterion: 2 },
-          ),
-        ).rejects.toThrow("Review report is already recorded");
-      },
-      {
-        ui: true,
-        canonical: canonicalRequirementContent({
-          summary: "Review the App and its protected checks",
-          acceptanceCriteria: ["The App behaves correctly", "The protected repository checks pass"],
-          nonGoals: [],
-        }),
-      },
-    ));
-
-  test("an App case cannot be closed as passing before its own App observation", () =>
-    withReviewClient(
-      async ({ source, turn, rc: { call, obs, scenario, scenarioResult }, ...f }) => {
-        await scenario(
-          "app-case",
-          "Actual App behavior",
-          "The visible App behaves correctly",
-          "app-start",
-        );
-        await call("review_read", { path: source.path }, "source-only");
-        await expect(
-          scenarioResult("app-case", "passed", "Only source was inspected", "premature-result"),
-        ).rejects.toThrow("actual App observation");
-        await obs("browser_http_observations", "response-metadata-only", appContext(f, turn.id), [
-          { type: "text", text: '{"observations":[]}' },
-        ]);
-        await expect(
-          scenarioResult(
-            "app-case",
-            "passed",
-            "Only prior HTTP metadata was read",
-            "metadata-cannot-replace-app-case",
-          ),
-        ).rejects.toThrow("actual App observation");
-        const readCase = () =>
-          f.database.client<{ active: boolean; status: string | null }[]>`
-            SELECT (scenario->>'endedAt') IS NULL AS active,scenario->>'status' AS status
-            FROM kabiro.candidate_review, LATERAL jsonb_array_elements(scenarios) AS scenario
-            WHERE id=${f.reviewID} AND scenario->>'id'='app-case'`;
-        expect((await readCase())[0]).toEqual({ active: true, status: null });
-        await obs("browser_snapshot", "actual-app-observation", appContext(f, turn.id), [
-          { type: "text", text: "The active case inspected the actual App" },
-        ]);
-        await scenarioResult(
-          "app-case",
-          "passed",
-          "The App matched its expected state",
-          "observed-result",
-        );
-        expect((await readCase())[0]).toEqual({ active: false, status: "passed" });
-      },
-      { ui: true },
-    ));
-
   test.each(["base", sha("c")])(
     "a source case needs its own candidate read or diff, not merely a historical read: %s",
     (revision) =>
@@ -1568,8 +1575,7 @@ describe("Candidate review admission, source tools and App QA", () => {
   );
 
   test("full commit source comparisons stay in the exact authorized repository and retain provenance", () => {
-    const path = "src/sum.ts";
-    const historical = sha("c");
+    const [path, historical] = ["src/sum.ts", sha("c")];
     const repositoryReads: unknown[] = [];
     return withReviewClient(
       async ({ turn, rc: { call }, ...f }) => {
@@ -1590,8 +1596,9 @@ describe("Candidate review admission, source tools and App QA", () => {
         expect(
           repositoryReads.every((r) => JSON.stringify(r) === JSON.stringify(repositoryReads[0])),
         ).toBe(true);
-        const [review] = await f.database.client<{ evidence: Array<Record<string, unknown>> }[]>`
-          SELECT evidence FROM kabiro.candidate_review WHERE id=${f.reviewID}`;
+        const [review] = await f.database.client<
+          { evidence: Array<Record<string, unknown>> }[]
+        >`SELECT evidence FROM kabiro.candidate_review WHERE id=${f.reviewID}`;
         expect(review?.evidence).toContainEqual(
           expect.objectContaining({
             revision: historical,
@@ -1641,7 +1648,7 @@ describe("Candidate review admission, source tools and App QA", () => {
       {
         forge: (f) =>
           ({
-            listFiles: async (_repository: unknown, ref: string) => (ref === f.commit ? files : []),
+            listFiles: async (_r: unknown, ref: string) => (ref === f.commit ? files : []),
           }) as unknown as ForgeClient,
       },
     );
@@ -1655,8 +1662,6 @@ describe("Candidate review admission, source tools and App QA", () => {
         let native: { id: string; permissions: unknown } | undefined;
         f.hub.request = async (attempt, channel, input, path) => {
           const pathname = new URL(input.url).pathname;
-          // Real Change Actors retain sealed read-only Build skills on disk; review
-          // turns must still dispatch cleanly with candidateReviewPermissions denying skills.
           if (pathname === "/api/skill") {
             const id = "kabiro-faca0002-0000-4000-8000-000000000002";
             return Response.json({
@@ -1695,8 +1700,9 @@ describe("Candidate review admission, source tools and App QA", () => {
         if (hasReport) {
           const source = sourceFixture();
           const review = createCandidateReviewController(f.database, source.forge);
-          const [turn] = await f.database.client<{ id: string; token: string }[]>`
-            SELECT id,owner_token AS token FROM kabiro.agent_turn WHERE command_id=${f.reviewID}`;
+          const [turn] = await f.database.client<
+            { id: string; token: string }[]
+          >`SELECT id,owner_token AS token FROM kabiro.agent_turn WHERE command_id=${f.reviewID}`;
           if (!turn) throw new Error("Missing running review");
           const reviewTurn = { id: turn.id, ownerToken: turn.token };
           const rc = reviewClient(review, reviewTurn);
@@ -1720,7 +1726,11 @@ describe("Candidate review admission, source tools and App QA", () => {
         const correction = await createChangeAdmission(f.database, buildModelID).admit(
           f.changeID,
           f.userID,
-          { kind: "change-prompt", commandId: uid(), text: "Correct the retained implementation." },
+          {
+            kind: "change-prompt",
+            commandId: uid(),
+            text: "Correct the retained implementation.",
+          },
         );
         const [intent] = await f.database.client<{ session: string }[]>`
           SELECT coding_session_id AS session FROM kabiro.agent_turn WHERE id=${correction.turn.id} AND coding_prompt_id IS NOT NULL`;
@@ -1730,79 +1740,78 @@ describe("Candidate review admission, source tools and App QA", () => {
 });
 
 describe("Verification evidence and repair diagnostics", () => {
-  test("competing reconcilers use one saved diagnosis and one admitted correction", () =>
-    withReview(async (f) => {
-      const [entered, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-      const packets: string[] = [];
-      let secondRun: Promise<void> | undefined;
-      const first = checkFailedDiagnosis("First observed validation failure", {
-        attempt: 1,
-        name: "Checks",
-        output: "Expected 200",
-      });
-      const later = {
-        ...first,
-        summary: "Later native attempt must not change the admitted packet",
-      };
-      const make = (diagnose: () => Promise<VerificationDiagnosis>) =>
-        makeRepairVerification(f, {
-          diagnose,
-          onRepair: (text) => {
-            packets.push(text);
-          },
+  test.each([
+    [
+      "competing reconcilers use one saved diagnosis and one admitted correction",
+      async (f: ReviewFixture) => {
+        const [entered, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+        const packets: string[] = [];
+        let secondRun: Promise<void> | undefined;
+        const first = checkFailedDiagnosis("First observed validation failure", {
+          attempt: 1,
+          name: "Checks",
+          output: "Expected 200",
         });
-      try {
-        await seedChangePullRequest(f, "Owned diagnostics", true);
-        secondRun = make(async () => {
-          entered.resolve();
-          await release.promise;
-          return later;
-        }).reconcile(f.changeID);
-        await entered.promise;
-        await make(async () => first).reconcile(f.changeID);
-        release.resolve();
-        await secondRun;
-        expect(packets).toHaveLength(2);
-        expect(packets[1]).toBe(packets[0]);
-        expect(packets[0]).toContain(first.summary);
-        expect(packets[0]).not.toContain(later.summary);
-        expect(
-          await f.database
-            .client`SELECT id FROM kabiro.agent_turn WHERE command_id=${f.verificationID}`,
-        ).toHaveLength(1);
-      } finally {
-        release.resolve();
-        await secondRun;
-      }
-    }));
-
-  test("independent review cannot acquire implementation Verification tools", () =>
-    withReview(async (f) => {
-      let reads = 0;
-      const turn = await f.activeReview();
-      const tools = createVerificationTools(f.database, {
-        readVerificationLog: async () => {
-          reads++;
-          return { output: "must not be read", nextOffset: null };
-        },
-      } as unknown as ForgeClient);
-      expect(await tools.tools(turn.id)).toEqual([]);
-      await expect(
-        tools.call(turn.id, turn.ownerToken, {
-          name: "verification_read",
-          arguments: { verificationId: f.verificationID, jobId: 1, attempt: 1, step: 1 },
-        }),
-      ).rejects.toMatchObject({ code: "forbidden" });
-      expect(reads).toBe(0);
-    }));
+        const later = {
+          ...first,
+          summary: "Later native attempt must not change the admitted packet",
+        };
+        const make = (diagnose: () => Promise<VerificationDiagnosis>) =>
+          makeRepairVerification(f, { diagnose, onRepair: (text) => void packets.push(text) });
+        try {
+          await seedChangePullRequest(f, "Owned diagnostics", true);
+          secondRun = make(async () => {
+            entered.resolve();
+            await release.promise;
+            return later;
+          }).reconcile(f.changeID);
+          await entered.promise;
+          await make(async () => first).reconcile(f.changeID);
+          release.resolve();
+          await secondRun;
+          expect(packets).toHaveLength(2);
+          expect(packets[1]).toBe(packets[0]);
+          expect(packets[0]).toContain(first.summary);
+          expect(packets[0]).not.toContain(later.summary);
+          expect(
+            await f.database
+              .client`SELECT id FROM kabiro.agent_turn WHERE command_id=${f.verificationID}`,
+          ).toHaveLength(1);
+        } finally {
+          release.resolve();
+          await secondRun;
+        }
+      },
+    ],
+    [
+      "independent review cannot acquire implementation Verification tools",
+      async (f: ReviewFixture) => {
+        let reads = 0;
+        const turn = await f.activeReview();
+        const tools = createVerificationTools(f.database, {
+          readVerificationLog: async () => {
+            reads++;
+            return { output: "must not be read", nextOffset: null };
+          },
+        } as unknown as ForgeClient);
+        expect(await tools.tools(turn.id)).toEqual([]);
+        await expect(
+          tools.call(turn.id, turn.ownerToken, {
+            name: "verification_read",
+            arguments: { verificationId: f.verificationID, jobId: 1, attempt: 1, step: 1 },
+          }),
+        ).rejects.toMatchObject({ code: "forbidden" });
+        expect(reads).toBe(0);
+      },
+    ],
+  ] as const)("%s", (_label, run) => withReview(run));
 
   test.each(["check-failed", "execution-failed", "cancelled", "skipped", "unavailable"] as const)(
     "saved Verification diagnosis %s controls admission and survives lost repair acknowledgement",
     (kind) =>
       withReview(async (f) => {
         const corrections: string[] = [];
-        let reads = 0;
-        let lost = true;
+        let [reads, lost] = [0, true];
         let observedStatus: string = ["cancelled", "skipped"].includes(kind) ? kind : "failure";
         const diagnosis: VerificationDiagnosis =
           kind === "check-failed"
@@ -1830,21 +1839,25 @@ describe("Verification evidence and repair diagnostics", () => {
         await controller.reconcile(f.changeID);
         const readDiagnosis = async () =>
           (
-            await f.database.client<{ diagnosis: VerificationDiagnosis }[]>`
-              SELECT NULLIF(meta->'diagnosis', 'null'::jsonb) AS diagnosis FROM kabiro.verification WHERE id=${f.verificationID}`
+            await f.database.client<
+              { diagnosis: VerificationDiagnosis }[]
+            >`SELECT NULLIF(meta->'diagnosis', 'null'::jsonb) AS diagnosis FROM kabiro.verification WHERE id=${f.verificationID}`
           )[0]?.diagnosis;
         expect(await readDiagnosis()).toEqual(diagnosis);
         expect(corrections).toHaveLength(kind === "check-failed" ? 1 : 0);
         if (kind === "check-failed") {
-          expect(corrections[0]).toContain("Expected 200, received 500");
-          expect(corrections[0]).toContain(f.commit);
-          expect(corrections[0]).toContain("kabiro_browser_verification_read");
+          for (const s of [
+            "Expected 200, received 500",
+            f.commit,
+            "kabiro_browser_verification_read",
+          ])
+            expect(corrections[0]).toContain(s);
           diagnosis.summary = "Later mutable observation must not replace the request";
         }
         await controller.reconcile(f.changeID);
         expect(reads).toBe(1);
-        expect(corrections).toHaveLength(kind === "check-failed" ? 1 : 0);
-        expect((await controller.get(f.changeID))?.["verificationFailureKind"]).toBe(kind);
+        expect(corrections.length).toEqual(kind === "check-failed" ? 1 : 0);
+        expect((await controller.get(f.changeID))?.["verificationFailureKind"]).toEqual(kind);
         if (kind === "execution-failed") {
           observedStatus = "success";
           await controller.reconcile(f.changeID);
@@ -1878,8 +1891,8 @@ describe("Verification evidence and repair diagnostics", () => {
       } as unknown as ForgeClient;
       await f.database
         .client`UPDATE kabiro.project SET repository_url='https://forge.invalid/owned/app.git' WHERE id=${f.projectID}`;
-      await f.database.client`INSERT INTO kabiro.verification(
-        id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,completed_at,meta)
+      await f.database
+        .client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,completed_at,meta)
         VALUES(${verificationID},${f.changeID},${sha("a")},1,7,${f.userID},'failed',now(),${JSON.stringify({ diagnosis })}::jsonb)`;
       const admitted = await createChangeAdmission(f.database, buildModelID).admit(
         f.changeID,

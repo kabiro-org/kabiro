@@ -7,7 +7,6 @@ import {
   onCleanup,
   type ParentProps,
   reconcile,
-  type StoreSetter,
   untrack,
   useContext,
 } from "solid-js";
@@ -51,7 +50,6 @@ import {
   setProjectBackground,
   updatePlanningEpic,
 } from "../../platform/server-functions/planning";
-import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorFor } from "../../shared/command-error";
 import {
   createMutationGate,
@@ -71,29 +69,22 @@ import {
 
 const PRELOAD_FRESH_MS = 30_000;
 
-export type PlanningQueryError = {
-  readonly message: string;
-  readonly retry?: () => void;
-};
-
+export type PlanningQueryError = { readonly message: string; readonly retry?: () => void };
 export interface PlanningQueryResult<T> {
   readonly data: Accessor<T>;
   readonly loading: Accessor<boolean>;
   readonly error: Accessor<PlanningQueryError | undefined>;
   readonly retry: () => void;
 }
-
 export interface PlanningBoardQueryParams {
   readonly projectId: string;
   readonly activeLimit: number;
   readonly historyLimit: number;
 }
-
 export interface PlanningTrashQueryParams {
   readonly projectId: string;
   readonly limit: number;
 }
-
 export interface PlanningKnowledgePageQueryParams {
   readonly projectId: string;
   readonly pageId: string;
@@ -102,36 +93,32 @@ export interface PlanningKnowledgePageQueryParams {
 const optSignal = (signal?: AbortSignal) => (signal ? { signal } : {});
 
 export const defaultPlanningTransport = {
-  listProjects: (signal?: AbortSignal) =>
-    serverCall(getPlanningProjects({ ...optSignal(signal), data: [] })),
+  listProjects: (signal?: AbortSignal) => getPlanningProjects({ ...optSignal(signal), data: [] }),
   getProjectBoard: (input: PlanningBoardQueryParams, signal?: AbortSignal) =>
-    serverCall(getPlanningBoard({ ...optSignal(signal), data: [input] })),
+    getPlanningBoard({ ...optSignal(signal), data: [input] }),
   listTrashTickets: (input: PlanningTrashQueryParams, signal?: AbortSignal) =>
-    serverCall(getPlanningTrash({ ...optSignal(signal), data: [input] })),
+    getPlanningTrash({ ...optSignal(signal), data: [input] }),
   listKnowledgeOutline: (projectId: string, signal?: AbortSignal) =>
-    serverCall(getPlanningKnowledgeOutline({ ...optSignal(signal), data: [projectId] })),
+    getPlanningKnowledgeOutline({ ...optSignal(signal), data: [projectId] }),
   getKnowledgePage: (projectId: string, pageId: string, signal?: AbortSignal) =>
-    serverCall(getPlanningKnowledgePage({ ...optSignal(signal), data: [projectId, pageId] })),
+    getPlanningKnowledgePage({ ...optSignal(signal), data: [projectId, pageId] }),
   setProjectBackground: (input: z.input<typeof projectBackgroundInput>) =>
-    serverCall(setProjectBackground({ data: [input] })),
+    setProjectBackground({ data: [input] }),
   createTicket: (input: z.input<typeof createTicketInput>) =>
-    serverCall(createPlanningTicket({ data: [input] })),
-  moveTicket: (input: z.input<typeof moveTicketInput>) =>
-    serverCall(movePlanningTicket({ data: [input] })),
+    createPlanningTicket({ data: [input] }),
+  moveTicket: (input: z.input<typeof moveTicketInput>) => movePlanningTicket({ data: [input] }),
   assignTicketEpic: (input: z.input<typeof assignTicketEpicInput>) =>
-    serverCall(assignPlanningTicketEpic({ data: [input] })),
-  createEpic: (input: z.input<typeof createEpicInput>) =>
-    serverCall(createPlanningEpic({ data: [input] })),
-  updateEpic: (input: z.input<typeof updateEpicInput>) =>
-    serverCall(updatePlanningEpic({ data: [input] })),
+    assignPlanningTicketEpic({ data: [input] }),
+  createEpic: (input: z.input<typeof createEpicInput>) => createPlanningEpic({ data: [input] }),
+  updateEpic: (input: z.input<typeof updateEpicInput>) => updatePlanningEpic({ data: [input] }),
   addTicketDependency: (input: z.input<typeof ticketDependencyInput>) =>
-    serverCall(addPlanningTicketDependency({ data: [input] })),
+    addPlanningTicketDependency({ data: [input] }),
   removeTicketDependency: (input: z.input<typeof ticketDependencyInput>) =>
-    serverCall(removePlanningTicketDependency({ data: [input] })),
+    removePlanningTicketDependency({ data: [input] }),
   moveKnowledgePage: (input: z.input<typeof moveKnowledgePageInput>) =>
-    serverCall(movePlanningKnowledgePage({ data: [input] })),
+    movePlanningKnowledgePage({ data: [input] }),
   setKnowledgePageIcon: (input: z.input<typeof knowledgePageIconInput>) =>
-    serverCall(setPlanningKnowledgePageIcon({ data: [input] })),
+    setPlanningKnowledgePageIcon({ data: [input] }),
 };
 
 export type PlanningTransport = typeof defaultPlanningTransport;
@@ -162,20 +149,15 @@ export interface PlanningClient {
   readonly mutate: PlanningMutators;
 }
 
-interface PlanningProviderProps extends ParentProps {
-  readonly userId: string;
-  readonly transport?: PlanningTransport;
-}
-
-const EMPTY_PROJECTS: PlanningProjectsSnapshot = { projects: [], memberships: [] };
-const EMPTY_BOARD: PlanningProjectBoardSnapshot = {
+const emptyProjects = (): PlanningProjectsSnapshot => ({ projects: [], memberships: [] });
+const emptyBoard = (): PlanningProjectBoardSnapshot => ({
   activeTickets: [],
   historyTickets: [],
   prerequisiteTickets: [],
   epics: [],
   dependencies: [],
-};
-const EMPTY_OUTLINE: PlanningKnowledgeOutlineSnapshot = { pages: [] };
+});
+const emptyOutline = (): PlanningKnowledgeOutlineSnapshot => ({ pages: [] });
 
 function planningRowKey(item: unknown): unknown {
   if (!item || typeof item !== "object") return undefined;
@@ -201,7 +183,6 @@ function createBoundLiveSlice<TParams, TData>(options: {
   const [paramsRef, setParamsRef] = createSignal<
     { readonly read: Accessor<TParams | null> } | undefined
   >(options.initialParams ? { read: options.initialParams } : undefined);
-
   const scope = (): TParams | undefined =>
     options.authFailed() ? undefined : (paramsRef()?.read() ?? undefined);
 
@@ -229,84 +210,71 @@ function createBoundLiveSlice<TParams, TData>(options: {
     void query.reload();
   };
 
-  function bindParams(params: Accessor<TParams | null>) {
-    const ref = { read: params };
-    setParamsRef(ref);
-    onCleanup(() => {
-      if (untrack(paramsRef) === ref) setParamsRef(undefined);
-    });
-  }
-
-  function result<TResult>(
-    readData: (value: TData) => TResult,
-  ): PlanningQueryResult<TResult | undefined> {
-    return {
+  return {
+    scope,
+    query,
+    bindParams(params: Accessor<TParams | null>) {
+      const ref = { read: params };
+      setParamsRef(ref);
+      onCleanup(() => {
+        if (untrack(paramsRef) === ref) setParamsRef(undefined);
+      });
+    },
+    result: <TResult,>(
+      readData: (value: TData) => TResult,
+    ): PlanningQueryResult<TResult | undefined> => ({
       data: () => {
         const value = query.data();
         return value !== undefined ? readData(value) : undefined;
       },
-      loading: () => {
-        if (scope() === undefined) return true;
-        return query.loading() || (query.data() === undefined && !query.error());
-      },
+      loading: () =>
+        scope() === undefined
+          ? true
+          : query.loading() || (query.data() === undefined && !query.error()),
       error: () => {
         if (scope() === undefined) return undefined;
         const message = query.error();
         return message ? { message, retry } : undefined;
       },
       retry,
-    };
-  }
-
-  return {
-    scope,
-    query,
-    bindParams,
-    result,
-    refreshIfActive() {
+    }),
+    refreshIfActive: () => {
       if (untrack(scope) !== undefined) void query.reload();
     },
-    reset() {
-      query.mutate(undefined);
-    },
+    reset: () => query.mutate(undefined),
   };
 }
 
 function createStoreBackedSlice<TParams, TData extends object>(
   options: Parameters<typeof createBoundLiveSlice<TParams, TData>>[0] & {
-    readonly empty: TData;
-    readonly store: readonly [TData, StoreSetter<TData>];
+    readonly empty: () => TData;
   },
 ) {
   const slice = createBoundLiveSlice<TParams, TData>(options);
-  const [store, setStore] = options.store;
-
+  const [store, setStore] = createStore<TData>(options.empty() as never);
   createEffect(slice.query.data, (next) => {
-    setStore(reconcile(next ?? options.empty, planningRowKey));
+    setStore(reconcile(next ?? options.empty(), planningRowKey));
   });
-
-  function mutate(next: TData) {
-    slice.query.mutate(next);
-    setStore(reconcile(next, planningRowKey));
-  }
-
-  function reset() {
-    slice.reset();
-    setStore(reconcile(options.empty, planningRowKey));
-  }
-
   return {
     ...slice,
     store,
-    mutate,
-    reset,
+    mutate(next: TData) {
+      slice.query.mutate(next);
+      setStore(reconcile(next, planningRowKey));
+    },
+    reset() {
+      slice.reset();
+      setStore(reconcile(options.empty(), planningRowKey));
+    },
     result: <TResult,>(readStore: (s: TData) => TResult) => slice.result(() => readStore(store)),
   };
 }
 
-const PlanningContext = createContext<PlanningClient | null>(null);
+const PlanningContext = createContext<PlanningClient>();
 
-export function PlanningProvider(props: PlanningProviderProps) {
+export function PlanningProvider(
+  props: ParentProps & { readonly userId: string; readonly transport?: PlanningTransport },
+) {
   const readConnection = useKabiroReadConnection();
   const transport = () => props.transport ?? defaultPlanningTransport;
   const [authFailed, setAuthFailed] = createSignal(false);
@@ -326,12 +294,11 @@ export function PlanningProvider(props: PlanningProviderProps) {
     if (untrack(pageSlice.scope)?.projectId === projectId) pageSlice.refreshIfActive();
   });
 
+  const authOpts = { authFailed, onUnauthorized: handleUnauthorized };
   const projectsSlice = createStoreBackedSlice<string, PlanningProjectsSnapshot>({
+    ...authOpts,
     initialParams: () => SYSTEM_SCOPE_PROJECT_ID,
-    authFailed,
-    onUnauthorized: handleUnauthorized,
-    empty: EMPTY_PROJECTS,
-    store: createStore<PlanningProjectsSnapshot>(structuredClone(EMPTY_PROJECTS)),
+    empty: emptyProjects,
     readSource: () => ({
       projectId: SYSTEM_SCOPE_PROJECT_ID,
       scope: "projects",
@@ -341,62 +308,39 @@ export function PlanningProvider(props: PlanningProviderProps) {
     staleCacheKey: () => `planning:projects:${props.userId}`,
     shouldRefresh: () => projectsGate.shouldRefresh("*"),
   });
-
   const boardSlice = createStoreBackedSlice<PlanningBoardQueryParams, PlanningProjectBoardSnapshot>(
     {
-      authFailed,
-      onUnauthorized: handleUnauthorized,
-      empty: EMPTY_BOARD,
-      store: createStore<PlanningProjectBoardSnapshot>(structuredClone(EMPTY_BOARD)),
-      readSource: (target) => ({
-        projectId: target.projectId,
-        scope: "planning",
-        resourceId: target.projectId,
-      }),
-      fetch: (target, signal) => transport().getProjectBoard(target, signal),
-      staleCacheKey: (target) => `planning:board:${props.userId}:${target.projectId}`,
-      shouldRefresh: (target) => boardGate.shouldRefresh(target.projectId),
+      ...authOpts,
+      empty: emptyBoard,
+      readSource: (t) => ({ projectId: t.projectId, scope: "planning", resourceId: t.projectId }),
+      fetch: (t, signal) => transport().getProjectBoard(t, signal),
+      staleCacheKey: (t) => `planning:board:${props.userId}:${t.projectId}`,
+      shouldRefresh: (t) => boardGate.shouldRefresh(t.projectId),
     },
   );
-
   const trashSlice = createBoundLiveSlice<PlanningTrashQueryParams, PlanningTrashSnapshot>({
-    authFailed,
-    onUnauthorized: handleUnauthorized,
-    readSource: (target) => ({
-      projectId: target.projectId,
-      scope: "planning",
-      resourceId: target.projectId,
-    }),
-    fetch: (target, signal) => transport().listTrashTickets(target, signal),
+    ...authOpts,
+    readSource: (t) => ({ projectId: t.projectId, scope: "planning", resourceId: t.projectId }),
+    fetch: (t, signal) => transport().listTrashTickets(t, signal),
     staleCacheKey: () => undefined,
   });
-
   const outlineSlice = createStoreBackedSlice<string, PlanningKnowledgeOutlineSnapshot>({
-    authFailed,
-    onUnauthorized: handleUnauthorized,
-    empty: EMPTY_OUTLINE,
-    store: createStore<PlanningKnowledgeOutlineSnapshot>(structuredClone(EMPTY_OUTLINE)),
+    ...authOpts,
+    empty: emptyOutline,
     readSource: (projectId) => ({ projectId, scope: "knowledge", resourceId: projectId }),
     fetch: (projectId, signal) => transport().listKnowledgeOutline(projectId, signal),
     staleCacheKey: (projectId) => `planning:outline:${props.userId}:${projectId}`,
     shouldRefresh: (projectId) => knowledgeGate.shouldRefresh(projectId),
   });
-
   const pageSlice = createBoundLiveSlice<
     PlanningKnowledgePageQueryParams,
     PlanningKnowledgePage | null
   >({
-    authFailed,
-    onUnauthorized: handleUnauthorized,
-    readSource: (target) => ({
-      projectId: target.projectId,
-      scope: "knowledge",
-      resourceId: target.projectId,
-    }),
-    fetch: (target, signal) =>
-      transport().getKnowledgePage(target.projectId, target.pageId, signal),
-    staleCacheKey: (target) => `planning:page:${props.userId}:${target.projectId}:${target.pageId}`,
-    shouldRefresh: (target) => knowledgeGate.shouldRefresh(target.projectId),
+    ...authOpts,
+    readSource: (t) => ({ projectId: t.projectId, scope: "knowledge", resourceId: t.projectId }),
+    fetch: (t, signal) => transport().getKnowledgePage(t.projectId, t.pageId, signal),
+    staleCacheKey: (t) => `planning:page:${props.userId}:${t.projectId}:${t.pageId}`,
+    shouldRefresh: (t) => knowledgeGate.shouldRefresh(t.projectId),
   });
 
   const preloadedAt = new Map<string, number>();
@@ -417,24 +361,19 @@ export function PlanningProvider(props: PlanningProviderProps) {
       .catch(() => {
         // Preloads are speculative and stay silent on failure.
       })
-      .finally(() => {
-        preloading.delete(cacheKey);
-      });
+      .finally(() => preloading.delete(cacheKey));
   }
+
+  const allGates = [projectsGate, boardGate, knowledgeGate];
+  const allSlices = [projectsSlice, boardSlice, trashSlice, outlineSlice, pageSlice];
 
   function clearAllState() {
     identityEpoch += 1;
     preloadedAt.clear();
     preloading.clear();
-    projectsGate.clear();
-    boardGate.clear();
-    knowledgeGate.clear();
+    for (const gate of allGates) gate.clear();
     clearLiveQueryCache();
-    projectsSlice.reset();
-    boardSlice.reset();
-    trashSlice.reset();
-    outlineSlice.reset();
-    pageSlice.reset();
+    for (const slice of allSlices) slice.reset();
   }
 
   function handleUnauthorized() {
@@ -443,33 +382,21 @@ export function PlanningProvider(props: PlanningProviderProps) {
     readConnection.markNeedsAuth();
   }
 
-  let lastUserId = props.userId;
   createChangeEffect(
     () => props.userId,
-    (nextUserId) => {
-      if (nextUserId === lastUserId) return;
-      lastUserId = nextUserId;
+    () => {
       const wasAuthFailed = untrack(authFailed);
       setAuthFailed(false);
       clearAllState();
-      if (!wasAuthFailed) {
-        projectsSlice.refreshIfActive();
-        boardSlice.refreshIfActive();
-        trashSlice.refreshIfActive();
-        outlineSlice.refreshIfActive();
-        pageSlice.refreshIfActive();
-      }
+      if (!wasAuthFailed) for (const slice of allSlices) slice.refreshIfActive();
     },
+    { defer: true },
   );
 
   const mutate = createPlanningMutators({
     transport,
     onUnauthorized: handleUnauthorized,
-    projects: {
-      read: projectsSlice.query.data,
-      mutate: projectsSlice.mutate,
-      gate: projectsGate,
-    },
+    projects: { read: projectsSlice.query.data, mutate: projectsSlice.mutate, gate: projectsGate },
     board: {
       read: boardSlice.query.data,
       mutate: boardSlice.mutate,
@@ -492,12 +419,10 @@ export function PlanningProvider(props: PlanningProviderProps) {
   });
 
   const client: PlanningClient = {
-    useProjects() {
-      return {
-        projects: projectsSlice.result((s) => s.projects),
-        memberships: projectsSlice.result((s) => s.memberships),
-      };
-    },
+    useProjects: () => ({
+      projects: projectsSlice.result((s) => s.projects),
+      memberships: projectsSlice.result((s) => s.memberships),
+    }),
     useBoard(params) {
       boardSlice.bindParams(params);
       return {
@@ -544,7 +469,5 @@ export function PlanningProvider(props: PlanningProviderProps) {
 }
 
 export function usePlanning(): PlanningClient {
-  const client = useContext(PlanningContext);
-  if (!client) throw new Error("usePlanning must be called inside PlanningProvider");
-  return client;
+  return useContext(PlanningContext);
 }

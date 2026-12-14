@@ -1,9 +1,10 @@
-import { createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, Repeat, Show, untrack } from "solid-js";
 import { formatDateTime, formatNumber, t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import { ChoiceSelect } from "../../app/ui/select";
+import { stepTriageIndex, triageKeyDelta } from "../local-draft";
 import {
   type InboxItem,
   type InboxPosition,
@@ -309,7 +310,7 @@ export function InboxWorkspace(props: {
       if (!loaded || restored === key) return;
       restored = key;
       const remembered = untrack(() => props.position);
-      onSettled(() => {
+      queueMicrotask(() => {
         if (!root?.isConnected || root.contains(document.activeElement)) return;
         if (!list) {
           if (remembered.selectedId)
@@ -387,15 +388,14 @@ export function InboxWorkspace(props: {
     const index = visible().findIndex((item) => item.id === row?.dataset["inboxId"]);
     const item = visible()[index];
     if (!item) return;
-    const key = event.key.toLowerCase();
-    if (key === "j" || key === "k" || key === "arrowdown" || key === "arrowup") {
+    const delta = triageKeyDelta(event.key, { allowArrows: true });
+    if (delta !== undefined) {
       event.preventDefault();
-      const delta = key === "j" || key === "arrowdown" ? 1 : -1;
-      const next = visible()[Math.max(0, Math.min(visible().length - 1, index + delta))];
+      const next = visible()[stepTriageIndex(index, delta, visible().length)];
       if (next) focusItem(next.id);
       return;
     }
-    handleRowActionShortcut(event, row, item, key);
+    handleRowActionShortcut(event, row, item, event.key.toLowerCase());
   }
   function refresh() {
     closeOptions();
@@ -452,7 +452,7 @@ export function InboxWorkspace(props: {
   }
   return (
     <section
-      class="inbox-workspace flex flex-col min-h-0 h-full text-ink min-w-0 [-webkit-tap-highlight-color:var(--material-accent)] [&_svg]:size-4 [&_svg]:flex-none [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:[stroke-width:1.6] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round] [&_:is(button,select,summary):focus-visible]:outline-2 [&_:is(button,select,summary):focus-visible]:outline-focus [&_:is(button,select,summary):focus-visible]:outline-offset-2"
+      class="inbox-workspace flex flex-col min-h-0 h-full text-ink min-w-0 [-webkit-tap-highlight-color:var(--material-accent)] [&_svg]:size-4 [&_svg]:flex-none [&_:is(button,select,summary):focus-visible]:outline-2 [&_:is(button,select,summary):focus-visible]:outline-focus [&_:is(button,select,summary):focus-visible]:outline-offset-2"
       ref={root}
       aria-label={t("knowledge.inboxPersonal")}
       aria-busy={props.loading || working() ? "true" : "false"}
@@ -590,7 +590,7 @@ export function InboxWorkspace(props: {
         fallback={
           <div class="inbox-loading overflow-hidden p-6 text-ink-muted text-sm" role="status">
             <span>{t("knowledge.inboxLoading")}</span>
-            <For each={[0, 1, 2]}>
+            <Repeat count={3}>
               {() => (
                 <div class="grid gap-2 mt-6 py-3" aria-hidden="true">
                   <i class="block w-[35%] h-2 bg-metadata rounded-xs" />
@@ -598,7 +598,7 @@ export function InboxWorkspace(props: {
                   <i class="block w-[55%] h-2 bg-metadata rounded-xs" />
                 </div>
               )}
-            </For>
+            </Repeat>
           </div>
         }
       >

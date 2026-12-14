@@ -1,10 +1,13 @@
 export {
   createAgentTurnAuthority,
+  deterministicUuidV5,
   startLeaseRenewal,
+  timingSafeEqualString,
   validateTurnExecutionIn,
 } from "./authority";
 export {
   activeBuildTurnPredicate,
+  appendLoadedSkillRevisionIdsIn,
   assertActiveBuildTurnIn,
   currentAuthorityIn,
   lockTurnChangeIn,

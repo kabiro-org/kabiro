@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
+import { createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { resolvedTheme } from "../../app/ui/theme";
@@ -8,7 +8,6 @@ import {
   ensureWorkspaceSource,
   getWorkspaceSource,
 } from "../../platform/server-functions/coding";
-import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceSourceView } from "./contracts";
 import { developerIDEOrigin } from "./developer-ide-origin";
@@ -82,9 +81,10 @@ export function DeveloperIDEWorkspace(props: {
     }),
     staleCacheKey: ({ workspaceID }) => `workspace-source:${workspaceID}`,
     fetch: async ({ workspaceID }, signal) => {
-      const source = await serverCall(
-        getWorkspaceSource({ ...(signal ? { signal } : {}), data: [workspaceID] }),
-      );
+      const source = await getWorkspaceSource({
+        ...(signal ? { signal } : {}),
+        data: [workspaceID],
+      });
       if (source.workspaceID !== workspaceID)
         throw new Error("File access returned a different Workspace. Nothing was selected.");
       return source;
@@ -141,7 +141,19 @@ export function DeveloperIDEWorkspace(props: {
     },
   );
 
-  const attached = () => editorPhase().kind !== "idle";
+  const attached = createMemo(() => editorPhase().kind !== "idle");
+  // Capture the initial iframe URL once per attach cycle so reactive updates to
+  // ready()/selected() never re-evaluate src in Solid 2's combined attribute
+  // effect and reload an already-hydrated IDE shell.
+  const initialFrameSrc = createMemo(() =>
+    attached()
+      ? buildFrameURL(
+          SHARED_EDITOR_URL,
+          undefined,
+          untrack(() => props.workspaceID),
+        )
+      : undefined,
+  );
   const ready = () => editorPhase().kind === "ready";
   const selected = () => {
     const phase = editorPhase();
@@ -173,9 +185,7 @@ export function DeveloperIDEWorkspace(props: {
     attached() ? developerIDEOrigin(window.location.origin, props.userID) : undefined;
 
   const preparation = selectedSourcePreparation(async (projectID) => {
-    await serverCall(
-      ensurePersonalSource({ ...{ signal: AbortSignal.timeout(15_000) }, data: [projectID] }),
-    );
+    await ensurePersonalSource({ ...{ signal: AbortSignal.timeout(15_000) }, data: [projectID] });
   });
 
   createChangeEffect(
@@ -211,9 +221,7 @@ export function DeveloperIDEWorkspace(props: {
     setSourceRecovering(true);
     setSourceActionError("");
     try {
-      const source = await serverCall(
-        ensureWorkspaceSource({ ...{ signal }, data: [workspaceID] }),
-      );
+      const source = await ensureWorkspaceSource({ ...{ signal }, data: [workspaceID] });
       signal.throwIfAborted();
       if (props.workspaceID !== workspaceID || !props.allowed) return;
       if (source.workspaceID !== workspaceID)
@@ -240,7 +248,7 @@ export function DeveloperIDEWorkspace(props: {
     if (props.onStartSelection) return startSelection();
   }
 
-  createEffect(
+  createChangeEffect(
     () => (editorPhase().kind === "loading-frame" ? frameReloadCount() : undefined),
     (loadingKey) => {
       if (loadingKey === undefined) return;
@@ -320,6 +328,17 @@ export function DeveloperIDEWorkspace(props: {
     },
   );
 
+  // Push SSE workspace-source state transitions into the Theia iframe so
+  // kabiro-writer / kabiro-runtime-context refresh without timer polling.
+  createChangeEffect(
+    () => [selected(), sourceState(), sourceStatus().available, ready(), editorOrigin()] as const,
+    ([selectedID, , , editorReady, origin]) => {
+      if (!selectedID || !editorReady || !origin) return;
+      frame?.contentWindow?.postMessage({ type: "kabiro:refresh-runtime" }, origin);
+    },
+    { defer: true },
+  );
+
   createChangeEffect(
     () =>
       [
@@ -377,33 +396,35 @@ export function DeveloperIDEWorkspace(props: {
     },
   );
 
-  const unbindMessages = bindEditorWindowMessages({
-    props,
-    frame: () => frame,
-    origin: editorOrigin,
-    selectedWorkspaceID: selected,
-    session,
-    parsePreview: (raw) => developmentPreviewMessage(raw),
-    onReady: () =>
-      setEditorPhase((prev) =>
-        prev.kind === "idle"
-          ? prev
-          : {
-              kind: "ready",
-              selectedWorkspaceID: prev.kind === "ready" ? prev.selectedWorkspaceID : undefined,
-            },
-      ),
-    onWorkspaceSelected: (id) =>
-      setEditorPhase((prev) =>
-        prev.kind === "ready"
-          ? { ...prev, selectedWorkspaceID: id, selectionStalled: false }
-          : prev,
-      ),
-  });
-  onCleanup(() => {
-    unbindMessages();
-    preparation.close();
-    session.abortAll();
+  onSettled(() => {
+    const unbindMessages = bindEditorWindowMessages({
+      props,
+      frame: () => frame,
+      origin: editorOrigin,
+      selectedWorkspaceID: selected,
+      session,
+      parsePreview: (raw) => developmentPreviewMessage(raw),
+      onReady: () =>
+        setEditorPhase((prev) =>
+          prev.kind === "idle"
+            ? prev
+            : {
+                kind: "ready",
+                selectedWorkspaceID: prev.kind === "ready" ? prev.selectedWorkspaceID : undefined,
+              },
+        ),
+      onWorkspaceSelected: (id) =>
+        setEditorPhase((prev) =>
+          prev.kind === "ready"
+            ? { ...prev, selectedWorkspaceID: id, selectionStalled: false }
+            : prev,
+        ),
+    });
+    return () => {
+      unbindMessages();
+      preparation.close();
+      session.abortAll();
+    };
   });
 
   const reloadFrame = () => {
@@ -430,7 +451,7 @@ export function DeveloperIDEWorkspace(props: {
   // resolved so users never see Theia's blank .theia-preload spinner.
   const ideOverlayActive = () => !ready() || !props.workspaceID || selected() !== props.workspaceID;
   const [ideOverlayMounted, setIdeOverlayMounted] = createSignal(untrack(ideOverlayActive));
-  createEffect(ideOverlayActive, (active) => {
+  createChangeEffect(ideOverlayActive, (active) => {
     if (active) {
       setIdeOverlayMounted(true);
       return;
@@ -460,62 +481,60 @@ export function DeveloperIDEWorkspace(props: {
     >
       <div class="runtime-workspace relative flex-1">
         <Show
-          when={attached()}
+          when={initialFrameSrc()}
           fallback={
             <div class="empty-workspace" role="status">
               <p>{t("workspace.idePreparingEditor")}</p>
             </div>
           }
         >
-          <div
-            class="runtime-frame relative flex flex-1 min-w-0 min-h-0"
-            inert={!ready()}
-            aria-busy={!ready() ? "true" : "false"}
-          >
-            <iframe
-              class="w-full min-w-0 h-full min-h-0 flex-1 border-0 bg-transparent [&[inert]]:invisible"
-              title={t("workspace.ideTitle")}
-              ref={frame}
-              src={buildFrameURL(
-                SHARED_EDITOR_URL,
-                undefined,
-                untrack(() => props.workspaceID),
-              )}
-              data-workspace-id={selected()}
-              onError={() =>
-                scheduleFrameReload({
-                  session,
-                  timers: browserTimers,
-                  onReconnecting: (reconnecting) =>
-                    setEditorPhase((prev) =>
-                      prev.kind === "loading-frame" ? { ...prev, reconnecting } : prev,
-                    ),
-                  reloadFrame,
-                })
-              }
-            />
-            <Show when={ideOverlayMounted()}>
-              <div
-                class="runtime-frame-state empty-workspace absolute inset-0 bg-document-popover text-ink-muted p-6"
-                data-settled={!ideOverlayActive() ? "true" : undefined}
-                aria-hidden={!ideOverlayActive() ? "true" : undefined}
-                role="status"
-              >
-                <p>
-                  {!ready()
-                    ? editorFrameOverlayMessage(editorPhase())
-                    : isSelectionStalled()
-                      ? t("workspace.ideEditorStillOpening")
-                      : t("workspace.ideOpeningYourWorkspace")}
-                </p>
-                <Show when={isEditorSlow() || isSelectionStalled()}>
-                  <button type="button" class="quiet-button" onClick={retryEditorManually}>
-                    {t("common.retry")}
-                  </button>
-                </Show>
-              </div>
-            </Show>
-          </div>
+          {(src) => (
+            <div
+              class="runtime-frame relative flex flex-1 min-w-0 min-h-0"
+              inert={!ready()}
+              aria-busy={!ready() ? "true" : "false"}
+            >
+              <iframe
+                class="w-full min-w-0 h-full min-h-0 flex-1 border-0 bg-transparent [&[inert]]:invisible"
+                title={t("workspace.ideTitle")}
+                ref={frame}
+                src={src()}
+                data-workspace-id={selected()}
+                onError={() =>
+                  scheduleFrameReload({
+                    session,
+                    timers: browserTimers,
+                    onReconnecting: (reconnecting) =>
+                      setEditorPhase((prev) =>
+                        prev.kind === "loading-frame" ? { ...prev, reconnecting } : prev,
+                      ),
+                    reloadFrame,
+                  })
+                }
+              />
+              <Show when={ideOverlayMounted()}>
+                <div
+                  class="runtime-frame-state empty-workspace absolute inset-0 bg-document-popover text-ink-muted p-6"
+                  data-settled={!ideOverlayActive() ? "true" : undefined}
+                  aria-hidden={!ideOverlayActive() ? "true" : undefined}
+                  role="status"
+                >
+                  <p>
+                    {!ready()
+                      ? editorFrameOverlayMessage(editorPhase())
+                      : isSelectionStalled()
+                        ? t("workspace.ideEditorStillOpening")
+                        : t("workspace.ideOpeningYourWorkspace")}
+                  </p>
+                  <Show when={isEditorSlow() || isSelectionStalled()}>
+                    <button type="button" class="quiet-button" onClick={retryEditorManually}>
+                      {t("common.retry")}
+                    </button>
+                  </Show>
+                </div>
+              </Show>
+            </div>
+          )}
         </Show>
         <Show when={preparingFiles()}>
           <div

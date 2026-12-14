@@ -1,16 +1,18 @@
-import { createSignal, For, Show } from "solid-js";
+import { action, createOptimistic, createSignal, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
+import { createLiveQuery } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
-import { Input } from "../../app/ui/input";
 import {
   getTicketAttention,
   setTicketFollowing,
   setTicketResponsibility,
 } from "../../platform/server-functions/planning";
-import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
-import { useTicketSecondaryMenu } from "../tickets/ticket-secondary-menu";
+import {
+  matchesSearchTerms,
+  SearchablePopoverPicker,
+  useTicketSecondaryMenu,
+} from "../tickets/ticket-secondary-menu";
 import type { TicketAttention } from "./contracts";
 
 const PICKER_OPTION_BUTTON_CLASS =
@@ -25,109 +27,60 @@ function TicketPeoplePickerBody(props: {
   onAssign(id: string | null): void;
   onFollow(following: boolean): Promise<void>;
 }) {
-  let searchInput: HTMLInputElement | undefined;
-  const people = () => {
-    const terms = props.query.trim().toLocaleLowerCase().split(/\s+/);
-    return props.value.people.filter((person) =>
-      terms.every((term) => person.name.toLocaleLowerCase().includes(term)),
-    );
-  };
-
-  createChangeEffect(
-    () => props.active,
-    (active) => {
-      if (!active) return;
-      queueMicrotask(() => {
-        if (searchInput?.isConnected) searchInput.focus({ preventScroll: true });
-      });
-    },
-  );
+  const people = () =>
+    props.value.people.filter((person) => matchesSearchTerms(person.name, props.query));
 
   return (
-    <fieldset
-      class="ticket-person-picker-body m-0 grid min-w-0 gap-1 border-0 p-0"
-      aria-label={t("knowledge.inboxAssignResponsibility")}
-    >
-      <div class="ticket-picker-search mx-1 flex min-w-0 items-center gap-2 rounded-menu-item border border-line-subtle bg-input px-2.5 py-1 text-ink-muted focus-within:border-focus [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted">
-        <Icon name="search" />
-        <Input
-          ref={(element) => {
-            searchInput = element;
-          }}
-          type="search"
-          class="min-h-0 w-full min-w-0 rounded-none border-0 bg-transparent px-0 py-1 text-sm shadow-none outline-none pointer-coarse:min-h-11 pointer-coarse:text-lg"
-          aria-label={t("knowledge.inboxSearchMembers")}
-          placeholder={t("knowledge.inboxTypeName")}
-          value={props.query}
-          onValueChange={props.onQuery}
-        />
-      </div>
-      <div class="ticket-picker-options grid max-h-60 gap-0.5 overflow-y-auto overscroll-contain py-0.5">
-        <Show when={!props.query.trim()}>
+    <SearchablePopoverPicker
+      focusTrigger={props.active}
+      ariaLabel={t("knowledge.inboxAssignResponsibility")}
+      query={props.query}
+      onQuery={props.onQuery}
+      searchAriaLabel={t("knowledge.inboxSearchMembers")}
+      searchPlaceholder={t("knowledge.inboxTypeName")}
+      emptyOption={{
+        label: t("knowledge.inboxNotAssigned"),
+        selected: !props.value.responsibleId,
+        ariaDisabled: props.busy,
+        onSelect: () => props.onAssign(null),
+      }}
+      items={people()}
+      itemLabel={(person) => person.name}
+      isSelected={(person) => props.value.responsibleId === person.id}
+      ariaDisabled={props.busy}
+      onSelect={(person) => props.onAssign(person.id)}
+      emptyMessage={
+        props.query.trim()
+          ? t("knowledge.inboxNoMatchingMembersShort")
+          : t("knowledge.inboxNoMembersAvailable")
+      }
+      footer={
+        <div class="ticket-person-follow mt-0.5 border-t border-line-subtle pt-1">
           <button
             type="button"
             class={PICKER_OPTION_BUTTON_CLASS}
             data-popover-option
-            aria-pressed={!props.value.responsibleId ? "true" : "false"}
             aria-disabled={props.busy ? "true" : "false"}
-            onClick={() => props.onAssign(null)}
+            aria-busy={props.busy ? "true" : "false"}
+            aria-pressed={props.value.following ? "true" : "false"}
+            onClick={() => {
+              if (props.busy) return;
+              void props.onFollow(!props.value.following);
+            }}
           >
-            <span class="min-w-0 flex-1 truncate">{t("knowledge.inboxNotAssigned")}</span>
-            <Show when={!props.value.responsibleId}>
+            <span class="inline-flex min-w-0 flex-1 items-center gap-2">
+              <Icon name="inbox" />
+              <span class="truncate">
+                {props.value.following ? t("knowledge.inboxFollowing") : t("knowledge.inboxFollow")}
+              </span>
+            </span>
+            <Show when={props.value.following}>
               <Icon name="check" />
             </Show>
           </button>
-        </Show>
-        <For each={people()} keyed={(person) => person.id}>
-          {(person) => (
-            <button
-              type="button"
-              class={PICKER_OPTION_BUTTON_CLASS}
-              data-popover-option
-              aria-pressed={props.value.responsibleId === person().id ? "true" : "false"}
-              aria-disabled={props.busy ? "true" : "false"}
-              onClick={() => props.onAssign(person().id)}
-            >
-              <span class="min-w-0 flex-1 truncate">{person().name}</span>
-              <Show when={props.value.responsibleId === person().id}>
-                <Icon name="check" />
-              </Show>
-            </button>
-          )}
-        </For>
-        <Show when={!people().length}>
-          <p class="ticket-picker-empty m-0 px-2.5 py-2 text-xs text-ink-muted" role="status">
-            {props.query.trim()
-              ? t("knowledge.inboxNoMatchingMembersShort")
-              : t("knowledge.inboxNoMembersAvailable")}
-          </p>
-        </Show>
-      </div>
-      <div class="ticket-person-follow mt-0.5 border-t border-line-subtle pt-1">
-        <button
-          type="button"
-          class={PICKER_OPTION_BUTTON_CLASS}
-          data-popover-option
-          aria-disabled={props.busy ? "true" : "false"}
-          aria-busy={props.busy ? "true" : "false"}
-          aria-pressed={props.value.following ? "true" : "false"}
-          onClick={() => {
-            if (props.busy) return;
-            void props.onFollow(!props.value.following);
-          }}
-        >
-          <span class="inline-flex min-w-0 flex-1 items-center gap-2">
-            <Icon name="inbox" />
-            <span class="truncate">
-              {props.value.following ? t("knowledge.inboxFollowing") : t("knowledge.inboxFollow")}
-            </span>
-          </span>
-          <Show when={props.value.following}>
-            <Icon name="check" />
-          </Show>
-        </button>
-      </div>
-    </fieldset>
+        </div>
+      }
+    />
   );
 }
 
@@ -217,8 +170,11 @@ function TicketPeople(props: {
 }
 
 export function TicketAttentionControls(props: { ticketID: string; projectID?: string }) {
-  const [actionError, setActionError] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
+  const [actionError, setActionError] = createSignal(() => {
+    void props.ticketID;
+    return "";
+  });
+  const [busy, setBusy] = createOptimistic(false);
   const attention = createLiveQuery<TicketAttention>({
     scope: () => props.ticketID || undefined,
     staleCacheKey: (id) => `ticket:attention:${id}`,
@@ -227,25 +183,19 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
         ? { projectId: props.projectID, scope: "ticket", resourceId: ticketID }
         : null,
     fetch: (ticketID, signal) =>
-      serverCall(getTicketAttention({ data: [ticketID], ...(signal ? { signal } : {}) })),
+      getTicketAttention({ data: [ticketID], ...(signal ? { signal } : {}) }),
     fallbackError: t("knowledge.inboxTicketPeopleLoadFailed"),
     onSuccess: () => setActionError(""),
     onError: () => setActionError(""),
   });
   const error = () => actionError() || attention.error();
-  createChangeEffect(
-    () => props.ticketID,
-    () => {
-      setActionError("");
-    },
-  );
-  async function change(run: () => Promise<TicketAttention>) {
+  const change = action(function* (run: () => Promise<TicketAttention>) {
     if (busy()) return;
     const ticketID = props.ticketID;
     setBusy(true);
     attention.reset();
     try {
-      const result = await run();
+      const result: TicketAttention = yield run();
       if (props.ticketID === ticketID) {
         attention.mutate(result);
         setActionError("");
@@ -257,10 +207,8 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
             ? plainErrorMessage(cause.message)
             : t("knowledge.inboxChangeNotSaved"),
         );
-    } finally {
-      setBusy(false);
     }
-  }
+  });
   return (
     <div class="ticket-attention-controls min-w-0 min-h-[var(--control-height)]">
       <Show when={attention.data()}>
@@ -270,22 +218,20 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
             busy={busy()}
             onAssign={(responsibleId) =>
               change(() =>
-                serverCall(
-                  setTicketResponsibility({
-                    data: [
-                      props.ticketID,
-                      {
-                        commandId: crypto.randomUUID(),
-                        expectedVersion: current().version,
-                        responsibleId,
-                      },
-                    ],
-                  }),
-                ),
+                setTicketResponsibility({
+                  data: [
+                    props.ticketID,
+                    {
+                      commandId: crypto.randomUUID(),
+                      expectedVersion: current().version,
+                      responsibleId,
+                    },
+                  ],
+                }),
               )
             }
             onFollow={(following) =>
-              change(() => serverCall(setTicketFollowing({ data: [props.ticketID, following] })))
+              change(() => setTicketFollowing({ data: [props.ticketID, following] }))
             }
           />
         )}

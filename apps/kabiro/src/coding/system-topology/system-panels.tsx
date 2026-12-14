@@ -29,27 +29,17 @@ const OPEN_INCIDENT_STATUSES = new Set([
   "blocked",
   "uncertain",
 ]);
+const ROW_HOVER_CLASS = "hover:bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)]";
 
-type ObservedEnvironmentGroup = {
-  environment: string;
-  services: ObservedOtelService[];
-};
-
-function groupObservedByEnvironment(
-  snapshot: SystemTopologySnapshot | null,
-): ObservedEnvironmentGroup[] {
+function groupObservedByEnvironment(snapshot: SystemTopologySnapshot | null) {
   if (!snapshot) return [];
   const byEnv = new Map<string, ObservedOtelService[]>();
   const add = (env: string, svc: ObservedOtelService) => {
     const list = byEnv.get(env) ?? [];
-    if (!list.some((s) => s.name === svc.name && s.version === svc.version)) {
-      list.push(svc);
-    }
+    if (!list.some((s) => s.name === svc.name && s.version === svc.version)) list.push(svc);
     byEnv.set(env, list);
   };
-  for (const svc of snapshot.observedServices) {
-    add(svc.environment || "default", svc);
-  }
+  for (const svc of snapshot.observedServices) add(svc.environment || "default", svc);
   if (byEnv.size === 0) {
     for (const node of snapshot.nodes) {
       if (
@@ -84,11 +74,6 @@ export function SystemReleasesPanel(props: {
 }) {
   const envGroups = createMemo(() => groupObservedByEnvironment(props.sharedTopology));
 
-  async function refresh() {
-    if (!props.projectID) return;
-    await props.onRefresh();
-  }
-
   return (
     <div class="flex h-full min-h-0 flex-col bg-transparent text-ink">
       <WindowChromeBar
@@ -111,7 +96,7 @@ export function SystemReleasesPanel(props: {
           <button
             type="button"
             class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent px-2 text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink [&_svg]:size-3.5"
-            onClick={() => void refresh()}
+            onClick={() => props.projectID && void props.onRefresh()}
           >
             <Icon name="refresh" />
             <span>{t("desktop.systemRefresh")}</span>
@@ -157,7 +142,9 @@ export function SystemReleasesPanel(props: {
               <div class="divide-y divide-line-subtle border-t border-line-subtle">
                 <For each={envGroups()}>
                   {(group) => (
-                    <div class="flex flex-wrap items-center justify-between gap-4 px-6 py-3 text-xs hover:bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)]">
+                    <div
+                      class={`flex flex-wrap items-center justify-between gap-4 px-6 py-3 text-xs ${ROW_HOVER_CLASS}`}
+                    >
                       <div class="flex min-w-0 flex-wrap items-center gap-2.5">
                         <span class="rounded-pill bg-accent px-2 py-0.5 font-mono text-[10px] font-medium text-river-deep">
                           {group.environment}
@@ -239,71 +226,70 @@ export function SystemSignalsPanel(props: {
               </div>
               <div class="divide-y divide-line-subtle border-t border-line-subtle">
                 <For each={incidents().slice(0, 10)}>
-                  {(inc) => {
-                    const isOpen = () => OPEN_INCIDENT_STATUSES.has(inc.status);
-                    return (
-                      <div class="flex flex-wrap items-center justify-between gap-3 px-6 py-2.5 text-xs hover:bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)]">
-                        <div class="flex min-w-0 flex-wrap items-center gap-2">
-                          <span
-                            class={`size-1.5 flex-none rounded-full ${
-                              isOpen() ? "bg-[var(--color-danger)]" : "bg-ink-faint"
-                            }`}
-                          />
-                          <strong class="truncate text-ink">{inc.title}</strong>
-                          <span class="font-mono text-[10.5px] text-ink-faint">{inc.service}</span>
-                          <Show when={inc.version}>
-                            <span class="font-mono text-[10.5px] text-ink-muted">
-                              {inc.version}
-                            </span>
-                          </Show>
-                          <Show when={inc.route}>
-                            <span class="font-mono text-[10.5px] text-ink-faint">{inc.route}</span>
-                          </Show>
-                        </div>
-                        <div class="flex flex-none items-center gap-2.5">
-                          <span class="font-mono text-[10.5px] tabular-nums text-ink-faint">
-                            {formatTime(inc.createdAt)}
-                          </span>
-                          <Show when={inc.ticketId && props.onOpenTicket}>
-                            <button
-                              type="button"
-                              class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-river-deep hover:bg-code"
-                              onClick={() =>
-                                props.onOpenTicket?.(inc.ticketId ?? "", props.projectID)
-                              }
-                            >
-                              {t("desktop.openTicket")}
-                            </button>
-                          </Show>
+                  {(inc) => (
+                    <div
+                      class={`flex flex-wrap items-center justify-between gap-3 px-6 py-2.5 text-xs ${ROW_HOVER_CLASS}`}
+                    >
+                      <div class="flex min-w-0 flex-wrap items-center gap-2">
+                        <span
+                          class={`size-1.5 flex-none rounded-full ${
+                            OPEN_INCIDENT_STATUSES.has(inc.status)
+                              ? "bg-[var(--color-danger)]"
+                              : "bg-ink-faint"
+                          }`}
+                        />
+                        <strong class="truncate text-ink">{inc.title}</strong>
+                        <span class="font-mono text-[10.5px] text-ink-faint">{inc.service}</span>
+                        <Show when={inc.version}>
+                          <span class="font-mono text-[10.5px] text-ink-muted">{inc.version}</span>
+                        </Show>
+                        <Show when={inc.route}>
+                          <span class="font-mono text-[10.5px] text-ink-faint">{inc.route}</span>
+                        </Show>
+                      </div>
+                      <div class="flex flex-none items-center gap-2.5">
+                        <span class="font-mono text-[10.5px] tabular-nums text-ink-faint">
+                          {formatTime(inc.createdAt)}
+                        </span>
+                        <Show when={inc.ticketId && props.onOpenTicket}>
                           <button
                             type="button"
-                            class="cursor-pointer rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-[11px] font-medium text-ink-soft hover:border-line-accent hover:text-ink"
+                            class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-river-deep hover:bg-code"
                             onClick={() =>
-                              props.onOpenStudioOrchestrator?.({
-                                focus: {
-                                  studio: "system",
-                                  kind: "incident",
-                                  id: inc.id,
-                                  label: inc.service,
-                                  subtitle: inc.version || inc.route || inc.status,
-                                  meta: {
-                                    incidentId: inc.id,
-                                    title: inc.title.slice(0, 200),
-                                    ...(inc.route ? { route: inc.route } : {}),
-                                    ...(inc.version ? { version: inc.version } : {}),
-                                  },
-                                },
-                                message: `Investigate and help fix "${inc.title}" on ${inc.service}.`,
-                                autoSend: true,
-                              })
+                              props.onOpenTicket?.(inc.ticketId ?? "", props.projectID)
                             }
                           >
-                            {t("desktop.systemFixInThread")}
+                            {t("desktop.openTicket")}
                           </button>
-                        </div>
+                        </Show>
+                        <button
+                          type="button"
+                          class="cursor-pointer rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-[11px] font-medium text-ink-soft hover:border-line-accent hover:text-ink"
+                          onClick={() =>
+                            props.onOpenStudioOrchestrator?.({
+                              focus: {
+                                studio: "system",
+                                kind: "incident",
+                                id: inc.id,
+                                label: inc.service,
+                                subtitle: inc.version || inc.route || inc.status,
+                                meta: {
+                                  incidentId: inc.id,
+                                  title: inc.title.slice(0, 200),
+                                  ...(inc.route ? { route: inc.route } : {}),
+                                  ...(inc.version ? { version: inc.version } : {}),
+                                },
+                              },
+                              message: `Investigate and help fix "${inc.title}" on ${inc.service}.`,
+                              autoSend: true,
+                            })
+                          }
+                        >
+                          {t("desktop.systemFixInThread")}
+                        </button>
                       </div>
-                    );
-                  }}
+                    </div>
+                  )}
                 </For>
               </div>
             </section>

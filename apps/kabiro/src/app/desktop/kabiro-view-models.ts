@@ -1,5 +1,5 @@
-import type { Accessor, ParentProps, SourceAccessor } from "solid-js";
-import { createContext, createMemo, createSignal, onSettled, useContext } from "solid-js";
+import type { Accessor, SourceAccessor } from "solid-js";
+import { createContext, createMemo, createSignal, flush, useContext } from "solid-js";
 import type { InterviewQuestion, StudioFocus } from "#domain/conversation";
 import type { Change } from "../../coding/change/contracts";
 import type { InboxItem } from "../../planning/inbox/contracts";
@@ -40,16 +40,16 @@ export interface DesktopContextDependencies {
   readonly commands: DesktopCommands;
 }
 
-export function isRunningProjectChange(change: Change, projectID: string | undefined): boolean {
-  if (!projectID || change.projectId !== projectID) return false;
-  return (
-    change.buildTurnState === "running" ||
-    change.buildTurnState === "queued" ||
-    change.state === "working" ||
-    change.state === "verifying" ||
-    change.state === "delivering"
+export const isRunningProjectChange = (change: Change, projectID: string | undefined): boolean =>
+  Boolean(
+    projectID &&
+      change.projectId === projectID &&
+      (change.buildTurnState === "running" ||
+        change.buildTurnState === "queued" ||
+        change.state === "working" ||
+        change.state === "verifying" ||
+        change.state === "delivering"),
   );
-}
 
 export function selectOpenTicketPills(params: {
   tabs: readonly WorkspaceTab[];
@@ -63,39 +63,35 @@ export function selectOpenTicketPills(params: {
       : undefined;
   const activeDraftTabID =
     params.desktopSpace === "ticket-draft" ? params.activeTab?.id : undefined;
-  const draftTabs = params.tabs.filter((tab) => tab.view === "ticket-draft");
-  const recentTicketTabs = params.tabs
-    .filter((tab): tab is WorkspaceTab & { ticketID: string } =>
-      Boolean(tab.view === "ticket" && tab.ticketID),
-    )
-    .slice(-3);
   const allowedIDs = new Set([
-    ...draftTabs.map((tab) => tab.id),
-    ...recentTicketTabs.map((tab) => tab.id),
+    ...params.tabs.filter((tab) => tab.view === "ticket-draft").map((tab) => tab.id),
+    ...params.tabs
+      .filter((tab) => tab.view === "ticket" && Boolean(tab.ticketID))
+      .slice(-3)
+      .map((tab) => tab.id),
   ]);
   return params.tabs
     .filter((tab) => allowedIDs.has(tab.id))
-    .map((tab): OpenTicketPill => {
-      if (tab.view === "ticket-draft") {
-        return {
-          id: tab.id,
-          kind: "draft",
-          ticketID: tab.id,
-          ref: t("common.draft"),
-          title: tab.label || t("common.newTicket"),
-          active: tab.id === activeDraftTabID,
-        };
-      }
-      const ticketID = tab.ticketID ?? "";
-      return {
-        id: tab.id,
-        kind: "ticket",
-        ticketID,
-        ref: ticketReference(ticketID),
-        title: tab.label,
-        active: ticketID === activeTicketID,
-      };
-    });
+    .map(
+      (tab): OpenTicketPill =>
+        tab.view === "ticket-draft"
+          ? {
+              id: tab.id,
+              kind: "draft",
+              ticketID: tab.id,
+              ref: t("common.draft"),
+              title: tab.label || t("common.newTicket"),
+              active: tab.id === activeDraftTabID,
+            }
+          : {
+              id: tab.id,
+              kind: "ticket",
+              ticketID: tab.ticketID ?? "",
+              ref: ticketReference(tab.ticketID ?? ""),
+              title: tab.label,
+              active: (tab.ticketID ?? "") === activeTicketID,
+            },
+    );
 }
 
 export function createDesktopContext(dependencies: DesktopContextDependencies) {
@@ -104,40 +100,35 @@ export function createDesktopContext(dependencies: DesktopContextDependencies) {
   const { workspaceActions, inboxState, urlSync } = controllers;
   const { conversationCommands, spaceActions, composerRequests } = commands;
 
-  const allNeedsYouItems = createMemo<InboxItem[]>(() => {
-    const items = inboxState.inbox.view()?.items ?? [];
-    return items.filter((item) => item.needsAction && item.target !== "inputs");
-  });
-
+  const allNeedsYouItems = createMemo<InboxItem[]>(() =>
+    (inboxState.inbox.view()?.items ?? []).filter(
+      (item) => item.needsAction && item.target !== "inputs",
+    ),
+  );
   const needsYouItems = createMemo<InboxItem[]>(() => {
     const projectID = signals.selectedProjectID();
     return allNeedsYouItems().filter((item) => !projectID || item.projectId === projectID);
   });
-
   const otherProjectsNeedsYouItems = createMemo<InboxItem[]>(() => {
     const projectID = signals.selectedProjectID();
-    if (!projectID) return [];
-    return allNeedsYouItems().filter((item) => item.projectId !== projectID);
+    return projectID ? allNeedsYouItems().filter((item) => item.projectId !== projectID) : [];
   });
-
   const runningBuildCount = createMemo(() => {
     const projectID = signals.selectedProjectID();
-    if (!projectID) return 0;
-    return signals.changes().filter((change) => isRunningProjectChange(change, projectID)).length;
+    return projectID
+      ? signals.changes().filter((change) => isRunningProjectChange(change, projectID)).length
+      : 0;
   });
-
-  const settingsAlertCount = createMemo(() => {
-    const items = inboxState.inbox.view()?.items ?? [];
-    return items.filter(
-      (item) => item.target === "inputs" && (item.needsAction || (item.unread && !item.archived)),
-    ).length;
-  });
-
+  const settingsAlertCount = createMemo(
+    () =>
+      (inboxState.inbox.view()?.items ?? []).filter(
+        (item) => item.target === "inputs" && (item.needsAction || (item.unread && !item.archived)),
+      ).length,
+  );
   const activeSlots = createMemo<SplitPaneSlot[]>(() => {
-    const current = windowState.layout();
-    return current.secondary ? [current.primary, current.secondary] : [current.primary];
+    const cur = windowState.layout();
+    return cur.secondary ? [cur.primary, cur.secondary] : [cur.primary];
   });
-
   const openTicketPills = createMemo<OpenTicketPill[]>(() =>
     selectOpenTicketPills({
       tabs: workspaces.tabs(),
@@ -146,76 +137,35 @@ export function createDesktopContext(dependencies: DesktopContextDependencies) {
       selectedTicketID: signals.selectedTicketID(),
     }),
   );
-
-  // Single authoritative Personal Workspace ID shared by Studios, Stage, and AssistantPanel.
   const personalWorkspaceID = createMemo(() => {
-    const projectID = signals.selectedProjectID();
-    if (!projectID || !permissions.canDevelopProject()) return undefined;
+    if (!signals.selectedProjectID() || !permissions.canDevelopProject()) return undefined;
     const ideTab = workspaces
       .tabs()
       .find((tab) => tab.view === "ide" && !tab.changeID && Boolean(tab.workspaceID));
     return ideTab?.workspaceID ?? studio.studioWorkspaceID();
   });
 
-  const projectsLoading = () => {
-    const destination = navigation?.location();
-    return (
-      planning.projects.loading() ||
-      urlSync.desktopNavigation.pending() ||
-      Boolean(destination && "projectID" in destination && destination.projectID)
-    );
-  };
-
-  const hasBackgroundStudioWork = () =>
-    Boolean(studio.studioQueuedPrompt() || studio.activeStudioFocus());
-
   const [agentsInitialTarget, setAgentsInitialTarget] = createSignal<
     { kind: "agent" | "workflow"; id: string; nonce?: number } | undefined
   >(undefined);
-
-  function openAgentsSpace(
-    beside = false,
-    companion?: SplitPaneSlot | null,
-    target?: { kind: "agent" | "workflow"; id: string },
-    leftSlot?: SplitPaneSlot,
-  ) {
-    const projectID = signals.selectedProjectID();
-    if (!projectID) return;
-    if (target) setAgentsInitialTarget({ ...target, nonce: Date.now() });
-    windowState.openDocumentPane(
-      () =>
-        workspaceActions.openWorkspaceTab({
-          id: `agents:${projectID}`,
-          view: "agents",
-          label: t("desktop.agents"),
-        }),
-      { beside, space: "agents", companion, leftSlot },
-    );
-  }
-
   const [systemInitialTab, setSystemInitialTab] = createSignal<
     "topology" | "releases" | "signals" | undefined
   >(undefined);
 
-  function openSystemSpace(
-    beside = false,
+  const openProjectSpace = (
+    view: "agents" | "system",
+    label: string,
+    beside: boolean,
     companion?: SplitPaneSlot | null,
-    initialTab?: "topology" | "releases" | "signals",
     leftSlot?: SplitPaneSlot,
-  ) {
+  ) => {
     const projectID = signals.selectedProjectID();
     if (!projectID) return;
-    if (initialTab) setSystemInitialTab(initialTab);
     windowState.openDocumentPane(
-      () =>
-        workspaceActions.openWorkspaceTab({
-          id: `system:${projectID}`,
-          view: "system",
-          label: t("common.system"),
-        }),
-      { beside, space: "system", companion, leftSlot },
+      () => workspaceActions.openWorkspaceTab({ id: `${view}:${projectID}`, view, label }),
+      { beside, space: view, companion, leftSlot },
     );
-  }
+  };
 
   function openTicketBeside(
     ticketID: string,
@@ -234,9 +184,7 @@ export function createDesktopContext(dependencies: DesktopContextDependencies) {
     companion?: SplitPaneSlot | null,
     leftSlot?: SplitPaneSlot,
   ) {
-    const draftTab = workspaces
-      .tabs()
-      .find((tab) => tab.view === "ticket-draft" && tab.id === tabID);
+    const draftTab = workspaces.tabs().find((t) => t.view === "ticket-draft" && t.id === tabID);
     if (!draftTab) return;
     windowState.openDocumentPane(() => workspaceActions.activateWorkspaceTab(draftTab), {
       beside: true,
@@ -245,127 +193,16 @@ export function createDesktopContext(dependencies: DesktopContextDependencies) {
     });
   }
 
-  function openTicketPill(ticketID: string, beside = false) {
-    const draftTab = workspaces
-      .tabs()
-      .find((tab) => tab.view === "ticket-draft" && tab.id === ticketID);
-    if (draftTab) {
-      windowState.openDocumentPane(() => workspaceActions.activateWorkspaceTab(draftTab), {
-        beside,
-      });
-      return;
-    }
-    if (beside) openTicketBeside(ticketID);
-    else workspaceActions.selectTicket(ticketID, false, true, true);
-  }
-
-  function closeTicketPill(ticketID: string) {
-    const tab = workspaces
-      .tabs()
-      .find(
-        (candidate) =>
-          (candidate.view === "ticket" && candidate.ticketID === ticketID) ||
-          (candidate.view === "ticket-draft" && candidate.id === ticketID),
-      );
-    if (tab) workspaceActions.closeWorkspaceTab(tab.id);
-  }
-
-  async function openStudioOrchestrator(input: {
-    focus: StudioFocus;
-    message?: string | undefined;
-    mode?: "build" | "plan" | undefined;
-    autoSend?: boolean | undefined;
-    background?: boolean | undefined;
-  }) {
-    const projectID = signals.selectedProjectID();
-    if (!projectID) return;
-    const trimmed = input.message?.trim();
-    studio.setActiveStudioFocus(input.focus);
-
-    // When Developer is in System/Agents Studio, dispatch directly to Personal Coding (queues seamlessly if still pre-warming).
-    if (permissions.canDevelopProject()) {
-      await spaceActions.selectChatTarget(
-        { kind: "coding", space: input.focus.studio === "agents" ? "agents" : "system" },
-        { openDock: !input.background },
-      );
-      if (input.autoSend && trimmed) {
-        studio.setStudioQueuedPrompt({
-          text: trimmed,
-          mode: input.mode ?? "build",
-          focus: input.focus,
-        });
-        return;
-      }
-      composerRequests.requestComposer({ ...(trimmed ? { text: trimmed } : {}), focus: true });
-      return;
-    }
-
-    // Product Contributors & PMs hand off to the project Orchestrator instead of Personal Coding.
-    await spaceActions.selectChatTarget({ kind: "orchestrator" }, { openDock: true });
-    await new Promise<void>((resolve) => onSettled(resolve));
-    if (input.autoSend && trimmed && dependencies.modelRelayConfigured()) {
-      await conversationCommands.sendProjectMessage(trimmed, undefined, undefined, input.focus);
-      studio.setActiveStudioFocus(undefined);
-      return;
-    }
-    composerRequests.requestComposer({ ...(trimmed ? { text: trimmed } : {}), focus: true });
-  }
-
-  async function askFromHome(message: string) {
-    const projectID = signals.selectedProjectID();
-    if (!projectID || !message.trim()) return;
-    await spaceActions.selectChatTarget({ kind: "orchestrator" }, { openDock: true });
-    await new Promise<void>((resolve) => onSettled(resolve));
-    await conversationCommands.sendProjectMessage(message.trim());
-  }
-
-  async function openInboxFromHome(item: InboxItem, beside = false) {
+  async function openInboxEntry(item: InboxItem, items: readonly InboxItem[], beside: boolean) {
     await inboxState.startInboxItem(
       item,
-      needsYouItems().map((entry) => entry.id),
+      items.map((entry) => entry.id),
     );
-    if (beside && item.ticketId) {
-      windowState.openBeside("chat", "document");
-    }
-  }
-
-  async function openCrossProjectInboxItem(item: InboxItem, beside = false) {
-    const currentProjectID = signals.selectedProjectID();
-    const currentProjectName = core.board.selectedProject()?.name ?? t("common.project");
-    if (currentProjectID && item.projectId !== currentProjectID) {
-      signals.setCrossProjectReturn({
-        projectID: currentProjectID,
-        projectName: currentProjectName,
-        target: signals.chatTarget(),
-      });
-    }
-    await inboxState.startInboxItem(
-      item,
-      allNeedsYouItems().map((entry) => entry.id),
-    );
-    if (beside && item.ticketId) {
-      windowState.openBeside("chat", "document");
-    }
-  }
-
-  function collapseChat() {
-    if (windowState.narrowViewport()) windowState.setNarrowSplitPane("primary");
-    else windowState.closeChat();
+    if (beside && item.ticketId) windowState.openBeside("chat", "document");
   }
 
   return {
-    bootstrap: dependencies.bootstrap,
-    userProfile: dependencies.userProfile,
-    onProfileSaved: dependencies.onProfileSaved,
-    trashTickets: dependencies.trashTickets,
-    modelRelayConfigured: dependencies.modelRelayConfigured,
-    refreshModelAvailability: dependencies.refreshModelAvailability,
-    browserRepository: dependencies.browserRepository,
-    core,
-    agentState: dependencies.agentState,
-    presentation: dependencies.presentation,
-    controllers,
-    commands,
+    ...dependencies,
     derived: {
       allNeedsYouItems,
       needsYouItems,
@@ -375,46 +212,124 @@ export function createDesktopContext(dependencies: DesktopContextDependencies) {
       activeSlots,
       openTicketPills,
       personalWorkspaceID,
-      projectsLoading,
-      hasBackgroundStudioWork,
+      projectsLoading: () => {
+        const dest = navigation?.location();
+        return (
+          planning.projects.loading() ||
+          urlSync.desktopNavigation.pending() ||
+          Boolean(dest && "projectID" in dest && dest.projectID)
+        );
+      },
+      hasBackgroundStudioWork: () =>
+        Boolean(studio.studioQueuedPrompt() || studio.activeStudioFocus()),
       agentsInitialTarget,
       systemInitialTab,
-      openAgentsSpace,
-      openSystemSpace,
+      openAgentsSpace(
+        beside = false,
+        companion?: SplitPaneSlot | null,
+        target?: { kind: "agent" | "workflow"; id: string },
+        leftSlot?: SplitPaneSlot,
+      ) {
+        if (target) setAgentsInitialTarget({ ...target, nonce: Date.now() });
+        openProjectSpace("agents", t("desktop.agents"), beside, companion, leftSlot);
+      },
+      openSystemSpace(
+        beside = false,
+        companion?: SplitPaneSlot | null,
+        initialTab?: "topology" | "releases" | "signals",
+        leftSlot?: SplitPaneSlot,
+      ) {
+        if (initialTab) setSystemInitialTab(initialTab);
+        openProjectSpace("system", t("common.system"), beside, companion, leftSlot);
+      },
       openTicketBeside,
       openDraftBeside,
-      openTicketPill,
-      closeTicketPill,
-      openStudioOrchestrator,
-      askFromHome,
-      openInboxFromHome,
-      openCrossProjectInboxItem,
-      collapseChat,
+      openTicketPill(ticketID: string, beside = false) {
+        const draftTab = workspaces
+          .tabs()
+          .find((tab) => tab.view === "ticket-draft" && tab.id === ticketID);
+        if (draftTab) {
+          windowState.openDocumentPane(() => workspaceActions.activateWorkspaceTab(draftTab), {
+            beside,
+          });
+        } else if (beside) {
+          openTicketBeside(ticketID);
+        } else {
+          workspaceActions.selectTicket(ticketID, false, true, true);
+        }
+      },
+      closeTicketPill(ticketID: string) {
+        const tab = workspaces
+          .tabs()
+          .find(
+            (c) =>
+              (c.view === "ticket" && c.ticketID === ticketID) ||
+              (c.view === "ticket-draft" && c.id === ticketID),
+          );
+        if (tab) workspaceActions.closeWorkspaceTab(tab.id);
+      },
+      async openStudioOrchestrator(input: {
+        focus: StudioFocus;
+        message?: string | undefined;
+        mode?: "build" | "plan" | undefined;
+        autoSend?: boolean | undefined;
+        background?: boolean | undefined;
+      }) {
+        if (!signals.selectedProjectID()) return;
+        const trimmed = input.message?.trim();
+        studio.setActiveStudioFocus(input.focus);
+        if (permissions.canDevelopProject()) {
+          await spaceActions.selectChatTarget(
+            { kind: "coding", space: input.focus.studio === "agents" ? "agents" : "system" },
+            { openDock: !input.background },
+          );
+          if (input.autoSend && trimmed) {
+            studio.setStudioQueuedPrompt({
+              text: trimmed,
+              mode: input.mode ?? "build",
+              focus: input.focus,
+            });
+            return;
+          }
+          composerRequests.requestComposer({ ...(trimmed ? { text: trimmed } : {}), focus: true });
+          return;
+        }
+        await spaceActions.selectChatTarget({ kind: "orchestrator" }, { openDock: true });
+        flush();
+        if (input.autoSend && trimmed && dependencies.modelRelayConfigured()) {
+          await conversationCommands.sendProjectMessage(trimmed, undefined, undefined, input.focus);
+          studio.setActiveStudioFocus(undefined);
+          return;
+        }
+        composerRequests.requestComposer({ ...(trimmed ? { text: trimmed } : {}), focus: true });
+      },
+      async askFromHome(message: string) {
+        if (!signals.selectedProjectID() || !message.trim()) return;
+        await spaceActions.selectChatTarget({ kind: "orchestrator" }, { openDock: true });
+        flush();
+        await conversationCommands.sendProjectMessage(message.trim());
+      },
+      openInboxFromHome: (item: InboxItem, beside = false) =>
+        openInboxEntry(item, needsYouItems(), beside),
+      async openCrossProjectInboxItem(item: InboxItem, beside = false) {
+        const currentProjectID = signals.selectedProjectID();
+        if (currentProjectID && item.projectId !== currentProjectID) {
+          signals.setCrossProjectReturn({
+            projectID: currentProjectID,
+            projectName: core.board.selectedProject()?.name ?? t("common.project"),
+            target: signals.chatTarget(),
+          });
+        }
+        await openInboxEntry(item, allNeedsYouItems(), beside);
+      },
+      collapseChat() {
+        if (windowState.narrowViewport()) windowState.setNarrowSplitPane("primary");
+        else windowState.closeChat();
+      },
     },
   };
 }
 
 export type DesktopContext = ReturnType<typeof createDesktopContext>;
-
-const DesktopWorkspaceContext = createContext<DesktopContext | null>(null, {
-  name: "DesktopWorkspace",
-});
-
-export function DesktopWorkspaceProvider(props: ParentProps<{ value: DesktopContext }>) {
-  return DesktopWorkspaceContext({
-    get value() {
-      return props.value;
-    },
-    get children() {
-      return props.children;
-    },
-  });
-}
-
-export function useDesktopWorkspace(): DesktopContext {
-  const workspace = useContext(DesktopWorkspaceContext);
-  if (!workspace) {
-    throw new Error("useDesktopWorkspace must be used within a DesktopWorkspaceProvider");
-  }
-  return workspace;
-}
+export const DesktopWorkspaceContext = createContext<DesktopContext>();
+export const useDesktopWorkspace = (): DesktopContext => useContext(DesktopWorkspaceContext);

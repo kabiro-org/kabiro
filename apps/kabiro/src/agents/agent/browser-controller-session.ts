@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { and, desc, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
@@ -19,6 +19,8 @@ import {
   activeBuildTurnPredicate,
   assertActiveBuildTurnIn,
   DISPATCHED_TURN_STATES,
+  deterministicUuidV5,
+  timingSafeEqualString,
 } from "../turn-authority/api";
 import type { createAgentTurnStore } from "./turn-store";
 
@@ -76,22 +78,14 @@ export const READ_ONLY_OBSERVATION_CALLS = new Set<BuildBrowserCall["name"]>([
 
 export const ownerIdentity = (token: string) => createHash("sha256").update(token).digest("hex");
 
-function browserIdentity(turnID: string, ownerID: string) {
-  const hex = createHash("sha256").update(`kabiro-browser-v1:${turnID}:${ownerID}`).digest("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-}
+const browserIdentity = (turnID: string, ownerID: string) =>
+  deterministicUuidV5(`kabiro-browser-v1:${turnID}:${ownerID}`);
 
 const sessionCapability = (secret: string, id: string) =>
   createHmac("sha256", secret).update(`kabiro-build-browser-v1:${id}`).digest("hex");
 
-function matchesBearer(authorization: string | null, token: string): boolean {
-  if (!authorization) return false;
-  const expected = `Bearer ${token}`;
-  return (
-    Buffer.byteLength(authorization) === Buffer.byteLength(expected) &&
-    timingSafeEqual(Buffer.from(authorization), Buffer.from(expected))
-  );
-}
+const matchesBearer = (authorization: string | null, token: string): boolean =>
+  timingSafeEqualString(authorization, `Bearer ${token}`);
 
 export function buildBrowserOperationPayload(
   session: BrowserSession,
@@ -167,15 +161,6 @@ export function classifyBrowserFailure(cause: unknown): ClassifiedBrowserFailure
   }
   return { category: "terminal", message: null };
 }
-
-export const reopenableBrowserFailure = (cause: unknown): boolean =>
-  classifyBrowserFailure(cause).category !== "terminal";
-
-export const isTransientRenewalFailure = (cause: unknown): boolean =>
-  classifyBrowserFailure(cause).category === "transient";
-
-export const safeBrowserFailureMessage = (cause: unknown): string | null =>
-  classifyBrowserFailure(cause).message;
 
 type BrowserSessionRow = typeof browserSession.$inferSelect;
 

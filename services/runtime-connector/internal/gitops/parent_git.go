@@ -49,6 +49,24 @@ func HardenedGitEnvironment(extra ...string) []string {
 	return append(environment, extra...)
 }
 
+func dropToDevUser(command *exec.Cmd) {
+	if os.Geteuid() != 0 {
+		return
+	}
+	if command.SysProcAttr == nil {
+		command.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	command.SysProcAttr.Credential = &syscall.Credential{Uid: 1000, Gid: 1000, Groups: []uint32{}}
+}
+
+func runGitOutput(command *exec.Cmd, subcommand string) (string, error) {
+	output, err := command.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("git %s failed: %w: %s", subcommand, err, strings.TrimSpace(string(output)))
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
 // HardenedGitCommand builds a Git process with hardened config and a scrubbed
 // environment. An empty workspace runs outside any repository (clone).
 func HardenedGitCommand(ctx context.Context, workspace string, config []string, arguments ...string) *exec.Cmd {
@@ -66,12 +84,7 @@ func HardenedGitCommand(ctx context.Context, workspace string, config []string, 
 }
 
 func GitOutput(ctx context.Context, workspace string, arguments ...string) (string, error) {
-	command := WorkspaceGitCommand(ctx, workspace, arguments...)
-	output, err := command.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("git %s failed: %w: %s", arguments[0], err, strings.TrimSpace(string(output)))
-	}
-	return strings.TrimSpace(string(output)), nil
+	return runGitOutput(WorkspaceGitCommand(ctx, workspace, arguments...), arguments[0])
 }
 
 // WorkspaceGitCommand runs Git against a Project workspace checkout as the
@@ -79,12 +92,7 @@ func GitOutput(ctx context.Context, workspace string, arguments ...string) (stri
 // never becomes root-owned or inherits network credentials.
 func WorkspaceGitCommand(ctx context.Context, workspace string, arguments ...string) *exec.Cmd {
 	command := HardenedGitCommand(ctx, workspace, nil, arguments...)
-	if os.Geteuid() == 0 {
-		if command.SysProcAttr == nil {
-			command.SysProcAttr = &syscall.SysProcAttr{}
-		}
-		command.SysProcAttr.Credential = &syscall.Credential{Uid: 1000, Gid: 1000, Groups: []uint32{}}
-	}
+	dropToDevUser(command)
 	return command
 }
 
@@ -93,11 +101,7 @@ func hardenedGitOutputWithEnv(ctx context.Context, workspace string, environment
 	if environment != nil {
 		command.Env = environment
 	}
-	output, err := command.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("git %s failed: %w: %s", arguments[0], err, strings.TrimSpace(string(output)))
-	}
-	return strings.TrimSpace(string(output)), nil
+	return runGitOutput(command, arguments[0])
 }
 
 func PrepareCommit(ctx context.Context, workspace string, message protocol.Message) (string, error) {
@@ -176,13 +180,12 @@ func PrepareCommit(ctx context.Context, workspace string, message protocol.Messa
 	if _, err := GitOutput(ctx, workspace, "add", "-A"); err != nil {
 		return "", err
 	}
-	command := WorkspaceGitCommand(
+	if _, err := runGitOutput(WorkspaceGitCommand(
 		ctx, workspace,
 		"-c", "user.name="+message.AuthorName, "-c", "user.email="+message.AuthorEmail,
 		"commit", "--cleanup=verbatim", "-m", commitMessage,
-	)
-	if output, err := command.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("git commit failed: %w: %s", err, strings.TrimSpace(string(output)))
+	), "commit"); err != nil {
+		return "", err
 	}
 	return GitOutput(ctx, workspace, "rev-parse", "HEAD")
 }

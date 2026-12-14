@@ -1,3 +1,4 @@
+import { validateLocalAppPath } from "#runtime-kubernetes/frame-transport";
 import { kabiroRequestURL } from "../../platform/server/http";
 
 export { RuntimeParentOperationError } from "#domain/runtime";
@@ -25,7 +26,7 @@ export class RuntimeProcessEvents {
   subscribe(attemptID: string, accessToken: string, signal: AbortSignal) {
     if (
       this.#subscriptions.size >= 128 ||
-      [...this.#subscriptions].filter((entry) => entry.attemptID === attemptID).length >= 8
+      [...this.#subscriptions].filter((e) => e.attemptID === attemptID).length >= 8
     )
       throw new Error("Process event subscription limit reached");
     const encoder = new TextEncoder();
@@ -45,13 +46,16 @@ export class RuntimeProcessEvents {
         ),
       );
     };
-    const close = () => {
-      if (ended) return;
+    const cleanup = () => {
       ended = true;
       clearTimeout(timer);
       clearInterval(keepalive);
       signal.removeEventListener("abort", close);
       if (subscription) this.#subscriptions.delete(subscription);
+    };
+    const close = () => {
+      if (ended) return;
+      cleanup();
       controller.close();
     };
     const body = new ReadableStream<Uint8Array>({
@@ -80,14 +84,7 @@ export class RuntimeProcessEvents {
         keepalive.unref();
       },
       pull: () => send(),
-      cancel: () => {
-        // Cancellation already closes the stream; only remove timers and ownership.
-        ended = true;
-        clearTimeout(timer);
-        clearInterval(keepalive);
-        signal.removeEventListener("abort", close);
-        if (subscription) this.#subscriptions.delete(subscription);
-      },
+      cancel: cleanup,
     });
     return new Response(body, {
       headers: {
@@ -98,19 +95,16 @@ export class RuntimeProcessEvents {
     });
   }
   changed(attemptID: string) {
-    for (const subscription of this.#subscriptions)
-      if (subscription.attemptID === attemptID) subscription.changed();
+    for (const s of this.#subscriptions) if (s.attemptID === attemptID) s.changed();
   }
   hasView(attemptID: string) {
-    return [...this.#subscriptions].some((subscription) => subscription.attemptID === attemptID);
+    return [...this.#subscriptions].some((s) => s.attemptID === attemptID);
   }
   closeAttempt(attemptID: string) {
-    for (const subscription of this.#subscriptions)
-      if (subscription.attemptID === attemptID) subscription.close();
+    for (const s of this.#subscriptions) if (s.attemptID === attemptID) s.close();
   }
   revokeAccess(accessToken: string) {
-    for (const subscription of this.#subscriptions)
-      if (subscription.accessToken === accessToken) subscription.close();
+    for (const s of this.#subscriptions) if (s.accessToken === accessToken) s.close();
   }
 }
 
@@ -216,7 +210,7 @@ export function browserAppRequestHeaders(input: Headers) {
     input
       .get("connection")
       ?.split(",")
-      .map((name) => name.trim().toLowerCase()),
+      .map((n) => n.trim().toLowerCase()),
   );
   const headers: Record<string, string> = {};
   let appAuthorization: string | undefined;
@@ -337,14 +331,15 @@ function isSameAttemptAppOrigin(
     : undefined;
 }
 
+const SCOPED_APP_PATH =
+  /^\/runtime\/([a-f0-9-]{36})\/(app|preview\/app(?:-[a-z][a-z0-9-]{0,26})?)$/;
+
 export function appRuntimeHeaders(request: Request, path: string, originScoped = false) {
   const headers = safeRuntimeHeaders(request.headers);
   const url = kabiroRequestURL(request, process.env["KABIRO_BASE_URL"]);
   const prefix = url.pathname.slice(0, url.pathname.length - new URL(path, url).pathname.length);
   if (!url.pathname.startsWith("/runtime/")) return headers;
-  const match = prefix.match(
-    /^\/runtime\/([a-f0-9-]{36})\/(app|preview\/app(?:-[a-z][a-z0-9-]{0,26})?)$/,
-  );
+  const match = prefix.match(SCOPED_APP_PATH);
   if (!match?.[1]) throw new Error("App runtime path is not scoped");
   headers["x-forwarded-host"] = url.host;
   headers["x-forwarded-proto"] = url.protocol.slice(0, -1);
@@ -357,9 +352,9 @@ export function appRuntimeHeaders(request: Request, path: string, originScoped =
   const cookies = request.headers
     .get("cookie")
     ?.split(";")
-    .map((value) => value.trim())
-    .filter((value) => {
-      const name = value.slice(0, value.indexOf("="));
+    .map((v) => v.trim())
+    .filter((v) => {
+      const name = v.slice(0, v.indexOf("="));
       return (
         /^[A-Za-z0-9._~-]+$/.test(name) &&
         !/^(?:__Host-|__Secure-)?(?:kabiro[._-]|better-auth[._-]|theia-connection-token)/i.test(
@@ -390,15 +385,12 @@ export function theiaConnectionToken(headers: Headers) {
 }
 
 export function scopeAppCookies(response: Response, path: string, originScoped = false) {
-  if (!/^\/runtime\/[a-f0-9-]{36}\/(app|preview\/app(?:-[a-z][a-z0-9-]{0,26})?)$/.test(path))
-    throw new Error("App cookie path is not scoped");
+  if (!SCOPED_APP_PATH.test(path)) throw new Error("App cookie path is not scoped");
   const headers = new Headers(response.headers);
-  const cookies = headers
-    .getSetCookie()
-    .flatMap((value) => value.split(/,(?=\s*[A-Za-z0-9._~-]+=)/));
+  const cookies = headers.getSetCookie().flatMap((v) => v.split(/,(?=\s*[A-Za-z0-9._~-]+=)/));
   headers.delete("set-cookie");
   for (const cookie of cookies) {
-    const [pair, ...attributes] = cookie.split(";").map((value) => value.trim());
+    const [pair, ...attributes] = cookie.split(";").map((v) => v.trim());
     if (!pair) continue;
     const name = pair.slice(0, pair.indexOf("="));
     if (
@@ -409,7 +401,7 @@ export function scopeAppCookies(response: Response, path: string, originScoped =
     )
       continue;
     const safe = attributes.filter(
-      (value) => !/^(?:domain|path|samesite|secure|partitioned)(?:\s*=|$)/i.test(value),
+      (v) => !/^(?:domain|path|samesite|secure|partitioned)(?:\s*=|$)/i.test(v),
     );
     headers.append(
       "set-cookie",
@@ -448,23 +440,14 @@ export function scopeTheiaConnectionCookie(response: Response, runtimePath: stri
 }
 
 export function validateBrowserAppSocketPath(path: string): void {
-  const target = new URL(path, "http://browser.internal");
-  if (
-    !path.startsWith("/") ||
-    path.startsWith("//") ||
-    path.length > 16 << 10 ||
-    /[\r\n\0\\]/.test(path) ||
-    target.origin !== "http://browser.internal" ||
-    target.hash
-  )
-    throw new Error("Browser App WebSocket path is invalid");
+  validateLocalAppPath(path, "Browser App WebSocket path is invalid");
 }
 
 export function parseBrowserAppSocketProtocol(headers: Headers): string {
   const protocols = headers.get("sec-websocket-protocol")?.split(",") ?? [];
   if (
     protocols.length > 16 ||
-    protocols.some((value) => !/^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/.test(value.trim()))
+    protocols.some((v) => !/^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/.test(v.trim()))
   )
     throw new Error("Browser App WebSocket protocol is invalid");
   return protocols[0]?.trim() ?? "";

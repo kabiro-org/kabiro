@@ -1,31 +1,22 @@
-import { and, eq, inArray, isNotNull, isNull, ne } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
 import { runtimeIdentity, substrateRepositoryCloneURL } from "#domain/runtime";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { createCodingRuntimeShutdown } from "../../agents/agent/api";
 import type { RuntimeHub } from "./hub";
-import {
-  createSubstrateExecution,
-  type SubstrateVerificationConfiguration,
-  substrateTemplateSHA256,
-} from "./substrate";
+import type { SubstrateVerificationConfiguration } from "./substrate";
 import { substrateVerificationAuthorityIn, withRuntimeSingleflight } from "./substrate-authority";
-import {
-  createSubstrateControls,
-  type FrozenProjectTemplate,
-  nativeProjectConfiguration,
-  type ProjectConfigurationReader,
-  readProjectEnvironmentIn,
-  recoverProvisions,
-  renderBoundSubstrateTemplate,
-  type SubstrateWorkspaceConfiguration,
+import type {
+  FrozenProjectTemplate,
+  ProjectConfigurationReader,
+  SubstrateWorkspaceConfiguration,
 } from "./substrate-configuration";
 import {
-  type BoundNativeProvisioningFacts,
-  buildBoundSubstrateBase,
-  loadSavedProvision,
+  createSubstrateOwner,
   provisionOwnedSubstrateAttempt,
+  renderOwnedProjectTemplate,
+  type SavedProvisionRow,
 } from "./substrate-provisioning";
 
 type Database = ReturnType<typeof createDatabase>;
@@ -40,14 +31,6 @@ type VerificationIntent = {
   jobHandle: string;
   templateSHA256: string;
   environment: { version: number; secretKey: string | null };
-};
-
-type Provision = BoundNativeProvisioningFacts & {
-  ownerId: string;
-  runtimeAttemptId: string;
-  generation: number;
-  retained: SubstrateWorkspaceConfiguration;
-  intent: VerificationIntent;
 };
 
 async function hasRetryablePredecessor(
@@ -74,138 +57,95 @@ export function createSubstrateVerification(
   shutdownCoding = createCodingRuntimeShutdown(database, hub),
   readConfiguration?: ProjectConfigurationReader,
 ) {
-  const { config, editor, owner } = createSubstrateControls(input, editorCall, provisionerCall);
+  const runtime = createSubstrateOwner<VerificationIntent, SubstrateVerificationConfiguration>({
+    database,
+    hub,
+    secret,
+    input,
+    editorCall,
+    provisionerCall,
+    shutdownCoding,
+    savedErrorMessage: "Native Verification configuration or identity differs from saved intent",
+    unconfirmedMessage: "Native Verification provisioning outcome is unconfirmed",
+    verifySaved: (r) =>
+      Boolean(r.runtimeAttemptId) &&
+      runtimeIdentity(r.ownerId, r.generation).attemptID === r.runtimeAttemptId,
+    attemptWhere: and(
+      eq(runtimeAttempt.isolatedKind, "verification"),
+      isNotNull(runtimeAttempt.verificationId),
+      isNull(runtimeAttempt.workspaceId),
+    ),
+    recoverWhere: and(
+      eq(runtimeAttempt.isolatedKind, "verification"),
+      inArray(runtimeAttempt.state, ["starting", "ready"]),
+    ),
+    recoverLabel: "Verification recovery skipped an attempt",
+    bindExtra: (row) => ({ verificationID: row.ownerId, environment: row.intent.environment }),
+  });
 
-  async function saved(
-    verificationID: string,
-    attemptID: string,
-    sql = database.client,
-  ): Promise<Provision> {
-    const row = await loadSavedProvision<VerificationIntent>(
-      sql,
-      config,
+  const saved = (verificationID: string, attemptID: string) =>
+    runtime.loadByWhere(
       and(
         eq(runtimeAttempt.id, attemptID),
         eq(runtimeAttempt.verificationId, verificationID),
         eq(runtimeAttempt.isolatedKind, "verification"),
       ),
-      "Native Verification configuration or identity differs from saved intent",
-      (r) =>
-        Boolean(r.runtimeAttemptId) &&
-        runtimeIdentity(verificationID, r.generation).attemptID === r.runtimeAttemptId,
     );
-    return { ...row, runtimeAttemptId: row.runtimeAttemptId };
-  }
-
-  function execution(verificationID: string, row: Provision) {
-    const bound: SubstrateVerificationConfiguration = {
-      ...buildBoundSubstrateBase(
-        row.retained,
-        { ...row, templateSHA256: row.intent.templateSHA256 },
-        "Native Verification provisioning outcome is unconfirmed",
-      ),
-      verificationID,
-      environment: row.intent.environment,
-    };
-    return createSubstrateExecution(database, hub, secret, bound, shutdownCoding, editor);
-  }
 
   return {
-    async forAttempt(attemptID: string) {
-      const [row] = await database.db
-        .select({ verificationID: runtimeAttempt.verificationId })
-        .from(runtimeAttempt)
-        .where(
-          and(
-            eq(runtimeAttempt.id, attemptID),
-            eq(runtimeAttempt.projectId, config.projectID),
-            ne(runtimeAttempt.state, "provisioning"),
-            eq(runtimeAttempt.isolatedKind, "verification"),
-            isNotNull(runtimeAttempt.verificationId),
-            isNull(runtimeAttempt.workspaceId),
-            isNotNull(runtimeAttempt.provisionIntent),
-          ),
-        );
-      return row?.verificationID
-        ? execution(row.verificationID, await saved(row.verificationID, attemptID))
-        : undefined;
-    },
-    async recover() {
-      const rows = await database.db
-        .select({ id: runtimeAttempt.id })
-        .from(runtimeAttempt)
-        .where(
-          and(
-            eq(runtimeAttempt.projectId, config.projectID),
-            eq(runtimeAttempt.isolatedKind, "verification"),
-            isNotNull(runtimeAttempt.provisionIntent),
-            inArray(runtimeAttempt.state, ["starting", "ready"]),
-          ),
-        );
-      await recoverProvisions(rows, "Verification recovery skipped an attempt", async (row) => {
-        await (await this.forAttempt(row.id))?.recover();
-      });
-    },
+    forAttempt: (attemptID: string) => runtime.forAttempt(attemptID),
+    recover: runtime.recover,
     async start(verificationID: string, userID: string) {
       const row = await withRuntimeSingleflight(`native-verification:${verificationID}`, () =>
         provisionOwnedSubstrateAttempt<
           VerificationIntent,
           Awaited<ReturnType<typeof substrateVerificationAuthorityIn>>,
-          Provision
+          SavedProvisionRow<VerificationIntent>
         >(database.client, {
-          config,
+          config: runtime.config,
           ownerID: verificationID,
           userID,
           kind: "verification",
-          editor,
-          owner,
+          editor: runtime.editor,
+          owner: runtime.owner,
           isReplaceable: (prev) =>
             hasRetryablePredecessor(database.client, verificationID, prev.attemptID),
           applyTier: () => true,
           authorizeIn: (tx, attemptID) =>
             substrateVerificationAuthorityIn(
               tx,
-              config.projectID,
+              runtime.config.projectID,
               verificationID,
               userID,
               attemptID,
             ),
           async buildPlan({ selected, scope, priorIntent }) {
-            const environment = priorIntent?.environment ??
-              (await readProjectEnvironmentIn(
-                database.client,
-                config.projectID,
-                "development",
-              )) ?? {
-                version: 0,
-                secretKey: null,
-              };
             new URL(substrateRepositoryCloneURL(scope.repository, selected));
-            const nativeProject = await nativeProjectConfiguration(
-              priorIntent?.projectTemplate,
-              readConfiguration,
-              scope.repository,
-              scope.revision,
-              scope.actorTemplatePath,
-            );
-            const template = renderBoundSubstrateTemplate({
-              config: selected,
+            const rendered = await renderOwnedProjectTemplate({
+              sql: database.client,
               secret,
-              nativeProject: nativeProject.template,
+              config: selected,
+              envName: priorIntent ? null : "development",
+              priorTemplate: priorIntent?.projectTemplate,
+              readConfiguration,
+              repository: scope.repository,
+              revision: scope.revision,
+              actorTemplatePath: scope.actorTemplatePath,
             });
             return {
-              template,
+              template: rendered.template,
               revision: scope.revision,
               intent: {
                 configuration: selected,
                 revision: scope.revision,
                 repository: scope.repository,
                 actorTemplatePath: scope.actorTemplatePath,
-                projectTemplate: nativeProject.frozen,
+                projectTemplate: rendered.projectTemplate,
                 runnerUUID: scope.runnerUUID,
                 jobHandle: scope.jobHandle,
-                templateSHA256: substrateTemplateSHA256(template),
-                environment,
+                templateSHA256: rendered.templateSHA256,
+                environment: priorIntent?.environment ??
+                  rendered.envRow ?? { version: 0, secretKey: null },
               },
             };
           },
@@ -215,10 +155,10 @@ export function createSubstrateVerification(
               eq(runtimeAttempt.verificationId, verificationID),
               eq(runtimeAttempt.isolatedKind, "verification"),
             ),
-          read: (attemptID) => saved(verificationID, attemptID, database.client),
+          read: (attemptID) => saved(verificationID, attemptID),
         }),
       );
-      return execution(verificationID, row).start(userID);
+      return runtime.execution(row).start(userID);
     },
   };
 }

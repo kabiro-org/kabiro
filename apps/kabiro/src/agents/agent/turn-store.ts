@@ -254,6 +254,29 @@ export function createAgentTurnStore(database: Database) {
       return current;
     });
 
+  async function withAuthorizedTurnLease<T>(
+    id: string,
+    states: Parameters<typeof turnLeasePredicate>[1],
+    ownerToken: string,
+    fallback: T,
+    run: (ctx: {
+      sql: DatabaseTransaction;
+      db: ReturnType<typeof drizzleTransaction>;
+      owned: typeof agentTurn.$inferSelect;
+      predicate: ReturnType<typeof turnLeasePredicate>;
+    }) => Promise<T>,
+  ): Promise<T> {
+    return database.client.begin(async (sql) => {
+      const lockedChangeID = await lockTurnChangeIn(sql, id);
+      const db = drizzleTransaction(sql);
+      const predicate = turnLeasePredicate(id, states, { kind: "live", ownerToken });
+      const [owned] = await db.select().from(agentTurn).where(predicate).for("update");
+      if (!owned || !(await currentAuthorityIn(sql, toTurnRecord(owned), lockedChangeID)))
+        return fallback;
+      return run({ sql, db, owned, predicate });
+    });
+  }
+
   return {
     admitIn,
 
@@ -309,23 +332,16 @@ export function createAgentTurnStore(database: Database) {
         );
     },
 
-    beginDispatch(id: string, ownerToken: string) {
-      return database.client.begin(async (sql) => {
-        const lockedChangeID = await lockTurnChangeIn(sql, id);
-        const db = drizzleTransaction(sql);
-        const livePending = turnLeasePredicate(id, "pending", { kind: "live", ownerToken });
-        const owned = await db.select().from(agentTurn).where(livePending).for("update");
-        if (!owned[0] || !(await currentAuthorityIn(sql, toTurnRecord(owned[0]), lockedChangeID)))
-          return null;
-        const rows = await db
+    beginDispatch: (id: string, ownerToken: string) =>
+      withAuthorizedTurnLease(id, "pending", ownerToken, null, async ({ sql, db, predicate }) => {
+        const [updated] = await db
           .update(agentTurn)
           .set({ state: "dispatching", updatedAt: expression`now()` })
-          .where(livePending)
+          .where(predicate)
           .returning();
-        if (rows[0]) await notifyInvalidation(sql, agentTurnInvalidationEvents(rows[0]));
-        return rows[0] ? toTurnRecord(rows[0]) : null;
-      });
-    },
+        if (updated) await notifyInvalidation(sql, agentTurnInvalidationEvents(updated));
+        return updated ? toTurnRecord(updated) : null;
+      }),
 
     validateExecutionIn,
 
@@ -365,26 +381,24 @@ export function createAgentTurnStore(database: Database) {
 
     observeCommit,
 
-    quarantineExpiredProject(id: string) {
-      return quarantineExpiredProjectTurn(database, id);
-    },
+    quarantineExpiredProject: (id: string) => quarantineExpiredProjectTurn(database, id),
 
-    renew(id: string, ownerToken: string, milliseconds = 30_000) {
+    renew: (id: string, ownerToken: string, milliseconds = 30_000) => {
       const duration = leaseDuration(milliseconds);
-      return database.client.begin(async (sql) => {
-        const lockedChangeID = await lockTurnChangeIn(sql, id);
-        const db = drizzleTransaction(sql);
-        const liveLease = turnLeasePredicate(id, LIVE_TURN_STATES, { kind: "live", ownerToken });
-        const [owned] = await db.select().from(agentTurn).where(liveLease).for("update");
-        if (!owned || !(await currentAuthorityIn(sql, toTurnRecord(owned), lockedChangeID)))
-          return false;
-        const rows = await db
-          .update(agentTurn)
-          .set({ ownerExpiresAt: leaseExpirySql(duration), updatedAt: expression`now()` })
-          .where(liveLease)
-          .returning({ id: agentTurn.id });
-        return rows.length === 1;
-      });
+      return withAuthorizedTurnLease(
+        id,
+        LIVE_TURN_STATES,
+        ownerToken,
+        false,
+        async ({ db, predicate }) => {
+          const rows = await db
+            .update(agentTurn)
+            .set({ ownerExpiresAt: leaseExpirySql(duration), updatedAt: expression`now()` })
+            .where(predicate)
+            .returning({ id: agentTurn.id });
+          return rows.length === 1;
+        },
+      );
     },
 
     async failPending(
@@ -394,26 +408,22 @@ export function createAgentTurnStore(database: Database) {
       onFailed?: (transaction: DatabaseTransaction) => Promise<void>,
     ) {
       assertOutcomeSummary(summary);
-      if (!onFailed) {
-        const rows = await database.db
+      const predicate = turnLeasePredicate(id, "pending", { kind: "live", ownerToken });
+      const runFail = async (executor: Database["client"] | DatabaseTransaction) => {
+        const [row] = await drizzleTransaction(executor)
           .update(agentTurn)
           .set(settledFields("failed", summary))
-          .where(turnLeasePredicate(id, "pending", { kind: "live", ownerToken }))
+          .where(predicate)
           .returning();
-        if (rows[0]) await notifyInvalidation(database.db, agentTurnInvalidationEvents(rows[0]));
-        return rows.length === 1;
-      }
-      return database.client.begin(async (transaction) => {
-        await lockTurnChangeIn(transaction, id);
-        const rows = await drizzleTransaction(transaction)
-          .update(agentTurn)
-          .set(settledFields("failed", summary))
-          .where(turnLeasePredicate(id, "pending", { kind: "live", ownerToken }))
-          .returning();
-        if (!rows[0]) return false;
-        await onFailed(transaction);
-        await notifyInvalidation(transaction, agentTurnInvalidationEvents(rows[0]));
+        if (!row) return false;
+        if (onFailed) await onFailed(executor as DatabaseTransaction);
+        await notifyInvalidation(executor, agentTurnInvalidationEvents(row));
         return true;
+      };
+      if (!onFailed) return runFail(database.client);
+      return database.client.begin(async (tx) => {
+        await lockTurnChangeIn(tx, id);
+        return runFail(tx);
       });
     },
 
@@ -458,38 +468,34 @@ export function createAgentTurnStore(database: Database) {
       });
     },
 
-    markRunning(
+    markRunning: (
       id: string,
       ownerToken: string,
       persistOutcome: (sql: DatabaseTransaction) => Promise<void>,
-    ) {
-      return database.client.begin(async (sql) => {
-        const lockedChangeID = await lockTurnChangeIn(sql, id);
-        const db = drizzleTransaction(sql);
-        const liveDispatching = turnLeasePredicate(id, "dispatching", { kind: "live", ownerToken });
-        const admitted = await db.select().from(agentTurn).where(liveDispatching).for("update");
-        if (
-          !admitted[0] ||
-          !(await currentAuthorityIn(sql, toTurnRecord(admitted[0]), lockedChangeID))
-        )
-          return false;
-        const rows = await db
-          .update(agentTurn)
-          .set({ state: "running", updatedAt: expression`now()` })
-          .where(liveDispatching)
-          .returning({ id: agentTurn.id });
-        if (!rows[0]) return false;
-        await persistOutcome(sql);
-        const owned = await db
-          .select({ id: agentTurn.id })
-          .from(agentTurn)
-          .where(turnLeasePredicate(id, "running", { kind: "live", ownerToken }));
-        if (!owned[0])
-          throw new CommandError("conflict", "Agent ownership expired while recording dispatch");
-        await notifyInvalidation(sql, agentTurnInvalidationEvents(admitted[0]));
-        return true;
-      });
-    },
+    ) =>
+      withAuthorizedTurnLease(
+        id,
+        "dispatching",
+        ownerToken,
+        false,
+        async ({ sql, db, owned, predicate }) => {
+          const [updated] = await db
+            .update(agentTurn)
+            .set({ state: "running", updatedAt: expression`now()` })
+            .where(predicate)
+            .returning({ id: agentTurn.id });
+          if (!updated) return false;
+          await persistOutcome(sql);
+          const [stillOwned] = await db
+            .select({ id: agentTurn.id })
+            .from(agentTurn)
+            .where(turnLeasePredicate(id, "running", { kind: "live", ownerToken }));
+          if (!stillOwned)
+            throw new CommandError("conflict", "Agent ownership expired while recording dispatch");
+          await notifyInvalidation(sql, agentTurnInvalidationEvents(owned));
+          return true;
+        },
+      ),
 
     settle(
       id: string,

@@ -286,13 +286,16 @@ export function detectRepoDeliveryArtifacts(
   return [...seen.values()].slice(0, 16);
 }
 
+type TopologyNodeSpec = Omit<SystemTopologyNode, "metrics" | "recentIncidents" | "health"> &
+  Partial<Pick<SystemTopologyNode, "health" | "metrics" | "recentIncidents">>;
+
 export type TopologyGraphBuilder = {
   nodes: Map<string, SystemTopologyNode>;
   edges: Map<string, SystemTopologyEdge>;
   envSet: Set<string>;
   agentNodeById: Map<string, string>;
   agentNodeBySlug: Map<string, string>;
-  addNode: (node: SystemTopologyNode) => void;
+  ensureNode: (spec: TopologyNodeSpec) => SystemTopologyNode;
   addEdge: (
     from: string,
     to: string,
@@ -302,22 +305,8 @@ export type TopologyGraphBuilder = {
   ) => void;
 };
 
-export function emptyNodeMetrics(): SystemTopologyNode["metrics"] {
+function emptyNodeMetrics(): SystemTopologyNode["metrics"] {
   return { runs: 0, errors: 0, openIncidents: 0, avgDurationMs: null, avgScorePct: null };
-}
-
-function addDiscoveredNode(
-  builder: TopologyGraphBuilder,
-  spec: Omit<SystemTopologyNode, "metrics" | "recentIncidents" | "health"> & {
-    health?: SystemTopologyNode["health"];
-  },
-): void {
-  builder.addNode({
-    health: "unknown",
-    ...spec,
-    metrics: emptyNodeMetrics(),
-    recentIncidents: [],
-  });
 }
 
 export function createTopologyGraphBuilder(): TopologyGraphBuilder {
@@ -327,9 +316,18 @@ export function createTopologyGraphBuilder(): TopologyGraphBuilder {
   const agentNodeById = new Map<string, string>();
   const agentNodeBySlug = new Map<string, string>();
 
-  const addNode = (node: SystemTopologyNode) => {
-    if (!nodes.has(node.id)) nodes.set(node.id, node);
+  const ensureNode = (spec: TopologyNodeSpec): SystemTopologyNode => {
+    const existing = nodes.get(spec.id);
+    if (existing) return existing;
+    const node: SystemTopologyNode = {
+      health: "unknown",
+      metrics: emptyNodeMetrics(),
+      recentIncidents: [],
+      ...spec,
+    };
+    nodes.set(node.id, node);
     if (node.environment) envSet.add(node.environment);
+    return node;
   };
 
   const addEdge = (
@@ -354,7 +352,7 @@ export function createTopologyGraphBuilder(): TopologyGraphBuilder {
     }
   };
 
-  return { nodes, edges, envSet, agentNodeById, agentNodeBySlug, addNode, addEdge };
+  return { nodes, edges, envSet, agentNodeById, agentNodeBySlug, ensureNode, addEdge };
 }
 
 export function discoverRepoServicesAndDatastores(
@@ -377,7 +375,7 @@ export function discoverRepoServicesAndDatastores(
     });
   }
   for (const [slug, svc] of services) {
-    addDiscoveredNode(builder, {
+    builder.ensureNode({
       id: `service:${slug}`,
       kind: "service",
       label: svc.label,
@@ -389,35 +387,21 @@ export function discoverRepoServicesAndDatastores(
 
   const actorTemplate = input.repoFiles.find((f) => f.path === ".kabiro/actor-template.json");
   const repoPath = actorTemplate ? ".kabiro/actor-template.json" : undefined;
-  const datastores = [
-    {
-      id: "datastore:postgres",
-      label: "PostgreSQL",
-      subtitle: "Project database",
-      tplRe: /postgres/i,
-      pathRe: /postgres|drizzle|migrations/i,
-    },
-    {
-      id: "datastore:redis",
-      label: "Redis / Cache",
-      subtitle: "In-memory store",
-      tplRe: /redis|valkey/i,
-      pathRe: /redis|valkey/i,
-    },
-  ];
-  for (const ds of datastores) {
+  for (const [id, label, subtitle, tplRe, pathRe] of [
+    [
+      "datastore:postgres",
+      "PostgreSQL",
+      "Project database",
+      /postgres/i,
+      /postgres|drizzle|migrations/i,
+    ],
+    ["datastore:redis", "Redis / Cache", "In-memory store", /redis|valkey/i, /redis|valkey/i],
+  ] as const) {
     if (
-      (actorTemplate?.content && ds.tplRe.test(actorTemplate.content)) ||
-      cleanPaths.some((p) => ds.pathRe.test(p))
+      (actorTemplate?.content && tplRe.test(actorTemplate.content)) ||
+      cleanPaths.some((p) => pathRe.test(p))
     ) {
-      addDiscoveredNode(builder, {
-        id: ds.id,
-        kind: "datastore",
-        label: ds.label,
-        subtitle: ds.subtitle,
-        source: "repo",
-        repoPath,
-      });
+      builder.ensureNode({ id, kind: "datastore", label, subtitle, source: "repo", repoPath });
     }
   }
 }
@@ -435,7 +419,7 @@ export function discoverMastraAndStudioEntities(
     const repoMatch = mastra.repoAgents.find(
       (ra) => slugifyAgentName(ra.id || ra.name) === agent.slug,
     );
-    addDiscoveredNode(builder, {
+    builder.ensureNode({
       id: nodeId,
       kind: "agent",
       label: agent.name,
@@ -451,7 +435,7 @@ export function discoverMastraAndStudioEntities(
     if (builder.agentNodeBySlug.has(slug)) continue;
     const nodeId = `agent:${slug}`;
     builder.agentNodeBySlug.set(slug, nodeId);
-    addDiscoveredNode(builder, {
+    builder.ensureNode({
       id: nodeId,
       kind: "agent",
       label: repoAgent.name,
@@ -463,7 +447,7 @@ export function discoverMastraAndStudioEntities(
 
   for (const wf of mastra.repoWorkflows) {
     const nodeId = `workflow:${slugifyAgentName(wf.id)}`;
-    addDiscoveredNode(builder, {
+    builder.ensureNode({
       id: nodeId,
       kind: "workflow",
       label: wf.name,
@@ -483,7 +467,7 @@ export function discoverMastraAndStudioEntities(
 
 export function discoverMcpNodes(builder: TopologyGraphBuilder, input: SystemTopologyInput): void {
   for (const mcp of input.mcps) {
-    addDiscoveredNode(builder, {
+    builder.ensureNode({
       id: `mcp:${mcp.id}`,
       kind: "mcp",
       label: mcp.name,

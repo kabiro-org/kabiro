@@ -10,6 +10,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import type { DesktopBackgroundKey } from "#domain/interface";
+import type { MemberSpendingCapRecord } from "#domain/usage";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 
@@ -59,6 +60,7 @@ export const accountAccess = kabiroSchema.table(
       .default([])
       .notNull(),
     desktopBackgroundKey: text("desktop_background_key").$type<DesktopBackgroundKey>(),
+    spendingCap: jsonb("spending_cap").$type<MemberSpendingCapRecord | null>(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table): PgTableExtraConfigValue[] => [

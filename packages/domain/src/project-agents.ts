@@ -63,16 +63,8 @@ export type ProjectAgentCapabilities = z.infer<typeof projectAgentCapabilitiesSc
 
 export type ProjectAgentCapabilitiesInput = z.input<typeof projectAgentCapabilitiesSchema>;
 
-export const DEFAULT_AGENT_CAPABILITIES: ProjectAgentCapabilities = {
-  tools: [],
-  mcpServers: [],
-  voice: null,
-  channels: [],
-  guardrails: { pii: [], promptInjection: false, customProcessors: [] },
-  scorers: [],
-  schedules: [],
-  a2a: { enabled: false },
-};
+export const DEFAULT_AGENT_CAPABILITIES: ProjectAgentCapabilities =
+  projectAgentCapabilitiesSchema.parse({});
 
 const VOICE_OPTIONAL_KEYS = [
   "provider",
@@ -95,7 +87,7 @@ export function normalizeProjectAgentCapabilities(
   raw: ProjectAgentCapabilitiesInput | null | undefined,
 ): ProjectAgentCapabilities {
   const parsed = projectAgentCapabilitiesSchema.safeParse(raw ?? {});
-  if (!parsed.success) return { ...DEFAULT_AGENT_CAPABILITIES };
+  if (!parsed.success) return projectAgentCapabilitiesSchema.parse({});
   const cap = parsed.data;
   const voice: ProjectAgentVoiceConfig | null =
     cap.voice && cap.voice.mode !== "off"
@@ -334,22 +326,21 @@ export const projectAgentKnowledgeUploadInput = z.strictObject({
 
 export type ProjectAgentKnowledgeUpload = z.input<typeof projectAgentKnowledgeUploadInput>;
 
-const workflowNodeKindSchema = z.enum([
-  "start",
-  "step",
-  "agent",
-  "tool",
-  "branch",
-  "parallel",
-  "suspend",
-  "end",
-]);
+type RepoWorkflowNodeKind =
+  | "start"
+  | "step"
+  | "agent"
+  | "tool"
+  | "branch"
+  | "parallel"
+  | "suspend"
+  | "end";
 
 export type RepoWorkflowNode = {
   id: string;
   label: string;
   description?: string | undefined;
-  kind: z.infer<typeof workflowNodeKindSchema>;
+  kind: RepoWorkflowNodeKind;
   nextIds: string[];
   edgeLabels?: Record<string, string> | undefined;
   line?: number | undefined;

@@ -2,6 +2,7 @@ import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { agentTurn, change, runtimeAttempt, ticketConversation } from "#db/schema";
 import { type PrivateObjects, readJsonBlob, storeJsonBlob } from "../../platform/storage/objects";
+import { asRecord } from "../models/inference-contracts";
 import { type AgentMessage, agentMessageSchema } from "./contracts";
 import { type AgentProjectedMessage, projectMessages } from "./message-projection";
 import type { createOpenCodeClient } from "./opencode-adapter";
@@ -16,10 +17,6 @@ export type CurrentTranscript = {
 };
 
 const MAX_RETAINED_MESSAGES = 100;
-const asRecord = (value: unknown) =>
-  value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
 
 function normalizeActivity(
   activity: NonNullable<AgentMessage["activity"]>,
@@ -75,20 +72,12 @@ export type ArchivedSessionFields = {
 
 export function parseArchivedSessionFields(raw: unknown): ArchivedSessionFields {
   const archived = asRecord(raw);
-  const str = (key: string, legacy: string) =>
-    typeof archived?.[key] === "string"
-      ? archived[key]
-      : typeof archived?.[legacy] === "string"
-        ? archived[legacy]
-        : null;
+  const str = (key: string) => (typeof archived?.[key] === "string" ? archived[key] : null);
   return {
-    opencodeSessionID: str("opencodeSessionID", "opencode_session_id"),
-    runtimeAttemptID: str("runtimeAttemptID", "runtime_attempt_id"),
-    activeTurnID: str("activeTurnID", "active_turn_id"),
-    confirmed:
-      archived?.["confirmed"] === true ||
-      archived?.["native_session_confirmed_at"] != null ||
-      archived?.["implementation_session_confirmed_at"] != null,
+    opencodeSessionID: str("opencodeSessionID"),
+    runtimeAttemptID: str("runtimeAttemptID"),
+    activeTurnID: str("activeTurnID"),
+    confirmed: archived?.["confirmed"] === true,
   };
 }
 

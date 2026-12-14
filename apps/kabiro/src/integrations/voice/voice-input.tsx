@@ -1,4 +1,4 @@
-import { type Accessor, createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { type Accessor, createEffect, createSignal, onSettled, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
@@ -274,15 +274,20 @@ export function VoiceInputButton(props: VoiceInputButtonProps) {
     onClearNotice: () => setNotice(""),
   });
 
-  createEffect(
-    () => true,
-    () => {
-      setSpeechAvailable(Boolean(resolveSpeechRecognition()));
-      setRecorderAvailable(canRecordAudio());
-      setStreamingAvailable(canStreamPcmAudio());
-      void fetchVoiceServerStatus().then((status) => setServerStatus(status));
-    },
-  );
+  onSettled(() => {
+    let active = true;
+    setSpeechAvailable(Boolean(resolveSpeechRecognition()));
+    setRecorderAvailable(canRecordAudio());
+    setStreamingAvailable(canStreamPcmAudio());
+    void fetchVoiceServerStatus().then((status) => {
+      if (active) setServerStatus(status);
+    });
+    return () => {
+      active = false;
+      if (noticeTimer) clearTimeout(noticeTimer);
+      recorder.cleanup();
+    };
+  });
   bindActiveVoiceShortcuts(
     () => phase() === "recording" || phase() === "connecting",
     instanceID,
@@ -294,10 +299,6 @@ export function VoiceInputButton(props: VoiceInputButtonProps) {
       props.onStateChange?.(active);
     },
   );
-  onCleanup(() => {
-    if (noticeTimer) clearTimeout(noticeTimer);
-    recorder.cleanup();
-  });
 
   function start() {
     if (props.disabled || phase() !== "idle" || !supported()) return;

@@ -234,18 +234,7 @@ export function createForgejoDiagnostics(
             })),
           });
         }
-        const confirmedJobs = await observedJobs(repo, runID);
-        const identities = (items: z.infer<typeof jobInput>[]) =>
-          items
-            .map((item) => `${item.id}:${item.attempt}:${item.status}`)
-            .sort()
-            .join(",");
-        const confirmed = await run(repo, runID, commit);
-        receipt.status = mapStatus(confirmed.status);
-        receipt.complete =
-          complete &&
-          confirmed.status === current.status &&
-          identities(listed) === identities(confirmedJobs);
+        receipt.complete = complete;
       } catch {
         // Missing observations never become invented passing checks or log scraping.
         receipt.complete = false;

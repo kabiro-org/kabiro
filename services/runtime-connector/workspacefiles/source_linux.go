@@ -240,11 +240,7 @@ func (source *Source) Write(name string, content []byte, observed string) (File,
 	if name == "" || !validPath(name) {
 		return File{}, ErrPath
 	}
-	parent := path.Dir(name)
-	if parent == "." {
-		parent = ""
-	}
-	directory, _, err := source.descriptor(parent)
+	directory, _, err := source.descriptor(parentPath(name))
 	if err != nil {
 		return File{}, err
 	}
@@ -314,12 +310,7 @@ func (source *Source) Write(name string, content []byte, observed string) (File,
 		}
 		return File{}, err
 	}
-	committedDirectory, err := reopen(directory, unix.O_RDONLY|unix.O_DIRECTORY)
-	if err != nil {
-		return File{}, err
-	}
-	defer committedDirectory.Close()
-	if err := committedDirectory.Sync(); err != nil {
+	if err := syncDirectory(directory); err != nil {
 		return File{}, err
 	}
 	return source.read(name)

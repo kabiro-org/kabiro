@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { drizzleTransaction } from "#db/client";
 import { unknownCounters } from "#domain/usage";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import {
@@ -13,22 +13,15 @@ import { createUsageJournal } from "../../apps/kabiro/src/platform/usage/journal
 import {
   type SqlExecutor,
   seedProjectGraph,
-  withOwnedResource,
+  type TestDb,
+  withTestDb,
 } from "../fixtures/integration-helpers";
-import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
+import { eventually } from "../fixtures/kabiro-process";
 
-type Db = ReturnType<typeof createDatabase>;
+type Db = TestDb;
 
-async function withDb<T>(run: (database: Db) => Promise<T>): Promise<T> {
-  return withOwnedResource(kabiroProcess, async (host) => {
-    const database = host.connect();
-    try {
-      return await run(database);
-    } finally {
-      await database.client.end();
-    }
-  });
-}
+const withDb = <T>(run: (database: Db) => Promise<T>): Promise<T> =>
+  withTestDb((database) => run(database));
 
 function setKnowledgeGeneration(
   sql: SqlExecutor,

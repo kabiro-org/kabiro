@@ -1,11 +1,11 @@
 import { Portal } from "@solidjs/web";
 import { bindLayer } from "@ui-sdk/core";
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import { getAttentionPeople } from "../../platform/server-functions/planning";
-import { serverCall } from "../../platform/server-functions/result";
 import { chooseMention, mentionEndingAt } from "../attachments/mention-text";
+import { observeFloatingPosition } from "../editor/document-editor-popovers";
 import type { AttentionPerson } from "./contracts";
 
 function isMentionTarget(target: HTMLTextAreaElement, sharedTicket: boolean): boolean {
@@ -55,7 +55,7 @@ export function MentionSupport(props: {
     generation = 0;
   let people: AttentionPerson[] = [];
   let popup: HTMLElement | undefined;
-  const listID = `mention-options-${crypto.randomUUID()}`;
+  const listID = `mention-options-${createUniqueId()}`;
   function close() {
     generation++;
     setOpen(false);
@@ -86,9 +86,9 @@ export function MentionSupport(props: {
     if (people.length) return true;
     setLoading(true);
     try {
-      const result = await (
-        props.loadPeople ?? ((id) => serverCall(getAttentionPeople({ data: [id] })))
-      )(projectID);
+      const result = await (props.loadPeople ?? ((id) => getAttentionPeople({ data: [id] })))(
+        projectID,
+      );
       if (read !== generation || props.projectID !== projectID) return false;
       people = result;
       return true;
@@ -160,30 +160,30 @@ export function MentionSupport(props: {
       setLoading(false);
     },
   );
-  createEffect(
-    () => true,
-    () => {
-      const onInput = (event: Event) => {
-        if (event.target instanceof HTMLTextAreaElement) void update(event.target);
-      };
-      const onKey = (event: KeyboardEvent) => {
-        if (handleMentionBackspace(event)) return;
-        if (!open() || event.target !== input) return;
-        handleOpenPickerKey(event);
-      };
-      document.addEventListener("input", onInput);
-      document.addEventListener("keydown", onKey, true);
-      window.addEventListener("scroll", positionPopup, true);
-      window.addEventListener("resize", positionPopup);
-      return () => {
-        close();
-        document.removeEventListener("input", onInput);
-        document.removeEventListener("keydown", onKey, true);
-        window.removeEventListener("scroll", positionPopup, true);
-        window.removeEventListener("resize", positionPopup);
-      };
-    },
-  );
+  onSettled(() => {
+    const onInput = (event: Event) => {
+      if (event.target instanceof HTMLTextAreaElement) void update(event.target);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (handleMentionBackspace(event)) return;
+      if (!open() || event.target !== input) return;
+      handleOpenPickerKey(event);
+    };
+    document.addEventListener("input", onInput);
+    document.addEventListener("keydown", onKey, true);
+    const stopPositioning = observeFloatingPosition({
+      targets: [],
+      scrollTargets: [window],
+      captureScroll: true,
+      place: positionPopup,
+    });
+    return () => {
+      close();
+      stopPositioning();
+      document.removeEventListener("input", onInput);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  });
   createEffect(
     () => open(),
     (isOpen) => {

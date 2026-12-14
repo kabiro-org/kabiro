@@ -45,6 +45,7 @@ import {
 } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
+import { isRecord } from "../models/inference-contracts";
 import type { createLearningTargets } from "./targets";
 
 export type LearningDatabase = ReturnType<typeof createDatabase>;
@@ -212,21 +213,15 @@ function proposalWithReviewQuery(
     .where(where(lockedProposal));
 }
 
-export async function readProposalWithReview(
+export const readProposalWithReview = async (
   db: ReturnType<typeof drizzleTransaction>,
   where: (proposal: typeof lockedProposal) => SQL | undefined,
-) {
-  const [row] = await proposalWithReviewQuery(db, where);
-  return row;
-}
+) => (await proposalWithReviewQuery(db, where))[0];
 
-export async function lockProposalWithReview(
+export const lockProposalWithReview = async (
   db: ReturnType<typeof drizzleTransaction>,
   where: (proposal: typeof lockedProposal) => SQL | undefined,
-) {
-  const [row] = await proposalWithReviewQuery(db, where).for("update", { of: lockedProposal });
-  return row;
-}
+) => (await proposalWithReviewQuery(db, where).for("update", { of: lockedProposal }))[0];
 
 export async function tryAuthorizeTargets(
   database: LearningDatabase,
@@ -404,8 +399,15 @@ export function pendingReviewRequests(
 }
 
 type BlobOptions = { minBytes?: number; objects?: PrivateObjects };
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
+
+const extractStoredBlobRef = (stored: unknown): BlobRef | null =>
+  isBlobRef(stored)
+    ? stored
+    : Array.isArray(stored) && isRecord(stored[0]) && isBlobRef(stored[0]["$cases"])
+      ? stored[0]["$cases"]
+      : isRecord(stored) && isBlobRef(stored["data"])
+        ? stored["data"]
+        : null;
 
 export async function storeLearningCaseSnapshot(snapshot: LearningCase, options?: BlobOptions) {
   const stored = await storeJsonBlob("learning-cases", snapshot, options);
@@ -418,11 +420,7 @@ export async function readLearningCaseSnapshot(
   stored: unknown,
   options?: { objects?: PrivateObjects },
 ): Promise<LearningCase> {
-  const ref = isBlobRef(stored)
-    ? stored
-    : isRecord(stored) && isBlobRef(stored["data"])
-      ? stored["data"]
-      : null;
+  const ref = extractStoredBlobRef(stored);
   return learningCase.parse(ref ? await readJsonBlob<LearningCase>(ref, options) : stored);
 }
 
@@ -443,13 +441,7 @@ export async function readLearningReviewInput(
   stored: unknown,
   options?: { objects?: PrivateObjects },
 ): Promise<LearningCase[]> {
-  const ref = isBlobRef(stored)
-    ? stored
-    : Array.isArray(stored) && isRecord(stored[0]) && isBlobRef(stored[0]["$cases"])
-      ? stored[0]["$cases"]
-      : isRecord(stored) && isBlobRef(stored["data"])
-        ? stored["data"]
-        : null;
+  const ref = extractStoredBlobRef(stored);
   return z
     .array(learningCase)
     .parse(ref ? await readJsonBlob<LearningCase[]>(ref, options) : stored);

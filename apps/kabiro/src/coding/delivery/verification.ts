@@ -120,6 +120,57 @@ function runnerMetaPatch(registration: { id: number; uuid: string; token: string
   )`;
 }
 
+export type EphemeralRunnerRegistration = { id: number; uuid: string; token: string };
+
+export async function registerEphemeralForgeRunner(options: {
+  forge: Pick<ReturnType<typeof createForgejoClient>, "registerEphemeralRunner" | "deleteRunner">;
+  repository: ForgeRepository;
+  name: string;
+  previousRunnerID?: number | null | undefined;
+  persist: (registration: EphemeralRunnerRegistration) => Promise<boolean>;
+  onRevokeFailure?: (registration: EphemeralRunnerRegistration) => Promise<void>;
+}): Promise<EphemeralRunnerRegistration | null> {
+  if (options.previousRunnerID) {
+    await options.forge.deleteRunner(options.repository, options.previousRunnerID);
+  }
+  const registration = await options.forge.registerEphemeralRunner(
+    options.repository,
+    options.name,
+  );
+  if (await options.persist(registration)) return registration;
+  try {
+    await options.forge.deleteRunner(options.repository, registration.id);
+  } catch (cause) {
+    if (options.onRevokeFailure) await options.onRevokeFailure(registration);
+    throw cause;
+  }
+  return null;
+}
+
+export async function teardownEphemeralRunnerResources(options: {
+  stopRuntime?: (() => Promise<unknown>) | undefined;
+  revokeRunner?: (() => Promise<unknown>) | undefined;
+  swallowErrors?: boolean | undefined;
+  stopLabel?: string | undefined;
+}): Promise<void> {
+  const swallow = options.swallowErrors ?? false;
+  const tasks: Promise<unknown>[] = [];
+  if (options.stopRuntime) {
+    const task = options.stopRuntime();
+    tasks.push(swallow ? task.catch(reportFailure(options.stopLabel ?? "Runtime stop")) : task);
+  }
+  if (options.revokeRunner) {
+    const task = options.revokeRunner();
+    tasks.push(swallow ? task.catch(() => {}) : task);
+  }
+  if (!tasks.length) return;
+  const settled = await Promise.allSettled(tasks);
+  if (!swallow) {
+    const failed = settled.find((item) => item.status === "rejected");
+    if (failed) throw failed.reason;
+  }
+}
+
 export async function stopVerificationResources(
   deps: {
     db: Pick<DrizzleDB, "select" | "update" | "execute">;
@@ -136,7 +187,7 @@ export async function stopVerificationResources(
   options?: { swallowErrors?: boolean },
 ): Promise<void> {
   const swallow = options?.swallowErrors ?? false;
-  const tasks: Promise<unknown>[] = [];
+  let stopRuntime: (() => Promise<unknown>) | undefined;
   if (target.runtimeAttemptID) {
     const attemptState =
       target.runtimeState !== undefined
@@ -151,38 +202,37 @@ export async function stopVerificationResources(
     // Verification sweeps, avoid resetting retry policy on an already-stopping runtime.
     const skipStates = swallow ? ["stopping", "stopped"] : ["stopped"];
     if (attemptState && !skipStates.includes(attemptState)) {
-      const stopTask = deps.runtime.stop(target.runtimeAttemptID);
-      tasks.push(swallow ? stopTask.catch(reportFailure("Verification runtime stop")) : stopTask);
+      const attemptID = target.runtimeAttemptID;
+      stopRuntime = () => deps.runtime.stop(attemptID);
     }
   }
-  if (target.runnerID) {
-    const runnerID = target.runnerID;
-    const revokeTask = (async () => {
-      await deps.forge.deleteRunner(repository, Number(runnerID));
-      const [cleared] = await deps.db
-        .update(verificationTable)
-        .set({
-          meta: query`${verificationTable.meta} || jsonb_build_object('runnerId', NULL::bigint)`,
-          updatedAt: query`now()`,
-        })
-        .where(
-          and(
-            eq(verificationTable.id, target.id),
-            query`(${verificationTable.meta}->>'runnerId')::bigint = ${runnerID}::bigint`,
-          ),
-        )
-        .returning({ changeId: verificationTable.changeId });
-      if (cleared) await notifyChangeById(deps.db, cleared.changeId);
-    })();
-    // Retain runner identity on failure when swallowing errors so cancellation can retry.
-    tasks.push(swallow ? revokeTask.catch(() => {}) : revokeTask);
-  }
-  if (!tasks.length) return;
-  const settled = await Promise.allSettled(tasks);
-  if (!swallow) {
-    const failed = settled.find((item) => item.status === "rejected");
-    if (failed) throw failed.reason;
-  }
+  const revokeRunner = target.runnerID
+    ? async () => {
+        const runnerID = target.runnerID;
+        if (!runnerID) return;
+        await deps.forge.deleteRunner(repository, Number(runnerID));
+        const [cleared] = await deps.db
+          .update(verificationTable)
+          .set({
+            meta: query`${verificationTable.meta} || jsonb_build_object('runnerId', NULL::bigint)`,
+            updatedAt: query`now()`,
+          })
+          .where(
+            and(
+              eq(verificationTable.id, target.id),
+              query`(${verificationTable.meta}->>'runnerId')::bigint = ${runnerID}::bigint`,
+            ),
+          )
+          .returning({ changeId: verificationTable.changeId });
+        if (cleared) await notifyChangeById(deps.db, cleared.changeId);
+      }
+    : undefined;
+  return teardownEphemeralRunnerResources({
+    stopRuntime,
+    revokeRunner,
+    swallowErrors: swallow,
+    stopLabel: "Verification runtime stop",
+  });
 }
 
 export function createDeliveryVerification(
@@ -608,35 +658,33 @@ export function createDeliveryVerification(
     verification: VerificationRow,
   ): Promise<boolean> {
     if (verification.runnerID && verification.runnerUUID && verification.runnerToken) return true;
-    if (verification.runnerID) {
-      await forge.deleteRunner(repository, Number(verification.runnerID));
-    }
     if (!(await isVerificationStillActive(verification.id))) return false;
-    const registration = await forge.registerEphemeralRunner(
+    const registration = await registerEphemeralForgeRunner({
+      forge,
       repository,
-      verificationRunnerName(verification.id),
-    );
-    const saved = await db
-      .update(verificationTable)
-      .set({ meta: runnerMetaPatch(registration), updatedAt: query`now()` })
-      .where(
-        and(
-          eq(verificationTable.id, verification.id),
-          query`(${verificationTable.meta}->>'runnerId')::bigint IS NOT DISTINCT FROM ${verification.runnerID}::bigint`,
-          inArray(verificationTable.state, ["pending", "runner-starting", "running"]),
-          query`EXISTS(SELECT 1 FROM kabiro.change change JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
-            WHERE change.id = ${change.id} AND change.state = 'active' AND change.cancel_requested_at IS NULL AND ticket.trashed_at IS NULL
-            AND change.session_state IS DISTINCT FROM 'stopped' AND NOT change.session_stop_pending)`,
-        ),
-      );
-    if (saved.count !== 1) {
-      try {
-        await forge.deleteRunner(repository, registration.id);
-      } catch (cause) {
-        // Retain a late external outcome so cancellation can retry revocation.
+      name: verificationRunnerName(verification.id),
+      previousRunnerID: verification.runnerID ? Number(verification.runnerID) : null,
+      persist: async (reg) => {
+        const saved = await db
+          .update(verificationTable)
+          .set({ meta: runnerMetaPatch(reg), updatedAt: query`now()` })
+          .where(
+            and(
+              eq(verificationTable.id, verification.id),
+              query`(${verificationTable.meta}->>'runnerId')::bigint IS NOT DISTINCT FROM ${verification.runnerID}::bigint`,
+              inArray(verificationTable.state, ["pending", "runner-starting", "running"]),
+              query`EXISTS(SELECT 1 FROM kabiro.change change JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
+                WHERE change.id = ${change.id} AND change.state = 'active' AND change.cancel_requested_at IS NULL AND ticket.trashed_at IS NULL
+                AND change.session_state IS DISTINCT FROM 'stopped' AND NOT change.session_stop_pending)`,
+            ),
+          );
+        return saved.count === 1;
+      },
+      // Retain a late external outcome so cancellation can retry revocation.
+      onRevokeFailure: async (reg) => {
         await db
           .update(verificationTable)
-          .set({ meta: runnerMetaPatch(registration), updatedAt: query`now()` })
+          .set({ meta: runnerMetaPatch(reg), updatedAt: query`now()` })
           .where(
             and(
               eq(verificationTable.id, verification.id),
@@ -647,10 +695,9 @@ export function createDeliveryVerification(
               ),
             ),
           );
-        throw cause;
-      }
-      return false;
-    }
+      },
+    });
+    if (!registration) return false;
     await notifyChangeById(db, change.id);
     verification.runnerID = String(registration.id);
     verification.runnerUUID = registration.uuid;

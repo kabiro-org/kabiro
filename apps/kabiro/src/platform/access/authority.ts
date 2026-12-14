@@ -12,10 +12,15 @@ import {
 import { projectCapabilities } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
 
-type AuthoritySQL = DatabaseTransaction | ReturnType<typeof createDatabase>["client"];
+type AuthorityDb = Pick<ReturnType<typeof createDatabase>["db"], "select">;
+type AuthoritySQL = DatabaseTransaction | ReturnType<typeof createDatabase>["client"] | AuthorityDb;
+
+function authorityDb(target: AuthoritySQL): AuthorityDb {
+  return "select" in target ? target : drizzleTransaction(target);
+}
 
 export async function requireActiveAccountIn(sql: AuthoritySQL, userID: string, lock = false) {
-  const db = drizzleTransaction(sql);
+  const db = authorityDb(sql);
   const query = db
     .select({
       id: authUser.id,
@@ -50,7 +55,7 @@ export async function projectAccessIn(
   account?: { systemManager: boolean },
 ) {
   const { systemManager } = account ?? (await requireActiveAccountIn(sql, userID, lock));
-  const db = drizzleTransaction(sql);
+  const db = authorityDb(sql);
   const memberQuery = db
     .select({ role: projectMembership.role, manageProject: projectMembership.manageProject })
     .from(projectMembership)

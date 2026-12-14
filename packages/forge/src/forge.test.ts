@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { createForgejoClient, ForgeAmbiguousWriteError, ForgeConflictError } from "./forge";
-import { gitBlobSha1 } from "./forge-setup";
 import { ForgeMirrorWriteError } from "./mirrors";
 
 type ForgeFetch = NonNullable<Parameters<typeof createForgejoClient>[0]["fetch"]>;
@@ -460,82 +459,22 @@ test("branch protection, initial workflow merge, and push mirrors", async () => 
   expect(reqs).toBe(3);
 });
 
-test.each([
-  {
-    name: "exact match verifies via local git blob SHA-1 with zero getFile readbacks",
-    before: [
-      { path: "README.md", sha: gitBlobSha1("# app\n") },
-      { path: "src/index.ts", sha: gitBlobSha1("export const ok = true;\n") },
-    ],
-    afterExtra: [
-      { path: ".kabiro/system.json", sha: gitBlobSha1('{"name":"app"}') },
-      { path: ".kabiro/actor-template.json", sha: gitBlobSha1('{"image":"bun"}') },
-    ],
-    expectedError: null,
-  },
-  {
-    name: "detects setup content SHA-1 mismatch without getFile readbacks",
-    before: [{ path: "README.md", sha: gitBlobSha1("# app\n") }],
-    afterExtra: [
-      { path: ".kabiro/system.json", sha: gitBlobSha1('{"tampered":true}') },
-      { path: ".kabiro/actor-template.json", sha: gitBlobSha1('{"image":"bun"}') },
-    ],
-    expectedError: "Setup commit differs from the confirmed proposal",
-  },
-  {
-    name: "detects outside source modification via O(N) Map lookup",
-    before: [{ path: "README.md", sha: gitBlobSha1("# app\n") }],
-    afterOverride: [{ path: "README.md", sha: gitBlobSha1("# changed\n") }],
-    afterExtra: [
-      { path: ".kabiro/system.json", sha: gitBlobSha1('{"name":"app"}') },
-      { path: ".kabiro/actor-template.json", sha: gitBlobSha1('{"image":"bun"}') },
-    ],
-    expectedError: "Setup changed source outside its confirmed file set",
-  },
-  {
-    name: "rejects overwriting an existing file",
-    before: [
-      { path: "README.md", sha: gitBlobSha1("# app\n") },
-      { path: ".kabiro/system.json", sha: gitBlobSha1("{}") },
-    ],
-    afterExtra: [{ path: ".kabiro/actor-template.json", sha: gitBlobSha1('{"image":"bun"}') }],
-    expectedError: "Setup would overwrite existing source",
-  },
-])(
-  "applySetupFiles verification: $name",
-  async ({ before, afterOverride, afterExtra, expectedError }) => {
-    expect(gitBlobSha1("")).toBe("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
-    expect(gitBlobSha1(new TextEncoder().encode("hello\n"))).toBe(
-      "ce013625030ba8dba906f756967f9e9ca394464a",
-    );
-    const contentGets: string[] = [];
-    let head = sha;
-    const beforeEntries = before.map((e) => ({ ...e, type: "blob", size: 8 }));
-    const afterEntries = [...(afterOverride ?? before), ...afterExtra].map((e) => ({
-      ...e,
-      type: "blob",
-      size: 8,
-    }));
-    const cli = mk(async (u, i) => {
-      const method = i?.method ?? "GET";
-      const p = new URL(String(u)).pathname;
-      if (p.endsWith("/branches/kabiro%2Fsetup")) return J(br("kabiro/setup", head));
-      if (p.endsWith("/contents") && method === "POST") {
-        head = shaB;
-        return J({ commit: { sha: shaB } });
-      }
-      if (p.includes("/contents/") && method === "GET") {
-        contentGets.push(p);
-        return S(500);
-      }
-      if (p.endsWith(`/git/commits/${shaB}`)) return J({ parents: [{ sha }] });
-      if (p.endsWith(`/git/trees/${sha}`))
-        return J({ tree: beforeEntries, total_count: beforeEntries.length, truncated: false });
-      if (p.endsWith(`/git/trees/${shaB}`))
-        return J({ tree: afterEntries, total_count: afterEntries.length, truncated: false });
-      return S(404);
-    });
-    const call = cli.applySetupFiles({
+test("applySetupFiles trusts POST /contents commit SHA without tree or content readbacks", async () => {
+  const extraGets: string[] = [];
+  let head = sha;
+  const cli = mk(async (u, i) => {
+    const method = i?.method ?? "GET";
+    const p = new URL(String(u)).pathname;
+    if (p.endsWith("/branches/kabiro%2Fsetup")) return J(br("kabiro/setup", head));
+    if (p.endsWith("/contents") && method === "POST") {
+      head = shaB;
+      return J({ commit: { sha: shaB } });
+    }
+    extraGets.push(`${method} ${p}`);
+    return S(500);
+  });
+  expect(
+    await cli.applySetupFiles({
       repository: repo,
       branch: "kabiro/setup",
       baseCommit: sha,
@@ -544,16 +483,10 @@ test.each([
         { path: ".kabiro/actor-template.json", content: '{"image":"bun"}' },
       ],
       proposalID: "prop-1",
-    });
-    if (expectedError) {
-      await expect(call).rejects.toBeInstanceOf(ForgeConflictError);
-      await expect(call).rejects.toThrow(expectedError);
-    } else {
-      expect(await call).toBe(shaB);
-    }
-    expect(contentGets).toEqual([]);
-  },
-);
+    }),
+  ).toBe(shaB);
+  expect(extraGets).toEqual([]);
+});
 
 test.each([
   {
@@ -607,7 +540,7 @@ test.each([
       return J({
         content: Buffer.from(`v${fetches}`).toString("base64"),
         encoding: "base64",
-        sha: gitBlobSha1(`v${fetches}`),
+        sha: `${fetches}`.repeat(40).slice(0, 40),
       });
     });
     if (primeOptional404) {

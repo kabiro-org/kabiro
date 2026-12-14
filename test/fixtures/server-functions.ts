@@ -13,7 +13,10 @@ import type {
   KabiroServices,
 } from "../../apps/kabiro/src/platform/server-functions/context";
 import { createServerFunctionEndpoint } from "../../apps/kabiro/src/platform/server-functions/endpoint";
-import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
+import {
+  type ServerResult,
+  serverCall,
+} from "../../apps/kabiro/src/platform/server-functions/result";
 
 const serverFunctionsDir = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -31,7 +34,7 @@ function serviceFunctionsMap(): Record<string, Record<string, string>> {
       entries = {};
       map[service] = entries;
     }
-    entries[fnName] = method;
+    entries[fnName] ??= method;
   };
   for (const file of readdirSync(serverFunctionsDir).sort()) {
     if (
@@ -44,9 +47,12 @@ function serviceFunctionsMap(): Record<string, Record<string, string>> {
     for (const block of source.split(/(?=^export const \w+\s*=\s*createServerFn)/m).slice(1)) {
       const fnName = /^export const (\w+)/.exec(block)?.[1];
       if (!fnName) continue;
-      if (/\bcontext\.readBootstrap\s*\(/.test(block)) record("bootstrap", fnName, "get");
-      for (const [, service, method] of block.matchAll(/\bcontext\.(\w+)\??\.(\w+)\b/g)) {
-        if (service && method) record(service, fnName, method);
+      if (/\b(?:context|kabiro)\.readBootstrap\s*\(/.test(block))
+        record("bootstrap", fnName, "get");
+      for (const [, service, method] of block.matchAll(
+        /\b(?:context|kabiro)\.(\w+)\??\.(\w+)\b/g,
+      )) {
+        if (service && method && service !== "kabiro") record(service, fnName, method);
       }
     }
   }
@@ -64,7 +70,7 @@ type BufferedFunctionName = Exclude<
   FunctionName,
   "getAgentActivity" | "sendConversationMessage" | "observeConversationTurn"
 >;
-type FunctionResult<N extends FunctionName> = Awaited<ReturnType<Functions[N]>>;
+type FunctionResult<N extends FunctionName> = ServerResult<Awaited<ReturnType<Functions[N]>>>;
 
 // Each build uses its compiler-produced entry and function identities.
 // Development references resolve by name; opaque hashes are never guessed.

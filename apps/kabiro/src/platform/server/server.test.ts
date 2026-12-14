@@ -771,7 +771,8 @@ catch(error){console.log(JSON.stringify({message:error.message,network}));}`,
           new Request(`${origin}/`, { headers: { accept: "text/html" } }),
         );
         expect(response.status).toBe(200);
-        expect(response.headers.get("cache-control")).toBe("no-store");
+        expect(response.headers.get("cache-control")).toBe("no-store, no-transform");
+        expect(response.headers.get("x-accel-buffering")).toBe("no");
         expect(response.headers.get("x-content-type-options")).toBe("nosniff");
         expect(response.headers.get("x-frame-options")).toBe("DENY");
         expect(response.headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");

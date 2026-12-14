@@ -38,7 +38,7 @@ import {
   substrateInstallationConfiguration,
 } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { envForgejoClient } from "./forge";
-import { withEnv } from "./integration-helpers";
+import { seedProjectGraph, uid, withEnv } from "./integration-helpers";
 import { nativeProjectBootstrap } from "./native-project";
 import { ownedPostgresServer, ownedTestDatabase } from "./postgres-server";
 
@@ -67,15 +67,11 @@ export async function substrateFixture(
     await server?.dispose();
     throw cause;
   });
-  const prior = process.env["DATABASE_URL"];
-  process.env["DATABASE_URL"] = target.url;
-  const database = createDatabase();
-  if (prior === undefined) delete process.env["DATABASE_URL"];
-  else process.env["DATABASE_URL"] = prior;
-  const userID = crypto.randomUUID(),
-    projectID = crypto.randomUUID();
-  const ticketID = crypto.randomUUID(),
-    changeID = crypto.randomUUID();
+  const database = await withEnv({ DATABASE_URL: target.url }, () => createDatabase());
+  const userID = uid(),
+    projectID = uid();
+  const ticketID = uid(),
+    changeID = uid();
   const workspaceID =
     kind === "personal"
       ? personalWorkspaceIdentity(projectID, userID).workspaceID
@@ -86,9 +82,19 @@ export async function substrateFixture(
   const atespace = `proj-${projectID.replaceAll("-", "")}`,
     name = `runtime-${attemptID.replaceAll("-", "")}`;
   await database.client.begin(async (sql) => {
-    await sql`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${userID},'Native fixture',${`${userID}@kabiro.local`},true)`;
-    await sql`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by) VALUES(${projectID},${`native-${projectID}`},'Native fixture','https://example.invalid/fixture.git','main','.kabiro/actor-template.json',${userID})`;
-    await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${projectID},${userID},'developer',${userID})`;
+    await seedProjectGraph(sql, {
+      userId: userID,
+      userName: "Native fixture",
+      email: `${userID}@kabiro.local`,
+      projectId: projectID,
+      projectSlug: `native-${projectID}`,
+      projectName: "Native fixture",
+      repositoryUrl: "https://example.invalid/fixture.git",
+      membership: { role: "developer", manageProject: false },
+      ...(kind === "ticket"
+        ? { ticket: { id: ticketID, title: "Owned native Ticket fence" } }
+        : {}),
+    });
     if (kind === "ticket") {
       // Controlled controller-test data only, never a human approval or live acceptance receipt.
       const content = canonicalRequirementContent({
@@ -96,8 +102,7 @@ export async function substrateFixture(
         acceptanceCriteria: ["Stale Source writers are rejected"],
         nonGoals: [],
       });
-      const revisionID = crypto.randomUUID();
-      await sql`INSERT INTO kabiro.ticket(id,project_id,title,created_by) VALUES(${ticketID},${projectID},'Owned native Ticket fence',${userID})`;
+      const revisionID = uid();
       await sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by) VALUES(${revisionID},${ticketID},'requirement',1,${content},${createHash("sha256").update(content).digest("hex")},${userID})`;
       await sql`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revisionID},requirement_approved_by=${userID},requirement_approved_at=now() WHERE id=${ticketID}`;
       await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by)

@@ -240,6 +240,27 @@ export function readDocumentActiveMarks(editor: Editor): DocumentActiveMarks {
   };
 }
 
+function readVisibleDomTextSelection(
+  view: Editor["view"],
+  composing = false,
+): TextSelection | undefined {
+  if (composing || view.composing || !(view.state.selection instanceof TextSelection))
+    return undefined;
+  const selection = view.dom.ownerDocument.getSelection();
+  if (
+    !selection?.anchorNode ||
+    !selection.focusNode ||
+    !view.dom.contains(selection.anchorNode) ||
+    !view.dom.contains(selection.focusNode)
+  )
+    return undefined;
+  return TextSelection.create(
+    view.state.doc,
+    view.posAtDOM(selection.anchorNode, selection.anchorOffset),
+    view.posAtDOM(selection.focusNode, selection.focusOffset),
+  );
+}
+
 export function createDocumentEditor(input: {
   host: HTMLElement;
   value: string;
@@ -254,6 +275,7 @@ export function createDocumentEditor(input: {
   onSelection(element: HTMLElement): void;
   onKeyDown(event: KeyboardEvent, element: HTMLElement): void;
   onBlock?(state: DocumentBlockState | undefined): void;
+  onChooseAttachment?(imagesOnly: boolean): void;
 }): DocumentEditor {
   let disposed = false;
   let publishedValue = input.value;
@@ -324,22 +346,13 @@ export function createDocumentEditor(input: {
         keydown: (view, event) => {
           // A key can precede the browser's selectionchange after a click/undo. Use the
           // visible selection without replacing node/cell selections or composing text.
-          const selection = window.getSelection();
+          const visible = readVisibleDomTextSelection(view, event.isComposing);
           if (
-            !event.isComposing &&
-            !view.composing &&
-            selection?.anchorNode &&
-            selection.focusNode &&
-            view.dom.contains(selection.anchorNode) &&
-            view.dom.contains(selection.focusNode) &&
-            view.state.selection instanceof TextSelection
+            visible &&
+            (visible.anchor !== view.state.selection.anchor ||
+              visible.head !== view.state.selection.head)
           ) {
-            const anchor = view.posAtDOM(selection.anchorNode, selection.anchorOffset);
-            const head = view.posAtDOM(selection.focusNode, selection.focusOffset);
-            if (anchor !== view.state.selection.anchor || head !== view.state.selection.head)
-              view.dispatch(
-                view.state.tr.setSelection(TextSelection.create(view.state.doc, anchor, head)),
-              );
+            view.dispatch(view.state.tr.setSelection(visible));
           }
           input.onKeyDown(event, editor.view.dom);
           return event.defaultPrevented;
@@ -416,94 +429,57 @@ export function createDocumentEditor(input: {
     }
     return chain.focus(undefined, { scrollIntoView: !range });
   }
-  function format(command: DocumentFormat, selection?: Range) {
-    const chain = selectedChain(selection);
-    if (!chain) return;
-    switch (command) {
-      case "paragraph":
-        chain.setParagraph().run();
-        break;
-      case "heading-1":
-        chain.toggleHeading({ level: 1 }).run();
-        break;
-      case "heading-2":
-      case "heading":
-        chain.toggleHeading({ level: 2 }).run();
-        break;
-      case "heading-3":
-        chain.toggleHeading({ level: 3 }).run();
-        break;
-      case "bold":
-        chain.toggleBold().run();
-        break;
-      case "italic":
-        chain.toggleItalic().run();
-        break;
-      case "strike":
-        chain.toggleStrike().run();
-        break;
-      case "code":
-        chain.toggleCode().run();
-        break;
-      case "bullet-list":
-        chain.toggleBulletList().run();
-        break;
-      case "numbered-list":
-        chain.toggleOrderedList().run();
-        break;
-      case "checklist":
-        chain.toggleTaskList().run();
-        break;
-      case "quote":
-        chain.toggleBlockquote().run();
-        break;
-      case "callout":
-        if (editor.isActive("callout")) chain.lift("callout").run();
-        else if (!chain.wrapIn("callout", { kind: "note" }).run()) {
-          editor
-            .chain()
-            .focus()
-            .insertContent({
-              type: "callout",
-              attrs: { kind: "note" },
-              content: [{ type: "paragraph" }],
-            })
-            .run();
-        }
-        break;
-      case "toggle": {
-        const insertPos = editor.state.selection.from;
-        chain
+  type FormatChain = NonNullable<ReturnType<typeof selectedChain>>;
+  const formatHandlers: Record<DocumentFormat, (chain: FormatChain) => void> = {
+    paragraph: (chain) => void chain.setParagraph().run(),
+    "heading-1": (chain) => void chain.toggleHeading({ level: 1 }).run(),
+    "heading-2": (chain) => void chain.toggleHeading({ level: 2 }).run(),
+    heading: (chain) => void chain.toggleHeading({ level: 2 }).run(),
+    "heading-3": (chain) => void chain.toggleHeading({ level: 3 }).run(),
+    bold: (chain) => void chain.toggleBold().run(),
+    italic: (chain) => void chain.toggleItalic().run(),
+    strike: (chain) => void chain.toggleStrike().run(),
+    code: (chain) => void chain.toggleCode().run(),
+    "bullet-list": (chain) => void chain.toggleBulletList().run(),
+    "numbered-list": (chain) => void chain.toggleOrderedList().run(),
+    checklist: (chain) => void chain.toggleTaskList().run(),
+    quote: (chain) => void chain.toggleBlockquote().run(),
+    callout: (chain) => {
+      if (editor.isActive("callout")) chain.lift("callout").run();
+      else if (!chain.wrapIn("callout", { kind: "note" }).run()) {
+        editor
+          .chain()
+          .focus()
           .insertContent({
-            type: "toggle",
-            attrs: { open: true },
-            content: [{ type: "toggleSummary" }, { type: "paragraph" }],
+            type: "callout",
+            attrs: { kind: "note" },
+            content: [{ type: "paragraph" }],
           })
           .run();
-        const target = Math.min(insertPos + 1, editor.state.doc.content.size);
-        editor.commands.setTextSelection(target);
-        break;
       }
-      case "code-block":
-        chain.toggleCodeBlock().run();
-        break;
-      case "table":
-        chain.insertTable({ rows: 3, cols: 2, withHeaderRow: true }).run();
-        break;
-      case "divider":
-        chain.setHorizontalRule().run();
-        break;
-      case "acceptance":
-      case "non-goal":
-        insertSpecBlock(editor, command, chain);
-        break;
-      case "image":
-      case "file":
-        editor.view.dom.dispatchEvent(
-          new CustomEvent("kabiro-choose-attachment", { bubbles: true, detail: command }),
-        );
-        break;
-    }
+    },
+    toggle: (chain) => {
+      const insertPos = editor.state.selection.from;
+      chain
+        .insertContent({
+          type: "toggle",
+          attrs: { open: true },
+          content: [{ type: "toggleSummary" }, { type: "paragraph" }],
+        })
+        .run();
+      editor.commands.setTextSelection(Math.min(insertPos + 1, editor.state.doc.content.size));
+    },
+    "code-block": (chain) => void chain.toggleCodeBlock().run(),
+    table: (chain) => void chain.insertTable({ rows: 3, cols: 2, withHeaderRow: true }).run(),
+    divider: (chain) => void chain.setHorizontalRule().run(),
+    acceptance: (chain) => insertSpecBlock(editor, "acceptance", chain),
+    "non-goal": (chain) => insertSpecBlock(editor, "non-goal", chain),
+    image: () => input.onChooseAttachment?.(true),
+    file: () => input.onChooseAttachment?.(false),
+  };
+  function format(command: DocumentFormat, selection?: Range) {
+    const chain = selectedChain(selection);
+    if (chain) formatHandlers[command](chain);
   }
   function slash() {
     const { from, to } = editor.state.selection;
@@ -527,21 +503,7 @@ export function createDocumentEditor(input: {
           if (end) {
             // Native selectionchange can arrive after the new revision. Preserve the
             // visible browser selection, not the editor's previous internal position.
-            let selection = editor.state.selection;
-            const visible = editor.view.dom.ownerDocument.getSelection();
-            if (
-              selection instanceof TextSelection &&
-              !editor.view.composing &&
-              visible?.anchorNode &&
-              visible.focusNode &&
-              editor.view.dom.contains(visible.anchorNode) &&
-              editor.view.dom.contains(visible.focusNode)
-            )
-              selection = TextSelection.create(
-                editor.state.doc,
-                editor.view.posAtDOM(visible.anchorNode, visible.anchorOffset),
-                editor.view.posAtDOM(visible.focusNode, visible.focusOffset),
-              );
+            const selection = readVisibleDomTextSelection(editor.view) ?? editor.state.selection;
             const overlap = start - Math.min(end.a, end.b);
             const transaction = editor.state.tr.replace(
               start,

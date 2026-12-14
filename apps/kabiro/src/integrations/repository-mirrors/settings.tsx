@@ -6,7 +6,6 @@ import { ChoiceSelect } from "../../app/ui/select";
 import { SettingsCard, SettingsCardSkeleton } from "../../app/ui/settings-controls";
 import { FreshAuthentication } from "../../platform/access/fresh-authentication";
 import { getRepositoryMirrorProjects } from "../../platform/server-functions/integrations";
-import { serverCall } from "../../platform/server-functions/result";
 import { ProjectMirrors } from "./project-mirrors";
 
 export function RepositoryMirrorSettings(props: {
@@ -20,7 +19,7 @@ export function RepositoryMirrorSettings(props: {
     readSource: () => null,
     staleCacheKey: (projectID) => `mirrors:projects:${projectID ?? "all"}`,
     fetch: (_projectID, signal) =>
-      serverCall(getRepositoryMirrorProjects({ data: [], ...(signal ? { signal } : {}) })),
+      getRepositoryMirrorProjects({ data: [], ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsOps.mirrorProjectsLoadError"),
     formatError: () => t("settingsOps.mirrorProjectsLoadError"),
   });

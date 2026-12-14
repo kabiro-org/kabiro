@@ -52,11 +52,13 @@ export type PreloadedConnectionTools = {
   tools: MCPTool[];
 };
 
-export class StalePreloadedConnectionTools extends CommandError {
+class StalePreloadedConnectionTools extends CommandError {
   constructor() {
     super("conflict", "MCP connection changed while preparing tools. Retry saving.");
   }
 }
+
+const stalePreloadedError = () => new StalePreloadedConnectionTools();
 
 export async function preloadConnectionTools(
   database: Database,
@@ -158,7 +160,7 @@ async function monitoringAssignmentIn(
   } else if (Array.isArray(connection.tools)) {
     allTools = connection.tools;
   } else if (preloadedTools) {
-    throw new StalePreloadedConnectionTools();
+    throw stalePreloadedError();
   } else {
     allTools = await readJsonBlob<MCPTool[]>(connection.tools);
   }
@@ -206,12 +208,8 @@ export async function inputAssignmentsIn(
         required: choice.state === "required",
       });
     } catch (cause) {
-      if (
-        cause instanceof StalePreloadedConnectionTools ||
-        !(cause instanceof CommandError) ||
-        choice.state === "required"
-      )
-        throw cause;
+      if (cause instanceof StalePreloadedConnectionTools) throw cause;
+      if (!(cause instanceof CommandError) || choice.state === "required") throw cause;
     }
   }
   return assignments;
@@ -333,16 +331,6 @@ export async function monitoringAuthorityIn(
     incident.projectId,
     hook.userId,
   );
-  const [active] = await db
-    .select({ id: monitoringIncident.id })
-    .from(monitoringIncident)
-    .where(
-      and(
-        eq(monitoringIncident.id, incidentId),
-        inArray(monitoringIncident.state, [...ACTIVE_INCIDENT_STATES]),
-      ),
-    );
-  if (!active) throw new CommandError("conflict", "Monitoring work was stopped");
   return {
     id: incident.id,
     projectId: incident.projectId,

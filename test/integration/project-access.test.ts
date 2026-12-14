@@ -10,40 +10,21 @@ import { createAccessController } from "../../apps/kabiro/src/platform/access/co
 import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { fixture } from "../fixtures/change-agent-turns";
-import { seedProjectGraph, withOwnedResource } from "../fixtures/integration-helpers";
-import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
+import {
+  seedProjectGraph,
+  signInCookie,
+  type TestDb,
+  type TestHost,
+  uid,
+  withTestDb,
+} from "../fixtures/integration-helpers";
+import { eventually } from "../fixtures/kabiro-process";
 import { authenticatedBootstrap, callKabiroFunction } from "../fixtures/server-functions";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/substrate";
 
-type KabiroHost = Awaited<ReturnType<typeof kabiroProcess>>;
-type KabiroDb = ReturnType<KabiroHost["connect"]>;
-
-const uid = () => crypto.randomUUID();
 const administrator = "01994a7d-0000-7000-8000-000000000001";
-
-async function withProcessDb<T>(run: (host: KabiroHost, database: KabiroDb) => Promise<T>) {
-  return withOwnedResource(kabiroProcess, async (host) => {
-    const database = host.connect();
-    try {
-      return await run(host, database);
-    } finally {
-      await database.client.end();
-    }
-  });
-}
-
-async function signInEmail(base: string, email: string, password: string) {
-  const res = await fetch(`${base}/api/auth/sign-in/email`, {
-    method: "POST",
-    headers: { origin: base, "content-type": "application/json" },
-    body: JSON.stringify({ email, password }),
-  });
-  expect(res.status).toBe(200);
-  return res.headers
-    .getSetCookie()
-    .map((i) => i.split(";")[0])
-    .join("; ");
-}
+const withProcessDb = <T>(run: (host: TestHost, database: TestDb) => Promise<T>) =>
+  withTestDb((database, host) => run(host, database));
 
 const makeFn =
   (base: string, defaultHeaders: Record<string, string>) =>
@@ -88,7 +69,7 @@ async function createMember(
   expect(await adminFn("saveProjectMember", [spec.projectID, memberPayload])).toMatchObject({
     ok: true,
   });
-  const cookie = await signInEmail(base, spec.email, spec.password);
+  const cookie = await signInCookie(base, spec.email, spec.password);
   return { user, raw, cookie };
 }
 
@@ -294,7 +275,7 @@ test(
   "membership scopes planning, entity commands and runtime grants including revocation and personal ownership",
   () =>
     withProcessDb(async (host, database) => {
-      const fixtureDatabases: KabiroDb[] = [];
+      const fixtureDatabases: TestDb[] = [];
       const fixtures: Array<Awaited<ReturnType<typeof fixture>>> = [];
       try {
         await host.start();

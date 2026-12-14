@@ -1,15 +1,31 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, Errored, Loading, Show } from "solid-js";
+import {
+  type Component,
+  createEffect,
+  createMemo,
+  createSignal,
+  Errored,
+  Loading,
+  lazy,
+  Show,
+} from "solid-js";
 import { plainErrorFor } from "../../shared/command-error";
-import { t } from "../i18n/client";
+import { ensureI18nNamespaces, type LazyI18nNamespace, t } from "../i18n/client";
 import { Button } from "./button";
 import {
   createClipboardFeedback,
   type FeedbackState,
   feedbackAcknowledgementMs,
   type SaveFeedbackState,
-  saveFeedback,
 } from "./client";
+
+const SAVE_FEEDBACK_STATE: Record<SaveFeedbackState, FeedbackState> = {
+  idle: "idle",
+  dirty: "idle",
+  saving: "pending",
+  saved: "success",
+  error: "error",
+};
 
 function localizedSaveFeedbackMessage(state: SaveFeedbackState): string {
   switch (state) {
@@ -71,11 +87,10 @@ export function SaveFeedback(props: { state: SaveFeedbackState }) {
     return () => clearTimeout(timer);
   });
   const effectiveState = () => (props.state === "saved" && expired() ? "idle" : props.state);
-  const feedback = () => saveFeedback(effectiveState());
   return (
     <Feedback
       class="save-feedback min-w-[5.5rem]"
-      state={feedback().state}
+      state={SAVE_FEEDBACK_STATE[effectiveState()]}
       message={localizedSaveFeedbackMessage(effectiveState())}
     />
   );
@@ -92,7 +107,9 @@ export function CopyButton(props: {
   successMessage?: string;
   errorMessage?: string;
 }) {
-  const scope = createMemo(() => ({ value: props.value, owner: props.scope }));
+  const scope = createMemo(() => ({ value: props.value, owner: props.scope }), {
+    equals: (prev, next) => prev.value === next.value && Object.is(prev.owner, next.owner),
+  });
   const clipboard = createClipboardFeedback(scope);
   const error = () => props.errorMessage ?? t("common.copyError");
   return (
@@ -191,5 +208,47 @@ export function PaneBoundary(props: {
         {props.children}
       </Loading>
     </Errored>
+  );
+}
+
+/**
+ * Shared lazy-panel factory that pairs dynamic component imports with their
+ * required i18n namespaces and exposes a unified `.preload()` helper.
+ */
+export function definePanel<P extends object>(
+  namespaces: readonly LazyI18nNamespace[],
+  load: () => Promise<Component<P>>,
+) {
+  const loadWithI18n = async () => {
+    const [, component] = await Promise.all([
+      namespaces.length > 0 ? ensureI18nNamespaces(...namespaces) : Promise.resolve(),
+      load(),
+    ]);
+    return component;
+  };
+  return {
+    View: lazy(async () => ({ default: await loadWithI18n() })),
+    preload: () => void loadWithI18n().catch(() => {}),
+  };
+}
+
+export function NotificationBadge(props: {
+  count: number;
+  tone?: "warning" | "accent";
+  class?: string | undefined;
+  title?: string | undefined;
+}) {
+  return (
+    <Show when={props.count > 0}>
+      <span
+        class={`inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-pill px-1 font-mono text-[10px] font-semibold leading-none text-ink-inverse ${
+          props.tone === "accent" ? "bg-river-deep" : "bg-warning"
+        }${props.class ? ` ${props.class}` : ""}`}
+        title={props.title}
+        aria-hidden="true"
+      >
+        {props.count > 99 ? "99+" : props.count}
+      </span>
+    </Show>
   );
 }

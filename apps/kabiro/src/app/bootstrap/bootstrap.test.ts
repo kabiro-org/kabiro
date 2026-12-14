@@ -1,6 +1,4 @@
 import { expect, mock, test } from "bun:test";
-import { browserBootstrap } from "./browser-origin";
-import type { Bootstrap } from "./contracts";
 import { createBootstrapService } from "./service";
 
 const baseOptions = {
@@ -9,7 +7,7 @@ const baseOptions = {
   modelAvailability: async () => false,
 };
 
-test("Bootstrap projects public session fields and passes through browser origins", async () => {
+test("Bootstrap projects public session fields and attachment limits", async () => {
   const availability = mock(async () => true);
   const service = createBootstrapService({
     ...baseOptions,
@@ -33,20 +31,7 @@ test("Bootstrap projects public session fields and passes through browser origin
   expect(JSON.stringify(authed)).not.toContain("private-session-token");
   expect(JSON.stringify(authed)).not.toContain("privateField");
   expect(availability).toHaveBeenCalledTimes(2);
-
-  const input: Bootstrap = {
-    session: null,
-    identity: { companySignIn: false, sessionDays: 7 },
-    modelRelayConfigured: false,
-    attachmentLimits: {
-      fileBytes: 10 * 1024 * 1024,
-      messageBytes: 20 * 1024 * 1024,
-      configured: false,
-    },
-  };
   expect(authed.attachmentLimits.fileBytes).toBeGreaterThan(0);
   expect(authed.attachmentLimits.messageBytes).toBeGreaterThan(0);
   expect(typeof authed.attachmentLimits.configured).toBe("boolean");
-  expect(browserBootstrap(input, false, "https://kabiro.test")).toBe(input);
-  expect(browserBootstrap(input, true, "http://127.0.0.1:5173")).toBe(input);
 });

@@ -1,7 +1,7 @@
 import type { AgentTodoItem } from "./contracts";
 import { bounded, readableError } from "./native-errors";
 
-export type ActivityNavigation = { path: string; diff?: string; truncated?: boolean };
+type ActivityNavigation = { path: string; diff?: string; truncated?: boolean };
 
 export function activityNavigation(
   name: string,
@@ -143,35 +143,28 @@ const MAX_AGENT_TODOS = 30;
 const MAX_AGENT_TODO_CONTENT = 400;
 const MAX_AGENT_TODO_ID = 120;
 
-function isTodoToolName(name: string): boolean {
-  const normalized = name.trim().toLowerCase();
-  return (
-    TODO_TOOL_NAMES.has(normalized) ||
-    normalized.endsWith("_todowrite") ||
-    normalized.endsWith("_todo_write") ||
-    normalized.endsWith("_update_plan")
-  );
-}
+const TODO_STATUS_MAP: Record<string, AgentTodoItem["status"]> = {
+  done: "completed",
+  complete: "completed",
+  completed: "completed",
+  in_progress: "in_progress",
+  "in-progress": "in_progress",
+  active: "in_progress",
+  running: "in_progress",
+  cancelled: "cancelled",
+  canceled: "cancelled",
+  skipped: "cancelled",
+};
 
-function normalizeTodoStatus(value: unknown): AgentTodoItem["status"] {
-  if (typeof value !== "string") return "pending";
-  const normalized = value.trim().toLowerCase();
-  if (normalized === "done" || normalized === "complete" || normalized === "completed") {
-    return "completed";
-  }
-  if (
-    normalized === "in_progress" ||
-    normalized === "in-progress" ||
-    normalized === "active" ||
-    normalized === "running"
-  ) {
-    return "in_progress";
-  }
-  if (normalized === "cancelled" || normalized === "canceled" || normalized === "skipped") {
-    return "cancelled";
-  }
-  return "pending";
-}
+const isTodoToolName = (name: string): boolean => {
+  const n = name.trim().toLowerCase();
+  return TODO_TOOL_NAMES.has(n) || /(?:_todowrite|_todo_write|_update_plan)$/.test(n);
+};
+
+const normalizeTodoStatus = (value: unknown): AgentTodoItem["status"] =>
+  typeof value === "string"
+    ? (TODO_STATUS_MAP[value.trim().toLowerCase()] ?? "pending")
+    : "pending";
 
 function parseTodoList(rawList: readonly unknown[]): AgentTodoItem[] {
   const items: AgentTodoItem[] = [];

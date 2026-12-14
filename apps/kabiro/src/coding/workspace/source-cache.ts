@@ -60,6 +60,17 @@ export async function boundedSourceBody(
   }
 }
 
+export function linkAbortSignal(source: AbortSignal) {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  source.addEventListener("abort", onAbort, { once: true });
+  if (source.aborted) controller.abort();
+  return {
+    controller,
+    unlink: () => source.removeEventListener("abort", onAbort),
+  };
+}
+
 export function trackStreamingResponse(
   response: Response,
   controller: AbortController,

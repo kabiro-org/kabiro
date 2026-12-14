@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createSignal, For, Show } from "solid-js";
 import { type LearningView, learningBatchAgeMs, learningBatchSize } from "#domain/learning";
 import {
@@ -21,12 +22,27 @@ export type LearningDecision = (
 
 export const WORK_NOTE_CLASS =
   "work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted";
+export const WORK_LIST_CLASS =
+  "work-proposals my-3 list-none p-0 [&_p]:m-0 [&_p]:max-w-[72ch] [&_p]:leading-[var(--leading-body)]";
 
 export function focusElementById(id: string, block: ScrollLogicalPosition = "nearest") {
   const el = document.getElementById(id);
   el?.scrollIntoView({ block, behavior: "instant" });
   el?.focus({ preventScroll: true });
 }
+
+export const formatCountPlural = (
+  count: number,
+  one: TranslationKey,
+  other: TranslationKey,
+  extra?: Record<string, string | number>,
+) => formatPlural(count, { one, other }, { count: formatNumber(count), ...extra });
+
+export const WORK_ITEM_CLASS =
+  "grid gap-2 border-t border-line-subtle py-3 focus:outline-2 focus:outline-offset-4 focus:outline-focus";
+export const WORK_HEADING_CLASS =
+  "work-proposal-heading flex items-baseline justify-between gap-3 [&>span]:text-xs [&>span]:text-ink-muted";
+export const WORK_ACTIONS_CLASS = "work-proposal-actions flex flex-wrap items-center gap-3";
 
 export function EditPassageDiff(props: {
   before: string;
@@ -135,13 +151,11 @@ function ReviewNow(props: {
           aria-label={t("knowledge.learningConfirmReviewNowAria")}
         >
           <p class={WORK_NOTE_CLASS} data-review-now-confirmation>
-            {formatPlural(
+            {formatCountPlural(
               cases(),
-              {
-                one: "knowledge.learningReviewNowConfirmOne",
-                other: "knowledge.learningReviewNowConfirmOther",
-              },
-              { count: formatNumber(cases()), calls: t("knowledge.learningReviewCallsPassed") },
+              "knowledge.learningReviewNowConfirmOne",
+              "knowledge.learningReviewNowConfirmOther",
+              { calls: t("knowledge.learningReviewCallsPassed") },
             )}
           </p>
           <div class="control-actions">
@@ -199,8 +213,6 @@ function LearningEditPreview(props: {
     );
   const actionDisabled = () =>
     props.busy || !props.proposal.editDigest || (needsRelease() && !release());
-  const decisionKind = () =>
-    props.proposal.canApply ? ("apply" as const) : ("create-ticket" as const);
 
   return (
     <Show when={props.proposal.content.edit}>
@@ -275,7 +287,7 @@ function LearningEditPreview(props: {
                     setOpen(false);
                     props.onDecide?.(
                       props.proposal.id,
-                      decisionKind(),
+                      props.proposal.canApply ? "apply" : "create-ticket",
                       release(),
                       props.proposal.editDigest,
                     );
@@ -296,23 +308,44 @@ function LearningEditPreview(props: {
   );
 }
 
-export function ProposalEvidenceDialog(props: {
-  proposal: LearningView["proposals"][number] | undefined;
+export function LearningInfoDialog(props: {
+  open: boolean;
+  title: string;
+  subtitle: string;
+  wide?: boolean;
   onClose: () => void;
-  onInspectSource: (reviewId: string, reference: string, kind: "case" | "evidence") => void;
+  children: JSX.Element;
 }) {
   return (
     <SettingsDialog
-      open={Boolean(props.proposal)}
-      title={props.proposal?.content.title ?? t("knowledge.learningProposalEvidence")}
-      subtitle={t("knowledge.learningProposalEvidenceSubtitle")}
-      wide
+      open={props.open}
+      title={props.title}
+      subtitle={props.subtitle}
+      wide={props.wide}
       onClose={props.onClose}
       footer={
         <button type="button" class="primary-button" onClick={props.onClose}>
           {t("common.done")}
         </button>
       }
+    >
+      {props.children}
+    </SettingsDialog>
+  );
+}
+
+export function ProposalEvidenceDialog(props: {
+  proposal: LearningView["proposals"][number] | undefined;
+  onClose: () => void;
+  onInspectSource: (reviewId: string, reference: string, kind: "case" | "evidence") => void;
+}) {
+  return (
+    <LearningInfoDialog
+      open={Boolean(props.proposal)}
+      title={props.proposal?.content.title ?? t("knowledge.learningProposalEvidence")}
+      subtitle={t("knowledge.learningProposalEvidenceSubtitle")}
+      wide
+      onClose={props.onClose}
     >
       <Show when={props.proposal}>
         {(proposal) => {
@@ -337,13 +370,10 @@ export function ProposalEvidenceDialog(props: {
                 <dd>{proposal().content.validation}</dd>
                 <dt>{t("knowledge.learningSource")}</dt>
                 <dd>
-                  {formatPlural(
+                  {formatCountPlural(
                     proposal().content.caseIds.length,
-                    {
-                      one: "knowledge.learningSourceCasesOne",
-                      other: "knowledge.learningSourceCasesOther",
-                    },
-                    { count: formatNumber(proposal().content.caseIds.length) },
+                    "knowledge.learningSourceCasesOne",
+                    "knowledge.learningSourceCasesOther",
                   )}{" "}
                   ·{" "}
                   {t("knowledge.learningSourceEvidenceRefs", {
@@ -375,7 +405,7 @@ export function ProposalEvidenceDialog(props: {
           );
         }}
       </Show>
-    </SettingsDialog>
+    </LearningInfoDialog>
   );
 }
 
@@ -412,13 +442,10 @@ export function PendingProposalsCard(props: {
         <Show when={props.view.waiting}>
           <div class="work-waiting-bar grid gap-2 rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_55%,transparent)] p-3">
             <p class={WORK_NOTE_CLASS} data-waiting={props.view.waiting}>
-              {formatPlural(
+              {formatCountPlural(
                 props.view.waiting,
-                {
-                  one: "knowledge.learningWaitingCaseOne",
-                  other: "knowledge.learningWaitingCaseOther",
-                },
-                { count: formatNumber(props.view.waiting) },
+                "knowledge.learningWaitingCaseOne",
+                "knowledge.learningWaitingCaseOther",
               )}{" "}
               {waitingStatusText(props.view.enabled, props.view.waitingSince)}
             </p>
@@ -433,22 +460,22 @@ export function PendingProposalsCard(props: {
           </p>
         </Show>
         <Show when={props.proposed.length > 0}>
-          <ol class="work-proposals my-3 list-none p-0 [&_p]:m-0 [&_p]:max-w-[72ch] [&_p]:leading-[var(--leading-body)]">
+          <ol class={WORK_LIST_CLASS}>
             <For each={props.proposed}>
               {(proposal) => (
                 <li
                   id={`work-proposal-${proposal.id}`}
                   tabindex="-1"
-                  class="work-proposal grid gap-2 border-t border-line-subtle py-3 focus:outline-2 focus:outline-offset-4 focus:outline-focus"
+                  class={`work-proposal ${WORK_ITEM_CLASS}`}
                 >
-                  <div class="work-proposal-heading flex items-baseline justify-between gap-3 [&>span]:text-xs [&>span]:text-ink-muted">
+                  <div class={WORK_HEADING_CLASS}>
                     <h4 class="m-0 mb-2 text-sm font-medium">{proposal.content.title}</h4>
                     <span class="work-proposal-target whitespace-nowrap rounded-pill bg-code px-2 py-0.5 text-xs font-medium text-ink-muted">
                       {t(PROPOSAL_TARGET_LABELS[proposal.content.target])}
                     </span>
                   </div>
                   <p>{proposal.content.change}</p>
-                  <div class="work-proposal-actions flex flex-wrap items-center gap-3">
+                  <div class={WORK_ACTIONS_CLASS}>
                     <Show
                       when={
                         proposal.content.edit &&
@@ -491,9 +518,11 @@ export function PendingProposalsCard(props: {
                             props.onDecide?.(proposal.id, "create-ticket", proposal.private)
                           }
                         >
-                          {proposal.private
-                            ? t("knowledge.learningShareAsTicket")
-                            : t("knowledge.learningCreateTicket")}
+                          {t(
+                            proposal.private
+                              ? "knowledge.learningShareAsTicket"
+                              : "knowledge.learningCreateTicket",
+                          )}
                         </button>
                       </Show>
                       <button

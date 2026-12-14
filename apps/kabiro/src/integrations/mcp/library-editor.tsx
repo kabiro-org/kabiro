@@ -1,7 +1,6 @@
-import { createSignal, For, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type { MCPDefinition } from "#domain/skills-and-mcp";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
@@ -36,197 +35,6 @@ function buildScopeOptions(draft: MCPDraft, canManageProject: boolean, canManage
   ];
 }
 
-function MCPConnectionSettingsFields(props: {
-  draft: MCPDraft;
-  hidden: boolean;
-  onUpdateContent: (value: Partial<MCPDefinition>) => void;
-}) {
-  return (
-    <div
-      class="mcp-definition-settings grid gap-3 [&>:is(label,p)]:mt-3 [&>summary]:cursor-pointer [&>summary]:font-medium [&[hidden]]:hidden!"
-      hidden={props.hidden}
-    >
-      <label>
-        {t("settingsOps.fieldWhenToUse")}
-        <Textarea
-          rows={3}
-          maxlength={2000}
-          value={props.draft.content.description}
-          onValueChange={(description) => props.onUpdateContent({ description })}
-        />
-      </label>
-      <label>
-        {t("settingsOps.mcpEditorEndpointLabel")}
-        <Input
-          required
-          type="url"
-          placeholder="https://example.com/mcp"
-          value={props.draft.content.endpoint}
-          onValueChange={(endpoint) => props.onUpdateContent({ endpoint })}
-        />
-      </label>
-      <p class="skill-help mt-4 text-ink-muted">{t("settingsOps.mcpEditorEndpointHelp")}</p>
-      <div class="grid gap-1">
-        <span class="text-sm font-medium">{t("settingsOps.mcpEditorAuthLabel")}</span>
-        <ChoiceSelect
-          class="w-full"
-          aria-label={t("settingsOps.mcpEditorAuthLabel")}
-          value={props.draft.content.authentication}
-          options={[
-            { value: "oauth", label: t("settingsOps.mcpEditorAuthOAuth") },
-            { value: "bearer", label: t("settingsOps.mcpReadOnlyTokenLabel") },
-            { value: "none", label: t("settingsOps.mcpEditorAuthNone") },
-          ]}
-          onChange={(value) =>
-            props.onUpdateContent({
-              authentication: value as MCPDefinition["authentication"],
-            })
-          }
-        />
-      </div>
-    </div>
-  );
-}
-
-function MCPLibraryEditorForm(props: {
-  draft: MCPDraft;
-  showConnectionSettings: boolean;
-  monitoringSetup: boolean;
-  draftForMonitoring: boolean;
-  projectId: string | undefined;
-  canManageProject: boolean;
-  canManageSystem: boolean;
-  busy: boolean;
-  setupBlocked: boolean;
-  onBack: () => void;
-  onHeadingRef: (element: HTMLHeadingElement) => void;
-  onToggleConnectionSettings: () => void;
-  onUpdateContent: (value: Partial<MCPDefinition>) => void;
-  onChangeScope: (scope: MCPScope) => void;
-  onSubmit: (event: SubmitEvent) => void;
-  onDiscard: () => void;
-}) {
-  const isMonitoringDraft = () => props.monitoringSetup && props.draftForMonitoring;
-  return (
-    <form
-      class="skill-editor mcp-editor grid max-w-[680px] gap-3"
-      onSubmit={(event) => void props.onSubmit(event)}
-    >
-      <button
-        type="button"
-        class="quiet-button skill-back mb-4 inline-flex items-center justify-self-start gap-2 border-transparent bg-transparent [background-image:none] pl-0 text-river-deep shadow-none [backdrop-filter:none] [&_svg]:size-4! [&_svg]:shrink-0 [&_svg]:rotate-90"
-        onClick={props.onBack}
-      >
-        <Icon name="chevron" />
-        {t("settingsOps.backToLibrary")}
-      </button>
-      <h3 tabindex="-1" ref={props.onHeadingRef}>
-        {editorHeading(props.draft, isMonitoringDraft())}
-      </h3>
-      <p>
-        {isMonitoringDraft()
-          ? t("settingsOps.mcpEditorSetupDesc")
-          : t("settingsOps.mcpEditorDefaultDesc")}
-      </p>
-      <Show when={props.monitoringSetup && !props.draftForMonitoring}>
-        <p role="alert">{t("settingsOps.mcpEditorOtherDraftAlert")}</p>
-      </Show>
-      <Show when={props.draft.scope === "project" && props.draft.projectId !== props.projectId}>
-        <p>
-          {t("settingsOps.mcpEditorDraftWrongProject", {
-            project: props.draft.projectName ?? t("settingsOps.mcpEditorOriginalProject"),
-          })}
-        </p>
-      </Show>
-      <label>
-        {t("common.name")}
-        <Input
-          required
-          maxlength={100}
-          value={props.draft.content.name}
-          onValueChange={(name) => props.onUpdateContent({ name })}
-        />
-      </label>
-      <Show when={props.monitoringSetup && props.draft.content.provider !== "custom"}>
-        <button
-          type="button"
-          class="quiet-button"
-          aria-expanded={props.showConnectionSettings ? "true" : "false"}
-          onClick={props.onToggleConnectionSettings}
-        >
-          {props.showConnectionSettings
-            ? t("settingsOps.mcpEditorHideSettings")
-            : t("settingsOps.mcpEditorShowSettings")}
-        </button>
-      </Show>
-      <MCPConnectionSettingsFields
-        draft={props.draft}
-        hidden={!props.showConnectionSettings}
-        onUpdateContent={props.onUpdateContent}
-      />
-      <Show when={!props.monitoringSetup || props.draft.entry}>
-        <fieldset>
-          <legend>{t("settingsOps.mcpEditorAvailableFor")}</legend>
-          <For each={["planning", "build"] as const}>
-            {(role) => (
-              <label class="mcp-checkbox flex! items-start gap-2 pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:items-center">
-                <Checkbox
-                  checked={props.draft.content.roles.includes(role)}
-                  onCheckedChange={(checked) =>
-                    props.onUpdateContent({
-                      roles:
-                        checked === true
-                          ? [...props.draft.content.roles, role]
-                          : props.draft.content.roles.filter((item) => item !== role),
-                    })
-                  }
-                />
-                {localizedMCPRole(role)}
-              </label>
-            )}
-          </For>
-        </fieldset>
-      </Show>
-      <Show when={!isMonitoringDraft()}>
-        <div class="grid gap-1">
-          <span class="text-sm font-medium">{t("settingsOps.mcpEditorSaveIn")}</span>
-          <ChoiceSelect
-            class="w-full"
-            aria-label={t("settingsOps.mcpEditorSaveIn")}
-            value={props.draft.scope}
-            disabled={Boolean(props.draft.entry) || Boolean(props.monitoringSetup)}
-            options={buildScopeOptions(props.draft, props.canManageProject, props.canManageSystem)}
-            onChange={(value) => props.onChangeScope(value as MCPScope)}
-          />
-        </div>
-      </Show>
-      <Show when={isMonitoringDraft()}>
-        <p>
-          {t("settingsOps.mcpEditorMonitoringSharedHelp", {
-            project: props.draft.projectName ?? t("common.thisProjectLower"),
-          })}
-        </p>
-      </Show>
-      <div class="mcp-actions flex flex-wrap items-center gap-3 @max-[540px]/skill-library:[&>button]:flex-auto">
-        <button
-          type="submit"
-          class="primary-button"
-          disabled={
-            props.busy || props.setupBlocked || (props.monitoringSetup && !props.draftForMonitoring)
-          }
-        >
-          {isMonitoringDraft()
-            ? t("common.saveConnection")
-            : t("settingsOps.mcpEditorSaveDefinition")}
-        </button>
-        <button type="button" class="quiet-button" disabled={props.busy} onClick={props.onDiscard}>
-          {t("settingsOps.discardDraft")}
-        </button>
-      </div>
-    </form>
-  );
-}
-
 export function MCPLibraryEditor(props: {
   open: boolean;
   draft: MCPDraft | undefined;
@@ -244,19 +52,14 @@ export function MCPLibraryEditor(props: {
   onSubmit: (event: SubmitEvent) => void;
   onDiscard: () => void;
 }) {
-  const [showConnectionSettings, setShowConnectionSettings] = createSignal(false);
-  let wasOpen = false;
-  createChangeEffect(
-    () => props.open,
-    (open) => {
-      if (open && !wasOpen) {
-        setShowConnectionSettings(
-          untrack(() => !props.monitoringSetup || props.draft?.content.provider === "custom"),
-        );
-      }
-      wasOpen = open;
-    },
+  const isOpen = createMemo(() => props.open);
+  const [showConnectionSettings, setShowConnectionSettings] = createSignal(() =>
+    isOpen()
+      ? untrack(() => !props.monitoringSetup || props.draft?.content.provider === "custom")
+      : false,
   );
+  const isMonitoringDraft = () => props.monitoringSetup && props.draftForMonitoring;
+
   return (
     <div
       class="skill-editor-screen min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1 [scrollbar-color:var(--line-strong)_transparent] [scrollbar-width:thin] [&[hidden]]:hidden!"
@@ -264,24 +67,173 @@ export function MCPLibraryEditor(props: {
     >
       <Show when={props.draft}>
         {(current) => (
-          <MCPLibraryEditorForm
-            draft={current()}
-            showConnectionSettings={showConnectionSettings()}
-            monitoringSetup={props.monitoringSetup}
-            draftForMonitoring={props.draftForMonitoring}
-            projectId={props.projectId}
-            canManageProject={props.canManageProject}
-            canManageSystem={props.canManageSystem}
-            busy={props.busy}
-            setupBlocked={props.setupBlocked}
-            onBack={props.onBack}
-            onHeadingRef={props.onHeadingRef}
-            onToggleConnectionSettings={() => setShowConnectionSettings((value) => !value)}
-            onUpdateContent={props.onUpdateContent}
-            onChangeScope={props.onChangeScope}
-            onSubmit={props.onSubmit}
-            onDiscard={props.onDiscard}
-          />
+          <form
+            class="skill-editor mcp-editor grid max-w-[680px] gap-3"
+            onSubmit={(event) => void props.onSubmit(event)}
+          >
+            <button
+              type="button"
+              class="quiet-button skill-back mb-4 inline-flex items-center justify-self-start gap-2 border-transparent bg-transparent [background-image:none] pl-0 text-river-deep shadow-none [backdrop-filter:none] [&_svg]:size-4! [&_svg]:shrink-0 [&_svg]:rotate-90"
+              onClick={props.onBack}
+            >
+              <Icon name="chevron" />
+              {t("settingsOps.backToLibrary")}
+            </button>
+            <h3 tabindex="-1" ref={props.onHeadingRef}>
+              {editorHeading(current(), isMonitoringDraft())}
+            </h3>
+            <p>
+              {isMonitoringDraft()
+                ? t("settingsOps.mcpEditorSetupDesc")
+                : t("settingsOps.mcpEditorDefaultDesc")}
+            </p>
+            <Show when={props.monitoringSetup && !props.draftForMonitoring}>
+              <p role="alert">{t("settingsOps.mcpEditorOtherDraftAlert")}</p>
+            </Show>
+            <Show when={current().scope === "project" && current().projectId !== props.projectId}>
+              <p>
+                {t("settingsOps.mcpEditorDraftWrongProject", {
+                  project: current().projectName ?? t("settingsOps.mcpEditorOriginalProject"),
+                })}
+              </p>
+            </Show>
+            <label>
+              {t("common.name")}
+              <Input
+                required
+                maxlength={100}
+                value={current().content.name}
+                onValueChange={(name) => props.onUpdateContent({ name })}
+              />
+            </label>
+            <Show when={props.monitoringSetup && current().content.provider !== "custom"}>
+              <button
+                type="button"
+                class="quiet-button"
+                aria-expanded={showConnectionSettings() ? "true" : "false"}
+                onClick={() => setShowConnectionSettings((value) => !value)}
+              >
+                {showConnectionSettings()
+                  ? t("settingsOps.mcpEditorHideSettings")
+                  : t("settingsOps.mcpEditorShowSettings")}
+              </button>
+            </Show>
+            <div
+              class="mcp-definition-settings grid gap-3 [&>:is(label,p)]:mt-3 [&>summary]:cursor-pointer [&>summary]:font-medium [&[hidden]]:hidden!"
+              hidden={!showConnectionSettings()}
+            >
+              <label>
+                {t("settingsOps.fieldWhenToUse")}
+                <Textarea
+                  rows={3}
+                  maxlength={2000}
+                  value={current().content.description}
+                  onValueChange={(description) => props.onUpdateContent({ description })}
+                />
+              </label>
+              <label>
+                {t("settingsOps.mcpEditorEndpointLabel")}
+                <Input
+                  required
+                  type="url"
+                  placeholder="https://example.com/mcp"
+                  value={current().content.endpoint}
+                  onValueChange={(endpoint) => props.onUpdateContent({ endpoint })}
+                />
+              </label>
+              <p class="skill-help mt-4 text-ink-muted">{t("settingsOps.mcpEditorEndpointHelp")}</p>
+              <div class="grid gap-1">
+                <span class="text-sm font-medium">{t("settingsOps.mcpEditorAuthLabel")}</span>
+                <ChoiceSelect
+                  class="w-full"
+                  aria-label={t("settingsOps.mcpEditorAuthLabel")}
+                  value={current().content.authentication}
+                  options={[
+                    { value: "oauth", label: t("settingsOps.mcpEditorAuthOAuth") },
+                    { value: "bearer", label: t("settingsOps.mcpReadOnlyTokenLabel") },
+                    { value: "none", label: t("settingsOps.mcpEditorAuthNone") },
+                  ]}
+                  onChange={(value) =>
+                    props.onUpdateContent({
+                      authentication: value as MCPDefinition["authentication"],
+                    })
+                  }
+                />
+              </div>
+            </div>
+            <Show when={!props.monitoringSetup || current().entry}>
+              <fieldset>
+                <legend>{t("settingsOps.mcpEditorAvailableFor")}</legend>
+                <For each={["planning", "build"] as const}>
+                  {(role) => (
+                    <label class="mcp-checkbox flex! items-start gap-2 pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:items-center">
+                      <Checkbox
+                        checked={current().content.roles.includes(role)}
+                        onCheckedChange={(checked) =>
+                          props.onUpdateContent({
+                            roles:
+                              checked === true
+                                ? [...current().content.roles, role]
+                                : current().content.roles.filter((item) => item !== role),
+                          })
+                        }
+                      />
+                      {localizedMCPRole(role)}
+                    </label>
+                  )}
+                </For>
+              </fieldset>
+            </Show>
+            <Show
+              when={!isMonitoringDraft()}
+              fallback={
+                <p>
+                  {t("settingsOps.mcpEditorMonitoringSharedHelp", {
+                    project: current().projectName ?? t("common.thisProjectLower"),
+                  })}
+                </p>
+              }
+            >
+              <div class="grid gap-1">
+                <span class="text-sm font-medium">{t("settingsOps.mcpEditorSaveIn")}</span>
+                <ChoiceSelect
+                  class="w-full"
+                  aria-label={t("settingsOps.mcpEditorSaveIn")}
+                  value={current().scope}
+                  disabled={Boolean(current().entry) || Boolean(props.monitoringSetup)}
+                  options={buildScopeOptions(
+                    current(),
+                    props.canManageProject,
+                    props.canManageSystem,
+                  )}
+                  onChange={(value) => props.onChangeScope(value as MCPScope)}
+                />
+              </div>
+            </Show>
+            <div class="mcp-actions flex flex-wrap items-center gap-3 @max-[540px]/skill-library:[&>button]:flex-auto">
+              <button
+                type="submit"
+                class="primary-button"
+                disabled={
+                  props.busy ||
+                  props.setupBlocked ||
+                  (props.monitoringSetup && !props.draftForMonitoring)
+                }
+              >
+                {isMonitoringDraft()
+                  ? t("common.saveConnection")
+                  : t("settingsOps.mcpEditorSaveDefinition")}
+              </button>
+              <button
+                type="button"
+                class="quiet-button"
+                disabled={props.busy}
+                onClick={props.onDiscard}
+              >
+                {t("settingsOps.discardDraft")}
+              </button>
+            </div>
+          </form>
         )}
       </Show>
     </div>

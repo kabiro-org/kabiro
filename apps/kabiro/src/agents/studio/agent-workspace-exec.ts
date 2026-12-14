@@ -35,196 +35,120 @@ export type WorkspaceAgentExecutor = (input: {
 const RESULT_MARKER = "__KABIRO_AGENT_RUN_RESULT__:";
 const RUN_TIMEOUT_MS = 35_000;
 const TERMINAL_STATES = new Set(["exited", "failed", "cancelled", "interrupted", "uncertain"]);
+const VALID_STEP_KINDS = new Set(["model", "tool", "sub-agent", "workflow-step"]);
 
-const MASTRA_AGENT_LOADER_SNIPPET = `
-const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-async function loadMastraAgent(mastraRoot, slug, isCandidate) {
-  const candidates = ["index.ts", "index.js", "index.mjs"].map((f) =>
-    resolve(process.cwd(), mastraRoot, f),
-  );
-  let mod = null;
-  let importError = null;
-  for (const path of candidates) {
-    if (!existsSync(path)) continue;
-    try {
-      mod = await import(path);
-      importError = null;
-      break;
-    } catch (err) {
-      importError = err instanceof Error ? err.message : String(err);
-    }
-  }
-  if (!mod) return { mod: null, host: null, agent: null, importError };
-  const host = mod.mastra ?? mod.default;
-  let agent = null;
-  const target = norm(slug);
-  if (host && typeof host.getAgent === "function") {
-    try {
-      agent = host.getAgent(slug);
-    } catch {
-      /* Fallback to scanning host.getAgents() below when slug lookup throws */
-    }
-    if (!agent && typeof host.getAgents === "function") {
-      for (const [k, v] of Object.entries(host.getAgents() || {})) {
-        if (norm(k) === target || norm(v?.id) === target || norm(v?.name) === target) {
-          agent = v;
-          break;
-        }
-      }
-    }
-  }
-  if (!agent) {
-    for (const [k, v] of Object.entries(mod)) {
-      if (v && typeof v === "object" && isCandidate(v)) {
-        if (norm(k).includes(target) || norm(v.id) === target || norm(v.name) === target) {
-          agent = v;
-          break;
-        }
-      }
-    }
-  }
-  return { mod, host, agent, importError: null };
-}
-`.trim();
-
-/**
- * Inline Bun runner executed inside an already-awake project Workspace.
- * Reads target agent & messages strictly from env vars (zero shell interpolation).
- */
+/** Inline Bun runner executed inside an already-awake Workspace (reads strictly from env vars). */
 const WORKSPACE_AGENT_HARNESS = `
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { resolve, sep } from "node:path";
 const marker = "${RESULT_MARKER}";
+const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+const emit = (payload) => console.log(marker + JSON.stringify(payload));
 const mastraRoot = process.env.KABIRO_AGENT_MASTRA_ROOT || "src/mastra";
 const slug = (process.env.KABIRO_AGENT_SLUG || "").toLowerCase();
 const message = process.env.KABIRO_AGENT_MESSAGE || "";
 const history = JSON.parse(process.env.KABIRO_AGENT_HISTORY || "[]");
 const scorerIds = JSON.parse(process.env.KABIRO_AGENT_SCORERS || "[]");
-${MASTRA_AGENT_LOADER_SNIPPET}
 const startedAt = Date.now();
 try {
-  const { mod, host, agent, importError } = await loadMastraAgent(
-    mastraRoot,
-    slug,
-    (v) => typeof v.generate === "function",
-  );
+  let mod = null, importError = null;
+  for (const f of ["index.ts", "index.js", "index.mjs"]) {
+    const p = resolve(process.cwd(), mastraRoot, f);
+    if (!existsSync(p)) continue;
+    try { mod = await import(p); importError = null; break; }
+    catch (err) { importError = err instanceof Error ? err.message : String(err); }
+  }
   if (!mod) {
-    console.log(marker + JSON.stringify(
-      importError
-        ? { found: false, reason: "compile-error", error: String(importError).slice(0, 1500) }
-        : { found: false, reason: "not-found" },
-    ));
+    emit(importError ? { found: false, reason: "compile-error", error: String(importError).slice(0, 1500) } : { found: false, reason: "not-found" });
     process.exit(0);
   }
-  if (!agent || typeof agent.generate !== "function") {
-    console.log(marker + JSON.stringify({ found: false, reason: "not-found" }));
-    process.exit(0);
+  const host = mod.mastra ?? mod.default;
+  const target = norm(slug);
+  let agent = null;
+  if (host?.getAgent) {
+    try { agent = host.getAgent(slug); } catch {}
+    if (!agent && host.getAgents) {
+      for (const [k, v] of Object.entries(host.getAgents() || {})) {
+        if (norm(k) === target || norm(v?.id) === target || norm(v?.name) === target) { agent = v; break; }
+      }
+    }
   }
-  const messages = [...history.slice(-12), { role: "user", content: message }];
-  const res = await agent.generate(messages);
+  if (!agent) {
+    for (const [k, v] of Object.entries(mod)) {
+      if (v && typeof v === "object" && typeof v.generate === "function" && (norm(k).includes(target) || norm(v.id) === target || norm(v.name) === target)) {
+        agent = v; break;
+      }
+    }
+  }
+  if (!agent || typeof agent.generate !== "function") { emit({ found: false, reason: "not-found" }); process.exit(0); }
+  const res = await agent.generate([...history.slice(-12), { role: "user", content: message }]);
   const text = String(res?.text ?? "").trim();
   const usage = res?.usage || {};
-  const steps = [];
   const appResources = mod.appResources || mod.mcpAppResources || {};
   const agentToolsMap = typeof agent.listTools === "function" ? (await agent.listTools().catch(() => ({}))) : (agent.tools || {});
-  const mastraRootReal = (() => {
-    try { return realpathSync(resolve(process.cwd(), mastraRoot)); } catch { return ""; }
-  })();
-  const readSafeHtmlInsideRoot = (candidate) => {
+  let mastraRootReal = "";
+  try { mastraRootReal = realpathSync(resolve(process.cwd(), mastraRoot)); } catch {}
+  const readSafeHtml = (candidate) => {
     if (!mastraRootReal || typeof candidate !== "string" || !candidate.toLowerCase().endsWith(".html")) return undefined;
     try {
       const resolved = realpathSync(resolve(mastraRootReal, candidate));
-      if (!resolved.startsWith(mastraRootReal + sep)) return undefined;
-      return readFileSync(resolved, "utf8").slice(0, 64_000);
-    } catch {
-      return undefined;
-    }
+      return resolved.startsWith(mastraRootReal + sep) ? readFileSync(resolved, "utf8").slice(0, 64_000) : undefined;
+    } catch { return undefined; }
   };
   const resolveUiHtml = (uri) => {
     if (typeof uri !== "string" || !uri.startsWith("ui://")) return undefined;
     const entry = appResources[uri];
-    if (entry && typeof entry.html === "string") return entry.html.slice(0, 64_000);
-    if (entry && typeof entry.htmlPath === "string") {
-      const safe = readSafeHtmlInsideRoot(entry.htmlPath);
-      if (safe) return safe;
-    }
-    const slug = uri.replace(/^ui:\\/\\//, "").split("/").pop()?.replace(/[^a-zA-Z0-9_-]/g, "");
-    if (!slug) return undefined;
-    return readSafeHtmlInsideRoot("ui/" + slug + ".html");
+    if (typeof entry?.html === "string") return entry.html.slice(0, 64_000);
+    if (typeof entry?.htmlPath === "string") { const s = readSafeHtml(entry.htmlPath); if (s) return s; }
+    const uiSlug = uri.replace(/^ui:\\/\\//, "").split("/").pop()?.replace(/[^a-zA-Z0-9_-]/g, "");
+    return uiSlug ? readSafeHtml("ui/" + uiSlug + ".html") : undefined;
   };
-  if (Array.isArray(res?.toolResults)) {
-    for (const tr of res.toolResults.slice(0, 12)) {
-      const toolName = String(tr?.toolName || tr?.name || "tool");
-      const toolDef = Object.values(agentToolsMap || {}).find((t) => t && (t.id === toolName || t.name === toolName));
-      const rawResult = tr?.result;
-      const uiResourceUri =
-        rawResult?._meta?.ui?.resourceUri ||
-        toolDef?.mcp?._meta?.ui?.resourceUri ||
-        undefined;
-      const uiHtml = resolveUiHtml(uiResourceUri);
-      const rawStructured =
-        rawResult && typeof rawResult === "object" && !Array.isArray(rawResult)
-          ? (rawResult.structuredContent && typeof rawResult.structuredContent === "object"
-              ? rawResult.structuredContent
-              : rawResult)
-          : undefined;
-      let structuredContent;
-      if (rawStructured) {
-        try {
-          const serialized = JSON.stringify(rawStructured);
-          if (serialized && serialized.length <= 32_768) structuredContent = JSON.parse(serialized);
-        } catch {
-          /* Drop unserializable structured payload */
-        }
-      }
-      steps.push({
-        id: crypto.randomUUID(),
-        kind: "tool",
-        name: toolName,
-        status: "ok",
-        durationMs: 10,
-        inputPreview: JSON.stringify(tr?.args ?? "").slice(0, 300),
-        outputPreview: JSON.stringify(rawResult ?? "").slice(0, 400),
-        ...(structuredContent ? { structuredContent } : {}),
-        ...(uiResourceUri ? { uiResourceUri } : {}),
-        ...(uiHtml ? { uiHtml } : {}),
-      });
+  const steps = (Array.isArray(res?.toolResults) ? res.toolResults.slice(0, 12) : []).map((tr) => {
+    const toolName = String(tr?.toolName || tr?.name || "tool");
+    const toolDef = Object.values(agentToolsMap || {}).find((t) => t && (t.id === toolName || t.name === toolName));
+    const rawResult = tr?.result;
+    const uiResourceUri = rawResult?._meta?.ui?.resourceUri || toolDef?.mcp?._meta?.ui?.resourceUri || undefined;
+    const uiHtml = resolveUiHtml(uiResourceUri);
+    const rawStructured = rawResult && typeof rawResult === "object" && !Array.isArray(rawResult)
+      ? (rawResult.structuredContent && typeof rawResult.structuredContent === "object" ? rawResult.structuredContent : rawResult)
+      : undefined;
+    let structuredContent;
+    if (rawStructured) {
+      try {
+        const s = JSON.stringify(rawStructured);
+        if (s && s.length <= 32_768) structuredContent = JSON.parse(s);
+      } catch {}
     }
-  }
+    return {
+      id: crypto.randomUUID(), kind: "tool", name: toolName, status: "ok", durationMs: 10,
+      inputPreview: JSON.stringify(tr?.args ?? "").slice(0, 300),
+      outputPreview: JSON.stringify(rawResult ?? "").slice(0, 400),
+      ...(structuredContent ? { structuredContent } : {}),
+      ...(uiResourceUri ? { uiResourceUri } : {}),
+      ...(uiHtml ? { uiHtml } : {}),
+    };
+  });
   const scorerResults = [];
-  if (Array.isArray(scorerIds) && scorerIds.length > 0 && host && typeof host.getScorers === "function") {
-    const scorers = host.getScorers() || {};
-    for (const [sk, sv] of Object.entries(scorers)) {
+  if (Array.isArray(scorerIds) && scorerIds.length > 0 && typeof host?.getScorers === "function") {
+    for (const [sk, sv] of Object.entries(host.getScorers() || {})) {
       const sid = String(sv?.id || sk);
-      if (!scorerIds.some((wanted) => norm(wanted) === norm(sid) || norm(wanted) === norm(sk))) continue;
-      if (sv && typeof sv.run === "function") {
-        try {
-          const out = await sv.run({ input: message, output: text });
-          if (typeof out?.score === "number") {
-            scorerResults.push({ id: sid, score: out.score, reason: typeof out?.reason === "string" ? out.reason : undefined });
-          }
-        } catch {
-          /* Individual scorer failure is non-fatal; continue evaluating remaining scorers */
-        }
-      }
+      if (!scorerIds.some((w) => norm(w) === norm(sid) || norm(w) === norm(sk)) || typeof sv?.run !== "function") continue;
+      try {
+        const out = await sv.run({ input: message, output: text });
+        if (typeof out?.score === "number") scorerResults.push({ id: sid, score: out.score, reason: typeof out?.reason === "string" ? out.reason : undefined });
+      } catch {}
     }
   }
-  console.log(marker + JSON.stringify({
-    found: true,
-    ok: true,
-    outputText: text,
+  emit({
+    found: true, ok: true, outputText: text,
     modelId: String(res?.response?.modelId || agent?.model || "workspace-mastra"),
     durationMs: Math.max(1, Date.now() - startedAt),
     inputTokens: typeof usage.inputTokens === "number" ? usage.inputTokens : (typeof usage.promptTokens === "number" ? usage.promptTokens : null),
     outputTokens: typeof usage.outputTokens === "number" ? usage.outputTokens : (typeof usage.completionTokens === "number" ? usage.completionTokens : null),
-    steps,
-    scorerResults,
-  }));
+    steps, scorerResults,
+  });
 } catch (err) {
-  console.log(marker + JSON.stringify({
-    found: false,
-    error: err instanceof Error ? err.message : String(err),
-  }));
+  emit({ found: false, error: err instanceof Error ? err.message : String(err) });
 }
 `.trim();
 
@@ -239,39 +163,6 @@ function extractMarkedJson<T>(stdout: string, marker: string): T | null {
     } catch {
       return null;
     }
-  }
-  return null;
-}
-
-type WorkspaceExecDeps = {
-  database: ReturnType<typeof createDatabase>;
-  workspaceCommands: ReturnType<typeof createWorkspaceCommands>;
-  runtimeHub: Pick<RuntimeHub, "connected">;
-};
-
-async function pollWorkspaceCommandOutput(
-  workspaceCommands: ReturnType<typeof createWorkspaceCommands>,
-  userID: string,
-  commandID: string,
-  timeoutMs: number,
-): Promise<{ stdout: string; stderr: string } | null> {
-  const deadline = Date.now() + timeoutMs;
-  let stdout = "";
-  let stderr = "";
-  let stdoutOffset = 0;
-  let stderrOffset = 0;
-
-  while (Date.now() < deadline) {
-    const page = await workspaceCommands
-      .read(userID, { commandID, stdout: stdoutOffset, stderr: stderrOffset })
-      .catch(() => null);
-    if (!page) return null;
-    if (page.stdout) stdout += page.stdout;
-    if (page.stderr) stderr += page.stderr;
-    if ("stdoutNext" in page && typeof page.stdoutNext === "number") stdoutOffset = page.stdoutNext;
-    if ("stderrNext" in page && typeof page.stderrNext === "number") stderrOffset = page.stderrNext;
-    if (TERMINAL_STATES.has(page.state)) return { stdout, stderr };
-    await new Promise((resolve) => setTimeout(resolve, 180));
   }
   return null;
 }
@@ -291,46 +182,40 @@ function parseBoundedStructuredContent(
   return undefined;
 }
 
-const VALID_STEP_KINDS = new Set(["model", "tool", "sub-agent", "workflow-step"]);
-
-function sanitizeWorkspaceStep(item: unknown): ProjectAgentRunStep | null {
+function sanitizeOneStep(item: unknown): ProjectAgentRunStep | null {
   if (!item || typeof item !== "object") return null;
   const s = item as Record<string, unknown>;
+  const str = (key: string, max: number) =>
+    typeof s[key] === "string" ? (s[key] as string).slice(0, max) : undefined;
   const kindStr = String(s["kind"]);
-  const kind = VALID_STEP_KINDS.has(kindStr) ? (kindStr as ProjectAgentRunStep["kind"]) : "tool";
-  const uiUri =
-    typeof s["uiResourceUri"] === "string" && s["uiResourceUri"].startsWith("ui://")
-      ? s["uiResourceUri"].slice(0, 512)
-      : undefined;
-  const uiHtml = typeof s["uiHtml"] === "string" ? s["uiHtml"].slice(0, 64_000) : undefined;
+  const rawUri = str("uiResourceUri", 512);
+  const uiUri = rawUri?.startsWith("ui://") ? rawUri : undefined;
+  const uiHtml = str("uiHtml", 64_000);
+  const inputPreview = str("inputPreview", 1_000);
+  const outputPreview = str("outputPreview", 2_000);
+  const error = str("error", 1_000);
   const structuredContent = parseBoundedStructuredContent(s["structuredContent"]);
   return {
-    id: typeof s["id"] === "string" && s["id"] ? s["id"].slice(0, 128) : crypto.randomUUID(),
-    kind,
+    id: str("id", 128) || crypto.randomUUID(),
+    kind: VALID_STEP_KINDS.has(kindStr) ? (kindStr as ProjectAgentRunStep["kind"]) : "tool",
     name: String(s["name"] ?? "tool").slice(0, 160),
     status: s["status"] === "error" ? "error" : "ok",
     durationMs: Math.max(0, Math.min(3_600_000, Number(s["durationMs"]) || 0)),
-    ...(typeof s["inputPreview"] === "string"
-      ? { inputPreview: s["inputPreview"].slice(0, 1_000) }
-      : {}),
-    ...(typeof s["outputPreview"] === "string"
-      ? { outputPreview: s["outputPreview"].slice(0, 2_000) }
-      : {}),
+    ...(inputPreview !== undefined ? { inputPreview } : {}),
+    ...(outputPreview !== undefined ? { outputPreview } : {}),
     ...(structuredContent ? { structuredContent } : {}),
     ...(uiUri ? { uiResourceUri: uiUri } : {}),
-    ...(uiHtml ? { uiHtml } : {}),
-    ...(typeof s["error"] === "string" ? { error: s["error"].slice(0, 1_000) } : {}),
+    ...(uiHtml !== undefined ? { uiHtml } : {}),
+    ...(error !== undefined ? { error } : {}),
   };
 }
 
 function sanitizeWorkspaceSteps(rawSteps: unknown): ProjectAgentRunStep[] {
   if (!Array.isArray(rawSteps)) return [];
-  const result: ProjectAgentRunStep[] = [];
-  for (const item of rawSteps.slice(0, 24)) {
-    const step = sanitizeWorkspaceStep(item);
-    if (step) result.push(step);
-  }
-  return result;
+  return rawSteps
+    .slice(0, 24)
+    .map(sanitizeOneStep)
+    .filter((s): s is ProjectAgentRunStep => s !== null);
 }
 
 export function parseWorkspaceAgentStdout(
@@ -352,14 +237,9 @@ export function parseWorkspaceAgentStdout(
   }>(stdout, RESULT_MARKER);
   if (!parsed) {
     const errText = stderr.trim();
-    if (errText) {
-      return {
-        executed: false,
-        reason: "compile-error",
-        error: errText.slice(0, 1500),
-      };
-    }
-    return { executed: false };
+    return errText
+      ? { executed: false, reason: "compile-error", error: errText.slice(0, 1500) }
+      : { executed: false };
   }
   if (!parsed.found || !parsed.ok || typeof parsed.outputText !== "string") {
     const errText = typeof parsed.error === "string" ? parsed.error.trim() : "";
@@ -416,91 +296,74 @@ export async function findAwakeWorkspaceID(
     )
     .orderBy(desc(runtimeAttempt.generation))
     .limit(12);
-
   const connected = rows.filter(
-    (row) =>
-      (row.kind !== "personal" || row.ownerUserId === userID) &&
-      runtimeHub.connected(row.attemptId),
+    (r) => (r.kind !== "personal" || r.ownerUserId === userID) && runtimeHub.connected(r.attemptId),
   );
   return (
-    connected.find((row) => row.ownerUserId === userID)?.workspaceId ??
+    connected.find((r) => r.ownerUserId === userID)?.workspaceId ??
     connected[0]?.workspaceId ??
     null
   );
 }
 
-async function runWorkspaceHarness(
-  dependencies: WorkspaceExecDeps,
-  input: {
-    userID: string;
-    projectID: string;
-    command: string;
-    env: Record<string, string>;
-    timeoutMs: number;
-  },
-): Promise<
-  | { status: "unavailable" }
-  | { status: "timeout" }
-  | { status: "done"; stdout: string; stderr: string }
-> {
-  const { database, workspaceCommands, runtimeHub } = dependencies;
-  const workspaceID = await findAwakeWorkspaceID(
-    database,
-    runtimeHub,
-    input.projectID,
-    input.userID,
-  );
-  if (!workspaceID) return { status: "unavailable" };
-
-  const commandID = crypto.randomUUID();
-  try {
-    await workspaceCommands.start(input.userID, {
-      requestID: commandID,
-      workspaceID,
-      command: input.command,
-      env: input.env,
-    });
-  } catch {
-    return { status: "unavailable" };
+async function pollWorkspaceCommand(
+  workspaceCommands: ReturnType<typeof createWorkspaceCommands>,
+  userID: string,
+  commandID: string,
+): Promise<WorkspaceAgentExecutionResult> {
+  const deadline = Date.now() + RUN_TIMEOUT_MS;
+  let stdout = "";
+  let stderr = "";
+  let stdoutOffset = 0;
+  let stderrOffset = 0;
+  while (Date.now() < deadline) {
+    const page = await workspaceCommands
+      .read(userID, { commandID, stdout: stdoutOffset, stderr: stderrOffset })
+      .catch(() => null);
+    if (!page) break;
+    stdout += page.stdout ?? "";
+    stderr += page.stderr ?? "";
+    if ("stdoutNext" in page && typeof page.stdoutNext === "number") stdoutOffset = page.stdoutNext;
+    if ("stderrNext" in page && typeof page.stderrNext === "number") stderrOffset = page.stderrNext;
+    if (TERMINAL_STATES.has(page.state)) return parseWorkspaceAgentStdout(stdout, stderr);
+    await new Promise((r) => setTimeout(r, 180));
   }
-
-  const output = await pollWorkspaceCommandOutput(
-    workspaceCommands,
-    input.userID,
-    commandID,
-    input.timeoutMs,
-  );
-  if (output !== null) return { status: "done", stdout: output.stdout, stderr: output.stderr };
-
-  await workspaceCommands.cancel(input.userID, commandID, "shell").catch(() => undefined);
-  return { status: "timeout" };
+  await workspaceCommands.cancel(userID, commandID, "shell").catch(() => undefined);
+  return { executed: false };
 }
 
-/**
- * Executes a project's live repo Mastra agent inside an ALREADY-AWAKE Workspace so
- * repo `createTool()`, `processors/`, `scorers/`, and `@mastra/voice-*` run for real.
- * Never wakes paused compute; preserves TypeScript/import compile errors explicitly.
- */
-export function createWorkspaceAgentExecutor(
-  dependencies: WorkspaceExecDeps,
-): WorkspaceAgentExecutor {
+export function createWorkspaceAgentExecutor(dependencies: {
+  database: ReturnType<typeof createDatabase>;
+  workspaceCommands: ReturnType<typeof createWorkspaceCommands>;
+  runtimeHub: Pick<RuntimeHub, "connected">;
+}): WorkspaceAgentExecutor {
+  const { database, workspaceCommands, runtimeHub } = dependencies;
   return async (input) => {
-    const res = await runWorkspaceHarness(dependencies, {
-      userID: input.userID,
-      projectID: input.projectID,
-      command: 'bun -e "$KABIRO_AGENT_HARNESS"',
-      env: {
-        KABIRO_AGENT_HARNESS: WORKSPACE_AGENT_HARNESS,
-        KABIRO_AGENT_MASTRA_ROOT: input.mastraRoot,
-        KABIRO_AGENT_SLUG: input.agentSlug,
-        KABIRO_AGENT_MESSAGE: input.message,
-        KABIRO_AGENT_HISTORY: JSON.stringify(input.history.slice(-12)),
-        KABIRO_AGENT_SCORERS: JSON.stringify(input.scorerIds ?? []),
-      },
-      timeoutMs: RUN_TIMEOUT_MS,
-    });
-    return res.status === "done"
-      ? parseWorkspaceAgentStdout(res.stdout, res.stderr)
-      : { executed: false };
+    const workspaceID = await findAwakeWorkspaceID(
+      database,
+      runtimeHub,
+      input.projectID,
+      input.userID,
+    );
+    if (!workspaceID) return { executed: false };
+    const commandID = crypto.randomUUID();
+    try {
+      await workspaceCommands.start(input.userID, {
+        requestID: commandID,
+        workspaceID,
+        command: 'bun -e "$KABIRO_AGENT_HARNESS"',
+        env: {
+          KABIRO_AGENT_HARNESS: WORKSPACE_AGENT_HARNESS,
+          KABIRO_AGENT_MASTRA_ROOT: input.mastraRoot,
+          KABIRO_AGENT_SLUG: input.agentSlug,
+          KABIRO_AGENT_MESSAGE: input.message,
+          KABIRO_AGENT_HISTORY: JSON.stringify(input.history.slice(-12)),
+          KABIRO_AGENT_SCORERS: JSON.stringify(input.scorerIds ?? []),
+        },
+      });
+    } catch {
+      return { executed: false };
+    }
+    return pollWorkspaceCommand(workspaceCommands, input.userID, commandID);
   };
 }

@@ -22,7 +22,7 @@ import {
   runtimeAttempt,
   verification,
 } from "#db/schema";
-import { currentPromotionSubquery, latestDeliveryApprovalAt } from "../delivery/api";
+import { latestDeliveryApprovalAt } from "../delivery/api";
 
 export type ChangeView = {
   id: string;
@@ -108,7 +108,6 @@ function changeViewQuery(db: Database["db"], filter?: SQL) {
     .limit(1)
     .as("verification");
   const failedVerification = alias(runtimeAttempt, "failed_verification");
-  const promotion = currentPromotionSubquery(db);
   return db
     .select({
       id: changeTable.id,
@@ -137,7 +136,7 @@ function changeViewQuery(db: Database["db"], filter?: SQL) {
       mergeState: query<string | null>`CASE
         WHEN ${changeTable.meta}->'merge'->>'commitSha' = ${verified.commitSha}
         THEN ${changeTable.meta}->'merge'->>'state' END`,
-      promotionState: promotion.state,
+      promotionState: query<string | null>`${changeTable.stagingPromotion}->>'state'`,
     })
     .from(changeTable)
     .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
@@ -154,7 +153,6 @@ function changeViewQuery(db: Database["db"], filter?: SQL) {
         ),
       ),
     )
-    .leftJoin(promotion, eq(promotion.changeId, changeTable.id))
     .where(filter);
 }
 

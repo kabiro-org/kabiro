@@ -1,11 +1,12 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { resolvedLocale, t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import {
   buildWebVttCaptions,
+  createObjectURL,
   getRetainedReviewView,
   type PanelReviewCapture,
   type RecordingMediaState,
@@ -45,8 +46,9 @@ function restoreRetainedPlayhead(
     retained.recordingID === recordingID &&
     Number.isFinite(video.duration) &&
     Math.abs(video.currentTime - retained.time) > 0.05
-  )
+  ) {
     video.currentTime = Math.min(retained.time, video.duration);
+  }
 }
 
 async function captureRecordingFrame(options: {
@@ -60,7 +62,7 @@ async function captureRecordingFrame(options: {
   onError: (message: string) => void;
 }) {
   if (document.fullscreenElement === options.player)
-    await document.exitFullscreen().catch(() => {});
+    await document.exitFullscreen().catch(() => undefined);
   if (options.hasDraftBody) {
     options.onOpenComposer();
     return;
@@ -128,9 +130,10 @@ function RecordingSurfaceOverlays(props: {
   onSelectPoint(x: number, y: number, rect: DOMRect): void;
   onFocusFeedback(item: ReviewFeedback): void;
 }) {
+  const isComplete = () => props.view.recording?.state === "complete";
   return (
     <>
-      <Show when={!props.markingVideo && props.view.recording?.state === "complete"}>
+      <Show when={!props.markingVideo && isComplete()}>
         <For each={props.view.feedback} keyed={(item) => item.id}>
           {(item, index) => {
             const point = () => {
@@ -159,7 +162,7 @@ function RecordingSurfaceOverlays(props: {
           }}
         </For>
       </Show>
-      <Show when={props.view.recording?.state === "complete" && !props.readOnly}>
+      <Show when={isComplete() && !props.readOnly}>
         <button
           ref={props.commentButtonRef}
           type="button"
@@ -170,7 +173,7 @@ function RecordingSurfaceOverlays(props: {
           onClick={props.onToggleComment}
         >
           <Icon name="comment" />
-          {props.markingVideo ? t("common.cancel") : t("workspace.recordingComment")}
+          {t(props.markingVideo ? "common.cancel" : "workspace.recordingComment")}
         </button>
       </Show>
       <Show when={props.markingVideo}>
@@ -181,15 +184,13 @@ function RecordingSurfaceOverlays(props: {
           onKeyDown={props.onCancelMarkingOnEscape}
           onClick={(event) => {
             const rect = event.currentTarget.getBoundingClientRect();
-            const x =
-              event.detail === 0
-                ? 0.5
-                : Math.max(0, Math.min(0.999, (event.clientX - rect.x) / rect.width));
-            const y =
-              event.detail === 0
-                ? 0.5
-                : Math.max(0, Math.min(0.999, (event.clientY - rect.y) / rect.height));
-            props.onSelectPoint(x, y, rect);
+            const clamp = (coord: number, start: number, size: number) =>
+              event.detail === 0 ? 0.5 : Math.max(0, Math.min(0.999, (coord - start) / size));
+            props.onSelectPoint(
+              clamp(event.clientX, rect.x, rect.width),
+              clamp(event.clientY, rect.y, rect.height),
+              rect,
+            );
           }}
         >
           <span class="absolute top-3 start-3 max-w-[calc(100%-var(--space-6))] bg-popover text-ink px-3 py-2 rounded-xs">
@@ -236,8 +237,9 @@ export function RecordingStage(props: {
       duration: 0,
       ratio: prev.ratio,
     }));
+  const setPaused = (paused: boolean) =>
+    setMedia((prev) => (prev.kind === "ready" ? { ...prev, paused } : prev));
   const [fullscreen, setFullscreen] = createSignal(false);
-  const [captionsURL, setCaptionsURL] = createSignal("");
   let video: HTMLVideoElement | undefined;
   let player: HTMLDivElement | undefined;
   let commentButton: HTMLButtonElement | undefined;
@@ -258,28 +260,16 @@ export function RecordingStage(props: {
     return id ? props.mediaURL(id) : undefined;
   });
 
-  createEffect(recordingIdentity, () => {
+  createChangeEffect(recordingIdentity, () => {
     resetMedia();
     restoredRecording = undefined;
   });
 
-  const captionPayload = createMemo(() =>
-    JSON.stringify({
-      scenarios: props.view.scenarios,
-      duration: props.view.recording?.durationMs ?? 0,
-    }),
+  const captionsVtt = createMemo(() =>
+    buildWebVttCaptions(props.view.scenarios, props.view.recording?.durationMs ?? 0),
   );
-  createEffect(captionPayload, (value) => {
-    const { scenarios, duration: durationMs } = JSON.parse(value) as {
-      scenarios: VisualReview["scenarios"];
-      duration: number;
-    };
-    const url = URL.createObjectURL(
-      new Blob([buildWebVttCaptions(scenarios, durationMs)], { type: "text/vtt" }),
-    );
-    setCaptionsURL(url);
-    return () => URL.revokeObjectURL(url);
-  });
+  const captionsBlob = createMemo(() => new Blob([captionsVtt()], { type: "text/vtt" }));
+  const captionsURL = createObjectURL(captionsBlob);
 
   createChangeEffect(
     () => props.active,
@@ -288,15 +278,17 @@ export function RecordingStage(props: {
     },
   );
 
-  const pauseHidden = () => {
-    if (document.visibilityState === "hidden") video?.pause();
-  };
-  const fullscreenChanged = () => setFullscreen(document.fullscreenElement === player);
-  document.addEventListener("visibilitychange", pauseHidden);
-  document.addEventListener("fullscreenchange", fullscreenChanged);
-  onCleanup(() => {
-    document.removeEventListener("visibilitychange", pauseHidden);
-    document.removeEventListener("fullscreenchange", fullscreenChanged);
+  onSettled(() => {
+    const pauseHidden = () => {
+      if (document.visibilityState === "hidden") video?.pause();
+    };
+    const fullscreenChanged = () => setFullscreen(document.fullscreenElement === player);
+    document.addEventListener("visibilitychange", pauseHidden);
+    document.addEventListener("fullscreenchange", fullscreenChanged);
+    return () => {
+      document.removeEventListener("visibilitychange", pauseHidden);
+      document.removeEventListener("fullscreenchange", fullscreenChanged);
+    };
   });
 
   const syncPlayhead = () => {
@@ -324,7 +316,8 @@ export function RecordingStage(props: {
     seek,
     scrollIntoView: () => video?.scrollIntoView({ block: "nearest" }),
     exitFullscreen: async () => {
-      if (document.fullscreenElement === player) await document.exitFullscreen().catch(() => {});
+      if (document.fullscreenElement === player)
+        await document.exitFullscreen().catch(() => undefined);
     },
   });
 
@@ -356,6 +349,8 @@ export function RecordingStage(props: {
     }
   };
 
+  const isComplete = () => props.view.recording?.state === "complete";
+
   return (
     <div class="review-recording @container/review-recording min-w-0 group-[.is-fullscreen]/stage:flex-auto group-[.is-fullscreen]/stage:flex group-[.is-fullscreen]/stage:flex-col group-[.is-fullscreen]/stage:min-h-0">
       <div
@@ -367,7 +362,7 @@ export function RecordingStage(props: {
           class={`review-recording-surface relative overflow-hidden border border-line-subtle rounded-md bg-card shadow-card group-[:fullscreen]/player:w-[min(100%,calc((100dvh-8rem)*var(--review-video-ratio,1.77778)))] group-[:fullscreen]/player:mx-auto group-[.is-fullscreen]/stage:w-[min(100%,calc((100dvh-11rem)*var(--review-video-ratio,1.77778)))] group-[.is-fullscreen]/stage:mx-auto ${props.markingVideo ? "is-marking" : ""}`}
         >
           <Show
-            when={props.view.recording?.state === "complete"}
+            when={isComplete()}
             fallback={
               <div class="review-video-empty p-3 rounded-sm bg-panel [&>h4]:m-0 [&>h4]:font-medium [&>p]:mb-0">
                 <h4>{t("workspace.recordingTitle")}</h4>
@@ -398,15 +393,9 @@ export function RecordingStage(props: {
                   toggleFullscreen: () => void toggleFullscreen(),
                 })
               }
-              onPlay={() =>
-                setMedia((prev) => (prev.kind === "ready" ? { ...prev, paused: false } : prev))
-              }
-              onPause={() =>
-                setMedia((prev) => (prev.kind === "ready" ? { ...prev, paused: true } : prev))
-              }
-              onEnded={() =>
-                setMedia((prev) => (prev.kind === "ready" ? { ...prev, paused: true } : prev))
-              }
+              onPlay={() => setPaused(false)}
+              onPause={() => setPaused(true)}
+              onEnded={() => setPaused(true)}
               onLoadedMetadata={() => {
                 const { duration: nextDuration, ratio } = readVideoMetrics(
                   video,
@@ -484,7 +473,7 @@ export function RecordingStage(props: {
             onFocusFeedback={props.onFocusFeedback}
           />
         </div>
-        <Show when={props.view.recording?.state === "complete"}>
+        <Show when={isComplete()}>
           <ReviewPlayerControls
             time={playhead()}
             duration={duration()}
@@ -509,16 +498,11 @@ export function RecordingStage(props: {
           view={props.view}
           selectedScenario={props.selectedScenario}
           onSelectScenario={(scenario) => {
-            if (scenario.observationKind === "source" || scenario.hasRecordingPosition === false)
-              video?.pause();
+            const untimed =
+              scenario.observationKind === "source" || scenario.hasRecordingPosition === false;
+            if (untimed) video?.pause();
             props.onSelectedScenario(scenario.id);
-            if (
-              video &&
-              props.view.recording?.state === "complete" &&
-              scenario.observationKind !== "source" &&
-              scenario.hasRecordingPosition !== false
-            )
-              seek(scenario.startedMs / 1000, scenario.id);
+            if (video && isComplete() && !untimed) seek(scenario.startedMs / 1000, scenario.id);
           }}
         />
       </div>

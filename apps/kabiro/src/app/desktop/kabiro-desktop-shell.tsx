@@ -1,5 +1,5 @@
 import { useShortcut } from "@ui-sdk/solid/shortcuts";
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createSignal, onSettled, Show } from "solid-js";
 import { localAgentPrompt } from "#domain/workspace";
 import {
   closeLocalConnect,
@@ -9,6 +9,7 @@ import {
 import { LocalIDEDialog } from "../../coding/workspace/local-ide-dialog";
 import { AttachmentProvider } from "../../planning/attachments/ui";
 import { MentionSupport } from "../../planning/inbox/mentions";
+import type { BootstrapAttachmentLimits } from "../bootstrap/contracts";
 import { t } from "../i18n/client";
 import { unavailableLink } from "../navigation/desktop";
 import { SmartTooltipHost } from "../ui/tooltip";
@@ -26,7 +27,9 @@ import { useDesktopWorkspace } from "./kabiro-view-models";
 import { TopDock } from "./top-dock";
 import { registerDesktopWebMCP } from "./webmcp";
 
-export function KabiroDesktopShell() {
+export function KabiroDesktopShell(props: {
+  attachmentLimits?: BootstrapAttachmentLimits | undefined;
+}) {
   const desktop = useDesktopWorkspace();
   const {
     bootstrap,
@@ -124,67 +127,65 @@ export function KabiroDesktopShell() {
       chordTimer = undefined;
     }
   };
-  onCleanup(clearChord);
-
-  createEffect(
-    () => undefined,
-    () => {
-      const canOperateStudio = () =>
-        permissions.canDevelopProject() || permissions.canManageProject();
-      const projectRoutes: Record<
-        "wiki" | "preview" | "ide" | "agents" | "system",
-        () => { navigated?: string; error?: string }
-      > = {
-        wiki: () => {
-          void openWikiSpace(false);
-          return { navigated: "wiki" };
-        },
-        preview: () => {
-          if (!spaceActions.mainPreviewTarget()) return { error: "No live preview is available" };
-          void spaceActions.openLiveApp(false);
-          return { navigated: "preview" };
-        },
-        ide: () => {
-          if (!permissions.canDevelopProject()) return { error: "Developer access is required" };
-          void spaceActions.openPersonalIDE(false);
-          return { navigated: "ide" };
-        },
-        agents: () => {
-          if (!canOperateStudio())
-            return { error: "Developer or Project Manager access is required" };
-          derived.openAgentsSpace(false);
-          return { navigated: "agents" };
-        },
-        system: () => {
-          if (!canOperateStudio())
-            return { error: "Developer or Project Manager access is required" };
-          derived.openSystemSpace(false);
-          return { navigated: "system" };
-        },
-      };
-      const unregister = registerDesktopWebMCP({
-        getContext: resolveCurrentLocalContext,
-        navigate(view) {
-          if (view === "settings") {
-            workspaceActions.openSettings();
-            return { navigated: "settings" };
-          }
-          if (view === "home") {
-            spaceActions.openHome();
-            return { navigated: "home" };
-          }
-          if (!board.selectedProject()) return { error: "Select a Project first" };
-          return projectRoutes[view]();
-        },
-        openLocalConnect() {
-          if (!permissions.canDevelopProject()) return { error: "Developer access is required" };
-          handleOpenLocalConnect();
-          return { navigated: "connect" };
-        },
-      });
-      onCleanup(unregister);
-    },
-  );
+  onSettled(() => {
+    const canOperateStudio = () =>
+      permissions.canDevelopProject() || permissions.canManageProject();
+    const projectRoutes: Record<
+      "wiki" | "preview" | "ide" | "agents" | "system",
+      () => { navigated?: string; error?: string }
+    > = {
+      wiki: () => {
+        void openWikiSpace(false);
+        return { navigated: "wiki" };
+      },
+      preview: () => {
+        if (!spaceActions.mainPreviewTarget()) return { error: "No live preview is available" };
+        void spaceActions.openLiveApp(false);
+        return { navigated: "preview" };
+      },
+      ide: () => {
+        if (!permissions.canDevelopProject()) return { error: "Developer access is required" };
+        void spaceActions.openPersonalIDE(false);
+        return { navigated: "ide" };
+      },
+      agents: () => {
+        if (!canOperateStudio())
+          return { error: "Developer or Project Manager access is required" };
+        derived.openAgentsSpace(false);
+        return { navigated: "agents" };
+      },
+      system: () => {
+        if (!canOperateStudio())
+          return { error: "Developer or Project Manager access is required" };
+        derived.openSystemSpace(false);
+        return { navigated: "system" };
+      },
+    };
+    const unregister = registerDesktopWebMCP({
+      getContext: resolveCurrentLocalContext,
+      navigate(view) {
+        if (view === "settings") {
+          workspaceActions.openSettings();
+          return { navigated: "settings" };
+        }
+        if (view === "home") {
+          spaceActions.openHome();
+          return { navigated: "home" };
+        }
+        if (!board.selectedProject()) return { error: "Select a Project first" };
+        return projectRoutes[view]();
+      },
+      openLocalConnect() {
+        if (!permissions.canDevelopProject()) return { error: "Developer access is required" };
+        handleOpenLocalConnect();
+        return { navigated: "connect" };
+      },
+    });
+    return () => {
+      clearChord();
+      unregister();
+    };
+  });
 
   const navigationShortcutsEnabled = () =>
     !commandPaletteOpen() &&
@@ -272,7 +273,11 @@ export function KabiroDesktopShell() {
   }
 
   return (
-    <AttachmentProvider projectId={signals.selectedProjectID()} scopeKey={attachmentScopeKey()}>
+    <AttachmentProvider
+      projectId={signals.selectedProjectID()}
+      scopeKey={attachmentScopeKey()}
+      limits={props.attachmentLimits}
+    >
       <main
         ref={(element) => {
           windowState.refs.desktopElement = element;

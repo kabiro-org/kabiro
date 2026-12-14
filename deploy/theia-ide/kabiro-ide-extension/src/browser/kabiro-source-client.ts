@@ -1,3 +1,42 @@
+import { createReconnectTimer } from "./kabiro-runtime-context";
+
+export const workspaceScheme = "kabiro-workspace";
+export const workspaceAuthorityPattern = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export const isTemporarySaveEntry = (name: string) => name.startsWith(".kabiro-save-");
+
+export function validateWorkspaceResource(
+  scheme: string,
+  authority: string,
+  rawPath: string,
+  query = "",
+  fragment = "",
+): { readonly workspaceID: string; readonly path: string } | { readonly error: string } {
+  if (
+    scheme !== workspaceScheme ||
+    !workspaceAuthorityPattern.test(authority) ||
+    query ||
+    fragment ||
+    !rawPath.startsWith("/") ||
+    rawPath.includes("\\") ||
+    rawPath.length > 4096
+  ) {
+    return { error: "Invalid Workspace source identity" };
+  }
+  const path = rawPath.slice(1);
+  if (
+    path.length > 0 &&
+    path
+      .split("/")
+      .some(
+        (part) =>
+          !part || part === "." || part === ".." || part === ".git" || isTemporarySaveEntry(part),
+      )
+  ) {
+    return { error: "Source path is not accessible" };
+  }
+  return { workspaceID: authority, path };
+}
+
 export type SourceOperation =
   | "stat"
   | "list"
@@ -137,8 +176,7 @@ export class KabiroSourceClient implements SourceTransport {
     const url = this.url(workspaceID, "events");
     const lifetime = new AbortController();
     let events: EventSource | undefined;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    let delay = 1_000;
+    const reconnect = createReconnectTimer({ baseMs: 1_000, maxMs: 5_000 });
     let probing = false;
     let received = 0;
     const closeEvents = () => {
@@ -152,8 +190,7 @@ export class KabiroSourceClient implements SourceTransport {
     };
     const stop = () => {
       lifetime.abort();
-      clearTimeout(retry);
-      retry = undefined;
+      reconnect.cancel();
       closeEvents();
     };
     const connect = () => {
@@ -166,9 +203,7 @@ export class KabiroSourceClient implements SourceTransport {
           const value: unknown = JSON.parse(event.data);
           const next = sourceChange(value);
           received++;
-          delay = 1_000;
-          clearTimeout(retry);
-          retry = undefined;
+          reconnect.reset();
           change(next);
         } catch {
           disconnected(false);
@@ -200,15 +235,14 @@ export class KabiroSourceClient implements SourceTransport {
             lifetime.signal.aborted ||
             events !== current ||
             received !== observed ||
-            retry !== undefined ||
+            reconnect.pending ||
             current.readyState !== EventSource.CLOSED
           )
             return;
           // A rejected HTTP stream can be permanently CLOSED even though
           // membership still allows observation. Native reconnect owns CONNECTING.
           // Retry only the watch, never current-file access or a runtime command.
-          retry = setTimeout(() => {
-            retry = undefined;
+          reconnect.schedule(() => {
             if (
               lifetime.signal.aborted ||
               events !== current ||
@@ -217,8 +251,7 @@ export class KabiroSourceClient implements SourceTransport {
               return;
             closeEvents();
             connect();
-          }, delay);
-          delay = Math.min(delay * 2, 5_000);
+          });
         })();
       };
     };

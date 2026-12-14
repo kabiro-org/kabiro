@@ -33,7 +33,6 @@ import {
   removeSSHKey,
   saveIdentityConfiguration,
 } from "../server-functions/platform";
-import { type ServerValue, serverCall } from "../server-functions/result";
 import { FreshAuthentication } from "./fresh-authentication";
 import { ProfileSettings, type UserProfileSnapshot } from "./profile-settings";
 
@@ -100,7 +99,7 @@ function PasswordChange(props: { fresh: boolean }) {
     }
     setState({ kind: "submitting" });
     try {
-      await serverCall(changeOwnPassword({ data: [input] }));
+      await changeOwnPassword({ data: [input] });
       form.reset();
       setState({ kind: "done" });
     } catch (cause) {
@@ -236,7 +235,7 @@ function SSHKeysSettings(props: { userKey: string }) {
   const query = createLiveQuery<UserSSHKeyView[], string>({
     scope: () => props.userKey,
     readSource: () => null,
-    fetch: (_scope, signal) => serverCall(listSSHKeys({ data: [], ...(signal ? { signal } : {}) })),
+    fetch: (_scope, signal) => listSSHKeys({ data: [], ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsCore.sshKeysLoadFailed"),
     staleCacheKey: (key) => `security:ssh-keys:${key}`,
   });
@@ -254,9 +253,9 @@ function SSHKeysSettings(props: { userKey: string }) {
     if (!rawKey) return;
     await action.run(
       async () => {
-        const saved = await serverCall(
-          addSSHKey({ data: [{ title: draft.title.trim() || undefined, publicKey: rawKey }] }),
-        );
+        const saved = await addSSHKey({
+          data: [{ title: draft.title.trim() || undefined, publicKey: rawKey }],
+        });
         query.mutate([saved, ...keys()]);
         patchDraft({ title: "", publicKey: "", adding: false });
       },
@@ -267,7 +266,7 @@ function SSHKeysSettings(props: { userKey: string }) {
   const deleteKey = (keyID: string) =>
     action.run(
       async () => {
-        await serverCall(removeSSHKey({ data: [keyID] }));
+        await removeSSHKey({ data: [keyID] });
         query.mutate(keys().filter((item) => item.id !== keyID));
       },
       { fallbackError: t("settingsCore.sshKeysRemoveFailed") },
@@ -393,11 +392,11 @@ function SSHKeysSettings(props: { userKey: string }) {
 }
 
 type SecurityOverview = {
-  readonly policy: ServerValue<ReturnType<typeof getSecurityPolicy>>;
+  readonly policy: Awaited<ReturnType<typeof getSecurityPolicy>>;
   readonly canChangePassword: boolean;
 };
 
-type IdentityConfigView = ServerValue<ReturnType<typeof getIdentityConfiguration>>;
+type IdentityConfigView = Awaited<ReturnType<typeof getIdentityConfiguration>>;
 
 export function SecuritySettings(props: {
   company: boolean;
@@ -413,8 +412,8 @@ export function SecuritySettings(props: {
     fetch: async (_scope, signal) => {
       const opts = signal ? { signal } : {};
       const [policy, passwordState] = await Promise.all([
-        serverCall(getSecurityPolicy({ data: [], ...opts })),
-        serverCall(getPasswordChangeState({ data: [], ...opts })),
+        getSecurityPolicy({ data: [], ...opts }),
+        getPasswordChangeState({ data: [], ...opts }),
       ]);
       return { policy, canChangePassword: passwordState.available };
     },
@@ -432,7 +431,7 @@ export function SecuritySettings(props: {
   const endAll = () =>
     sessionAction.run(
       async () => {
-        await serverCall(endOwnSessions({ data: [] }));
+        await endOwnSessions({ data: [] });
         location.reload();
       },
       { fallbackError: t("settingsCore.securityEndSessionsFailed") },
@@ -440,7 +439,7 @@ export function SecuritySettings(props: {
   const signOut = () =>
     sessionAction.run(
       async () => {
-        const destination = await serverCall(getSignOutDestination({ data: [] }));
+        const destination = await getSignOutDestination({ data: [] });
         await protocolRequest(emptyResponseSchema, "/api/auth/sign-out", { method: "POST" });
         if (destination.forgeLogoutURL) location.assign(destination.forgeLogoutURL);
         else location.reload();
@@ -559,12 +558,14 @@ export function SecuritySettings(props: {
   );
 }
 
+const browserOrigin = () => (typeof location === "undefined" ? "" : location.origin);
+
 function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefined }) {
   const query = createLiveQuery<IdentityConfigView, "system">({
     scope: () => "system",
     readSource: () => null,
     fetch: (_scope, signal) =>
-      serverCall(getIdentityConfiguration({ data: [], ...(signal ? { signal } : {}) })),
+      getIdentityConfiguration({ data: [], ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsCore.identityUpdateFailed"),
     staleCacheKey: () => "security:identity",
   });
@@ -636,17 +637,15 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
       pendingCommandID = crypto.randomUUID();
       lastInput = input;
     }
-    const result = await serverCall(
-      saveIdentityConfiguration({
-        data: [
-          {
-            commandID: pendingCommandID,
-            version: current()?.version ?? 0,
-            configuration,
-          },
-        ],
-      }),
-    );
+    const result = await saveIdentityConfiguration({
+      data: [
+        {
+          commandID: pendingCommandID,
+          version: current()?.version ?? 0,
+          configuration,
+        },
+      ],
+    });
     query.mutate(result);
     syncFromView(result);
     for (const field of formElement.querySelectorAll<HTMLInputElement>('input[type="password"]'))
@@ -671,7 +670,7 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
     return undefined;
   }
   async function activate(commandID: string) {
-    const result = await serverCall(activateIdentityConfiguration({ data: [commandID] }));
+    const result = await activateIdentityConfiguration({ data: [commandID] });
     query.mutate(result);
     syncFromView(result);
     return t("settingsCore.identityActivated");
@@ -763,7 +762,7 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
                 </label>
                 <p class="model-settings-note">
                   {t("settingsCore.identityCallbackLabel")}{" "}
-                  <code class="wrap-anywhere">{location.origin}/api/auth/sso/callback/company</code>
+                  <code class="wrap-anywhere">{browserOrigin()}/api/auth/sso/callback/company</code>
                 </p>
                 <label class="control-check">
                   <Checkbox
@@ -790,7 +789,7 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
                       <Input name="directorySubjectClaim" defaultValue="oid" disabled={busy()} />
                     </label>
                     <p class="model-settings-note">
-                      {t("settingsCore.identityScimNote", { origin: location.origin })}
+                      {t("settingsCore.identityScimNote", { origin: browserOrigin() })}
                     </p>
                   </div>
                 </Show>

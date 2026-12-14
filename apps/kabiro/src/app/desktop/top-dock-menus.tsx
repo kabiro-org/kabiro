@@ -1,12 +1,13 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createSignal, For, onSettled, Show } from "solid-js";
 import type { DesktopBackgroundKey } from "#domain/interface";
 import { getSignOutDestination } from "../../platform/server-functions/platform";
-import { serverCall } from "../../platform/server-functions/result";
 import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
+import { createChangeEffect } from "../realtime/reads";
 import { Button } from "../ui/button";
+import { NotificationBadge } from "../ui/feedback";
 import { Icon, type IconName } from "../ui/icon";
 import { Input } from "../ui/input";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
@@ -68,14 +69,7 @@ export function DockProjectMenu(props: { desktop: DesktopContext }) {
           <span class="dock-project-name min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
             {board.selectedProject()?.name ?? t("common.desktopEmptyChooseProject")}
           </span>
-          <Show when={otherProjectsWaiting() > 0}>
-            <span
-              class="inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-pill bg-warning px-1 font-mono text-[10px] font-semibold leading-none text-ink-inverse"
-              aria-hidden="true"
-            >
-              {otherProjectsWaiting() > 99 ? "99+" : otherProjectsWaiting()}
-            </span>
-          </Show>
+          <NotificationBadge count={otherProjectsWaiting()} />
           <Icon name="chevron" />
         </PopoverTrigger>
 
@@ -91,18 +85,9 @@ export function DockProjectMenu(props: { desktop: DesktopContext }) {
             class="grid gap-2"
             aria-label={t("common.projects")}
             onKeyDown={(event) => {
-              if (event.target === projectSearchInput && event.key === "ArrowUp") return;
-              if (
-                event.key === "ArrowUp" &&
-                projectSearchInput?.isConnected &&
-                event.target === event.currentTarget.querySelector(PROJECT_OPTION_SELECTOR)
-              ) {
-                event.preventDefault();
-                projectSearchInput.focus({ preventScroll: true });
-                return;
-              }
               navigatePopoverList(event.currentTarget, PROJECT_OPTION_SELECTOR, event, {
                 allowFromInput: true,
+                searchInput: projectSearchInput,
               });
             }}
           >
@@ -181,11 +166,10 @@ export function DockProjectMenu(props: { desktop: DesktopContext }) {
                         </small>
                       </span>
                       <span class="inline-flex flex-none items-center gap-1.5">
-                        <Show when={waitingCountForProject(project().id) > 0}>
-                          <span class="inline-flex h-4 min-w-4 items-center justify-center rounded-pill bg-warning/90 px-1 font-mono text-[10px] font-semibold leading-none text-ink-inverse">
-                            {waitingCountForProject(project().id)}
-                          </span>
-                        </Show>
+                        <NotificationBadge
+                          count={waitingCountForProject(project().id)}
+                          class="bg-warning/90"
+                        />
                         <Show when={signals.selectedProjectID() === project().id}>
                           <span
                             class="inline-grid size-3.5 flex-none place-items-center text-river-deep [&_svg]:size-[13px]"
@@ -357,18 +341,18 @@ export function DockProfileMenu(props: {
       copyResetTimer = undefined;
     }
   };
-  onCleanup(clearCopyResetTimer);
+  onSettled(() => clearCopyResetTimer);
   const currentUser = () => userProfile() ?? bootstrap.session.user;
   const mcpURL = () =>
     typeof window !== "undefined" ? `${window.location.origin}/api/mcp` : "/api/mcp";
   const rawAvatarSrc = () => userAvatarUrl(currentUser());
-  createEffect(rawAvatarSrc, () => {
+  createChangeEffect(rawAvatarSrc, () => {
     setAvatarFailed(false);
   });
   const avatarSrc = () => (avatarFailed() ? undefined : rawAvatarSrc());
   const prefetchSettings = () =>
     prefetchSettingsChunk(derived.settingsAlertCount() > 0 ? "monitoring" : "models");
-  createEffect(
+  createChangeEffect(
     () => windowState.activeMenu() === "profile-menu",
     (open) => {
       if (open) prefetchSettings();
@@ -391,7 +375,7 @@ export function DockProfileMenu(props: {
     if (signingOut()) return;
     setSigningOut(true);
     try {
-      const destination = await serverCall(getSignOutDestination({ data: [] }));
+      const destination = await getSignOutDestination({ data: [] });
       await protocolRequest(emptyResponseSchema, "/api/auth/sign-out", { method: "POST" });
       if (destination.forgeLogoutURL) location.assign(destination.forgeLogoutURL);
       else location.reload();

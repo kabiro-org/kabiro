@@ -13,9 +13,44 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import type { DesktopBackgroundKey } from "#domain/interface";
-import type { ExecutionPolicy } from "#domain/usage";
+import type { SetupInspectionOutput } from "#domain/project";
+import type { ExecutionPolicy, MemberSpendingCapRecord } from "#domain/usage";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
+
+export type SetupInspectionRecord = {
+  id: string;
+  projectId: string;
+  sourceCommit: string;
+  state:
+    | "inspecting"
+    | "complete"
+    | "proposal"
+    | "failed"
+    | "confirming"
+    | "confirmed"
+    | "superseded";
+  output: unknown;
+  failure: string | null;
+  modelId: string | null;
+  connectionId: string | null;
+  connectionVersion: number | null;
+  parentId: string | null;
+  answers: Record<string, string>;
+  context?: { question: string; answer: string }[];
+  previousProposal?: SetupInspectionOutput | null;
+  configurationFeedback?: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+};
+
+export type SetupStateRecord = {
+  repositoryIntent?: Record<string, unknown> | null;
+  inspection?: SetupInspectionRecord | null;
+  [key: string]: unknown;
+};
 
 export type ProjectExecutionPolicyRecord = {
   version: number;
@@ -118,7 +153,7 @@ export const project = kabiroSchema.table(
       .$type<Record<string, ProjectSetupReadinessEntry>>()
       .default({})
       .notNull(),
-    setupState: jsonb("setup_state").$type<Record<string, unknown>>().default({}).notNull(),
+    setupState: jsonb("setup_state").$type<SetupStateRecord>().default({}).notNull(),
     knowledgeState: jsonb("knowledge_state").$type<Record<string, unknown>>().default({}).notNull(),
     releaseGrants: jsonb("release_grants")
       .$type<ReleaseAccessGrantRecord[]>()
@@ -151,6 +186,7 @@ export const projectMembership = kabiroSchema.table(
     updatedBy: uuid("updated_by").notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
     manageProject: boolean("manage_project").default(false).notNull(),
+    spendingCap: jsonb("spending_cap").$type<MemberSpendingCapRecord | null>(),
   },
   (table): PgTableExtraConfigValue[] => [
     index("project_membership_user_idx").using(

@@ -15,7 +15,8 @@ test("Start streams scoped HTML and Nitro serves only public production assets",
     const page = await fetch(application.base, { headers });
     const html = await page.text();
     assert.equal(page.status, 200);
-    assert.equal(page.headers.get("cache-control"), "no-store");
+    assert.equal(page.headers.get("cache-control"), "no-store, no-transform");
+    assert.equal(page.headers.get("x-accel-buffering"), "no");
     assert.ok(html.includes(`<base href="${prefix}/">`));
     assert.ok(html.includes("Welcome back"), "The session view must render on the server");
     assert.ok(!html.includes("@vite/client"));

@@ -22,50 +22,54 @@ export function SignIn(props: {
       if (error) errorElement?.scrollIntoView({ block: "nearest" });
     },
   );
-  async function company() {
+  async function runSignIn(
+    work: () => Promise<{
+      data?: { url?: string | null | undefined } | null | undefined;
+      error?: { message?: string | null | undefined } | null | undefined;
+    }>,
+    fallback: string,
+    reloadOnEmpty = false,
+  ) {
+    if (pending()) return;
     setPending(true);
     props.setError("");
     try {
-      const response = await kabiroIdentityClient.signIn.sso({
-        providerId: "company",
-        callbackURL: location.href,
-      });
-      if (response.error)
-        throw new Error(
-          plainErrorMessage(response.error.message ?? t("common.signInCompanyFailed")),
-        );
-      if (response.data?.url) location.assign(response.data.url);
-    } catch (cause) {
-      props.setError(
-        cause instanceof Error ? plainErrorMessage(cause.message) : t("common.signInCompanyFailed"),
-      );
-      setPending(false);
-    }
-  }
-
-  async function signIn(event: SubmitEvent) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget as HTMLFormElement);
-    setPending(true);
-    props.setError("");
-    try {
-      const response = await kabiroIdentityClient.signIn.email({
-        email: String(form.get("email")),
-        password: String(form.get("password")),
-      });
-      if (response.error)
-        throw new Error(plainErrorMessage(response.error.message ?? t("common.signInFailed")));
+      const response = await work();
+      if (response.error) throw new Error(plainErrorMessage(response.error.message ?? fallback));
       if (response.data?.url) {
         location.assign(response.data.url);
         return;
       }
-      location.reload();
+      if (reloadOnEmpty) {
+        location.reload();
+        return;
+      }
+      setPending(false);
     } catch (cause) {
-      props.setError(
-        cause instanceof Error ? plainErrorMessage(cause.message) : t("common.signInFailed"),
-      );
+      props.setError(cause instanceof Error ? plainErrorMessage(cause.message) : fallback);
       setPending(false);
     }
+  }
+
+  function company() {
+    return runSignIn(
+      () => kabiroIdentityClient.signIn.sso({ providerId: "company", callbackURL: location.href }),
+      t("common.signInCompanyFailed"),
+    );
+  }
+
+  function signIn(event: SubmitEvent) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget as HTMLFormElement);
+    return runSignIn(
+      () =>
+        kabiroIdentityClient.signIn.email({
+          email: String(form.get("email")),
+          password: String(form.get("password")),
+        }),
+      t("common.signInFailed"),
+      true,
+    );
   }
 
   return (

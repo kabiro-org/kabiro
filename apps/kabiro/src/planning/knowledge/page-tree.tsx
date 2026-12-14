@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import { pageSiblings } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
@@ -137,7 +137,7 @@ export function KnowledgeTree(props: {
   const [dropPosition, setDropPosition] = createSignal<DropPosition>("inside");
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   let shakeTimer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => {
+  onSettled(() => () => {
     clearTimeout(noticeTimer);
     clearTimeout(shakeTimer);
   });

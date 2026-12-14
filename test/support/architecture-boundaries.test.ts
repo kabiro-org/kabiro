@@ -200,4 +200,153 @@ describe("Kabiro architecture boundaries", () => {
       ),
     ).toBe(true);
   });
+
+  test("scans templates/starter-app/src browser-vs-server boundaries with Start compilation stripping", () => {
+    const cleanStarter = analyzeArchitecture(
+      new Map([
+        [
+          "templates/starter-app/src/proxy.ts",
+          'import type { IncomingHttpHeaders } from "node:http";\nexport function appProxyContext(_h: IncomingHttpHeaders | Headers) { return undefined; }\n',
+        ],
+        [
+          "templates/starter-app/src/base.ts",
+          'import { appProxyContext } from "./proxy.ts";\nexport const applicationBase = () => appProxyContext(new Headers()) ?? "";\n',
+        ],
+        [
+          "templates/starter-app/src/services.server.ts",
+          'import postgres from "postgres";\nexport const database = { sql: postgres };\n',
+        ],
+        [
+          "templates/starter-app/src/start.ts",
+          'import { createStart } from "@tanstack/solid-start";\nexport const startInstance = createStart(() => ({}));\n',
+        ],
+        [
+          "templates/starter-app/src/server-functions/middleware.ts",
+          'import { getRequest } from "@tanstack/solid-start/server";\nimport { database } from "../services.server.ts";\nexport const sessionMiddleware = { getRequest, database };\n',
+        ],
+        [
+          "templates/starter-app/src/server-functions/session.ts",
+          'import { createServerFn } from "@tanstack/solid-start";\nimport { sessionMiddleware } from "./middleware.ts";\nexport const getSession = createServerFn({ method: "POST" }).handler(() => sessionMiddleware);\n',
+        ],
+        [
+          "templates/starter-app/src/routes/health.ts",
+          'import { database } from "../services.server.ts";\nexport const Route = { database };\n',
+        ],
+        [
+          "templates/starter-app/src/routes/api/auth/$.ts",
+          'import { database } from "../../../services.server.ts";\nexport const Route = { database };\n',
+        ],
+        [
+          "templates/starter-app/src/web.tsx",
+          'import { createAuthClient } from "better-auth/client";\nimport { applicationBase } from "./base.ts";\nimport { getSession } from "./server-functions/session.ts";\nexport const App = () => ({ createAuthClient, applicationBase, getSession });\n',
+        ],
+        [
+          "templates/starter-app/src/routes/__root.tsx",
+          'import { applicationBase } from "../base.ts";\nexport const Route = { applicationBase };\n',
+        ],
+        [
+          "templates/starter-app/src/routes/index.tsx",
+          'import { getSession } from "../server-functions/session.ts";\nimport { App } from "../web.tsx";\nexport const Route = { getSession, App };\n',
+        ],
+        [
+          "templates/starter-app/src/routeTree.gen.ts",
+          [
+            'import { Route as Root } from "./routes/__root";',
+            'import { Route as Index } from "./routes/index";',
+            'import { Route as Health } from "./routes/health";',
+            'import { Route as Auth } from "./routes/api/auth/$";',
+            'import type { startInstance } from "./start.ts";',
+            "export const routeTree = { Root, Index, Health, Auth };",
+            "export type Cfg = typeof startInstance;",
+          ].join("\n"),
+        ],
+        [
+          "templates/starter-app/src/router.tsx",
+          'import { applicationBase } from "./base.ts";\nimport { routeTree } from "./routeTree.gen.ts";\nexport const getRouter = () => ({ applicationBase, routeTree });\n',
+        ],
+        [
+          "templates/starter-app/src/client.tsx",
+          'import { applicationBase } from "./base.ts";\nexport const boot = () => applicationBase();\n',
+        ],
+      ]),
+    );
+    expect(cleanStarter.violations).toEqual([]);
+    expect(cleanStarter.browserModules).toContain("templates/starter-app/src/web.tsx");
+    expect(cleanStarter.browserModules).toContain("templates/starter-app/src/routes/index.tsx");
+  });
+
+  test.each([
+    [
+      "services.server.ts",
+      'import { database } from "./services.server.ts";\nexport const x = database;\n',
+    ],
+    ["auth.ts", 'import { createAuth } from "./auth.ts";\nexport const x = createAuth;\n'],
+    ["server.ts", 'import entry from "./server.ts";\nexport const x = entry;\n'],
+    ["dev.ts", 'import "./dev.ts";\nexport const x = 1;\n'],
+    ["otel.ts", 'import { exportOtelSpan } from "./otel.ts";\nexport const x = exportOtelSpan;\n'],
+    [
+      "db/client.ts",
+      'import { createDatabase } from "./db/client.ts";\nexport const x = createDatabase;\n',
+    ],
+    ["postgres", 'import postgres from "postgres";\nexport const x = postgres;\n'],
+    ["drizzle-orm", 'import { sql } from "drizzle-orm";\nexport const x = sql;\n'],
+    [
+      "better-auth server",
+      'import { betterAuth } from "better-auth";\nexport const x = betterAuth;\n',
+    ],
+    [
+      "@tanstack/solid-start/server",
+      'import { getRequest } from "@tanstack/solid-start/server";\nexport const x = getRequest;\n',
+    ],
+    ["node:fs", 'import { readFileSync } from "node:fs";\nexport const x = readFileSync;\n'],
+  ])("rejects Starter browser import of %s", (_label, source) => {
+    const result = analyzeArchitecture(
+      new Map([
+        ["templates/starter-app/src/services.server.ts", "export const database = {};\n"],
+        ["templates/starter-app/src/auth.ts", "export const createAuth = () => ({});\n"],
+        ["templates/starter-app/src/server.ts", "export default {};\n"],
+        ["templates/starter-app/src/dev.ts", "export {};\n"],
+        ["templates/starter-app/src/otel.ts", "export const exportOtelSpan = () => {};\n"],
+        ["templates/starter-app/src/db/client.ts", "export const createDatabase = () => ({});\n"],
+        ["templates/starter-app/src/web.tsx", source],
+      ]),
+    );
+    expect(result.violations.some((v) => v.includes("browser boundary rejects"))).toBe(true);
+  });
+
+  test("rejects Starter browser importing non-createServerFn server-functions/middleware.ts or runtime node:http in proxy.ts", () => {
+    const middlewareLeak = analyzeArchitecture(
+      new Map([
+        [
+          "templates/starter-app/src/server-functions/middleware.ts",
+          'import { getRequest } from "@tanstack/solid-start/server";\nexport const sessionMiddleware = getRequest;\n',
+        ],
+        [
+          "templates/starter-app/src/web.tsx",
+          'import { sessionMiddleware } from "./server-functions/middleware.ts";\nexport const x = sessionMiddleware;\n',
+        ],
+      ]),
+    );
+    expect(
+      middlewareLeak.violations.some((v) =>
+        v.includes("browser boundary rejects @tanstack/solid-start/server"),
+      ),
+    ).toBe(true);
+
+    const runtimeProxyNode = analyzeArchitecture(
+      new Map([
+        [
+          "templates/starter-app/src/proxy.ts",
+          'import { createServer } from "node:http";\nexport const appProxyContext = createServer;\n',
+        ],
+        [
+          "templates/starter-app/src/base.ts",
+          'import { appProxyContext } from "./proxy.ts";\nexport const base = appProxyContext;\n',
+        ],
+      ]),
+    );
+    expect(
+      runtimeProxyNode.violations.some((v) => v.includes("browser boundary rejects node:http")),
+    ).toBe(true);
+  });
 });

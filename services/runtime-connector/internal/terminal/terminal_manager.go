@@ -44,13 +44,12 @@ type terminalSession struct {
 	file       *os.File
 	command    *exec.Cmd
 	attachment string
-	output     []byte
+	output     procutil.TailBuffer
 	executable os.FileInfo
 	cpu        uint64 //nolint:unused // Read on Linux by terminal_activity_linux.go.
 	managed    bool
 	digest     string
 	startedAt  string
-	outputSize uint64
 	cancelled  bool
 }
 
@@ -180,7 +179,7 @@ func (manager *Manager) Attach(message protocol.Message) {
 	}
 	session.attachment = message.StreamID
 	manager.streams[message.StreamID] = id
-	replay := append([]byte(nil), session.output...)
+	replay := append([]byte(nil), session.output.Data...)
 	manager.mutex.Unlock()
 	if replacedStream != "" {
 		_ = manager.send(protocol.Message{Type: "stream-close", StreamID: replacedStream})
@@ -221,11 +220,7 @@ func (manager *Manager) read(session *terminalSession) {
 		if count > 0 {
 			content := append([]byte(nil), buffer[:count]...)
 			manager.mutex.Lock()
-			session.outputSize += uint64(count)
-			session.output = append(session.output, content...)
-			if len(session.output) > maxTerminalScrollback {
-				session.output = append([]byte(nil), session.output[len(session.output)-maxTerminalScrollback:]...)
-			}
+			session.output.Append(content, maxTerminalScrollback)
 			streamID := session.attachment
 			manager.mutex.Unlock()
 			if streamID != "" {
@@ -245,9 +240,9 @@ func (manager *Manager) read(session *terminalSession) {
 	manager.mutex.Lock()
 	var final *protocol.CommandView
 	if session.managed {
-		view := manager.commandSnapshot(session, session.outputSize-uint64(len(session.output)))
-		view.Stdout = append([]byte(nil), session.output...)
-		view.StdoutNext = session.outputSize
+		view := manager.commandSnapshot(session, session.output.Total-uint64(len(session.output.Data)))
+		view.Stdout = append([]byte(nil), session.output.Data...)
+		view.StdoutNext = session.output.Total
 		view.State = "exited"
 		if session.cancelled || manager.ctx.Err() != nil {
 			view.State = "cancelled"

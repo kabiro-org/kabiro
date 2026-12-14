@@ -1,5 +1,4 @@
 import { and, asc, inArray, isNull } from "drizzle-orm";
-import { kabiroSigningSecret } from "#auth/signing-secret";
 import type { DatabaseTransaction } from "#db/client";
 import { agentTurn } from "#db/schema";
 import type {
@@ -30,9 +29,9 @@ import {
   readConversationEntries,
 } from "../conversations/api";
 import {
-  createModelConnections,
+  createDefaultModelConnections,
+  type createModelConnections,
   createModelSettingsController,
-  createOpenBaoModelSecrets,
 } from "../models/api";
 import { createSkillController } from "../skills/api";
 import { createEpicConfirmation } from "./epic-confirmation";
@@ -50,7 +49,6 @@ import {
 import { executeProjectTurn } from "./turn-execution";
 import { ProjectTurnStoppedError } from "./turn-publication";
 
-export { projectAgentStructuredOutput } from "./adapter";
 export type { ProjectResponseObserver } from "./turn-admission";
 
 export function createProjectAgentController(
@@ -70,20 +68,11 @@ export function createProjectAgentController(
   const access = deps?.access ?? createAccessController(database);
   const turns = createAgentTurnStore(database);
   const modelSettings = deps?.modelSettings ?? createModelSettingsController(database);
-  const modelAllowedOrigins = deps?.modelAllowedOrigins
-    ? [...deps.modelAllowedOrigins]
-    : (process.env["KABIRO_MODEL_ALLOWED_ORIGINS"]
-        ?.split(",")
-        .map((origin) => origin.trim())
-        .filter(Boolean) ?? []);
   const modelConnections =
     deps?.modelConnections ??
-    createModelConnections(
-      database,
-      createOpenBaoModelSecrets(),
-      kabiroSigningSecret(),
-      modelAllowedOrigins,
-    );
+    createDefaultModelConnections(database, {
+      ...(deps?.modelAllowedOrigins ? { allowedOrigins: deps.modelAllowedOrigins } : {}),
+    });
   const skills = createSkillController(database);
   const usage = createUsageObservations();
   const progress = new Map<string, ProjectAgentProgress>();

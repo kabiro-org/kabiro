@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, Show } from "solid-js";
+import { createMemo, createSignal, Show } from "solid-js";
 import type { RuntimeDockTarget } from "../../coding/runtime/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -47,7 +47,7 @@ function stripPaneLabelPrefix(
 
 function createStickyMount(wanted: () => boolean) {
   const [mounted, setMounted] = createSignal(false);
-  createEffect(wanted, (shouldMount) => {
+  createChangeEffect(wanted, (shouldMount) => {
     if (shouldMount) setMounted(true);
   });
   return { mounted, forceMount: () => setMounted(true) };

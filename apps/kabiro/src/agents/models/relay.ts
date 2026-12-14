@@ -1,13 +1,16 @@
-import { timingSafeEqual } from "node:crypto";
 import { and, desc, eq, sql as expression, gt, inArray, isNotNull } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { agentTurn, change, runtimeAttempt, workspaceCodingSession } from "#db/schema";
 import { type ModelConnectionReference, modelConnectionReference } from "#domain/models";
 import { runtimeModelToken } from "#domain/runtime";
 import { json, maximumHTTPRequestBytes } from "../../platform/server/http";
-import { activeBuildTurnPredicate, createAgentTurnAuthority } from "../turn-authority/api";
-import { createModelConnections } from "./connections";
-import { createOpenBaoModelSecrets } from "./secrets";
+import {
+  activeBuildTurnPredicate,
+  createAgentTurnAuthority,
+  timingSafeEqualString,
+} from "../turn-authority/api";
+import { createDefaultModelConnections, type createModelConnections } from "./connections";
+import { isRecord } from "./inference-contracts";
 
 type RelayDatabase = ReturnType<typeof createDatabase>;
 type RelayConnections = ReturnType<typeof createModelConnections>;
@@ -162,15 +165,9 @@ async function authorizeRelayRuntime(
     .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.state, "ready")));
   if (!runtime || (runtime.changeId === null && runtime.workspaceId === null)) return null;
   const token = runtimeModelToken(secret, attemptID, Number(runtime.generation));
-  const equalSecret = (candidate: string | null, expected: string) => {
-    if (candidate === null) return false;
-    const left = Buffer.from(candidate);
-    const right = Buffer.from(expected);
-    return left.length === right.length && timingSafeEqual(left, right);
-  };
   const authorized =
-    equalSecret(request.headers.get("authorization"), `Bearer ${token}`) ||
-    equalSecret(request.headers.get("x-api-key"), token);
+    timingSafeEqualString(request.headers.get("authorization"), `Bearer ${token}`) ||
+    timingSafeEqualString(request.headers.get("x-api-key"), token);
   return authorized ? runtime : null;
 }
 
@@ -473,16 +470,7 @@ export function createModelRelay(
 ) {
   const turns = createAgentTurnAuthority(database);
   const connections =
-    connectionsOverride ??
-    createModelConnections(
-      database,
-      createOpenBaoModelSecrets(),
-      secret,
-      process.env["KABIRO_MODEL_ALLOWED_ORIGINS"]
-        ?.split(",")
-        .map((origin) => origin.trim())
-        .filter(Boolean) ?? [],
-    );
+    connectionsOverride ?? createDefaultModelConnections(database, { signingKey: secret });
   return async (request: Request, attemptID: string, suffix: string) => {
     if (
       request.method !== "POST" ||
@@ -528,9 +516,6 @@ export class ModelRequestError extends Error {
     this.name = "ModelRequestError";
   }
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
 
 const controlString = (value: unknown): string | undefined =>
   typeof value === "string" && value.length <= 256 ? value : undefined;

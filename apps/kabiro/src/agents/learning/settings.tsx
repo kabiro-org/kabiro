@@ -1,4 +1,4 @@
-import { createMemo, createSignal, onCleanup, Show, untrack } from "solid-js";
+import { createMemo, createSignal, Show, untrack } from "solid-js";
 import type { LearningView } from "#domain/learning";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
@@ -15,9 +15,9 @@ import {
   rollbackLearning,
   saveLearning,
 } from "../../platform/server-functions/agents";
-import { serverCall } from "../../platform/server-functions/result";
 import { APIRequestError } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
+import { createSettingsAction } from "../../shared/settings-action";
 import { LearningDashboard } from "./dashboard";
 import { focusElementById, WORK_NOTE_CLASS } from "./learning-proposals";
 
@@ -60,37 +60,34 @@ export function LearningSettings(props: {
     projectId: activeProjectID() ?? null,
   }));
 
-  const [busy, setBusy] = createSignal(false);
-  const [actionError, setActionError] = createSignal("");
+  const action = createSettingsAction({
+    fallbackError: t("knowledge.learningCommandUnconfirmed"),
+  });
   const [dismissedQueryError, setDismissedQueryError] = createSignal("");
-  const [notice, setNotice] = createSignal("");
-  let scopeAbort = new AbortController();
-  onCleanup(() => scopeAbort.abort());
+  let scopeGen = 0;
 
   const query = createLiveQuery<LearningView, LearningTarget>({
     scope: queryTarget,
     readSource: () => null,
     staleCacheKey: (current) => `learning:${current.scope}:${current.projectId ?? "global"}`,
     fetch: (current, signal) =>
-      serverCall(
-        getLearning({
-          data: [current.projectId, current.scope === "personal"],
-          ...(signal ? { signal } : {}),
-        }),
-      ),
+      getLearning({
+        data: [current.projectId, current.scope === "personal"],
+        ...(signal ? { signal } : {}),
+      }),
     fallbackError: t("knowledge.learningLoadFailed"),
     formatError: (cause) =>
       cause instanceof APIRequestError
         ? plainErrorMessage(cause.message)
         : t("knowledge.learningLoadFailed"),
     onSuccess: () => {
-      setActionError("");
+      action.clearError();
       setDismissedQueryError("");
     },
   });
   const view = query.data;
   const error = () =>
-    actionError() ||
+    action.error() ||
     (query.error() && query.error() !== dismissedQueryError() ? query.error() : "");
 
   const authorityBadge = () => {
@@ -129,18 +126,15 @@ export function LearningSettings(props: {
   createChangeEffect(
     () => `${activeProjectID() ?? "kabiro"}:${personal()}`,
     () => {
-      scopeAbort.abort();
-      scopeAbort = new AbortController();
-      setActionError("");
+      scopeGen += 1;
+      action.reset();
       setDismissedQueryError("");
-      setNotice("");
-      setBusy(false);
     },
     { defer: true },
   );
 
   function reload() {
-    setActionError("");
+    action.clearError();
     setDismissedQueryError("");
     void query.reload();
   }
@@ -149,28 +143,23 @@ export function LearningSettings(props: {
     run: (commandId: string) => Promise<unknown>,
     options?: { focus?: (result: unknown) => string | undefined; saved?: string },
   ) {
-    if (busy()) return;
-    const { signal } = scopeAbort;
-    setBusy(true);
-    setActionError("");
+    const gen = scopeGen;
     setDismissedQueryError("");
-    setNotice("");
-    try {
-      const value = await run(crypto.randomUUID());
-      if (signal.aborted) return;
-      setNotice(options?.saved ?? t("common.saved"));
-      const focusId = options?.focus?.(value);
-      await query.reload();
-      if (!signal.aborted && focusId) focusElementById(focusId, "nearest");
-    } catch (cause) {
-      if (!signal.aborted)
-        setActionError(
-          cause instanceof Error
-            ? plainErrorMessage(cause.message)
-            : t("knowledge.learningCommandUnconfirmed"),
-        );
-    } finally {
-      if (!signal.aborted) setBusy(false);
+    const result = await action.run(
+      async () => {
+        const value = await run(crypto.randomUUID());
+        if (gen !== scopeGen) return value;
+        await query.reload();
+        return value;
+      },
+      {
+        notice: options?.saved ?? t("common.saved"),
+        isCurrent: () => gen === scopeGen,
+      },
+    );
+    if (result.ok && gen === scopeGen && !action.disposed()) {
+      const focusId = options?.focus?.(result.value);
+      if (focusId) focusElementById(focusId, "nearest");
     }
   }
 
@@ -203,12 +192,12 @@ export function LearningSettings(props: {
             <button type="button" class="text-button" onClick={reload}>
               {t("knowledge.learningRefreshObservations")}
             </button>
-            <Show when={Boolean(actionError()) || Boolean(view())}>
+            <Show when={Boolean(action.error()) || Boolean(view())}>
               <button
                 type="button"
                 class="text-button"
                 onClick={() =>
-                  actionError() ? setActionError("") : setDismissedQueryError(query.error())
+                  action.error() ? action.clearError() : setDismissedQueryError(query.error())
                 }
               >
                 {t("common.dismiss")}
@@ -217,9 +206,9 @@ export function LearningSettings(props: {
           </div>
         </div>
       </Show>
-      <Show when={notice()}>
+      <Show when={action.notice()}>
         <p class={WORK_NOTE_CLASS} role="status">
-          {notice()}
+          {action.notice()}
         </p>
       </Show>
       <Show
@@ -236,8 +225,8 @@ export function LearningSettings(props: {
         {(current) => (
           <LearningDashboard
             view={current()}
-            busy={busy()}
-            refreshBusy={busy() || query.loading()}
+            busy={action.busy()}
+            refreshBusy={action.busy() || query.loading()}
             onRefresh={reload}
             onOpenTicket={props.onOpenTicket}
             onToggle={() => {
@@ -245,19 +234,17 @@ export function LearningSettings(props: {
               if (!projectId) return;
               const value = current();
               void command((commandId) =>
-                serverCall(
-                  saveLearning({
-                    data: [
-                      {
-                        commandId,
-                        projectId,
-                        scope: personal() ? "personal" : "project",
-                        expectedVersion: value.version,
-                        enabled: !value.enabled,
-                      },
-                    ],
-                  }),
-                ),
+                saveLearning({
+                  data: [
+                    {
+                      commandId,
+                      projectId,
+                      scope: personal() ? "personal" : "project",
+                      expectedVersion: value.version,
+                      enabled: !value.enabled,
+                    },
+                  ],
+                }),
               );
             }}
             onReviewNow={({ developerOnly, cases }) => {
@@ -265,38 +252,34 @@ export function LearningSettings(props: {
               if (!projectId) return;
               void command(
                 (commandId) =>
-                  serverCall(
-                    reviewLearningNow({
-                      data: [
-                        {
-                          commandId,
-                          projectId,
-                          scope: personal() ? "personal" : "project",
-                          developerOnly,
-                          cases,
-                        },
-                      ],
-                    }),
-                  ),
+                  reviewLearningNow({
+                    data: [
+                      {
+                        commandId,
+                        projectId,
+                        scope: personal() ? "personal" : "project",
+                        developerOnly,
+                        cases,
+                      },
+                    ],
+                  }),
                 { saved: t("knowledge.learningReviewRequestedNotice") },
               );
             }}
             onDecide={(id, decision, releasePrivate, editDigest) =>
               void command(
                 (commandId) =>
-                  serverCall(
-                    decideLearning({
-                      data: [
-                        {
-                          commandId,
-                          proposalId: id,
-                          decision,
-                          releasePrivate,
-                          editDigest: editDigest ?? null,
-                        },
-                      ],
-                    }),
-                  ),
+                  decideLearning({
+                    data: [
+                      {
+                        commandId,
+                        proposalId: id,
+                        decision,
+                        releasePrivate,
+                        editDigest: editDigest ?? null,
+                      },
+                    ],
+                  }),
                 {
                   focus: (result) =>
                     result &&
@@ -311,11 +294,9 @@ export function LearningSettings(props: {
             onRollback={(id, revisionId) =>
               void command(
                 (commandId) =>
-                  serverCall(
-                    rollbackLearning({
-                      data: [{ commandId, applicationId: id, expectedRevisionId: revisionId }],
-                    }),
-                  ),
+                  rollbackLearning({
+                    data: [{ commandId, applicationId: id, expectedRevisionId: revisionId }],
+                  }),
                 { focus: () => `work-application-${id}` },
               )
             }

@@ -23,6 +23,17 @@ import (
 
 const nativeActorUIDPath = "/run/ate/identity/uid"
 
+func newControlHTTPClient(tlsConfig *tls.Config) *http.Client {
+	return &http.Client{
+		Timeout: 15 * time.Second,
+		Transport: &http.Transport{
+			Proxy:           http.ProxyFromEnvironment,
+			TLSClientConfig: tlsConfig,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
 func defaultPackageCacheEnv(cacheRoot string) map[string]string {
 	pnpmStore := filepath.Join(cacheRoot, "pnpm-store")
 	return map[string]string{
@@ -194,20 +205,28 @@ func RunSubstrateProject(ctx context.Context) error {
 	if !roots.AppendCertsFromPEM(bundle) {
 		return errors.New("native Project serving trust is invalid")
 	}
-	client := &http.Client{Timeout: 15 * time.Second,
-		Transport: &http.Transport{Proxy: http.ProxyFromEnvironment,
-			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := newControlHTTPClient(&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots})
 
-	admission, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	resp, err := readNativeProjectEnvironmentByActor(admission, entry, actorUID, client)
-	cancel()
-	if err != nil {
-		return err
+	var appliedKeys map[string]struct{}
+	fetchAndPrepareWork := func(fetchCtx context.Context, uid string) (runtimeEnvironmentByActorResponse, map[string]string, error) {
+		reqCtx, cancel := context.WithTimeout(fetchCtx, 3*time.Minute)
+		resp, err := readNativeProjectEnvironmentByActor(reqCtx, entry, uid, client)
+		cancel()
+		if err != nil {
+			return runtimeEnvironmentByActorResponse{}, nil, err
+		}
+		if entry.Container == "work" && filepath.Base(checkoutRootForAssignment(resp.Assignment)) != "project" {
+			return runtimeEnvironmentByActorResponse{}, nil, errors.New("native Work checkout does not match the Source mount")
+		}
+		values, nextKeys, err := applyNativeProjectEnvironment(appliedKeys, resp.Environment)
+		if err != nil {
+			return runtimeEnvironmentByActorResponse{}, nil, err
+		}
+		appliedKeys = nextKeys
+		return resp, values, nil
 	}
-	environment, assignment, childToken := resp.Environment, resp.Assignment, resp.ChildToken
 
-	values, appliedKeys, err := applyNativeProjectEnvironment(nil, environment)
+	resp, values, err := fetchAndPrepareWork(ctx, actorUID)
 	if err != nil {
 		return err
 	}
@@ -221,44 +240,30 @@ func RunSubstrateProject(ctx context.Context) error {
 	if os.Geteuid() != 1000 || os.Getegid() != 1000 {
 		return errors.New("native Work image must use the Source development UID/GID 1000")
 	}
-	if filepath.Base(checkoutRootForAssignment(assignment)) != "project" {
-		return errors.New("native Work checkout does not match the Source mount")
+	finalizeWork := func(workCtx context.Context, resp runtimeEnvironmentByActorResponse, values map[string]string, uid string) (protocol.Assignment, string, error) {
+		if err := applyDefaultPackageCacheEnvironment(values, defaultPackageCacheDir); err != nil {
+			return protocol.Assignment{}, "", err
+		}
+		resp.Assignment.RuntimeEnvironment = values
+		resp.Assignment.SetNativeActorUID(uid)
+		if _, err := runPreparationIfNeeded(workCtx, resp.Assignment, entry.Preparation, ""); err != nil {
+			return protocol.Assignment{}, "", err
+		}
+		return resp.Assignment, resp.ChildToken, nil
 	}
-	if err := applyDefaultPackageCacheEnvironment(values, defaultPackageCacheDir); err != nil {
-		return err
-	}
-	assignment.RuntimeEnvironment = values
-	assignment.SetNativeActorUID(actorUID)
-	if _, err := runPreparationIfNeeded(ctx, assignment, entry.Preparation, ""); err != nil {
+	assignment, childToken, err := finalizeWork(ctx, resp, values, actorUID)
+	if err != nil {
 		return err
 	}
 	opts := childOptions{
-		preparation: entry.Preparation,
+		preparation:  entry.Preparation,
 		readActorUID: readNativeActorUID,
 		onFork: func(forkCtx context.Context, newUID string) (protocol.Assignment, string, error) {
-			fetchCtx, cancelFetch := context.WithTimeout(forkCtx, 3*time.Minute)
-			resp, fetchErr := readNativeProjectEnvironmentByActor(fetchCtx, entry, newUID, client)
-			cancelFetch()
+			forkResp, forkValues, fetchErr := fetchAndPrepareWork(forkCtx, newUID)
 			if fetchErr != nil {
 				return protocol.Assignment{}, "", fetchErr
 			}
-			if filepath.Base(checkoutRootForAssignment(resp.Assignment)) != "project" {
-				return protocol.Assignment{}, "", errors.New("native Work checkout does not match the Source mount")
-			}
-			nextValues, nextKeys, envErr := applyNativeProjectEnvironment(appliedKeys, resp.Environment)
-			if envErr != nil {
-				return protocol.Assignment{}, "", envErr
-			}
-			if envErr := applyDefaultPackageCacheEnvironment(nextValues, defaultPackageCacheDir); envErr != nil {
-				return protocol.Assignment{}, "", envErr
-			}
-			appliedKeys = nextKeys
-			resp.Assignment.RuntimeEnvironment = nextValues
-			resp.Assignment.SetNativeActorUID(newUID)
-			if _, prepErr := runPreparationIfNeeded(forkCtx, resp.Assignment, entry.Preparation, ""); prepErr != nil {
-				return protocol.Assignment{}, "", prepErr
-			}
-			return resp.Assignment, resp.ChildToken, nil
+			return finalizeWork(forkCtx, forkResp, forkValues, newUID)
 		},
 	}
 	return runChild(ctx, assignment, childToken, opts)

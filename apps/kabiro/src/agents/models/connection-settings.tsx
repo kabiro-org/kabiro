@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import {
   codingReasoningInput,
   type ModelConnectionView,
@@ -22,8 +22,8 @@ import {
   saveModelConnection,
   selectModelRole,
 } from "../../platform/server-functions/agents";
-import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
+import { createSettingsAction } from "../../shared/settings-action";
 import {
   availableModelsForRole,
   type Catalogue,
@@ -39,6 +39,28 @@ import {
   type RoleSelection,
   upsertCatalogueConnection,
 } from "./connection-state";
+
+export function ModelSettingsErrorBanner(props: {
+  error: string;
+  disabled: boolean;
+  onReload: () => void;
+}) {
+  return (
+    <Show when={props.error}>
+      <div class="model-settings-error mt-4 text-sm text-danger">
+        <p role="alert">{props.error}</p>
+        <button
+          type="button"
+          class="quiet-button"
+          disabled={props.disabled}
+          onClick={props.onReload}
+        >
+          {t("settingsCore.reloadSettings")}
+        </button>
+      </div>
+    </Show>
+  );
+}
 
 function ModelField(props: { for: string; label: string; children: JSX.Element }) {
   return (
@@ -244,42 +266,35 @@ export function ModelConnectionSettings(props: {
   const connectionsQuery = createLiveQuery<Catalogue, "connections">({
     scope: () => "connections",
     readSource: () => null,
-    fetch: (_scope, signal) =>
-      serverCall(getModelConnections({ data: [], ...(signal ? { signal } : {}) })),
+    fetch: (_scope, signal) => getModelConnections({ data: [], ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsCore.modelsLoadConnectionsFailed"),
     staleCacheKey: () => "models:connections",
   });
   const data = connectionsQuery.data;
   const [draft, setDraft] = createSignal<ConnectionDraft | null>(null);
-  const [saving, setSaving] = createSignal(false);
-  const [savedNotice, setSavedNotice] = createSignal(false);
+  const action = createSettingsAction({ fallbackError: t("settingsCore.modelsCheckFailed") });
   const [probing, setProbing] = createSignal<{ role: ModelRole; abort: AbortController } | null>(
     null,
   );
-  const [actionError, setActionError] = createSignal("");
   const [fresh, setFresh] = createSignal(true);
   const [reauthKey, setReauthKey] = createSignal(1);
   const [needsFreshAuth, setNeedsFreshAuth] = createSignal(false);
   const [resetDrafts, setResetDrafts] = createSignal(0);
-  let disposed = false;
 
-  const error = () => actionError() || connectionsQuery.error();
-  const disabled = () => props.disabled || saving() || probing() !== null;
-  const syncBusy = (nextSaving = saving(), nextProbing = probing()) =>
-    props.onBusy(nextSaving || nextProbing !== null);
+  const error = () => action.error() || connectionsQuery.error();
+  const disabled = () => props.disabled || action.busy() || probing() !== null;
+  createChangeEffect(() => action.busy() || probing() !== null, props.onBusy, { defer: true });
 
-  let wasActive = untrack(() => props.active !== false);
-  createEffect(
+  createChangeEffect(
     () => props.active !== false,
     (active) => {
-      const reopened = active && !wasActive;
-      wasActive = active;
-      if (reopened && untrack(() => data() && !draft() && !probing())) {
+      if (active && untrack(() => data() && !draft() && !probing())) {
         void connectionsQuery.reload();
       }
     },
+    { defer: true },
   );
-  createEffect(
+  createChangeEffect(
     () => Boolean(props.settings),
     (hasSettings) => {
       if (hasSettings && untrack(() => !data() && Boolean(connectionsQuery.error()))) {
@@ -289,7 +304,6 @@ export function ModelConnectionSettings(props: {
   );
 
   onCleanup(() => {
-    disposed = true;
     probing()?.abort.abort();
     setDraft(null);
   });
@@ -301,23 +315,19 @@ export function ModelConnectionSettings(props: {
       apiKey: "",
       endpoint: target?.endpoint ?? "",
     });
-    setSavedNotice(false);
     setFresh(true);
     setNeedsFreshAuth(false);
-    setActionError("");
+    action.reset();
   }
 
   async function saveConnection(event: SubmitEvent) {
     event.preventDefault();
     const current = draft();
     if (disabled() || !current) return;
-    setActionError("");
     setNeedsFreshAuth(false);
-    setSaving(true);
-    syncBusy(true, probing());
-    try {
-      await serverCall(
-        saveModelConnection({
+    const result = await action.run(
+      async () => {
+        await saveModelConnection({
           data: [
             {
               commandID: crypto.randomUUID(),
@@ -328,27 +338,22 @@ export function ModelConnectionSettings(props: {
               apiKey: current.apiKey,
             },
           ],
-        }),
-      );
-      if (disposed) return;
-      await connectionsQuery.reload();
-      if (disposed) return;
-      setDraft(null);
-      setSavedNotice(true);
-    } catch (cause) {
-      if (disposed) return;
-      if (isFreshAuthRequiredError(cause)) {
-        setFresh(false);
-        setNeedsFreshAuth(true);
-        setReauthKey((value) => value + 1);
-      }
-      setActionError(formatConnectionSaveError(cause));
-    } finally {
-      if (!disposed) {
-        setSaving(false);
-        syncBusy(false, probing());
-      }
-    }
+        });
+        if (!action.disposed()) await connectionsQuery.reload();
+      },
+      {
+        notice: "saved",
+        onError(cause) {
+          if (isFreshAuthRequiredError(cause)) {
+            setFresh(false);
+            setNeedsFreshAuth(true);
+            setReauthKey((value) => value + 1);
+          }
+          action.setError(formatConnectionSaveError(cause));
+        },
+      },
+    );
+    if (result.ok && !action.disposed()) setDraft(null);
   }
 
   async function ensureConnection(
@@ -366,13 +371,12 @@ export function ModelConnectionSettings(props: {
     const version =
       data()?.connections.find((entry) => entry.connectionID === deployment.connectionID)
         ?.version ?? 0;
-    const adopted = await serverCall(
-      adoptDeploymentModelConnection({
-        signal,
-        data: [{ commandID: crypto.randomUUID(), role: deployment.role, version }],
-      }),
-    );
-    if (!disposed) connectionsQuery.mutate(upsertCatalogueConnection(untrack(data), adopted));
+    const adopted = await adoptDeploymentModelConnection({
+      signal,
+      data: [{ commandID: crypto.randomUUID(), role: deployment.role, version }],
+    });
+    if (!action.disposed())
+      connectionsQuery.mutate(upsertCatalogueConnection(untrack(data), adopted));
     return adopted;
   }
 
@@ -382,48 +386,40 @@ export function ModelConnectionSettings(props: {
   ): Promise<ModelProbeResult | undefined> {
     const settings = props.settings;
     if (disabled() || !settings) return undefined;
-    setActionError("");
+    action.clearError();
     const abort = new AbortController();
-    const activeProbe = { role, abort };
-    setProbing(activeProbe);
-    syncBusy(saving(), activeProbe);
+    setProbing({ role, abort });
     try {
       const selected = await ensureConnection(selection.connectionID, abort.signal);
-      const result = await serverCall(
-        selectModelRole({
-          signal: abort.signal,
-          data: [
-            {
-              commandID: crypto.randomUUID(),
-              settingsVersion: settings.version,
-              connectionID: selected.connectionID,
-              version: selected.version,
-              role,
-              modelId: selection.modelId,
-              confirmInference: true as const,
-              ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
-            },
-          ],
-        }),
-      );
-      if (!disposed) {
+      const result = await selectModelRole({
+        signal: abort.signal,
+        data: [
+          {
+            commandID: crypto.randomUUID(),
+            settingsVersion: settings.version,
+            connectionID: selected.connectionID,
+            version: selected.version,
+            role,
+            modelId: selection.modelId,
+            confirmInference: true as const,
+            ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
+          },
+        ],
+      });
+      if (!action.disposed()) {
         await Promise.all([connectionsQuery.reload(), props.onChange()]);
         return result;
       }
     } catch (cause) {
-      if (!disposed)
-        setActionError(
-          abort.signal.aborted
-            ? t("settingsCore.modelsCheckStoppedError")
-            : cause instanceof Error
-              ? plainErrorMessage(cause.message)
-              : t("settingsCore.modelsCheckFailed"),
-        );
+      action.setError(
+        abort.signal.aborted
+          ? t("settingsCore.modelsCheckStoppedError")
+          : cause instanceof Error
+            ? plainErrorMessage(cause.message)
+            : t("settingsCore.modelsCheckFailed"),
+      );
     } finally {
-      if (!disposed) {
-        setProbing(null);
-        syncBusy(saving(), null);
-      }
+      if (!action.disposed()) setProbing(null);
     }
     return undefined;
   }
@@ -476,8 +472,8 @@ export function ModelConnectionSettings(props: {
               active={props.active !== false}
               data={current().data}
               draft={draft()}
-              saving={saving()}
-              savedNotice={savedNotice()}
+              saving={action.busy()}
+              savedNotice={Boolean(action.notice())}
               fresh={fresh()}
               reauthKey={reauthKey()}
               saveError={draft() ? error() : ""}
@@ -486,13 +482,13 @@ export function ModelConnectionSettings(props: {
                 setFresh(nextFresh);
                 if (nextFresh && needsFreshAuth()) {
                   setNeedsFreshAuth(false);
-                  setActionError("");
+                  action.clearError();
                 }
               }}
               onAdd={() => beginEdit()}
               onEdit={beginEdit}
               onCancel={() => {
-                setActionError("");
+                action.clearError();
                 setNeedsFreshAuth(false);
                 setDraft(null);
               }}
@@ -502,24 +498,16 @@ export function ModelConnectionSettings(props: {
           </>
         )}
       </Show>
-      <Show when={error() && !draft() && (props.settings || !props.settingsError)}>
-        <div class="model-settings-error mt-4 text-sm text-danger">
-          <p role="alert">{error()}</p>
-          <button
-            type="button"
-            class="quiet-button"
-            disabled={disabled()}
-            onClick={() => {
-              setActionError("");
-              void Promise.all([connectionsQuery.reload(), props.onChange()]).then(() => {
-                if (!disposed && !connectionsQuery.error()) setResetDrafts((v) => v + 1);
-              });
-            }}
-          >
-            {t("settingsCore.reloadSettings")}
-          </button>
-        </div>
-      </Show>
+      <ModelSettingsErrorBanner
+        error={error() && !draft() && (props.settings || !props.settingsError) ? error() : ""}
+        disabled={disabled()}
+        onReload={() => {
+          action.clearError();
+          void Promise.all([connectionsQuery.reload(), props.onChange()]).then(() => {
+            if (!action.disposed() && !connectionsQuery.error()) setResetDrafts((v) => v + 1);
+          });
+        }}
+      />
     </section>
   );
 }

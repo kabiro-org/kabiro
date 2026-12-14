@@ -59,57 +59,10 @@ export function createForgeAccessReconciliation(options: {
     });
   }
 
-  async function verifyForgePermissions(
-    userID: string,
-    expectedGrants: ReadonlyArray<{ id: string; grant: boolean }>,
-  ) {
-    const db = database.db;
-    const [[access], memberships] = await Promise.all([
-      db
-        .select({
-          disabledAt: accountAccess.disabledAt,
-          directoryDisabledAt: accountAccess.directoryDisabledAt,
-          administratorSince: accountAccess.administratorSince,
-        })
-        .from(accountAccess)
-        .where(eq(accountAccess.userId, userID)),
-      db
-        .select({ projectId: projectMembership.projectId, role: projectMembership.role })
-        .from(projectMembership)
-        .where(eq(projectMembership.userId, userID)),
-    ]);
-    const active = Boolean(access && !access.disabledAt && !access.directoryDisabledAt);
-    const isAdmin = Boolean(access?.administratorSince);
-    const developerProjects = new Set(
-      memberships.filter((row) => row.role === "developer").map((row) => row.projectId),
-    );
-    const currentAllowed = active && (isAdmin || developerProjects.size > 0);
-    return (
-      currentAllowed &&
-      expectedGrants.every(
-        (project) => (isAdmin || developerProjects.has(project.id)) === project.grant,
-      )
-    );
-  }
-
-  function assertValidGrantRepository(repositoryURL: string, slug: string) {
-    const repository = new URL(repositoryURL);
-    if (
-      repository.username ||
-      repository.password ||
-      repository.search ||
-      repository.hash ||
-      !origins.has(repository.origin) ||
-      repository.pathname.replace(/\.git$/, "") !== `/${owner}/${slug}`
-    )
-      throw new Error("Kabiro Project repository differs from its recorded forge identity");
-  }
-
   async function reconcileProjectGrant(
     userID: string,
     project: { id: string; slug: string; repositoryURL: string; branch: string; grant: boolean },
   ) {
-    if (project.grant) assertValidGrantRepository(project.repositoryURL, project.slug);
     if (project.grant) await protectMain(project.id, project.slug, project.branch);
     await forge.repositoryGrant(owner, project.slug, userID, project.grant);
   }
@@ -235,9 +188,6 @@ export function createForgeAccessReconciliation(options: {
           await reconcileProjectGrant(userID, project);
         }
         if (!person.allowed) return;
-        if (!(await verifyForgePermissions(userID, projects))) {
-          throw new Error("Forge permissions changed during reconciliation");
-        }
         await forge.ensureAccount({
           userID,
           sourceID: connection.sourceID,

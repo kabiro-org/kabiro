@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createSignal, flush, onSettled, Show, untrack } from "solid-js";
 import { type knowledgeIcons, withoutRepeatedTitle } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
@@ -7,6 +7,7 @@ import {
   WorkspaceNavigationToggle,
 } from "../../app/ui/workspace-navigation";
 import { plainErrorMessage } from "../../shared/command-error";
+import { createAutosaveTimer, removeLocalDraft } from "../local-draft";
 import type {
   KnowledgeGeneration,
   KnowledgePage,
@@ -120,7 +121,7 @@ export function KnowledgeWorkspace(props: {
   const [saveError, setSaveError] = createSignal("");
   const [linkNotice, setLinkNotice] = createSignal("");
   let pageMenu: HTMLDivElement | undefined;
-  let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
+  const autosave = createAutosaveTimer(750, () => save());
   const submissions = new Map<string, KnowledgeSubmission>();
   const [historyState, setHistoryState] = createSignal<HistoryDrawerState>({ kind: "closed" });
   const historyOpen = () => historyState().kind !== "closed";
@@ -163,7 +164,7 @@ export function KnowledgeWorkspace(props: {
     };
     const history = historyRequest;
     submissions.set(key, submission);
-    clearTimeout(autosaveTimer);
+    autosave.cancel();
     setHistoryState((prev) =>
       prev.kind === "ready" ? { ...prev, restoring: true, restoreError: "" } : prev,
     );
@@ -228,16 +229,15 @@ export function KnowledgeWorkspace(props: {
     try {
       await props.onHistory(page.id);
       if (historyRequest === request) {
-        onSettled(() => {
-          if (historyRequest === request) {
-            setHistoryState({
-              kind: "ready",
-              revisionID: props.revisions[0]?.id,
-              restoring: Boolean(draftKey && submissions.get(draftKey)?.kind === "restore"),
-              restoreError: "",
-            });
-          }
-        });
+        flush();
+        if (historyRequest === request) {
+          setHistoryState({
+            kind: "ready",
+            revisionID: props.revisions[0]?.id,
+            restoring: Boolean(draftKey && submissions.get(draftKey)?.kind === "restore"),
+            restoreError: "",
+          });
+        }
       }
     } catch {
       if (historyRequest === request) {
@@ -262,16 +262,12 @@ export function KnowledgeWorkspace(props: {
       }
     } else {
       draftStore.delete(key);
-      try {
-        localStorage.removeItem(`wiki-draft:${key}`);
-      } catch {
-        /* Saved content is authoritative. */
-      }
+      removeLocalDraft(`wiki-draft:${key}`);
     }
   }
 
-  onCleanup(() => {
-    clearTimeout(autosaveTimer);
+  onSettled(() => () => {
+    autosave.cancel();
     retainDraft();
   });
 
@@ -298,7 +294,7 @@ export function KnowledgeWorkspace(props: {
     }),
     ({ key, incoming }) => {
       if (key !== draftKey) {
-        clearTimeout(autosaveTimer);
+        autosave.cancel();
         retainDraft();
         closeHistory();
         draftKey = key;
@@ -348,7 +344,7 @@ export function KnowledgeWorkspace(props: {
   );
 
   function scheduleSave(current = untrack(draft)) {
-    clearTimeout(autosaveTimer);
+    autosave.cancel();
     if (
       !current ||
       current.conflict ||
@@ -357,7 +353,7 @@ export function KnowledgeWorkspace(props: {
       !current.body.trim()
     )
       return;
-    autosaveTimer = setTimeout(() => void save(), 750);
+    autosave.schedule();
   }
 
   function keepDraft() {

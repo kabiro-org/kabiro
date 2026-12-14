@@ -114,7 +114,7 @@ export function ChoiceSelect(props: {
           {selectedLabel()}
         </span>
         <span
-          class="inline-grid size-3.5 flex-none place-items-center text-ink-muted transition-transform duration-150 ease-spring group-aria-expanded/select:rotate-180 [&_svg]:size-3.5 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:[stroke-width:1.8] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]"
+          class="inline-grid size-3.5 flex-none place-items-center text-ink-muted transition-transform duration-150 ease-spring group-aria-expanded/select:rotate-180 [&_svg]:size-3.5"
           aria-hidden="true"
         >
           <Icon name="chevron" />
@@ -137,7 +137,7 @@ export function ChoiceSelect(props: {
               </span>
               <Show when={props.value === option().value}>
                 <span
-                  class="inline-grid size-3.5 flex-none place-items-center text-river-deep [&_svg]:size-3.5 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:[stroke-width:2] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]"
+                  class="inline-grid size-3.5 flex-none place-items-center text-river-deep [&_svg]:size-3.5"
                   aria-hidden="true"
                 >
                   <Icon name="check" />

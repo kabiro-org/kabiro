@@ -247,9 +247,9 @@ async function seedStagingPromotion(
       VALUES(${reviewID},${verificationID},${f.changeID},${opts.commitSha},${opts.baseSha},${f.userID},${reviewState},${reviewState === "passed" ? '{"verdict":"passed"}' : null}::jsonb,CASE WHEN ${reviewState === "passed"} THEN now() ELSE NULL END)`;
   const now = new Date().toISOString();
   await sql`UPDATE kabiro.change SET
-    delivery_approvals = delivery_approvals || ${JSON.stringify([{ id: approvalID, verificationId: verificationID, commitSha: opts.commitSha, approvedBy: f.userID, approvedAt: now, candidateReviewId: reviewState === "missing" ? null : reviewID }])}::jsonb,
+    delivery_approval = ${JSON.stringify({ id: approvalID, verificationId: verificationID, commitSha: opts.commitSha, approvedBy: f.userID, approvedAt: now, candidateReviewId: reviewState === "missing" ? null : reviewID })}::jsonb,
     meta = meta || jsonb_build_object('merge',jsonb_build_object('id',${uid()}::text,'state','succeeded','approvalId',${approvalID}::text,'commitSha',${opts.commitSha}::text,'baseSha',${opts.baseSha}::text,'pullRequestNumber',${pr}::int,'mergeSha',${opts.commitSha}::text,'error',NULL::text,'createdBy',${f.userID}::text,'createdAt',now()::text,'updatedAt',now()::text,'completedAt',now()::text)),
-    staging_promotions = staging_promotions || ${JSON.stringify([{ id: promotionID, ordinal: 1, commitSha: opts.commitSha, previousRuntimeAttemptId: opts.previousAttemptID, replacementRuntimeAttemptId: null, supersedesId: null, retryCommandId: null, state: "pending", lastError: null, activeKey: `delivery.promotion:${f.projectID}`, idempotencyKey: `delivery.promotion:${f.changeID}:1`, createdBy: f.userID, requestedAt: now, updatedAt: now, completedAt: null }])}::jsonb
+    staging_promotion = ${JSON.stringify({ id: promotionID, ordinal: 1, commitSha: opts.commitSha, previousRuntimeAttemptId: opts.previousAttemptID, replacementRuntimeAttemptId: null, supersedesId: null, retryCommandId: null, state: "pending", lastError: null, activeKey: `delivery.promotion:${f.projectID}`, idempotencyKey: `delivery.promotion:${f.changeID}:1`, createdBy: f.userID, requestedAt: now, updatedAt: now, completedAt: null })}::jsonb
     WHERE id=${f.changeID}`;
   return promotionID;
 }

@@ -16,12 +16,18 @@ import {
   findLifecycleTimerSprawlViolations,
   findMissingMetaJsonbCheckViolations,
   findMissingStaleCacheKeyViolations,
+  findNullRouteComponentViolations,
   findObjectKeyedShowViolations,
+  findOneShotSolidEffectViolations,
   findOrphanedGoEnvSkipViolations,
   findOversizedClassAttributeViolations,
   findRawServerCallReadInEffectViolations,
+  findRawServerEndpointFetchViolations,
+  findServerFunctionValidatorViolations,
   findSignalPropBagViolations,
   findSolidErroredAccessorViolations,
+  findSolidLegacyApiViolations,
+  findSolidPropsDestructuringViolations,
   findSuppressionViolations,
   findTestContractViolations,
   findUnboundedFormDataViolations,
@@ -55,12 +61,18 @@ export {
   findLifecycleTimerSprawlViolations,
   findMissingMetaJsonbCheckViolations,
   findMissingStaleCacheKeyViolations,
+  findNullRouteComponentViolations,
   findObjectKeyedShowViolations,
+  findOneShotSolidEffectViolations,
   findOrphanedGoEnvSkipViolations,
   findOversizedClassAttributeViolations,
   findRawServerCallReadInEffectViolations,
+  findRawServerEndpointFetchViolations,
+  findServerFunctionValidatorViolations,
   findSignalPropBagViolations,
   findSolidErroredAccessorViolations,
+  findSolidLegacyApiViolations,
+  findSolidPropsDestructuringViolations,
   findSuppressionViolations,
   findTestContractViolations,
   findUnboundedFormDataViolations,
@@ -122,8 +134,8 @@ async function checkStaleLanesEntries(violations: string[]) {
 async function checkUnitTestContracts(violations: string[]) {
   let scanned = 0;
   for (const pattern of [
-    "apps/**/*.test.ts",
-    "packages/**/*.test.ts",
+    "apps/**/*.test.{ts,tsx}",
+    "packages/**/*.test.{ts,tsx}",
     "scripts/**/*.test.ts",
     "test/support/**/*.test.ts",
   ]) {
@@ -262,6 +274,57 @@ async function checkControlsCSSSingleImport(violations: string[]) {
   }
 }
 
+function runSolidStartAstRules(
+  file: string,
+  source: string,
+  syntax: () => ts.SourceFile,
+  violations: string[],
+) {
+  violations.push(...findSolidErroredAccessorViolations(file, source, syntax));
+  violations.push(...findOneShotSolidEffectViolations(file, source, syntax));
+  violations.push(...findUnmemoizedSolidEffectViolations(file, source, syntax));
+  violations.push(...findSolidLegacyApiViolations(file, source, syntax));
+  violations.push(...findSolidPropsDestructuringViolations(file, source, syntax));
+  violations.push(...findObjectKeyedShowViolations(file, source, syntax));
+  violations.push(...findRawServerCallReadInEffectViolations(file, source, syntax));
+  violations.push(...findRawServerEndpointFetchViolations(file, source, syntax));
+  if (
+    file.startsWith("apps/kabiro/src/platform/server-functions/") ||
+    file.startsWith("templates/starter-app/src/server-functions/")
+  ) {
+    violations.push(...findServerFunctionValidatorViolations(file, source, syntax));
+  }
+  if (
+    file.startsWith("apps/kabiro/src/routes/") ||
+    file.startsWith("templates/starter-app/src/routes/")
+  ) {
+    violations.push(...findNullRouteComponentViolations(file, source, syntax));
+  }
+}
+
+async function checkStarterSolidStartHygiene(violations: string[]) {
+  let scanned = 0;
+  for await (const file of new Bun.Glob("templates/starter-app/src/**/*.{ts,tsx}").scan({
+    cwd: root,
+  })) {
+    if (
+      /\.(?:test|spec)\.[cm]?tsx?$/.test(file) ||
+      file.endsWith(".generated.ts") ||
+      file.endsWith("routeTree.gen.ts")
+    ) {
+      continue;
+    }
+    scanned += 1;
+    const source = await readFile(resolve(root, file), "utf8");
+    let parsed: ts.SourceFile | undefined;
+    const syntax = () => (parsed ??= parseTypeScriptSource(file, source));
+    runSolidStartAstRules(file, source, syntax, violations);
+  }
+  if (scanned === 0) {
+    violations.push("starter Solid 2.0 + TanStack Start hygiene check scanned 0 files");
+  }
+}
+
 async function checkTSProductHygiene(violations: string[]) {
   const browserIntervals = new Set<string>();
   const declaredTransitions: Array<{ file: string; name: string }> = [];
@@ -307,11 +370,8 @@ async function checkTSProductHygiene(violations: string[]) {
       if (file.startsWith("apps/kabiro/src/")) {
         violations.push(...findBeforeSendDbTransactionViolations(file, source, syntax));
         violations.push(...findBlobStoreInTransactionViolations(file, source, syntax));
-        violations.push(...findSolidErroredAccessorViolations(file, source, syntax));
-        violations.push(...findUnmemoizedSolidEffectViolations(file, source, syntax));
+        runSolidStartAstRules(file, source, syntax, violations);
         violations.push(...findMissingStaleCacheKeyViolations(file, source, syntax));
-        violations.push(...findObjectKeyedShowViolations(file, source, syntax));
-        violations.push(...findRawServerCallReadInEffectViolations(file, source, syntax));
         violations.push(...findUnboundedFormDataViolations(file, source));
         violations.push(...findUnsafeTokenCompareViolations(file, source));
         violations.push(...findOversizedClassAttributeViolations(file, source, syntax));
@@ -572,13 +632,13 @@ async function checkAppRootBoundary(violations: string[]) {
   }
 }
 
-const MAX_NATIVE_SQL_LINES = 40;
+const MAX_NATIVE_SQL_LINES = 31;
 const MAX_PG_TRIGGERS = 1;
-const MAX_TINY_PROD_FILES = 37;
+const MAX_TINY_PROD_FILES = 34;
 const MAX_FEATURE_DIR_FILES = 44;
-const MAX_TEST_FIXTURE_FILES = 26;
-const MAX_INTEGRATION_TEST_FILES = 80;
-const MAX_UNIT_TEST_FILES = 85;
+const MAX_TEST_FIXTURE_FILES = 25;
+const MAX_INTEGRATION_TEST_FILES = 79;
+const MAX_UNIT_TEST_FILES = 83;
 
 async function checkFileTreeHygiene(violations: string[]) {
   let tinyProdFiles = 0;
@@ -699,6 +759,7 @@ async function checkHygiene() {
     checkCSSTokenLiveness(violations),
     checkControlsCSSSingleImport(violations),
     checkTSProductHygiene(violations),
+    checkStarterSolidStartHygiene(violations),
     checkGoHygiene(violations),
     checkTestAndSpecBoundaries(violations),
     checkBiomeComplexityRatchet(violations),

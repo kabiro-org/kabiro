@@ -2,11 +2,10 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
-
-type ProviderGroupId = "google" | "openai" | "anthropic" | "deepseek" | "custom";
+import { detectModelProvider, type ModelProviderGroup } from "../models/inference-contracts";
 
 type ProviderGroupMeta = {
-  id: ProviderGroupId;
+  id: ModelProviderGroup;
   label: string;
   envHints: readonly string[];
 };
@@ -28,20 +27,7 @@ const PROVIDER_GROUPS: readonly ProviderGroupMeta[] = [
   { id: "custom", label: "Other", envHints: [] },
 ];
 
-function detectModelProvider(modelId: string): ProviderGroupId {
-  const lower = modelId.toLowerCase();
-  if (lower.startsWith("google/") || lower.startsWith("gemini") || lower.startsWith("gemma")) {
-    return "google";
-  }
-  if (lower.startsWith("anthropic/") || lower.startsWith("claude")) return "anthropic";
-  if (lower.startsWith("deepseek")) return "deepseek";
-  if (lower.startsWith("openai/") || lower.startsWith("gpt-") || /^o[134](?:-|$)/.test(lower)) {
-    return "openai";
-  }
-  return "custom";
-}
-
-function providerLabel(id: ProviderGroupId): string {
+function providerLabel(id: ModelProviderGroup): string {
   return PROVIDER_GROUPS.find((g) => g.id === id)?.label ?? "Model";
 }
 
@@ -85,7 +71,7 @@ export function ModelCombobox(props: ModelComboboxProps) {
       seen.add(m);
       all.push(m);
     }
-    const buckets = new Map<ProviderGroupId, string[]>();
+    const buckets = new Map<ModelProviderGroup, string[]>();
     for (const m of all) {
       if (
         q &&

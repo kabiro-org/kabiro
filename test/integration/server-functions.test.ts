@@ -53,8 +53,8 @@ test(
         await chooseSettingsPage(page, "Usage & limits", "AI & Agents");
         const usage = page.getByRole("region", { name: "Usage & limits", exact: true });
         await usage.getByRole("button", { name: "Custom", exact: true }).first().click();
-        await browserExpect(usage.getByLabel("Monthly Coding allowance")).toHaveValue("");
-        await usage.getByLabel("Monthly Coding allowance").fill("7");
+        await browserExpect(usage.getByLabel("Monthly spending cap")).toHaveValue("");
+        await usage.getByLabel("Monthly spending cap").fill("7");
         const saveRequest = page.waitForRequest((request) =>
           kabiroFunctionMatches(request.url(), "saveUsage"),
         );
@@ -80,7 +80,7 @@ test(
         const readPolicy = async () =>
           (
             await database.client<Array<{ version: number; amount: number }>>`
-            SELECT (payload->>'version')::int AS version,(payload->'policy'->>'codingUSD')::int AS amount
+            SELECT (payload->>'version')::int AS version,(payload->'policy'->>'spendingUSD')::int AS amount
             FROM kabiro.installation_setting WHERE key='execution_policy'`
           )[0];
 
@@ -116,7 +116,7 @@ test(
         await page.screenshot({ path: `${directory}/usage-narrow.png`, fullPage: true });
 
         await database.client`UPDATE auth.session SET authenticated_at=now()-interval '1 day'`;
-        await usage.getByLabel("Monthly Coding allowance").fill("8");
+        await usage.getByLabel("Monthly spending cap").fill("8");
         await usage.getByRole("button", { name: "Save changes", exact: true }).first().click();
         await browserExpect(usage.getByRole("alert")).toContainText("Sign in again");
         expect((await readPolicy())?.version).toBe(1);

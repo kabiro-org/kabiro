@@ -61,3 +61,12 @@ export type RuntimeDockTarget = {
 };
 
 export const attemptsResponseSchema = z.object({ attempts: z.array(runtimeAttemptSchema) });
+
+export const isRuntimeStartingState = (state: string | null | undefined) =>
+  state === "create-intended" || state === "starting";
+
+export const isRuntimeAsleepState = (state: string | null | undefined) =>
+  state === "pausing" || state === "paused" || state === "resuming";
+
+export const isRuntimePreparingState = (state: string | null | undefined) =>
+  isRuntimeStartingState(state) || state === "resuming";

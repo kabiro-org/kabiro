@@ -15,10 +15,10 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { TicketState } from "#domain/ticket";
 import { authUser } from "./auth";
 import { agentTurn } from "./coding";
 import { conversationEntry } from "./conversations";
-import type { TicketState } from "./enums";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
@@ -206,10 +206,7 @@ export const ticket = kabiroSchema.table(
       .default({})
       .notNull(),
     followUpSource: jsonb("follow_up_source").$type<TicketFollowUpSource | null>(),
-    responsibilityEvents: jsonb("responsibility_events")
-      .$type<TicketResponsibilityEvent[]>()
-      .default([])
-      .notNull(),
+    responsibilityEvent: jsonb("responsibility_event").$type<TicketResponsibilityEvent | null>(),
   },
   (table): PgTableExtraConfigValue[] => [
     index("ticket_epic_idx").using(

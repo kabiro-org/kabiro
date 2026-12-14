@@ -85,7 +85,7 @@ function ActivityCollapsibleCard(props: {
       onOpenChange={(open) => props.onActivityToggle?.(open)}
     >
       <CollapsibleTrigger
-        class={`agent-activity-heading grid w-full grid-cols-[12px_minmax(0,1fr)_auto] items-center gap-1.5 min-h-6 max-[760px]:min-h-10 pointer-coarse:min-h-10 py-0.5 px-1.5 rounded-xs cursor-pointer leading-[1.25] hover:bg-card-hover/60 [&>svg]:size-3 [&>svg]:fill-none [&>svg]:stroke-current [&>svg]:[stroke-width:1.6] [&>svg]:text-ink-faint [&>svg]:-rotate-90 group-data-[open]/activity:[&>svg]:rotate-0 focus-visible:outline-2 focus-visible:outline-river-deep focus-visible:outline-offset-1 ${
+        class={`agent-activity-heading grid w-full grid-cols-[12px_minmax(0,1fr)_auto] items-center gap-1.5 min-h-6 max-[760px]:min-h-10 pointer-coarse:min-h-10 py-0.5 px-1.5 rounded-xs cursor-pointer leading-[1.25] hover:bg-card-hover/60 [&>svg]:size-3 [&>svg]:text-ink-faint [&>svg]:-rotate-90 group-data-[open]/activity:[&>svg]:rotate-0 focus-visible:outline-2 focus-visible:outline-river-deep focus-visible:outline-offset-1 ${
           status() === "error" ? "bg-danger-surface" : ""
         }`}
       >
@@ -151,6 +151,23 @@ function ActivityCollapsibleCard(props: {
   );
 }
 
+function MessageBubbleBody(props: {
+  bodyClass: string;
+  text: string;
+  truncated?: boolean | undefined;
+  clock: string;
+}) {
+  return (
+    <>
+      <div class={props.bodyClass} innerHTML={markdownHTML(props.text)} />
+      <Show when={props.truncated}>
+        <p class={ACTIVITY_NOTE_CLASS}>{t("common.chatShortenedMessagePreview")}</p>
+      </Show>
+      <Show when={props.clock}>{(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}</Show>
+    </>
+  );
+}
+
 export function ChangeAgentMessage(props: {
   message: AgentMessage;
   stopped?: boolean;
@@ -181,25 +198,21 @@ export function ChangeAgentMessage(props: {
           <Show
             when={props.message.role === "user"}
             fallback={
-              <>
-                <div class={MARKDOWN_BODY_CLASS} innerHTML={markdownHTML(props.message.text)} />
-                <Show when={props.message.truncated}>
-                  <p class={ACTIVITY_NOTE_CLASS}>{t("common.chatShortenedMessagePreview")}</p>
-                </Show>
-                <Show when={props.message.role !== "tool" && clock()}>
-                  {(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}
-                </Show>
-              </>
+              <MessageBubbleBody
+                bodyClass={MARKDOWN_BODY_CLASS}
+                text={props.message.text}
+                truncated={props.message.truncated}
+                clock={props.message.role !== "tool" ? clock() : ""}
+              />
             }
           >
             <div class={USER_BUBBLE_SURFACE}>
-              <div class={USER_MARKDOWN_BODY_CLASS} innerHTML={markdownHTML(props.message.text)} />
-              <Show when={props.message.truncated}>
-                <p class={ACTIVITY_NOTE_CLASS}>{t("common.chatShortenedMessagePreview")}</p>
-              </Show>
-              <Show when={clock()}>
-                {(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}
-              </Show>
+              <MessageBubbleBody
+                bodyClass={USER_MARKDOWN_BODY_CLASS}
+                text={props.message.text}
+                truncated={props.message.truncated}
+                clock={clock()}
+              />
             </div>
           </Show>
           <Show when={props.message.role !== "tool"}>
@@ -264,7 +277,7 @@ export function ChangeAgentActivityGroup(props: {
       <Show when={props.messages.length > 1}>
         <button
           type="button"
-          class="activity-group-toggle grid grid-cols-[12px_minmax(0,1fr)_auto] items-center gap-1.5 w-full min-h-6 max-[760px]:min-h-10 pointer-coarse:min-h-10 py-0.5 px-1.5 border-0 rounded-xs text-ink-faint bg-transparent text-left font-[inherit] text-[11.5px] cursor-pointer transition-[background-color,color] duration-[var(--duration-fast)] ease-standard hover:bg-card-hover/60 hover:text-ink-muted focus-visible:outline-2 focus-visible:outline-river-deep focus-visible:outline-offset-1 [&>svg]:flex-none [&>svg]:size-3 [&>svg]:fill-none [&>svg]:stroke-current [&>svg]:[stroke-width:1.6] [&>svg]:-rotate-90 aria-expanded:[&>svg]:rotate-0"
+          class="activity-group-toggle grid grid-cols-[12px_minmax(0,1fr)_auto] items-center gap-1.5 w-full min-h-6 max-[760px]:min-h-10 pointer-coarse:min-h-10 py-0.5 px-1.5 border-0 rounded-xs text-ink-faint bg-transparent text-left font-[inherit] text-[11.5px] cursor-pointer transition-[background-color,color] duration-[var(--duration-fast)] ease-standard hover:bg-card-hover/60 hover:text-ink-muted focus-visible:outline-2 focus-visible:outline-river-deep focus-visible:outline-offset-1 [&>svg]:flex-none [&>svg]:size-3 [&>svg]:-rotate-90 aria-expanded:[&>svg]:rotate-0"
           aria-expanded={expanded() ? "true" : "false"}
           aria-controls={contentID()}
           onClick={() => setExpanded((value) => !value)}

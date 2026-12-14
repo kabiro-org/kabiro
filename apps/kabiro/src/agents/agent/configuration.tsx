@@ -6,7 +6,6 @@ import { t } from "../../app/i18n/client";
 import { createLiveQuery } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { getProjectModels, getSkillLibrary } from "../../platform/server-functions/agents";
-import { serverCall } from "../../platform/server-functions/result";
 
 function resolveTurnNotice(
   turn: Pick<TurnObservation, "id" | "state" | "summary">,
@@ -42,7 +41,7 @@ export function AgentBlockers(props: {
     scope: activeProjectID,
     readSource: () => null,
     fetch: (projectID, signal) =>
-      serverCall(getProjectModels({ data: [projectID], ...(signal ? { signal } : {}) })),
+      getProjectModels({ data: [projectID], ...(signal ? { signal } : {}) }),
     fallbackError: t("workspace.agentConfigCheckError"),
     staleCacheKey: (projectID) => `models:project:${projectID}`,
   });
@@ -51,7 +50,7 @@ export function AgentBlockers(props: {
     scope: activeProjectID,
     readSource: () => null,
     fetch: (projectID, signal) =>
-      serverCall(getSkillLibrary({ data: [projectID], ...(signal ? { signal } : {}) })),
+      getSkillLibrary({ data: [projectID], ...(signal ? { signal } : {}) }),
     fallbackError: t("workspace.agentConfigCheckError"),
     staleCacheKey: (projectID) => `skills:library:${projectID}`,
   });

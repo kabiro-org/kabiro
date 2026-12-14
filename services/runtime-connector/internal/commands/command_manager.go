@@ -19,41 +19,12 @@ import (
 const commandOutputBytes = 32 << 10
 const maxConcurrentCommands = 8
 
-type commandTail struct {
-	data  []byte
-	total uint64
-}
-
-func (tail *commandTail) append(data []byte) {
-	tail.total += uint64(len(data))
-	if len(data) >= commandOutputBytes {
-		tail.data = append(tail.data[:0], data[len(data)-commandOutputBytes:]...)
-		return
-	}
-	tail.data = append(tail.data, data...)
-	if len(tail.data) > commandOutputBytes {
-		tail.data = append([]byte(nil), tail.data[len(tail.data)-commandOutputBytes:]...)
-	}
-}
-
-func (tail *commandTail) read(cursor uint64) ([]byte, uint64, bool) {
-	start := tail.total - uint64(len(tail.data))
-	lost := cursor < start
-	if cursor < start {
-		cursor = start
-	}
-	if cursor > tail.total {
-		cursor = tail.total
-	}
-	return append([]byte(nil), tail.data[cursor-start:]...), cursor, lost
-}
-
 type workspaceCommand struct {
 	view       protocol.CommandView
 	definition string
 	process    *exec.Cmd
-	stdout     commandTail
-	stderr     commandTail
+	stdout     procutil.TailBuffer
+	stderr     procutil.TailBuffer
 	done       chan struct{}
 	cancelled  bool
 }
@@ -165,9 +136,9 @@ type commandOutputWriter struct {
 func (writer commandOutputWriter) Write(data []byte) (int, error) {
 	writer.manager.mutex.Lock()
 	if writer.stderr {
-		writer.command.stderr.append(data)
+		writer.command.stderr.Append(data, commandOutputBytes)
 	} else {
-		writer.command.stdout.append(data)
+		writer.command.stdout.Append(data, commandOutputBytes)
 	}
 	writer.manager.mutex.Unlock()
 	return len(data), nil
@@ -176,9 +147,8 @@ func (writer commandOutputWriter) Write(data []byte) (int, error) {
 func (manager *Manager) snapshot(command *workspaceCommand, cursor protocol.CommandRead) protocol.CommandView {
 	view := command.view
 	var lostOut, lostErr bool
-	view.Stdout, view.StdoutFrom, lostOut = command.stdout.read(cursor.Stdout)
-	view.Stderr, view.StderrFrom, lostErr = command.stderr.read(cursor.Stderr)
-	view.StdoutNext, view.StderrNext = command.stdout.total, command.stderr.total
+	view.Stdout, view.StdoutFrom, view.StdoutNext, lostOut = command.stdout.Read(cursor.Stdout, 0)
+	view.Stderr, view.StderrFrom, view.StderrNext, lostErr = command.stderr.Read(cursor.Stderr, 0)
 	view.OutputLost = lostOut || lostErr
 	if view.ExitCode != nil {
 		code := *view.ExitCode
@@ -212,7 +182,7 @@ func (manager *Manager) wait(command *workspaceCommand, process *exec.Cmd) {
 	if len(manager.completed) > 128 {
 		oldest := manager.commands[manager.completed[len(manager.completed)-129]]
 		if oldest != nil {
-			oldest.stdout.data, oldest.stderr.data = nil, nil
+			oldest.stdout.Data, oldest.stderr.Data = nil, nil
 		}
 	}
 	if len(manager.completed) > 512 {

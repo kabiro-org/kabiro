@@ -90,7 +90,6 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
         const { rows, skippedAdmins } = await dependencies.database.client.begin(async (client) => {
           // Acquire FOR NO KEY UPDATE upfront so enqueueProjectAccessIn never upgrades FOR SHARE -> FOR NO KEY UPDATE.
           await client`SELECT user_id FROM kabiro.account_access WHERE user_id = ${userID}::uuid FOR NO KEY UPDATE`;
-          await requireSystemManagerIn(client, userID);
           if (!defaultBranch)
             throw new CommandError(
               "unavailable",

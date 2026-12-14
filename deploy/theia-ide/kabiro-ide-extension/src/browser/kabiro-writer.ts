@@ -10,7 +10,6 @@ import {
 } from "./kabiro-write-context";
 
 const STATUS_BAR_ID = "kabiro-writing";
-const POLL_INTERVAL_MS = 60_000;
 
 function observeKabiroRuntimeUse(target: Document, use: () => void | Promise<void>) {
   const listener = (event: Event) => {
@@ -41,12 +40,12 @@ function parseWriterStatus(
   return { state: value.state, canWrite: value.canWrite };
 }
 
-function isRefreshWriterMessage(value: unknown): boolean {
+function isRefreshMessage(value: unknown): boolean {
   return (
     typeof value === "object" &&
     value !== null &&
     "type" in value &&
-    value.type === "kabiro:refresh-writer"
+    (value.type === "kabiro:refresh-writer" || value.type === "kabiro:refresh-runtime")
   );
 }
 
@@ -54,8 +53,8 @@ function isRefreshWriterMessage(value: unknown): boolean {
 @injectable()
 export class KabiroWriterContribution implements FrontendApplicationContribution {
   #workspaceID: string | undefined;
+  #runtimeState: string | undefined;
   #busy = false;
-  #timer: ReturnType<typeof setInterval> | undefined;
   #subscription: { dispose(): void } | undefined;
   #runtimeUse: { dispose(): void } | undefined;
   #unbindParentMessages: (() => void) | undefined;
@@ -76,8 +75,17 @@ export class KabiroWriterContribution implements FrontendApplicationContribution
     window.addEventListener("focus", this.#refreshVisible);
     this.#bindParentMessages();
     this.#subscription = kabiroRuntimeContext.subscribe((state) => {
-      if (state?.workspaceID === this.#workspaceID) return;
+      const sameWorkspace = state?.workspaceID === this.#workspaceID;
+      const nextState = state?.state;
+      if (sameWorkspace) {
+        if (nextState !== this.#runtimeState) {
+          this.#runtimeState = nextState;
+          if (this.#workspaceID) void this.#read();
+        }
+        return;
+      }
       this.#workspaceID = state?.workspaceID;
+      this.#runtimeState = nextState;
       this.#readCancellation.abort();
       this.#readCancellation = new AbortController();
       kabiroWriteContext.select(this.#workspaceID);
@@ -85,17 +93,15 @@ export class KabiroWriterContribution implements FrontendApplicationContribution
       void this.#read();
       if (this.#workspaceID) void kabiroRuntimeContext.observe();
     });
-    this.#timer = setInterval(() => {
-      if (document.visibilityState === "visible" && this.#workspaceID) {
-        void this.#read();
-      }
-    }, POLL_INTERVAL_MS);
   }
 
   #bindParentMessages() {
     this.#unbindParentMessages = listenKabiroParentMessages(
       (data) => {
-        if (isRefreshWriterMessage(data) && this.#workspaceID) void this.#read();
+        if (isRefreshMessage(data) && this.#workspaceID) {
+          void this.#read();
+          void kabiroRuntimeContext.observe();
+        }
       },
       { bufferEarly: true },
     );
@@ -158,7 +164,6 @@ export class KabiroWriterContribution implements FrontendApplicationContribution
     this.#unbindParentMessages?.();
     this.#runtimeUse?.dispose();
     this.#subscription?.dispose();
-    if (this.#timer) clearInterval(this.#timer);
     void this.statusBar.removeElement(STATUS_BAR_ID);
   }
 }

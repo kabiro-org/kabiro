@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { type EpicProposal, epicProposalInput } from "#domain/conversation";
 import { epicProposalProblem } from "../../agents/conversations/client";
 import { t } from "../../app/i18n/client";
@@ -10,9 +10,19 @@ import {
   localizedDocumentBlocks,
 } from "../editor/client";
 import { DocumentEditor, DocumentTitle } from "../editor/markdown-editor";
+import { readLocalDraft, removeLocalDraft, writeLocalDraft } from "../local-draft";
 import { formatRequirementMarkdown, parseRequirementMarkdown } from "./ticket-workspace-draft";
 
 const PROPOSAL_LABEL_CLASS = "epic-proposal-label mt-4 mb-0 text-xs text-ink-muted";
+
+function resolveInitialProposal(storageKey: string, fallback: EpicProposal): EpicProposal {
+  return (
+    readLocalDraft(storageKey, (raw) => {
+      const saved = epicProposalInput.safeParse(raw);
+      return saved.success ? saved.data : undefined;
+    }) ?? fallback
+  );
+}
 
 export function EpicProposalWorkspace(props: {
   initial: EpicProposal;
@@ -20,19 +30,16 @@ export function EpicProposalWorkspace(props: {
   pending: boolean;
   onConfirm(proposal: EpicProposal): Promise<boolean>;
 }) {
-  let initial = props.initial;
-  try {
-    const saved = epicProposalInput.safeParse(
-      JSON.parse(localStorage.getItem(props.storageKey) ?? "null"),
-    );
-    if (saved.success) initial = saved.data;
-  } catch {
-    /* Keep the server proposal. */
-  }
-  const [proposal, setProposal] = createSignal(initial);
-  const [requirementDrafts, setRequirementDrafts] = createSignal<Record<string, string>>(
+  const initial = createMemo(() =>
+    resolveInitialProposal(
+      props.storageKey,
+      untrack(() => props.initial),
+    ),
+  );
+  const [proposal, setProposal] = createSignal(() => initial());
+  const [requirementDrafts, setRequirementDrafts] = createSignal<Record<string, string>>(() =>
     Object.fromEntries(
-      initial.members.map((item) => [item.key, formatRequirementMarkdown(item.requirement)]),
+      initial().members.map((item) => [item.key, formatRequirementMarkdown(item.requirement)]),
     ),
   );
   const [error, setError] = createSignal("");
@@ -40,11 +47,7 @@ export function EpicProposalWorkspace(props: {
   const memberEditors = new Map<string, DocumentEditorHandle>();
   function update(value: EpicProposal) {
     setProposal(value);
-    try {
-      localStorage.setItem(props.storageKey, JSON.stringify(value));
-    } catch {
-      /* The open draft remains editable. */
-    }
+    writeLocalDraft(props.storageKey, value);
   }
   function member(key: string, patch: Partial<EpicProposal["members"][number]>) {
     update({
@@ -60,11 +63,7 @@ export function EpicProposalWorkspace(props: {
     }
     setError("");
     if (await props.onConfirm(parsed.data)) {
-      try {
-        localStorage.removeItem(props.storageKey);
-      } catch {
-        /* Confirmation is already persisted. */
-      }
+      removeLocalDraft(props.storageKey);
     }
   }
   return (

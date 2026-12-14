@@ -120,18 +120,14 @@ func (writer *sourceControlWriter) Flush() {
 }
 func (writer *sourceControlWriter) Write(data []byte) (int, error) {
 	writer.Flush()
-	written := 0
-	for len(data) != 0 {
+	return protocol.WriteBase64Chunks(data, 32<<10, func(encoded string) error {
 		if writer.failed || writer.ctx.Err() != nil {
-			return written, errors.New("Source stream closed")
+			return errors.New("Source stream closed")
 		}
-		size := min(len(data), 32<<10)
-		if err := writer.control.Write(protocol.Message{Type: "stream-data", StreamID: writer.streamID, Data: base64.StdEncoding.EncodeToString(data[:size])}); err != nil {
+		if err := writer.control.Write(protocol.Message{Type: "stream-data", StreamID: writer.streamID, Data: encoded}); err != nil {
 			writer.failed = true
-			return written, errors.New("Source stream closed")
+			return errors.New("Source stream closed")
 		}
-		written += size
-		data = data[size:]
-	}
-	return written, nil
+		return nil
+	})
 }

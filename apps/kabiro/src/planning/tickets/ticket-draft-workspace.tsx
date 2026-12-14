@@ -1,6 +1,5 @@
-import { createSignal, Show } from "solid-js";
+import { createMemo, createSignal, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { TicketActionBar } from "../../app/ui/ticket-action-bar";
 import type { PersonalTicketDraft } from "../../coding/change/contracts";
 import {
@@ -8,6 +7,7 @@ import {
   localizedDocumentBlocks,
 } from "../editor/client";
 import { DocumentEditor, DocumentTitle } from "../editor/markdown-editor";
+import { writeLocalDraft } from "../local-draft";
 
 export function TicketDraftWorkspace(props: {
   storageKey: string;
@@ -16,17 +16,16 @@ export function TicketDraftWorkspace(props: {
   onChange(draft: PersonalTicketDraft): void;
   onCreate(draft: PersonalTicketDraft, stage: "inbox" | "ready"): Promise<boolean>;
 }) {
-  const [draft, setDraft] = createSignal(props.initial);
-  const [error, setError] = createSignal("");
+  const scope = createMemo(() => `${props.storageKey}\0${props.initial.id}`);
+  const [draft, setDraft] = createSignal(() => {
+    scope();
+    return untrack(() => props.initial);
+  });
+  const [error, setError] = createSignal(() => {
+    scope();
+    return "";
+  });
   let editor: DocumentEditorHandle | undefined;
-
-  createChangeEffect(
-    () => [props.storageKey, props.initial.id] as const,
-    () => {
-      setDraft(props.initial);
-      setError("");
-    },
-  );
 
   function retain(update: Partial<PersonalTicketDraft>) {
     const value = {
@@ -36,11 +35,7 @@ export function TicketDraftWorkspace(props: {
     };
     setDraft(value);
     props.onChange(value);
-    try {
-      localStorage.setItem(props.storageKey, JSON.stringify(value));
-    } catch {
-      /* Memory retains this draft. */
-    }
+    writeLocalDraft(props.storageKey, value);
   }
 
   async function create(stage: "inbox" | "ready") {

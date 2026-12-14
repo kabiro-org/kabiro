@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Match, Show, Switch, untrack } from "solid-js";
 import {
   type ConversationEntry,
   type InterviewAnswer,
@@ -6,12 +6,8 @@ import {
   interviewAnswerInput,
   interviewQuestionInput,
 } from "#domain/conversation";
-import { composerKeyDown, resizeComposer } from "../../app/desktop/assistant-interaction";
 import { t } from "../../app/i18n/client";
 import { Checkbox } from "../../app/ui/checkbox";
-import { Textarea } from "../../app/ui/input";
-import { attachmentText, readAttachmentContent } from "../../planning/attachments/composer";
-import { TextareaAttachments } from "../../planning/attachments/ui";
 import { markdownHTML } from "../../planning/editor/client";
 import {
   BUBBLE_TIME_CLASS,
@@ -71,22 +67,13 @@ function nextSelectedOptionIds(
   return current.filter((value) => value !== id);
 }
 
-function initialFormState(
-  question: InterviewQuestion,
+function initialSelectedOptionIds(
   storageKey: string,
   initialAnswer: InterviewAnswer | undefined,
   customOptionIds: readonly string[],
-  unifiedComposer: boolean,
-) {
+): string[] {
   const restored = restoreInterviewAnswer(storageKey, initialAnswer);
-  const restoredCustom = restored?.selectedOptionIds.some((id) => customOptionIds.includes(id));
-  return {
-    selected: restored?.selectedOptionIds.filter((id) => !customOptionIds.includes(id)) ?? [],
-    customEnabled:
-      !unifiedComposer &&
-      (question.type === "free-text" || Boolean(restored?.customText) || Boolean(restoredCustom)),
-    customText: restored?.customText ?? "",
-  };
+  return restored?.selectedOptionIds.filter((id) => !customOptionIds.includes(id)) ?? [];
 }
 
 function OptionLabelContent(props: {
@@ -206,139 +193,6 @@ function QuickMultiSelectForm(props: {
   );
 }
 
-function ChoiceOptionRow(props: {
-  multiSelect: boolean;
-  name: string;
-  value: string;
-  checked: boolean;
-  label: string;
-  description?: string | undefined;
-  inlineCode?: boolean;
-  onChange: (checked: boolean) => void;
-}) {
-  return (
-    <label>
-      <Show
-        when={props.multiSelect}
-        fallback={
-          <input
-            type="radio"
-            name={props.name}
-            value={props.value}
-            checked={props.checked}
-            onChange={(event) => props.onChange(event.currentTarget.checked)}
-          />
-        }
-      >
-        <input
-          type="checkbox"
-          name={props.name}
-          value={props.value}
-          checked={props.checked}
-          onChange={(event) => props.onChange(event.currentTarget.checked)}
-        />
-      </Show>
-      <OptionLabelContent
-        label={props.label}
-        description={props.description}
-        inlineCode={props.inlineCode}
-      />
-    </label>
-  );
-}
-
-function ClassicInterviewForm(props: {
-  question: InterviewQuestion;
-  choices: ReturnType<typeof interviewOptions>;
-  selected: string[];
-  customEnabled: boolean;
-  customText: string;
-  pending: boolean;
-  valid: boolean;
-  storageKey: string;
-  onChoose: (id: string, checked: boolean) => void;
-  onToggleCustom: (enabled: boolean) => void;
-  onCustomTextInput: (text: string) => void;
-  onSubmit: (event: SubmitEvent) => void;
-}) {
-  let customTextarea: HTMLTextAreaElement | undefined;
-  const choiceQuestion = () => (props.question.type === "free-text" ? undefined : props.question);
-  const customPlaceholder = () =>
-    props.question.type === "free-text"
-      ? props.question.placeholder
-      : t("common.chatCustomAnswerPlaceholder");
-  const customOptionLabel = () =>
-    props.question.type === "single-select"
-      ? t("common.chatAnswerSomethingElse")
-      : t("common.chatAnswerAddAnother");
-
-  return (
-    <form class="grid gap-2" onSubmit={props.onSubmit}>
-      <Show when={choiceQuestion()}>
-        {(choice) => (
-          <fieldset class={INTERVIEW_OPTIONS_CLASS} aria-label={t("common.chatAnswerOptionsAria")}>
-            <For each={props.choices.options}>
-              {(option) => (
-                <ChoiceOptionRow
-                  multiSelect={props.question.type === "multi-select"}
-                  name="option"
-                  value={option.id}
-                  checked={props.selected.includes(option.id)}
-                  label={option.label}
-                  description={option.description}
-                  inlineCode
-                  onChange={(checked) => props.onChoose(option.id, checked)}
-                />
-              )}
-            </For>
-            <Show when={choice().allowCustom}>
-              <ChoiceOptionRow
-                multiSelect={props.question.type === "multi-select"}
-                name={props.question.type === "single-select" ? "option" : "custom-choice"}
-                value=""
-                checked={props.customEnabled}
-                label={customOptionLabel()}
-                description={props.choices.customDescription}
-                onChange={props.onToggleCustom}
-              />
-            </Show>
-          </fieldset>
-        )}
-      </Show>
-      <Show when={props.customEnabled}>
-        <TextareaAttachments
-          disabled={props.pending}
-          scopeKey={props.storageKey}
-          content={props.customText}
-          onContentChange={props.onCustomTextInput}
-        >
-          <Textarea
-            ref={customTextarea}
-            rows={1}
-            class="min-h-12 p-2 rounded-xs resize-y text-md max-[760px]:text-lg pointer-coarse:text-lg"
-            onKeyDown={composerKeyDown}
-            name="custom"
-            aria-label={t("common.chatCustomAnswerAria")}
-            placeholder={customPlaceholder()}
-            value={attachmentText(props.customText)}
-            onValueChange={() => {
-              if (!customTextarea) return;
-              const text = readAttachmentContent(customTextarea);
-              resizeComposer(customTextarea);
-              props.onCustomTextInput(text);
-            }}
-          />
-        </TextareaAttachments>
-      </Show>
-      <div class="interview-answer-actions flex flex-wrap items-center gap-2">
-        <button type="submit" class={PRIMARY_SUBMIT_CLASS} disabled={props.pending || !props.valid}>
-          {t("common.continue")}
-        </button>
-      </div>
-    </form>
-  );
-}
-
 function InterviewAnswerForm(props: {
   question: InterviewQuestion;
   pending: boolean;
@@ -348,82 +202,43 @@ function InterviewAnswerForm(props: {
   onQuickAnswer?:
     | ((answer: { selectedOptionIds: string[]; customText: string }) => void)
     | undefined;
-  onRequestCustomReply?: ((selectedOptionIds: string[]) => void) | undefined;
 }) {
-  const question = props.question;
-  const choices = interviewOptions(question);
-  const initial = initialFormState(
-    question,
-    props.storageKey,
-    props.initialAnswer,
-    choices.customOptionIds,
-    Boolean(props.onRequestCustomReply),
+  const choices = createMemo(() => interviewOptions(props.question));
+  const [selected, setSelected] = createSignal<string[]>(
+    untrack(() =>
+      initialSelectedOptionIds(props.storageKey, props.initialAnswer, choices().customOptionIds),
+    ),
   );
-  const [selected, setSelected] = createSignal<string[]>(initial.selected);
-  const [customEnabled, setCustomEnabled] = createSignal(initial.customEnabled);
-  const [customText, setCustomText] = createSignal(initial.customText);
-  const retain = (answer: InterviewAnswer) => persistInterviewAnswer(props.storageKey, answer);
-  const valid = () => selected().length > 0 || (customEnabled() && Boolean(customText().trim()));
 
   function choose(id: string, checked: boolean) {
-    const ids = nextSelectedOptionIds(question.type, selected(), id, checked);
+    const ids = nextSelectedOptionIds(props.question.type, selected(), id, checked);
     setSelected(ids);
-    if (question.type === "single-select") setCustomEnabled(false);
-    retain({
-      selectedOptionIds: ids,
-      customText: question.type !== "single-select" && customEnabled() ? customText() : "",
-    });
-  }
-
-  function toggleCustom(enabled: boolean) {
-    setCustomEnabled(enabled);
-    const nextIds = question.type === "single-select" ? [] : selected();
-    if (question.type === "single-select") setSelected([]);
-    retain({ selectedOptionIds: nextIds, customText: enabled ? customText() : "" });
-  }
-
-  // Unified-composer mode: Telegram-Poll style options inside the assistant bubble, zero Pause clutter!
-  if (props.onRequestCustomReply) {
-    if (question.type === "free-text") return null;
-    if (question.type === "single-select" && props.onQuickAnswer) {
-      return (
-        <QuickSingleSelectChoices
-          options={choices.options}
-          pending={props.pending}
-          onQuickAnswer={props.onQuickAnswer}
-        />
-      );
-    }
-    return (
-      <QuickMultiSelectForm
-        options={choices.options}
-        selected={selected()}
-        pending={props.pending}
-        onChoose={choose}
-        onSubmit={props.onSubmit}
-        onQuickAnswer={props.onQuickAnswer}
-      />
-    );
+    persistInterviewAnswer(props.storageKey, { selectedOptionIds: ids, customText: "" });
   }
 
   return (
-    <ClassicInterviewForm
-      question={question}
-      choices={choices}
-      selected={selected()}
-      customEnabled={customEnabled()}
-      customText={customText()}
-      pending={props.pending}
-      valid={valid()}
-      storageKey={props.storageKey}
-      onChoose={choose}
-      onToggleCustom={toggleCustom}
-      onCustomTextInput={(text) => {
-        setCustomText(text);
-        retain({ selectedOptionIds: selected(), customText: text });
-      }}
-      onSubmit={props.onSubmit}
-    />
+    <Switch>
+      <Match when={props.question.type === "free-text"}>{null}</Match>
+      <Match when={props.question.type === "single-select" ? props.onQuickAnswer : undefined}>
+        {(quickAnswer) => (
+          <QuickSingleSelectChoices
+            options={choices().options}
+            pending={props.pending}
+            onQuickAnswer={quickAnswer()}
+          />
+        )}
+      </Match>
+      <Match when={props.question.type === "multi-select"}>
+        <QuickMultiSelectForm
+          options={choices().options}
+          selected={selected()}
+          pending={props.pending}
+          onChoose={choose}
+          onSubmit={props.onSubmit}
+          onQuickAnswer={props.onQuickAnswer}
+        />
+      </Match>
+    </Switch>
   );
 }
 
@@ -462,19 +277,18 @@ function AnsweredQuestionCard(props: {
   answerSummary: string | undefined;
   onCitationClick: (event: MouseEvent & { currentTarget: HTMLDivElement }) => void;
 }) {
-  const entry = props.entry;
   const normalizedAnswer = () => (props.answerSummary ?? "").toLowerCase();
-  const clock = () => formatChatClock(entry.createdAt);
+  const clock = () => formatChatClock(props.entry.createdAt);
   return (
     <>
       <article
         class="agent-message assistant conversation-question is-answered group/msg relative min-w-0 shrink-0 grid gap-1.5 box-border w-fit max-w-[90%] self-start mt-2.5 first:mt-0 py-2 px-3 border border-[color-mix(in_srgb,var(--line-subtle)_85%,var(--glass-border))] rounded-[16px_16px_16px_4px] bg-[color-mix(in_srgb,var(--material-card)_70%,transparent)] text-ink animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none [&>p]:m-0 [&>p]:text-ink-muted [&>p]:text-sm [&>p]:leading-[var(--leading-body)] [&>strong]:text-sm [&>strong]:font-semibold [&>strong]:leading-[1.45]"
-        id={`conversation-entry-${entry.id}`}
+        id={`conversation-entry-${props.entry.id}`}
         tabindex="-1"
         title={clock() || undefined}
       >
         <QuestionPromptContent
-          body={entry.body}
+          body={props.entry.body}
           questionMessageHTML={props.questionMessageHTML}
           onCitationClick={props.onCitationClick}
         />
@@ -508,20 +322,20 @@ function AnsweredQuestionCard(props: {
           </ul>
         </Show>
         <Show when={clock()}>{(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}</Show>
-        <MessageCopy text={questionCopyText(entry)} scope={entry.id} />
+        <MessageCopy text={questionCopyText(props.entry)} scope={props.entry.id} />
       </article>
       <Show when={props.answerSummary}>
         {(summary) => (
           <article
             class={`${USER_BUBBLE_BASE} is-poll-answer mt-1.5`}
-            id={`conversation-entry-${entry.id}-answer`}
+            id={`conversation-entry-${props.entry.id}-answer`}
             tabindex="-1"
           >
             <small class="sr-only">{t("common.chatYourAnswer")}</small>
             <div class={USER_BUBBLE_SURFACE}>
               <div class={USER_MARKDOWN_BODY_CLASS} innerHTML={markdownHTML(summary())} />
             </div>
-            <MessageCopy text={summary()} scope={`${entry.id}:answer`} user />
+            <MessageCopy text={summary()} scope={`${props.entry.id}:answer`} user />
           </article>
         )}
       </Show>
@@ -551,24 +365,23 @@ export function ConversationQuestionCard(props: {
   onResume(): void;
   onCitation(citation: ConversationEntry["citations"][number]): void;
 }) {
-  const entry = props.entry;
-  const choices = interviewOptions(props.question);
-  const questionMessage = () => String(entry.payload["message"] ?? "").trim();
+  const choices = createMemo(() => interviewOptions(props.question));
+  const questionMessage = () => String(props.entry.payload["message"] ?? "").trim();
   const questionMessageHTML = createMemo(() =>
     questionMessage()
-      ? markdownHTML(questionMessage(), false, conversationCitationRefs(entry.citations))
+      ? markdownHTML(questionMessage(), false, conversationCitationRefs(props.entry.citations))
       : "",
   );
   const handleCitationClick = (event: MouseEvent & { currentTarget: HTMLDivElement }) =>
-    delegateCitationClick(event, entry.citations, props.onCitation);
+    delegateCitationClick(event, props.entry.citations, props.onCitation);
 
   return (
     <Show
       when={!props.answered}
       fallback={
         <AnsweredQuestionCard
-          entry={entry}
-          options={choices.options}
+          entry={props.entry}
+          options={choices().options}
           questionMessageHTML={questionMessageHTML()}
           answerSummary={props.answerSummary}
           onCitationClick={handleCitationClick}
@@ -577,16 +390,16 @@ export function ConversationQuestionCard(props: {
     >
       <article
         class="agent-message assistant conversation-question group/msg relative min-w-0 shrink-0 grid gap-1.5 box-border w-[90%] max-w-[90%] self-start mt-2.5 first:mt-0 py-2 px-3 border border-[color-mix(in_srgb,var(--line-accent)_75%,var(--line-subtle))] rounded-[16px_16px_16px_4px] bg-[color-mix(in_srgb,var(--material-card)_86%,transparent)] text-ink animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none"
-        id={`conversation-entry-${entry.id}`}
+        id={`conversation-entry-${props.entry.id}`}
         tabindex="-1"
-        title={formatChatClock(entry.createdAt) || undefined}
+        title={formatChatClock(props.entry.createdAt) || undefined}
       >
         <QuestionPromptContent
-          body={entry.body}
+          body={props.entry.body}
           questionMessageHTML={questionMessageHTML()}
           onCitationClick={handleCitationClick}
         />
-        <MessageCopy text={questionCopyText(entry)} scope={entry.id} />
+        <MessageCopy text={questionCopyText(props.entry)} scope={props.entry.id} />
         <Show
           when={props.canAnswer}
           fallback={
@@ -604,12 +417,6 @@ export function ConversationQuestionCard(props: {
             onQuickAnswer={
               props.onQuickAnswer
                 ? (answer) => props.onQuickAnswer?.(props.question, answer)
-                : undefined
-            }
-            onRequestCustomReply={
-              props.onRequestCustomReply
-                ? (selectedOptionIds) =>
-                    props.onRequestCustomReply?.(props.question, selectedOptionIds)
                 : undefined
             }
           />

@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { attachment, installationSetting, reviewMedia } from "#db/schema";
 import { collectReferencedBlobKeys } from "./blob-gc";
-import { createPrivateObjects, objectDigest, type PrivateObjects } from "./objects";
+import { createPrivateObjects, type PrivateObjects } from "./objects";
 
 export async function requireObjectStorage(
   database: ReturnType<typeof createDatabase>,
@@ -40,34 +40,19 @@ export async function requireObjectStorage(
       .from(attachment)
       .where(eq(attachment.state, "ready"));
     const media = await database.db
-      .select({ id: reviewMedia.id, sha256: reviewMedia.sha256, bytes: reviewMedia.byteLength })
+      .select({ id: reviewMedia.id })
       .from(reviewMedia)
       .where(eq(reviewMedia.state, "complete"));
-    const retained = [
-      ...attachments.flatMap((attachment) => attachment.objects),
-      ...media.map((item) => {
-        if (item.sha256 === null || item.bytes === null)
-          throw new Error("Complete QA media is missing its recorded checksum or length");
-        return {
-          sha256: item.sha256,
-          bytes: item.bytes,
-          key: `kabiro-review/${storageId}/${item.id}`,
-        };
-      }),
+    const retainedKeys = [
+      ...attachments.flatMap((row) => row.objects.map((item) => item.key)),
+      ...media.map((item) => `kabiro-review/${storageId}/${item.id}`),
+      ...(await collectReferencedBlobKeys(database)),
     ];
-    const referencedBlobs = await collectReferencedBlobKeys(database);
-    async function checkedObject(item: { key: string; sha256: string; bytes: number }) {
-      const data = await objects.read(item.key);
-      if (data.byteLength !== item.bytes || objectDigest(data) !== item.sha256)
-        throw new Error("Retained file content differs");
-      return data;
-    }
     try {
-      for (const item of retained) await checkedObject(item);
-      for (const blobKey of referencedBlobs) {
-        const response = await objects.open(blobKey);
+      for (const objectKey of retainedKeys) {
+        const response = await objects.open(objectKey);
         await response.body?.cancel();
-        if (response.status === 404 || !response.ok) throw new Error("Retained blob missing");
+        if (response.status === 404 || !response.ok) throw new Error("Retained object missing");
       }
     } catch {
       throw new Error(

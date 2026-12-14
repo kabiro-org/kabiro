@@ -1,8 +1,8 @@
 import { oauthProviderResourceClient } from "@better-auth/oauth-provider/resource-client";
 import { APIError } from "better-auth";
-import { and, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, arrayContains, eq, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
-import { accountAccess, authSession, oauthClient } from "#db/schema";
+import { accountAccess, authSession, oauthClient, oauthConsent } from "#db/schema";
 import type { AuthDatabase } from "./adapter-bridge";
 import { forgeBackchannelMetadata, forgeClientID, forgeClientSecret } from "./forge-issuer";
 import { kabiroMCPClientPrefix, kabiroMCPResource, kabiroMCPScopes } from "./mcp-registration";
@@ -32,7 +32,7 @@ export function createOidcMcpHelpers(deps: {
     getSession,
     requireFresh,
   } = deps;
-  const { client, db } = database;
+  const { db } = database;
   const resourceActions = oauthProviderResourceClient(auth).getActions();
 
   async function mcpConsentDetails(request: Request, query: string) {
@@ -100,11 +100,15 @@ export function createOidcMcpHelpers(deps: {
       const sessionID = z.uuid().parse(payload["sid"]);
       const clientID = z.string().startsWith(kabiroMCPClientPrefix).parse(payload["azp"]);
       const scopes = z.string().parse(payload["scope"]).split(/\s+/);
-      const [session] = await db
-        .select({ id: authSession.id })
+      const [row] = await db
+        .select({ scopes: oauthConsent.scopes })
         .from(authSession)
         .innerJoin(accountAccess, eq(accountAccess.userId, authSession.userId))
         .innerJoin(oauthClient, eq(oauthClient.clientId, clientID))
+        .innerJoin(
+          oauthConsent,
+          and(eq(oauthConsent.userId, authSession.userId), eq(oauthConsent.clientId, clientID)),
+        )
         .where(
           and(
             activeSessionPolicyWhere(userID, policy, sessionID),
@@ -112,18 +116,16 @@ export function createOidcMcpHelpers(deps: {
             isNull(accountAccess.directoryDisabledAt),
             eq(oauthClient.disabled, false),
             eq(oauthClient.tokenEndpointAuthMethod, "none"),
+            arrayContains(oauthConsent.scopes, ["kabiro:read"]),
           ),
         )
         .limit(1);
-      const [consent] = await client<{ scopes: string[] }[]>`SELECT scopes FROM auth."oauthConsent"
-        WHERE "userId"=${userID} AND "clientId"=${clientID} AND scopes @> ARRAY['kabiro:read']::text[]`;
-      if (!session || !consent)
-        throw new APIError("UNAUTHORIZED", { message: "Kabiro MCP access was revoked" });
+      if (!row) throw new APIError("UNAUTHORIZED", { message: "Kabiro MCP access was revoked" });
       return {
         userID,
         sessionID,
         clientID,
-        scopes: scopes.filter((scope) => consent.scopes.includes(scope)),
+        scopes: scopes.filter((scope) => row.scopes.includes(scope)),
       };
     },
 
@@ -182,57 +184,55 @@ export function createOidcMcpHelpers(deps: {
           ),
         );
       if (!manager) throw new APIError("FORBIDDEN");
-      async function recordedClient() {
-        const [previous] = await db
+      const expectedSecretHash = new Bun.CryptoHasher("sha256")
+        .update(forgeClientSecret(secret))
+        .digest("base64url");
+      const findExisting = async () => {
+        const [existing] = await db
           .select({
             redirectUris: oauthClient.redirectUris,
             disabled: oauthClient.disabled,
-            secret: oauthClient.clientSecret,
-            pkce: oauthClient.requirePKCE,
-            method: oauthClient.tokenEndpointAuthMethod,
+            clientSecret: oauthClient.clientSecret,
+            requirePKCE: oauthClient.requirePKCE,
+            tokenEndpointAuthMethod: oauthClient.tokenEndpointAuthMethod,
           })
           .from(oauthClient)
           .where(eq(oauthClient.clientId, forgeClientID));
-        if (!previous) return false;
-        const expected = new Bun.CryptoHasher("sha256")
-          .update(forgeClientSecret(secret))
-          .digest("base64url");
+        if (!existing) return false;
         if (
-          previous.redirectUris.length !== 1 ||
-          previous.redirectUris[0] !== redirectURI ||
-          previous.disabled ||
-          !previous.pkce ||
-          previous.method !== "client_secret_basic" ||
-          previous.secret !== expected
+          existing.disabled ||
+          existing.redirectUris.length !== 1 ||
+          existing.redirectUris[0] !== redirectURI ||
+          existing.clientSecret !== expectedSecretHash ||
+          existing.requirePKCE !== true ||
+          existing.tokenEndpointAuthMethod !== "client_secret_basic"
         )
-          throw new Error("Forgejo callback or credential differs from its registered identity");
+          throw new Error("Forgejo callback differs from its registered identity");
         return true;
+      };
+      if (await findExisting()) return forgeClientID;
+      try {
+        await auth.api.adminCreateOAuthClient({
+          headers,
+          body: {
+            client_name: "Kabiro Forgejo",
+            redirect_uris: [redirectURI],
+            scope: "openid profile email",
+            token_endpoint_auth_method: "client_secret_basic",
+            grant_types: ["authorization_code"],
+            response_types: ["code"],
+            skip_consent: true,
+            require_pkce: true,
+            application_type: ["localhost", "127.0.0.1", "[::1]"].includes(
+              new URL(redirectURI).hostname,
+            )
+              ? "native"
+              : "web",
+          },
+        });
+      } catch (cause) {
+        if (!(await findExisting())) throw cause;
       }
-      if (!(await recordedClient())) {
-        try {
-          await auth.api.adminCreateOAuthClient({
-            headers,
-            body: {
-              client_name: "Kabiro Forgejo",
-              redirect_uris: [redirectURI],
-              scope: "openid profile email",
-              token_endpoint_auth_method: "client_secret_basic",
-              grant_types: ["authorization_code"],
-              response_types: ["code"],
-              skip_consent: true,
-              require_pkce: true,
-              application_type: ["localhost", "127.0.0.1", "[::1]"].includes(
-                new URL(redirectURI).hostname,
-              )
-                ? "native"
-                : "web",
-            },
-          });
-        } catch (cause) {
-          if (!(await recordedClient())) throw cause;
-        }
-      }
-      if (!(await recordedClient())) throw new Error("Forgejo client creation is not confirmed");
       return forgeClientID;
     },
   };

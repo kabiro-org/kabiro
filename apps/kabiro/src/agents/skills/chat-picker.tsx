@@ -1,6 +1,7 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { SkillRole } from "#domain/skills-and-mcp";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import {
   TriggerMenu,
   TriggerMenuContent,
@@ -10,7 +11,6 @@ import {
   textFieldAdapter,
 } from "../../app/ui/trigger-menu";
 import { getSkillInvocations } from "../../platform/server-functions/agents";
-import { type ServerValue, serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
 
 export function ChatSkillPicker(props: {
@@ -21,31 +21,35 @@ export function ChatSkillPicker(props: {
   disabled?: boolean;
 }) {
   const [adapter, setAdapter] = createSignal<ReturnType<typeof textFieldAdapter>>();
-  const [view, setView] = createSignal<ServerValue<ReturnType<typeof getSkillInvocations>>>();
+  const [view, setView] = createSignal<Awaited<ReturnType<typeof getSkillInvocations>>>();
   const [error, setError] = createSignal("");
   const [query, setQuery] = createSignal("");
   let request: AbortController | undefined;
-  let disposed = false;
+  let root: HTMLSpanElement | undefined;
 
-  const contextKey = createMemo(() =>
-    JSON.stringify([
-      props.projectID,
-      props.workType,
-      props.changeID,
-      props.scope,
-      Boolean(props.disabled),
-    ]),
+  createChangeEffect(
+    () =>
+      [
+        props.projectID,
+        props.workType,
+        props.changeID,
+        props.scope,
+        Boolean(props.disabled),
+      ] as const,
+    () => {
+      request?.abort();
+      setView(undefined);
+      setError("");
+    },
+    { defer: true },
   );
 
-  createEffect(contextKey, () => {
-    request?.abort();
-    setView(undefined);
-    setError("");
-  });
-
-  onCleanup(() => {
-    disposed = true;
-    request?.abort();
+  onSettled(() => {
+    const field = root?.closest("form")?.querySelector("textarea");
+    if (field) setAdapter(textFieldAdapter(field));
+    return () => {
+      request?.abort();
+    };
   });
 
   async function load() {
@@ -62,9 +66,7 @@ export function ChatSkillPicker(props: {
         props.workType,
       ];
       if (props.changeID) args.push(props.changeID);
-      const result = await serverCall(
-        getSkillInvocations({ ...{ signal: current.signal }, data: [...args] }),
-      );
+      const result = await getSkillInvocations({ signal: current.signal, data: args });
       if (!current.signal.aborted) setView(result);
     } catch (cause) {
       if (!current.signal.aborted)
@@ -83,16 +85,7 @@ export function ChatSkillPicker(props: {
   );
 
   return (
-    <span
-      class="chat-skill-invoker contents"
-      ref={(element) =>
-        queueMicrotask(() => {
-          if (disposed) return;
-          const field = element.closest("form")?.querySelector("textarea");
-          if (field) setAdapter(textFieldAdapter(field));
-        })
-      }
-    >
+    <span class="chat-skill-invoker contents" ref={root}>
       <Show when={adapter()}>
         {(editor) => (
           <TriggerMenu

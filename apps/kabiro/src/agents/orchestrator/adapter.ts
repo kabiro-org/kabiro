@@ -22,7 +22,7 @@ import { codeReadInput, codeReadResult } from "../../planning/knowledge/contract
 import { createMastraUsage, type MastraUsageSink } from "../../platform/usage/api";
 import type { ConversationEntry } from "../conversations/api";
 import { createNativeAgent } from "../models/execution-policy";
-import type { ResolvedModelConnection } from "../models/inference-contracts";
+import { asRecord, type ResolvedModelConnection } from "../models/inference-contracts";
 import { modelProviderOptions, nativeModel } from "../models/native";
 import { invokedSkills, nativeSkillId } from "../skills/api";
 import {
@@ -49,9 +49,6 @@ import {
 } from "./structured-output";
 
 export const projectAgentStructuredOutput = z.object({ output: projectAgentOutput }).strict();
-
-const asRecord = (v: unknown) =>
-  v && typeof v === "object" ? (v as Record<string, unknown>) : undefined;
 
 // Pinned Mastra wraps the chat SDK usage, which wraps the original provider counters.
 // SDK normalization and Mastra totals synthesize zeros. Only the raw counters prove presence.

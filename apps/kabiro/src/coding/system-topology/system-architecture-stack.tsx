@@ -7,70 +7,58 @@ import type {
   SystemTopologySnapshot,
 } from "#domain/system-topology-discovery";
 import { AgentOrb } from "../../agents/studio/agent-orb";
-import { formatTime, t } from "../../app/i18n/client";
+import { formatTime, type TranslationKey, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon, type IconName } from "../../app/ui/icon";
 import { InfraBrandIcon } from "./infra-brand-icon";
 import { buildInspectNodeHandoff } from "./system-canvas-state";
 import type { StudioOrchestratorHandoff } from "./system-studio-workspace";
 
-export function detectInfraBrand(id: string, label: string): "postgres" | "redis" | null {
+const KIND_META: Record<SystemNodeKind, { icon: IconName; label: TranslationKey }> = {
+  release: { icon: "check", label: "desktop.systemKindRelease" },
+  service: { icon: "ide", label: "desktop.systemKindService" },
+  agent: { icon: "agent", label: "desktop.agentsColAgent" },
+  workflow: { icon: "epic", label: "desktop.systemKindWorkflow" },
+  datastore: { icon: "knowledge", label: "desktop.systemKindDatastore" },
+  mcp: { icon: "link", label: "desktop.systemKindMcp" },
+};
+
+const HEALTH_META: Record<SystemNodeHealth, { dot: string; label: TranslationKey }> = {
+  healthy: { dot: "bg-[var(--color-success)]", label: "desktop.systemHealthHealthy" },
+  error: { dot: "bg-[var(--color-danger)]", label: "desktop.systemHealthError" },
+  degraded: { dot: "bg-[var(--color-warning)]", label: "desktop.systemHealthDegraded" },
+  unknown: { dot: "bg-ink-faint", label: "desktop.systemHealthObserved" },
+};
+
+const INSPECTOR_LINK_BTN =
+  "inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5";
+
+function detectInfraBrand(id: string, label: string): "postgres" | "redis" | null {
   const hay = `${id} ${label}`.toLowerCase();
   if (hay.includes("postgres")) return "postgres";
   if (hay.includes("redis") || hay.includes("valkey")) return "redis";
   return null;
 }
 
-export function kindIcon(kind: SystemNodeKind): IconName {
-  switch (kind) {
-    case "release":
-      return "check";
-    case "service":
-      return "ide";
-    case "workflow":
-      return "epic";
-    case "datastore":
-      return "knowledge";
-    case "mcp":
-      return "link";
-    default:
-      return "agent";
-  }
-}
+const kindIcon = (kind: SystemNodeKind): IconName => KIND_META[kind].icon;
+const formatMs = (ms: number) =>
+  ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`;
 
-function kindLabel(kind: SystemNodeKind): string {
-  switch (kind) {
-    case "release":
-      return t("desktop.systemKindRelease");
-    case "service":
-      return t("desktop.systemKindService");
-    case "agent":
-      return t("desktop.agentsColAgent");
-    case "workflow":
-      return t("desktop.systemKindWorkflow");
-    case "datastore":
-      return t("desktop.systemKindDatastore");
-    case "mcp":
-      return t("desktop.systemKindMcp");
-  }
-}
-
-function healthDotClass(health: SystemNodeHealth): string {
-  if (health === "healthy") return "bg-[var(--color-success)]";
-  if (health === "error") return "bg-[var(--color-danger)]";
-  if (health === "degraded") return "bg-[var(--color-warning)]";
-  return "bg-ink-faint";
-}
-
-function healthLabel(health: SystemNodeHealth): string {
-  if (health === "healthy") return t("desktop.systemHealthHealthy");
-  if (health === "error") return t("desktop.systemHealthError");
-  if (health === "degraded") return t("desktop.systemHealthDegraded");
-  return t("desktop.systemHealthObserved");
-}
-
-function formatMs(ms: number): string {
-  return ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`;
+export function SystemComponentIcon(props: {
+  id: string;
+  label: string;
+  kind: SystemNodeKind;
+  brandSize: number;
+  boxClass: string;
+}) {
+  const brand = () => detectInfraBrand(props.id, props.label);
+  return (
+    <span class={props.boxClass}>
+      <Show when={brand()} fallback={<Icon name={kindIcon(props.kind)} />}>
+        {(b) => <InfraBrandIcon brand={b()} size={props.brandSize} />}
+      </Show>
+    </span>
+  );
 }
 
 function NodeIconBadge(props: { node: SystemTopologyNode; orbSize: number; iconBoxClass: string }) {
@@ -113,6 +101,7 @@ function ArchitectureNodeCard(props: {
   onHoverChange: (hovered: boolean) => void;
 }) {
   const isDraft = () => props.node.source === "workspace";
+  const health = () => HEALTH_META[props.node.health];
 
   return (
     <button
@@ -143,7 +132,7 @@ function ArchitectureNodeCard(props: {
                 (props.node.subtitle === "Project database"
                   ? t("desktop.systemKindDatastore")
                   : props.node.subtitle) ||
-                kindLabel(props.node.kind)}
+                t(KIND_META[props.node.kind].label)}
             </span>
           </div>
         </div>
@@ -172,8 +161,8 @@ function ArchitectureNodeCard(props: {
                 <span>{formatMs(props.node.metrics.avgDurationMs ?? 0)}</span>
               </Show>
               <span
-                class={`size-2 flex-none rounded-full ${healthDotClass(props.node.health)}`}
-                title={healthLabel(props.node.health)}
+                class={`size-2 flex-none rounded-full ${health().dot}`}
+                title={t(health().label)}
               />
             </div>
           </Show>
@@ -208,11 +197,47 @@ function ArchitectureNodeCard(props: {
   );
 }
 
-type ArchitecturalTier = {
-  id: string;
-  label: string;
-  nodes: SystemTopologyNode[];
-};
+function StarterActionButtons(props: {
+  primaryStarter?: boolean;
+  onApplyWebPostgresStarter: () => void;
+  onGenerateGitOps: () => void;
+  showSignals?: boolean;
+  onOpenSignals?: () => void;
+}) {
+  const sizeClass = () => (props.primaryStarter ? "h-8" : "h-7.5");
+  return (
+    <div class="flex flex-wrap items-center justify-center gap-2">
+      <Button
+        type="button"
+        class={`${props.primaryStarter ? "primary-button px-3.5" : "quiet-button px-3"} ${sizeClass()} text-xs`}
+        onClick={props.onApplyWebPostgresStarter}
+      >
+        <Icon name="plus" />
+        <span>{t("desktop.systemStarterWebPostgres")}</span>
+      </Button>
+      <Button
+        type="button"
+        class={`quiet-button ${sizeClass()} px-3 text-xs`}
+        onClick={props.onGenerateGitOps}
+      >
+        <Icon name="agent" />
+        <span>{t("desktop.systemGenerateGitOps")}</span>
+      </Button>
+      <Show when={props.showSignals && props.onOpenSignals}>
+        <Button
+          type="button"
+          class={`quiet-button ${sizeClass()} px-3 text-xs`}
+          onClick={() => props.onOpenSignals?.()}
+        >
+          <Icon name="signal" />
+          <span>{t("desktop.systemConnectOtel")}</span>
+        </Button>
+      </Show>
+    </div>
+  );
+}
+
+type ArchitecturalTier = { id: string; label: string; nodes: SystemTopologyNode[] };
 
 export type SystemArchitectureStackProps = {
   projectName: string;
@@ -243,34 +268,13 @@ export function SystemCanvasEmptyState(props: SystemCanvasEmptyStateProps) {
   return (
     <div class="mx-auto flex h-full max-w-lg flex-col items-center justify-center gap-4 px-6 text-center">
       <p class="m-0 text-sm text-ink-muted">{t("desktop.systemEmpty")}</p>
-      <div class="flex flex-wrap items-center justify-center gap-2">
-        <Button
-          type="button"
-          class="primary-button h-8 px-3.5 text-xs"
-          onClick={() => props.onApplyWebPostgresStarter()}
-        >
-          <Icon name="plus" />
-          <span>{t("desktop.systemStarterWebPostgres")}</span>
-        </Button>
-        <Button
-          type="button"
-          class="quiet-button h-8 px-3 text-xs"
-          onClick={() => props.onGenerateGitOps()}
-        >
-          <Icon name="agent" />
-          <span>{t("desktop.systemGenerateGitOps")}</span>
-        </Button>
-        <Show when={props.canManageNav}>
-          <Button
-            type="button"
-            class="quiet-button h-8 px-3 text-xs"
-            onClick={() => props.onOpenSignals()}
-          >
-            <Icon name="signal" />
-            <span>{t("desktop.systemConnectOtel")}</span>
-          </Button>
-        </Show>
-      </div>
+      <StarterActionButtons
+        primaryStarter
+        showSignals={props.canManageNav}
+        onApplyWebPostgresStarter={props.onApplyWebPostgresStarter}
+        onGenerateGitOps={props.onGenerateGitOps}
+        onOpenSignals={props.onOpenSignals}
+      />
     </div>
   );
 }
@@ -365,24 +369,10 @@ export function SystemArchitectureStack(props: SystemArchitectureStackProps) {
           fallback={
             <div class="flex flex-wrap items-center justify-between gap-3 py-6 text-xs text-ink-muted">
               <span>{t("desktop.systemEmpty")}</span>
-              <div class="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  class="quiet-button h-7.5 px-3 text-xs"
-                  onClick={() => props.onApplyWebPostgresStarter()}
-                >
-                  <Icon name="plus" />
-                  <span>{t("desktop.systemStarterWebPostgres")}</span>
-                </Button>
-                <Button
-                  type="button"
-                  class="quiet-button h-7.5 px-3 text-xs"
-                  onClick={() => props.onGenerateGitOps()}
-                >
-                  <Icon name="agent" />
-                  <span>{t("desktop.systemGenerateGitOps")}</span>
-                </Button>
-              </div>
+              <StarterActionButtons
+                onApplyWebPostgresStarter={props.onApplyWebPostgresStarter}
+                onGenerateGitOps={props.onGenerateGitOps}
+              />
             </div>
           }
         >
@@ -440,6 +430,28 @@ export function NodeInspectorDrawer(props: {
   onOpenTicket?: ((ticketID: string) => void) | undefined;
   onOpenStudioOrchestrator?: ((handoff: StudioOrchestratorHandoff) => void) | undefined;
 }) {
+  const health = () => HEALTH_META[props.node.health];
+  const facts = () => [
+    { label: t("common.version"), value: props.node.version || "—", tabular: false },
+    { label: t("common.environment"), value: props.node.environment || "—", tabular: false },
+    {
+      label: t("desktop.systemFieldLatency"),
+      value:
+        props.node.metrics.avgDurationMs !== null
+          ? formatMs(props.node.metrics.avgDurationMs)
+          : "—",
+      tabular: true,
+    },
+    {
+      label: t("desktop.systemFieldRuns"),
+      value:
+        props.node.metrics.runs > 0
+          ? `${props.node.metrics.runs} (${props.node.metrics.errors} err)`
+          : "—",
+      tabular: true,
+    },
+  ];
+
   return (
     <aside class="flex min-h-0 flex-col border-t border-line-subtle bg-card/85 lg:border-t-0 lg:border-l">
       <div class="flex items-start justify-between gap-2 border-b border-line-subtle px-5 py-3.5">
@@ -458,15 +470,15 @@ export function NodeInspectorDrawer(props: {
                 when={props.node.source === "workspace"}
                 fallback={
                   <>
-                    <span class={`size-1.5 rounded-full ${healthDotClass(props.node.health)}`} />
-                    <span>{healthLabel(props.node.health)}</span>
+                    <span class={`size-1.5 rounded-full ${health().dot}`} />
+                    <span>{t(health().label)}</span>
                   </>
                 }
               >
                 <span>Workspace</span>
               </Show>
               <span>·</span>
-              <span>{kindLabel(props.node.kind)}</span>
+              <span>{t(KIND_META[props.node.kind].label)}</span>
             </div>
           </div>
         </div>
@@ -483,32 +495,18 @@ export function NodeInspectorDrawer(props: {
       <div class="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-4">
         <div class="grid gap-4">
           <dl class="m-0 grid grid-cols-2 gap-x-4 gap-y-2.5 border-b border-line-subtle pb-4 text-xs">
-            <div>
-              <dt class="text-[11px] text-ink-faint">{t("common.version")}</dt>
-              <dd class="m-0 mt-0.5 font-mono font-medium text-ink">{props.node.version || "—"}</dd>
-            </div>
-            <div>
-              <dt class="text-[11px] text-ink-faint">{t("common.environment")}</dt>
-              <dd class="m-0 mt-0.5 font-mono font-medium text-ink">
-                {props.node.environment || "—"}
-              </dd>
-            </div>
-            <div>
-              <dt class="text-[11px] text-ink-faint">{t("desktop.systemFieldLatency")}</dt>
-              <dd class="m-0 mt-0.5 font-mono font-medium tabular-nums text-ink">
-                {props.node.metrics.avgDurationMs !== null
-                  ? formatMs(props.node.metrics.avgDurationMs ?? 0)
-                  : "—"}
-              </dd>
-            </div>
-            <div>
-              <dt class="text-[11px] text-ink-faint">{t("desktop.systemFieldRuns")}</dt>
-              <dd class="m-0 mt-0.5 font-mono font-medium tabular-nums text-ink">
-                {props.node.metrics.runs > 0
-                  ? `${props.node.metrics.runs} (${props.node.metrics.errors} err)`
-                  : "—"}
-              </dd>
-            </div>
+            <For each={facts()}>
+              {(fact) => (
+                <div>
+                  <dt class="text-[11px] text-ink-faint">{fact.label}</dt>
+                  <dd
+                    class={`m-0 mt-0.5 font-mono font-medium text-ink${fact.tabular ? " tabular-nums" : ""}`}
+                  >
+                    {fact.value}
+                  </dd>
+                </div>
+              )}
+            </For>
           </dl>
 
           <Show when={props.node.repoPath}>
@@ -568,7 +566,7 @@ export function NodeInspectorDrawer(props: {
               >
                 <button
                   type="button"
-                  class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+                  class={INSPECTOR_LINK_BTN}
                   onClick={() =>
                     props.onOpenAgents?.(
                       props.node.kind === "workflow"
@@ -590,7 +588,7 @@ export function NodeInspectorDrawer(props: {
               <Show when={props.node.kind === "release" && props.onOpenReleases}>
                 <button
                   type="button"
-                  class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+                  class={INSPECTOR_LINK_BTN}
                   onClick={() => props.onOpenReleases?.()}
                 >
                   <Icon name="release" />

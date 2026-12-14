@@ -4,12 +4,24 @@ import { usePlanning } from "../../app/realtime/planning-state";
 export function createProjectPlanning(projectID: Accessor<string | undefined>) {
   const planning = usePlanning();
   const { projects, memberships } = planning.useProjects();
-  const [ticketLimit, setTicketLimit] = createSignal(200);
-  const [historyLimit, setHistoryLimit] = createSignal(50);
-  const [trashLimit, setTrashLimit] = createSignal(50);
+  const [ticketLimit, setTicketLimit] = createSignal(() => {
+    void projectID();
+    return 200;
+  });
+  const [historyLimit, setHistoryLimit] = createSignal(() => {
+    void projectID();
+    return 50;
+  });
+  const [trashLimit, setTrashLimit] = createSignal(() => {
+    void projectID();
+    return 50;
+  });
   const [preloadProjectID, setPreloadProjectID] = createSignal<string>();
   const [projectMenuOpen, setProjectMenuOpen] = createSignal(false);
-  const [selectedEpicID, setSelectedEpicID] = createSignal("");
+  const [selectedEpicID, setSelectedEpicID] = createSignal(() => {
+    void projectID();
+    return "";
+  });
   const { tickets, history, prerequisiteTickets, epics, dependencies } = planning.useBoard(() => {
     const projectId = projectID();
     return projectId
@@ -26,12 +38,6 @@ export function createProjectPlanning(projectID: Accessor<string | undefined>) {
   };
   createEffect(hoveredProjectID, (projectId) => {
     if (projectId) planning.preloadProject(projectId);
-  });
-  createEffect(projectID, () => {
-    setSelectedEpicID("");
-    setTicketLimit(200);
-    setHistoryLimit(50);
-    setTrashLimit(50);
   });
   return {
     projects,

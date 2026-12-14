@@ -318,29 +318,29 @@ export async function collectActivitySources(
   const assignments = await db
     .select({
       id: sql<string>`'responsibility:'||${ticket.id}::text`,
-      eventId: sql<string>`event.value->>'id'`,
+      eventId: sql<string>`${ticket.responsibilityEvent}->>'id'`,
       projectId: ticket.projectId,
       ticketId: ticket.id,
       title: sql<string>`'You are responsible for this Ticket'`,
       preview: sql<string>`${authUser.name}||' assigned you responsibility. This does not start Agent work.'`,
-      createdAt: sql<Date | string>`(event.value->>'createdAt')::timestamptz`,
+      createdAt: sql<Date | string>`(${ticket.responsibilityEvent}->>'createdAt')::timestamptz`,
       target: sql<AttentionSource["target"]>`'ticket'`,
       capability: sql<AttentionCapability>`'contribute'`,
     })
     .from(ticket)
-    .innerJoin(
-      sql`LATERAL jsonb_array_elements(${ticket.responsibilityEvents}) event(value)`,
-      sql`true`,
-    )
-    .innerJoin(authUser, sql`${authUser.id} = (event.value->>'actorId')::uuid`)
+    .innerJoin(authUser, sql`${authUser.id} = (${ticket.responsibilityEvent}->>'actorId')::uuid`)
     .where(
       and(
         inArray(ticket.projectId, projectIDs),
-        sql`event.value->>'userId' = ${userID}`,
-        sql`(event.value->>'actorId')::uuid <> ${userID}::uuid`,
+        isNotNull(ticket.responsibilityEvent),
+        sql`${ticket.responsibilityEvent}->>'userId' = ${userID}`,
+        sql`(${ticket.responsibilityEvent}->>'actorId')::uuid <> ${userID}::uuid`,
       ),
     )
-    .orderBy(sql`(event.value->>'createdAt')::timestamptz`, sql`(event.value->>'id')::uuid`);
+    .orderBy(
+      sql`(${ticket.responsibilityEvent}->>'createdAt')::timestamptz`,
+      sql`(${ticket.responsibilityEvent}->>'id')::uuid`,
+    );
   sources.push(...assignments);
 
   // Inputs retain terminal outcomes but have no per-event resolve/retry command.
@@ -610,10 +610,7 @@ export async function collectDeliverySources(
         eq(verification.commitSha, change.headSha),
         eq(candidateReview.ordinal, latestReviewOrdinal(db, verification.id)),
         eq(ticket.approvedRequirementRevisionId, latestRequirementRevisionId(db, change.ticketId)),
-        sql`NOT EXISTS (
-          SELECT 1 FROM jsonb_array_elements(${change.deliveryApprovals}) AS approval
-          WHERE approval->>'verificationId' = ${verification.id}::text
-        )`,
+        sql`(${change.deliveryApproval}->>'verificationId') IS DISTINCT FROM ${verification.id}::text`,
         notExists(
           db
             .select({ id: reviewFeedback.id })

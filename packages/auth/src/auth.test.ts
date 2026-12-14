@@ -6,7 +6,7 @@ import {
   requireLocalForgeIssuer,
 } from "./forge-issuer";
 import * as policy from "./policy";
-import { developmentSigningSecret, kabiroSigningSecret } from "./signing-secret";
+import { kabiroSigningSecret } from "./signing-secret";
 
 describe("forge backchannel and local issuer", () => {
   test("cluster discovery retains public issuer/authorization endpoints and confines cleartext backchannels", () => {
@@ -83,7 +83,7 @@ describe("password policy and session rules", () => {
   };
   const regularUserId = "01994a7d-0000-7000-8000-000000000002";
   const adminId = policy.emergencyAdministratorID;
-  const maxAge = policy.SSO_SESSION_MAX_AGE_MS;
+  const maxAge = 24 * 60 * 60_000;
 
   test("password validation, exact length bounds, explicit refusal messages, and policy exports", () => {
     const long = "x".repeat(passwordPolicy.maxLength + 1);
@@ -195,7 +195,6 @@ describe("password policy and session rules", () => {
   ] as const)(
     "isSessionPolicyDisallowed %s",
     (_name, loginMethod, ageMs, userId, identityPolicy, disallowed) => {
-      expect(policy.SSO_SESSION_MAX_AGE_MS).toBe(24 * 60 * 60_000);
       expect(
         policy.isSessionPolicyDisallowed(
           { loginMethod, authenticatedAt: new Date(Date.now() - ageMs) },
@@ -209,15 +208,16 @@ describe("password policy and session rules", () => {
 
 describe("kabiro signing secret", () => {
   const strong = "s".repeat(40);
+  const devSecret = "local-development-secret-change-before-production";
 
   test("development fallback, non-loopback refusals, and secret length bounds", () => {
-    expect(kabiroSigningSecret({})).toBe(developmentSigningSecret);
-    expect(kabiroSigningSecret({ KABIRO_HOST: "localhost" })).toBe(developmentSigningSecret);
+    expect(kabiroSigningSecret({})).toBe(devSecret);
+    expect(kabiroSigningSecret({ KABIRO_HOST: "localhost" })).toBe(devSecret);
     for (const environment of [
       { KABIRO_HOST: "0.0.0.0" },
       { KABIRO_BASE_URL: "https://kabiro.example.com" },
       { NODE_ENV: "production" },
-      { KABIRO_HOST: "0.0.0.0", KABIRO_AUTH_SECRET: developmentSigningSecret },
+      { KABIRO_HOST: "0.0.0.0", KABIRO_AUTH_SECRET: devSecret },
     ])
       expect(() => kabiroSigningSecret(environment)).toThrow("KABIRO_AUTH_SECRET");
 

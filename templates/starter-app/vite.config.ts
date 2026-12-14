@@ -27,6 +27,25 @@ export default defineConfig(({ command }) => ({
       : []),
   ],
   build: { target: "esnext" },
+  environments: {
+    client: {
+      build: {
+        rolldownOptions: {
+          output: {
+            codeSplitting: {
+              groups: [
+                {
+                  name: "framework-vendor",
+                  test: /node_modules\/(?:@tanstack\/|solid-js|@solidjs\/|zod)\//,
+                },
+              ],
+            },
+          },
+        },
+      },
+    },
+  },
+  oxc: {},
   // Preserve each Start package's declared dependencies when Nitro rebundles SSR.
   ssr: { noExternal: [/^@tanstack\//] },
 }));

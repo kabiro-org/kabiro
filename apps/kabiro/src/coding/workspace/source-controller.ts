@@ -13,9 +13,11 @@ import {
   type RuntimeHub,
   resolveRepositoryRevision,
 } from "../runtime/api";
+import { isRuntimeAsleepState, isRuntimePreparingState } from "../runtime/contracts";
 import {
   boundedSourceBody,
   createSourceAccessCache,
+  linkAbortSignal,
   rejectInvalidSourceForward,
   SOURCE_MUTATIONS,
   trackStreamingResponse,
@@ -179,10 +181,7 @@ function projectSourceWorkspaceView(
 ): SourceWorkspaceView {
   const ready = Boolean(current.readable && current.attemptID && sourceConnected);
   // The native Parent serves Source independently of Project preparation and App health.
-  const preparing =
-    current.runtimeState === "create-intended" ||
-    current.runtimeState === "starting" ||
-    current.runtimeState === "resuming";
+  const preparing = isRuntimePreparingState(current.runtimeState);
   const paused =
     !current.attemptID || current.runtimeState === "paused" || current.runtimeState === "stopped";
   return {
@@ -295,11 +294,7 @@ export function createWorkspaceSourceController(
         "Workspace compute changed during file access. Your editor buffer was retained.",
       );
     if (mutation) {
-      if (
-        current.runtimeState === "paused" ||
-        current.runtimeState === "pausing" ||
-        current.runtimeState === "resuming"
-      )
+      if (isRuntimeAsleepState(current.runtimeState))
         throw new CommandError(
           "unavailable",
           "Compute is not resumed. Keep your editor buffer and retry after it settles.",
@@ -437,10 +432,11 @@ export function createWorkspaceSourceController(
       if (closed) throw new CommandError("unavailable", "Kabiro Source is stopping");
       const rejected = rejectInvalidSourceForward(operation, request);
       if (rejected) return rejected;
-      const controller = new AbortController();
-      const onAbort = () => controller.abort();
-      request.signal.addEventListener("abort", onAbort, { once: true });
-      if (request.signal.aborted) controller.abort();
+      const { controller, unlink } = linkAbortSignal(request.signal);
+      const cleanup = () => {
+        streams.delete(controller);
+        unlink();
+      };
       let retained = false;
       try {
         const isEvents = operation === "events";
@@ -478,16 +474,10 @@ export function createWorkspaceSourceController(
             },
           }),
           controller,
-          () => {
-            streams.delete(controller);
-            request.signal.removeEventListener("abort", onAbort);
-          },
+          cleanup,
         );
       } finally {
-        if (!retained) {
-          streams.delete(controller);
-          request.signal.removeEventListener("abort", onAbort);
-        }
+        if (!retained) cleanup();
       }
     },
     async revokeMember(projectID: string, userID: string) {

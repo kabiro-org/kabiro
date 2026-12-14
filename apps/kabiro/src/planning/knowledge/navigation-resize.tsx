@@ -1,7 +1,6 @@
 import { bindDrag } from "@ui-sdk/core";
-import { createEffect, createSignal, onCleanup } from "solid-js";
+import { createEffect, createSignal, onSettled } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 
 const minimum = 168;
 const maximum = 360;
@@ -12,21 +11,17 @@ export function WikiNavigationResize(props: {
   projectID: string;
   workspace(): HTMLDivElement | undefined;
 }) {
-  const [width, setWidth] = createSignal(initial);
+  const [width, setWidth] = createSignal(() => {
+    let value = initial;
+    try {
+      value = Number(localStorage.getItem(`wiki-width:${props.projectID}`)) || initial;
+    } catch {
+      /* Optional storage. */
+    }
+    return bounded(value);
+  });
   let activeDrag: (() => void) | undefined;
 
-  createChangeEffect(
-    () => props.projectID,
-    (id) => {
-      let value = initial;
-      try {
-        value = Number(localStorage.getItem(`wiki-width:${id}`)) || initial;
-      } catch {
-        /* Optional storage. */
-      }
-      setWidth(bounded(value));
-    },
-  );
   createEffect(width, (value) => {
     props.workspace()?.style.setProperty("--wiki-nav-width", `${value}px`);
   });
@@ -41,7 +36,7 @@ export function WikiNavigationResize(props: {
     }
   }
 
-  onCleanup(() => activeDrag?.());
+  onSettled(() => () => activeDrag?.());
 
   return (
     // biome-ignore lint/a11y/useSemanticElements: An adjustable window splitter is not a document rule.

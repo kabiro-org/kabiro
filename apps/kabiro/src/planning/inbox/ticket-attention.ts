@@ -160,7 +160,7 @@ export async function readTicketAttentionIn(
       id: ticket.id,
       responsibleUserId: ticket.responsibleUserId,
       version: ticket.version,
-      responsibilityEvents: ticket.responsibilityEvents,
+      responsibilityEvent: ticket.responsibilityEvent,
     })
     .from(ticket)
     .where(
@@ -179,9 +179,7 @@ export async function readTicketAttentionIn(
     .where(eq(ticket.id, ticketID));
   return {
     projectID: foundTicket.projectId,
-    responsibilityEvents: Array.isArray(locked.responsibilityEvents)
-      ? locked.responsibilityEvents
-      : [],
+    responsibilityEvent: locked.responsibilityEvent ?? null,
     view: ticketAttentionSchema.parse({
       responsibleId: locked.responsibleUserId,
       version: locked.version,
@@ -213,7 +211,8 @@ export async function updateResponsibilityIn(
 ) {
   const db = drizzleTransaction(transaction);
   const current = await readTicketAttentionIn(transaction, userID, ticketID, true);
-  const receipt = current.responsibilityEvents.find((event) => event.id === input.commandId);
+  const receipt =
+    current.responsibilityEvent?.id === input.commandId ? current.responsibilityEvent : null;
   if (receipt) {
     if (
       receipt.actorId !== userID ||
@@ -231,23 +230,19 @@ export async function updateResponsibilityIn(
   )
     throw new CommandError("conflict", "Choose an active member of this Project.");
 
-  const nextEvents = [
-    ...current.responsibilityEvents,
-    {
-      id: input.commandId,
-      actorId: userID,
-      userId: input.responsibleId,
-      expectedVersion: input.expectedVersion,
-      createdAt: new Date().toISOString(),
-    },
-  ].slice(-25);
   await db
     .update(ticket)
     .set({
       responsibleUserId: input.responsibleId,
       version: current.view.version + 1,
       updatedAt: sql`now()`,
-      responsibilityEvents: nextEvents,
+      responsibilityEvent: {
+        id: input.commandId,
+        actorId: userID,
+        userId: input.responsibleId,
+        expectedVersion: input.expectedVersion,
+        createdAt: new Date().toISOString(),
+      },
     })
     .where(eq(ticket.id, ticketID));
   if (input.responsibleId && input.responsibleId !== current.view.responsibleId)

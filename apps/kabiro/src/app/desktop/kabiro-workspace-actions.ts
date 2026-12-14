@@ -1,4 +1,4 @@
-import { createEffect, onSettled } from "solid-js";
+import { onSettled } from "solid-js";
 import type { AgentView } from "../../agents/agent/contracts";
 import type { DeliveryView } from "../../coding/delivery/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
@@ -6,7 +6,12 @@ import { plainErrorMessage } from "../../shared/command-error";
 import { selectedWorkspaceTab, type WorkspaceTab } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
 import type { KabiroLocation } from "../navigation/location";
-import { deleteLiveQueryCache, getLiveQueryCache, seedLiveQueryCache } from "../realtime/reads";
+import {
+  createChangeEffect,
+  deleteLiveQueryCache,
+  getLiveQueryCache,
+  seedLiveQueryCache,
+} from "../realtime/reads";
 import type { ReadTicketDetail, TicketDetail } from "./contracts";
 import type { createKabiroAgentState } from "./kabiro-agent-state";
 import type { DesktopCore } from "./kabiro-workspace-state";
@@ -17,29 +22,19 @@ interface CachedTicketContext {
   agent?: { changeID: string; view: AgentView } | undefined;
 }
 
-function ticketContextCacheKey(projectID: string, ticketID: string): string {
-  return `ticket-context:${projectID}:${ticketID}`;
-}
+const ticketContextKey = (projectID: string, ticketID: string) =>
+  `ticket-context:${projectID}:${ticketID}`;
 
-export function getCachedTicketContext(
-  projectID: string,
-  ticketID: string,
-): CachedTicketContext | undefined {
-  return getLiveQueryCache<CachedTicketContext>(ticketContextCacheKey(projectID, ticketID));
-}
+export const getCachedTicketContext = (projectID: string, ticketID: string) =>
+  getLiveQueryCache<CachedTicketContext>(ticketContextKey(projectID, ticketID));
 
 export function updateCachedTicketContext(
   projectID: string,
   ticketID: string,
   patch: Partial<CachedTicketContext>,
 ): void {
-  const key = ticketContextCacheKey(projectID, ticketID);
-  const existing = getLiveQueryCache<CachedTicketContext>(key);
-  seedLiveQueryCache(key, { ...existing, ...patch });
-}
-
-function evictCachedTicketContext(projectID: string, ticketID: string): void {
-  deleteLiveQueryCache(ticketContextCacheKey(projectID, ticketID));
+  const key = ticketContextKey(projectID, ticketID);
+  seedLiveQueryCache(key, { ...getLiveQueryCache<CachedTicketContext>(key), ...patch });
 }
 
 export interface KabiroWorkspaceActionsDependencies {
@@ -81,11 +76,23 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
     lifecycle,
   } = dependencies.core;
 
-  createEffect(
+  const setSyncFailure = (fallback: () => string) => (cause: unknown) =>
+    signals.setSyncError(cause instanceof Error ? plainErrorMessage(cause.message) : fallback());
+
+  function clearSelectedTicket(ticketID: string) {
+    if (signals.selectedTicketID() !== ticketID) return;
+    signals.setSelectedTicketID(undefined);
+    signals.setDetail(undefined);
+    signals.setDelivery(undefined);
+    dependencies.agentState.resetAgentView();
+  }
+
+  createChangeEffect(
     () => windowState.activeWorkspaceTab()?.proposalID,
     (proposalID) => {
-      if (proposalID && !signals.epicProposals()[proposalID])
+      if (proposalID && !signals.epicProposals()[proposalID]) {
         void dependencies.refreshConversation();
+      }
     },
   );
 
@@ -100,9 +107,7 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
   function upsertBackgroundTab(tab: WorkspaceTab) {
     const previous = selectedWorkspaceTab(workspaces.current());
     workspaces.open(tab);
-    if (previous && previous.id !== tab.id) {
-      workspaces.activate(previous);
-    }
+    if (previous && previous.id !== tab.id) workspaces.activate(previous);
   }
 
   function openBoard() {
@@ -114,7 +119,7 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
 
   function openSettings(selection?: {
     scope: "personal" | "project" | "system";
-    category: "people" | "security" | "monitoring" | "environment";
+    category: "people" | "security" | "monitoring" | "environment" | "limits";
   }) {
     windowState.closeMenus();
     const setupProject = projectSetup?.draft();
@@ -125,23 +130,18 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
       : board.selectedProject();
     const tab = workspaces
       .tabs()
-      .find(
-        (candidate) =>
-          candidate.view === "settings" && candidate.settingsProject?.id === project?.id,
-      );
-    const target: WorkspaceTab = tab
-      ? {
-          ...tab,
-          ...(selection ? { settingsSelection: selection } : {}),
-        }
-      : {
-          id: `settings:${project?.id ?? "kabiro"}`,
-          view: "settings",
-          label: t("common.settings"),
-          ...(project ? { settingsProject: { id: project.id, name: project.name } } : {}),
-          ...(selection ? { settingsSelection: selection } : {}),
-        };
-    openWorkspaceTab(target);
+      .find((c) => c.view === "settings" && c.settingsProject?.id === project?.id);
+    openWorkspaceTab(
+      tab
+        ? { ...tab, ...(selection ? { settingsSelection: selection } : {}) }
+        : {
+            id: `settings:${project?.id ?? "kabiro"}`,
+            view: "settings",
+            label: t("common.settings"),
+            ...(project ? { settingsProject: { id: project.id, name: project.name } } : {}),
+            ...(selection ? { settingsSelection: selection } : {}),
+          },
+    );
   }
 
   function loadTicketContext(ticketID: string, read = true) {
@@ -158,27 +158,16 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
     signals.setDelivery(cached?.delivery);
     if (!read) return;
     onSettled(() => {
-      if (signals.selectedProjectID() !== projectID || signals.selectedTicketID() !== ticketID)
+      if (signals.selectedProjectID() !== projectID || signals.selectedTicketID() !== ticketID) {
         return;
+      }
       void dependencies
         .refreshTicketDetail(ticketID)
-        .catch((cause) =>
-          signals.setSyncError(
-            cause instanceof Error
-              ? plainErrorMessage(cause.message)
-              : t("desktop.errTicketCouldNotLoad"),
-          ),
-        );
+        .catch(setSyncFailure(() => t("desktop.errTicketCouldNotLoad")));
       if (signals.assistantTicketID() === ticketID) {
         void dependencies
           .refreshConversation(projectID, ticketID)
-          .catch((cause) =>
-            signals.setSyncError(
-              cause instanceof Error
-                ? plainErrorMessage(cause.message)
-                : t("desktop.errConversationCouldNotLoad"),
-            ),
-          );
+          .catch(setSyncFailure(() => t("desktop.errConversationCouldNotLoad")));
       }
     });
   }
@@ -196,52 +185,37 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
     if (publish) dependencies.publishWorkspaceLocation(tab);
   }
 
-  // An unavailable link keeps its URL and notice, but leaves no blank Ticket window or stray tab.
   function discardUnavailableTicket(ticketID: string) {
     const projectID = signals.selectedProjectID();
-    if (projectID) evictCachedTicketContext(projectID, ticketID);
+    if (projectID) deleteLiveQueryCache(ticketContextKey(projectID, ticketID));
     const wasActive = Boolean(
       windowState.workspaceVisible() &&
         windowState.activeWorkspaceTab()?.id === `ticket:${ticketID}`,
     );
     const result = workspaces.close(`ticket:${ticketID}`);
-    if (signals.selectedTicketID() === ticketID) {
-      signals.setSelectedTicketID(undefined);
-      signals.setDetail(undefined);
-      signals.setDelivery(undefined);
-      dependencies.agentState.resetAgentView();
-    }
-    if (!result?.closed) return;
-    if (wasActive || !result.state.tabs.length) {
+    clearSelectedTicket(ticketID);
+    if (result?.closed && (wasActive || !result.state.tabs.length)) {
       windowState.openStageBoard();
     }
   }
 
   function closeWorkspaceTab(tabID: string) {
-    const wasVisible = windowState.workspaceVisible();
-    const activeBefore = windowState.activeWorkspaceTab();
     const closingTab = workspaces.tabs().find((tab) => tab.id === tabID);
-    const wasActive = Boolean(wasVisible && activeBefore?.id === tabID);
+    const wasActive = Boolean(
+      windowState.workspaceVisible() && windowState.activeWorkspaceTab()?.id === tabID,
+    );
     const result = workspaces.close(tabID);
     if (!result?.closed) return;
-    if (
-      closingTab?.view === "ticket" &&
-      closingTab.ticketID &&
-      signals.selectedTicketID() === closingTab.ticketID
-    ) {
-      signals.setSelectedTicketID(undefined);
-      signals.setDetail(undefined);
-      signals.setDelivery(undefined);
-      dependencies.agentState.resetAgentView();
+    if (closingTab?.view === "ticket" && closingTab.ticketID) {
+      clearSelectedTicket(closingTab.ticketID);
     }
-    if (!wasActive) return;
-    openBoard();
+    if (wasActive) openBoard();
   }
 
   function selectTicket(ticketID: string, fromInbox = false, read = true, publish = true) {
     dependencies.clearInboxNavigation(!fromInbox);
     dependencies.setInboxFeedbackID(undefined);
-    const ticket = board.ticketList().find((candidate) => candidate.id === ticketID);
+    const ticket = board.ticketList().find((c) => c.id === ticketID);
     const retained = workspaces
       .tabs()
       .find((tab) => tab.view === "ticket" && tab.ticketID === ticketID);
@@ -275,13 +249,7 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
       if (signals.selectedProjectID() !== projectID || !windowState.agentOpen()) return;
       void dependencies
         .refreshConversation(projectID, undefined)
-        .catch((cause) =>
-          signals.setSyncError(
-            cause instanceof Error
-              ? plainErrorMessage(cause.message)
-              : t("desktop.errConversationCouldNotLoad"),
-          ),
-        );
+        .catch(setSyncFailure(() => t("desktop.errConversationCouldNotLoad")));
     });
     windowState.closeMenus();
     if (publish) dependencies.publishLocation({ view: "project", projectID });

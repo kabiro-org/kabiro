@@ -4,12 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
@@ -68,18 +66,12 @@ func PersonalGitCommand(ctx context.Context, workspace string, args ...string) (
 	if err != nil || !info.IsDir() {
 		return "", errors.New("Workspace Git metadata is unavailable")
 	}
-	base := []string{"-c", "safe.directory=" + workspace, "-c", "core.hooksPath=/dev/null",
-		"-c", "core.fsmonitor=false", "-c", "credential.helper=", "-c", "commit.gpgSign=false",
-		"-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never",
-		"--git-dir=" + metadata, "--work-tree=" + workspace, "-C", workspace}
+	base := append([]string{}, hardenedGitConfig...)
+	base = append(base, "-c", "safe.directory="+workspace, "-c", "protocol.file.allow=never",
+		"--git-dir="+metadata, "--work-tree="+workspace, "-C", workspace)
 	command := procutil.OwnedCommand(ctx, "git", append(base, args...)...)
 	command.Env = HardenedGitEnvironment("PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "GIT_REFLOG_ACTION=kabiro-personal-git")
-	if os.Geteuid() == 0 {
-		if command.SysProcAttr == nil {
-			command.SysProcAttr = &syscall.SysProcAttr{}
-		}
-		command.SysProcAttr.Credential = &syscall.Credential{Uid: 1000, Gid: 1000, Groups: []uint32{}}
-	}
+	dropToDevUser(command)
 	output := procutil.NewStrictBoundedBuffer(256<<10, errors.New("Git output exceeds 256 KiB; narrow the selected diff"))
 	command.Stdout, command.Stderr = output, output
 	if err := command.Run(); err != nil {
@@ -104,8 +96,7 @@ func readPersonalGitStatus(ctx context.Context, workspace string) (personalGitSt
 		return status, err
 	}
 	status.Head = strings.TrimSpace(head)
-	branch, err := PersonalGitCommand(ctx, workspace, "symbolic-ref", "--quiet", "--short", "HEAD")
-	if err == nil {
+	if branch, err := PersonalGitCommand(ctx, workspace, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
 		status.Branch = strings.TrimSpace(branch)
 	}
 	raw, err := PersonalGitCommand(ctx, workspace, "status", "--porcelain=v1", "-z", "--untracked-files=all")
@@ -136,6 +127,28 @@ func validGitRelativePath(path string) bool {
 		path != ".." &&
 		!strings.HasPrefix(path, "../") &&
 		strings.Split(path, "/")[0] != ".git"
+}
+
+func isUntrackedFile(files []personalGitFile, path string) bool {
+	for _, file := range files {
+		if file.Path == path && file.Status == "??" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasStagedChanges(files []personalGitFile) bool {
+	for _, file := range files {
+		if len(file.Status) == 2 && file.Status[0] != ' ' && file.Status[0] != '?' {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesExpectedHead(expected, current string) bool {
+	return protocol.ValidCommitSHA(expected) && current == expected
 }
 
 func enrichPersonalGitStatus(ctx context.Context, workspace string, status *personalGitStatus, baseSha string) {
@@ -170,53 +183,31 @@ func enrichPersonalGitStatus(ctx context.Context, workspace string, status *pers
 	}
 	if rawLog, err := PersonalGitCommand(ctx, workspace, "log", "-n", "15", "--format=%H%x1f%s%x1f%an%x1f%cr"); err == nil {
 		for _, line := range strings.Split(strings.TrimSpace(rawLog), "\n") {
-			if line == "" {
-				continue
-			}
-			fields := strings.SplitN(line, "\x1f", 4)
-			if len(fields) == 4 && protocol.ValidCommitSHA(fields[0]) {
+			if fields := strings.SplitN(line, "\x1f", 4); len(fields) == 4 && protocol.ValidCommitSHA(fields[0]) {
 				status.Commits = append(status.Commits, personalGitCommit{
-					SHA:          fields[0],
-					Subject:      fields[1],
-					Author:       fields[2],
-					RelativeDate: fields[3],
+					SHA: fields[0], Subject: fields[1], Author: fields[2], RelativeDate: fields[3],
 				})
 			}
 		}
 	}
 	if rawStash, err := PersonalGitCommand(ctx, workspace, "stash", "list", "-n", "10", "--format=%gd%x1f%gs"); err == nil {
 		for _, line := range strings.Split(strings.TrimSpace(rawStash), "\n") {
-			if line == "" {
-				continue
-			}
-			fields := strings.SplitN(line, "\x1f", 2)
-			if len(fields) == 2 {
-				status.Stashes = append(status.Stashes, personalGitStash{
-					Index:   fields[0],
-					Message: fields[1],
-				})
+			if fields := strings.SplitN(line, "\x1f", 2); len(fields) == 2 {
+				status.Stashes = append(status.Stashes, personalGitStash{Index: fields[0], Message: fields[1]})
 			}
 		}
 	}
-}
-
-func hasStagedChanges(files []personalGitFile) bool {
-	for _, file := range files {
-		if len(file.Status) == 2 && file.Status[0] != ' ' && file.Status[0] != '?' {
-			return true
-		}
-	}
-	return false
 }
 
 func PersonalGit(ctx context.Context, assignment protocol.Assignment, message protocol.Message) (string, error) {
 	if !protocol.UUIDPattern.MatchString(message.OperationID) {
 		return "", errors.New("Git requires an assigned retained Workspace and operation identity")
 	}
-	var input personalGitRequest
-	decoder := json.NewDecoder(strings.NewReader(message.Data))
-	decoder.DisallowUnknownFields()
-	if len(message.Data) > 8192 || decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF {
+	if len(message.Data) > 8192 {
+		return "", errors.New("Invalid Workspace Git request")
+	}
+	input, err := protocol.DecodeStrictJSON[personalGitRequest](strings.NewReader(message.Data))
+	if err != nil {
 		return "", errors.New("Invalid Workspace Git request")
 	}
 	ctx, cancel := context.WithTimeout(ctx, procutil.GitOperationTimeout)
@@ -233,7 +224,6 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 	}
 	switch input.Action {
 	case "status":
-		enrichPersonalGitStatus(ctx, assignment.WorkspaceFolder, &status, input.BaseSha)
 	case "show":
 		if !validGitRelativePath(input.Path) {
 			return "", errors.New("Select one Project file to inspect")
@@ -242,8 +232,7 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 		if ref == "" {
 			ref = "HEAD"
 		}
-		validRef := ref == "HEAD" || ref == ":0:" || protocol.ValidCommitSHA(ref)
-		if !validRef {
+		if ref != "HEAD" && ref != ":0:" && !protocol.ValidCommitSHA(ref) {
 			return "", errors.New("Invalid Git revision")
 		}
 		spec := ref + ":" + input.Path
@@ -251,11 +240,10 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 			spec = ":0:" + input.Path
 		}
 		content, showErr := git("show", spec)
-		exists := showErr == nil
-		if !exists {
+		if showErr != nil {
 			content = ""
 		}
-		encoded, err := json.Marshal(map[string]any{"content": content, "exists": exists})
+		encoded, err := json.Marshal(map[string]any{"content": content, "exists": showErr == nil})
 		return string(encoded), err
 	case "diff":
 		if !validGitRelativePath(input.Path) {
@@ -265,26 +253,18 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 		switch input.Scope {
 		case "staged":
 			diff, err = git("diff", "--no-ext-diff", "--no-textconv", "--cached", "--", input.Path)
-		case "unstaged":
-			diff, err = git("diff", "--no-ext-diff", "--no-textconv", "--", input.Path)
-			for _, file := range status.Files {
-				if file.Path == input.Path && file.Status == "??" {
-					diff, err = git("diff", "--no-ext-diff", "--no-textconv", "--no-index", "--", "/dev/null", input.Path)
-					break
-				}
-			}
 		case "base":
 			if !protocol.ValidCommitSHA(input.BaseSha) {
 				return "", errors.New("Base revision is required for branch diff")
 			}
 			diff, err = git("diff", "--no-ext-diff", "--no-textconv", input.BaseSha, "HEAD", "--", input.Path)
 		default:
-			diff, err = git("diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", input.Path)
-			for _, file := range status.Files {
-				if file.Path == input.Path && file.Status == "??" {
-					diff, err = git("diff", "--no-ext-diff", "--no-textconv", "--no-index", "--", "/dev/null", input.Path)
-					break
-				}
+			if isUntrackedFile(status.Files, input.Path) {
+				diff, err = git("diff", "--no-ext-diff", "--no-textconv", "--no-index", "--", "/dev/null", input.Path)
+			} else if input.Scope == "unstaged" {
+				diff, err = git("diff", "--no-ext-diff", "--no-textconv", "--", input.Path)
+			} else {
+				diff, err = git("diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", input.Path)
 			}
 		}
 		if err != nil {
@@ -300,16 +280,9 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 			if _, err := git("add", "--", input.Path); err != nil {
 				return "", err
 			}
-		} else {
-			if _, err := git("add", "-A", "--", "."); err != nil {
-				return "", err
-			}
-		}
-		status, err = readPersonalGitStatus(ctx, assignment.WorkspaceFolder)
-		if err != nil {
+		} else if _, err := git("add", "-A", "--", "."); err != nil {
 			return "", err
 		}
-		enrichPersonalGitStatus(ctx, assignment.WorkspaceFolder, &status, input.BaseSha)
 	case "unstage":
 		if input.Path != "" {
 			if !validGitRelativePath(input.Path) {
@@ -318,46 +291,25 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 			if _, err := git("reset", "HEAD", "--", input.Path); err != nil {
 				return "", err
 			}
-		} else {
-			if _, err := git("reset", "HEAD"); err != nil {
-				return "", err
-			}
-		}
-		status, err = readPersonalGitStatus(ctx, assignment.WorkspaceFolder)
-		if err != nil {
+		} else if _, err := git("reset", "HEAD"); err != nil {
 			return "", err
 		}
-		enrichPersonalGitStatus(ctx, assignment.WorkspaceFolder, &status, input.BaseSha)
 	case "discard":
-		if !protocol.ValidCommitSHA(input.ExpectedHead) || status.Head != input.ExpectedHead {
+		if !matchesExpectedHead(input.ExpectedHead, status.Head) {
 			return "", errors.New("Workspace HEAD changed. Refresh Git status before discarding")
 		}
 		if !validGitRelativePath(input.Path) {
 			return "", errors.New("Select one Project file to discard")
 		}
-		untracked := false
-		for _, file := range status.Files {
-			if file.Path == input.Path && file.Status == "??" {
-				untracked = true
-				break
-			}
-		}
-		if untracked {
+		if isUntrackedFile(status.Files, input.Path) {
 			if _, err := git("clean", "-f", "--", input.Path); err != nil {
 				return "", errors.New("Could not remove untracked file")
 			}
-		} else {
-			if _, err := git("checkout", "HEAD", "--", input.Path); err != nil {
-				return "", err
-			}
-		}
-		status, err = readPersonalGitStatus(ctx, assignment.WorkspaceFolder)
-		if err != nil {
+		} else if _, err := git("checkout", "HEAD", "--", input.Path); err != nil {
 			return "", err
 		}
-		enrichPersonalGitStatus(ctx, assignment.WorkspaceFolder, &status, input.BaseSha)
 	case "branch-create", "branch-switch":
-		if !protocol.ValidCommitSHA(input.ExpectedHead) || status.Head != input.ExpectedHead {
+		if !matchesExpectedHead(input.ExpectedHead, status.Head) {
 			return "", errors.New("Workspace HEAD changed. Refresh Git status before switching branches")
 		}
 		if input.TargetBranch == "" {
@@ -378,13 +330,8 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 				return "", errors.New("Could not switch to branch")
 			}
 		}
-		status, err = readPersonalGitStatus(ctx, assignment.WorkspaceFolder)
-		if err != nil {
-			return "", err
-		}
-		enrichPersonalGitStatus(ctx, assignment.WorkspaceFolder, &status, input.BaseSha)
 	case "stash-push", "stash-pop":
-		if !protocol.ValidCommitSHA(input.ExpectedHead) || status.Head != input.ExpectedHead {
+		if !matchesExpectedHead(input.ExpectedHead, status.Head) {
 			return "", errors.New("Workspace HEAD changed. Refresh Git status before continuing")
 		}
 		if input.Action == "stash-push" {
@@ -407,13 +354,8 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 				return "", errors.New("Could not apply stash cleanly. Inspect conflicts in the editor")
 			}
 		}
-		status, err = readPersonalGitStatus(ctx, assignment.WorkspaceFolder)
-		if err != nil {
-			return "", err
-		}
-		enrichPersonalGitStatus(ctx, assignment.WorkspaceFolder, &status, input.BaseSha)
 	case "commit", "fetch", "pull", "push":
-		if !protocol.ValidCommitSHA(input.ExpectedHead) || status.Head != input.ExpectedHead || status.Branch == "" {
+		if !matchesExpectedHead(input.ExpectedHead, status.Head) || status.Branch == "" {
 			return "", errors.New("Workspace HEAD changed or is detached. Refresh Git status before continuing")
 		}
 		if input.Action == "commit" {
@@ -465,14 +407,16 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 				}
 			}
 		}
+	default:
+		return "", errors.New("Unsupported Workspace Git action")
+	}
+	if input.Action != "status" {
 		status, err = readPersonalGitStatus(ctx, assignment.WorkspaceFolder)
 		if err != nil {
 			return "", err
 		}
-		enrichPersonalGitStatus(ctx, assignment.WorkspaceFolder, &status, input.BaseSha)
-	default:
-		return "", errors.New("Unsupported Workspace Git action")
 	}
+	enrichPersonalGitStatus(ctx, assignment.WorkspaceFolder, &status, input.BaseSha)
 	encoded, err := json.Marshal(status)
 	return string(encoded), err
 }

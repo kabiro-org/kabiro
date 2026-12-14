@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -34,17 +33,15 @@ type runtimeBootstrapResponse struct {
 	ParentToken     string                        `json:"parentToken"`
 	Assignment      protocol.Assignment           `json:"assignment"`
 	Source          workspacefiles.Initialization `json:"source"`
-	ProjectTemplate *trust.ProjectTemplate        `json:"projectTemplate,omitempty"`
+	ProjectTemplate json.RawMessage               `json:"projectTemplate,omitempty"`
 }
 
 func decodeSubstrateBootstrap(text string) (dynamicBootstrap, error) {
 	if len(text) > 1<<20 {
 		return dynamicBootstrap{}, errors.New("invalid native bootstrap assignment")
 	}
-	var b dynamicBootstrap
-	d := json.NewDecoder(strings.NewReader(text))
-	d.DisallowUnknownFields()
-	if d.Decode(&b) != nil || d.Decode(new(any)) != io.EOF {
+	b, err := protocol.DecodeStrictJSON[dynamicBootstrap](strings.NewReader(text))
+	if err != nil {
 		return dynamicBootstrap{}, errors.New("invalid native bootstrap assignment")
 	}
 	if b.Version != 2 {
@@ -137,13 +134,12 @@ func handleSourceUpdate(ctx context.Context, assignment protocol.Assignment, mes
 	expectedSHA := message.ExpectedSHA
 	repositoryURL := message.RepositoryURL
 	if strings.TrimSpace(message.Data) != "" {
-		var payload struct {
+		type sourceUpdatePayload struct {
 			ExpectedSHA   string `json:"expectedSha"`
 			RepositoryURL string `json:"repositoryUrl"`
 		}
-		decoder := json.NewDecoder(strings.NewReader(message.Data))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&payload); err != nil || decoder.Decode(new(any)) != io.EOF {
+		payload, err := protocol.DecodeStrictJSON[sourceUpdatePayload](strings.NewReader(message.Data))
+		if err != nil {
 			response.Error = "invalid source-update payload"
 			return response
 		}

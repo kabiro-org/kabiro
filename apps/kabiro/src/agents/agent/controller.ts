@@ -1,5 +1,4 @@
 import { and, eq, inArray } from "drizzle-orm";
-import { kabiroSigningSecret } from "#auth/signing-secret";
 import type { DatabaseTransaction } from "#db/client";
 import { agentTurn, change as changeTable } from "#db/schema";
 import type { CodingReasoning } from "#domain/models";
@@ -7,9 +6,9 @@ import type { RuntimeHub } from "../../coding/runtime/api";
 import { reportFailure } from "../../platform/server/failure-log";
 import { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
 import {
-  createModelConnections,
+  createDefaultModelConnections,
+  type createModelConnections,
   createModelSettingsController,
-  createOpenBaoModelSecrets,
 } from "../models/api";
 import { createAgentCandidates } from "./candidate-agent";
 import { createChangeAdmission } from "./change-admission";
@@ -110,20 +109,11 @@ export function createAgentController(
   const usageJournal = createRecordedOpenCodeUsage(database);
   const archives = createSessionArchives(database, (attemptID) => opencode(hub, attemptID));
   const modelSettings = models?.settings ?? createModelSettingsController(database);
-  const allowedOrigins = models?.allowedOrigins
-    ? [...models.allowedOrigins]
-    : (process.env["KABIRO_MODEL_ALLOWED_ORIGINS"]
-        ?.split(",")
-        .map((origin) => origin.trim())
-        .filter(Boolean) ?? []);
   const modelConnections =
     models?.connections ??
-    createModelConnections(
-      database,
-      createOpenBaoModelSecrets(),
-      kabiroSigningSecret(),
-      allowedOrigins,
-    );
+    createDefaultModelConnections(database, {
+      ...(models?.allowedOrigins ? { allowedOrigins: models.allowedOrigins } : {}),
+    });
   const admission = createChangeAdmission(
     database,
     (sql, context) => modelSettings.resolve("build", sql, context),

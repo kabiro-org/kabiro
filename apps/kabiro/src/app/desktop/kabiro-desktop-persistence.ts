@@ -1,10 +1,9 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
-import { createEffect, createSignal, untrack } from "solid-js";
+import { createSignal, untrack } from "solid-js";
 import { z } from "zod";
 import type { StudioFocus } from "#domain/conversation";
 import { retryPersonalWorkspaceStart } from "../../coding/workspace/ide-handshake";
 import { startPersonalWorkspace } from "../../platform/server-functions/coding";
-import { serverCall } from "../../platform/server-functions/result";
 import { createChangeEffect } from "../realtime/reads";
 import type { ChatTarget } from "./desktop-space-state";
 import type { createKabiroWindowState, DesktopLifecycleGuard } from "./kabiro-window-state";
@@ -48,14 +47,11 @@ export function createKabiroStudioState(dependencies: KabiroStudioStateDependenc
   >();
   const [wakeNonce, setWakeNonce] = createSignal(0);
 
-  createEffect(
-    () => selectedProjectID(),
-    () => {
-      setActiveStudioFocus(undefined);
-      setStudioWorkspaceID(undefined);
-      setStudioQueuedPrompt(undefined);
-    },
-  );
+  createChangeEffect(selectedProjectID, () => {
+    setActiveStudioFocus(undefined);
+    setStudioWorkspaceID(undefined);
+    setStudioQueuedPrompt(undefined);
+  });
 
   // Single authoritative Personal Workspace compute pre-warm / wake trigger (zero AI inference).
   createChangeEffect(
@@ -73,17 +69,14 @@ export function createKabiroStudioState(dependencies: KabiroStudioStateDependenc
       const projectID = untrack(selectedProjectID);
       if (!projectID) return;
       const controller = new AbortController();
-      void retryPersonalWorkspaceStart(
-        () => serverCall(startPersonalWorkspace({ data: [projectID] })),
-        {
-          signal: controller.signal,
-          onWorkspaceID: (workspaceID) => {
-            if (!controller.signal.aborted && untrack(selectedProjectID) === projectID) {
-              setStudioWorkspaceID(workspaceID);
-            }
-          },
+      void retryPersonalWorkspaceStart(() => startPersonalWorkspace({ data: [projectID] }), {
+        signal: controller.signal,
+        onWorkspaceID: (workspaceID) => {
+          if (!controller.signal.aborted && untrack(selectedProjectID) === projectID) {
+            setStudioWorkspaceID(workspaceID);
+          }
         },
-      );
+      });
       return () => controller.abort();
     },
   );
@@ -162,35 +155,32 @@ export function bindKabiroDesktopPersistence(dependencies: KabiroDesktopPersiste
   const [hydratedDesktopProjectID, setHydratedDesktopProjectID] = createSignal<string>();
   let lastSavedDesktopSignature = "";
 
-  createEffect(
-    () => signals.selectedProjectID(),
-    (projectID) => {
-      setHydratedDesktopProjectID(undefined);
-      lastSavedDesktopSignature = "";
-      if (!projectID) {
-        signals.setChatTarget({ kind: "orchestrator" });
-        return;
-      }
-      if (lifecycle.disposed) return;
-      const saved = readStoredDesktopState(userID, projectID);
-      const nextThread = saved.activeThreadTicketId ?? undefined;
-      signals.setChatTarget(
-        nextThread ? { kind: "ticket", ticketID: nextThread } : { kind: "orchestrator" },
-      );
-      if (saved.chatOpen && !untrack(windowState.narrowViewport)) {
-        windowState.dockChat();
-        void reads.refreshConversation(projectID, nextThread).catch(() => undefined);
-      } else if (!saved.chatOpen) {
-        windowState.closeChat();
-      }
-      lastSavedDesktopSignature = JSON.stringify({
-        projectID,
-        chatOpen: saved.chatOpen,
-        activeThreadTicketId: saved.activeThreadTicketId,
-      });
-      setHydratedDesktopProjectID(projectID);
-    },
-  );
+  createChangeEffect(signals.selectedProjectID, (projectID) => {
+    setHydratedDesktopProjectID(undefined);
+    lastSavedDesktopSignature = "";
+    if (!projectID) {
+      signals.setChatTarget({ kind: "orchestrator" });
+      return;
+    }
+    if (lifecycle.disposed) return;
+    const saved = readStoredDesktopState(userID, projectID);
+    const nextThread = saved.activeThreadTicketId ?? undefined;
+    signals.setChatTarget(
+      nextThread ? { kind: "ticket", ticketID: nextThread } : { kind: "orchestrator" },
+    );
+    if (saved.chatOpen && !untrack(windowState.narrowViewport)) {
+      windowState.dockChat();
+      void reads.refreshConversation(projectID, nextThread).catch(() => undefined);
+    } else if (!saved.chatOpen) {
+      windowState.closeChat();
+    }
+    lastSavedDesktopSignature = JSON.stringify({
+      projectID,
+      chatOpen: saved.chatOpen,
+      activeThreadTicketId: saved.activeThreadTicketId,
+    });
+    setHydratedDesktopProjectID(projectID);
+  });
 
   createChangeEffect(
     () => ({

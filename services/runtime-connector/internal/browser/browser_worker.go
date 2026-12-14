@@ -23,6 +23,36 @@ const browserSocketPath = "/kabiro/browser/app.sock"
 const browserAppsPath = "/kabiro/browser/config/apps.json"
 const browserMCPVersion = "1.13.0"
 
+func startLoopbackBridge() (func(), error) {
+	bridge, transport := newBrowserLoopbackBridge(browserSocketPath)
+	listener, err := net.Listen("tcp", "127.0.0.1:3128")
+	if err != nil {
+		transport.CloseIdleConnections()
+		return nil, errors.New("browser loopback bridge unavailable")
+	}
+	server := &http.Server{
+		Handler: bridge, ReadHeaderTimeout: 3 * time.Second,
+		IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10,
+	}
+	go func() { _ = server.Serve(listener) }()
+	return func() {
+		server.Close()
+		transport.CloseIdleConnections()
+	}, nil
+}
+
+var commonChromeFlags = []string{
+	"--no-sandbox", "--test-type", "--disable-dev-shm-usage",
+	"--window-size=1280,720", "--window-position=0,0",
+	"--renderer-process-limit=2",
+	"--proxy-bypass-list=<-loopback>", "--disable-quic",
+	"--disable-background-networking", "--disable-sync", "--disable-extensions",
+	"--disable-default-apps", "--disable-component-update", "--disable-breakpad",
+	"--no-first-run", "--no-default-browser-check", "--mute-audio",
+	"--disk-cache-size=16777216", "--media-cache-size=16777216",
+	"--disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints,InterestFeedContentSuggestions,AudioServiceOutOfProcess",
+}
+
 // RunBrowserWorker is the fixed entrypoint of the isolated browser/desktop worker.
 // It has no workspace checkout, credentials, or external network egress.
 // Its stdio is internal to the native gateway, never an exposed runtime channel.
@@ -45,30 +75,18 @@ func RunBrowserWorker(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	bridge, transport := newBrowserLoopbackBridge(browserSocketPath)
-	defer transport.CloseIdleConnections()
-	listener, err := net.Listen("tcp", "127.0.0.1:3128")
+	stopBridge, err := startLoopbackBridge()
 	if err != nil {
-		return errors.New("browser loopback bridge unavailable")
+		return err
 	}
-	server := &http.Server{
-		Handler: bridge, ReadHeaderTimeout: 3 * time.Second,
-		IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10,
-	}
-	defer server.Close()
-	go func() { _ = server.Serve(listener) }()
+	defer stopBridge()
 	command := exec.Command("/usr/local/bin/node", arguments...)
 	// Do not inherit the parent process environment. In particular, never pass
 	// Kabiro, model provider, forge, proxy or connector credentials to upstream.
-	command.Env = []string{
-		"PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=/tmp",
-		"XDG_CONFIG_HOME=/tmp/config", "XDG_CACHE_HOME=/tmp/cache", "CI=1",
+	command.Env = append(desktopState.env(),
+		"TMPDIR=/tmp", "XDG_CONFIG_HOME=/tmp/config", "XDG_CACHE_HOME=/tmp/cache", "CI=1",
 		"CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1", "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1",
-		"DISPLAY=" + desktopState.Display, "ACCESSIBILITY_ENABLED=1",
-	}
-	if desktopState.DBusAddress != "" {
-		command.Env = append(command.Env, "DBUS_SESSION_BUS_ADDRESS="+desktopState.DBusAddress)
-	}
+	)
 	output := &browserScreenshotOutput{writer: os.Stdout, cancel: cancel}
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, output, os.Stderr
 	procutil.PrepareAssignedProcess(command)
@@ -85,7 +103,7 @@ func RunBrowserWorker(ctx context.Context) error {
 		}
 		return nil
 	case <-ctx.Done():
-		server.Close()
+		stopBridge()
 		procutil.TerminateAssignedProcess(command)
 		select {
 		case err := <-finished:
@@ -119,18 +137,11 @@ func RunPreviewDesktopWorker(ctx context.Context) error {
 		return err
 	}
 	defer stopDesktop()
-	bridge, transport := newBrowserLoopbackBridge(browserSocketPath)
-	defer transport.CloseIdleConnections()
-	listener, err := net.Listen("tcp", "127.0.0.1:3128")
+	stopBridge, err := startLoopbackBridge()
 	if err != nil {
-		return errors.New("browser loopback bridge unavailable")
+		return err
 	}
-	server := &http.Server{
-		Handler: bridge, ReadHeaderTimeout: 3 * time.Second,
-		IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10,
-	}
-	defer server.Close()
-	go func() { _ = server.Serve(listener) }()
+	defer stopBridge()
 
 	primaryApp := channels[0].Name
 	for _, ch := range channels {
@@ -139,20 +150,12 @@ func RunPreviewDesktopWorker(ctx context.Context) error {
 			break
 		}
 	}
-	appURL := "http://" + primaryApp + ".kabiro.invalid/"
-	chromeArgs := []string{
-		"--no-sandbox", "--test-type", "--no-zygote", "--disable-dev-shm-usage",
-		"--start-maximized", "--window-size=1280,720", "--window-position=0,0",
-		"--disable-gpu", "--in-process-gpu", "--renderer-process-limit=2",
-		"--proxy-server=http://127.0.0.1:3128", "--proxy-bypass-list=<-loopback>", "--disable-quic",
-		"--disable-background-networking", "--disable-sync", "--disable-extensions",
-		"--disable-default-apps", "--disable-component-update", "--disable-breakpad",
-		"--no-first-run", "--no-default-browser-check", "--mute-audio",
-		"--disk-cache-size=16777216", "--media-cache-size=16777216",
-		"--disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints,InterestFeedContentSuggestions,AudioServiceOutOfProcess",
+	chromeArgs := append(append([]string{}, commonChromeFlags...),
+		"--no-zygote", "--start-maximized", "--disable-gpu", "--in-process-gpu",
+		"--proxy-server=http://127.0.0.1:3128",
 		"--user-data-dir=/tmp/kabiro-preview-profile",
-		"--app=" + appURL,
-	}
+		"--app=http://"+primaryApp+".kabiro.invalid/",
+	)
 	chrome := exec.Command("/opt/kabiro/chromium", chromeArgs...)
 	chrome.Env = append(desktopState.env(),
 		"TMPDIR=/tmp", "XDG_CONFIG_HOME=/tmp/config", "XDG_CACHE_HOME=/tmp/cache",
@@ -164,7 +167,7 @@ func RunPreviewDesktopWorker(ctx context.Context) error {
 		go func() { _ = chrome.Wait() }()
 	}
 	<-ctx.Done()
-	server.Close()
+	stopBridge()
 	if chrome.Process != nil {
 		procutil.TerminateAssignedProcess(chrome)
 	}
@@ -278,14 +281,9 @@ func readBrowserApps() ([]protocol.Channel, error) {
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 16384 {
 		return nil, errors.New("browser App assignment exceeds its bound")
 	}
-	var channels []protocol.Channel
-	decoder := json.NewDecoder(io.LimitReader(file, 16385))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&channels); err != nil {
+	channels, err := protocol.DecodeStrictJSON[[]protocol.Channel](io.LimitReader(file, 16385))
+	if err != nil {
 		return nil, errors.New("invalid browser App assignment")
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		return nil, errors.New("invalid browser App assignment trailer")
 	}
 	if _, err := browserWorkerArguments(channels); err != nil {
 		return nil, err
@@ -300,20 +298,9 @@ func browserWorkerArguments(channels []protocol.Channel) ([]string, error) {
 	arguments := []string{
 		"/opt/kabiro/browser-mcp/entrypoint.js",
 		"--isolated",
-		"--chrome-arg=--window-size=1280,720",
-		"--chrome-arg=--window-position=0,0",
 		"--chrome-arg=--force-renderer-accessibility",
 		"--executable-path=/opt/kabiro/chromium",
 		"--proxy-server=http://127.0.0.1:3128", "--viewport=1280x720",
-		"--chrome-arg=--proxy-bypass-list=<-loopback>", "--chrome-arg=--disable-quic",
-		"--chrome-arg=--no-sandbox", "--chrome-arg=--test-type", "--chrome-arg=--disable-dev-shm-usage",
-		"--chrome-arg=--disable-background-networking", "--chrome-arg=--disable-sync",
-		"--chrome-arg=--disable-extensions", "--chrome-arg=--disable-default-apps",
-		"--chrome-arg=--disable-component-update", "--chrome-arg=--disable-breakpad",
-		"--chrome-arg=--no-first-run", "--chrome-arg=--no-default-browser-check",
-		"--chrome-arg=--mute-audio", "--chrome-arg=--renderer-process-limit=2",
-		"--chrome-arg=--disk-cache-size=16777216", "--chrome-arg=--media-cache-size=16777216",
-		"--chrome-arg=--disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints,InterestFeedContentSuggestions,AudioServiceOutOfProcess",
 		"--no-usage-statistics", "--no-performance-crux", "--no-source-maps",
 		"--no-javascript-evaluation", "--no-category-performance", "--no-category-memory",
 		"--no-category-extensions", "--no-category-experimental-webmcp", "--no-category-experimental-third-party",
@@ -321,6 +308,9 @@ func browserWorkerArguments(channels []protocol.Channel) ([]string, error) {
 		"--experimental-structured-content",
 		"--screenshot-format=jpeg", "--screenshot-quality=75",
 		"--screenshot-max-width=1280", "--screenshot-max-height=720",
+	}
+	for _, flag := range commonChromeFlags {
+		arguments = append(arguments, "--chrome-arg="+flag)
 	}
 	seen := make(map[string]bool)
 	for _, channel := range channels {

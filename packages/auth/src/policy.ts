@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   acquireActiveSCIMUserLink,
   type SCIMIdentityResolutionContext,
@@ -69,7 +70,9 @@ const BLOCKED_SELF_SERVICE_PATHS = new Set([
   "/sign-in/social",
 ]);
 
-export const SSO_SESSION_MAX_AGE_MS = 24 * 60 * 60_000;
+const SSO_SESSION_MAX_AGE_MS = 24 * 60 * 60_000;
+
+export const deferSessionAccessCheck = new AsyncLocalStorage<boolean>();
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object";
@@ -274,6 +277,7 @@ export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
             if (ctx.path === "/get-session" && isDisallowedSession(ctx.context.returned, policy)) {
               return ctx.json(null);
             }
+            if (deferSessionAccessCheck.getStore()) return;
             const userId = extractReturnedUserId(ctx.context.returned);
             if (!userId) return;
             try {

@@ -1,4 +1,8 @@
-export { createModelConnections, createModelService } from "./connections";
+export {
+  createDefaultModelConnections,
+  createModelConnections,
+  createModelService,
+} from "./connections";
 export {
   codingReasoningIn,
   createModelSettingsController,

@@ -67,7 +67,7 @@ function withSubmission<T>(
 
 const approvalCount = (f: TurnFixture) =>
   f.database
-    .client`SELECT el->>'id' AS id FROM kabiro.change, jsonb_array_elements(delivery_approvals) AS el WHERE id=${f.changeID}`;
+    .client`SELECT delivery_approval->>'id' AS id FROM kabiro.change WHERE id=${f.changeID} AND delivery_approval IS NOT NULL`;
 
 test.each([
   "workspace has no changes to commit",

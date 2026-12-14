@@ -61,11 +61,28 @@ const reviewFields = {
   cases: learningReview.input,
 };
 
+const toIso = (value: Date | string) => new Date(value).toISOString();
+const toIsoOrNull = (value: Date | string | null) => (value ? toIso(value) : null);
 const n0 = (expr: SQL) => typedSQL<number>`coalesce(${expr},0)`;
 const cnt = (filter?: SQL) =>
   filter
     ? typedSQL<number>`count(*) FILTER(WHERE ${filter})::int`
     : typedSQL<number>`count(*)::int`;
+const utcDay = (col: unknown) => typedSQL<string>`(${col} AT TIME ZONE 'UTC')::date`;
+const verdictJoin = (resultCol: unknown) =>
+  [
+    typedSQL`LATERAL jsonb_array_elements(${resultCol}->'cases') verdict(value)`,
+    typedSQL`verdict.value->>'caseId'=${caseRecord.id}`,
+  ] as const;
+
+function selectReviews(db: ViewDrizzle, where: SQL | undefined, limit?: number) {
+  const query = db
+    .select(reviewFields)
+    .from(learningReview)
+    .where(where)
+    .orderBy(desc(learningReview.createdAt));
+  return limit ? query.limit(limit) : query;
+}
 
 async function loadQueueStatus(
   db: ViewDrizzle,
@@ -112,10 +129,10 @@ async function loadQueueStatus(
   const req = requests.find((item) => !item.developerOnly || permitted.developer);
   return {
     waiting: waiting?.count ?? 0,
-    waitingSince: waiting ? new Date(waiting.since).toISOString() : null,
+    waitingSince: waiting ? toIso(waiting.since) : null,
     waitingDeveloperOnly: waiting?.developerOnly ?? false,
     reviewRunning: Boolean(running),
-    reviewRequestedAt: req ? new Date(req.requestedAt).toISOString() : null,
+    reviewRequestedAt: req ? toIso(req.requestedAt) : null,
   };
 }
 
@@ -127,14 +144,15 @@ async function loadDailyMetrics(
   caseVisible: SQL | undefined,
 ) {
   const start = typedSQL`((now() AT TIME ZONE 'UTC')::date-27) AT TIME ZONE 'UTC'`;
-  const opDay = typedSQL<string>`(${usageOperation.settledAt} AT TIME ZONE 'UTC')::date`;
-  const costDay = typedSQL<string>`(${usageOperation.createdAt} AT TIME ZONE 'UTC')::date`;
-  const caseDay = typedSQL<string>`(${caseRecord.settledAt} AT TIME ZONE 'UTC')::date`;
+  const [opDay, costDay, caseDay] = [
+    utcDay(usageOperation.settledAt),
+    utcDay(usageOperation.createdAt),
+    utcDay(caseRecord.settledAt),
+  ];
   const scope = and(
     projectId ? eq(usageOperation.projectId, projectId) : undefined,
     permitted.ownUsage ? eq(usageOperation.userId, userId) : undefined,
   );
-  const noEntry = typedSQL`${usageOperation.steps} = 0`;
   const d = db
     .$with("dates")
     .as(
@@ -152,7 +170,7 @@ async function loadDailyMetrics(
         completed: cnt(typedSQL`${usageOperation.outcome}='completed'`).as("completed"),
         failed: cnt(typedSQL`${usageOperation.outcome} IN ('failed','interrupted')`).as("failed"),
         unknown: cnt(typedSQL`${usageOperation.outcome}='unknown'`).as("unknown"),
-        missingUsage: typedSQL<boolean>`bool_or(${noEntry})`.as("missing_usage"),
+        missingUsage: typedSQL<boolean>`bool_or(${usageOperation.steps} = 0)`.as("missing_usage"),
         elapsed: typedSQL<
           number | null
         >`percentile_cont(0.5) WITHIN GROUP(ORDER BY extract(epoch FROM ${usageOperation.settledAt}-${usageOperation.createdAt}))::float8`.as(
@@ -187,6 +205,7 @@ async function loadDailyMetrics(
       )
       .groupBy(costDay),
   );
+  const [verdictLateral, verdictOn] = verdictJoin(learningReview.result);
   const v = db.$with("covered").as(
     db
       .select({
@@ -206,36 +225,35 @@ async function loadDailyMetrics(
         learningReview,
         and(eq(learningReview.id, caseRecord.batchId), eq(learningReview.state, "completed")),
       )
-      .leftJoin(
-        typedSQL`LATERAL jsonb_array_elements(${learningReview.result}->'cases') verdict(value)`,
-        typedSQL`verdict.value->>'caseId'=${caseRecord.id}`,
-      )
+      .leftJoin(verdictLateral, verdictOn)
       .where(and(gte(caseRecord.settledAt, start), caseVisible))
       .groupBy(caseDay),
   );
+  const col0 = (cte: unknown, col: unknown) => n0(typedSQL`${cte}.${col}`);
+  const dayEq = (cte: { day: unknown }) => typedSQL`${cte}.${cte.day} = ${d}.${d.day}`;
   return db
     .with(d, o, c, v)
     .select({
       date: typedSQL<string>`${d}.${d.day}::text`,
-      operations: n0(typedSQL`${o}.${o.operations}`),
-      completed: n0(typedSQL`${o}.${o.completed}`),
-      failed: n0(typedSQL`${o}.${o.failed}`),
-      unknown: n0(typedSQL`${o}.${o.unknown}`),
+      operations: col0(o, o.operations),
+      completed: col0(o, o.completed),
+      failed: col0(o, o.failed),
+      unknown: col0(o, o.unknown),
       knownNanoUSD: typedSQL<string>`coalesce(${c}.${c.cost},'0')`,
       incomplete: typedSQL<boolean>`coalesce(${c}.${c.incomplete},false) OR coalesce(${o}.${o.missingUsage},false)`,
       elapsedSeconds: o.elapsed,
-      observed: n0(typedSQL`${v}.${v.observed}`),
-      selected: n0(typedSQL`${v}.${v.selected}`),
-      reviewed: n0(typedSQL`${v}.${v.reviewed}`),
-      supported: n0(typedSQL`${v}.${v.supported}`),
-      problems: n0(typedSQL`${v}.${v.problems}`),
-      avoidable: n0(typedSQL`${v}.${v.avoidable}`),
-      reworkKnown: n0(typedSQL`${v}.${v.reworkKnown}`),
+      observed: col0(v, v.observed),
+      selected: col0(v, v.selected),
+      reviewed: col0(v, v.reviewed),
+      supported: col0(v, v.supported),
+      problems: col0(v, v.problems),
+      avoidable: col0(v, v.avoidable),
+      reworkKnown: col0(v, v.reworkKnown),
     })
     .from(d)
-    .leftJoin(o, typedSQL`${o}.${o.day} = ${d}.${d.day}`)
-    .leftJoin(c, typedSQL`${c}.${c.day} = ${d}.${d.day}`)
-    .leftJoin(v, typedSQL`${v}.${v.day} = ${d}.${d.day}`)
+    .leftJoin(o, dayEq(o))
+    .leftJoin(c, dayEq(c))
+    .leftJoin(v, dayEq(v))
     .orderBy(asc(typedSQL`${d}.${d.day}`));
 }
 
@@ -248,6 +266,7 @@ async function loadApplications(
   if (!projectId) return [];
   const later = alias(learningReview, "later");
   const app = proposalRecord.application;
+  const [verdictLateral, verdictOn] = verdictJoin(later.result);
   const recent = db
     .select({
       id: caseRecord.id,
@@ -264,10 +283,7 @@ async function loadApplications(
     })
     .from(caseRecord)
     .leftJoin(later, and(eq(later.id, caseRecord.batchId), eq(later.state, "completed")))
-    .leftJoin(
-      typedSQL`LATERAL jsonb_array_elements(${later.result}->'cases') verdict(value)`,
-      typedSQL`verdict.value->>'caseId'=${caseRecord.id}`,
-    )
+    .leftJoin(verdictLateral, verdictOn)
     .where(
       and(
         eq(caseRecord.projectId, learningReview.projectId),
@@ -340,14 +356,7 @@ export async function loadLearningView(
       : undefined,
     loadDailyMetrics(db, userId, projectId, permitted, caseVisible),
     loadQueueStatus(db, database, projectId, ownerId, permitted, caseVisible),
-    projectId
-      ? db
-          .select(reviewFields)
-          .from(learningReview)
-          .where(reviewVisible)
-          .orderBy(desc(learningReview.createdAt))
-          .limit(12)
-      : [],
+    projectId ? selectReviews(db, reviewVisible, 12) : [],
     projectId
       ? db
           .select({
@@ -367,16 +376,13 @@ export async function loadLearningView(
     loadApplications(db, projectId, permitted, reviewVisible),
   ]);
 
+  const knownReviewIds = new Set(initialReviews.map((r) => r.id));
   const missingIds = [...new Set(proposals.map((p) => p.reviewId))].filter(
-    (id) => !initialReviews.some((r) => r.id === id),
+    (id) => !knownReviewIds.has(id),
   );
   const extraReviews =
     projectId && missingIds.length
-      ? await db
-          .select(reviewFields)
-          .from(learningReview)
-          .where(and(inArray(learningReview.id, missingIds), reviewVisible))
-          .orderBy(desc(learningReview.createdAt))
+      ? await selectReviews(db, and(inArray(learningReview.id, missingIds), reviewVisible))
       : [];
 
   const parsedProposals = proposals.map((row) => ({
@@ -448,8 +454,8 @@ export async function loadLearningView(
           canRevert: Boolean(auth?.ok && row.state === "applied"),
           targetLabel: auth?.ok ? auth.label : null,
           targetScope: auth?.ok ? auth.scope : null,
-          createdAt: new Date(row.createdAt).toISOString(),
-          revertedAt: row.revertedAt ? new Date(row.revertedAt).toISOString() : null,
+          createdAt: toIso(row.createdAt),
+          revertedAt: toIsoOrNull(row.revertedAt),
         };
       }),
     ),
@@ -459,8 +465,8 @@ export async function loadLearningView(
         kind: "work" as const,
         result: row.result ? learningResult.parse(row.result) : null,
         cases: await readLearningReviewInput(row.cases),
-        createdAt: new Date(row.createdAt).toISOString(),
-        completedAt: row.completedAt ? new Date(row.completedAt).toISOString() : null,
+        createdAt: toIso(row.createdAt),
+        completedAt: toIsoOrNull(row.completedAt),
       })),
     ),
   ]);

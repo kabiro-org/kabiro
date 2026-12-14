@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, sql as query, type SQL } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyChangeById, notifyInvalidation, notifyRuntimeAttemptById } from "#db/invalidation";
 import { project, runtimeAttempt } from "#db/schema";
@@ -10,12 +10,9 @@ import { projectAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { prepareRuntimeRepository, resolveRepositoryRevision } from "./git-http";
 import type { RuntimeHub } from "./hub";
+import type { SubstrateIsolatedConfiguration } from "./substrate";
 import {
-  createSubstrateExecution,
-  type SubstrateIsolatedConfiguration,
-  substrateTemplateSHA256,
-} from "./substrate";
-import {
+  bindStagingPromotionAttemptIn,
   type SubstrateIsolatedOwner,
   substrateIsolatedAuthorityIn,
   substrateStagingOwner,
@@ -25,27 +22,24 @@ import {
   type buildAppChannels,
   buildDeclaredAppAssignment,
   buildRuntimeSourceURL,
-  createSubstrateControls,
   type FrozenProjectTemplate,
   nativeProjectConfiguration,
   type ProjectConfigurationReader,
   readProjectEnvironmentIn,
-  recoverProvisions,
-  renderBoundSubstrateTemplate,
   resolveProjectSubstrateConfig,
   type SubstrateDatabase,
   type SubstrateWorkspaceConfiguration,
 } from "./substrate-configuration";
 import {
-  type BoundNativeProvisioningFacts,
-  bindStagingPromotionAttemptIn,
-  buildBoundSubstrateBase,
-  loadSavedProvision,
+  createSubstrateOwner,
   provisionOwnedSubstrateAttempt,
+  renderOwnedProjectTemplate,
+  type SavedProvisionRow,
 } from "./substrate-provisioning";
 import { canonicalSubstrateJSON } from "./substrate-template";
 
 type Database = ReturnType<typeof createDatabase>;
+type IsolatedScope = Awaited<ReturnType<typeof substrateIsolatedAuthorityIn>>;
 
 type StagingDeclaration = {
   actorTemplatePath: string;
@@ -70,15 +64,7 @@ type IsolatedIntent = {
   templateSHA256: string;
 };
 
-type IsolatedProvision = BoundNativeProvisioningFacts & {
-  ownerId: string;
-  kind: "staging" | "publication";
-  projectId: string;
-  generation: number;
-  runtimeAttemptId: string;
-  retained: SubstrateWorkspaceConfiguration;
-  intent: IsolatedIntent;
-};
+type IsolatedProvision = SavedProvisionRow<IsolatedIntent>;
 
 const toStagingDeclaration = (
   actorTemplatePath: string,
@@ -89,6 +75,27 @@ const toStagingDeclaration = (
   processes: assignment.processes.map(({ name, label, command }) => ({ name, label, command })),
 });
 
+const canonical = (value: unknown) => JSON.stringify(canonicalSubstrateJSON(value));
+
+function isWarmConfigCompatible(
+  existing: IsolatedProvision,
+  desired: SubstrateWorkspaceConfiguration,
+  templateSHA256: string,
+  envVersion: number,
+): boolean {
+  const cur = existing.intent.configuration;
+  const sortHosts = (hosts: readonly string[]) => JSON.stringify([...new Set(hosts)].sort());
+  return (
+    templateSHA256 === existing.intent.projectTemplate.sha256 &&
+    envVersion === existing.intent.environment.version &&
+    cur.resources?.cpuMilli === desired.resources?.cpuMilli &&
+    cur.resources?.memoryMiB === desired.resources?.memoryMiB &&
+    cur.workloadImage === desired.workloadImage &&
+    sortHosts(cur.egressHosts) === sortHosts(desired.egressHosts) &&
+    canonical(cur.workerSelector) === canonical(desired.workerSelector)
+  );
+}
+
 async function buildIsolatedPlan(opts: {
   sql: SubstrateDatabase["client"];
   secret: string;
@@ -97,49 +104,45 @@ async function buildIsolatedPlan(opts: {
   attemptID: string;
   purpose: SubstrateIsolatedOwner;
   userID: string;
-  scope: Awaited<ReturnType<typeof substrateIsolatedAuthorityIn>>;
+  scope: IsolatedScope;
   priorIntent?: IsolatedIntent | undefined;
   readContract: (repository: string, revision: string) => Promise<SystemContract>;
   readConfiguration?: ProjectConfigurationReader | undefined;
 }) {
   const { sql, secret, selected, attemptID, purpose, userID, scope, priorIntent } = opts;
   const isStaging = purpose.isolatedKind === "staging";
-  const envRow = isStaging
-    ? await readProjectEnvironmentIn(sql, selected.projectID, "main-preview")
-    : undefined;
+  if (!isStaging) {
+    new URL(substrateRepositoryCloneURL(scope.repository, selected));
+    if (!scope.runnerUUID || !scope.runnerToken || !scope.jobHandle || !scope.version)
+      throw new Error("Native publication requires its bound runner and version");
+  }
+  const [contract, rendered] = await Promise.all([
+    isStaging ? opts.readContract(scope.repository, scope.revision) : Promise.resolve(undefined),
+    renderOwnedProjectTemplate({
+      sql,
+      secret,
+      config: selected,
+      envName: isStaging && !priorIntent ? "main-preview" : null,
+      priorTemplate: priorIntent?.projectTemplate,
+      readConfiguration: opts.readConfiguration,
+      repository: scope.repository,
+      revision: scope.revision,
+      actorTemplatePath: scope.actorTemplatePath,
+    }),
+  ]);
   const environment = priorIntent?.environment ?? {
     environment: isStaging ? ("main-preview" as const) : ("development" as const),
-    version: envRow?.version ?? 0,
-    secretKey: envRow?.secretKey ?? null,
+    version: rendered.envRow?.version ?? 0,
+    secretKey: rendered.envRow?.secretKey ?? null,
   };
-  const contract = isStaging
-    ? await opts.readContract(scope.repository, scope.revision)
-    : undefined;
   const appAssignment = contract
     ? buildDeclaredAppAssignment(contract, selected, attemptID)
     : undefined;
   const declaration = appAssignment
     ? toStagingDeclaration(scope.actorTemplatePath, appAssignment)
     : null;
-  if (!isStaging) {
-    new URL(substrateRepositoryCloneURL(scope.repository, selected));
-    if (!scope.runnerUUID || !scope.runnerToken || !scope.jobHandle || !scope.version)
-      throw new Error("Native publication requires its bound runner and version");
-  }
-  const nativeProject = await nativeProjectConfiguration(
-    priorIntent?.projectTemplate,
-    opts.readConfiguration,
-    scope.repository,
-    scope.revision,
-    scope.actorTemplatePath,
-  );
-  const template = renderBoundSubstrateTemplate({
-    config: selected,
-    secret,
-    nativeProject: nativeProject.template,
-  });
   return {
-    template,
+    template: rendered.template,
     repository: scope.repository,
     revision: scope.revision,
     ...(declaration ? { declaredApps: declaration.channels.map((c) => c.name) } : {}),
@@ -150,14 +153,14 @@ async function buildIsolatedPlan(opts: {
       revision: scope.revision,
       repository: scope.repository,
       actorTemplatePath: scope.actorTemplatePath,
-      projectTemplate: nativeProject.frozen,
+      projectTemplate: rendered.projectTemplate,
       runnerUUID: scope.runnerUUID,
       jobHandle: scope.jobHandle,
       version: scope.version,
       environment,
       declaration,
       systemContract: contract ?? null,
-      templateSHA256: substrateTemplateSHA256(template),
+      templateSHA256: rendered.templateSHA256,
     },
   };
 }
@@ -174,47 +177,68 @@ export function createSubstrateIsolated(
   readConfiguration?: ProjectConfigurationReader,
   warmReconnectTimeoutMS = 20_000,
 ) {
-  const { config, editor, owner } = createSubstrateControls(input, editorCall, provisionerCall);
-
-  async function saved(attemptID: string, sql = database.client): Promise<IsolatedProvision> {
-    const row = await loadSavedProvision<IsolatedIntent>(
-      sql,
-      config,
+  const saved = (attemptID: string, sql = database.client) =>
+    runtime.loadByWhere(
       and(
         eq(runtimeAttempt.id, attemptID),
-        eq(runtimeAttempt.projectId, config.projectID),
+        eq(runtimeAttempt.projectId, runtime.config.projectID),
         inArray(runtimeAttempt.isolatedKind, ["staging", "publication"]),
       ),
-      "Native isolated identity differs from its provisioning intent",
-      (r) =>
-        Boolean(r.runtimeAttemptId && r.projectId) &&
-        (r.kind === "staging" || r.kind === "publication") &&
-        runtimeIdentity(r.ownerId, r.generation).attemptID === r.runtimeAttemptId,
+      sql,
     );
-    return {
-      ...row,
-      kind: row.kind as "staging" | "publication",
-      projectId: row.projectId,
-      runtimeAttemptId: row.runtimeAttemptId,
-    };
-  }
 
-  function execution(row: IsolatedProvision) {
-    const decl = row.intent.declaration;
-    const bound: SubstrateIsolatedConfiguration = {
-      ...buildBoundSubstrateBase(
-        row.retained,
-        { ...row, templateSHA256: row.intent.templateSHA256 },
-        "Native isolated provisioning outcome is unconfirmed",
-      ),
-      isolatedID: row.ownerId,
-      isolatedKind: row.kind,
-      promotionID: row.intent.promotionID,
-      environment: row.intent.environment,
-      ...(decl ? { declaredApps: decl.channels.map((c) => c.name) } : {}),
-    };
-    return createSubstrateExecution(database, hub, secret, bound, shutdownCoding, editor);
-  }
+  const runtime = createSubstrateOwner<IsolatedIntent, SubstrateIsolatedConfiguration>({
+    database,
+    hub,
+    secret,
+    input,
+    editorCall,
+    provisionerCall,
+    shutdownCoding,
+    savedErrorMessage: "Native isolated identity differs from its provisioning intent",
+    unconfirmedMessage: "Native isolated provisioning outcome is unconfirmed",
+    verifySaved: (r) =>
+      Boolean(r.runtimeAttemptId && r.projectId) &&
+      (r.kind === "staging" || r.kind === "publication") &&
+      runtimeIdentity(r.ownerId, r.generation).attemptID === r.runtimeAttemptId,
+    attemptWhere: and(
+      isNull(runtimeAttempt.workspaceId),
+      isNull(runtimeAttempt.changeId),
+      inArray(runtimeAttempt.isolatedKind, ["staging", "publication"]),
+    ),
+    recoverWhere: and(
+      inArray(runtimeAttempt.isolatedKind, ["staging", "publication"]),
+      isNotNull(runtimeAttempt.atespace),
+      inArray(runtimeAttempt.state, ["create-intended", "starting", "ready", "stopping"]),
+    ),
+    recoverLabel: "Isolated runtime recovery skipped an attempt",
+    bindExtra: (row) => {
+      const decl = row.intent.declaration;
+      return {
+        isolatedID: row.ownerId,
+        isolatedKind: row.kind as "staging" | "publication",
+        promotionID: row.intent.promotionID,
+        environment: row.intent.environment,
+        ...(decl ? { declaredApps: decl.channels.map((c) => c.name) } : {}),
+      };
+    },
+    recoverRow: async (row, exec) => {
+      if (row.state === "stopping") await exec?.stop();
+      else if (row.state === "create-intended")
+        await exec?.start((await saved(row.id)).intent.createdBy);
+      else await exec?.recover();
+    },
+  });
+
+  const { config, editor, owner, execution } = runtime;
+  const stagingAttemptWhere = (attemptID: string, ...extra: SQL[]) =>
+    and(
+      eq(runtimeAttempt.id, attemptID),
+      eq(runtimeAttempt.projectId, config.projectID),
+      eq(runtimeAttempt.isolatedKind, "staging"),
+      isNull(runtimeAttempt.deletedAt),
+      ...extra,
+    );
 
   async function ensureStagingPreview(sql: Database["client"], userID: string) {
     const db = drizzleTransaction(sql);
@@ -257,20 +281,15 @@ export function createSubstrateIsolated(
           })
           .where(and(eq(project.id, config.projectID), isNull(project.stagingPreview)))
           .returning({ id: project.id });
-        if (inserted.length > 0) {
+        if (inserted.length > 0)
           await notifyInvalidation(tx, { projectId: config.projectID, scope: "lifecycle" });
-        }
       });
     }
     return null;
   }
 
   const provision = (purpose: SubstrateIsolatedOwner, userID: string, sql: Database["client"]) =>
-    provisionOwnedSubstrateAttempt<
-      IsolatedIntent,
-      Awaited<ReturnType<typeof substrateIsolatedAuthorityIn>>,
-      IsolatedProvision
-    >(sql, {
+    provisionOwnedSubstrateAttempt<IsolatedIntent, IsolatedScope, IsolatedProvision>(sql, {
       config,
       ownerID: purpose.isolatedID,
       userID,
@@ -306,149 +325,7 @@ export function createSubstrateIsolated(
       read: (attemptID) => saved(attemptID, sql),
     });
 
-  async function findWarmStagingCandidate(
-    sql: Database["client"],
-    scope: Awaited<ReturnType<typeof substrateIsolatedAuthorityIn>>,
-  ) {
-    const db = drizzleTransaction(sql);
-    const [proj] = await db
-      .select({ stagingPreview: project.stagingPreview })
-      .from(project)
-      .where(eq(project.id, config.projectID));
-    const existingAttemptID = proj?.stagingPreview?.runtimeAttemptId ?? null;
-    if (!existingAttemptID) return null;
-
-    const [existingAttempt] = await db
-      .select({ id: runtimeAttempt.id, state: runtimeAttempt.state })
-      .from(runtimeAttempt)
-      .where(
-        and(
-          eq(runtimeAttempt.id, existingAttemptID),
-          eq(runtimeAttempt.projectId, config.projectID),
-          eq(runtimeAttempt.isolatedKind, "staging"),
-          isNull(runtimeAttempt.deletedAt),
-          isNotNull(runtimeAttempt.actorUid),
-          inArray(runtimeAttempt.state, ["ready", "paused"]),
-        ),
-      );
-    if (!existingAttempt) return null;
-
-    const existingRow = await saved(existingAttemptID, sql);
-    if (
-      !existingRow.atespace ||
-      !existingRow.policy ||
-      !existingRow.template ||
-      existingRow.intent.actorTemplatePath !== scope.actorTemplatePath
-    )
-      return null;
-
-    const [nativeProject, contract, envRow, desiredConfig] = await Promise.all([
-      nativeProjectConfiguration(
-        undefined,
-        readConfiguration,
-        scope.repository,
-        scope.revision,
-        scope.actorTemplatePath,
-      ),
-      readContract(scope.repository, scope.revision),
-      readProjectEnvironmentIn(sql, config.projectID, "main-preview"),
-      resolveProjectSubstrateConfig(sql, config, { applyTier: true, kind: "preview" }),
-    ]);
-    const existingCfg = existingRow.intent.configuration;
-    const existingRes = existingCfg.resources;
-    const desiredRes = desiredConfig.resources;
-    const canonicalHosts = (hosts: readonly string[]) => [...new Set(hosts)].sort();
-    const canonicalSelector = (selector: Record<string, string>) =>
-      JSON.stringify(canonicalSubstrateJSON(selector));
-    if (
-      nativeProject.frozen.sha256 !== existingRow.intent.projectTemplate.sha256 ||
-      (envRow?.version ?? 0) !== existingRow.intent.environment.version ||
-      existingRes?.cpuMilli !== desiredRes?.cpuMilli ||
-      existingRes?.memoryMiB !== desiredRes?.memoryMiB ||
-      existingCfg.workloadImage !== desiredConfig.workloadImage ||
-      JSON.stringify(canonicalHosts(existingCfg.egressHosts)) !==
-        JSON.stringify(canonicalHosts(desiredConfig.egressHosts)) ||
-      canonicalSelector(existingCfg.workerSelector) !==
-        canonicalSelector(desiredConfig.workerSelector)
-    )
-      return null;
-    return { existingAttemptID, existingState: existingAttempt.state, existingRow, contract };
-  }
-
-  async function ensureWarmActorConnected(
-    existingAttemptID: string,
-    existingState: string,
-    existingRow: IsolatedProvision,
-    userID: string,
-    reconnectTimeoutMS = warmReconnectTimeoutMS,
-  ): Promise<boolean> {
-    const isConnected = () =>
-      hub.parentConnected(existingAttemptID) && hub.connected(existingAttemptID);
-    if (existingState === "paused") {
-      await execution(existingRow).resume(userID);
-      if (!isConnected()) {
-        const deadline = Date.now() + reconnectTimeoutMS;
-        while (!isConnected() && Date.now() < deadline) {
-          await hub.waitForUpdate(existingAttemptID, Math.max(10, deadline - Date.now()));
-        }
-      }
-    }
-    return isConnected();
-  }
-
-  async function commitWarmStagingUpdate(
-    sql: Database["client"],
-    input: {
-      existingAttemptID: string;
-      userID: string;
-      promotionID: string;
-      revision: string;
-      declaredApps: string[];
-      updatedIntent: IsolatedIntent;
-    },
-  ) {
-    await sql.begin(async (tx) => {
-      await substrateIsolatedAuthorityIn(
-        tx,
-        config.projectID,
-        { isolatedID: input.promotionID, isolatedKind: "staging", promotionID: input.promotionID },
-        input.userID,
-        input.existingAttemptID,
-      );
-      const txDb = drizzleTransaction(tx);
-      const updated = await txDb
-        .update(runtimeAttempt)
-        .set({
-          revision: input.revision,
-          declaredApps: input.declaredApps,
-          provisionIntent: input.updatedIntent,
-          state: "ready",
-          readyAt: query`COALESCE(${runtimeAttempt.readyAt}, now())`,
-          failure: null,
-          updatedAt: query`now()`,
-        })
-        .where(
-          and(
-            eq(runtimeAttempt.id, input.existingAttemptID),
-            eq(runtimeAttempt.projectId, config.projectID),
-            eq(runtimeAttempt.isolatedKind, "staging"),
-            isNull(runtimeAttempt.deletedAt),
-          ),
-        )
-        .returning({ id: runtimeAttempt.id });
-      if (updated.length !== 1) throw new Error("Main Preview attempt changed during warm update");
-      const changeId = await bindStagingPromotionAttemptIn(
-        tx,
-        config.projectID,
-        input.promotionID,
-        input.existingAttemptID,
-      );
-      await notifyRuntimeAttemptById(tx, input.existingAttemptID);
-      await notifyChangeById(tx, changeId, { releases: true });
-    });
-  }
-
-  async function applyStagingRepositoryUpdate(input: {
+  async function syncStagingActor(input: {
     attemptID: string;
     operationId: string;
     repository: string;
@@ -463,20 +340,17 @@ export function createSubstrateIsolated(
   }) {
     if (input.repository.startsWith("file://"))
       await prepareRuntimeRepository(input.attemptID, input.repository, input.revision);
-    const sourceResult = await hub.parentOperation(input.attemptID, {
+    const source = await hub.parentOperation(input.attemptID, {
       operationId: input.operationId,
       action: "source-update",
       expectedSha: input.revision,
       repositoryURL: input.repositoryURL,
     });
     input.onSourceUpdated?.();
-    if (sourceResult.commitSHA && sourceResult.commitSHA !== input.revision)
+    if (source.commitSHA && source.commitSHA !== input.revision)
       throw new Error(input.mismatchError);
-    const parsedSource = sourceResult.data
-      ? (JSON.parse(sourceResult.data) as { lockfileHash?: unknown })
-      : undefined;
-    const lockfileHash =
-      typeof parsedSource?.lockfileHash === "string" ? parsedSource.lockfileHash : "";
+    const parsed = source.data ? (JSON.parse(source.data) as { lockfileHash?: unknown }) : null;
+    const lockfileHash = typeof parsed?.lockfileHash === "string" ? parsed.lockfileHash : "";
     await hub.childOperation(
       input.attemptID,
       {
@@ -492,36 +366,29 @@ export function createSubstrateIsolated(
     );
   }
 
-  async function rollbackWarmStagingUpdate(
+  async function rollbackWarmUpdate(
     sql: Database["client"],
-    input: {
-      existingAttemptID: string;
-      existingRow: IsolatedProvision;
-      promotionID: string;
-      repositoryURL: string;
-    },
+    attemptID: string,
+    existing: IsolatedProvision,
+    promotionID: string,
+    repositoryURL: string,
   ) {
-    const { existingAttemptID, existingRow, promotionID, repositoryURL } = input;
     try {
-      const assignment = existingRow.intent.systemContract
-        ? buildDeclaredAppAssignment(
-            existingRow.intent.systemContract,
-            existingRow.retained,
-            existingAttemptID,
-          )
-        : existingRow.intent.declaration
+      const prevAssignment = existing.intent.systemContract
+        ? buildDeclaredAppAssignment(existing.intent.systemContract, existing.retained, attemptID)
+        : existing.intent.declaration
           ? {
-              processes: existingRow.intent.declaration.processes,
-              channels: existingRow.intent.declaration.channels,
+              processes: existing.intent.declaration.processes,
+              channels: existing.intent.declaration.channels,
             }
           : { processes: [], channels: [] };
-      await applyStagingRepositoryUpdate({
-        attemptID: existingAttemptID,
+      await syncStagingActor({
+        attemptID,
         operationId: `${promotionID}:rollback`,
-        repository: existingRow.intent.repository,
-        revision: existingRow.intent.revision,
+        repository: existing.intent.repository,
+        revision: existing.intent.revision,
         repositoryURL,
-        assignment,
+        assignment: prevAssignment,
         mismatchError: "Warm rollback source-update returned an unexpected commit SHA",
       });
     } catch (rollbackCause) {
@@ -536,97 +403,9 @@ export function createSubstrateIsolated(
             "Warm Main Preview update failed and rollback could not restore the previous revision.",
           updatedAt: query`now()`,
         })
-        .where(
-          and(
-            eq(runtimeAttempt.id, existingAttemptID),
-            eq(runtimeAttempt.projectId, config.projectID),
-            eq(runtimeAttempt.isolatedKind, "staging"),
-            isNull(runtimeAttempt.deletedAt),
-            ne(runtimeAttempt.state, "stopped"),
-          ),
-        )
+        .where(stagingAttemptWhere(attemptID, ne(runtimeAttempt.state, "stopped")))
         .returning({ id: runtimeAttempt.id });
-      if (marked.length > 0) await notifyRuntimeAttemptById(sql, existingAttemptID);
-    }
-  }
-
-  async function applyWarmStagingUpdate(
-    sql: Database["client"],
-    input: {
-      existingAttemptID: string;
-      existingRow: IsolatedProvision;
-      contract: SystemContract;
-      userID: string;
-      promotionID: string;
-      scope: Awaited<ReturnType<typeof substrateIsolatedAuthorityIn>>;
-    },
-  ): Promise<string | null> {
-    const { existingAttemptID, existingRow, contract, userID, promotionID, scope } = input;
-    if (!hub.parentConnected(existingAttemptID) || !hub.connected(existingAttemptID)) return null;
-    const [live] = await drizzleTransaction(sql)
-      .select({ id: runtimeAttempt.id })
-      .from(runtimeAttempt)
-      .where(
-        and(
-          eq(runtimeAttempt.id, existingAttemptID),
-          eq(runtimeAttempt.projectId, config.projectID),
-          eq(runtimeAttempt.isolatedKind, "staging"),
-          isNull(runtimeAttempt.deletedAt),
-          inArray(runtimeAttempt.state, ["starting", "ready"]),
-        ),
-      );
-    if (!live) return null;
-
-    const repositoryURL = buildRuntimeSourceURL(
-      existingRow.retained.connectorURL,
-      existingAttemptID,
-    );
-
-    let sourceUpdated = false;
-    try {
-      const newAppAssignment = buildDeclaredAppAssignment(
-        contract,
-        existingRow.retained,
-        existingAttemptID,
-      );
-      await applyStagingRepositoryUpdate({
-        attemptID: existingAttemptID,
-        operationId: promotionID,
-        repository: scope.repository,
-        revision: scope.revision,
-        repositoryURL,
-        assignment: newAppAssignment,
-        mismatchError: "Warm source-update returned an unexpected commit SHA",
-        onSourceUpdated: () => {
-          sourceUpdated = true;
-        },
-      });
-      const declaration = toStagingDeclaration(scope.actorTemplatePath, newAppAssignment);
-      await commitWarmStagingUpdate(sql, {
-        existingAttemptID,
-        userID,
-        promotionID,
-        revision: scope.revision,
-        declaredApps: declaration.channels.map((c) => c.name),
-        updatedIntent: {
-          ...existingRow.intent,
-          promotionID,
-          revision: scope.revision,
-          declaration,
-          systemContract: contract,
-        },
-      });
-      return existingAttemptID;
-    } catch (cause) {
-      if (sourceUpdated) {
-        await rollbackWarmStagingUpdate(sql, {
-          existingAttemptID,
-          existingRow,
-          promotionID,
-          repositoryURL,
-        });
-      }
-      throw cause;
+      if (marked.length > 0) await notifyRuntimeAttemptById(sql, attemptID);
     }
   }
 
@@ -634,25 +413,141 @@ export function createSubstrateIsolated(
     sql: Database["client"],
     userID: string,
     promotionID: string,
-    scope: Awaited<ReturnType<typeof substrateIsolatedAuthorityIn>>,
+    scope: IsolatedScope,
   ): Promise<string | null> {
     try {
-      const candidate = await findWarmStagingCandidate(sql, scope);
-      if (!candidate) return null;
-      const { existingAttemptID, existingState, existingRow, contract } = candidate;
-      if (!(await ensureWarmActorConnected(existingAttemptID, existingState, existingRow, userID)))
+      const db = drizzleTransaction(sql);
+      const [proj] = await db
+        .select({ stagingPreview: project.stagingPreview })
+        .from(project)
+        .where(eq(project.id, config.projectID));
+      const attemptID = proj?.stagingPreview?.runtimeAttemptId ?? null;
+      if (!attemptID) return null;
+
+      const [attempt] = await db
+        .select({ id: runtimeAttempt.id, state: runtimeAttempt.state })
+        .from(runtimeAttempt)
+        .where(
+          stagingAttemptWhere(
+            attemptID,
+            isNotNull(runtimeAttempt.actorUid),
+            inArray(runtimeAttempt.state, ["ready", "paused"]),
+          ),
+        );
+      if (!attempt) return null;
+
+      const existing = await saved(attemptID, sql);
+      if (
+        !existing.atespace ||
+        !existing.policy ||
+        !existing.template ||
+        existing.intent.actorTemplatePath !== scope.actorTemplatePath
+      )
         return null;
 
-      return await withRuntimeSingleflight(`runtime:${existingRow.ownerId}`, () =>
-        applyWarmStagingUpdate(sql, {
-          existingAttemptID,
-          existingRow,
-          contract,
-          userID,
-          promotionID,
-          scope,
-        }),
-      );
+      const [nativeProject, contract, envRow, desiredConfig] = await Promise.all([
+        nativeProjectConfiguration(
+          undefined,
+          readConfiguration,
+          scope.repository,
+          scope.revision,
+          scope.actorTemplatePath,
+        ),
+        readContract(scope.repository, scope.revision),
+        readProjectEnvironmentIn(sql, config.projectID, "main-preview"),
+        resolveProjectSubstrateConfig(sql, config, { applyTier: true, kind: "preview" }),
+      ]);
+      if (
+        !isWarmConfigCompatible(
+          existing,
+          desiredConfig,
+          nativeProject.frozen.sha256,
+          envRow?.version ?? 0,
+        )
+      )
+        return null;
+
+      const isConnected = () => hub.parentConnected(attemptID) && hub.connected(attemptID);
+      if (attempt.state === "paused") {
+        await execution(existing).resume(userID);
+        const deadline = Date.now() + warmReconnectTimeoutMS;
+        while (!isConnected() && Date.now() < deadline)
+          await hub.waitForUpdate(attemptID, Math.max(10, deadline - Date.now()));
+      }
+      if (!isConnected()) return null;
+
+      return await withRuntimeSingleflight(`runtime:${existing.ownerId}`, async () => {
+        if (!isConnected()) return null;
+        const [live] = await db
+          .select({ id: runtimeAttempt.id })
+          .from(runtimeAttempt)
+          .where(
+            stagingAttemptWhere(attemptID, inArray(runtimeAttempt.state, ["starting", "ready"])),
+          );
+        if (!live) return null;
+
+        const repositoryURL = buildRuntimeSourceURL(existing.retained.connectorURL, attemptID);
+        let sourceUpdated = false;
+        try {
+          const assignment = buildDeclaredAppAssignment(contract, existing.retained, attemptID);
+          await syncStagingActor({
+            attemptID,
+            operationId: promotionID,
+            repository: scope.repository,
+            revision: scope.revision,
+            repositoryURL,
+            assignment,
+            mismatchError: "Warm source-update returned an unexpected commit SHA",
+            onSourceUpdated: () => {
+              sourceUpdated = true;
+            },
+          });
+          const declaration = toStagingDeclaration(scope.actorTemplatePath, assignment);
+          await sql.begin(async (tx) => {
+            await substrateIsolatedAuthorityIn(
+              tx,
+              config.projectID,
+              { isolatedID: promotionID, isolatedKind: "staging", promotionID },
+              userID,
+              attemptID,
+            );
+            const updated = await drizzleTransaction(tx)
+              .update(runtimeAttempt)
+              .set({
+                revision: scope.revision,
+                declaredApps: declaration.channels.map((c) => c.name),
+                provisionIntent: {
+                  ...existing.intent,
+                  promotionID,
+                  revision: scope.revision,
+                  declaration,
+                  systemContract: contract,
+                },
+                state: "ready",
+                readyAt: query`COALESCE(${runtimeAttempt.readyAt}, now())`,
+                failure: null,
+                updatedAt: query`now()`,
+              })
+              .where(stagingAttemptWhere(attemptID))
+              .returning({ id: runtimeAttempt.id });
+            if (updated.length !== 1)
+              throw new Error("Main Preview attempt changed during warm update");
+            const changeId = await bindStagingPromotionAttemptIn(
+              tx,
+              config.projectID,
+              promotionID,
+              attemptID,
+            );
+            await notifyRuntimeAttemptById(tx, attemptID);
+            await notifyChangeById(tx, changeId, { releases: true });
+          });
+          return attemptID;
+        } catch (cause) {
+          if (sourceUpdated)
+            await rollbackWarmUpdate(sql, attemptID, existing, promotionID, repositoryURL);
+          throw cause;
+        }
+      });
     } catch (cause) {
       reportFailure("Warm in-place Main Preview update failed; falling back to cold replacement")(
         cause,
@@ -662,23 +557,8 @@ export function createSubstrateIsolated(
   }
 
   return {
-    async forAttempt(attemptID: string) {
-      const [row] = await database.db
-        .select({ attemptID: runtimeAttempt.id })
-        .from(runtimeAttempt)
-        .where(
-          and(
-            eq(runtimeAttempt.id, attemptID),
-            eq(runtimeAttempt.projectId, config.projectID),
-            ne(runtimeAttempt.state, "provisioning"),
-            isNull(runtimeAttempt.workspaceId),
-            isNull(runtimeAttempt.changeId),
-            inArray(runtimeAttempt.isolatedKind, ["staging", "publication"]),
-            isNotNull(runtimeAttempt.provisionIntent),
-          ),
-        );
-      return row ? execution(await saved(attemptID)) : undefined;
-    },
+    forAttempt: (attemptID: string) => runtime.forAttempt(attemptID),
+    recover: runtime.recover,
     async stage(userID: string, promotionID?: string) {
       const key = promotionID ? `native-isolated:${promotionID}` : `staging:${config.projectID}`;
       return withRuntimeSingleflight(key, async () => {
@@ -693,9 +573,14 @@ export function createSubstrateIsolated(
             isolatedKind: "staging",
             promotionID,
           };
-          const coldAttemptID = runtimeIdentity(promotionID, 1).attemptID;
           const scope = await sql.begin((tx) =>
-            substrateIsolatedAuthorityIn(tx, config.projectID, purpose, userID, coldAttemptID),
+            substrateIsolatedAuthorityIn(
+              tx,
+              config.projectID,
+              purpose,
+              userID,
+              runtimeIdentity(promotionID, 1).attemptID,
+            ),
           );
           const warmAttemptID = await tryWarmStagingUpdate(sql, userID, promotionID, scope);
           if (warmAttemptID) return warmAttemptID;
@@ -712,7 +597,7 @@ export function createSubstrateIsolated(
         return execution(row).start(userID);
       });
     },
-    async publish(publicationID: string, userID: string) {
+    publish(publicationID: string, userID: string) {
       return withRuntimeSingleflight(`native-isolated:${publicationID}`, async () => {
         const row = await provision(
           { isolatedID: publicationID, isolatedKind: "publication", promotionID: null },
@@ -720,27 +605,6 @@ export function createSubstrateIsolated(
           database.client,
         );
         return execution(row).start(userID);
-      });
-    },
-    async recover() {
-      const rows = await database.db
-        .select({ id: runtimeAttempt.id, state: runtimeAttempt.state })
-        .from(runtimeAttempt)
-        .where(
-          and(
-            eq(runtimeAttempt.projectId, config.projectID),
-            inArray(runtimeAttempt.isolatedKind, ["staging", "publication"]),
-            isNotNull(runtimeAttempt.provisionIntent),
-            isNotNull(runtimeAttempt.atespace),
-            inArray(runtimeAttempt.state, ["create-intended", "starting", "ready", "stopping"]),
-          ),
-        );
-      await recoverProvisions(rows, "Isolated runtime recovery skipped an attempt", async (row) => {
-        const runtime = await this.forAttempt(row.id);
-        if (row.state === "stopping") await runtime?.stop();
-        else if (row.state === "create-intended")
-          await runtime?.start((await saved(row.id)).intent.createdBy);
-        else await runtime?.recover();
       });
     },
   };

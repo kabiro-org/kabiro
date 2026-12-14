@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import type { AgentMessage } from "../../agents/agent/contracts";
 import {
   ChangeAgentActivityGroup,
@@ -24,9 +24,8 @@ import {
 } from "../../coding/workspace/personal-coding-form-card";
 import { markdownHTML } from "../../planning/editor/client";
 import { type TranslationKey, t } from "../i18n/client";
-import { createChangeEffect } from "../realtime/reads";
 import { Icon } from "../ui/icon";
-import { followConversation } from "./assistant-interaction";
+import { ChatScrollViewport } from "./assistant-composer-shared";
 import { StudioFocusChip } from "./studio-focus-chip";
 import { spaceIconFor } from "./window-header";
 
@@ -34,35 +33,6 @@ function formatEpochClock(raw: number | undefined): string {
   if (!raw) return "";
   const ms = raw < 10_000_000_000 ? raw * 1_000 : raw;
   return formatChatClock(new Date(ms).toISOString());
-}
-
-export function ScrollToBottomFab(props: {
-  visible: boolean;
-  unreadCount: number;
-  onClick: () => void;
-}) {
-  return (
-    <Show when={props.visible}>
-      <button
-        type="button"
-        class="chat-scroll-bottom-fab absolute right-3 bottom-2.5 z-[3] inline-flex items-center justify-center gap-1 min-w-8 h-8 max-[760px]:min-w-11 max-[760px]:h-11 pointer-coarse:min-w-11 pointer-coarse:h-11 px-2 rounded-pill border border-glass-border-strong bg-popover [backdrop-filter:var(--backdrop-chrome)] text-ink shadow-control cursor-pointer transition-[background-color,border-color,transform] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-chrome-hover active:scale-95"
-        aria-label={t("desktop.scrollToBottomAria")}
-        onClick={props.onClick}
-      >
-        <Show when={props.unreadCount > 0}>
-          <span class="inline-flex h-4 min-w-4 items-center justify-center rounded-pill bg-river-deep px-1 font-mono text-[10px] font-semibold leading-none text-ink-inverse">
-            {props.unreadCount > 99 ? "99+" : props.unreadCount}
-          </span>
-        </Show>
-        <span
-          class="inline-grid place-items-center text-ink-muted [&_svg]:size-3.5 [&_svg]:-rotate-90"
-          aria-hidden="true"
-        >
-          <Icon name="arrow-left" />
-        </span>
-      </button>
-    </Show>
-  );
 }
 
 const CODING_EMPTY_KEYS: Record<PersonalCodingSpace, readonly [TranslationKey, TranslationKey]> = {
@@ -197,34 +167,6 @@ export function PersonalCodingThread(props: {
 }) {
   const emptyKeys = () => CODING_EMPTY_KEYS[props.space];
   const hasQueuedWhileWaking = () => (props.queuedCount ?? 0) > 0 && props.isAvailable === false;
-  const [atBottom, setAtBottom] = createSignal(true);
-  const [unreadWhileScrolled, setUnreadWhileScrolled] = createSignal(0);
-  let scroller: ReturnType<typeof followConversation> | undefined;
-  let lastCount = 0;
-
-  onCleanup(() => scroller?.dispose());
-
-  createChangeEffect(
-    () => props.sessionKey ?? props.space,
-    () => {
-      lastCount = props.messages.length;
-      setUnreadWhileScrolled(0);
-      setAtBottom(true);
-      scroller?.reset();
-    },
-  );
-
-  createChangeEffect(
-    () => props.messages.length,
-    (count) => {
-      if (atBottom()) {
-        setUnreadWhileScrolled(0);
-      } else if (count > lastCount) {
-        setUnreadWhileScrolled((prev) => prev + (count - lastCount));
-      }
-      lastCount = count;
-    },
-  );
 
   const hasActiveToolStep = createMemo(() => {
     const last = props.messages[props.messages.length - 1];
@@ -236,70 +178,69 @@ export function PersonalCodingThread(props: {
   const displayItems = createMemo(() => buildPersonalThreadItems(props.messages));
 
   return (
-    <div class="relative flex min-h-0 flex-1 flex-col">
-      <div
-        ref={(el) => {
-          props.ref?.(el);
-          scroller?.dispose();
-          scroller = followConversation(el, {
-            onAtBottomChange: (next) => {
-              setAtBottom(next);
-              if (next) setUnreadWhileScrolled(0);
-            },
-          });
-        }}
-        class="agent-messages conversation-history flex min-h-0 flex-1 flex-col gap-0.5 overflow-auto overflow-x-hidden overscroll-y-contain pt-2.5 px-2.5 pb-3.5 [scrollbar-gutter:stable] [scrollbar-width:thin] [scrollbar-color:var(--line-strong)_transparent]"
-      >
-        <Show when={props.shippedResult}>
-          {(shipped) => (
-            <div class="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-subtle bg-success-surface px-3 py-1.5 text-xs text-[var(--color-success)]">
-              <span class="font-medium">
-                {t("desktop.workspaceShippedReview")} ({shipped().branch})
-              </span>
-              <Show when={props.onOpenTicket}>
-                <button
-                  type="button"
-                  class="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-river-deep hover:underline"
-                  onClick={() => props.onOpenTicket?.(shipped().ticketId)}
-                >
-                  {t("desktop.openTicket")} →
-                </button>
-              </Show>
-            </div>
-          )}
-        </Show>
+    <ChatScrollViewport
+      resetKey={props.sessionKey ?? props.space}
+      itemCount={props.messages.length}
+      ref={props.ref}
+    >
+      <Show when={props.shippedResult}>
+        {(shipped) => (
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-subtle bg-success-surface px-3 py-1.5 text-xs text-[var(--color-success)]">
+            <span class="font-medium">
+              {t("desktop.workspaceShippedReview")} ({shipped().branch})
+            </span>
+            <Show when={props.onOpenTicket}>
+              <button
+                type="button"
+                class="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-river-deep hover:underline"
+                onClick={() => props.onOpenTicket?.(shipped().ticketId)}
+              >
+                {t("desktop.openTicket")} →
+              </button>
+            </Show>
+          </div>
+        )}
+      </Show>
 
-        <Show
-          when={props.messages.length > 0 || hasQueuedWhileWaking() || Boolean(props.pendingForm)}
-          fallback={
-            <div class="my-auto flex flex-col items-center justify-center gap-2 text-center px-4 py-8">
-              <span class="inline-grid place-items-center size-9 rounded-full bg-accent text-river-deep [&_svg]:size-4">
-                <Icon name={spaceIconFor(props.space)} />
-              </span>
-              <h3 class="m-0 text-sm font-semibold text-ink">{t(emptyKeys()[0])}</h3>
-              <p class="m-0 max-w-xs text-xs text-ink-muted leading-relaxed">{t(emptyKeys()[1])}</p>
-            </div>
-          }
-        >
-          <For each={displayItems()} keyed={(item) => item.id}>
-            {(item) => (
+      <Show
+        when={props.messages.length > 0 || hasQueuedWhileWaking() || Boolean(props.pendingForm)}
+        fallback={
+          <div class="my-auto flex flex-col items-center justify-center gap-2 text-center px-4 py-8">
+            <span class="inline-grid place-items-center size-9 rounded-full bg-accent text-river-deep [&_svg]:size-4">
+              <Icon name={spaceIconFor(props.space)} />
+            </span>
+            <h3 class="m-0 text-sm font-semibold text-ink">{t(emptyKeys()[0])}</h3>
+            <p class="m-0 max-w-xs text-xs text-ink-muted leading-relaxed">{t(emptyKeys()[1])}</p>
+          </div>
+        }
+      >
+        <For each={displayItems()} keyed={(item) => item.id}>
+          {(item) => {
+            const messageEntry = () => {
+              const current = item();
+              return current.kind === "message" ? current : undefined;
+            };
+            const activityEntry = () => {
+              const current = item();
+              return current.kind === "activity-group" ? current : undefined;
+            };
+            return (
               <Show
-                when={item().kind === "message"}
+                when={messageEntry()}
                 fallback={
-                  <div class="mt-1.5 w-full min-w-0">
-                    <ChangeAgentActivityGroup
-                      messages={
-                        (item() as Extract<PersonalThreadDisplayItem, { kind: "activity-group" }>)
-                          .messages
-                      }
-                      stopped={!props.isWorking}
-                    />
-                  </div>
+                  <Show when={activityEntry()}>
+                    {(activity) => (
+                      <div class="mt-1.5 w-full min-w-0">
+                        <ChangeAgentActivityGroup
+                          messages={activity().messages}
+                          stopped={!props.isWorking}
+                        />
+                      </div>
+                    )}
+                  </Show>
                 }
               >
-                {(() => {
-                  const entry = () =>
-                    item() as Extract<PersonalThreadDisplayItem, { kind: "message" }>;
+                {(entry) => {
                   const msg = () => entry().message;
                   const grouped = () => entry().grouped;
                   const userClock = () => formatEpochClock(msg().createdAt);
@@ -328,54 +269,49 @@ export function PersonalCodingThread(props: {
                       </article>
                     </Show>
                   );
-                })()}
+                }}
               </Show>
-            )}
-          </For>
+            );
+          }}
+        </For>
 
-          <Show
-            when={
-              props.pendingForm && props.onReplyForm && props.onCancelForm
-                ? props.pendingForm
-                : undefined
-            }
-          >
-            {(form) => (
-              <PersonalCodingFormCard
-                form={form()}
-                submitting={props.formSubmitting}
-                onReply={(answer) => props.onReplyForm?.(form(), answer)}
-                onCancel={(message) => props.onCancelForm?.(form(), message)}
-              />
-            )}
-          </Show>
-
-          <Show when={hasQueuedWhileWaking() && !props.isWorking}>
-            <div
-              class="agent-message assistant is-working-bubble inline-flex items-center gap-2 self-start mt-2 px-1 py-0.5 text-xs"
-              role="status"
-              aria-busy="true"
-            >
-              <span class="text-shimmer font-medium">{t("desktop.workspaceWaking")}</span>
-            </div>
-          </Show>
-
-          <Show when={props.isWorking && !hasActiveToolStep()}>
-            <div
-              class="agent-message assistant is-working-bubble inline-flex items-center gap-2 self-start mt-2 px-1 py-0.5 text-xs"
-              role="status"
-              aria-busy="true"
-            >
-              <span class="text-shimmer font-medium">{t("desktop.workspaceWorking")}</span>
-            </div>
-          </Show>
+        <Show
+          when={
+            props.pendingForm && props.onReplyForm && props.onCancelForm
+              ? props.pendingForm
+              : undefined
+          }
+        >
+          {(form) => (
+            <PersonalCodingFormCard
+              form={form()}
+              submitting={props.formSubmitting}
+              onReply={(answer) => props.onReplyForm?.(form(), answer)}
+              onCancel={(message) => props.onCancelForm?.(form(), message)}
+            />
+          )}
         </Show>
-      </div>
-      <ScrollToBottomFab
-        visible={!atBottom()}
-        unreadCount={unreadWhileScrolled()}
-        onClick={() => scroller?.scrollToBottom("smooth")}
-      />
-    </div>
+
+        <Show when={hasQueuedWhileWaking() && !props.isWorking}>
+          <div
+            class="agent-message assistant is-working-bubble inline-flex items-center gap-2 self-start mt-2 px-1 py-0.5 text-xs"
+            role="status"
+            aria-busy="true"
+          >
+            <span class="text-shimmer font-medium">{t("desktop.workspaceWaking")}</span>
+          </div>
+        </Show>
+
+        <Show when={props.isWorking && !hasActiveToolStep()}>
+          <div
+            class="agent-message assistant is-working-bubble inline-flex items-center gap-2 self-start mt-2 px-1 py-0.5 text-xs"
+            role="status"
+            aria-busy="true"
+          >
+            <span class="text-shimmer font-medium">{t("desktop.workspaceWorking")}</span>
+          </div>
+        </Show>
+      </Show>
+    </ChatScrollViewport>
   );
 }

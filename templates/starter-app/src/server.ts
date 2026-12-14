@@ -1,9 +1,30 @@
+import { configureServerErrors } from "@solidjs/web";
+import { configureServerFunctionsServer } from "@solidjs/web/server-functions/server";
 import { createStartHandler, defaultStreamHandler } from "@tanstack/solid-start/server";
 import { createServerEntry } from "@tanstack/solid-start/server-entry";
 import { trustedAppOrigins } from "./auth.ts";
 import { applicationBase, scopedAsset } from "./base.ts";
 import { exportOtelSpan } from "./otel.ts";
 import { appProxyContext } from "./proxy.ts";
+
+configureServerFunctionsServer({ bodySizeLimit: 1_048_576 });
+configureServerErrors({
+  onError(error, context) {
+    if (context.kind !== "server-function") return;
+    const now = Date.now();
+    exportOtelSpan({
+      name: `server-function ${context.functionId ?? "unknown"}`,
+      startMs: now,
+      endMs: now,
+      errorMessage: error instanceof Error ? error.message : String(error),
+      attributes: {
+        "solid.error.kind": context.kind,
+        "solid.error.handling": context.handling,
+        "solid.function.id": context.functionId,
+      },
+    });
+  },
+});
 
 const handler = createStartHandler({
   handler: defaultStreamHandler,
@@ -12,6 +33,23 @@ const handler = createStartHandler({
     transform: ({ url }) => scopedAsset(url, applicationBase()),
   },
 });
+
+function withNoStoreHeaders(response: Response): Response {
+  try {
+    response.headers.set("cache-control", "no-store, no-transform");
+    response.headers.set("x-accel-buffering", "no");
+    return response;
+  } catch {
+    const headers = new Headers(response.headers);
+    headers.set("cache-control", "no-store, no-transform");
+    headers.set("x-accel-buffering", "no");
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
+}
 
 export default createServerEntry({
   async fetch(request) {
@@ -32,9 +70,13 @@ export default createServerEntry({
     url.pathname = path.startsWith("/_server/") ? path : prefix + path;
     url.search = incoming.search;
     const startedAt = Date.now();
+    const requestId = request.headers.get("x-request-id") ?? crypto.randomUUID();
     try {
-      const response = await handler(new Request(url, request));
-      response.headers.set("cache-control", "no-store");
+      const response = withNoStoreHeaders(
+        await handler(new Request(url, request), {
+          context: { basePath: prefix, requestId },
+        }),
+      );
       if (response.status >= 500) {
         exportOtelSpan({
           name: `${request.method} ${path}`,

@@ -328,8 +328,6 @@ async function readAttachmentResponse(
   const part = asset.objects[page === undefined ? 0 : page + 1];
   if (!part) throw new CommandError("not-found", "Attachment page not found");
   const bytes = await readVerifiedAttachmentBytes(objects, part);
-  // Recheck after storage I/O, without holding an authority lock during it.
-  await database.client.begin((sql) => readableAttachmentIn(sql, userID, id));
   return new Response(new Uint8Array(bytes).buffer, {
     headers: {
       "content-type": part.mediaType,

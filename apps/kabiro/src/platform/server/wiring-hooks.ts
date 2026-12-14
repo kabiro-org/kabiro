@@ -10,30 +10,20 @@ export type AdmitTechnicalInput = {
   contextID?: string;
 };
 
-type LateBinding<T> = {
-  bind(value: T): void;
-  get(): T;
-  peek(): T | undefined;
-};
-
-function createLateBinding<T>(name: string): LateBinding<T> {
+function createLateBinding<T>(name: string) {
   let bound: T | undefined;
   return {
-    bind(value) {
-      if (bound !== undefined) {
+    bind(value: T) {
+      if (bound !== undefined)
         throw new Error(`Kabiro wiring hook "${name}" is already registered`);
-      }
       bound = value;
     },
-    get() {
-      if (bound === undefined) {
+    get(): T {
+      if (bound === undefined)
         throw new Error(`Kabiro wiring hook "${name}" was invoked before registration`);
-      }
       return bound;
     },
-    peek() {
-      return bound;
-    },
+    peek: () => bound,
   };
 }
 
@@ -67,29 +57,14 @@ export function createWiringHooks() {
       agentRuntimeReady.bind(handlers.onRuntimeReady);
       dispatchPendingCoding.bind(handlers.dispatchPendingCoding);
     },
-
-    registerAdmitTechnical(
+    registerAdmitTechnical: (
       handler: (sql: DatabaseTransaction, input: AdmitTechnicalInput) => Promise<unknown>,
-    ) {
-      admitTechnical.bind(handler);
-    },
-
-    registerVoiceRevocation(handler: (userID: string) => void) {
-      voiceRevocation.bind(handler);
-    },
-
-    registerSessionInvalidation(listener: () => Promise<void>) {
-      sessionInvalidationListeners.push(listener);
-    },
-
-    onRuntimeActivity() {
-      runtimeActivity.peek()?.();
-    },
-
-    async onRuntimeReady(attemptID: string) {
-      await agentRuntimeReady.peek()?.(attemptID);
-    },
-
+    ) => admitTechnical.bind(handler),
+    registerVoiceRevocation: (handler: (userID: string) => void) => voiceRevocation.bind(handler),
+    registerSessionInvalidation: (listener: () => Promise<void>) =>
+      void sessionInvalidationListeners.push(listener),
+    onRuntimeActivity: () => runtimeActivity.peek()?.(),
+    onRuntimeReady: async (attemptID: string) => void (await agentRuntimeReady.peek()?.(attemptID)),
     async stopCoding(changeID: string, optional = false) {
       const stop = stopCoding.peek();
       if (!stop) {
@@ -98,22 +73,13 @@ export function createWiringHooks() {
       }
       return stop(changeID);
     },
-
-    async dispatchPendingCoding(changeID: string) {
-      await dispatchPendingCoding.peek()?.(changeID);
-    },
-
-    admitTechnical(sql: DatabaseTransaction, input: AdmitTechnicalInput) {
-      return admitTechnical.get()(sql, input);
-    },
-
-    revokeVoiceUser(userID: string) {
-      voiceRevocation.peek()?.(userID);
-    },
-
-    async onSessionsInvalidated() {
-      await Promise.allSettled(sessionInvalidationListeners.map((listener) => listener()));
-    },
+    dispatchPendingCoding: async (changeID: string) =>
+      void (await dispatchPendingCoding.peek()?.(changeID)),
+    admitTechnical: (sql: DatabaseTransaction, input: AdmitTechnicalInput) =>
+      admitTechnical.get()(sql, input),
+    revokeVoiceUser: (userID: string) => voiceRevocation.peek()?.(userID),
+    onSessionsInvalidated: async () =>
+      void (await Promise.allSettled(sessionInvalidationListeners.map((listener) => listener()))),
   };
 }
 

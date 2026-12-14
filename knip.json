@@ -16,15 +16,15 @@
         "scripts/release/package-chart.ts!",
         "scripts/testing/browser.ts",
         "scripts/**/*.test.ts",
-        "test/browser/**/*.ts",
-        "test/integration/**/*.ts",
+        "test/browser/**/*.spec.ts",
+        "test/integration/**/*.test.ts",
         "test/support/**/*.test.ts",
         "test/fixtures/ui-controls-surface.tsx",
         "apps/**/*.test.{ts,tsx}",
         "packages/**/*.test.{ts,tsx}"
       ],
       "project": [
-        "apps/kabiro/src/**/*.{ts,tsx}!",
+        "apps/kabiro/src/**/*.{ts,tsx,css}!",
         "!apps/kabiro/src/**/*.test.{ts,tsx}!",
         "packages/*/src/**/*.{ts,tsx}!",
         "!packages/*/src/**/*.test.{ts,tsx}!",
@@ -33,11 +33,11 @@
         "!scripts/testing/**/*.ts!",
         "!scripts/check-docs.ts!",
         "!scripts/kabiro/dev-proxy.ts!",
-        "test/**/*.{ts,tsx}"
+        "test/**/*.{ts,tsx,css}"
       ]
     }
   },
   "ignore": ["apps/kabiro/src/routeTree.gen.ts"],
-  "ignoreDependencies": ["tailwindcss", "@theia/*", "vscode-oniguruma", "vscode-textmate"],
+  "ignoreDependencies": ["@theia/*", "vscode-oniguruma", "vscode-textmate"],
   "ignoreBinaries": ["mise"]
 }

@@ -19,31 +19,23 @@ import { fixture } from "../fixtures/change-agent-turns";
 import {
   type SqlExecutor,
   seedProjectGraph,
+  seedUser,
+  type TestDb,
+  uid,
+  withEnv,
   withMockHttpServer,
   withOwnedResource,
+  withTestDb,
 } from "../fixtures/integration-helpers";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 
-async function withEnv<T>(values: Record<string, string>, fn: () => Promise<T>): Promise<T> {
-  const previous = new Map(Object.keys(values).map((k) => [k, process.env[k]]));
-  Object.assign(process.env, values);
-  try {
-    return await fn();
-  } finally {
-    for (const [key, value] of previous) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
-}
-
-function makeStubReconciliation(
+const makeStubReconciliation = (
   database: Parameters<typeof createForgeAccessReconciliation>[0]["database"],
   forgeOverrides: Partial<Parameters<typeof createForgeAccessReconciliation>[0]["forge"]>,
   opts: { owner?: string; origin?: string; publicOrigin?: string } = {},
-) {
-  return createForgeAccessReconciliation({
+) =>
+  createForgeAccessReconciliation({
     database,
     owner: opts.owner ?? "kabiro",
     origin: opts.origin ?? "https://example.invalid",
@@ -57,14 +49,13 @@ function makeStubReconciliation(
       ...forgeOverrides,
     },
   });
-}
 
-async function seedForgeConnection(
+const seedForgeConnection = (
   sql: SqlExecutor,
   userID: string,
   opts: { discoveryUrl?: string; redirectUri?: string; sourceId?: number } = {},
-) {
-  await sql`INSERT INTO kabiro.installation_setting(key,state,updated_by,payload)
+) =>
+  sql`INSERT INTO kabiro.installation_setting(key,state,updated_by,payload)
     VALUES('forge_connection','ready',${userID},
       ${JSON.stringify({
         sourceName: "Kabiro",
@@ -74,24 +65,30 @@ async function seedForgeConnection(
         intendedBy: userID,
         observedAt: new Date().toISOString(),
       })}::jsonb)`;
-}
 
-async function withHostFixture<T>(
-  fn: (
-    owned: Awaited<ReturnType<typeof fixture>>,
-    database: ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>,
-  ) => Promise<T>,
-) {
-  return withOwnedResource(kabiroProcess, async (host) => {
-    const database = host.connect(1);
-    try {
-      const owned = await fixture(undefined, undefined, database);
-      return await fn(owned, database);
-    } finally {
-      await database.client.end({ timeout: 2 });
-    }
+const seedConfigReady = (sql: SqlExecutor, projectID: string, userID: string) => {
+  const now = new Date().toISOString();
+  return sql`UPDATE kabiro.project
+    SET setup_readiness = jsonb_set(setup_readiness, '{configuration}', ${JSON.stringify({
+      id: uid(),
+      state: "ready",
+      payload: { task: "configuration", commandId: uid() },
+      result: null,
+      error: null,
+      createdBy: userID,
+      createdAt: now,
+      updatedAt: now,
+      completedAt: now,
+    })}::jsonb) WHERE id=${projectID}`;
+};
+
+const withHostFixture = <T>(
+  fn: (owned: Awaited<ReturnType<typeof fixture>>, database: TestDb) => Promise<T>,
+) =>
+  withTestDb(async (database) => fn(await fixture(undefined, undefined, database), database), {
+    maxConnections: 1,
+    endTimeout: 2,
   });
-}
 
 describe("Pinned Forgejo access and branch writers", () => {
   test("pinned Forgejo recovers passwordless identity creation and confirms private grants and exact branch writers", async () => {
@@ -109,13 +106,13 @@ describe("Pinned Forgejo access and branch writers", () => {
     const forgePort = listener.port;
     await listener.stop(true);
     const origin = `http://127.0.0.1:${forgePort}`;
-    async function command(args: string[]) {
+    const command = async (args: string[]) => {
       const child = Bun.spawn(args, { stdout: "pipe", stderr: "ignore" });
       const output = await new Response(child.stdout).text();
       if ((await child.exited) !== 0)
         throw new Error(`Owned Forge operation ${args[0]} failed. Sensitive output suppressed.`);
       return output.trim();
-    }
+    };
     try {
       const forgejo = (...args: string[]) =>
         command(["docker", "exec", container, "forgejo", ...args]);
@@ -274,7 +271,6 @@ describe("Pinned Forgejo access and branch writers", () => {
       await forge.createSetupRepository({ repository: foreign, setupID: crypto.randomUUID() });
       await access.repositoryGrant(foreign.owner, foreign.name, id, true);
       await access.removeAlternativeGrants(id);
-      // A separate native collaborator grant cannot bypass Kabiro Project membership.
       await access.repositoryGrant(foreign.owner, foreign.name, id, false);
       await seedProjectGraph(database.client, {
         userId: id,
@@ -299,7 +295,6 @@ describe("Pinned Forgejo access and branch writers", () => {
         publicOrigin: origin,
       });
       await reconcile.reconcile(id);
-      // Both clone URL spellings identify the same exact Kabiro-owned repository.
       await database.client`UPDATE kabiro.project SET repository_url=${`${origin}/${repository.owner}/${repository.name}.git`} WHERE id=${id}`;
       await reconcile.reconcile(id);
       expect(await access.readAccount(forgeUsername(id))).toMatchObject({
@@ -350,6 +345,7 @@ describe("Pinned Forgejo access and branch writers", () => {
         prohibit_login: true,
         is_admin: false,
       });
+
       wiredKabiro = await kabiroProcess(undefined, {
         KABIRO_FORGEJO_API_URL: apiURL,
         KABIRO_FORGEJO_PUBLIC_URL: origin,
@@ -391,8 +387,7 @@ describe("Pinned Forgejo access and branch writers", () => {
       ).toEqual(identity);
       expect(reloads).toBe(1);
       browser = await chromium.launch({ headless: true });
-      const context = await browser.newContext();
-      const page = await context.newPage();
+      const page = await (await browser.newContext()).newPage();
       await page.goto(wiring.kabiroURL);
       await page.evaluate(
         async ({ kabiroURL, email, password }) => {
@@ -466,16 +461,14 @@ describe("Pinned Forgejo access and branch writers", () => {
       expect(
         await page.evaluate(async () => new URL((await fetch("/user/settings")).url).pathname),
       ).toBe("/user/settings");
-      // Leave the native page before logout to avoid its logout SSE navigation.
-      const logoutPage = await page.goto(`${origin}/assets/kabiro-sign-out.html`);
-      expect(logoutPage?.status()).toBe(200);
+      expect((await page.goto(`${origin}/assets/kabiro-sign-out.html`))?.status()).toBe(200);
       await page.waitForURL(wiring.kabiroURL, { timeout: 10_000 });
       await page.goto(`${origin}/user/login`);
-      const nativeSession = await page.evaluate(async () => {
-        const response = await fetch("/user/settings", { redirect: "follow" });
-        return new URL(response.url).pathname;
-      });
-      expect(nativeSession).toBe("/user/login");
+      expect(
+        await page.evaluate(
+          async () => new URL((await fetch("/user/settings", { redirect: "follow" })).url).pathname,
+        ),
+      ).toBe("/user/login");
       await page.screenshot({ path: ".kabiro/screenshots/forge-access-signed-out.png" });
       expect((await fetch(`${apiURL}user`, { headers: nativeAuth })).status).toBe(200);
       await access.repositoryGrant(
@@ -485,10 +478,9 @@ describe("Pinned Forgejo access and branch writers", () => {
         true,
       );
       checkout = await mkdtemp(join(tmpdir(), "kabiro-owned-native-git-"));
-      async function git(args: string[]) {
-        if (!checkout) throw new Error("Owned checkout is unavailable");
-        const child = Bun.spawn(["git", ...args], {
-          cwd: checkout,
+      const git = (args: string[]) =>
+        Bun.spawn(["git", ...args], {
+          cwd: fixtureValue(checkout, "checkout"),
           env: {
             ...process.env,
             GIT_TERMINAL_PROMPT: "0",
@@ -498,9 +490,7 @@ describe("Pinned Forgejo access and branch writers", () => {
           },
           stdout: "ignore",
           stderr: "ignore",
-        });
-        return child.exited;
-      }
+        }).exited;
       const gitCommit = (msg: string) =>
         git([
           "-c",
@@ -562,14 +552,15 @@ describe("Pinned Forgejo access and branch writers", () => {
       await wiredKabiro?.dispose();
       await discovery?.stop(true);
       if (created) {
-        const owner = await command([
-          "docker",
-          "inspect",
-          "--format",
-          '{{index .Config.Labels "kabiro.owned-access"}}',
-          container,
-        ]);
-        expect(owner).toBe(id);
+        expect(
+          await command([
+            "docker",
+            "inspect",
+            "--format",
+            '{{index .Config.Labels "kabiro.owned-access"}}',
+            container,
+          ]),
+        ).toBe(id);
         await command(["docker", "rm", "--force", "--volumes", container]);
       }
       await database.client.end();
@@ -585,12 +576,10 @@ describe("Forge setup branch protection and account reconciliation", () => {
       withOwnedResource(fixture, async (owned) => {
         const owner = "kabiro";
         let expectedWriters: readonly string[] = [];
-        let protections = 0;
-        let loseProtectionResponse = false;
+        let [protections, loseProtectionResponse] = [0, false];
         const forge = makeStubReconciliation(owned.database, {
           protectBranch: async (input) => {
-            expect(input.writers).toEqual(expectedWriters);
-            expect(input.merger).toBe(owner);
+            expect([input.writers, input.merger]).toEqual([expectedWriters, owner]);
             protections++;
             if (loseProtectionResponse) throw new Error("Owned protection acknowledgement lost");
           },
@@ -627,38 +616,25 @@ describe("Forge setup branch protection and account reconciliation", () => {
             protections.push(input);
           },
         });
-        await database.client`UPDATE kabiro.project SET repository_url=${`https://example.invalid/kabiro/build-turn-${owned.projectID.replaceAll("-", "").slice(0, 12)}.git`}
-          WHERE id=${owned.projectID}`;
+        await database.client`UPDATE kabiro.project SET repository_url=${`https://example.invalid/kabiro/build-turn-${owned.projectID.replaceAll("-", "").slice(0, 12)}.git`} WHERE id=${owned.projectID}`;
         await forge.reconcile(owned.userID);
         expect(protections.at(-1)?.protectedFiles).toBe(
           ".forgejo/workflows/kabiro-verification.yml",
         );
         await database.client`UPDATE kabiro.project
-          SET setup_state = setup_state || jsonb_build_object(
-            'repositoryIntent',
-            jsonb_build_object(
-              'commandID', ${crypto.randomUUID()}::text, 'setupID', ${crypto.randomUUID()}::text,
-              'userID', ${owned.userID}::text, 'projectID', id::text, 'name', name, 'slug', slug,
-              'kind', 'import', 'sourceURL', 'https://example.invalid/owned/import', 'credentialKey', NULL,
-              'fingerprint', ${"a".repeat(64)}::text, 'state', 'committed', 'defaultBranch', default_branch,
-              'error', NULL, 'credentialRemovedAt', NULL, 'createdAt', now()::text, 'updatedAt', now()::text, 'completedAt', now()::text
-            )
-          ) WHERE id=${owned.projectID}`;
+        SET setup_state = setup_state || jsonb_build_object(
+          'repositoryIntent',
+          jsonb_build_object(
+            'commandID', ${crypto.randomUUID()}::text, 'setupID', ${crypto.randomUUID()}::text,
+            'userID', ${owned.userID}::text, 'projectID', id::text, 'name', name, 'slug', slug,
+            'kind', 'import', 'sourceURL', 'https://example.invalid/owned/import', 'credentialKey', NULL,
+            'fingerprint', ${"a".repeat(64)}::text, 'state', 'committed', 'defaultBranch', default_branch,
+            'error', NULL, 'credentialRemovedAt', NULL, 'createdAt', now()::text, 'updatedAt', now()::text, 'completedAt', now()::text
+          )
+        ) WHERE id=${owned.projectID}`;
         await forge.reconcile(owned.userID);
         expect(protections.at(-1)?.protectedFiles).toBeUndefined();
-        const now = new Date().toISOString();
-        await database.client`UPDATE kabiro.project
-          SET setup_readiness = jsonb_set(setup_readiness, '{configuration}', ${JSON.stringify({
-            id: crypto.randomUUID(),
-            state: "ready",
-            payload: { task: "configuration", commandId: crypto.randomUUID() },
-            result: null,
-            error: null,
-            createdBy: owned.userID,
-            createdAt: now,
-            updatedAt: now,
-            completedAt: now,
-          })}::jsonb) WHERE id=${owned.projectID}`;
+        await seedConfigReady(database.client, owned.projectID, owned.userID);
         await forge.reconcile(owned.userID);
         expect(protections.at(-1)?.protectedFiles).toBe(
           ".forgejo/workflows/kabiro-verification.yml",
@@ -671,13 +647,10 @@ describe("Forge setup branch protection and account reconciliation", () => {
     "account reconciliation grants the configured %s Forge identity but never another host",
     (scope) =>
       withHostFixture(async (owned, database) => {
-        const origin = "http://forge.private.test";
-        const publicOrigin = "https://git.public.test";
+        const [origin, publicOrigin] = ["http://forge.private.test", "https://git.public.test"];
         const repository = `build-turn-${owned.projectID.replaceAll("-", "").slice(0, 12)}`;
         const other = crypto.randomUUID();
-        await database.client`UPDATE kabiro.project
-          SET repository_url=${`${scope === "public" ? publicOrigin : origin}/kabiro/${repository}.git`}
-          WHERE id=${owned.projectID}`;
+        await database.client`UPDATE kabiro.project SET repository_url=${`${scope === "public" ? publicOrigin : origin}/kabiro/${repository}.git`} WHERE id=${owned.projectID}`;
         await seedProjectGraph(database.client, {
           existingUserId: owned.userID,
           projectId: other,
@@ -691,12 +664,10 @@ describe("Forge setup branch protection and account reconciliation", () => {
         const access = makeStubReconciliation(
           database,
           {
-            removeAlternativeGrants: async (_userID, allowed) => {
-              expect(allowed).toEqual([{ owner: "kabiro", name: repository }]);
-            },
-            repositoryGrant: async (_owner, name, _userID, enabled) => {
-              grants.push({ repository: name, enabled });
-            },
+            removeAlternativeGrants: async (_userID, allowed) =>
+              expect(allowed).toEqual([{ owner: "kabiro", name: repository }]),
+            repositoryGrant: async (_owner, name, _userID, enabled) =>
+              void grants.push({ repository: name, enabled }),
           },
           { origin, publicOrigin },
         );
@@ -728,10 +699,8 @@ describe("Forge setup branch protection and account reconciliation", () => {
           redirectUri: "https://git.owned.test/callback",
           sourceId: 7,
         });
-        let fail = true;
-        let accountCreated = false;
-        const enabled: boolean[] = [];
-        const grants: boolean[] = [];
+        let [fail, accountCreated] = [true, false];
+        const [enabled, grants]: [boolean[], boolean[]] = [[], []];
         const access = makeStubReconciliation(
           database,
           {
@@ -781,29 +750,30 @@ describe("Change and source Forge origin admission", () => {
   test(
     "Change admission accepts the configured public Forge behind a private API and rejects foreign repository identities before Forge writes",
     () =>
-      withOwnedResource(kabiroProcess, async (proc) => {
-        const database = proc.connect();
-        const sql = database.client;
-        const userID = crypto.randomUUID();
-        const sha = "a".repeat(40);
-        let forgeCalls = 0;
-        const forge = {
-          getDefaultBranch: async () => {
-            forgeCalls++;
-            return { name: "main", headSha: sha };
-          },
-          getBranch: async (_repo: unknown, name: string) => {
-            forgeCalls++;
-            return { name, headSha: sha };
-          },
-          ensureBranch: async (repo: { owner: string; name: string }, name: string) => {
-            forgeCalls++;
-            expect(repo).toEqual({ owner: "owned", name: "repo" });
-            return { name, headSha: sha };
-          },
-        } as unknown as ReturnType<typeof createForgejoClient>;
-        try {
-          await sql`INSERT INTO auth."user"(id,name,email) VALUES(${userID},'Native origin fixture',${`${userID}@kabiro.invalid`})`;
+      withTestDb(
+        async (database) => {
+          const sql = database.client;
+          const userID = await seedUser(sql, {
+            name: "Native origin fixture",
+            email: `${uid()}@kabiro.invalid`,
+          });
+          const sha = "a".repeat(40);
+          let forgeCalls = 0;
+          const forge = {
+            getDefaultBranch: async () => {
+              forgeCalls++;
+              return { name: "main", headSha: sha };
+            },
+            getBranch: async (_repo: unknown, name: string) => {
+              forgeCalls++;
+              return { name, headSha: sha };
+            },
+            ensureBranch: async (repo: { owner: string; name: string }, name: string) => {
+              forgeCalls++;
+              expect(repo).toEqual({ owner: "owned", name: "repo" });
+              return { name, headSha: sha };
+            },
+          } as unknown as ReturnType<typeof createForgejoClient>;
           await withEnv(
             {
               KABIRO_FORGEJO_API_URL: "http://forge-control.native.test:3000/api/v1/",
@@ -844,11 +814,7 @@ describe("Change and source Forge origin admission", () => {
                 ["https://git.native.test/owned/repo.git#source", false],
                 ["https://git.native.test/foreign/repo.git", false],
               ] as const) {
-                const [projectID, ticketID, revisionID] = [
-                  crypto.randomUUID(),
-                  crypto.randomUUID(),
-                  crypto.randomUUID(),
-                ];
+                const [projectID, ticketID, revisionID] = [uid(), uid(), uid()];
                 await sql.begin(async (tx) => {
                   await seedProjectGraph(tx, {
                     existingUserId: userID,
@@ -859,16 +825,11 @@ describe("Change and source Forge origin admission", () => {
                     membership: { role: "developer", manageProject: false },
                     ticket: { id: ticketID, title: "Origin fixture" },
                   });
-                  await tx`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
-                    VALUES(${revisionID},${ticketID},'requirement',1,${content},${digest},${userID})`;
+                  await tx`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by) VALUES(${revisionID},${ticketID},'requirement',1,${content},${digest},${userID})`;
                   await tx`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revisionID},requirement_approved_by=${userID},requirement_approved_at=now() WHERE id=${ticketID}`;
                 });
                 const before = forgeCalls;
-                const admission = {
-                  commandID: crypto.randomUUID(),
-                  revisionID,
-                  admitBuild: async () => {},
-                };
+                const admission = { commandID: uid(), revisionID, admitBuild: async () => {} };
                 if (allowed) {
                   const change = await changes.start(ticketID, userID, admission);
                   if (!change) throw Error("Configured Forge origin was not admitted");
@@ -888,214 +849,222 @@ describe("Change and source Forge origin admission", () => {
               }
             },
           );
-        } finally {
-          await sql.end({ timeout: 1 });
-        }
-      }),
+        },
+        { endTimeout: 1 },
+      ),
     60_000,
   );
 
-  test("Project public Forge source is admitted and read through its private API without runtime or inference", () =>
-    withOwnedResource(kabiroProcess, async (host) => {
-      const database = host.connect();
-      const sql = database.client;
-      const [userID, projectID] = [crypto.randomUUID(), crypto.randomUUID()];
-      const registrationSlug = `public-${projectID}`;
-      const revision = "a".repeat(40);
-      const publicURL = "https://git.owned-source.invalid";
-      const calls: string[] = [];
-      let knowledge: ReturnType<typeof createKnowledgeController> | undefined;
-      try {
-        await withMockHttpServer(
-          (request) => {
-            expect(request.method).toBe("GET");
-            expect(request.headers.get("authorization")).toBe("Bearer owned-source-reader-token");
-            const url = new URL(request.url);
-            calls.push(url.pathname);
-            if (url.pathname === `/api/v1/repos/owned/${registrationSlug}`)
-              return Response.json({
-                name: registrationSlug,
-                owner: { login: "owned" },
-                default_branch: "main",
-              });
-            if (
-              url.pathname === `/api/v1/repos/owned/${registrationSlug}/branches/main` ||
-              url.pathname === "/api/v1/repos/owned/app/branches/main"
-            )
-              return Response.json({ name: "main", commit: { id: revision } });
-            expect(url.pathname).toBe("/api/v1/repos/owned/app/contents/.kabiro/system.json");
-            expect(url.searchParams.get("ref")).toBe(revision);
-            return Response.json({
-              encoding: "base64",
-              sha: "b".repeat(40),
-              content: Buffer.from(
-                JSON.stringify({
-                  version: 1,
-                  primaryApp: "web",
-                  apps: [
-                    {
-                      id: "web",
-                      label: "Owned website",
-                      command: ["node", "server.mjs"],
-                      port: 4300,
-                      healthPath: "/",
-                    },
-                  ],
-                }),
-              ).toString("base64"),
-            });
-          },
-          async ({ url: forgeOrigin }) => {
-            const apiURL = `${forgeOrigin}/api/v1/`;
-            await withEnv(
-              {
-                KABIRO_FORGEJO_API_URL: apiURL,
-                KABIRO_FORGEJO_PUBLIC_URL: publicURL,
-                KABIRO_FORGEJO_TOKEN: "owned-source-reader-token",
-                KABIRO_FORGEJO_OWNER: "owned",
+  test(
+    "Project public Forge source is admitted and read through its private API without runtime or inference",
+    () =>
+      withTestDb(
+        async (database) => {
+          const sql = database.client;
+          const [userID, projectID] = [uid(), uid()];
+          const registrationSlug = `public-${projectID}`;
+          const [revision, publicURL] = ["a".repeat(40), "https://git.owned-source.invalid"];
+          const calls: string[] = [];
+          let knowledge: ReturnType<typeof createKnowledgeController> | undefined;
+          try {
+            await withMockHttpServer(
+              (request) => {
+                expect(request.method).toBe("GET");
+                expect(request.headers.get("authorization")).toBe(
+                  "Bearer owned-source-reader-token",
+                );
+                const url = new URL(request.url);
+                calls.push(url.pathname);
+                if (url.pathname === `/api/v1/repos/owned/${registrationSlug}`)
+                  return Response.json({
+                    name: registrationSlug,
+                    owner: { login: "owned" },
+                    default_branch: "main",
+                  });
+                if (
+                  url.pathname === `/api/v1/repos/owned/${registrationSlug}/branches/main` ||
+                  url.pathname === "/api/v1/repos/owned/app/branches/main"
+                )
+                  return Response.json({ name: "main", commit: { id: revision } });
+                expect(url.pathname).toBe("/api/v1/repos/owned/app/contents/.kabiro/system.json");
+                expect(url.searchParams.get("ref")).toEqual(revision);
+                return Response.json({
+                  encoding: "base64",
+                  sha: "b".repeat(40),
+                  content: Buffer.from(
+                    JSON.stringify({
+                      version: 1,
+                      primaryApp: "web",
+                      apps: [
+                        {
+                          id: "web",
+                          label: "Owned website",
+                          command: ["node", "server.mjs"],
+                          port: 4300,
+                          healthPath: "/",
+                        },
+                      ],
+                    }),
+                  ).toString("base64"),
+                });
               },
-              async () => {
-                await seedProjectGraph(sql, {
-                  userId: userID,
-                  userName: "Owned source reader",
-                  email: `${userID}@kabiro.invalid`,
-                  projectId: projectID,
-                  projectSlug: `source-${projectID}`,
-                  projectName: "Owned source",
-                  repositoryUrl: `${publicURL}/owned/app.git`,
-                  membership: { role: "product-contributor", manageProject: false },
-                });
-                const now = new Date().toISOString();
-                await sql`UPDATE kabiro.project SET setup_readiness = jsonb_set(setup_readiness, '{configuration}', ${JSON.stringify({ id: crypto.randomUUID(), state: "ready", payload: { task: "configuration", commandId: crypto.randomUUID() }, result: null, error: null, createdBy: userID, createdAt: now, updatedAt: now, completedAt: now })}::jsonb) WHERE id=${projectID}`;
-                const previews = createProjectAppPreviews(database, () => {
-                  throw Error("Source discovery cannot require or commission a Connector");
-                });
-                expect(await previews(projectID, userID)).toEqual([
+              ({ url: forgeOrigin }) =>
+                withEnv(
                   {
-                    projectID,
-                    channel: "app",
-                    label: "Staging · Owned website",
-                    port: 4300,
-                    state: "not-started",
-                  },
-                ]);
-                expect(calls).toEqual([
-                  "/api/v1/repos/owned/app/branches/main",
-                  "/api/v1/repos/owned/app/contents/.kabiro/system.json",
-                ]);
-                const knowledgeReads: string[] = [];
-                knowledge = createKnowledgeController(
-                  database,
-                  {
-                    getDefaultBranch: async (repo) => {
-                      expect(repo).toEqual({ owner: "owned", name: "app" });
-                      knowledgeReads.push("branch");
-                      return { name: "main", headSha: revision };
-                    },
-                    listFiles: async (repo, ref) => {
-                      expect([repo, ref]).toEqual([{ owner: "owned", name: "app" }, revision]);
-                      knowledgeReads.push("tree");
-                      return [{ path: "README.md", sha: "c".repeat(40), size: 12 }];
-                    },
-                    getFileInfo: async (repo, path, ref) => {
-                      expect([repo, path, ref]).toEqual([
-                        { owner: "owned", name: "app" },
-                        "README.md",
-                        revision,
-                      ]);
-                      knowledgeReads.push("file");
-                      return { sha: "c".repeat(40), content: "Owned source" };
-                    },
+                    KABIRO_FORGEJO_API_URL: `${forgeOrigin}/api/v1/`,
+                    KABIRO_FORGEJO_PUBLIC_URL: publicURL,
+                    KABIRO_FORGEJO_TOKEN: "owned-source-reader-token",
+                    KABIRO_FORGEJO_OWNER: "owned",
                   },
                   async () => {
-                    throw Error("Source reads cannot commission Wiki inference");
+                    const apiURL = `${forgeOrigin}/api/v1/`;
+                    await seedProjectGraph(sql, {
+                      userId: userID,
+                      userName: "Owned source reader",
+                      email: `${userID}@kabiro.invalid`,
+                      projectId: projectID,
+                      projectSlug: `source-${projectID}`,
+                      projectName: "Owned source",
+                      repositoryUrl: `${publicURL}/owned/app.git`,
+                      membership: { role: "product-contributor", manageProject: false },
+                    });
+                    await seedConfigReady(sql, projectID, userID);
+                    const previews = createProjectAppPreviews(database, () => {
+                      throw Error("Source discovery cannot require or commission a Connector");
+                    });
+                    expect(await previews(projectID, userID)).toEqual([
+                      {
+                        projectID,
+                        channel: "app",
+                        label: "Staging · Owned website",
+                        port: 4300,
+                        state: "not-started",
+                      },
+                    ]);
+                    expect(calls).toEqual([
+                      "/api/v1/repos/owned/app/branches/main",
+                      "/api/v1/repos/owned/app/contents/.kabiro/system.json",
+                    ]);
+                    const knowledgeReads: string[] = [];
+                    knowledge = createKnowledgeController(
+                      database,
+                      {
+                        getDefaultBranch: async (repo) => {
+                          expect(repo).toEqual({ owner: "owned", name: "app" });
+                          knowledgeReads.push("branch");
+                          return { name: "main", headSha: revision };
+                        },
+                        listFiles: async (repo, ref) => {
+                          expect([repo, ref]).toEqual([{ owner: "owned", name: "app" }, revision]);
+                          knowledgeReads.push("tree");
+                          return [{ path: "README.md", sha: "c".repeat(40), size: 12 }];
+                        },
+                        getFileInfo: async (repo, path, ref) => {
+                          expect(repo).toEqual({ owner: "owned", name: "app" });
+                          expect(path).toBe("README.md");
+                          expect(ref).toEqual(revision);
+                          knowledgeReads.push("file");
+                          return { sha: "c".repeat(40), content: "Owned source" };
+                        },
+                      },
+                      async () => {
+                        throw Error("Source reads cannot commission Wiki inference");
+                      },
+                    );
+                    expect(await knowledge.documents(projectID)).toMatchObject({
+                      commitSha: revision,
+                      documents: [{ path: "README.md", title: "README" }],
+                    });
+                    expect(await knowledge.document(projectID, "README.md")).toMatchObject({
+                      commitSha: revision,
+                      body: "Owned source",
+                    });
+                    for (const source of [
+                      "https://foreign.invalid/owned/app.git",
+                      `${publicURL}/foreign/app.git`,
+                      `${publicURL}/owned/app.git?ref=other`,
+                      `${publicURL}/owned/app.git#source`,
+                      `${publicURL}/owned/app.git/`,
+                    ]) {
+                      await sql`UPDATE kabiro.project SET repository_url=${source} WHERE id=${projectID}`;
+                      await expect(previews(projectID, userID)).rejects.toThrow(
+                        "configured Kabiro Forgejo",
+                      );
+                      await expect(knowledge.documents(projectID)).rejects.toThrow(
+                        "configured Kabiro Forgejo",
+                      );
+                    }
+                    expect(calls.length).toBe(2);
+                    expect(knowledgeReads).toEqual(["branch", "tree", "branch", "file"]);
+                    const administrator = await seedUser(sql, {
+                      name: "Owned registration authority",
+                      email: `${uid()}@kabiro.invalid`,
+                      admin: true,
+                    });
+                    let registrations = 0;
+                    const registrationForge = createForgejoClient({
+                      apiURL,
+                      token: "owned-source-reader-token",
+                    });
+                    const projects = createProjectService({
+                      database,
+                      localRepositoryOrigin: forgeOrigin,
+                      publicRepositoryOrigin: publicURL,
+                      forgeOwner: "owned",
+                      readDefaultBranch: async (repo) =>
+                        (await registrationForge.getDefaultBranch(repo)).name,
+                      onRegistered: async () => void registrations++,
+                    });
+                    const registration = {
+                      name: "Owned public source",
+                      slug: registrationSlug,
+                      repositoryUrl: `${publicURL}/owned/${registrationSlug}.git`,
+                      defaultBranch: "main",
+                      actorTemplatePath: ".kabiro/actor-template.json",
+                    };
+                    await expect(projects.register(userID, registration)).rejects.toMatchObject({
+                      code: "forbidden",
+                    });
+                    expect([registrations, calls.length]).toEqual([0, 2]);
+                    expect(await projects.register(administrator, registration)).toMatchObject({
+                      repositoryUrl: registration.repositoryUrl,
+                    });
+                    expect(registrations).toBe(1);
+                    expect(calls.slice(2)).toEqual([
+                      `/api/v1/repos/owned/${registrationSlug}`,
+                      `/api/v1/repos/owned/${registrationSlug}/branches/main`,
+                    ]);
+                    await expect(
+                      projects.register(administrator, {
+                        ...registration,
+                        slug: `foreign-${projectID}`,
+                        repositoryUrl: "https://foreign.invalid/owned/registered.git",
+                      }),
+                    ).rejects.toMatchObject({ code: "invalid" });
+                    expect([registrations, calls.length]).toEqual([1, 4]);
+                    expect(
+                      (
+                        await sql`SELECT id FROM kabiro.runtime_attempt WHERE project_id=${projectID}`
+                      ).length,
+                    ).toBe(0);
+                    expect(
+                      (await sql`SELECT id FROM kabiro.agent_turn WHERE project_id=${projectID}`)
+                        .length,
+                    ).toBe(0);
+                    expect(
+                      (
+                        await sql`SELECT id FROM kabiro.project WHERE id=${projectID} AND staging_preview IS NOT NULL`
+                      ).length,
+                    ).toBe(0);
                   },
-                );
-                expect(await knowledge.documents(projectID)).toMatchObject({
-                  commitSha: revision,
-                  documents: [{ path: "README.md", title: "README" }],
-                });
-                expect(await knowledge.document(projectID, "README.md")).toMatchObject({
-                  commitSha: revision,
-                  body: "Owned source",
-                });
-                for (const source of [
-                  "https://foreign.invalid/owned/app.git",
-                  `${publicURL}/foreign/app.git`,
-                  `${publicURL}/owned/app.git?ref=other`,
-                  `${publicURL}/owned/app.git#source`,
-                  `${publicURL}/owned/app.git/`,
-                ]) {
-                  await sql`UPDATE kabiro.project SET repository_url=${source} WHERE id=${projectID}`;
-                  await expect(previews(projectID, userID)).rejects.toThrow(
-                    "configured Kabiro Forgejo",
-                  );
-                  await expect(knowledge.documents(projectID)).rejects.toThrow(
-                    "configured Kabiro Forgejo",
-                  );
-                }
-                expect(calls).toHaveLength(2);
-                expect(knowledgeReads).toEqual(["branch", "tree", "branch", "file"]);
-                const administrator = crypto.randomUUID();
-                await sql`INSERT INTO auth."user"(id,name,email) VALUES(${administrator},'Owned registration authority',${`${administrator}@kabiro.invalid`})`;
-                await sql`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${administrator}`;
-                let registrations = 0;
-                const registrationForge = createForgejoClient({
-                  apiURL,
-                  token: "owned-source-reader-token",
-                });
-                const projects = createProjectService({
-                  database,
-                  localRepositoryOrigin: forgeOrigin,
-                  publicRepositoryOrigin: publicURL,
-                  forgeOwner: "owned",
-                  readDefaultBranch: async (repo) =>
-                    (await registrationForge.getDefaultBranch(repo)).name,
-                  onRegistered: async () => void registrations++,
-                });
-                const registration = {
-                  name: "Owned public source",
-                  slug: registrationSlug,
-                  repositoryUrl: `${publicURL}/owned/${registrationSlug}.git`,
-                  defaultBranch: "main",
-                  actorTemplatePath: ".kabiro/actor-template.json",
-                };
-                await expect(projects.register(userID, registration)).rejects.toMatchObject({
-                  code: "forbidden",
-                });
-                expect([registrations, calls.length]).toEqual([0, 2]);
-                expect(await projects.register(administrator, registration)).toMatchObject({
-                  repositoryUrl: registration.repositoryUrl,
-                });
-                expect(registrations).toBe(1);
-                expect(calls.slice(2)).toEqual([
-                  `/api/v1/repos/owned/${registrationSlug}`,
-                  `/api/v1/repos/owned/${registrationSlug}/branches/main`,
-                ]);
-                await expect(
-                  projects.register(administrator, {
-                    ...registration,
-                    slug: `foreign-${projectID}`,
-                    repositoryUrl: "https://foreign.invalid/owned/registered.git",
-                  }),
-                ).rejects.toMatchObject({ code: "invalid" });
-                expect([registrations, calls.length]).toEqual([1, 4]);
-                expect(
-                  await sql`SELECT id FROM kabiro.runtime_attempt WHERE project_id=${projectID}`,
-                ).toHaveLength(0);
-                expect(
-                  await sql`SELECT id FROM kabiro.agent_turn WHERE project_id=${projectID}`,
-                ).toHaveLength(0);
-                expect(
-                  await sql`SELECT id FROM kabiro.project WHERE id=${projectID} AND staging_preview IS NOT NULL`,
-                ).toHaveLength(0);
-              },
+                ),
             );
-          },
-        );
-      } finally {
-        await knowledge?.close();
-        await sql.end({ timeout: 0 });
-      }
-    }));
+          } finally {
+            await knowledge?.close();
+          }
+        },
+        { endTimeout: 0 },
+      ),
+    60_000,
+  );
 });

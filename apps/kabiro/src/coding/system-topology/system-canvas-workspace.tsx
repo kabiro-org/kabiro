@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { For, Show } from "solid-js";
+import { For, Repeat, Show } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
 import {
   SYSTEM_COMPONENT_CATALOG,
@@ -24,13 +24,11 @@ import {
   WindowChromeBar,
   WindowControlCluster,
 } from "../../app/ui/workspace-chrome";
-import { InfraBrandIcon } from "./infra-brand-icon";
 import {
-  detectInfraBrand,
-  kindIcon,
   NodeInspectorDrawer,
   SystemArchitectureStack,
   SystemCanvasEmptyState,
+  SystemComponentIcon,
 } from "./system-architecture-stack";
 import {
   buildGitOpsHandoff,
@@ -63,7 +61,7 @@ export type SystemCanvasWorkspaceProps = {
   windowChrome?: StudioWindowChrome | undefined;
 };
 
-type SystemCanvasToolbarProps = {
+function SystemCanvasToolbar(props: {
   headerNav?: JSX.Element | undefined;
   windowChrome?: StudioWindowChrome | undefined;
   orchestratorOpen?: boolean | undefined;
@@ -75,9 +73,12 @@ type SystemCanvasToolbarProps = {
   loading: boolean;
   onRefresh: () => void;
   sessionAction?: JSX.Element | undefined;
-};
+}) {
+  const envOptions = () => [
+    { value: "all", label: t("desktop.systemEnvAll") },
+    ...props.environments.map((env) => ({ value: env, label: env })),
+  ];
 
-function SystemCanvasToolbar(props: SystemCanvasToolbarProps) {
   return (
     <WindowChromeBar
       draggable={props.windowChrome?.draggable}
@@ -112,32 +113,16 @@ function SystemCanvasToolbar(props: SystemCanvasToolbarProps) {
                 </span>
               </MenuTrigger>
               <MenuContent align="end" class="w-44" aria-label={t("desktop.systemEnvFilter")}>
-                <MenuItem
-                  value="all"
-                  class={MENU_ACTIVE_ITEM_CLASS}
-                  data-selected={props.envFilter === "all" ? "true" : undefined}
-                  onSelect={() => props.onSelectEnv("all")}
-                >
-                  <span class="min-w-0 flex-1 truncate">{t("desktop.systemEnvAll")}</span>
-                  <Show when={props.envFilter === "all"}>
-                    <span
-                      class="ms-auto inline-grid size-3.5 flex-none place-items-center text-river-deep [&_svg]:size-[13px]"
-                      aria-hidden="true"
-                    >
-                      <Icon name="check" />
-                    </span>
-                  </Show>
-                </MenuItem>
-                <For each={props.environments}>
-                  {(env) => (
+                <For each={envOptions()}>
+                  {(option) => (
                     <MenuItem
-                      value={env}
+                      value={option.value}
                       class={MENU_ACTIVE_ITEM_CLASS}
-                      data-selected={props.envFilter === env ? "true" : undefined}
-                      onSelect={() => props.onSelectEnv(env)}
+                      data-selected={props.envFilter === option.value ? "true" : undefined}
+                      onSelect={() => props.onSelectEnv(option.value)}
                     >
-                      <span class="min-w-0 flex-1 truncate">{env}</span>
-                      <Show when={props.envFilter === env}>
+                      <span class="min-w-0 flex-1 truncate">{option.label}</span>
+                      <Show when={props.envFilter === option.value}>
                         <span
                           class="ms-auto inline-grid size-3.5 flex-none place-items-center text-river-deep [&_svg]:size-[13px]"
                           aria-hidden="true"
@@ -170,35 +155,39 @@ function SystemCanvasToolbar(props: SystemCanvasToolbarProps) {
                 {t("desktop.systemAddComponentMenuHint")}
               </p>
               <For each={SYSTEM_COMPONENT_CATALOG}>
-                {(entry) => {
-                  const brand = detectInfraBrand(entry.id, entry.label);
-                  return (
-                    <MenuItem
-                      value={entry.id}
-                      class="items-start gap-2.5"
-                      onSelect={() => props.onAddComponent(entry)}
-                    >
-                      <span class="mt-0.5 inline-grid size-5.5 flex-none place-items-center rounded-[5px] bg-code text-ink-soft [&_svg]:size-3.5">
-                        <Show when={brand} fallback={<Icon name={kindIcon(entry.kind)} />}>
-                          {(b) => <InfraBrandIcon brand={b()} size={14} />}
-                        </Show>
+                {(entry) => (
+                  <MenuItem
+                    value={entry.id}
+                    class="items-start gap-2.5"
+                    onSelect={() => props.onAddComponent(entry)}
+                  >
+                    <SystemComponentIcon
+                      id={entry.id}
+                      label={entry.label}
+                      kind={entry.kind}
+                      brandSize={14}
+                      boxClass="mt-0.5 inline-grid size-5.5 flex-none place-items-center rounded-[5px] bg-code text-ink-soft [&_svg]:size-3.5"
+                    />
+                    <span class="grid min-w-0">
+                      <strong class="truncate text-xs font-medium text-ink">{entry.label}</strong>
+                      <span class="truncate text-[11px] font-normal text-ink-faint">
+                        {entry.description}
                       </span>
-                      <span class="grid min-w-0">
-                        <strong class="truncate text-xs font-medium text-ink">{entry.label}</strong>
-                        <span class="truncate text-[11px] font-normal text-ink-faint">
-                          {entry.description}
-                        </span>
-                      </span>
-                    </MenuItem>
-                  );
-                }}
+                    </span>
+                  </MenuItem>
+                )}
               </For>
             </MenuContent>
           </Menu>
 
           <Button
             type="button"
-            class="quiet-button h-7 px-2.5 text-xs"
+            variant="ghost"
+            size="xs"
+            class="h-7 min-h-7 px-2 py-0 text-xs text-ink-muted hover:text-ink [&_svg]:size-3.5"
+            aria-label={t("desktop.systemGenerateGitOps")}
+            data-tip={t("desktop.systemGenerateGitOps")}
+            data-tip-speed="quick"
             onClick={() => props.onGenerateGitOps()}
           >
             <Icon name="agent" />
@@ -240,7 +229,7 @@ function SystemCanvasToolbar(props: SystemCanvasToolbarProps) {
 function SystemTopologySkeleton() {
   return (
     <div class="mx-auto flex w-full max-w-5xl flex-col gap-5 px-6 py-6">
-      <For each={[0, 1, 2]}>
+      <Repeat count={3}>
         {() => (
           <div class="grid gap-3 rounded-xl border border-line-subtle bg-card/50 p-4">
             <div class="h-3 w-32 animate-pulse rounded-xs bg-code" />
@@ -250,7 +239,7 @@ function SystemTopologySkeleton() {
             </div>
           </div>
         )}
-      </For>
+      </Repeat>
     </div>
   );
 }
@@ -286,8 +275,8 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
               hasMastraInRepo={true}
               canPublishToRepo={false}
               publishing={false}
-              onPublishFastPath={async () => {}}
-              onOpenIntegrate={() => {}}
+              onPublishFastPath={async () => undefined}
+              onOpenIntegrate={() => undefined}
               onViewOrchestrator={() =>
                 s.openSystemChat({
                   focus: {
@@ -342,37 +331,36 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
                 <Show when={s.pendingComponents().length > 0}>
                   <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                     <For each={s.pendingComponents()}>
-                      {(item) => {
-                        const brand = detectInfraBrand(item.id, item.label);
-                        return (
-                          <div class="flex items-center justify-between gap-3 rounded-xl border border-dashed border-river-deep/75 bg-[color-mix(in_srgb,var(--color-river-deep)_8%,var(--material-panel))] px-3.5 py-3 shadow-[0_0_20px_color-mix(in_srgb,var(--color-river-deep)_18%,transparent)]">
-                            <div class="flex min-w-0 items-center gap-2.5">
-                              <span class="inline-grid size-7 flex-none animate-pulse place-items-center rounded-lg bg-accent text-river-deep [&_svg]:size-3.5">
-                                <Show when={brand} fallback={<Icon name={kindIcon(item.kind)} />}>
-                                  {(b) => <InfraBrandIcon brand={b()} size={15} />}
-                                </Show>
+                      {(item) => (
+                        <div class="flex items-center justify-between gap-3 rounded-xl border border-dashed border-river-deep/75 bg-[color-mix(in_srgb,var(--color-river-deep)_8%,var(--material-panel))] px-3.5 py-3 shadow-[0_0_20px_color-mix(in_srgb,var(--color-river-deep)_18%,transparent)]">
+                          <div class="flex min-w-0 items-center gap-2.5">
+                            <SystemComponentIcon
+                              id={item.id}
+                              label={item.label}
+                              kind={item.kind}
+                              brandSize={15}
+                              boxClass="inline-grid size-7 flex-none animate-pulse place-items-center rounded-lg bg-accent text-river-deep [&_svg]:size-3.5"
+                            />
+                            <div class="grid min-w-0">
+                              <span class="truncate text-xs font-semibold text-ink">
+                                {item.label}
                               </span>
-                              <div class="grid min-w-0">
-                                <span class="truncate text-xs font-semibold text-ink">
-                                  {item.label}
-                                </span>
-                                <span class="inline-flex items-center gap-1.5 text-[11px] text-river-deep">
-                                  <span class="size-1.5 animate-pulse rounded-full bg-river-deep" />
-                                  <span>Building on session branch…</span>
-                                </span>
-                              </div>
+                              <span class="inline-flex items-center gap-1.5 text-[11px] text-river-deep">
+                                <span class="size-1.5 animate-pulse rounded-full bg-river-deep" />
+                                <span>Building on session branch…</span>
+                              </span>
                             </div>
-                            <button
-                              type="button"
-                              class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-faint hover:text-ink"
-                              aria-label={`Dismiss ${item.label}`}
-                              onClick={() => s.dismissPendingComponent(item.id)}
-                            >
-                              ×
-                            </button>
                           </div>
-                        );
-                      }}
+                          <button
+                            type="button"
+                            class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-faint hover:text-ink"
+                            aria-label={`Dismiss ${item.label}`}
+                            onClick={() => s.dismissPendingComponent(item.id)}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      )}
                     </For>
                   </div>
                 </Show>

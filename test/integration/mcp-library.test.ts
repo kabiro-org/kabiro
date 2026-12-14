@@ -11,31 +11,24 @@ import {
 } from "../../apps/kabiro/src/integrations/mcp/controller-library";
 import { createMCPLibrary } from "../../apps/kabiro/src/integrations/mcp/library-service";
 import type { MCPSecret } from "../../apps/kabiro/src/integrations/mcp/secrets";
-import { seedProjectGraph, withOwnedResource } from "../fixtures/integration-helpers";
-import { kabiroProcess } from "../fixtures/kabiro-process";
+import {
+  seedProjectGraph,
+  seedUser,
+  type TestDb,
+  uid,
+  withTestDb,
+} from "../fixtures/integration-helpers";
 import { fixtureValue } from "../fixtures/value";
 
 const must = <T>(v: T | undefined, label = "fixture") => fixtureValue(v, label);
-type Db = ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
+type Db = TestDb;
 
-async function withMcpDb<T>(run: (db: Db) => Promise<T>) {
-  return withOwnedResource(kabiroProcess, async (f) => {
-    const db = f.connect();
-    try {
-      return await run(db);
-    } finally {
-      await db.client.end();
-    }
-  });
-}
+const withMcpDb = <T>(run: (db: Db) => Promise<T>) => withTestDb((db) => run(db));
 
-async function addUser(db: Db, admin = false, domain = "mcp.test") {
-  const id = crypto.randomUUID();
-  await db.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${id},'MCP user',${`${id}@${domain}`},true)`;
-  if (admin)
-    await db.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${id}`;
-  return id;
-}
+const addUser = (db: Db, admin = false, domain = "mcp.test") => {
+  const id = uid();
+  return seedUser(db.client, { id, name: "MCP user", email: `${id}@${domain}`, admin });
+};
 
 async function addProject(db: Db, prefix: string, owner: string) {
   const id = crypto.randomUUID();

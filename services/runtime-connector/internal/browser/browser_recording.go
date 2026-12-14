@@ -105,6 +105,14 @@ func (worker *nativeBrowserWorker) recordBrowser(scope RuntimeRequest, action st
 	return worker.runRecordingOperation(scope, action)
 }
 
+func statRecording(path string) (int64, error) {
+	info, err := os.Stat(path)
+	if err != nil || info.Size() <= 0 || info.Size() > browserRecordingLimit {
+		return 0, errors.New("recording file exceeds its bound or is unavailable")
+	}
+	return info.Size(), nil
+}
+
 func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, action string) (string, error) {
 	worker.mu.Lock()
 	defer worker.mu.Unlock()
@@ -148,9 +156,8 @@ func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, a
 		}
 		bounded, cancel := context.WithTimeout(worker.ctx, 15*time.Second)
 		defer cancel()
-		rawInfo, rawErr := os.Stat(recordingPath)
-		if rawErr != nil || rawInfo.Size() <= 0 || rawInfo.Size() > browserRecordingLimit {
-			return "", errors.New("recording file exceeds its bound or is unavailable")
+		if _, err := statRecording(recordingPath); err != nil {
+			return "", err
 		}
 		// Finalize a seekable index by remuxing without re-encoding.
 		// Serve indexedPath directly rather than renaming over UID 1000's raw file
@@ -163,11 +170,10 @@ func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, a
 			}
 			worker.recordingIndexed = true
 		}
-		info, err := os.Stat(indexedPath)
-		if err != nil || info.Size() <= 0 || info.Size() > browserRecordingLimit {
-			return "", errors.New("recording file exceeds its bound or is unavailable")
+		size, err := statRecording(indexedPath)
+		if err != nil {
+			return "", err
 		}
-		size := info.Size()
 		worker.recordingBytes = size
 		duration, probeErr := worker.command(bounded, "/usr/bin/ffprobe", "-v", "error",
 			"-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", indexedPath)

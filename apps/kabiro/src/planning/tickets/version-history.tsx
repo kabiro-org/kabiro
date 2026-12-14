@@ -1,5 +1,5 @@
 import { bindLayer } from "@ui-sdk/core";
-import { For, onCleanup } from "solid-js";
+import { For, onSettled } from "solid-js";
 import { formatDateTime, t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 
@@ -21,36 +21,30 @@ export function VersionHistory(props: {
   onClose(): void;
 }) {
   let panel: HTMLElement | undefined;
-  const origin = props.opener ?? document.activeElement;
+  const fallbackOrigin = typeof document !== "undefined" ? document.activeElement : null;
   const close = () => {
+    const origin = props.opener ?? fallbackOrigin;
     props.onClose();
     if (origin instanceof HTMLElement && origin.isConnected)
       queueMicrotask(() => origin.focus({ preventScroll: true }));
   };
-  let unbindLayer: (() => void) | undefined;
-  let disposed = false;
-  onCleanup(() => {
-    disposed = true;
-    unbindLayer?.();
+  onSettled(() => {
+    const element = panel;
+    if (!element?.isConnected) return;
+    const unbind = bindLayer(element, {
+      contains: () => true,
+      onDismiss: (reason) => {
+        if (reason !== "escape-key") return;
+        const workspace = element.closest(".workspace-window");
+        if (workspace?.contains(document.activeElement)) close();
+      },
+    });
+    element.focus({ preventScroll: true });
+    return unbind;
   });
   return (
     <aside
-      ref={(element) => {
-        panel = element;
-        queueMicrotask(() => {
-          if (disposed || !element.isConnected) return;
-          unbindLayer?.();
-          unbindLayer = bindLayer(element, {
-            contains: () => true,
-            onDismiss: (reason) => {
-              if (reason !== "escape-key") return;
-              const workspace = panel?.closest(".workspace-window");
-              if (workspace?.contains(document.activeElement)) close();
-            },
-          });
-          element.focus({ preventScroll: true });
-        });
-      }}
+      ref={panel}
       tabindex="-1"
       class="version-history flex min-h-0 flex-col border-l border-line-subtle bg-panel"
       aria-label={props.label}

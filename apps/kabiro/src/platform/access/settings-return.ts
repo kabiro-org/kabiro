@@ -10,10 +10,12 @@ const settingsReturn = z.object({
 export type SettingsReturn = z.output<typeof settingsReturn>;
 
 export function rememberSettingsReturn(value: SettingsReturn) {
+  if (typeof sessionStorage === "undefined") return;
   sessionStorage.setItem(key, JSON.stringify(settingsReturn.parse(value)));
 }
 
 export function takeSettingsReturn(userID: string): SettingsReturn | undefined {
+  if (typeof sessionStorage === "undefined") return;
   const raw = sessionStorage.getItem(key);
   if (!raw) return;
   sessionStorage.removeItem(key);

@@ -5,7 +5,6 @@ import {
   ensureBranchProtection,
   isNotFound,
   nullOnNotFound,
-  permissionSchema,
   posInt,
   RESTRICTED_ACCOUNT_PATCH,
   repositoryPath,
@@ -133,26 +132,6 @@ export function createForgejoAccess(options: {
     }
   }
 
-  async function verifyRepositoryPermission(path: string, enabled: boolean) {
-    const observed = await nullOnNotFound(() =>
-      transport.parse(`${path}/permission`, permissionSchema),
-    );
-    if (!observed) {
-      if (enabled) throw new Error("Forge repository grant is missing");
-      return;
-    }
-    const { permission } = observed;
-    if (enabled) {
-      if (permission !== "write")
-        throw new Error("Forge repository grant differs from Kabiro permission");
-      return;
-    }
-    if (!["none", "", "read"].includes(permission))
-      throw new Error("Forge repository grant differs from Kabiro permission");
-    if (permission === "read")
-      throw new Error("Forge repository retains an alternative read grant");
-  }
-
   return {
     readAccount,
     async ensureAccount(input: {
@@ -208,8 +187,6 @@ export function createForgejoAccess(options: {
         await transport.deleteOptional(
           `orgs/${segment(org.username)}/members/${segment(username)}`,
         );
-      if ((await listOrgs(username)).length)
-        throw new Error("Forge organization grants remain active");
       // Inventory first. Removing grants while paging changes the result offsets.
       const repositories = await collectPages({
         overflowMessage: "Forge repository grants exceed their inventory bound",
@@ -225,26 +202,13 @@ export function createForgejoAccess(options: {
         if (repo.owner.login === username)
           throw new Error("Kabiro identities must not own native repositories");
         if (allowed.some((g) => g.owner === repo.owner.login && g.name === repo.name)) continue;
-        const path = `${repositoryPath({ owner: repo.owner.login, name: repo.name })}/collaborators/${segment(username)}`;
-        await transport.deleteOptional(path);
-        const perm = await nullOnNotFound(() =>
-          transport.parse(`${path}/permission`, permissionSchema),
+        await transport.deleteOptional(
+          `${repositoryPath({ owner: repo.owner.login, name: repo.name })}/collaborators/${segment(username)}`,
         );
-        if (perm && repo.private && !["none", ""].includes(perm.permission))
-          throw new Error("Forge repository retains an unapproved grant");
       }
     },
     async repositoryGrant(owner: string, repository: string, userID: string, enabled: boolean) {
-      const repoRoute = repositoryPath({ owner, name: repository });
-      if (enabled) {
-        const observed = await nullOnNotFound(() =>
-          transport.parse(repoRoute, repositoryIdentitySchema),
-        );
-        if (!observed) throw new Error("Kabiro repository is missing");
-        if (!observed.private || observed.name !== repository || observed.owner.login !== owner)
-          throw new Error("Kabiro repository must have its exact private identity");
-      }
-      const path = `${repoRoute}/collaborators/${segment(forgeUsername(userID))}`;
+      const path = `${repositoryPath({ owner, name: repository })}/collaborators/${segment(forgeUsername(userID))}`;
       if (enabled) {
         await transport.response(path, {
           method: "PUT",
@@ -253,7 +217,6 @@ export function createForgejoAccess(options: {
       } else {
         await transport.deleteOptional(path);
       }
-      await verifyRepositoryPermission(path, enabled);
     },
     async protectBranch(input: {
       owner: string;
@@ -281,7 +244,6 @@ export function createForgejoAccess(options: {
         repository: { owner: input.owner, name: input.repository },
         branch: input.branch,
         updateExisting: true,
-        verifyReadback: true,
         read: (endpoint) => nullOnNotFound(() => transport.json(endpoint, { method: "GET" })),
         write: (method, target) =>
           transport.jsonBody(target, method, { ...desired, rule_name: input.branch }),

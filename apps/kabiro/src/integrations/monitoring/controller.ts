@@ -27,7 +27,6 @@ import {
   monitoringAuthorityIn,
   preloadConnectionTools,
   retainedInputAssignments,
-  StalePreloadedConnectionTools,
 } from "./authority";
 import {
   mergeObservedOtelTopology,
@@ -454,57 +453,45 @@ async function receiveOtelPayload(
     };
   }
 
-  let capturePayloads = preview.captureOtelPayloads;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const parsed = parseOtlpTraces(rawPayload, { capturePayloads });
-    const existingFingerprints = await findExistingSignalFingerprints(
-      deps.database,
+  const parsed = parseOtlpTraces(rawPayload, { capturePayloads: preview.captureOtelPayloads });
+  const existingFingerprints = await findExistingSignalFingerprints(
+    deps.database,
+    id,
+    parsed.signals,
+  );
+  const [storedContexts, storedTraces] = await Promise.all([
+    prepareSignalContexts(parsed.signals, existingFingerprints),
+    prepareTraceBlobs(parsed.agentTraces),
+  ]);
+  const outcome = await deps.database.client.begin(async (sql) => {
+    const db = drizzleTransaction(sql);
+    const hook = await lockAuthenticatedHookIn(db, id, presented);
+    const incidentCounts = await ingestIncidentSignals(
+      db,
+      hook,
       id,
+      payloadDigest,
       parsed.signals,
+      storedContexts,
+      false,
     );
-    const [storedContexts, storedTraces] = await Promise.all([
-      prepareSignalContexts(parsed.signals, existingFingerprints),
-      prepareTraceBlobs(parsed.agentTraces),
-    ]);
-    const outcome = await deps.database.client.begin(async (sql) => {
-      const db = drizzleTransaction(sql);
-      const hook = await lockAuthenticatedHookIn(db, id, presented);
-      if (hook.captureOtelPayloads !== capturePayloads) {
-        return { retryCapture: hook.captureOtelPayloads } as const;
-      }
+    const tracesAccepted = await ingestProductionTraces(
+      db,
+      hook.projectId,
+      parsed.agentTraces,
+      storedTraces,
+    );
+    await upsertObservedOtelTopology(db, hook.projectId, parsed.serviceTelemetry);
 
-      const incidentCounts = await ingestIncidentSignals(
-        db,
-        hook,
-        id,
-        payloadDigest,
-        parsed.signals,
-        storedContexts,
-        false,
-      );
-      const tracesAccepted = await ingestProductionTraces(
-        db,
-        hook.projectId,
-        parsed.agentTraces,
-        storedTraces,
-      );
-      await upsertObservedOtelTopology(db, hook.projectId, parsed.serviceTelemetry);
-
-      return {
-        projectId: hook.projectId,
-        limited: false,
-        incidentsAccepted: incidentCounts.accepted,
-        tracesAccepted,
-      };
-    });
-    if ("retryCapture" in outcome) {
-      capturePayloads = outcome.retryCapture;
-      continue;
-    }
-    if (outcome.incidentsAccepted > 0) deps.wake(outcome.projectId);
-    return outcome;
-  }
-  throw new CommandError("conflict", "Webhook settings changed during ingestion. Retry.");
+    return {
+      projectId: hook.projectId,
+      limited: false,
+      incidentsAccepted: incidentCounts.accepted,
+      tracesAccepted,
+    };
+  });
+  if (outcome.incidentsAccepted > 0) deps.wake(outcome.projectId);
+  return outcome;
 }
 
 function hookKey(signingKey: string, id: string, commandId: string) {
@@ -592,82 +579,74 @@ async function saveMonitoringHook(
   userId: string,
   value: z.input<typeof monitoringSave>,
 ) {
-  await projectAuthorityIn(deps.database.client, userId, projectId, true, false);
   const input = monitoringSave.parse(value);
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const preloadedTools = await preloadConnectionTools(
+  await deps.database.client.begin((sql) => projectAuthorityIn(sql, userId, projectId, true));
+  const preloadedTools = await preloadConnectionTools(
+    deps.database,
+    projectId,
+    input.connectionIds,
+  );
+  return deps.database.client.begin(async (sql) => {
+    const db = drizzleTransaction(sql);
+    await manageMonitoringIn(sql, userId, projectId);
+    const [old] = await db
+      .select({ projectId: monitoringHook.projectId, version: monitoringHook.version })
+      .from(monitoringHook)
+      .where(eq(monitoringHook.id, input.id))
+      .for("update");
+    if (old && old.projectId !== projectId)
+      throw new CommandError("not-found", "Webhook not found");
+    if ((old?.version ?? 0) !== input.expectedVersion)
+      throw new CommandError("conflict", "Webhook changed. Reload before saving");
+    const assignments = await inputAssignmentsIn(
       deps.database,
-      projectId,
+      sql,
       input.connectionIds,
+      projectId,
+      userId,
+      preloadedTools,
     );
-    try {
-      return await deps.database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
-        await manageMonitoringIn(sql, userId, projectId);
-        const [old] = await db
-          .select({ projectId: monitoringHook.projectId, version: monitoringHook.version })
-          .from(monitoringHook)
-          .where(eq(monitoringHook.id, input.id))
-          .for("update");
-        if (old && old.projectId !== projectId)
-          throw new CommandError("not-found", "Webhook not found");
-        if ((old?.version ?? 0) !== input.expectedVersion)
-          throw new CommandError("conflict", "Webhook changed. Reload before saving");
-        const assignments = await inputAssignmentsIn(
-          deps.database,
-          sql,
-          input.connectionIds,
-          projectId,
-          userId,
-          preloadedTools,
-        );
-        const hookFields = {
-          name: input.name,
-          enabled: input.enabled,
-          policyId: crypto.randomUUID(),
-          delegatedBy: userId,
-          instructions: input.instructions,
-          captureOtelPayloads: input.captureOtelPayloads,
-          sourceAssignments: assignments,
-        };
-        if (old) {
-          await db
-            .update(monitoringHook)
-            .set({
-              ...hookFields,
-              version: query<number>`${monitoringHook.version}+1`,
-            })
-            .where(eq(monitoringHook.id, input.id));
-          await notifyInvalidation(sql, [
-            { projectId, scope: "inbox" },
-            { projectId, scope: "agents" },
-            { projectId, scope: "system" },
-            { projectId, scope: "inputs" },
-          ]);
-          return { url: null };
-        }
-        const secret = hookKey(deps.signingKey, input.id, input.commandId);
-        await db.insert(monitoringHook).values({
+    const hookFields = {
+      name: input.name,
+      enabled: input.enabled,
+      policyId: crypto.randomUUID(),
+      delegatedBy: userId,
+      instructions: input.instructions,
+      captureOtelPayloads: input.captureOtelPayloads,
+      sourceAssignments: assignments,
+    };
+    if (old) {
+      await db
+        .update(monitoringHook)
+        .set({
           ...hookFields,
-          id: input.id,
-          projectId,
-          version: 1,
-          secretDigest: monitoringDigest(secret),
-        });
-        await notifyInvalidation(sql, [
-          { projectId, scope: "inbox" },
-          { projectId, scope: "agents" },
-          { projectId, scope: "system" },
-          { projectId, scope: "inputs" },
-        ]);
-        return { url: hookWebhookUrl(deps.origin, deps.signingKey, input.id, input.commandId) };
-      });
-    } catch (cause) {
-      if (cause instanceof StalePreloadedConnectionTools && attempt === 0) continue;
-      throw cause;
+          version: query<number>`${monitoringHook.version}+1`,
+        })
+        .where(eq(monitoringHook.id, input.id));
+      await notifyInvalidation(sql, [
+        { projectId, scope: "inbox" },
+        { projectId, scope: "agents" },
+        { projectId, scope: "system" },
+        { projectId, scope: "inputs" },
+      ]);
+      return { url: null };
     }
-  }
-  throw new StalePreloadedConnectionTools();
+    const secret = hookKey(deps.signingKey, input.id, input.commandId);
+    await db.insert(monitoringHook).values({
+      ...hookFields,
+      id: input.id,
+      projectId,
+      version: 1,
+      secretDigest: monitoringDigest(secret),
+    });
+    await notifyInvalidation(sql, [
+      { projectId, scope: "inbox" },
+      { projectId, scope: "agents" },
+      { projectId, scope: "system" },
+      { projectId, scope: "inputs" },
+    ]);
+    return { url: hookWebhookUrl(deps.origin, deps.signingKey, input.id, input.commandId) };
+  });
 }
 
 async function changeMonitoringHook(

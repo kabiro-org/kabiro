@@ -5,10 +5,11 @@ import type {
 } from "../../coding/workspace/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
 import { listPersonalCodingSessions } from "../../platform/server-functions/coding";
-import { serverCall } from "../../platform/server-functions/result";
+import { SpendingCapBanner } from "../../platform/usage/spending-banner";
 import { t } from "../i18n/client";
 import { createChangeEffect, createLiveQuery } from "../realtime/reads";
 import { Button } from "../ui/button";
+import { NotificationBadge } from "../ui/feedback";
 import { Icon } from "../ui/icon";
 import { HEADER_TRIGGER_CHEVRON_CLASS } from "../ui/menu";
 import { WindowChromeBar, WindowControlCluster } from "../ui/workspace-chrome";
@@ -417,7 +418,7 @@ function ChatPanelHeader(props: {
             </span>
           )}
         </Show>
-        <span class="chat-header-title inline-flex items-center gap-1 min-w-0 max-w-[260px]">
+        <span class="chat-header-title inline-flex min-w-0 max-w-[260px] items-center gap-1 overflow-hidden">
           <span class="min-w-0 truncate">{identity.title}</span>
           <Show when={identity.subtitle}>
             {(subtitle) => (
@@ -426,7 +427,7 @@ function ChatPanelHeader(props: {
                   ·
                 </span>
                 <span
-                  class={`flex-none max-w-[120px] truncate font-normal text-ink-muted ${
+                  class={`min-w-0 max-w-[120px] shrink truncate font-normal text-ink-muted ${
                     identity.subtitleMono ? "font-mono text-[11px]" : "text-xs"
                   }`}
                 >
@@ -535,15 +536,10 @@ function ChatPanelHeader(props: {
               trigger={
                 <>
                   {headerTitleContent()}
-                  <Show when={otherAttentionCount() > 0}>
-                    <span
-                      class="inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-pill bg-warning px-1 font-mono text-[10px] font-semibold leading-none text-ink-inverse"
-                      title={t("desktop.unreadAttentionCount", { count: otherAttentionCount() })}
-                      aria-hidden="true"
-                    >
-                      {otherAttentionCount() > 99 ? "99+" : otherAttentionCount()}
-                    </span>
-                  </Show>
+                  <NotificationBadge
+                    count={otherAttentionCount()}
+                    title={t("desktop.unreadAttentionCount", { count: otherAttentionCount() })}
+                  />
                   <span
                     class={`chat-header-chevron ${HEADER_TRIGGER_CHEVRON_CLASS}`}
                     aria-hidden="true"
@@ -668,7 +664,7 @@ export function AssistantPanel(props: {
   onHeaderContextMenu?: (event: MouseEvent) => void;
 }) {
   const desktop = useDesktopWorkspace();
-  const { signals, permissions, board, windowState, studio, conversationSelection } = desktop.core;
+  const { signals, permissions, windowState, conversationSelection } = desktop.core;
   const { presentation, derived } = desktop;
   const { workspaceActions } = desktop.controllers;
   const { composerRequests, spaceActions } = desktop.commands;
@@ -679,9 +675,6 @@ export function AssistantPanel(props: {
   const [codingControls, setCodingControls] = createSignal<
     PersonalCodingHeaderControls | undefined
   >(undefined);
-  const [sessionsBySpace, setSessionsBySpace] = createSignal<
-    Partial<Record<PersonalCodingSpace, readonly PersonalCodingSessionSummary[]>>
-  >({});
   const [pendingSessionAction, setPendingSessionAction] = createSignal<
     PendingCodingSessionAction | undefined
   >(undefined);
@@ -705,12 +698,10 @@ export function AssistantPanel(props: {
       resourceId: workspaceID,
     }),
     fetch: ({ workspaceID }, signal) =>
-      serverCall(
-        listPersonalCodingSessions({
-          data: [workspaceID],
-          ...(signal ? { signal } : {}),
-        }),
-      ),
+      listPersonalCodingSessions({
+        data: [workspaceID],
+        ...(signal ? { signal } : {}),
+      }),
     fallbackError: "",
   });
 
@@ -718,20 +709,7 @@ export function AssistantPanel(props: {
     () => [signals.selectedProjectID(), derived.personalWorkspaceID()] as const,
     ([projectID, workspaceID], prev) => {
       if (prev && prev[0] === projectID && !prev[1] && workspaceID) return;
-      setSessionsBySpace({});
       setPendingSessionAction(undefined);
-    },
-  );
-
-  createChangeEffect(
-    () => {
-      const controls = codingControls();
-      return controls ? ([controls.space(), controls.sessions()] as const) : undefined;
-    },
-    (snapshot) => {
-      if (!snapshot) return;
-      const [space, list] = snapshot;
-      setSessionsBySpace((previous) => ({ ...previous, [space]: list }));
     },
   );
 
@@ -747,14 +725,7 @@ export function AssistantPanel(props: {
 
   const allRunningCodingSessions = createMemo<PersonalCodingSessionSummary[]>(() => {
     const merged = new Map<string, PersonalCodingSessionSummary>();
-    const preloaded = allCodingSessionsQuery.data();
-    if (preloaded) {
-      for (const session of preloaded) merged.set(session.id, session);
-    } else {
-      for (const list of Object.values(sessionsBySpace())) {
-        for (const session of list ?? []) merged.set(session.id, session);
-      }
-    }
+    for (const session of allCodingSessionsQuery.data() ?? []) merged.set(session.id, session);
     const live = codingControls();
     if (live) {
       for (const session of live.sessions()) merged.set(session.id, session);
@@ -768,7 +739,7 @@ export function AssistantPanel(props: {
     sessionsFor: (space) => {
       const live = codingControls();
       if (live && live.space() === space) return live.sessions();
-      return preloadedBySpace()[space] ?? sessionsBySpace()[space] ?? [];
+      return preloadedBySpace()[space] ?? [];
     },
     activeSpace: () => codingControls()?.space(),
     activeSessionId: () => codingControls()?.activeSessionId(),
@@ -867,6 +838,12 @@ export function AssistantPanel(props: {
             showPersonalCoding={showPersonalCoding()}
             codingControls={showPersonalCoding() ? codingControls() : undefined}
           />
+          <SpendingCapBanner
+            projectID={signals.selectedProjectID()}
+            onOpenLimits={() =>
+              workspaceActions.openSettings({ scope: "project", category: "limits" })
+            }
+          />
 
           <Show
             when={showPersonalCoding() ? codingSpace() : undefined}
@@ -876,13 +853,9 @@ export function AssistantPanel(props: {
                   !props.split ? "w-full max-w-[52rem] mx-auto px-3 py-0 @max-[520px]:p-0" : "p-0"
                 }`}
               >
-                <AssistantThread
-                  desktop={desktop}
-                  onRequestCustomReply={handleRequestCustomReply}
-                />
+                <AssistantThread onRequestCustomReply={handleRequestCustomReply} />
 
                 <AssistantComposer
-                  desktop={desktop}
                   runningCodingSessions={allRunningCodingSessions()}
                   onOpenCodingSession={(space, sessionId) =>
                     codingSessions.onSelectSession(space, sessionId)
@@ -900,32 +873,15 @@ export function AssistantPanel(props: {
                 }`}
               >
                 <PersonalCodingPanel
-                  projectID={signals.selectedProjectID()}
-                  workspaceID={derived.personalWorkspaceID()}
                   space={space()}
-                  focus={studio.activeStudioFocus()}
-                  onClearFocus={() => studio.setActiveStudioFocus(undefined)}
-                  queuedAutoPrompt={studio.studioQueuedPrompt()}
-                  onConsumeAutoPrompt={() => studio.setStudioQueuedPrompt(undefined)}
+                  showExpandedSidebar={showExpandedSidebar()}
                   pendingSessionAction={pendingSessionAction()}
                   onConsumeSessionAction={() => setPendingSessionAction(undefined)}
-                  composerRequest={composerRequests.composerRequest()}
-                  onConsumeComposerRequest={composerRequests.consumeComposerRequest}
                   onHeaderControls={setCodingControls}
-                  tickets={board.ticketList()}
-                  changes={signals.changes()}
                   runningCodingSessions={allRunningCodingSessions()}
-                  onOpenTicket={(ticketID) => workspaceActions.selectTicket(ticketID)}
-                  onOpenThread={(ticketID) =>
-                    void spaceActions.selectChatTarget(
-                      { kind: "ticket", ticketID },
-                      { openDock: !showExpandedSidebar() },
-                    )
-                  }
                   onOpenCodingSession={(targetSpace, sessionId) =>
                     codingSessions.onSelectSession(targetSpace, sessionId)
                   }
-                  onWakeWorkspace={studio.wakePersonalWorkspace}
                 />
               </div>
             )}

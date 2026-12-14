@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql as query } from "drizzle-orm";
+import { and, eq, isNull, or, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyChangeById, notifyInvalidation } from "#db/invalidation";
 import { change as changeTable, project, type StagingPromotionRecord } from "#db/schema";
@@ -13,12 +13,7 @@ import {
   type ForgeClient,
   failureMessage,
 } from "./controller-projection";
-import {
-  appendStagingPromotion,
-  hasPromotionConflictIn,
-  promotionActiveKey,
-  promotionIdempotencyKey,
-} from "./promotion";
+import { promotionActiveKey, promotionIdempotencyKey } from "./promotion";
 import { verificationWorkflowPath } from "./verification";
 
 type PullRequestMetaRow = {
@@ -132,15 +127,14 @@ export async function reconcileMerge(
   const [row] = await db
     .select({
       merge: query<MergeMetaRow | null>`${changeTable.meta}->'merge'`,
-      deliveryApprovals: changeTable.deliveryApprovals,
+      deliveryApproval: changeTable.deliveryApproval,
     })
     .from(changeTable)
     .where(eq(changeTable.id, change.id))
     .limit(1);
   const merge = row?.merge ?? null;
-  const matchedApproval = merge
-    ? row?.deliveryApprovals.find((a) => a.id === merge.approvalId)
-    : undefined;
+  const matchedApproval =
+    merge && row?.deliveryApproval?.id === merge.approvalId ? row.deliveryApproval : undefined;
   const operation =
     merge && matchedApproval
       ? {
@@ -187,7 +181,28 @@ export async function reconcileMerge(
         .where(and(eq(project.id, change.projectID), isNull(project.stagingPreview)));
       await notifyInvalidation(transaction, { projectId: change.projectID, scope: "lifecycle" });
     }
-    if (await hasPromotionConflictIn(tx, change.projectID, change.id, 1)) return;
+    const [lockedChange] = await tx
+      .select({ stagingPromotion: changeTable.stagingPromotion })
+      .from(changeTable)
+      .where(eq(changeTable.id, change.id))
+      .for("update");
+    if (!lockedChange || lockedChange.stagingPromotion !== null) return;
+    const activeKey = promotionActiveKey(change.projectID);
+    const idempotencyKey = promotionIdempotencyKey(change.id, 1);
+    const [conflict] = await tx
+      .select({ id: changeTable.id })
+      .from(changeTable)
+      .where(
+        and(
+          eq(changeTable.projectId, change.projectID),
+          or(
+            query`${changeTable.stagingPromotion}->>'activeKey' = ${activeKey}`,
+            query`${changeTable.stagingPromotion}->>'idempotencyKey' = ${idempotencyKey}`,
+          ),
+        ),
+      )
+      .limit(1);
+    if (conflict) return;
     const now = new Date().toISOString();
     const record: StagingPromotionRecord = {
       id: crypto.randomUUID(),
@@ -199,25 +214,17 @@ export async function reconcileMerge(
       retryCommandId: null,
       state: "pending",
       lastError: null,
-      activeKey: promotionActiveKey(change.projectID),
-      idempotencyKey: promotionIdempotencyKey(change.id, 1),
+      activeKey,
+      idempotencyKey,
       createdBy: change.userID,
       requestedAt: now,
       updatedAt: now,
       completedAt: null,
     };
-    const [lockedChange] = await tx
-      .select({ stagingPromotions: changeTable.stagingPromotions })
-      .from(changeTable)
-      .where(eq(changeTable.id, change.id))
-      .for("update");
-    if (!lockedChange) return;
     await tx
       .update(changeTable)
-      .set({
-        stagingPromotions: appendStagingPromotion(lockedChange.stagingPromotions, record),
-      })
-      .where(eq(changeTable.id, change.id));
+      .set({ stagingPromotion: record })
+      .where(and(eq(changeTable.id, change.id), isNull(changeTable.stagingPromotion)));
     await notifyChangeById(transaction, change.id, { releases: true });
   };
   if (operation.state === "succeeded") {

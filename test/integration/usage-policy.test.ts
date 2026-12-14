@@ -4,9 +4,10 @@ import { defaultExecutionPolicy } from "#domain/usage";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { spendingBudgetIn } from "../../apps/kabiro/src/platform/usage/api";
 import { createContractRates } from "../../apps/kabiro/src/platform/usage/contract-rates";
 import { createUsageJournal } from "../../apps/kabiro/src/platform/usage/journal";
-import { codingBudgetIn, createUsagePolicy } from "../../apps/kabiro/src/platform/usage/policy";
+import { createUsagePolicy } from "../../apps/kabiro/src/platform/usage/policy";
 import { createRecordedOpenCodeUsage } from "../../apps/kabiro/src/platform/usage/record-opencode";
 import { createUsageService } from "../../apps/kabiro/src/platform/usage/service";
 import { disableStarterSkillsIn, fixture } from "../fixtures/change-agent-turns";
@@ -14,13 +15,14 @@ import {
   seedMember,
   seedProjectGraph,
   seedUser,
+  type TestDb,
+  uid,
   withOwnedResource,
+  withTestDb,
 } from "../fixtures/integration-helpers";
-import { kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeRuntimeFixture } from "../fixtures/native-runtime";
 import { fixtureValue } from "../fixtures/value";
 
-const uid = () => crypto.randomUUID();
 const unitRate = () => ({
   provider: "owned",
   model: "exact",
@@ -30,20 +32,8 @@ const unitRate = () => ({
 });
 const zeroCounters = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
 
-type Db = ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
-
-const withDb = <T>(
-  run: (database: Db) => Promise<T>,
-  endOptions?: Parameters<Db["client"]["end"]>[0],
-) =>
-  withOwnedResource(kabiroProcess, async (host) => {
-    const database = host.connect();
-    try {
-      return await run(database);
-    } finally {
-      await database.client.end(endOptions);
-    }
-  });
+const withDb = <T>(run: (database: TestDb) => Promise<T>, endTimeout?: number) =>
+  withTestDb(run, endTimeout !== undefined ? { endTimeout } : undefined);
 
 async function recordUsage(
   journal: ReturnType<typeof createUsageJournal>,
@@ -61,7 +51,7 @@ async function recordUsage(
   });
 }
 
-describe("usage policy", () => {
+describe("usage policy and journal", () => {
   test(
     "calendar reset excludes expired unknowns and concurrent threshold requests admit no new Coding",
     () =>
@@ -71,16 +61,23 @@ describe("usage policy", () => {
           await fixture(undefined, undefined, database),
         ];
         await database.client`INSERT INTO kabiro.installation_setting(key,state,payload,updated_by)
-        VALUES('execution_policy','ready',${JSON.stringify({ version: 1, policy: { ...defaultExecutionPolicy(), codingUSD: 1 }, timezone: "Europe/Berlin", updatedBy: first.userID, updatedAt: new Date().toISOString() })}::jsonb,${first.userID})`;
+          VALUES('execution_policy','ready',${JSON.stringify({ version: 1, policy: { ...defaultExecutionPolicy(), spendingUSD: 1 }, timezone: "Europe/Berlin", updatedBy: first.userID, updatedAt: new Date().toISOString() })}::jsonb,${first.userID})`;
         await database.client`INSERT INTO kabiro.usage_operation(id,project_id,user_id,purpose,engine,provider,model,created_at,settled_at,outcome)
-        VALUES('owned:expired',${first.projectID},${first.userID},'coding','opencode','owned','exact',
-          date_trunc('month',now() AT TIME ZONE 'Europe/Berlin') AT TIME ZONE 'Europe/Berlin'-interval '1 second',now(),'unknown')`;
-        const read = () => database.client.begin((sql) => codingBudgetIn(sql, first.projectID));
+          VALUES('owned:expired',${first.projectID},${first.userID},'coding','opencode','owned','exact',
+            date_trunc('month',now() AT TIME ZONE 'Europe/Berlin') AT TIME ZONE 'Europe/Berlin'-interval '1 second',now(),'unknown')`;
+        const read = () =>
+          database.client.begin((sql) =>
+            spendingBudgetIn(sql, {
+              projectID: first.projectID,
+              userID: first.userID,
+              purpose: "coding",
+            }),
+          );
         const reset = await read();
         expect(reset.allowed).toBe(true);
         expect(reset.scopes.every((s) => s.knownNanoUSD === "0" && !s.incomplete)).toBe(true);
         const [period] = await database.client<{ reset: Date }[]>`
-        SELECT (date_trunc('month',now() AT TIME ZONE 'Europe/Berlin')+interval '1 month') AT TIME ZONE 'Europe/Berlin' AS reset`;
+          SELECT (date_trunc('month',now() AT TIME ZONE 'Europe/Berlin')+interval '1 month') AT TIME ZONE 'Europe/Berlin' AS reset`;
         expect(reset.scopes[0]?.reset).toBe(period && new Date(period.reset).toISOString());
 
         const journal = createUsageJournal(database);
@@ -112,8 +109,16 @@ describe("usage policy", () => {
         ).toBe(true);
         expect(await database.client`SELECT id FROM kabiro.agent_turn`).toHaveLength(0);
         expect(
-          (await database.client.begin((sql) => codingBudgetIn(sql, second.projectID))).reason,
-        ).toBe("coding-budget-used");
+          (
+            await database.client.begin((sql) =>
+              spendingBudgetIn(sql, {
+                projectID: second.projectID,
+                userID: second.userID,
+                purpose: "coding",
+              }),
+            )
+          ).reason,
+        ).toBe("spending-budget-used");
         await journal.begin({
           id: "owned:unknown",
           projectID: first.projectID,
@@ -125,15 +130,13 @@ describe("usage policy", () => {
           rate: null,
         });
         await journal.settle("owned:unknown", "unknown");
-        expect((await read()).reason).toBe("coding-budget-used");
+        expect((await read()).reason).toBe("spending-budget-used");
         await database.client`UPDATE kabiro.installation_setting SET payload=jsonb_set(payload,'{policy}',${JSON.stringify(defaultExecutionPolicy())}::jsonb) WHERE key='execution_policy'`;
         const updated = await read();
-        expect([updated.allowed, updated.reason, updated.scopes[0]?.incomplete]).toEqual([
-          true,
-          null,
-          true,
-        ]);
-      }),
+        expect(updated.allowed).toBe(true);
+        expect(updated.reason).toBe(null);
+        expect(updated.scopes[0]?.incomplete).toBe(true);
+      }, undefined),
     60_000,
   );
 
@@ -155,8 +158,10 @@ describe("usage policy", () => {
             admin: true,
             membership: false,
           });
-          const memberId = await seedUser(sql, { name: "Owned usage" });
-          const outsiderId = await seedUser(sql, { name: "Owned usage" });
+          const [memberId, outsiderId] = [
+            await seedUser(sql, { name: "Owned usage" }),
+            await seedUser(sql, { name: "Owned usage" }),
+          ];
           await seedMember(sql, seeded.projectId, memberId, {
             role: "product-contributor",
             manageProject: false,
@@ -164,13 +169,13 @@ describe("usage policy", () => {
           });
           return { ...seeded, member: memberId, outsider: outsiderId };
         });
-        expect((await policy.get(member, project)).effective.codingUSD).toBeNull();
+        expect((await policy.get(member, project)).effective.spendingUSD).toBeNull();
         await expect(policy.get(member, null)).rejects.toMatchObject({ code: "forbidden" });
         await expect(policy.get(outsider, project)).rejects.toMatchObject({ code: "not-found" });
         const command = {
           commandID: uid(),
           version: 0,
-          policy: { ...defaultExecutionPolicy(), codingUSD: 1 },
+          policy: { ...defaultExecutionPolicy(), spendingUSD: 1 },
           timezone: "Europe/Berlin",
         };
         await policy.set(manager, null, command);
@@ -178,7 +183,7 @@ describe("usage policy", () => {
           code: "conflict",
         });
         await expect(
-          policy.set(manager, null, { ...command, policy: { ...command.policy, codingUSD: 2 } }),
+          policy.set(manager, null, { ...command, policy: { ...command.policy, spendingUSD: 2 } }),
         ).rejects.toMatchObject({ code: "conflict" });
         const concurrent = await Promise.allSettled(
           [1, 2].map(() => policy.set(manager, null, { ...command, commandID: uid(), version: 1 })),
@@ -191,16 +196,19 @@ describe("usage policy", () => {
           policy.set(manager, project, {
             commandID: uid(),
             version: 0,
-            policy: { ...command.policy, codingUSD: 2 },
+            policy: { ...command.policy, spendingUSD: 2 },
           }),
         ).rejects.toMatchObject({ code: "forbidden" });
         await policy.set(manager, project, {
           commandID: uid(),
           version: 0,
-          policy: { ...command.policy, codingUSD: 0.5 },
+          policy: { ...command.policy, spendingUSD: 0.5 },
         });
 
-        const read = () => database.client.begin((sql) => codingBudgetIn(sql, project));
+        const read = () =>
+          database.client.begin((sql) =>
+            spendingBudgetIn(sql, { projectID: project, userID: member, purpose: "coding" }),
+          );
         expect((await read()).allowed).toBe(true);
         await recordUsage(
           journal,
@@ -216,7 +224,7 @@ describe("usage policy", () => {
           },
           { counters: { ...zeroCounters, input: 500_000 } },
         );
-        expect((await read()).reason).toBe("coding-budget-used");
+        expect((await read()).reason).toBe("spending-budget-used");
         await recordUsage(
           journal,
           {
@@ -242,15 +250,17 @@ describe("usage policy", () => {
             },
           },
         );
-        expect([(await read()).reason, (await read()).timezone]).toEqual([
-          "coding-budget-used",
-          "Europe/Berlin",
-        ]);
-        expect((await policy.get(member, project)).scopes.map((s) => s.scope)).toEqual([project]);
-        expect((await policy.get(manager, null)).scopes.map((s) => s.scope)).toEqual([null]);
+        expect((await read()).reason).toBe("spending-budget-used");
+        expect((await read()).timezone).toBe("Europe/Berlin");
+        expect((await policy.get(member, project)).scopes.map((s) => s.kind)).not.toContain(
+          "installation",
+        );
+        expect((await policy.get(manager, null)).scopes.map((s) => s.kind)).toContain(
+          "installation",
+        );
         expect(
-          (await createUsageService(database).get(member, project)).scopes.map((s) => s.scope),
-        ).toEqual([project]);
+          (await createUsageService(database).get(member, project)).scopes.map((s) => s.kind),
+        ).not.toContain("installation");
 
         const rates = createContractRates(database);
         const rateCommand = {
@@ -274,10 +284,13 @@ describe("usage policy", () => {
           tiers: [{ ...fixtureValue(rateCommand.tiers[0], "tier"), input: 9 }],
         });
         expect((await rates.get("owned", "exact"))?.tiers[0]?.input).toBe(9);
-        const [historical] = await database.client<
-          Array<{ rate: { tiers: Array<{ input: number }> } }>
-        >`SELECT rate FROM kabiro.usage_operation WHERE id='owned:coding'`;
-        expect(historical?.rate.tiers[0]?.input).toBe(1);
+        expect(
+          (
+            await database.client<
+              Array<{ rate: { tiers: Array<{ input: number }> } }>
+            >`SELECT rate FROM kabiro.usage_operation WHERE id='owned:coding'`
+          )[0]?.rate.tiers[0]?.input,
+        ).toBe(1);
 
         const { projectId: otherProject } = await seedProjectGraph(database.client, {
           existingUserId: manager,
@@ -317,142 +330,350 @@ describe("usage policy", () => {
         );
         await database.client`DELETE FROM kabiro.project_membership WHERE project_id=${project} AND user_id=${member}`;
         await expect(policy.get(member, project)).rejects.toMatchObject({ code: "not-found" });
-      }),
+      }, undefined),
     60_000,
   );
-});
 
-describe("usage journal", () => {
   test(
-    "usage journal serializes replay, freezes attribution/rates and retains two calendar months",
+    "4-layer unified spending caps, background job attribution, breakdowns, history and CSV/JSON exports enforce RBAC and privacy",
     () =>
-      withDb(
-        async (database) => {
-          const journal = createUsageJournal(database);
-          const operation = {
-            id: "owned:usage",
-            projectID: null,
-            userID: null,
-            purpose: "probe" as const,
-            engine: "mastra" as const,
-            provider: "owned",
-            model: "exact",
-            rate: {
+      withDb(async (database) => {
+        const usageService = createUsageService(database);
+        const journal = createUsageJournal(database);
+        const { admin, pm, devA, devB, project1, project2 } = await database.client.begin(
+          async (sql) => {
+            const g1 = await seedProjectGraph(sql, {
+              userName: "Admin Boss",
+              projectName: "Alpha App",
+              admin: true,
+              membership: false,
+            });
+            const g2 = await seedProjectGraph(sql, {
+              existingUserId: g1.userId,
+              projectName: "Beta API",
+              repositoryUrl: "https://example.invalid/beta.git",
+              membership: false,
+            });
+            const [pmId, devAId, devBId] = [
+              await seedUser(sql, { name: "PM Pat" }),
+              await seedUser(sql, { name: "Alice Dev" }),
+              await seedUser(sql, { name: "=Bob Formula" }),
+            ];
+            await seedMember(sql, g1.projectId, pmId, {
+              role: "developer",
+              manageProject: true,
+              updatedBy: g1.userId,
+            });
+            await seedMember(sql, g1.projectId, devAId, {
+              role: "developer",
+              manageProject: false,
+              updatedBy: g1.userId,
+            });
+            await seedMember(sql, g1.projectId, devBId, {
+              role: "developer",
+              manageProject: false,
+              updatedBy: g1.userId,
+            });
+            await seedMember(sql, g2.projectId, devAId, {
+              role: "developer",
+              manageProject: false,
+              updatedBy: g1.userId,
+            });
+            return {
+              admin: g1.userId,
+              pm: pmId,
+              devA: devAId,
+              devB: devBId,
+              project1: g1.projectId,
+              project2: g2.projectId,
+            };
+          },
+        );
+
+        await usageService.set(admin, null, {
+          commandID: uid(),
+          version: 0,
+          policy: { ...defaultExecutionPolicy(), spendingUSD: 20, defaultUserUSD: 5 },
+          timezone: "UTC",
+        });
+        await usageService.setMemberCap(admin, null, {
+          commandID: uid(),
+          version: 0,
+          userID: devA,
+          cap: { mode: "usd", usd: 12 },
+        });
+        await expect(
+          usageService.setMemberCap(admin, null, {
+            commandID: uid(),
+            version: 1,
+            userID: devA,
+            cap: { mode: "usd", usd: 25 },
+          }),
+        ).rejects.toMatchObject({ code: "forbidden" });
+        await usageService.set(pm, project1, {
+          commandID: uid(),
+          version: 0,
+          policy: { ...defaultExecutionPolicy(), spendingUSD: 10, defaultUserUSD: 4 },
+        });
+        await usageService.setMemberCap(pm, project1, {
+          commandID: uid(),
+          version: 0,
+          userID: devA,
+          cap: { mode: "unlimited" },
+        });
+
+        for (const [id, projectID, userID, purpose, engine, input] of [
+          ["op:a-req", project1, devA, "requirements", "mastra", 3_000_000],
+          ["op:a-code", project1, devA, "coding", "opencode", 3_000_000],
+          ["op:a-wiki-p2", project2, devA, "wiki", "mastra", 2_000_000],
+          ["op:auto-research", project1, pm, "research", "mastra", 3_000_000],
+          ["op:b-code", project1, devB, "coding", "opencode", 4_000_000],
+        ] as const) {
+          await recordUsage(
+            journal,
+            {
+              id,
+              projectID,
+              userID,
+              purpose,
+              engine,
               provider: "owned",
               model: "exact",
-              source: "contract" as const,
-              fetchedAt: "2026-10-11T00:00:00.000Z",
-              tiers: [{ above: 0, input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 }],
+              rate: unitRate(),
             },
-          };
-          const observation = {
-            eventID: "step:1",
-            source: "step" as const,
-            outcome: "completed" as const,
-            counters: { input: 100, output: 50, cacheRead: 20, cacheWrite: 10, reasoning: 40 },
-            occurredAt: "2026-10-11T12:00:00.000Z",
-          };
-          await expect(
-            database.client.begin(async (transaction) => {
-              const nested = createUsageJournal({
-                ...database,
-                client: transaction,
-                db: drizzleTransaction(transaction),
-              });
-              await nested.begin({ ...operation, id: "owned:rolled-back" });
-              await nested.record("owned:rolled-back", observation);
-              expect([
-                ...(await transaction`SELECT steps FROM kabiro.usage_operation WHERE id='owned:rolled-back'`),
-              ]).toEqual([{ steps: 1 }]);
-              throw new Error("Owned usage rollback");
-            }),
-          ).rejects.toThrow("Owned usage rollback");
-          expect(
-            await database.client`SELECT id FROM kabiro.usage_operation WHERE id='owned:rolled-back'`,
-          ).toHaveLength(0);
-          await journal.begin(operation);
-          await Promise.all(
-            Array.from({ length: 8 }, () =>
-              journal.record(operation.id, observation, { sessionID: "session", sequence: 10 }),
-            ),
+            { counters: { ...zeroCounters, input } },
           );
-          expect(
-            (
-              await database.client`SELECT sum(steps)::integer AS count,sum(known_nano_usd)::text AS cost FROM kabiro.usage_operation`
-            )[0],
-          ).toEqual({ count: 1, cost: "729000" });
-          expect(await journal.cursor(operation.id, "session")).toBe(10);
-          await journal.record(operation.id, observation, { sessionID: "session", sequence: 2 });
-          expect(await journal.cursor(operation.id, "session")).toBe(10);
-          await expect(
-            journal.record(operation.id, {
-              ...observation,
-              counters: { ...observation.counters, input: 1 },
-            }),
-          ).rejects.toThrow("changed observation");
-          await expect(journal.begin({ ...operation, purpose: "coding" })).rejects.toThrow(
-            "changed attribution",
-          );
-          await journal.begin({
-            ...operation,
-            rate: {
-              ...operation.rate,
-              tiers: [{ ...fixtureValue(operation.rate.tiers[0], "tier"), input: 99 }],
-            },
-          });
-          await journal.record(operation.id, { ...observation, eventID: "step:2" });
-          expect(
-            (
-              await database.client<
-                Array<{ steps: number; cost: string }>
-              >`SELECT steps,known_nano_usd::text AS cost FROM kabiro.usage_operation WHERE id=${operation.id}`
-            )[0],
-          ).toEqual({ steps: 2, cost: "1458000" });
-          await journal.advance(operation.id, "session", 1);
-          expect(await journal.cursor(operation.id, "session")).toBe(10);
-          await journal.settle(operation.id, "completed");
-          await journal.settle(operation.id, "failed");
-          expect(
-            (
-              await database.client<
-                Array<{
-                  outcome: string;
-                  active_event_ids: Record<string, string>;
-                  replay_cursors: Record<string, unknown>;
-                }>
-              >`SELECT outcome,active_event_ids,replay_cursors FROM kabiro.usage_operation WHERE id=${operation.id}`
-            )[0],
-          ).toEqual({ outcome: "completed", active_event_ids: {}, replay_cursors: {} });
-          const [created] = await database.client<
-            { retention_at: Date }[]
-          >`SELECT created_at + interval '2 months' AS retention_at FROM kabiro.usage_operation WHERE id=${operation.id}`;
-          const retentionCutoff = new Date(fixtureValue(created, "created").retention_at);
-          const pruneAfter = new Date(retentionCutoff.getTime() + 1000);
-          expect(await journal.prune(new Date(retentionCutoff.getTime() - 1))).toBe(false);
-          expect(await journal.prune(pruneAfter)).toBe(true);
-          expect(await journal.cursor(operation.id, "session")).toBe(0);
-          await journal.begin({ ...operation, id: "owned:unsettled" });
-          await journal.record("owned:unsettled", observation);
-          expect(await journal.prune(pruneAfter)).toBe(false);
-          await journal.abandon("owned:unsettled");
-          expect(
-            (
-              await database.client<
-                Array<{
-                  outcome: string;
-                  steps: number;
-                  has_unknown: boolean;
-                  active_event_ids: Record<string, string>;
-                }>
-              >`SELECT outcome,steps,has_unknown,active_event_ids FROM kabiro.usage_operation WHERE id='owned:unsettled'`
-            )[0],
-          ).toEqual({ outcome: "unknown", steps: 1, has_unknown: true, active_event_ids: {} });
-          await expect(journal.record("unadmitted", observation)).rejects.toThrow(
-            "admitted before observation",
-          );
-        },
-        { timeout: 2 },
-      ),
+        }
+
+        expect(
+          (
+            await database.client.begin((sql) =>
+              spendingBudgetIn(sql, { projectID: project1, userID: devB, purpose: "probe" }),
+            )
+          ).allowed,
+        ).toBe(true);
+        const p1Auto = await database.client.begin((sql) =>
+          spendingBudgetIn(sql, { projectID: project1, userID: null, purpose: "learning" }),
+        );
+        expect([p1Auto.allowed, p1Auto.blockingKind]).toEqual([false, "project"]);
+
+        const devBStatus = await usageService.status(devB, project1);
+        expect(devBStatus.allowed).toBe(false);
+        expect(devBStatus.projectMember?.blocked).toBe(true);
+        expect(devBStatus.personal?.blocked).toBe(false);
+        expect(devBStatus.project?.usedNanoUSD).toBe("0");
+        expect((await usageService.status(pm, project1)).personal?.usedNanoUSD).toBe("0");
+        expect(
+          (
+            await database.client.begin((sql) =>
+              spendingBudgetIn(sql, { projectID: project2, userID: devA, purpose: "requirements" }),
+            )
+          ).allowed,
+        ).toBe(true);
+
+        await database.client`DELETE FROM kabiro.project_membership WHERE project_id=${project1} AND user_id=${devB}`;
+        const pmView = await usageService.get(pm, project1);
+        expect(pmView.totalSpend.knownNanoUSD).toBe("13000000000");
+        expect(pmView.developers.find((d) => d.kind === "automated")?.knownNanoUSD).toBe(
+          "3000000000",
+        );
+        expect(pmView.developers.find((d) => d.userID === devB)?.formerMember).toBe(true);
+        expect(pmView.developers.find((d) => d.userID === devA)?.effectiveCapUSD).toBe(null);
+
+        const adminView = await usageService.get(admin, null);
+        expect(adminView.projects.map((p) => p.projectName)).toEqual(["Alpha App", "Beta API"]);
+        expect(adminView.developers.find((d) => d.userID === devA)?.knownNanoUSD).toBe(
+          "8000000000",
+        );
+        expect(adminView.developers.find((d) => d.userID === devA)?.effectiveCapUSD).toBe(12);
+
+        const pastView = await usageService.get(admin, null, "2025-01");
+        expect([pastView.isCurrentMonth, pastView.totalSpend.knownNanoUSD]).toEqual([false, "0"]);
+
+        const currentMonth = adminView.currentMonth;
+        const adminCsv = await usageService.export(admin, {
+          projectID: null,
+          format: "csv",
+          granularity: "summary",
+          range: { kind: "month", month: currentMonth },
+          anonymizeDevelopers: false,
+        });
+        expect(adminCsv.content).toContain("'=Bob Formula");
+        expect(adminCsv.content).toContain("Automated / System");
+
+        const anonJson = await usageService.export(pm, {
+          projectID: project1,
+          format: "json",
+          granularity: "detailed",
+          range: { kind: "month", month: currentMonth },
+          anonymizeDevelopers: true,
+        });
+        const parsedAnon = JSON.parse(anonJson.content) as {
+          anonymized: boolean;
+          rows: Array<Record<string, unknown>>;
+        };
+        expect(parsedAnon.anonymized).toBe(true);
+        expect(
+          parsedAnon.rows.every((r) => !("developerName" in r) && !("developerEmail" in r)),
+        ).toBe(true);
+
+        const devAView = await usageService.get(devA, project1);
+        expect(devAView.kabiro.spendingUSD).toBe(null);
+        expect(devAView.kabiro.defaultUserUSD).toBe(null);
+        expect(devAView.scopes.find((s) => s.kind === "installation-user")?.capUSD).toBe(12);
+        const devAExport = await usageService.export(devA, {
+          projectID: project1,
+          format: "json",
+          granularity: "detailed",
+          range: { kind: "month", month: currentMonth },
+          anonymizeDevelopers: false,
+        });
+        const parsedDevA = JSON.parse(devAExport.content) as {
+          truncated: boolean;
+          rows: Array<{ developerId: string }>;
+        };
+        expect(parsedDevA.truncated).toBe(false);
+        expect(parsedDevA.rows.length).toBe(2);
+        expect(parsedDevA.rows.every((r) => r.developerId === devA)).toBe(true);
+        await expect(
+          usageService.export(devA, {
+            projectID: null,
+            format: "csv",
+            granularity: "summary",
+            range: { kind: "month", month: currentMonth },
+          }),
+        ).rejects.toMatchObject({ code: "forbidden" });
+      }, undefined),
+    60_000,
+  );
+
+  test(
+    "usage journal serializes replay, freezes attribution/rates and retains thirteen calendar months",
+    () =>
+      withDb(async (database) => {
+        const journal = createUsageJournal(database);
+        const operation = {
+          id: "owned:usage",
+          projectID: null,
+          userID: null,
+          purpose: "probe" as const,
+          engine: "mastra" as const,
+          provider: "owned",
+          model: "exact",
+          rate: {
+            provider: "owned",
+            model: "exact",
+            source: "contract" as const,
+            fetchedAt: "2026-10-11T00:00:00.000Z",
+            tiers: [{ above: 0, input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 }],
+          },
+        };
+        const observation = {
+          eventID: "step:1",
+          source: "step" as const,
+          outcome: "completed" as const,
+          counters: { input: 100, output: 50, cacheRead: 20, cacheWrite: 10, reasoning: 40 },
+          occurredAt: "2026-10-11T12:00:00.000Z",
+        };
+        await expect(
+          database.client.begin(async (tx) => {
+            const nested = createUsageJournal({
+              ...database,
+              client: tx,
+              db: drizzleTransaction(tx),
+            });
+            await nested.begin({ ...operation, id: "owned:rolled-back" });
+            await nested.record("owned:rolled-back", observation);
+            expect([
+              ...(await tx`SELECT steps FROM kabiro.usage_operation WHERE id='owned:rolled-back'`),
+            ]).toEqual([{ steps: 1 }]);
+            throw new Error("Owned usage rollback");
+          }),
+        ).rejects.toThrow("Owned usage rollback");
+        expect(
+          await database.client`SELECT id FROM kabiro.usage_operation WHERE id='owned:rolled-back'`,
+        ).toHaveLength(0);
+        await journal.begin(operation);
+        await Promise.all(
+          Array.from({ length: 8 }, () =>
+            journal.record(operation.id, observation, { sessionID: "session", sequence: 10 }),
+          ),
+        );
+        expect(
+          (
+            await database.client`SELECT sum(steps)::integer AS count,sum(known_nano_usd)::text AS cost FROM kabiro.usage_operation`
+          )[0],
+        ).toEqual({ count: 1, cost: "729000" });
+        expect(await journal.cursor(operation.id, "session")).toBe(10);
+        await journal.record(operation.id, observation, { sessionID: "session", sequence: 2 });
+        expect(await journal.cursor(operation.id, "session")).toBe(10);
+        await expect(
+          journal.record(operation.id, {
+            ...observation,
+            counters: { ...observation.counters, input: 1 },
+          }),
+        ).rejects.toThrow("changed observation");
+        await expect(journal.begin({ ...operation, purpose: "coding" })).rejects.toThrow(
+          "changed attribution",
+        );
+        await journal.begin({
+          ...operation,
+          rate: {
+            ...operation.rate,
+            tiers: [{ ...fixtureValue(operation.rate.tiers[0], "tier"), input: 99 }],
+          },
+        });
+        await journal.record(operation.id, { ...observation, eventID: "step:2" });
+        expect(
+          (
+            await database.client<
+              Array<{ steps: number; cost: string }>
+            >`SELECT steps,known_nano_usd::text AS cost FROM kabiro.usage_operation WHERE id=${operation.id}`
+          )[0],
+        ).toEqual({ steps: 2, cost: "1458000" });
+        await journal.advance(operation.id, "session", 1);
+        expect(await journal.cursor(operation.id, "session")).toBe(10);
+        await journal.settle(operation.id, "completed");
+        await journal.settle(operation.id, "failed");
+        expect(
+          (
+            await database.client<
+              Array<{
+                outcome: string;
+                active_event_ids: Record<string, string>;
+                replay_cursors: Record<string, unknown>;
+              }>
+            >`SELECT outcome,active_event_ids,replay_cursors FROM kabiro.usage_operation WHERE id=${operation.id}`
+          )[0],
+        ).toEqual({ outcome: "completed", active_event_ids: {}, replay_cursors: {} });
+        const [created] = await database.client<
+          { retention_at: Date }[]
+        >`SELECT created_at + interval '13 months' AS retention_at FROM kabiro.usage_operation WHERE id=${operation.id}`;
+        const retentionCutoff = new Date(fixtureValue(created, "created").retention_at);
+        const pruneAfter = new Date(retentionCutoff.getTime() + 1000);
+        expect(await journal.prune(new Date(retentionCutoff.getTime() - 1))).toBe(false);
+        expect(await journal.prune(pruneAfter)).toBe(true);
+        expect(await journal.cursor(operation.id, "session")).toBe(0);
+        await journal.begin({ ...operation, id: "owned:unsettled" });
+        await journal.record("owned:unsettled", observation);
+        expect(await journal.prune(pruneAfter)).toBe(false);
+        await journal.abandon("owned:unsettled");
+        expect(
+          (
+            await database.client<
+              Array<{
+                outcome: string;
+                steps: number;
+                has_unknown: boolean;
+                active_event_ids: Record<string, string>;
+              }>
+            >`SELECT outcome,steps,has_unknown,active_event_ids FROM kabiro.usage_operation WHERE id='owned:unsettled'`
+          )[0],
+        ).toEqual({ outcome: "unknown", steps: 1, has_unknown: true, active_event_ids: {} });
+        await expect(journal.record("unadmitted", observation)).rejects.toThrow(
+          "admitted before observation",
+        );
+      }, 2),
     60_000,
   );
 });
@@ -639,8 +860,8 @@ describe("usage cleanup", () => {
             if (method === "DeleteActor") usageAtDeletion = await read();
           });
           expect((await runtime.stop(f.attemptID))?.state).toBe("stopped");
-          expect(f.calls.filter((c) => c.method === "DeleteActor")).toHaveLength(1);
-          expect(f.calls.filter((c) => c.method === "SuspendActor")).toHaveLength(0);
+          expect(f.calls.filter((c) => c.method === "DeleteActor").length).toBe(1);
+          expect(f.calls.filter((c) => c.method === "SuspendActor").length).toBe(0);
           expect(usageAtDeletion).toEqual({ ...expected, has_unknown: true });
           const before = await read();
           if (connected && !loseChildLog) await usage.drainAttempt(f.attemptID, client);

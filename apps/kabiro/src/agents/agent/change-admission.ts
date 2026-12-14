@@ -28,7 +28,7 @@ import { searchExpression } from "../../planning/knowledge/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { lockChangeIn } from "../../platform/access/workspace";
 import { escapeInlineTextBlob, readTextBlob } from "../../platform/storage/objects";
-import { codingBudgetIn, createContractRates } from "../../platform/usage/api";
+import { assertSpendingBudgetIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { ensureConversationIn } from "../conversations/api";
 import { codingReasoningIn } from "../models/api";
@@ -264,7 +264,6 @@ async function resolveModelConfigIn(
   userID: string,
   input: ChangeAgentInput,
   current: ChangeContext,
-  budget: Awaited<ReturnType<typeof codingBudgetIn>>,
 ) {
   const modelID =
     typeof defaultModel === "string"
@@ -279,39 +278,32 @@ async function resolveModelConfigIn(
     input.kind === "change-start" && input.codingReasoning
       ? input.codingReasoning
       : await codingReasoningIn(sql);
-  const needsProvider =
-    (input.kind === "change-start" && Boolean(input.codingReasoning)) ||
-    (budget.allowed && budget.effective.codingUSD !== null);
-  const [connRow] =
-    needsProvider && modelConnection
-      ? await db
-          .select({
-            provider: query<ModelProvider | null>`${modelSettings.settings}->>'provider'`,
-          })
-          .from(modelSettings)
-          .where(
-            and(
-              eq(modelSettings.scopeType, "connection"),
-              eq(modelSettings.connectionId, modelConnection.connectionID),
-              eq(modelSettings.connectionVersion, modelConnection.version),
-            ),
-          )
-      : [];
+  const [connRow] = modelConnection
+    ? await db
+        .select({
+          provider: query<ModelProvider | null>`${modelSettings.settings}->>'provider'`,
+        })
+        .from(modelSettings)
+        .where(
+          and(
+            eq(modelSettings.scopeType, "connection"),
+            eq(modelSettings.connectionId, modelConnection.connectionID),
+            eq(modelSettings.connectionVersion, modelConnection.version),
+          ),
+        )
+    : [];
   const connectionProvider = connRow?.provider ?? undefined;
   validateCodingReasoning(input, connectionProvider);
-  if (budget.allowed && budget.effective.codingUSD !== null) {
-    const rate = await createContractRates(database).get(
-      connectionProvider ?? "openai",
-      modelID,
-      sql,
-    );
-    if (!rate || rate.tiers.some((tier) => tier.input === null || tier.output === null))
-      throw new CommandError(
-        "conflict",
-        "Coding needs known input and output prices before starting with an enabled allowance. Set contract prices in Usage & limits.",
-      );
-  }
-  return { modelID, modelConnection, codingReasoning };
+  const budget = await assertSpendingBudgetIn(database, sql, {
+    projectID: current.projectID,
+    userID,
+    purpose: "coding",
+    provider: connectionProvider,
+    modelID,
+    modelConnection,
+    role: "build",
+  });
+  return { budget, modelID, modelConnection, codingReasoning };
 }
 
 async function assertSessionReadyForAdmissionIn(
@@ -381,12 +373,6 @@ async function resolveAdmissionPolicyIn(
   if (input.kind === "change-start" && input.codingReasoning)
     await projectDevelopmentAuthorityIn(sql, userID, current.projectID);
   else await projectAuthorityIn(sql, userID, current.projectID);
-  const budget = await codingBudgetIn(sql, current.projectID);
-  if (!budget.allowed)
-    throw new CommandError(
-      "conflict",
-      "The monthly Coding allowance is used. New work can start after reset or an allowance increase.",
-    );
   await requireDeliveredPrerequisites(sql, current.projectID, current.ticketID);
   const [firstTurn] = await db
     .select({ authority: agentTurn.authority })
@@ -395,7 +381,7 @@ async function resolveAdmissionPolicyIn(
     .orderBy(agentTurn.createdAt, agentTurn.id)
     .limit(1);
   const firstAuthority = firstTurn ? agentTurnAuthorityInput.parse(firstTurn.authority) : undefined;
-  const { modelID, modelConnection, codingReasoning } = await resolveModelConfigIn(
+  const { budget, modelID, modelConnection, codingReasoning } = await resolveModelConfigIn(
     database,
     sql,
     db,
@@ -404,7 +390,6 @@ async function resolveAdmissionPolicyIn(
     userID,
     input,
     current,
-    budget,
   );
   const assignedSkills = firstAuthority
     ? {

@@ -22,7 +22,7 @@ import {
 import type { createDeveloperIDEController } from "./developer-ide-controller";
 import { developerIDEOrigin } from "./developer-ide-origin";
 import type { createDeveloperIDERuntime } from "./developer-ide-runtime";
-import { boundedSourceBody, trackStreamingResponse } from "./source-cache";
+import { boundedSourceBody, linkAbortSignal, trackStreamingResponse } from "./source-cache";
 import type { createWorkspaceSourceController } from "./source-controller";
 
 export interface DeveloperIDEGrant {
@@ -129,49 +129,6 @@ function createDeveloperIDEAccess(
   const grantMatches = (grant: DeveloperIDEGrant, url: URL, userID: string) =>
     grant.userID === userID && url.origin === developerIDEOrigin(kabiroOrigin, grant.userID);
 
-  async function sweepActiveGrants(userID?: string): Promise<boolean> {
-    if (entries.size === 0) return false;
-    cache.invalidate(userID ? (grant) => grant.userID === userID : undefined);
-    let worked = false;
-    for (const [token, { grant }] of [...entries]) {
-      if (userID && grant.userID !== userID) continue;
-      worked = true;
-      if (!(await load(token, grant.userID, "access")) || (await validEndpoint(grant)) === null)
-        await revoke(token, grant.userID);
-    }
-    return worked;
-  }
-
-  async function sweepExpiredVerifications(force: boolean): Promise<boolean> {
-    const currentTime = now();
-    if (!force && currentTime - lastExpiredCleanupAt < EXPIRED_GRANT_CLEANUP_INTERVAL_MS)
-      return false;
-    lastExpiredCleanupAt = currentTime;
-    const expired = await database.db
-      .delete(authVerification)
-      .where(
-        and(
-          like(authVerification.identifier, "kabiro-editor:%"),
-          lte(authVerification.expiresAt, expression`now()`),
-        ),
-      )
-      .returning({ id: authVerification.id });
-    return expired.length > 0;
-  }
-
-  async function sweepUserVerifications(userID: string): Promise<boolean> {
-    const rows = await database.db
-      .select({ id: authVerification.id, value: authVerification.value })
-      .from(authVerification)
-      .where(like(authVerification.identifier, `${prefix(userID)}%`));
-    for (const row of rows) {
-      const grant = decode(row.value);
-      if (!grant || (await validEndpoint(grant)) === null)
-        await database.db.delete(authVerification).where(eq(authVerification.id, row.id));
-    }
-    return rows.length > 0;
-  }
-
   async function authorizeToken(token: string, request: Request, url: URL, userID: string) {
     const cached = cache.readCached(token, request, url);
     if (cached) {
@@ -259,12 +216,51 @@ function createDeveloperIDEAccess(
         .where(like(authVerification.identifier, `${prefix(userID)}%`));
     },
     async sweep(userID?: string): Promise<boolean> {
-      const grantsWorked = await sweepActiveGrants(userID);
-      const expiredWorked = await sweepExpiredVerifications(Boolean(userID));
-      const userWorked = userID ? await sweepUserVerifications(userID) : false;
-      return grantsWorked || expiredWorked || userWorked;
+      const active = await sweepActive(userID);
+      const expired = await sweepExpired(Boolean(userID));
+      const user = userID ? await sweepUser(userID) : false;
+      return active || expired || user;
     },
   };
+  async function sweepActive(userID?: string) {
+    if (entries.size === 0) return false;
+    cache.invalidate(userID ? (grant) => grant.userID === userID : undefined);
+    let worked = false;
+    for (const [token, { grant }] of [...entries]) {
+      if (userID && grant.userID !== userID) continue;
+      worked = true;
+      if (!(await load(token, grant.userID, "access")) || (await validEndpoint(grant)) === null)
+        await revoke(token, grant.userID);
+    }
+    return worked;
+  }
+  async function sweepExpired(force: boolean) {
+    const t = now();
+    if (!force && t - lastExpiredCleanupAt < EXPIRED_GRANT_CLEANUP_INTERVAL_MS) return false;
+    lastExpiredCleanupAt = t;
+    const rows = await database.db
+      .delete(authVerification)
+      .where(
+        and(
+          like(authVerification.identifier, "kabiro-editor:%"),
+          lte(authVerification.expiresAt, expression`now()`),
+        ),
+      )
+      .returning({ id: authVerification.id });
+    return rows.length > 0;
+  }
+  async function sweepUser(userID: string) {
+    const rows = await database.db
+      .select({ id: authVerification.id, value: authVerification.value })
+      .from(authVerification)
+      .where(like(authVerification.identifier, `${prefix(userID)}%`));
+    for (const row of rows) {
+      const grant = decode(row.value);
+      if (!grant || (await validEndpoint(grant)) === null)
+        await database.db.delete(authVerification).where(eq(authVerification.id, row.id));
+    }
+    return rows.length > 0;
+  }
 }
 
 export interface DeveloperEditorSocketData {
@@ -294,13 +290,11 @@ const editorApplicationFile = /^\/[\w.-]+\.(?:js|css|wasm|woff2?|ttf|svg)$/;
 function parseEditorRoute(request: Request, kabiroOrigin: string) {
   const url = kabiroRequestURL(request, kabiroOrigin);
   const matched = url.pathname.match(editorRoute);
-  const userID = matched?.[1];
-  const suffix = matched?.[2];
-  return userID && suffix ? { url, userID, suffix } : null;
+  return matched?.[1] && matched[2] ? { url, userID: matched[1], suffix: matched[2] } : null;
 }
 
-function reconnectingEditorDocument() {
-  return new Response(
+const reconnectingEditorDocument = () =>
+  new Response(
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="1"><title>Opening your editor</title><style>body{margin:0;min-height:100dvh;display:grid;place-items:center;background:Canvas;color:CanvasText;font:16px/1.5 system-ui,sans-serif}p{max-width:36ch;padding:24px;text-align:center}</style></head><body><p role="status">Reconnecting to your editor…</p></body></html>`,
     {
       status: 503,
@@ -313,9 +307,8 @@ function reconnectingEditorDocument() {
       },
     },
   );
-}
 
-function buildUpstreamProxyResponse(
+function formatUpstreamResponse(
   upstream: Response,
   target: URL,
   origin: string,
@@ -326,23 +319,17 @@ function buildUpstreamProxyResponse(
 ) {
   const outgoing = new Headers(upstream.headers);
   outgoing.delete("set-cookie");
+  const okStatus = upstream.status === 200 || upstream.status === 304;
   if (application) {
     outgoing.set("vary", "Accept-Encoding");
-    // The shared developer-ide Deployment runs an immutable digest image, so static
-    // application assets (bundle.js, bundle.css, fonts, wasm) can be cached immutably.
-    outgoing.set(
-      "cache-control",
-      ![200, 304].includes(upstream.status) ? "no-store" : "private, max-age=86400, immutable",
-    );
+    outgoing.set("cache-control", okStatus ? "private, max-age=86400, immutable" : "no-store");
   } else {
     outgoing.delete("content-length");
     outgoing.delete("content-encoding");
     const isIndex = suffix === "/" || suffix === "/index.html";
     outgoing.set(
       "cache-control",
-      method === "GET" && isIndex && [200, 304].includes(upstream.status)
-        ? "private, no-cache"
-        : "no-store",
+      method === "GET" && isIndex && okStatus ? "private, no-cache" : "no-store",
     );
   }
   const location = upstream.headers.get("location");
@@ -386,33 +373,29 @@ async function proxyEditorUpstream(input: {
     const value = input.request.headers.get(name);
     if (value) headers.set(name, value);
   }
-  const encoding = input.request.headers.get("accept-encoding");
-  if (application && encoding) headers.set("accept-encoding", encoding);
+  const encoding = application ? input.request.headers.get("accept-encoding") : null;
+  if (encoding) headers.set("accept-encoding", encoding);
   const token = theiaConnectionToken(input.request.headers);
   if (token) headers.set("cookie", `theia-connection-token=${token}`);
   const body =
     input.request.method !== "GET" && input.request.method !== "HEAD"
       ? await boundedSourceBody(input.request, input.signal)
       : undefined;
-  const unavailable = () =>
-    new CommandError("unavailable", "Editor connection is temporarily unavailable");
-  const fetchTarget = (target: URL) =>
-    fetch(target, {
-      method: input.request.method,
-      headers,
-      ...(body !== undefined ? { body } : {}),
-      signal: input.signal,
-      redirect: "manual",
-      ...(application ? { decompress: false } : {}),
-    });
 
   const origin = input.endpoint ?? (await input.editors.connection(input.userID));
   const target = new URL(`${input.suffix}${input.url.search}`, origin);
   if (target.origin !== origin)
     return { kind: "direct", response: json({ error: "Editor path is invalid" }, 400) };
 
-  const upstream = await fetchTarget(target).catch(() => {
-    throw unavailable();
+  const upstream = await fetch(target, {
+    method: input.request.method,
+    headers,
+    ...(body !== undefined ? { body } : {}),
+    signal: input.signal,
+    redirect: "manual",
+    ...(application ? { decompress: false } : {}),
+  }).catch(() => {
+    throw new CommandError("unavailable", "Editor connection is temporarily unavailable");
   });
 
   if (input.initialDocument && upstream.status === 503) {
@@ -424,7 +407,7 @@ async function proxyEditorUpstream(input: {
   }
   return {
     kind: "track",
-    response: buildUpstreamProxyResponse(
+    response: formatUpstreamResponse(
       upstream,
       target,
       origin,
@@ -463,50 +446,54 @@ export function createDeveloperIDEEdge(
     options,
   );
 
-  async function dispatchTrackedRoute(input: {
-    request: Request;
-    url: URL;
-    userID: string;
-    suffix: string;
-    authorized: NonNullable<Awaited<ReturnType<typeof access.authorize>>>;
-    signal: AbortSignal;
-    initialDocument: boolean;
-  }) {
-    const execution = await runtime.route(
-      input.suffix,
-      new Request(input.request, { signal: input.signal }),
-      input.authorized,
-    );
+  async function authorizeSocketRequest(request: Request) {
+    const parsed = parseEditorRoute(request, kabiroOrigin);
+    if (!parsed || request.headers.get("origin") !== parsed.url.origin)
+      return { ok: false as const, response: json({ error: "Editor origin is invalid" }, 403) };
+    const authorized = await access.authorize(request, parsed.userID);
+    if (!authorized)
+      return { ok: false as const, response: json({ error: "Editor access required" }, 401) };
+    return { ok: true as const, parsed, authorized };
+  }
+
+  async function dispatchTracked(
+    parsed: NonNullable<ReturnType<typeof parseEditorRoute>>,
+    request: Request,
+    authorized: NonNullable<Awaited<ReturnType<typeof access.authorize>>>,
+    signal: AbortSignal,
+    initialDocument: boolean,
+  ) {
+    const scopedReq = new Request(request, { signal });
+    const execution = await runtime.route(parsed.suffix, scopedReq, authorized);
     if (execution) return { kind: "track" as const, response: execution };
-    const source = input.suffix.match(sourceActionRoute);
-    if (source?.[1] && source[2]) {
+    const sourceMatch = parsed.suffix.match(sourceActionRoute);
+    if (sourceMatch?.[1] && sourceMatch[2])
       return {
         kind: "track" as const,
-        response: await sources.forward(
-          source[1],
-          input.userID,
-          source[2],
-          new Request(input.request, { signal: input.signal }),
-        ),
+        response: await sources.forward(sourceMatch[1], parsed.userID, sourceMatch[2], scopedReq),
       };
-    }
-    if (input.suffix.startsWith("/__kabiro/"))
+    if (parsed.suffix.startsWith("/__kabiro/"))
       return {
         kind: "track" as const,
         response: json({ error: "Editor operation is unavailable" }, 404),
       };
     return proxyEditorUpstream({
-      ...input,
-      endpoint: input.authorized.endpoint,
+      request,
+      url: parsed.url,
+      userID: parsed.userID,
+      suffix: parsed.suffix,
+      endpoint: authorized.endpoint,
       editors,
       kabiroOrigin,
+      signal,
+      initialDocument,
     });
   }
 
-  async function handleImmediateRoute(
+  async function immediateRoute(
     parsed: NonNullable<ReturnType<typeof parseEditorRoute>>,
     request: Request,
-  ): Promise<Response | null> {
+  ) {
     if (parsed.suffix === "/__kabiro/context" && request.method === "GET")
       return json({ kabiroOrigin, userID: parsed.userID });
     const sourceCtx = parsed.suffix.match(sourceContextRoute);
@@ -529,12 +516,7 @@ export function createDeveloperIDEEdge(
       if (editor.state !== "ready") throw new CommandError("forbidden", "Editor access required");
       if (workspaceID) await sources.get(workspaceID, userID);
       const token = await access.issue(
-        {
-          userID,
-          sessionID,
-          expires: Date.now() + 8 * 60 * 60 * 1000,
-          embedded,
-        },
+        { userID, sessionID, expires: Date.now() + 8 * 60 * 60 * 1000, embedded },
         { editorVerified: true },
       );
       const url = new URL(developerIDEPath(userID), developerIDEOrigin(kabiroOrigin, userID));
@@ -544,33 +526,27 @@ export function createDeveloperIDEEdge(
       return url.href;
     },
     async socketData(request: Request): Promise<DeveloperEditorSocketData | Response> {
-      const parsed = parseEditorRoute(request, kabiroOrigin);
-      if (!parsed || request.headers.get("origin") !== parsed.url.origin)
-        return json({ error: "Editor origin is invalid" }, 403);
-      const { url, userID, suffix } = parsed;
-      const authorized = await access.authorize(request, userID);
-      if (!authorized) return json({ error: "Editor access required" }, 401);
+      const auth = await authorizeSocketRequest(request);
+      if (!auth.ok) return auth.response;
+      const { url, userID, suffix } = auth.parsed;
       if (suffix !== "/socket.io/") return json({ error: "Editor socket is unavailable" }, 404);
-      const origin = authorized.endpoint ?? (await editors.connection(userID));
+      const origin = auth.authorized.endpoint ?? (await editors.connection(userID));
       const target = new URL(`${suffix}${url.search}`, origin);
       target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
       const connectionToken = theiaConnectionToken(request.headers);
       return {
         kind: "developer-editor",
-        token: authorized.token,
+        token: auth.authorized.token,
         userID,
         backendURL: target.href,
         ...(connectionToken ? { connectionToken } : {}),
       };
     },
     async executionSocketData(request: Request) {
-      const parsed = parseEditorRoute(request, kabiroOrigin);
-      if (!parsed || request.headers.get("origin") !== parsed.url.origin)
-        return json({ error: "Editor origin is invalid" }, 403);
-      const authorized = await access.authorize(request, parsed.userID);
-      if (!authorized) return json({ error: "Editor access required" }, 401);
+      const auth = await authorizeSocketRequest(request);
+      if (!auth.ok) return auth.response;
       return (
-        (await runtime.socketData(parsed.suffix, authorized)) ??
+        (await runtime.socketData(auth.parsed.suffix, auth.authorized)) ??
         json({ error: "Interactive path is invalid" }, 404)
       );
     },
@@ -587,31 +563,26 @@ export function createDeveloperIDEEdge(
         request.headers.get("origin") !== parsed.url.origin
       )
         return json({ error: "Editor origin is invalid" }, 403);
-      const immediate = await handleImmediateRoute(parsed, request);
+      const immediate = await immediateRoute(parsed, request);
       if (immediate) return immediate;
-      const controller = new AbortController();
-      const onAbort = () => controller.abort();
-      request.signal.addEventListener("abort", onAbort, { once: true });
-      if (request.signal.aborted) controller.abort();
+      const { controller, unlink } = linkAbortSignal(request.signal);
       requests.set(controller, authorized.token);
       const finish = () => {
         requests.delete(controller);
-        request.signal.removeEventListener("abort", onAbort);
+        unlink();
       };
       const initialDocument =
         request.method === "GET" &&
         parsed.suffix === "/" &&
         request.headers.get("accept")?.includes("text/html") === true;
       try {
-        const result = await dispatchTrackedRoute({
+        const result = await dispatchTracked(
+          parsed,
           request,
-          url: parsed.url,
-          userID: parsed.userID,
-          suffix: parsed.suffix,
           authorized,
-          signal: controller.signal,
+          controller.signal,
           initialDocument,
-        });
+        );
         if (result.kind === "direct") {
           finish();
           return result.response;
@@ -637,10 +608,7 @@ export function createDeveloperIDEEdge(
       }
     },
     open(socket: EditorSocket) {
-      if (!access.has(socket.data.token)) {
-        socket.close(1008, "Editor access revoked");
-        return;
-      }
+      if (!access.has(socket.data.token)) return socket.close(1008, "Editor access revoked");
       const backend = new BackendWebSocket(socket.data.backendURL, {
         headers: socket.data.connectionToken
           ? { cookie: `theia-connection-token=${socket.data.connectionToken}` }
@@ -662,10 +630,8 @@ export function createDeveloperIDEEdge(
         connection.bytes = 0;
       });
       backend.addEventListener("message", (event) => {
-        if (socket.getBufferedAmount() > 12 << 20) {
-          socket.close(1009, "Editor output limit exceeded");
-          return;
-        }
+        if (socket.getBufferedAmount() > 12 << 20)
+          return socket.close(1009, "Editor output limit exceeded");
         socket.send(
           typeof event.data === "string" ? event.data : new Uint8Array(event.data as ArrayBuffer),
         );
@@ -680,18 +646,13 @@ export function createDeveloperIDEEdge(
     message(socket: EditorSocket, message: string | Uint8Array) {
       const connection = sockets.get(socket);
       if (!connection) return;
-      if (!access.has(socket.data.token)) {
-        socket.close(1008, "Editor access revoked");
-        return;
-      }
+      if (!access.has(socket.data.token)) return socket.close(1008, "Editor access revoked");
       const bytes = typeof message === "string" ? Buffer.byteLength(message) : message.byteLength;
       if (
         connection.backend.bufferedAmount + connection.bytes + bytes > 12 << 20 ||
         connection.queue.length >= 64
-      ) {
-        socket.close(1009, "Editor input limit exceeded");
-        return;
-      }
+      )
+        return socket.close(1009, "Editor input limit exceeded");
       if (connection.backend.readyState === WebSocket.OPEN) {
         connection.backend.send(typeof message === "string" ? message : new Uint8Array(message));
       } else if (connection.backend.readyState === WebSocket.CONNECTING) {

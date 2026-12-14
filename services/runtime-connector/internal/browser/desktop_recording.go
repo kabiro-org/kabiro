@@ -137,14 +137,23 @@ func forceStopDesktopProcess(cmd *exec.Cmd) {
 	_ = cmd.Process.Kill()
 }
 
+func forceStopRecorder(grab, encode *exec.Cmd, done <-chan error, timeout time.Duration) (error, bool) {
+	forceStopDesktopProcess(grab)
+	forceStopDesktopProcess(encode)
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err, true
+	case <-timer.C:
+		return nil, false
+	}
+}
+
 func (r *desktopX11Recorder) Stop(ctx context.Context) error {
 	r.mu.Lock()
-	grab := r.grabber
-	encode := r.encoder
-	done := r.done
-	r.grabber = nil
-	r.encoder = nil
-	r.done = nil
+	grab, encode, done := r.grabber, r.encoder, r.done
+	r.grabber, r.encoder, r.done = nil, nil, nil
 	r.mu.Unlock()
 	if grab == nil {
 		return nil
@@ -152,54 +161,44 @@ func (r *desktopX11Recorder) Stop(ctx context.Context) error {
 	if grab.Process != nil {
 		_ = grab.Process.Signal(syscall.SIGINT)
 	}
+	onCancel := func() error {
+		if waitErr, ok := forceStopRecorder(grab, encode, done, 3*time.Second); ok && waitErr != nil && ctx.Err() == nil {
+			return waitErr
+		}
+		return ctx.Err()
+	}
 	// If ffmpeg x11grab does not stop on SIGINT within 2s, escalate to SIGTERM
 	// so the encoder sees EOF promptly and still flushes a valid WebM trailer.
+	sigintTimer := time.NewTimer(2 * time.Second)
 	select {
 	case err := <-done:
+		sigintTimer.Stop()
 		return err
-	case <-time.After(2 * time.Second):
+	case <-sigintTimer.C:
 		if grab.Process != nil {
 			procutil.TerminateAssignedProcess(grab)
 			_ = grab.Process.Signal(syscall.SIGTERM)
 		}
 	case <-ctx.Done():
-		forceStopDesktopProcess(grab)
-		forceStopDesktopProcess(encode)
-		select {
-		case waitErr := <-done:
-			if waitErr != nil && ctx.Err() == nil {
-				return waitErr
-			}
-		case <-time.After(3 * time.Second):
-		}
-		return ctx.Err()
+		sigintTimer.Stop()
+		return onCancel()
 	}
+	sigtermTimer := time.NewTimer(18 * time.Second)
+	defer sigtermTimer.Stop()
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(18 * time.Second):
-		forceStopDesktopProcess(grab)
-		forceStopDesktopProcess(encode)
-		select {
-		case err := <-done:
-			if err != nil {
-				return fmt.Errorf("recording stop timed out: %w", err)
-			}
-			return errors.New("recording stop timed out")
-		case <-time.After(4 * time.Second):
+	case <-sigtermTimer.C:
+		err, ok := forceStopRecorder(grab, encode, done, 4*time.Second)
+		if !ok {
 			return errors.New("recording encoder did not exit after kill")
 		}
-	case <-ctx.Done():
-		forceStopDesktopProcess(grab)
-		forceStopDesktopProcess(encode)
-		select {
-		case waitErr := <-done:
-			if waitErr != nil && ctx.Err() == nil {
-				return waitErr
-			}
-		case <-time.After(3 * time.Second):
+		if err != nil {
+			return fmt.Errorf("recording stop timed out: %w", err)
 		}
-		return ctx.Err()
+		return errors.New("recording stop timed out")
+	case <-ctx.Done():
+		return onCancel()
 	}
 }
 

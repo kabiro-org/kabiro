@@ -393,7 +393,7 @@ async function dispatchBrowserOperation(
 }
 
 type BrowserActionContext = BrowserSessionContext & {
-  media: BrowserMediaStore;
+  mediaCtx: BrowserMediaContext;
   guard: BrowserCallGuard;
   closeSession: (id: string, cause?: unknown) => Promise<void>;
 };
@@ -474,19 +474,7 @@ async function executeBrowserCall(
     const newlyConfirmed = await confirmBrowserSessionActive(ctx.database, session.id, inspection);
     if (call.name === "browser_snapshot") ctx.guard.clearObservation(session.id);
     if (call.name === "browser_open" || newlyConfirmed) {
-      await beginBrowserRecording(
-        {
-          database: ctx.database,
-          turns: ctx.turns,
-          native: ctx.native,
-          media: ctx.media,
-          validateCurrentIn: validateBrowserAuthorityIn,
-          dispatch: (target, token, action, opCall, opSignal) =>
-            dispatchBrowserOperation(ctx, target, token, action, opCall, opSignal),
-        },
-        session,
-        ownerToken,
-      );
+      await beginBrowserRecording(ctx.mediaCtx, session, ownerToken);
     }
     return { ...result, structuredContent: inspection };
   } catch (cause) {
@@ -613,7 +601,6 @@ export function createBuildBrowserController(
     return sessions.length > 0;
   }
 
-  const actionCtx = { ...sessionCtx, media, guard, closeSession };
   const mediaCtx: BrowserMediaContext = {
     database,
     turns,
@@ -623,6 +610,7 @@ export function createBuildBrowserController(
     dispatch: (session, ownerToken, action, call, signal) =>
       dispatchBrowserOperation(sessionCtx, session, ownerToken, action, call, signal),
   };
+  const actionCtx = { ...sessionCtx, mediaCtx, guard, closeSession };
 
   return {
     prepare: (turnID: string, ownerToken: string) =>

@@ -13,6 +13,7 @@ import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import type { Ticket } from "../../coding/change/contracts";
 import type { InboxItem } from "../inbox/contracts";
+import { stepTriageIndex, triageKeyDelta } from "../local-draft";
 import type { Epic } from "../projects/contracts";
 import type { EpicEdit } from "./epic-controls";
 
@@ -160,7 +161,7 @@ export function EpicFolderCard(props: {
     <article class="epic-stack relative m-0 mb-2 rounded-md border border-[color-mix(in_srgb,var(--line-subtle)_90%,rgb(255_255_255/40%))] bg-card [background-image:var(--glass-sheen)] [backdrop-filter:var(--backdrop-card)] [box-shadow:0_4px_16px_rgb(20_26_22/10%),0_var(--space-1)_0_calc(-1*var(--space-0-5))_var(--material-chrome),inset_0_1px_rgb(255_255_255/72%)] focus-within:border-line-accent focus-within:bg-card-hover focus-within:shadow-card-hover has-[.epic-stack-open:hover]:border-line-accent has-[.epic-stack-open:hover]:bg-window has-[.epic-stack-open:hover]:[box-shadow:0_8px_22px_rgb(25_32_27/9%),0_var(--space-1)_0_calc(-1*var(--space-0-5))_var(--material-chrome),inset_0_1px_rgb(255_255_255/74%)]">
       <button
         type="button"
-        class="epic-stack-open flex w-full items-start justify-between gap-2 rounded-[inherit] border-0 bg-transparent px-3 py-2 text-left text-sm text-inherit focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus [&>span]:flex-1 [&>svg]:size-4 [&>svg]:flex-none [&>svg]:fill-none [&>svg]:stroke-current [&>svg]:[stroke-width:1.5]"
+        class="epic-stack-open flex w-full items-start justify-between gap-2 rounded-[inherit] border-0 bg-transparent px-3 py-2 text-left text-sm text-inherit focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus [&>span]:flex-1 [&>svg]:size-4 [&>svg]:flex-none"
         data-epic-id={props.epic.id}
         aria-label={
           props.tickets[0]
@@ -712,18 +713,10 @@ function isEditableEventTarget(target: EventTarget | null): boolean {
   return EDITABLE_TAGS.has(element.tagName) || element.isContentEditable;
 }
 
-function isTriageKeyCandidate(event: KeyboardEvent): boolean {
-  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return false;
-  return event.key === "j" || event.key === "k" || event.key === "Escape";
-}
-
-function nextCardIndex(key: "j" | "k", index: number, total: number): number {
-  if (key === "j") return index < 0 ? 0 : (index + 1) % total;
-  return index < 0 ? total - 1 : (index - 1 + total) % total;
-}
-
 function handleBoardTriageKeyDown(event: KeyboardEvent, board: HTMLDivElement | undefined): void {
-  if (!isTriageKeyCandidate(event)) return;
+  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+  const delta = triageKeyDelta(event.key);
+  if (delta === undefined && event.key !== "Escape") return;
   if (!board?.isConnected || board.offsetParent === null) return;
   if (document.querySelector('dialog[open], [role="dialog"], [role="menu"]')) return;
   if (isEditableEventTarget(event.target)) return;
@@ -731,7 +724,7 @@ function handleBoardTriageKeyDown(event: KeyboardEvent, board: HTMLDivElement | 
   if (cards.length === 0) return;
   const active = document.activeElement as HTMLButtonElement | null;
   const index = active ? cards.indexOf(active) : -1;
-  if (event.key === "Escape") {
+  if (delta === undefined) {
     if (index >= 0) {
       event.preventDefault();
       active?.blur();
@@ -739,7 +732,7 @@ function handleBoardTriageKeyDown(event: KeyboardEvent, board: HTMLDivElement | 
     return;
   }
   event.preventDefault();
-  const nextCard = cards[nextCardIndex(event.key as "j" | "k", index, cards.length)];
+  const nextCard = cards[stepTriageIndex(index, delta, cards.length, { wrap: true })];
   nextCard?.focus({ preventScroll: false });
   nextCard?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }

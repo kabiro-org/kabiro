@@ -8,6 +8,9 @@ import type {
 import type { SourceTransport } from "./kabiro-source-client";
 import { workspaceResource } from "./kabiro-workspace-files";
 
+const isPosInt = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+
 function searchResults(value: unknown): {
   readonly files: ReadonlyArray<{ readonly path: string; readonly matches: SearchMatch[] }>;
   readonly truncated: boolean;
@@ -39,17 +42,11 @@ function searchResults(value: unknown): {
         typeof match !== "object" ||
         match === null ||
         !("line" in match) ||
-        typeof match.line !== "number" ||
-        !Number.isSafeInteger(match.line) ||
-        match.line < 1 ||
+        !isPosInt(match.line) ||
         !("character" in match) ||
-        typeof match.character !== "number" ||
-        !Number.isSafeInteger(match.character) ||
-        match.character < 1 ||
+        !isPosInt(match.character) ||
         !("length" in match) ||
-        typeof match.length !== "number" ||
-        !Number.isSafeInteger(match.length) ||
-        match.length < 1 ||
+        !isPosInt(match.length) ||
         !("lineText" in match) ||
         typeof match.lineText !== "string" ||
         match.lineText.length > 8192
@@ -87,8 +84,7 @@ export class KabiroWorkspaceSearch implements SearchInWorkspaceServer {
   ): Promise<number> {
     if (roots.length !== 1) throw new Error("Select one Workspace for source search");
     const root = new URI(roots[0]);
-    const identity = workspaceResource(root);
-    if (identity.path) throw new Error("Search the Workspace root");
+    if (workspaceResource(root).path) throw new Error("Search the Workspace root");
     if (options.multiline || options.followSymlinks)
       throw new Error("Multiline and symlink search are not supported");
     const id = ++this.nextID;

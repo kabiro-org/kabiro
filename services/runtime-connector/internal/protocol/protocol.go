@@ -1,6 +1,83 @@
 package protocol
 
-import "net/http"
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+)
+
+var ErrResponseTooLarge = errors.New("channel response exceeded limit")
+
+func DecodeStrictJSON[T any](r io.Reader) (T, error) {
+	var value T
+	decoder := json.NewDecoder(r)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&value); err != nil {
+		return value, err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return value, errors.New("trailing JSON data")
+	}
+	return value, nil
+}
+
+func NewUUID() (string, error) {
+	var value [16]byte
+	if _, err := rand.Read(value[:]); err != nil {
+		return "", err
+	}
+	value[6], value[8] = value[6]&0x0f|0x40, value[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", value[:4], value[4:6], value[6:8], value[8:10], value[10:]), nil
+}
+
+// WriteBase64Chunks splits data into bounded base64-encoded chunks and passes
+// each to emit. Used by HTTP-over-WS and Source control stream writers.
+func WriteBase64Chunks(data []byte, chunkSize int, emit func(string) error) (int, error) {
+	written := 0
+	for len(data) > 0 {
+		size := min(len(data), chunkSize)
+		if err := emit(base64.StdEncoding.EncodeToString(data[:size])); err != nil {
+			return written, err
+		}
+		written += size
+		data = data[size:]
+	}
+	return written, nil
+}
+
+// StreamBase64Chunks reads r in chunkSize pieces and emits each chunk as
+// base64. When maxBytes > 0, returns ErrResponseTooLarge if exceeded.
+func StreamBase64Chunks(r io.Reader, chunkSize int, maxBytes int64, emit func(string) error) error {
+	if maxBytes > 0 {
+		r = io.LimitReader(r, maxBytes+1)
+	}
+	buffer := make([]byte, chunkSize)
+	var total int64
+	for {
+		count, readErr := r.Read(buffer)
+		if count > 0 {
+			if maxBytes > 0 {
+				total += int64(count)
+				if total > maxBytes {
+					return ErrResponseTooLarge
+				}
+			}
+			if err := emit(base64.StdEncoding.EncodeToString(buffer[:count])); err != nil {
+				return err
+			}
+		}
+		if readErr == io.EOF {
+			return nil
+		}
+		if readErr != nil {
+			return readErr
+		}
+	}
+}
 
 const (
 	ConnectorProtocol = "kabiro-runtime-connector-v1"

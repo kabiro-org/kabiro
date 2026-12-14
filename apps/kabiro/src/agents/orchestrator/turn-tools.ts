@@ -1,8 +1,7 @@
-import { and, desc, eq, sql as expression } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import type { createDatabase } from "#db/client";
 import {
-  agentTurn,
   monitoringHook,
   monitoringIncident,
   project,
@@ -25,6 +24,7 @@ import { CommandError } from "../../shared/command-error";
 import type { AgentTurnRecord } from "../agent/turn-record";
 import type { ConversationEntry } from "../conversations/api";
 import type { LearningSourceArtifact } from "../learning/api";
+import { appendLoadedSkillRevisionIdsIn } from "../turn-authority/api";
 import { createGuardedToolReader, readResearch, searchResearch } from "./research-service";
 import type { ProjectKnowledgeTools, ProjectTurnExecutionDeps } from "./turn-admission";
 
@@ -277,17 +277,7 @@ async function recordLoadedSkills(
   const owned = await deps.turns.validateExecution(
     ownerID,
     token,
-    uniqueIDs.length
-      ? async (tx) => {
-          const existing = expression`COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb)`;
-          await drizzleTransaction(tx)
-            .update(agentTurn)
-            .set({
-              meta: expression`jsonb_set(${agentTurn.meta}, '{loadedSkillRevisionIds}', ${existing} || COALESCE((SELECT jsonb_agg(to_jsonb(id) ORDER BY ord) FROM jsonb_array_elements_text(${JSON.stringify(uniqueIDs)}::jsonb) WITH ORDINALITY AS incoming(id, ord) WHERE NOT (${existing} ? incoming.id)), '[]'::jsonb), true)`,
-            })
-            .where(eq(agentTurn.id, ownerID));
-        }
-      : undefined,
+    uniqueIDs.length ? (tx) => appendLoadedSkillRevisionIdsIn(tx, ownerID, uniqueIDs) : undefined,
   );
   if (!owned) throw new CommandError("conflict", "The Agent no longer owns this Skill load");
 }

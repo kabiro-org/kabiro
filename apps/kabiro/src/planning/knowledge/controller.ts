@@ -14,7 +14,7 @@ import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { assertInstallationAdmittingIn } from "../../platform/installation/maintenance";
 import { reportFailure } from "../../platform/server/failure-log";
-import { createUsageJournal } from "../../platform/usage/api";
+import { assertSpendingBudgetIn, createUsageJournal } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import {
   knowledgeGenerationSchema,
@@ -215,6 +215,13 @@ export function createKnowledgeController(
         }
         const id = crypto.randomUUID();
         await assertInstallationAdmittingIn(db);
+        await assertSpendingBudgetIn(database, sql, {
+          projectID,
+          userID: automatic ? null : userID,
+          purpose: "wiki",
+          modelID: settings.projectEffective.planning.modelId,
+          role: "planning",
+        });
         const now = new Date().toISOString();
         const nextEntry: KnowledgeGenerationRecord = {
           id,
@@ -224,6 +231,7 @@ export function createKnowledgeController(
           pageCount: null,
           failure: null,
           createdBy: userID,
+          ...(automatic ? { automatic: true } : {}),
           modelId: settings.projectEffective.planning.modelId,
           attemptId: null,
           modelConnectionId: null,

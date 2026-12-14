@@ -9,6 +9,7 @@ import {
 } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
 import { plainErrorMessage } from "../../shared/command-error";
+import { readEventStream } from "../conversations/client";
 import type { AgentStudioChatTurn } from "./agent-studio-evals-pane";
 
 export const errorText = (cause: unknown): string =>
@@ -198,31 +199,44 @@ type SsePayload =
   | { type: "done"; run: ProjectAgentRunView }
   | { type: "error"; message: string };
 
-function handleSseFrame(
-  frame: string,
-  handlers: {
-    onDelta: (text: string) => void;
-    onStep: (step: ProjectAgentRunStep) => void;
-    onDone: (run: ProjectAgentRunView) => void;
-  },
-): string | null {
-  const data = frame
-    .split("\n")
-    .filter((line) => line.startsWith("data:"))
-    .map((line) => line.slice(5).trim())
-    .join("\n");
-  if (!data) return null;
-  let payload: SsePayload;
-  try {
-    payload = JSON.parse(data) as SsePayload;
-  } catch {
-    return null;
-  }
-  if (payload.type === "delta") handlers.onDelta(payload.text);
-  else if (payload.type === "step") handlers.onStep(payload.step);
-  else if (payload.type === "done") handlers.onDone(payload.run);
-  else if (payload.type === "error") return payload.message;
-  return null;
+function sseJsonStream(body: ReadableStream<Uint8Array>): ReadableStream<unknown> {
+  const decoder = new TextDecoder();
+  let buffer = "";
+  return body.pipeThrough(
+    new TransformStream<Uint8Array, unknown>({
+      transform(chunk, controller) {
+        buffer += decoder.decode(chunk, { stream: true });
+        for (let idx = buffer.indexOf("\n\n"); idx !== -1; idx = buffer.indexOf("\n\n")) {
+          const data = buffer
+            .slice(0, idx)
+            .split("\n")
+            .filter((line) => line.startsWith("data:"))
+            .map((line) => line.slice(5).trim())
+            .join("\n");
+          buffer = buffer.slice(idx + 2);
+          if (!data) continue;
+          try {
+            controller.enqueue(JSON.parse(data));
+          } catch {
+            // Ignore malformed SSE comment/keepalive frames.
+          }
+        }
+      },
+    }),
+  );
+}
+
+function parseSsePayload(value: unknown): { success: true; data: SsePayload | null } {
+  if (!value || typeof value !== "object") return { success: true, data: null };
+  const record = value as Record<string, unknown>;
+  if (
+    record["type"] === "delta" ||
+    record["type"] === "step" ||
+    record["type"] === "done" ||
+    record["type"] === "error"
+  )
+    return { success: true, data: record as SsePayload };
+  return { success: true, data: null };
 }
 
 export async function streamAgentChatTurn(input: {
@@ -235,40 +249,43 @@ export async function streamAgentChatTurn(input: {
   onStep: (step: ProjectAgentRunStep) => void;
   onDone: (run: ProjectAgentRunView) => void;
 }): Promise<void> {
-  const response = await fetch(
-    `/api/project-agents/${encodeURIComponent(input.projectID)}/agents/${encodeURIComponent(input.agentID)}/chat/stream`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json", accept: "text/event-stream" },
-      body: JSON.stringify({
-        threadId: input.threadId,
-        message: input.message,
-        history: input.history,
-      }),
+  await readEventStream<SsePayload | null, void>({
+    disconnectMessage: "Chat stream disconnected before completion.",
+    open: async (signal) => {
+      const response = await fetch(
+        `/api/project-agents/${encodeURIComponent(input.projectID)}/agents/${encodeURIComponent(input.agentID)}/chat/stream`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "text/event-stream" },
+          signal,
+          body: JSON.stringify({
+            threadId: input.threadId,
+            message: input.message,
+            history: input.history,
+          }),
+        },
+      );
+      if (!response.ok || !response.body) {
+        const failure = (await response.json().catch(() => null)) as { error?: unknown } | null;
+        throw new Error(
+          typeof failure?.error === "string" ? failure.error : `Chat failed (${response.status}).`,
+        );
+      }
+      return sseJsonStream(response.body) as ReadableStream<SsePayload | null>;
     },
-  );
-  if (!response.ok || !response.body) {
-    const failure = (await response.json().catch(() => null)) as { error?: unknown } | null;
-    throw new Error(
-      typeof failure?.error === "string" ? failure.error : `Chat failed (${response.status}).`,
-    );
-  }
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let streamError: string | null = null;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    for (let idx = buffer.indexOf("\n\n"); idx !== -1; idx = buffer.indexOf("\n\n")) {
-      const frame = buffer.slice(0, idx).trim();
-      buffer = buffer.slice(idx + 2);
-      if (frame) streamError = handleSseFrame(frame, input) ?? streamError;
-    }
-  }
-  if (streamError) throw new Error(streamError);
+    parse: parseSsePayload,
+    onInvalidFrame: () => undefined,
+    onEvent(payload) {
+      if (!payload) return undefined;
+      if (payload.type === "delta") input.onDelta(payload.text);
+      else if (payload.type === "step") input.onStep(payload.step);
+      else if (payload.type === "done") {
+        input.onDone(payload.run);
+        return { stop: true, result: undefined };
+      } else if (payload.type === "error") throw new Error(payload.message);
+      return undefined;
+    },
+  });
 }
 
 export type ParsedEvalCase = { name: string; prompt: string; expected: string };

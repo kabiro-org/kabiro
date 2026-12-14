@@ -10,22 +10,21 @@ import { createTicketDocumentController } from "../../apps/kabiro/src/coding/cha
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import { fixture } from "../fixtures/change-agent-turns";
 import { envForgejoClient } from "../fixtures/forge";
-import { withMockHttpServer, withOwnedResource } from "../fixtures/integration-helpers";
-import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
-import { withEnv } from "../fixtures/substrate";
+import {
+  chatCompletionResponse,
+  type TestDb,
+  uid,
+  withEnv,
+  withMockHttpServer,
+  withTestDb,
+} from "../fixtures/integration-helpers";
+import { eventually } from "../fixtures/kabiro-process";
 
-const uid = () => crypto.randomUUID();
-type Db = ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
-
-const withDb = <T>(run: (db: Db) => Promise<T>, endOptions?: Parameters<Db["client"]["end"]>[0]) =>
-  withOwnedResource(kabiroProcess, async (host) => {
-    const db = host.connect();
-    try {
-      return await run(db);
-    } finally {
-      await db.client.end(endOptions);
-    }
-  });
+const withDb = <T>(run: (db: TestDb) => Promise<T>, endOptions?: { timeout?: number }) =>
+  withTestDb(
+    (db) => run(db),
+    endOptions?.timeout !== undefined ? { endTimeout: endOptions.timeout } : undefined,
+  );
 
 describe("requirements direct", () => {
   test.each([false, true])(
@@ -347,21 +346,10 @@ describe("requirements rounds", () => {
         async (request) => {
           const input = (await request.json()) as { stream?: boolean };
           requests++;
-          const content = JSON.stringify({ output });
-          const base = { id: "owned-round", created: 1, model: "owned-round-model" };
-          if (!input.stream)
-            return Response.json({
-              ...base,
-              object: "chat.completion",
-              choices: [
-                { index: 0, message: { role: "assistant", content }, finish_reason: "stop" },
-              ],
-            });
-          const sse = (delta: object, finish_reason: string | null) =>
-            `data: ${JSON.stringify({ ...base, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
-          return new Response(
-            `${sse({ role: "assistant", content }, null)}${sse({}, "stop")}data: [DONE]\n\n`,
-            { headers: { "content-type": "text/event-stream" } },
+          return chatCompletionResponse(
+            input.stream,
+            { id: "owned-round", created: 1, model: "owned-round-model" },
+            { content: JSON.stringify({ output }) },
           );
         },
         ({ url }) =>

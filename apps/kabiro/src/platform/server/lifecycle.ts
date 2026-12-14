@@ -46,37 +46,18 @@ type LifecycleServices = Pick<
   >;
 
 export function startKabiroLifecycle(
-  application: LifecycleServices,
+  app: LifecycleServices,
   dispatchReady: () => Promise<boolean> = async () => true,
 ) {
-  const {
-    agentController,
-    attachmentStore,
-    buildBrowserController,
-    developerIDEEdge,
-    deliveryController,
-    environmentSecrets,
-    idleCompute,
-    knowledgeController,
-    learningWorker,
-    monitoringWorker,
-    observeRecoveredRuntimes,
-    projectAgentController,
-    projectSetup,
-    releaseController,
-    reviewMedia,
-    runtimeAccess,
-    runtimeController,
-    wikiSourceUpdates,
-  } = application;
   let stopping = false;
   let activated = false;
+  const opt = (fn?: () => Promise<unknown>) => async () => (await fn?.()) ?? false;
   const jobs = createBackgroundJobs(async () => {
     if (stopping || !(await dispatchReady()) || stopping) return false;
     if (!activated) {
       activated = true;
-      observeRecoveredRuntimes();
-      if (!idleCompute.sweep) idleCompute.start();
+      app.observeRecoveredRuntimes();
+      if (!app.idleCompute.sweep) app.idleCompute.start();
     }
     return true;
   });
@@ -85,14 +66,14 @@ export function startKabiroLifecycle(
   jobs.lane(
     5_000,
     [
-      { failure: "Delivery observation failed", run: () => deliveryController.sweep() },
+      { failure: "Delivery observation failed", run: () => app.deliveryController.sweep() },
       {
         failure: "Retained Build admission failed",
-        run: async () => (agentController ? agentController.dispatchReadyPending() : false),
+        run: () => app.agentController?.dispatchReadyPending() ?? Promise.resolve(false),
       },
       {
         failure: "Retained Stop settlement is unavailable",
-        run: async () => (agentController ? agentController.recoverRetainedStops() : false),
+        run: () => app.agentController?.recoverRetainedStops() ?? Promise.resolve(false),
       },
     ],
     true,
@@ -101,26 +82,26 @@ export function startKabiroLifecycle(
   jobs.lane(
     10_000,
     [
-      { failure: "Input observation failed", run: () => monitoringWorker.sweep() },
+      { failure: "Input observation failed", run: () => app.monitoringWorker.sweep() },
       {
         failure: "Browser cleanup observation is unavailable",
-        run: () => buildBrowserController.reconcileCleanup(),
+        run: () => app.buildBrowserController.reconcileCleanup(),
       },
-      { failure: "Wiki event admission failed", run: () => wikiSourceUpdates.drain() },
+      { failure: "Wiki event admission failed", run: () => app.wikiSourceUpdates.drain() },
       {
         failure: "Recorded runtime Stop cleanup is unavailable",
-        run: () => runtimeController.reconcileStops(),
+        run: () => app.runtimeController.reconcileStops(),
         everyMs: 15_000,
       },
       {
         failure: "Release observation is unavailable",
-        run: () => releaseController.recover(),
+        run: () => app.releaseController.recover(),
         everyMs: 15_000,
       },
       // Observe admitted creates. Never repeat an unconfirmed external repository write.
       {
         failure: "Project setup observation is unavailable",
-        run: () => projectSetup.recover(),
+        run: () => app.projectSetup.recover(),
         everyMs: 15_000,
       },
     ],
@@ -129,52 +110,46 @@ export function startKabiroLifecycle(
   jobs.lane(
     30_000,
     [
-      {
-        failure: "Idle compute reconciliation failed",
-        run: async () => (await idleCompute.sweep?.()) ?? false,
-      },
-      {
-        failure: "Access revocation remains pending",
-        run: () => application.accessRevocation.drain(),
-      },
-      { failure: "Editor access refresh failed", run: () => developerIDEEdge.sweep() },
+      { failure: "Idle compute reconciliation failed", run: opt(app.idleCompute.sweep) },
+      { failure: "Access revocation remains pending", run: () => app.accessRevocation.drain() },
+      { failure: "Editor access refresh failed", run: () => app.developerIDEEdge.sweep() },
       {
         failure: "Project preparation recovery is unavailable",
-        run: async () => (await application.setupReadiness.recover?.()) ?? false,
+        run: opt(app.setupReadiness.recover),
       },
       {
         failure: "Runtime access refresh failed",
-        run: () => runtimeAccess.sweep(),
+        run: () => app.runtimeAccess.sweep(),
         everyMs: 60_000,
       },
       {
         failure: "Desktop VNC access refresh failed",
-        run: async () => (await application.sweepDesktopVnc?.()) ?? false,
+        run: opt(app.sweepDesktopVnc),
         everyMs: 60_000,
       },
       {
         failure: "Voice stream access refresh failed",
-        run: async () => (await application.sweepVoiceStreams?.()) ?? false,
+        run: opt(app.sweepVoiceStreams),
         everyMs: 60_000,
       },
       {
         failure: "Work review is unavailable",
-        run: () => learningWorker.sweep(),
+        run: () => app.learningWorker.sweep(),
         everyMs: 60_000,
       },
       {
         failure: "Review media retention is unavailable",
-        run: () => reviewMedia.sweep(),
+        run: () => app.reviewMedia.sweep(),
         everyMs: 60_000,
       },
       {
         failure: "Attachment cleanup is unavailable",
-        run: () => attachmentStore.sweep(),
+        run: () => app.attachmentStore.sweep(),
         everyMs: 60_000,
       },
       {
         failure: "Worker watchdog check failed",
-        run: () => Promise.resolve(agentController?.sweepWatchdog?.()),
+        run: () => Promise.resolve(app.agentController?.sweepWatchdog?.()),
         everyMs: 2 * 60_000,
       },
     ],
@@ -183,29 +158,27 @@ export function startKabiroLifecycle(
   jobs.lane(
     15 * 60_000,
     [
-      { failure: "Wiki reconciliation failed", run: () => knowledgeController.reconcile() },
-      { failure: "Wiki hook reconciliation failed", run: () => wikiSourceUpdates.repair() },
+      { failure: "Wiki reconciliation failed", run: () => app.knowledgeController.reconcile() },
+      { failure: "Wiki hook reconciliation failed", run: () => app.wikiSourceUpdates.repair() },
       {
         failure: "Environment secret store renewal failed",
-        run: async () => environmentSecrets.renew?.(),
+        run: async () => app.environmentSecrets.renew?.(),
         everyMs: 60 * 60_000,
       },
       {
         failure: "Production trace retention cleanup failed",
-        run: async () => (await monitoringWorker.pruneRetention?.()) ?? false,
+        run: opt(app.monitoringWorker.pruneRetention),
         everyMs: 60 * 60_000,
       },
       {
         failure: "Orphaned S3 blob cleanup failed",
-        run: () => sweepOrphanedBlobs(application.database),
+        run: () => sweepOrphanedBlobs(app.database),
         everyMs: 6 * 60 * 60_000,
       },
       {
         failure: "Usage journal retention cleanup failed",
         run: () =>
-          application.database
-            ? createUsageJournal(application.database).prune()
-            : Promise.resolve(false),
+          app.database ? createUsageJournal(app.database).prune() : Promise.resolve(false),
         everyMs: 6 * 60 * 60_000,
       },
     ],
@@ -221,24 +194,24 @@ export function startKabiroLifecycle(
         // A restart during Pause or Resume leaves that outcome unconfirmed; wait for it first.
         drainNativeOperations(100_000),
         jobs.close(),
-        application.workspaceCommands.close(),
-        application.workspaceFiles.close(),
-        application.workspaceSSHGateway?.close(),
-        application.workspaceSubmission.close(),
-        monitoringWorker.close(),
-        deliveryController.close(),
-        learningWorker.close(),
-        projectAgentController.shutdown(),
-        knowledgeController.close(),
-        application.projectSetup.close?.(),
-        application.setupReadiness.close(),
+        app.workspaceCommands.close(),
+        app.workspaceFiles.close(),
+        app.workspaceSSHGateway?.close(),
+        app.workspaceSubmission.close(),
+        app.monitoringWorker.close(),
+        app.deliveryController.close(),
+        app.learningWorker.close(),
+        app.projectAgentController.shutdown(),
+        app.knowledgeController.close(),
+        app.projectSetup.close?.(),
+        app.setupReadiness.close(),
       ]);
       await Promise.all([
-        idleCompute.close(),
-        application.readInvalidationHub?.close(),
-        application.accessRevocation.close(),
-        application.workspaceSources?.close(),
-        agentController?.shutdown(),
+        app.idleCompute.close(),
+        app.readInvalidationHub?.close(),
+        app.accessRevocation.close(),
+        app.workspaceSources?.close(),
+        app.agentController?.shutdown(),
       ]);
       closePersistentSubstrateBridges();
     })();
@@ -248,12 +221,12 @@ export function startKabiroLifecycle(
 
 const MAX_IDLE_BACKOFF_MS = 60_000;
 
-export type BackgroundJobOptions = {
+type BackgroundJobOptions = {
   /** Upper bound in ms for adaptive idle backoff (defaults to max(delay, 60_000)). */
   readonly maxIdleDelayMs?: number;
 };
 
-export type LaneTask = {
+type LaneTask = {
   readonly failure: string;
   readonly run: () => Promise<unknown>;
   /** Optional minimum interval in ms between runs of this task within the lane. */

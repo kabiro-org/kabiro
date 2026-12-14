@@ -4,7 +4,7 @@ import type { Ticket } from "../../coding/change/contracts";
 import type { PersonalCodingSpace } from "../../coding/workspace/contracts";
 import type { InboxItem } from "../../planning/inbox/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
-import { t } from "../i18n/client";
+import { type TranslationKey, t } from "../i18n/client";
 import { createChangeEffect } from "../realtime/reads";
 import { Button } from "../ui/button";
 import { Icon } from "../ui/icon";
@@ -28,8 +28,7 @@ import {
 export { RunningTasksFooter };
 
 function formatRelativeStamp(iso: string | undefined): string | undefined {
-  if (!iso) return undefined;
-  const parsed = Date.parse(iso);
+  const parsed = iso ? Date.parse(iso) : Number.NaN;
   if (Number.isNaN(parsed)) return undefined;
   const diffSec = Math.max(0, Math.floor((Date.now() - parsed) / 1_000));
   if (diffSec < 60) return t("desktop.relativeNow");
@@ -40,15 +39,22 @@ function formatRelativeStamp(iso: string | undefined): string | undefined {
   return t("desktop.relativeDays", { count: Math.floor(diffHours / 24) });
 }
 
-function cleanPreviewSnippet(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  const cleaned = raw
-    .replace(/\[@([^\]]+)\]\(kabiro-person:[^)]+\)/g, "@$1")
+const cleanPreviewSnippet = (raw: string | undefined): string | undefined =>
+  raw
+    ?.replace(/\[@([^\]]+)\]\(kabiro-person:[^)]+\)/g, "@$1")
     .replace(/[#*_`>~]+/g, "")
     .replace(/\s+/g, " ")
-    .trim();
-  return cleaned || undefined;
-}
+    .trim() || undefined;
+
+const SPACE_META: readonly {
+  space: PersonalCodingSpace;
+  labelKey: TranslationKey;
+  keywordsKey: TranslationKey;
+}[] = [
+  { space: "system", labelKey: "common.system", keywordsKey: "desktop.paletteKeywordsSystem" },
+  { space: "agents", labelKey: "desktop.agents", keywordsKey: "desktop.paletteKeywordsAgents" },
+  { space: "ide", labelKey: "desktop.ide", keywordsKey: "desktop.paletteKeywordsIde" },
+];
 
 function useThreadListModel(
   getDesktop: () => DesktopContext,
@@ -56,6 +62,14 @@ function useThreadListModel(
   getFrozenOrder: () => readonly string[],
 ) {
   const [filterQuery, setFilterQuery] = createSignal("");
+  const normalizedFilter = () => filterQuery().trim().toLowerCase();
+  const matchesFilter = (title: string, ticketID?: string | null, extra?: string) =>
+    matchesSwitcherText(
+      normalizedFilter(),
+      title,
+      ticketID ? ticketReference(ticketID) : undefined,
+      extra,
+    );
 
   const runningBuilds = createMemo(() => {
     const { signals, board } = getDesktop().core;
@@ -64,24 +78,24 @@ function useThreadListModel(
     return signals
       .changes()
       .filter((change) => isRunningProjectChange(change, projectID))
-      .map((change) => ({
-        change,
-        ticket: tickets.find((candidate) => candidate.id === change.ticketId),
-      }));
+      .map((change) => ({ change, ticket: tickets.find((c) => c.id === change.ticketId) }));
   });
 
+  const needsTicketIDs = createMemo(
+    () =>
+      new Set(
+        getDesktop()
+          .derived.needsYouItems()
+          .map((item) => item.ticketId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+  );
+
   const allTicketThreads = createMemo<Ticket[]>(() => {
-    const { board } = getDesktop().core;
-    const { derived } = getDesktop();
     const runningIDs = new Set(runningBuilds().map((entry) => entry.change.ticketId));
-    const needsIDs = new Set(
-      derived
-        .needsYouItems()
-        .map((item) => item.ticketId)
-        .filter((id): id is string => Boolean(id)),
-    );
-    const list = board
-      .ticketList()
+    const needsIDs = needsTicketIDs();
+    const list = getDesktop()
+      .core.board.ticketList()
       .filter(
         (ticket) =>
           !ticket.trashedAt &&
@@ -92,141 +106,83 @@ function useThreadListModel(
           !needsIDs.has(ticket.id),
       );
     const order = getFrozenOrder();
-    if (order.length === 0) return list;
+    if (!order.length) return list;
     const rank = new Map(order.map((id, idx) => [id, idx]));
     return [...list].sort((a, b) => (rank.get(a.id) ?? 999) - (rank.get(b.id) ?? 999));
   });
-
-  const normalizedFilter = () => filterQuery().trim().toLowerCase();
-
-  const matchesFilter = (title: string, ticketID?: string | null, extra?: string) =>
-    matchesSwitcherText(
-      normalizedFilter(),
-      title,
-      ticketID ? ticketReference(ticketID) : undefined,
-      extra,
-    );
 
   const flatCodingThreads = createMemo<FlatCodingThreadEntry[]>(() => {
     const { signals, permissions } = getDesktop().core;
     if (!permissions.canDevelopProject()) return [];
     const target = signals.chatTarget();
-    const activeSpace: PersonalCodingSpace | undefined =
-      target.kind === "coding" ? target.space : undefined;
     const coding = getCodingSessions();
-    const spaces: Array<{
-      space: PersonalCodingSpace;
-      label: string;
-      keywords: string;
-      sessions: ReturnType<CodingSwitcherSessions["sessionsFor"]>;
-    }> = [
-      {
-        space: "system",
-        label: t("common.system"),
-        keywords: `${t("desktop.paletteKeywordsSystem")} coding`,
-        sessions: coding?.sessionsFor("system") ?? [],
-      },
-      {
-        space: "agents",
-        label: t("desktop.agents"),
-        keywords: `${t("desktop.paletteKeywordsAgents")} coding`,
-        sessions: coding?.sessionsFor("agents") ?? [],
-      },
-      {
-        space: "ide",
-        label: t("desktop.ide"),
-        keywords: `${t("desktop.paletteKeywordsIde")} coding`,
-        sessions: coding?.sessionsFor("ide") ?? [],
-      },
-    ];
     return resolveFlatCodingThreads({
-      spaces,
-      activeSpace,
+      spaces: SPACE_META.map(({ space, labelKey, keywordsKey }) => ({
+        space,
+        label: t(labelKey),
+        keywords: `${t(keywordsKey)} coding`,
+        sessions: coding?.sessionsFor(space) ?? [],
+      })),
+      activeSpace: target.kind === "coding" ? target.space : undefined,
       activeSessionId: coding?.activeSessionId(),
       query: normalizedFilter(),
     });
   });
 
-  const activeCodingThreads = createMemo(() =>
-    flatCodingThreads().filter((entry) => entry.state === "working"),
-  );
-  const idleCodingThreads = createMemo(() =>
-    flatCodingThreads().filter((entry) => entry.state !== "working"),
-  );
-
-  const filteredReadyToReview = createMemo(() =>
-    getDesktop()
-      .derived.needsYouItems()
+  const filterInbox = (
+    items: readonly InboxItem[],
+    predicate: (item: InboxItem) => boolean,
+    includeProject = false,
+  ) =>
+    items
       .filter(
         (item) =>
-          item.target === "review" && matchesFilter(item.ticketTitle || item.title, item.ticketId),
+          predicate(item) &&
+          matchesFilter(
+            item.ticketTitle || item.title,
+            item.ticketId,
+            includeProject ? item.projectName : undefined,
+          ),
       )
-      .slice(0, 6),
-  );
-
-  const filteredNeedsYou = createMemo(() =>
-    getDesktop()
-      .derived.needsYouItems()
-      .filter(
-        (item) =>
-          item.target !== "review" && matchesFilter(item.ticketTitle || item.title, item.ticketId),
-      )
-      .slice(0, 6),
-  );
-
-  const filteredOtherProjects = createMemo(() =>
-    getDesktop()
-      .derived.otherProjectsNeedsYouItems()
-      .filter((item) =>
-        matchesFilter(item.ticketTitle || item.title, item.ticketId, item.projectName),
-      )
-      .slice(0, 6),
-  );
-
-  const filteredRunning = createMemo(() => {
-    const shownNeedsIDs = new Set(
-      getDesktop()
-        .derived.needsYouItems()
-        .map((item) => item.ticketId)
-        .filter((id): id is string => Boolean(id)),
-    );
-    return runningBuilds().filter(
-      (entry) =>
-        !shownNeedsIDs.has(entry.change.ticketId) &&
-        matchesFilter(entry.ticket?.title ?? t("desktop.activeBuild"), entry.change.ticketId),
-    );
-  });
-
-  const ticketThreads = createMemo<Ticket[]>(() => {
-    const limit = normalizedFilter() ? 12 : 8;
-    return allTicketThreads()
-      .filter((ticket) => matchesFilter(ticket.title, ticket.id))
-      .slice(0, limit);
-  });
-
-  const showFilter = createMemo(
-    () =>
-      flatCodingThreads().length +
-        getDesktop().derived.allNeedsYouItems().length +
-        runningBuilds().length +
-        allTicketThreads().length >
-      4,
-  );
+      .slice(0, 6);
 
   return {
     filterQuery,
     setFilterQuery,
     normalizedFilter,
     allTicketThreads,
-    flatCodingThreads,
-    activeCodingThreads,
-    idleCodingThreads,
-    filteredReadyToReview,
-    filteredNeedsYou,
-    filteredOtherProjects,
-    filteredRunning,
-    ticketThreads,
-    showFilter,
+    activeCodingThreads: createMemo(() => flatCodingThreads().filter((e) => e.state === "working")),
+    idleCodingThreads: createMemo(() => flatCodingThreads().filter((e) => e.state !== "working")),
+    filteredReadyToReview: createMemo(() =>
+      filterInbox(getDesktop().derived.needsYouItems(), (item) => item.target === "review"),
+    ),
+    filteredNeedsYou: createMemo(() =>
+      filterInbox(getDesktop().derived.needsYouItems(), (item) => item.target !== "review"),
+    ),
+    filteredOtherProjects: createMemo(() =>
+      filterInbox(getDesktop().derived.otherProjectsNeedsYouItems(), () => true, true),
+    ),
+    filteredRunning: createMemo(() => {
+      const shownNeeds = needsTicketIDs();
+      return runningBuilds().filter(
+        (entry) =>
+          !shownNeeds.has(entry.change.ticketId) &&
+          matchesFilter(entry.ticket?.title ?? t("desktop.activeBuild"), entry.change.ticketId),
+      );
+    }),
+    ticketThreads: createMemo<Ticket[]>(() =>
+      allTicketThreads()
+        .filter((ticket) => matchesFilter(ticket.title, ticket.id))
+        .slice(0, normalizedFilter() ? 12 : 8),
+    ),
+    showFilter: createMemo(
+      () =>
+        flatCodingThreads().length +
+          getDesktop().derived.allNeedsYouItems().length +
+          runningBuilds().length +
+          allTicketThreads().length >
+        4,
+    ),
   };
 }
 
@@ -238,20 +194,23 @@ function ThreadFilterInput(props: {
   variant: "menu" | "sidebar";
   ref?: ((element: HTMLInputElement) => void) | undefined;
 }) {
+  const input = (className: string) => (
+    <Input
+      ref={props.ref}
+      type="search"
+      class={className}
+      aria-label={t("desktop.filterThreadsAria")}
+      placeholder={t("desktop.filterThreadsPlaceholder")}
+      value={props.value}
+      onValueChange={props.onValueChange}
+    />
+  );
   return (
     <Show
       when={props.variant === "menu"}
-      fallback={
-        <Input
-          ref={props.ref}
-          type="search"
-          class="w-full h-[30px] min-h-[30px] px-2.5 py-0 border border-line-subtle rounded-pill bg-input text-ink text-xs focus-visible:outline-2 focus-visible:outline-focus focus-visible:-outline-offset-1 focus-visible:border-line-accent"
-          aria-label={t("desktop.filterThreadsAria")}
-          placeholder={t("desktop.filterThreadsPlaceholder")}
-          value={props.value}
-          onValueChange={props.onValueChange}
-        />
-      }
+      fallback={input(
+        "w-full h-[30px] min-h-[30px] px-2.5 py-0 border border-line-subtle rounded-pill bg-input text-ink text-xs focus-visible:outline-2 focus-visible:outline-focus focus-visible:-outline-offset-1 focus-visible:border-line-accent",
+      )}
     >
       <div class="chat-thread-filter -mx-1.5 -mt-1.5 mb-0.5 flex items-center gap-1.5 border-b border-line-subtle px-3 py-1.5">
         <span
@@ -260,27 +219,14 @@ function ThreadFilterInput(props: {
         >
           <Icon name="search" />
         </span>
-        <Input
-          ref={props.ref}
-          type="search"
-          class="h-6 min-h-6 w-full border-0 bg-transparent px-0 py-0 text-xs text-ink shadow-none outline-none placeholder:text-ink-faint focus-visible:outline-none"
-          aria-label={t("desktop.filterThreadsAria")}
-          placeholder={t("desktop.filterThreadsPlaceholder")}
-          value={props.value}
-          onValueChange={props.onValueChange}
-        />
+        {input(
+          "h-6 min-h-6 w-full border-0 bg-transparent px-0 py-0 text-xs text-ink shadow-none outline-none placeholder:text-ink-faint focus-visible:outline-none",
+        )}
       </div>
     </Show>
   );
 }
 
-/**
- * Linear, flat in-panel Thread Switcher (Split View):
- * 1. Orchestrator anchor
- * 2. Active & waiting (ready to review, needs you, running builds & working coding sessions)
- * 3. Threads (Personal Coding sessions + recent Ticket threads)
- * 4. Other projects (only when waiting items exist in another project)
- */
 export function OrchestratorThreadSwitcher(props: {
   desktop: DesktopContext;
   codingSessions?: CodingSwitcherSessions | undefined;
@@ -303,36 +249,11 @@ export function OrchestratorThreadSwitcher(props: {
       if (!isOpen) {
         model.setFilterQuery("");
         setFrozenTicketOrder([]);
-        return;
+      } else {
+        setFrozenTicketOrder(model.allTicketThreads().map((ticket) => ticket.id));
       }
-      setFrozenTicketOrder(model.allTicketThreads().map((ticket) => ticket.id));
     },
   );
-
-  function handleSwitcherKeyDown(event: KeyboardEvent) {
-    const panel = event.currentTarget as HTMLElement;
-    if (event.target instanceof HTMLInputElement && event.key === "Enter") {
-      const first = panel.querySelector<HTMLButtonElement>(".chat-thread-row");
-      if (first && first.getClientRects().length > 0) {
-        event.preventDefault();
-        first.click();
-      }
-      return;
-    }
-    if (
-      event.key === "ArrowUp" &&
-      filterRef?.isConnected &&
-      !(event.target instanceof HTMLInputElement)
-    ) {
-      const first = panel.querySelector<HTMLElement>(".chat-thread-row");
-      if (first && event.target === first) {
-        event.preventDefault();
-        filterRef.focus({ preventScroll: true });
-        return;
-      }
-    }
-    navigatePopoverList(panel, ".chat-thread-row", event, { allowFromInput: true });
-  }
 
   return (
     <Popover open={props.open} onOpenChange={props.onOpenChange}>
@@ -349,19 +270,24 @@ export function OrchestratorThreadSwitcher(props: {
         initialFocus={model.showFilter() ? "input" : ".chat-thread-row"}
         class="chat-thread-switcher glass-menu flex w-[min(340px,calc(100vw-24px))] max-h-[min(65vh,460px)] flex-col gap-0.5 overflow-y-auto shadow-float normal-case tracking-normal [&_.chat-thread-meta>small:empty]:hidden"
         aria-label={t("desktop.threadsAndNotificationsAria")}
-        onKeyDown={handleSwitcherKeyDown}
+        onKeyDown={(event) =>
+          navigatePopoverList(event.currentTarget as HTMLElement, ".chat-thread-row", event, {
+            allowFromInput: true,
+            searchInput: filterRef,
+            selectFirstOnEnter: true,
+          })
+        }
       >
         <Show when={model.showFilter()}>
           <ThreadFilterInput
-            ref={(element) => {
-              filterRef = element;
+            ref={(el) => {
+              filterRef = el;
             }}
             variant="menu"
             value={model.filterQuery()}
             onValueChange={model.setFilterQuery}
           />
         </Show>
-
         <OrchestratorThreadSections
           desktop={props.desktop}
           codingSessions={props.codingSessions}
@@ -374,9 +300,6 @@ export function OrchestratorThreadSwitcher(props: {
   );
 }
 
-/**
- * Persistent Telegram-Desktop left sidebar shown when Chat is expanded full-width.
- */
 export function TelegramThreadsSidebar(props: {
   desktop: DesktopContext;
   codingSessions?: CodingSwitcherSessions | undefined;
@@ -386,7 +309,6 @@ export function TelegramThreadsSidebar(props: {
     () => props.codingSessions,
     () => [],
   );
-
   return (
     <aside
       class="telegram-threads-sidebar flex h-full w-[272px] min-w-[236px] flex-none flex-col border-r border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_32%,transparent)]"
@@ -419,19 +341,16 @@ function inboxKindTag(item: InboxItem): string {
   if (item.id.startsWith("requirement:")) return t("tickets.reviewProposalPill");
   if (item.id.startsWith("design:")) return t("tickets.chapterTechnicalDesign");
   if (item.id.startsWith("turn:")) return t("common.actionNeeded");
-  if (item.target === "conversation") return t("desktop.statusNeedsYourReply");
-  return t("common.actionNeeded");
+  return t(item.target === "conversation" ? "desktop.statusNeedsYourReply" : "common.actionNeeded");
 }
 
 const THREAD_REF_CLASS =
   "chat-thread-ref flex-none font-mono text-[10.5px] font-semibold leading-none text-river-deep";
 
-function ThreadGroup(props: { label: string; labelClass?: string; children: JSX.Element }) {
+function ThreadGroup(props: { label: string; children: JSX.Element }) {
   return (
     <div class="chat-thread-group mt-1 flex flex-col gap-0.5 border-t border-line-subtle/75 pt-1.5 first:mt-0 first:border-t-0 first:pt-0">
-      <div
-        class={`chat-thread-group-label px-2 py-0.5 font-sans text-[11px] font-medium leading-[1.2] ${props.labelClass ?? "text-ink-faint"}`}
-      >
+      <div class="chat-thread-group-label px-2 py-0.5 font-sans text-[11px] font-medium leading-[1.2] text-ink-faint">
         {props.label}
       </div>
       {props.children}
@@ -498,14 +417,11 @@ function ThreadRowButton(props: {
 function CodingSessionRow(props: { entry: FlatCodingThreadEntry; onSelect: () => void }) {
   const stamp = () => formatRelativeStamp(props.entry.updatedAt);
   const subtitle = () => {
-    if (props.entry.state === "working") {
-      return `${props.entry.spaceLabel} · ${t("desktop.sessionStateWorking")}`;
-    }
-    if (props.entry.state === "failed") {
-      return `${props.entry.spaceLabel} · ${t("common.chatActivityFailed")}`;
-    }
-    return props.entry.title !== props.entry.spaceLabel
-      ? `${props.entry.spaceLabel} · ${t("desktop.liveWorkspace")}`
+    const e = props.entry;
+    if (e.state === "working") return `${e.spaceLabel} · ${t("desktop.sessionStateWorking")}`;
+    if (e.state === "failed") return `${e.spaceLabel} · ${t("common.chatActivityFailed")}`;
+    return e.title !== e.spaceLabel
+      ? `${e.spaceLabel} · ${t("desktop.liveWorkspace")}`
       : t("desktop.liveWorkspace");
   };
   return (
@@ -548,19 +464,17 @@ function OrchestratorThreadSections(props: {
   const { spaceActions } = props.desktop.commands;
   const { derived } = props.desktop;
 
-  const target = () => signals.chatTarget();
   const selectTarget = (next: ChatTarget) => {
     void spaceActions.selectChatTarget(next, { openDock: !props.stayInFullChat });
     props.onClose();
   };
-
   const selectCodingEntry = (entry: FlatCodingThreadEntry) => {
     if (entry.sessionId && props.codingSessions) {
       props.codingSessions.onSelectSession(entry.space, entry.sessionId);
       props.onClose();
-      return;
+    } else {
+      selectTarget({ kind: "coding", space: entry.space });
     }
-    selectTarget({ kind: "coding", space: entry.space });
   };
 
   const showOrchestrator = () =>
@@ -570,16 +484,20 @@ function OrchestratorThreadSections(props: {
       board.selectedProject()?.name,
       t("desktop.paletteKeywordsAssistant"),
     );
-
   const activeCount = () =>
     props.model.filteredReadyToReview().length +
     props.model.filteredNeedsYou().length +
     props.model.filteredRunning().length +
     props.model.activeCodingThreads().length;
-
   const hasRecentThreads = () =>
     props.model.idleCodingThreads().length > 0 || props.model.ticketThreads().length > 0;
-
+  const readyTicketIDs = () =>
+    new Set(
+      props.model
+        .filteredReadyToReview()
+        .map((item) => item.ticketId)
+        .filter((id): id is string => Boolean(id)),
+    );
   const hasAnyRows = () =>
     showOrchestrator() ||
     activeCount() > 0 ||
@@ -593,7 +511,7 @@ function OrchestratorThreadSections(props: {
           icon="agent"
           iconClass="text-river-deep"
           rowClass="is-main"
-          active={target().kind === "orchestrator"}
+          active={signals.chatTarget().kind === "orchestrator"}
           title={t("desktop.orchestrator")}
           subtitle={board.selectedProject()?.name}
           onClick={() => selectTarget({ kind: "orchestrator" })}
@@ -624,10 +542,10 @@ function OrchestratorThreadSections(props: {
                     onClick={() => {
                       if (props.stayInFullChat && item().ticketId) {
                         selectTarget({ kind: "ticket", ticketID: item().ticketId ?? "" });
-                        return;
+                      } else {
+                        props.onClose();
+                        void derived.openInboxFromHome(item(), false);
                       }
-                      props.onClose();
-                      void derived.openInboxFromHome(item(), false);
                     }}
                   />
                 </div>
@@ -638,18 +556,19 @@ function OrchestratorThreadSections(props: {
           <For each={props.model.filteredNeedsYou()} keyed={(item) => item.id}>
             {(item) => {
               const title = () => item().ticketTitle || item().title;
-              const preview = () => cleanPreviewSnippet(item().preview);
               return (
                 <div class="chat-thread-item-wrap flex items-center gap-1">
                   <ThreadRowButton
                     rowClass="is-attention"
                     dotClass="is-amber bg-warning"
                     active={Boolean(
-                      item().ticketId && signals.assistantTicketID() === item().ticketId,
+                      item().ticketId &&
+                        signals.assistantTicketID() === item().ticketId &&
+                        !readyTicketIDs().has(item().ticketId ?? ""),
                     )}
                     refCode={item().ticketId ? ticketReference(item().ticketId ?? "") : undefined}
                     title={title()}
-                    subtitle={preview() ?? inboxKindTag(item())}
+                    subtitle={cleanPreviewSnippet(item().preview) ?? inboxKindTag(item())}
                     stamp={formatRelativeStamp(item().createdAt)}
                     onClick={() => {
                       if (
@@ -659,10 +578,10 @@ function OrchestratorThreadSections(props: {
                           item().target === "coding")
                       ) {
                         selectTarget({ kind: "ticket", ticketID: item().ticketId ?? "" });
-                        return;
+                      } else {
+                        props.onClose();
+                        void derived.openInboxFromHome(item(), false);
                       }
-                      props.onClose();
-                      void derived.openInboxFromHome(item(), false);
                     }}
                   />
                   <Show when={!item().needsAction}>
@@ -715,7 +634,6 @@ function OrchestratorThreadSections(props: {
               <CodingSessionRow entry={entry()} onSelect={() => selectCodingEntry(entry())} />
             )}
           </For>
-
           <For each={props.model.ticketThreads()} keyed={(ticket) => ticket.id}>
             {(ticket) => (
               <ThreadRowButton
@@ -748,11 +666,7 @@ function OrchestratorThreadSections(props: {
                   active={false}
                   refCode={item().ticketId ? ticketReference(item().ticketId ?? "") : undefined}
                   title={item().ticketTitle || item().title}
-                  subtitle={
-                    preview()
-                      ? `${item().projectName} · ${preview()}`
-                      : `${item().projectName} · ${inboxKindTag(item())}`
-                  }
+                  subtitle={`${item().projectName} · ${preview() ?? inboxKindTag(item())}`}
                   stamp={formatRelativeStamp(item().createdAt)}
                   onClick={() => {
                     props.onClose();

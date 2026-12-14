@@ -11,10 +11,10 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { AgentTurnState } from "#domain/conversation";
 import { authUser } from "./auth";
 import { ticketConversation } from "./conversations";
 import { change } from "./delivery";
-import type { AgentTurnState } from "./enums";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { runtimeAttempt } from "./runtime";

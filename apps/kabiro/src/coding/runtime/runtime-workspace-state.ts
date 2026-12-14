@@ -1,6 +1,11 @@
 import { t } from "../../app/i18n/client";
 import { type WorkspaceTab, workspaceTabRuntimeURL } from "../../shared/workspace-tabs";
-import type { AppPreview, RuntimeAttempt } from "./contracts";
+import {
+  type AppPreview,
+  isRuntimeAsleepState,
+  isRuntimeStartingState,
+  type RuntimeAttempt,
+} from "./contracts";
 
 export function retryableMainPreview(attempt: RuntimeAttempt | undefined, projectID: string) {
   return Boolean(
@@ -53,31 +58,27 @@ export function runtimeWorkspaceURL(
           preview.state === "ready",
       ));
   if (!active && !attachedURL && !canPrewarmReadyStaging) return undefined;
+  const url = workspaceTabRuntimeURL(tab, true);
   const projection = previews.find(
     (preview) =>
       preview.attemptID === tab.attemptID &&
       preview.projectID === projectID &&
       preview.channel === tab.appChannel,
   );
-  const state = attempt?.state ?? projection?.state;
-  const available =
-    state &&
-    (["ready", "pausing", "paused", "resuming"].includes(state) ||
-      (runtimeReconnecting(attempt) && attachedURL === workspaceTabRuntimeURL(tab, true)));
-  if (available && tab.view === "preview" && tab.appChannel && projection)
-    return workspaceTabRuntimeURL(tab, true);
-  if (!attempt) return undefined;
+  const isAvailable = (state: string | undefined) =>
+    Boolean(
+      state &&
+        (state === "ready" ||
+          isRuntimeAsleepState(state) ||
+          (runtimeReconnecting(attempt) && attachedURL === url)),
+    );
   if (tab.view !== "preview") return undefined;
+  if (tab.appChannel && projection && isAvailable(attempt?.state ?? projection.state)) return url;
+  if (!attempt) return undefined;
   const development = attempt.runtimeKind === "personal" || attempt.runtimeKind === "ticket";
   if (tab.appChannel ? !development || !attempt.workspaceId : attempt.runtimeKind !== "staging")
     return undefined;
-  const url = workspaceTabRuntimeURL(tab, true);
-  const paused = ["pausing", "paused", "resuming"].includes(attempt.state);
-  return attempt.state === "ready" ||
-    paused ||
-    (runtimeReconnecting(attempt) && attachedURL === url)
-    ? url
-    : undefined;
+  return isAvailable(attempt.state) ? url : undefined;
 }
 
 const runtimeStateLabels: Record<string, string> = {
@@ -111,9 +112,6 @@ type PreviewStatusInput = {
 
 type PreviewStatus = { headline: string; detail?: string; cause?: string };
 
-const starting = ["create-intended", "starting"];
-const asleep = ["pausing", "paused", "resuming"];
-
 export const restoreUnknownHeadline = "Couldn't confirm that the paused preview resumed.";
 export const restoreUnknownDetail =
   "We left the paused preview untouched, and your files are safe.";
@@ -146,7 +144,7 @@ function failedPreviewCause(input: PreviewStatusInput, processCause: string | un
   if (processCause) return processCause;
   const { attempt, app } = input;
   if (attempt?.failure) return boundedCause(attempt.failure);
-  if (attempt && starting.includes(attempt.state)) return t("workspace.previewStillStarting");
+  if (isRuntimeStartingState(attempt?.state)) return t("workspace.previewStillStarting");
   if (input.unreachable) return t("workspace.previewNoAnswer", { app: appName(app) });
   return t("workspace.previewRefused");
 }
@@ -183,13 +181,13 @@ function loadingPreviewStatus(
     return {
       headline: t("workspace.runtimeWaitingForWorkspace"),
     };
-  if (attempt && starting.includes(attempt.state))
+  if (isRuntimeStartingState(attempt?.state))
     return {
       headline: t("workspace.previewStartingHeadline"),
       detail: t("workspace.previewStartingDetail"),
     };
   // Opening a paused Workspace resumes it. Its App has not been asked yet.
-  if (attempt && asleep.includes(attempt.state))
+  if (isRuntimeAsleepState(attempt?.state))
     return {
       headline: t("workspace.previewResumingHeadline"),
       detail: t("workspace.previewStartingDetail"),

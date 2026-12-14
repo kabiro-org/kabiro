@@ -116,12 +116,36 @@ func ensureRevisionPresentAs(ctx context.Context, checkout, branch, revision str
 	return nil
 }
 
+func checkoutRevisionAs(ctx context.Context, checkout, branch, revision string, uid, gid int, force bool) error {
+	args := []string{"checkout"}
+	if force {
+		args = append(args, "-f")
+	}
+	if branch != "" {
+		args = append(args, "-B", branch, revision)
+	} else {
+		args = append(args, "--detach", revision)
+	}
+	if _, err := initGitAs(ctx, checkout, uid, gid, args...); err != nil {
+		return errors.New("source revision checkout failed")
+	}
+	return nil
+}
+
+func verifyHeadAs(ctx context.Context, checkout, expectedSHA string, uid, gid int, errMsg string) error {
+	head, err := initGitAs(ctx, checkout, uid, gid, "rev-parse", "HEAD")
+	if err != nil || head != expectedSHA {
+		return errors.New(errMsg)
+	}
+	return nil
+}
+
 // ReconcileForkedCheckout updates an existing prepared checkout inherited from
 // a Substrate SourceTag fork to the new attempt's revision/branch. All Git
 // operations run as development UID/GID 1000 so ZERO chown -R is required,
 // gitignored caches (node_modules, build caches) are preserved, and untracked
 // user files plus source OpenCode session databases are removed.
-func ReconcileForkedCheckout(ctx context.Context, checkout string, input Initialization, verify func(checkoutDir string) error) error {
+func ReconcileForkedCheckout(ctx context.Context, checkout string, input Initialization) error {
 	if err := validateInitialization(ctx, checkout, input, "invalid source fork reconciliation identity"); err != nil {
 		return err
 	}
@@ -145,12 +169,8 @@ func ReconcileForkedCheckout(ctx context.Context, checkout string, input Initial
 	if err := ensureRevisionPresentAs(ctx, checkout, input.Branch, input.Revision, uid, gid); err != nil {
 		return err
 	}
-	checkoutArgs := []string{"checkout", "-f", "--detach", input.Revision}
-	if input.Branch != "" {
-		checkoutArgs = []string{"checkout", "-f", "-B", input.Branch, input.Revision}
-	}
-	if _, err := initGitAs(ctx, checkout, uid, gid, checkoutArgs...); err != nil {
-		return errors.New("source revision checkout failed")
+	if err := checkoutRevisionAs(ctx, checkout, input.Branch, input.Revision, uid, gid, true); err != nil {
+		return err
 	}
 	// Remove untracked files/directories without -x so .gitignore'd dependency
 	// and build caches (e.g. node_modules) stay warm across forks.
@@ -177,16 +197,7 @@ func ReconcileForkedCheckout(ctx context.Context, checkout string, input Initial
 	if _, err := initGitAs(ctx, checkout, uid, gid, "remote", "set-url", "origin", input.OriginURL); err != nil {
 		return errors.New("source origin configuration failed")
 	}
-	head, err := initGitAs(ctx, checkout, uid, gid, "rev-parse", "HEAD")
-	if err != nil || head != input.Revision {
-		return errors.New("prepared source revision differs")
-	}
-	if verify != nil {
-		if err := verify(checkout); err != nil {
-			return err
-		}
-	}
-	return nil
+	return verifyHeadAs(ctx, checkout, input.Revision, uid, gid, "prepared source revision differs")
 }
 
 // UpdateCheckout performs a fast warm in-place detached update of an existing
@@ -231,17 +242,16 @@ func UpdateCheckout(ctx context.Context, checkout, expectedSHA, repositoryURL st
 	if err := ensureRevisionPresentAs(ctx, checkout, "", expectedSHA, uid, gid); err != nil {
 		return "", err
 	}
-	if _, err := initGitAs(ctx, checkout, uid, gid, "checkout", "-f", "--detach", expectedSHA); err != nil {
-		return "", errors.New("source revision checkout failed")
+	if err := checkoutRevisionAs(ctx, checkout, "", expectedSHA, uid, gid, true); err != nil {
+		return "", err
 	}
 	if previousOrigin != "" {
 		if _, err := initGitAs(ctx, checkout, uid, gid, "remote", "set-url", "origin", previousOrigin); err != nil {
 			return "", errors.New("source origin configuration failed")
 		}
 	}
-	head, err := initGitAs(ctx, checkout, uid, gid, "rev-parse", "HEAD")
-	if err != nil || head != expectedSHA {
-		return "", errors.New("updated source revision differs")
+	if err := verifyHeadAs(ctx, checkout, expectedSHA, uid, gid, "updated source revision differs"); err != nil {
+		return "", err
 	}
 	return ComputeLockfileHash(checkout)
 }

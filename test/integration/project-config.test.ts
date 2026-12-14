@@ -11,25 +11,17 @@ import { createPlanningService } from "../../apps/kabiro/src/planning/board/serv
 import { createProjectService } from "../../apps/kabiro/src/planning/projects/service";
 import {
   seedProjectGraph,
+  type TestDb,
+  uid,
   withMockHttpServer,
   withOwnedResource,
+  withTestDb,
 } from "../fixtures/integration-helpers";
-import { kabiroProcess } from "../fixtures/kabiro-process";
 import { monitoringFixture } from "../fixtures/monitoring";
 import { fixtureValue } from "../fixtures/value";
 
-const uid = () => crypto.randomUUID();
-type Db = ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
-
-const withDb = <T>(run: (db: Db) => Promise<T>, maxConnections?: number) =>
-  withOwnedResource(kabiroProcess, async (host) => {
-    const database = host.connect(maxConnections);
-    try {
-      return await run(database);
-    } finally {
-      await database.client.end();
-    }
-  });
+const withDb = <T>(run: (db: TestDb) => Promise<T>, maxConnections?: number) =>
+  withTestDb((db) => run(db), maxConnections !== undefined ? { maxConnections } : undefined);
 
 describe("project environment", () => {
   test(
@@ -121,7 +113,6 @@ describe("project environment", () => {
           "winner secret",
         );
         expect(winner.bundle.variables[0]?.value).toBe("secret-runtime-value");
-        expect(winner.fingerprint).toMatch(/^[0-9a-f]{64}$/);
 
         const [blocked, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
         const delayed = createEnvironmentController(

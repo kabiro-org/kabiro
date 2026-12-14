@@ -378,22 +378,23 @@ async function collectSetupEvidence(
     .select({ setupState: project.setupState })
     .from(project)
     .where(eq(project.id, operation.projectId));
-  const raw = projectRow?.setupState?.["inspections"];
-  const found = Array.isArray(raw)
-    ? (raw as Array<Record<string, unknown>>).find(
-        (e) =>
-          e["id"] === inspectionId && e["state"] !== "inspecting" && e["state"] !== "confirming",
-      )
-    : undefined;
+  const candidate = projectRow?.setupState?.inspection;
+  const found =
+    candidate &&
+    candidate.id === inspectionId &&
+    candidate.state !== "inspecting" &&
+    candidate.state !== "confirming"
+      ? candidate
+      : undefined;
   if (!found) return null;
   collector.add(
     `setup:${inspectionId}:outcome`,
     "outcome",
     {
-      state: asStr(found["state"]),
-      source: asStr(found["sourceCommit"]),
-      output: found["output"] ?? null,
-      failure: asOptStr(found["failure"]),
+      state: asStr(found.state),
+      source: asStr(found.sourceCommit),
+      output: found.output ?? null,
+      failure: asOptStr(found.failure),
     },
     8_000,
   );
@@ -410,29 +411,29 @@ async function learningSnapshot(database: LearningDatabase, operation: SourceOpe
   const db = drizzleTransaction(database.client);
   const collector = createEvidenceCollector();
   const source = parseEvidenceSource(operation.id);
-  let metadata: SnapshotMetadata | null;
-  if (source.kind === "turn")
-    metadata = await collectTurnEvidence(db, operation, source.id, collector);
-  else if (source.kind === "monitoring")
-    metadata = await collectMonitoringEvidence(db, operation, source.id, collector);
-  else if (source.kind === "wiki")
-    metadata = await collectWikiEvidence(db, operation, source.id, collector);
-  else if (source.kind === "setup")
-    metadata = await collectSetupEvidence(db, operation, source.id, collector);
-  else {
-    collector.add(
-      `${source.rawId}:missing`,
-      "configuration",
-      "No supported retained work-evidence adapter is available.",
-    );
-    metadata = {
-      ownerId: operation.userId,
-      developerOnly: false,
-      activity: operation.purpose,
-      outcome: operation.outcome,
-      settledAt: operation.settledAt,
-    };
-  }
+  const collectors = {
+    turn: collectTurnEvidence,
+    monitoring: collectMonitoringEvidence,
+    wiki: collectWikiEvidence,
+    setup: collectSetupEvidence,
+  } as const;
+  const metadata =
+    source.kind === "unknown"
+      ? (() => {
+          collector.add(
+            `${source.rawId}:missing`,
+            "configuration",
+            "No supported retained work-evidence adapter is available.",
+          );
+          return {
+            ownerId: operation.userId,
+            developerOnly: false,
+            activity: operation.purpose,
+            outcome: operation.outcome,
+            settledAt: operation.settledAt,
+          };
+        })()
+      : await collectors[source.kind](db, operation, source.id, collector);
   return metadata ? collector.finalize(operation, metadata) : null;
 }
 

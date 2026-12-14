@@ -746,29 +746,14 @@ describe("follow-agent, session archive, lease renewal & usage", () => {
       },
     ],
     [
-      "native confirmed session",
+      "non-string fields and unconfirmed flags ignored",
       {
-        opencode_session_id: "ses_1",
-        runtime_attempt_id: "att_1",
-        active_turn_id: "turn_1",
-        native_session_confirmed_at: "2026-01-01T00:00:00Z",
+        opencodeSessionID: 42,
+        runtimeAttemptID: "att_2",
+        activeTurnID: null,
+        confirmed: "yes",
       },
-      {
-        opencodeSessionID: "ses_1",
-        runtimeAttemptID: "att_1",
-        activeTurnID: "turn_1",
-        confirmed: true,
-      },
-    ],
-    [
-      "implementation confirmed session with non-string fields ignored",
-      {
-        opencode_session_id: 42,
-        runtime_attempt_id: "att_2",
-        active_turn_id: null,
-        implementation_session_confirmed_at: "2026-01-01T00:00:00Z",
-      },
-      { opencodeSessionID: null, runtimeAttemptID: "att_2", activeTurnID: null, confirmed: true },
+      { opencodeSessionID: null, runtimeAttemptID: "att_2", activeTurnID: null, confirmed: false },
     ],
   ] as const)("parseArchivedSessionFields: %s", (_label, raw, expected) => {
     expect(parseArchivedSessionFields(raw)).toEqual(expected);

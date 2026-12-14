@@ -47,7 +47,7 @@ export function SettingsDialog(props: {
               </Show>
             </div>
             <DialogClose
-              class="bare-icon settings-dialog-close grid size-[var(--window-control-size)]! min-h-0 min-w-0 flex-none place-items-center rounded-full border-0 bg-transparent p-0 text-ink-muted shadow-none transition-[background-color,color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-code hover:not-disabled:text-ink pointer-coarse:size-[var(--touch-target)]! [&_svg]:size-[var(--window-control-icon-size)]! [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round] [&_svg]:[stroke-width:1.75]"
+              class="bare-icon settings-dialog-close grid size-[var(--window-control-size)]! min-h-0 min-w-0 flex-none place-items-center rounded-full border-0 bg-transparent p-0 text-ink-muted shadow-none transition-[background-color,color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-code hover:not-disabled:text-ink pointer-coarse:size-[var(--touch-target)]! [&_svg]:size-[var(--window-control-icon-size)]!"
               aria-label={t("common.closeNamed", { name: props.title })}
               title={t("common.closeNamed", { name: props.title })}
               disabled={props.closeDisabled}

@@ -252,8 +252,6 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   openTicketChat: "Ticket-Chat öffnen",
   copyRef: "{{ ref }} kopieren",
   copyLink: "Link kopieren",
-  copyLinkError:
-    "Link konnte nicht kopiert werden. Kopiere die URL direkt aus der Adresszeile deines Browsers.",
   ticketActionsAria: "Aktionen für {{ ref }}",
   viewingHistory: "Historie aktiv",
   returnToActiveWork: "Zurück zur aktiven Arbeit",
@@ -699,6 +697,18 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   provisionalMessageAria: "Nachricht wird gesendet",
 
   // Guided Studio & Personal Coding
+  spendingBlockedPersonal: "Persönliches Monatslimit erreicht ({{ used }} / {{ cap }}).",
+  spendingBlockedProjectMember:
+    "Dein Monatslimit in diesem Projekt ist erreicht ({{ used }} / {{ cap }}).",
+  spendingBlockedProject: "Das Monatslimit dieses Projekts ist erreicht.",
+  spendingBlockedInstallation:
+    "Das Monatslimit der Installation ist erreicht. Wende dich an einen System-Manager.",
+  spendingWarningPersonal: "Persönliches Monatslimit fast erreicht ({{ used }} / {{ cap }}).",
+  spendingWarningProjectMember:
+    "Dein Projekt-Monatslimit ist fast erreicht ({{ used }} / {{ cap }}).",
+  spendingWarningProject: "Das Monatslimit dieses Projekts ist fast erreicht.",
+  spendingWarningInstallation: "Das Monatslimit der Installation ist fast erreicht.",
+  spendingViewLimits: "Nutzung & Limits",
   studioSessionBuilding: "Wird gebaut… · Ansehen",
   studioSessionNeedsInput: "Eingabe nötig · Ansehen",
   studioSessionInReview: "Im Review · Ticket öffnen →",

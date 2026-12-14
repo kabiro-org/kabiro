@@ -1,8 +1,8 @@
-import { createEffect, createMemo, createSignal, For, lazy, Show, untrack } from "solid-js";
-import { t } from "../../app/i18n/client";
+import { createMemo, createSignal, For, lazy, Show, untrack } from "solid-js";
+import { type TranslationKey, t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import { PaneBoundary } from "../../app/ui/feedback";
-import { Icon } from "../../app/ui/icon";
+import { Icon, type IconName } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
@@ -41,6 +41,13 @@ type FrameState =
     }
   | { kind: "loaded"; appStatus?: number | undefined; reloadGeneration: number }
   | { kind: "failed"; retryable: boolean; documentFailed: boolean; reloadGeneration: number };
+
+type VncCapturePayload = {
+  id: string;
+  frame: Blob;
+  context: { source: "preview"; attemptId: string; representation: "original" };
+  page: string;
+};
 
 export function shouldKeepCalmColdBootLoading(input: {
   hasLoadedOnce: boolean;
@@ -83,12 +90,6 @@ export function shouldInstantReloadOnAppReady(input: {
   if (input.frameKind === "loaded" && input.hasLoadedOnce) return false;
   return !input.hasLoadedOnce || input.retryable || input.frameKind === "failed";
 }
-type VncCapturePayload = {
-  id: string;
-  frame: Blob;
-  context: { source: "preview"; attemptId: string; representation: "original" };
-  page: string;
-};
 
 const VIEWPORT_FRAME_CLASS: Record<PreviewViewport, string> = {
   desktop: "w-full flex-1",
@@ -103,73 +104,43 @@ const VNC_STATUS_DOT: Record<VncConnectionState, string> = {
   failed: "bg-ink-faint",
 };
 
-const VNC_STATUS_KEY = {
+const VNC_STATUS_KEY: Record<VncConnectionState, TranslationKey> = {
   connected: "workspace.vncInteractiveConnected",
   connecting: "workspace.vncConnecting",
   disconnected: "workspace.vncDisconnected",
   failed: "workspace.vncDisconnected",
-} as const satisfies Record<VncConnectionState, Parameters<typeof t>[0]>;
+};
 
-const VIEWPORT_OPTIONS = [
+const VIEWPORT_OPTIONS: readonly {
+  readonly id: PreviewViewport;
+  readonly icon: IconName;
+  readonly aria: TranslationKey;
+  readonly title: TranslationKey;
+}[] = [
   {
-    id: "desktop" as const,
-    aria: "workspace.runtimeViewportDesktopAria" as const,
-    title: "workspace.runtimeViewportDesktopTitle" as const,
+    id: "desktop",
+    icon: "monitor",
+    aria: "workspace.runtimeViewportDesktopAria",
+    title: "workspace.runtimeViewportDesktopTitle",
   },
   {
-    id: "tablet" as const,
-    aria: "workspace.runtimeViewportTabletAria" as const,
-    title: "workspace.runtimeViewportTabletTitle" as const,
+    id: "tablet",
+    icon: "tablet",
+    aria: "workspace.runtimeViewportTabletAria",
+    title: "workspace.runtimeViewportTabletTitle",
   },
   {
-    id: "mobile" as const,
-    aria: "workspace.runtimeViewportMobileAria" as const,
-    title: "workspace.runtimeViewportMobileTitle" as const,
+    id: "mobile",
+    icon: "smartphone",
+    aria: "workspace.runtimeViewportMobileAria",
+    title: "workspace.runtimeViewportMobileTitle",
   },
 ];
 
-function ChevronIcon(props: { d: string }) {
-  return (
-    <svg
-      viewBox="0 0 16 16"
-      class="size-3.5"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.6"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-    >
-      <path d={props.d} />
-    </svg>
-  );
-}
-
-function ViewportIcon(props: { id: PreviewViewport }) {
-  return (
-    <svg
-      viewBox="0 0 16 16"
-      class="size-3.5"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.4"
-      aria-hidden="true"
-    >
-      <Show when={props.id === "desktop"}>
-        <rect x="2" y="2.5" width="12" height="8.5" rx="1.2" />
-        <path d="M5.5 13.5h5M8 11v2.5" stroke-linecap="round" />
-      </Show>
-      <Show when={props.id === "tablet"}>
-        <rect x="3.2" y="2" width="9.6" height="12" rx="1.4" />
-        <circle cx="8" cy="11.8" r="0.6" fill="currentColor" stroke="none" />
-      </Show>
-      <Show when={props.id === "mobile"}>
-        <rect x="4.5" y="1.8" width="7" height="12.4" rx="1.4" />
-        <path d="M7.2 12h1.6" stroke-linecap="round" />
-      </Show>
-    </svg>
-  );
-}
+const NAV_BTN_CLASS =
+  "bare-icon inline-grid size-6 place-items-center rounded-xs border-0 bg-transparent p-0 text-ink-muted hover:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] hover:text-ink [&_svg]:size-3.5";
+const TOOLBAR_PILL_BASE =
+  "inline-flex h-6 min-h-0 flex-none items-center gap-1 rounded-pill border border-line-subtle px-2 py-0 text-[11px] font-medium transition-colors cursor-pointer";
 
 function RuntimeFrameStatusOverlay(props: {
   frameState: FrameState;
@@ -186,13 +157,14 @@ function RuntimeFrameStatusOverlay(props: {
   onViewLogsInIDE?: ((process?: string) => void) | undefined;
 }) {
   const isDelayed = () => props.frameState.kind === "loading" && props.frameState.delayed;
+  const isFailed = () => props.frameState.kind === "failed";
   const isRetryable = () => props.frameState.kind === "failed" && props.frameState.retryable;
   const status = () =>
     previewStatus({
       attempt: props.attempt,
       app: props.app,
       waited: isDelayed() ? Math.max(props.waited, 30_000) : Math.min(props.waited, 29_999),
-      phase: props.frameState.kind === "failed" ? "failed" : "loading",
+      phase: isFailed() ? "failed" : "loading",
       unreachable: isRetryable(),
     });
 
@@ -233,30 +205,26 @@ function RuntimeFrameStatusOverlay(props: {
         >
           <Show when={!props.reconnecting} fallback={<p>{t("workspace.runtimeReconnecting")}</p>}>
             <p>
-              {props.frameState.kind === "failed" &&
-              isRetryable() &&
-              !appProcessCause(props.app?.process)
+              {isRetryable() && !appProcessCause(props.app?.process)
                 ? t("workspace.runtimePreviewUnreachable")
                 : status().headline}
             </p>
             <Show when={status().cause}>{(cause) => <p role="note">{cause()}</p>}</Show>
-            <Show
-              when={props.frameState.kind === "failed" || isDelayed() ? status().detail : undefined}
-            >
+            <Show when={isFailed() || isDelayed() ? status().detail : undefined}>
               {(detail) => <p>{detail()}</p>}
             </Show>
             <Show when={props.waited >= 5_000}>
               <p aria-live="off">
-                {props.frameState.kind === "failed"
-                  ? t("workspace.runtimeTryingFor", { elapsed: waitLabel(props.waited) })
-                  : t("workspace.runtimeWaitingFor", { elapsed: waitLabel(props.waited) })}
+                {t(isFailed() ? "workspace.runtimeTryingFor" : "workspace.runtimeWaitingFor", {
+                  elapsed: waitLabel(props.waited),
+                })}
               </p>
             </Show>
           </Show>
           <Show
             when={
               !props.reconnecting &&
-              (props.frameState.kind === "failed" || isDelayed()) &&
+              (isFailed() || isDelayed()) &&
               (!props.restoreUnknown || props.onViewLogsInIDE)
             }
           >
@@ -264,7 +232,7 @@ function RuntimeFrameStatusOverlay(props: {
               <Show when={!props.restoreUnknown}>
                 <button
                   type="button"
-                  class={props.frameState.kind === "failed" ? "primary-button" : "quiet-button"}
+                  class={isFailed() ? "primary-button" : "quiet-button"}
                   onClick={props.onReload}
                 >
                   {t("workspace.runtimeReloadView")}
@@ -316,6 +284,7 @@ export function AttachedRuntimeFrame(props: {
   const [vncAttempt, setVncAttempt] = createSignal(0);
   const [vncCapture, setVncCapture] = createSignal<VncCapturePayload | undefined>(undefined);
   const [vncError, setVncError] = createSignal("");
+  const [hasLoadedOnce, setHasLoadedOnce] = createSignal(false);
 
   let attached = false;
   const frameRetries = createAutoRetry([1_000, 2_000, 4_000, 8_000, 10_000]);
@@ -328,7 +297,6 @@ export function AttachedRuntimeFrame(props: {
       : "",
   );
   const desktopAttemptID = () => (previewSurface() === "desktop" ? props.attemptID : undefined);
-
   const isRetryable = () => {
     const current = frameState();
     return (
@@ -355,7 +323,13 @@ export function AttachedRuntimeFrame(props: {
     processState() === "failed" || processState() === "stopped" || startingProcess();
   const restoreUnknown = () =>
     props.attempt?.state === "resuming" && Boolean(props.attempt?.failure);
-  const [hasLoadedOnce, setHasLoadedOnce] = createSignal(false);
+  const isBrowserLoading = () =>
+    previewSurface() === "browser" &&
+    (frameState().kind === "loading" || Boolean(props.reconnecting));
+  const frameInert = () =>
+    frameState().kind === "failed" ||
+    (!hasLoadedOnce() && frameState().kind !== "loaded") ||
+    Boolean(props.reconnecting);
   const overlayActive = () =>
     previewSurface() === "browser" &&
     (Boolean(props.reconnecting) ||
@@ -384,20 +358,20 @@ export function AttachedRuntimeFrame(props: {
         process: props.app?.process,
       })
     ) {
-      setFrameState((previous) => ({
+      setFrameState((prev) => ({
         kind: "loading",
-        delayed: previous.kind === "loading" ? previous.delayed : false,
-        reloadGeneration: previous.reloadGeneration,
-        coldBootRetry: (previous.kind === "loading" ? (previous.coldBootRetry ?? 0) : 0) + 1,
+        delayed: prev.kind === "loading" ? prev.delayed : false,
+        reloadGeneration: prev.reloadGeneration,
+        coldBootRetry: (prev.kind === "loading" ? (prev.coldBootRetry ?? 0) : 0) + 1,
         documentFailed: true,
       }));
       return;
     }
-    setFrameState((previous) => ({
+    setFrameState((prev) => ({
       kind: "failed",
       retryable,
       documentFailed: true,
-      reloadGeneration: previous.reloadGeneration,
+      reloadGeneration: prev.reloadGeneration,
     }));
   }
 
@@ -408,10 +382,10 @@ export function AttachedRuntimeFrame(props: {
       attached = false;
       frameRetries.reset();
     }
-    setFrameState((previous) => ({
+    setFrameState((prev) => ({
       kind: "loading",
       delayed: false,
-      reloadGeneration: resetBackoff ? previous.reloadGeneration + 1 : previous.reloadGeneration,
+      reloadGeneration: resetBackoff ? prev.reloadGeneration + 1 : prev.reloadGeneration,
     }));
     frame.src = props.url;
   }
@@ -438,11 +412,7 @@ export function AttachedRuntimeFrame(props: {
       return;
     }
     const current = frameState();
-    if (
-      (current.kind === "failed" && current.documentFailed) ||
-      (current.kind === "loading" && current.documentFailed)
-    )
-      return;
+    if ((current.kind === "failed" || current.kind === "loading") && current.documentFailed) return;
     setHasLoadedOnce(true);
     setFrameState({
       kind: "loaded",
@@ -452,7 +422,7 @@ export function AttachedRuntimeFrame(props: {
     notifyUse();
   }
 
-  createEffect(activePreviewID, notifyUse);
+  createChangeEffect(activePreviewID, notifyUse);
   createChangeEffect(
     () => props.url,
     () => {
@@ -462,15 +432,15 @@ export function AttachedRuntimeFrame(props: {
       setRoutePath("/");
       setDraftPath("/");
       setEditingRoute(false);
-      setFrameState((previous) => ({
+      setFrameState((prev) => ({
         kind: "loading",
         delayed: false,
-        reloadGeneration: previous.reloadGeneration,
+        reloadGeneration: prev.reloadGeneration,
       }));
     },
     { defer: true },
   );
-  createEffect(
+  createChangeEffect(
     () => {
       const current = frameState();
       return current.kind === "loading" && !current.delayed
@@ -481,24 +451,21 @@ export function AttachedRuntimeFrame(props: {
       if (!waitingKey) return;
       const timer = setTimeout(
         () =>
-          setFrameState((previous) =>
-            previous.kind === "loading" ? { ...previous, delayed: true } : previous,
-          ),
+          setFrameState((prev) => (prev.kind === "loading" ? { ...prev, delayed: true } : prev)),
         35_000,
       );
       return () => clearTimeout(timer);
     },
   );
-  const appReady = () =>
-    isPreviewAppReady({
-      app: props.app,
-      attempt: props.attempt,
-      appChannel: props.appChannel,
-    });
   createChangeEffect(
     () => ({
       url: props.url,
-      ready: appReady(),
+      ready: isPreviewAppReady({
+        app: props.app,
+        attempt: props.attempt,
+        appChannel: props.appChannel,
+      }),
+      attemptState: props.attempt?.state,
       active: props.active !== false,
       reconnecting: Boolean(props.reconnecting),
     }),
@@ -507,31 +474,21 @@ export function AttachedRuntimeFrame(props: {
         previous?.url === current.url
           ? previous.ready && previous.active && !previous.reconnecting
           : undefined;
-      if (
-        shouldInstantReloadOnAppReady({
-          ready: current.ready,
-          previouslyReady,
-          active: current.active,
-          reconnecting: current.reconnecting,
-          hasLoadedOnce: untrack(hasLoadedOnce),
-          frameKind: untrack(frameState).kind,
-          retryable: untrack(isRetryable),
-        })
-      ) {
-        frameRetries.reset();
-        reload(false);
-      }
-    },
-  );
-  createEffect(
-    () => props.attempt?.state,
-    (attemptState, previousState) => {
-      if (
-        previousState !== "ready" &&
-        attemptState === "ready" &&
-        props.active !== false &&
-        untrack(isRetryable)
-      ) {
+      const appBecameReady = shouldInstantReloadOnAppReady({
+        ready: current.ready,
+        previouslyReady,
+        active: current.active,
+        reconnecting: current.reconnecting,
+        hasLoadedOnce: untrack(hasLoadedOnce),
+        frameKind: untrack(frameState).kind,
+        retryable: untrack(isRetryable),
+      });
+      const attemptBecameReady =
+        previous?.attemptState !== "ready" &&
+        current.attemptState === "ready" &&
+        current.active &&
+        untrack(isRetryable);
+      if (appBecameReady || attemptBecameReady) {
         frameRetries.reset();
         reload(false);
       }
@@ -575,10 +532,10 @@ export function AttachedRuntimeFrame(props: {
         }
         attached = true;
         setHasLoadedOnce(true);
-        setFrameState((previous) => ({
+        setFrameState((prev) => ({
           kind: "loaded",
           appStatus: parsed.status,
-          reloadGeneration: previous.reloadGeneration,
+          reloadGeneration: prev.reloadGeneration,
         }));
         notifyUse();
       };
@@ -586,7 +543,7 @@ export function AttachedRuntimeFrame(props: {
       return () => window.removeEventListener("message", onMessage);
     },
   );
-  createEffect(overlayActive, (active) => {
+  createChangeEffect(overlayActive, (active) => {
     if (active) {
       setOverlayMounted(true);
       return;
@@ -607,8 +564,15 @@ export function AttachedRuntimeFrame(props: {
     setVncError("");
     setPreviewSurface(surface);
   };
-  const navBtnClass =
-    "bare-icon inline-grid size-6 place-items-center rounded-xs border-0 bg-transparent p-0 text-ink-muted hover:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] hover:text-ink";
+  const navActions: readonly { icon: IconName; label: TranslationKey; onClick: () => void }[] = [
+    { icon: "chevron-left", label: "common.back", onClick: () => navigateFrame("back") },
+    {
+      icon: "chevron-right",
+      label: "workspace.runtimeForward",
+      onClick: () => navigateFrame("forward"),
+    },
+    { icon: "refresh", label: "workspace.runtimeReloadPreview", onClick: () => reload() },
+  ];
 
   return (
     <div class="runtime-preview-shell flex flex-1 min-w-0 min-h-0 flex-col">
@@ -622,33 +586,19 @@ export function AttachedRuntimeFrame(props: {
           fallback={
             <>
               <div class="flex flex-none items-center gap-0.5">
-                <button
-                  type="button"
-                  class={navBtnClass}
-                  aria-label={t("common.back")}
-                  title={t("common.back")}
-                  onClick={() => navigateFrame("back")}
-                >
-                  <ChevronIcon d="M10 3.5 5.5 8 10 12.5" />
-                </button>
-                <button
-                  type="button"
-                  class={navBtnClass}
-                  aria-label={t("workspace.runtimeForward")}
-                  title={t("workspace.runtimeForward")}
-                  onClick={() => navigateFrame("forward")}
-                >
-                  <ChevronIcon d="M6 3.5 10.5 8 6 12.5" />
-                </button>
-                <button
-                  type="button"
-                  class={`${navBtnClass} [&_svg]:size-3.5`}
-                  aria-label={t("workspace.runtimeReloadPreview")}
-                  title={t("workspace.runtimeReloadPreview")}
-                  onClick={() => reload()}
-                >
-                  <Icon name="refresh" />
-                </button>
+                <For each={navActions}>
+                  {(action) => (
+                    <button
+                      type="button"
+                      class={NAV_BTN_CLASS}
+                      aria-label={t(action.label)}
+                      title={t(action.label)}
+                      onClick={action.onClick}
+                    >
+                      <Icon name={action.icon} />
+                    </button>
+                  )}
+                </For>
               </div>
               <form class="flex min-w-0 flex-1 items-center" onSubmit={submitRoute}>
                 <Input
@@ -673,9 +623,9 @@ export function AttachedRuntimeFrame(props: {
               <Show when={unhealthyProcess() && props.onViewLogsInIDE}>
                 <button
                   type="button"
-                  class={`inline-flex h-6 min-h-0 flex-none items-center gap-1.5 rounded-pill border px-2 py-0 text-[11px] font-medium hover:opacity-90 ${
+                  class={`${TOOLBAR_PILL_BASE} gap-1.5 hover:opacity-90 ${
                     startingProcess()
-                      ? "border-line-subtle bg-chrome text-ink-muted hover:text-ink"
+                      ? "bg-chrome text-ink-muted hover:text-ink"
                       : "border-line-danger bg-danger-soft text-danger"
                   }`}
                   onClick={() => props.onViewLogsInIDE?.(props.appChannel ?? "app")}
@@ -686,9 +636,11 @@ export function AttachedRuntimeFrame(props: {
                     aria-hidden="true"
                   />
                   <span>
-                    {startingProcess()
-                      ? t("workspace.runtimeStartingShort")
-                      : t("workspace.runtimeLogsShort")}
+                    {t(
+                      startingProcess()
+                        ? "workspace.runtimeStartingShort"
+                        : "workspace.runtimeLogsShort",
+                    )}
                   </span>
                 </button>
               </Show>
@@ -700,7 +652,7 @@ export function AttachedRuntimeFrame(props: {
                   {(option) => (
                     <button
                       type="button"
-                      class={`inline-grid size-[22px] min-h-0 place-items-center rounded-pill border-0 p-0 transition-colors ${
+                      class={`inline-grid size-[22px] min-h-0 place-items-center rounded-pill border-0 p-0 transition-colors [&_svg]:size-3.5 ${
                         viewport() === option.id
                           ? "bg-segment-active text-ink shadow-segment-active"
                           : "bg-transparent text-ink-muted hover:text-ink"
@@ -710,7 +662,7 @@ export function AttachedRuntimeFrame(props: {
                       title={t(option.title)}
                       onClick={() => setViewport(option.id)}
                     >
-                      <ViewportIcon id={option.id} />
+                      <Icon name={option.icon} />
                     </button>
                   )}
                 </For>
@@ -718,7 +670,7 @@ export function AttachedRuntimeFrame(props: {
               <Show when={props.attemptID}>
                 <button
                   type="button"
-                  class="inline-flex h-6 min-h-0 flex-none items-center gap-1 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_40%,transparent)] px-2 py-0 text-[11px] font-medium text-ink-muted hover:text-ink transition-colors cursor-pointer"
+                  class={`${TOOLBAR_PILL_BASE} bg-[color-mix(in_srgb,var(--material-chrome)_40%,transparent)] text-ink-muted hover:text-ink`}
                   title={t("workspace.runtimeRemoteDesktopTitle")}
                   onClick={() => switchSurface("desktop")}
                 >
@@ -730,7 +682,7 @@ export function AttachedRuntimeFrame(props: {
         >
           <button
             type="button"
-            class="inline-flex h-6 min-h-0 flex-none items-center gap-1 rounded-pill border border-line-subtle bg-card px-2 py-0 text-[11px] font-medium text-ink hover:border-line-strong transition-colors cursor-pointer"
+            class={`${TOOLBAR_PILL_BASE} bg-card text-ink hover:border-line-strong`}
             title={t("workspace.runtimeRemoteDesktopTitle")}
             onClick={() => switchSurface("browser")}
           >
@@ -747,7 +699,7 @@ export function AttachedRuntimeFrame(props: {
             <Show when={props.review}>
               <button
                 type="button"
-                class="inline-flex h-6 min-h-0 items-center gap-1 px-2 py-0 rounded-pill border border-line-subtle bg-transparent text-[11px] font-medium text-ink-muted hover:text-ink disabled:opacity-40 cursor-pointer [&>svg]:size-3 [&>svg]:fill-none [&>svg]:stroke-current [&>svg]:[stroke-width:1.6]"
+                class={`${TOOLBAR_PILL_BASE} bg-transparent text-ink-muted hover:text-ink disabled:opacity-40 [&>svg]:size-3`}
                 disabled={vncStatus() !== "connected"}
                 onClick={() => void captureVncFrame?.()}
               >
@@ -758,7 +710,7 @@ export function AttachedRuntimeFrame(props: {
             <Show when={vncStatus() === "disconnected" || vncStatus() === "failed"}>
               <button
                 type="button"
-                class="inline-flex h-6 min-h-0 items-center px-2 py-0 rounded-pill border border-line-subtle bg-transparent text-[11px] font-medium text-ink-muted hover:text-ink cursor-pointer"
+                class={`${TOOLBAR_PILL_BASE} bg-transparent text-ink-muted hover:text-ink`}
                 onClick={() => setVncAttempt((n) => n + 1)}
               >
                 {t("workspace.vncReconnect")}
@@ -774,18 +726,9 @@ export function AttachedRuntimeFrame(props: {
             ? "p-3 bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)]"
             : ""
         }`}
-        aria-busy={
-          previewSurface() === "browser" && (frameState().kind === "loading" || props.reconnecting)
-            ? "true"
-            : "false"
-        }
+        aria-busy={isBrowserLoading() ? "true" : "false"}
       >
-        <Show
-          when={
-            previewSurface() === "browser" &&
-            (frameState().kind === "loading" || Boolean(props.reconnecting))
-          }
-        >
+        <Show when={isBrowserLoading()}>
           <div
             class="pointer-events-none absolute inset-x-0 top-0 z-20 h-0.5 overflow-hidden bg-[color-mix(in_srgb,var(--color-river-deep)_18%,transparent)]"
             aria-hidden="true"
@@ -863,25 +806,15 @@ export function AttachedRuntimeFrame(props: {
           title={t("workspace.runtimeKabiroPreview")}
           data-runtime-attempt-id={props.attemptID}
           src={props.url}
-          inert={
-            frameState().kind === "failed" ||
-            (!hasLoadedOnce() && frameState().kind !== "loaded") ||
-            props.reconnecting
-          }
-          aria-hidden={
-            frameState().kind === "failed" ||
-            (!hasLoadedOnce() && frameState().kind !== "loaded") ||
-            props.reconnecting
-              ? "true"
-              : undefined
-          }
+          inert={frameInert()}
+          aria-hidden={frameInert() ? "true" : undefined}
           onLoad={handleFrameLoad}
           onError={() =>
-            setFrameState((previous) => ({
+            setFrameState((prev) => ({
               kind: "failed",
               retryable: false,
               documentFailed: false,
-              reloadGeneration: previous.reloadGeneration,
+              reloadGeneration: prev.reloadGeneration,
             }))
           }
         />

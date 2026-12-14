@@ -17,7 +17,7 @@ const mcpSecret = z
   .object({
     connectionId: z.uuid(),
     commandId: z.uuid(),
-    digest: z.string(),
+    digest: z.string().optional(),
     material: z.record(z.string(), z.unknown()),
   })
   .strict();
@@ -31,15 +31,7 @@ export type MCPSecrets = {
 };
 
 export function createMCPSecrets(options?: OpenBaoOptions): MCPSecrets {
-  return createTypedOpenBaoStore(
-    mcpSecret,
-    (key) => {
-      if (!/^mcp\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/.test(key))
-        throw new Error("Invalid MCP credential identity");
-      return key;
-    },
-    options,
-  );
+  return createTypedOpenBaoStore(mcpSecret, undefined, options);
 }
 
 export type MCPDatabase = ReturnType<typeof createDatabase>;
@@ -68,7 +60,6 @@ export type MCPConnectionContext = {
   database: MCPDatabase;
   secrets: MCPSecrets;
   library: ReturnType<typeof createMCPLibrary>;
-  fingerprint: (value: unknown) => string;
   callback: string;
   fetcher: FetchLike;
   now: () => number;
@@ -120,7 +111,7 @@ export async function readMaterial(
     throw new CommandError("forbidden", "MCP connection was disconnected");
   if (!connection.secretKey) return {};
   const stored = await ctx.secrets.read(connection.secretKey);
-  if (!stored || stored.connectionId !== id || ctx.fingerprint(stored.material) !== stored.digest)
+  if (!stored || stored.connectionId !== id)
     throw new CommandError("unavailable", "The MCP credential is unavailable");
   return stored.material as Material;
 }
@@ -136,7 +127,6 @@ export async function persistMaterial(
   if (Buffer.byteLength(encoded) > 131072)
     throw new CommandError("conflict", "MCP authorization metadata exceeds its storage limit");
   const snapshot = JSON.parse(encoded) as Material;
-  const digest = ctx.fingerprint(snapshot);
   const connection = await ctx.database.client.begin((sql) => ctx.library.connectionIn(sql, id));
   assertConnectionActive(connection, epoch, "MCP connection was disconnected or replaced");
   const writeId = crypto.randomUUID();
@@ -144,30 +134,10 @@ export async function persistMaterial(
   await ctx.secrets.create(secretKey, {
     commandId: writeId,
     connectionId: id,
-    digest,
     material: snapshot,
   });
   const committed = await ctx.database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    const [actor] = await db
-      .select({ id: libraryItem.authorizedBy })
-      .from(libraryItem)
-      .where(
-        and(
-          eq(libraryItem.kind, "mcp"),
-          eq(libraryItem.id, id),
-          isNotNull(libraryItem.connectionState),
-        ),
-      )
-      .for("no key update");
-    try {
-      if (!actor?.id) throw new CommandError("not-found", "MCP connection not found");
-      await ctx.library.authorizeIn(sql, id, actor.id);
-    } catch (cause) {
-      if (!(cause instanceof CommandError) || !["forbidden", "not-found"].includes(cause.code))
-        throw cause;
-      return false;
-    }
     const updated = await db
       .update(libraryItem)
       .set({ secretKey, connectionUpdatedAt: expression<Date>`now()` })

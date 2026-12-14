@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { ticketBoardStatus } from "#domain/interface";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { Change, Ticket } from "../../coding/change/contracts";
@@ -8,6 +8,7 @@ import type {
 } from "../../coding/workspace/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
 import { formatPlural, t } from "../i18n/client";
+import { createChangeEffect } from "../realtime/reads";
 import { Button } from "../ui/button";
 import { Icon } from "../ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
@@ -41,18 +42,10 @@ function resolveOrchestratorTicketStage(
   reviewTicketID?: string,
 ): OrchestratorTicketStageInfo {
   if (ticket.state === "done") {
-    return {
-      stage: "done",
-      label: t("common.published"),
-      status: t("common.published"),
-    };
+    return { stage: "done", label: t("common.published"), status: t("common.published") };
   }
   if (ticket.state === "cancelled") {
-    return {
-      stage: "cancelled",
-      label: t("common.cancelled"),
-      status: t("common.cancelled"),
-    };
+    return { stage: "cancelled", label: t("common.cancelled"), status: t("common.cancelled") };
   }
   if (reviewTicketID && ticket.id === reviewTicketID) {
     return {
@@ -62,18 +55,10 @@ function resolveOrchestratorTicketStage(
     };
   }
   if (ticket.state === "in-progress") {
-    return {
-      stage: "building",
-      label: t("common.building"),
-      status: t("common.building"),
-    };
+    return { stage: "building", label: t("common.building"), status: t("common.building") };
   }
   if (ticket.state === "ready") {
-    return {
-      stage: "spec",
-      label: t("common.specs"),
-      status: t("desktop.stageReadyForBuild"),
-    };
+    return { stage: "spec", label: t("common.specs"), status: t("desktop.stageReadyForBuild") };
   }
   return {
     stage: "ideas",
@@ -90,53 +75,35 @@ export function extractReferencedTickets(
   if (entry.actor === "user" || tickets.length === 0) return [];
   const byID = new Map<string, Ticket>();
   const byRef = new Map<string, Ticket>();
-  const normalizedTickets: Array<{ normalizedID: string; ticket: Ticket }> = [];
-
+  const normalized: Array<{ id: string; ticket: Ticket }> = [];
   for (const ticket of tickets) {
     if (ticket.trashedAt) continue;
     byID.set(ticket.id, ticket);
     byRef.set(ticketReference(ticket.id).toUpperCase(), ticket);
-    normalizedTickets.push({
-      normalizedID: ticket.id.replaceAll("-", "").toUpperCase(),
-      ticket,
-    });
+    normalized.push({ id: ticket.id.replaceAll("-", "").toUpperCase(), ticket });
   }
-
   const found: Ticket[] = [];
   const seen = new Set<string>();
   const push = (ticket: Ticket | undefined) => {
-    if (!ticket || seen.has(ticket.id)) return;
-    if (excludeTicketID && ticket.id === excludeTicketID) return;
+    if (!ticket || seen.has(ticket.id) || ticket.id === excludeTicketID) return;
     seen.add(ticket.id);
     found.push(ticket);
   };
-
   for (const citation of entry.citations) {
-    if (citation.source === "ticket") {
-      push(byID.get(citation.id));
-    }
+    if (citation.source === "ticket") push(byID.get(citation.id));
   }
-
   for (const match of entry.body.matchAll(TICKET_REF_PATTERN)) {
-    const full = match[0].toUpperCase();
-    const exact = byRef.get(full);
+    const exact = byRef.get(match[0].toUpperCase());
     if (exact) {
       push(exact);
       continue;
     }
     const code = match[1]?.toUpperCase();
     if (!code) continue;
-    const prefixMatches = normalizedTickets.filter((item) => item.normalizedID.startsWith(code));
-    if (prefixMatches.length === 1) {
-      push(prefixMatches[0]?.ticket);
-    }
+    const prefixMatches = normalized.filter((item) => item.id.startsWith(code));
+    if (prefixMatches.length === 1) push(prefixMatches[0]?.ticket);
   }
-
   return found;
-}
-
-function formatTicketMention(ticket: Ticket): string {
-  return `\`${ticketReference(ticket.id)}\` (${ticket.title})`;
 }
 
 export function insertTicketIntoComposer(textarea: HTMLTextAreaElement, ticket: Ticket): void {
@@ -146,60 +113,13 @@ export function insertTicketIntoComposer(textarea: HTMLTextAreaElement, ticket: 
   const end = focused ? textarea.selectionEnd : textarea.value.length;
   const before = textarea.value.slice(0, start);
   const after = textarea.value.slice(end);
-  const needsLeadingSpace = before.length > 0 && !/\s$/.test(before);
-  const needsTrailingSpace = after.length === 0 || !/^\s/.test(after);
-  const inserted = `${needsLeadingSpace ? " " : ""}${formatTicketMention(ticket)}${needsTrailingSpace ? " " : ""}`;
+  const lead = before.length > 0 && !/\s$/.test(before) ? " " : "";
+  const trail = after.length === 0 || !/^\s/.test(after) ? " " : "";
+  const inserted = `${lead}\`${ticketReference(ticket.id)}\` (${ticket.title})${trail}`;
   textarea.value = before + inserted + after;
   textarea.dispatchEvent(new Event("input", { bubbles: true }));
   textarea.focus({ preventScroll: true });
-  const cursor = start + inserted.length;
-  textarea.setSelectionRange(cursor, cursor);
-}
-
-function OrchestratorTicketCard(props: {
-  ticket: Ticket;
-  reviewTicketID?: string | undefined;
-  selected?: boolean | undefined;
-  compact?: boolean | undefined;
-  onOpen: (ticketID: string, splitHint?: boolean) => void;
-}) {
-  const stageInfo = () => resolveOrchestratorTicketStage(props.ticket, props.reviewTicketID);
-  const refCode = () => ticketReference(props.ticket.id);
-
-  return (
-    <button
-      type="button"
-      class={`orchestrator-ticket-card orchestrator-ticket-chip relative inline-flex items-center gap-1.5 max-w-full min-w-0 py-1 px-2 border rounded-pill text-ink text-left cursor-pointer transition-[border-color,background-color] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-chrome-hover focus-visible:border-line-accent focus-visible:bg-chrome-hover focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-2 motion-reduce:hover:translate-none ${
-        props.selected
-          ? "is-selected border-line-accent bg-chrome-hover"
-          : "border-line-subtle bg-[color-mix(in_srgb,var(--material-card)_72%,transparent)]"
-      }${props.compact ? " is-compact" : ""}`}
-      data-stage={stageInfo().stage}
-      draggable="true"
-      title={t("desktop.ticketCardTitleTip", { ref: refCode(), title: props.ticket.title })}
-      onDragStart={(event) =>
-        writeDockDragPayload(event, { kind: "ticket", ticketID: props.ticket.id })
-      }
-      onClick={(event) => props.onOpen(props.ticket.id, event.altKey)}
-    >
-      <span class={STAGE_DOT_CLASS} data-stage={stageInfo().stage} aria-hidden="true" />
-      <span class="orchestrator-ticket-ref flex-none text-river-deep font-mono text-[11px] font-semibold leading-[1.2] tracking-[0.01em]">
-        {refCode()}
-      </span>
-      <span class="orchestrator-ticket-title flex-auto min-w-0 max-w-[180px] overflow-hidden text-ellipsis whitespace-nowrap text-ink font-sans text-xs font-medium leading-[1.3]">
-        {props.ticket.title}
-      </span>
-      <span class="orchestrator-ticket-stage flex-none text-ink-faint font-sans text-[10.5px] font-medium leading-[1.2]">
-        {stageInfo().label}
-      </span>
-      <span
-        class="orchestrator-ticket-arrow flex-none text-ink-faint text-[11px] leading-none"
-        aria-hidden="true"
-      >
-        ↗
-      </span>
-    </button>
-  );
+  textarea.setSelectionRange(start + inserted.length, start + inserted.length);
 }
 
 export function OrchestratorTicketCardRow(props: {
@@ -215,15 +135,44 @@ export function OrchestratorTicketCardRow(props: {
         aria-label={t("desktop.referencedTicketsAria")}
       >
         <For each={props.tickets} keyed={(ticket) => ticket.id}>
-          {(ticket) => (
-            <OrchestratorTicketCard
-              ticket={ticket()}
-              reviewTicketID={props.reviewTicketID}
-              selected={props.selectedTicketID === ticket().id}
-              compact
-              onOpen={props.onOpen}
-            />
-          )}
+          {(ticket) => {
+            const stageInfo = () => resolveOrchestratorTicketStage(ticket(), props.reviewTicketID);
+            const refCode = () => ticketReference(ticket().id);
+            return (
+              <button
+                type="button"
+                class={`orchestrator-ticket-card orchestrator-ticket-chip is-compact relative inline-flex items-center gap-1.5 max-w-full min-w-0 py-1 px-2 border rounded-pill text-ink text-left cursor-pointer transition-[border-color,background-color] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-chrome-hover focus-visible:border-line-accent focus-visible:bg-chrome-hover focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-2 motion-reduce:hover:translate-none ${
+                  props.selectedTicketID === ticket().id
+                    ? "is-selected border-line-accent bg-chrome-hover"
+                    : "border-line-subtle bg-[color-mix(in_srgb,var(--material-card)_72%,transparent)]"
+                }`}
+                data-stage={stageInfo().stage}
+                draggable="true"
+                title={t("desktop.ticketCardTitleTip", { ref: refCode(), title: ticket().title })}
+                onDragStart={(event) =>
+                  writeDockDragPayload(event, { kind: "ticket", ticketID: ticket().id })
+                }
+                onClick={(event) => props.onOpen(ticket().id, event.altKey)}
+              >
+                <span class={STAGE_DOT_CLASS} data-stage={stageInfo().stage} aria-hidden="true" />
+                <span class="orchestrator-ticket-ref flex-none text-river-deep font-mono text-[11px] font-semibold leading-[1.2] tracking-[0.01em]">
+                  {refCode()}
+                </span>
+                <span class="orchestrator-ticket-title flex-auto min-w-0 max-w-[180px] overflow-hidden text-ellipsis whitespace-nowrap text-ink font-sans text-xs font-medium leading-[1.3]">
+                  {ticket().title}
+                </span>
+                <span class="orchestrator-ticket-stage flex-none text-ink-faint font-sans text-[10.5px] font-medium leading-[1.2]">
+                  {stageInfo().label}
+                </span>
+                <span
+                  class="orchestrator-ticket-arrow flex-none text-ink-faint text-[11px] leading-none"
+                  aria-hidden="true"
+                >
+                  ↗
+                </span>
+              </button>
+            );
+          }}
         </For>
       </section>
     </Show>
@@ -247,42 +196,37 @@ export function ChatObjectPicker(props: {
   const [adapter, setAdapter] = createSignal<ReturnType<typeof textFieldAdapter>>();
   const [query, setQuery] = createSignal("");
   let disposed = false;
-
   onCleanup(() => {
     disposed = true;
   });
 
   const matches = createMemo(() => {
-    const normalizedQuery = query().trim().toLocaleLowerCase();
-    const candidates = props.tickets.filter((ticket) => !ticket.trashedAt);
+    const q = query().trim().toLocaleLowerCase();
     const scored: Array<{ ticket: Ticket; score: number }> = [];
-
-    for (const ticket of candidates) {
+    for (const ticket of props.tickets) {
+      if (ticket.trashedAt) continue;
       const refCode = ticketReference(ticket.id).toLocaleLowerCase();
       const title = ticket.title.toLocaleLowerCase();
       const stageInfo = resolveOrchestratorTicketStage(ticket, props.reviewTicketID);
-      const stageLabel = stageInfo.label.toLocaleLowerCase();
-
-      if (!normalizedQuery) {
-        scored.push({ ticket, score: STAGE_RANK[stageInfo.stage] });
-        continue;
-      }
-
-      if (refCode.startsWith(normalizedQuery) || refCode.slice(4).startsWith(normalizedQuery)) {
-        scored.push({ ticket, score: -20 + STAGE_RANK[stageInfo.stage] });
-      } else if (title.startsWith(normalizedQuery)) {
-        scored.push({ ticket, score: -10 + STAGE_RANK[stageInfo.stage] });
+      const base = STAGE_RANK[stageInfo.stage];
+      if (!q) {
+        scored.push({ ticket, score: base });
+      } else if (refCode.startsWith(q) || refCode.slice(4).startsWith(q)) {
+        scored.push({ ticket, score: base - 20 });
+      } else if (title.startsWith(q)) {
+        scored.push({ ticket, score: base - 10 });
       } else if (
-        refCode.includes(normalizedQuery) ||
-        title.includes(normalizedQuery) ||
-        stageLabel.includes(normalizedQuery)
+        refCode.includes(q) ||
+        title.includes(q) ||
+        stageInfo.label.toLocaleLowerCase().includes(q)
       ) {
-        scored.push({ ticket, score: STAGE_RANK[stageInfo.stage] });
+        scored.push({ ticket, score: base });
       }
     }
-
-    scored.sort((left, right) => left.score - right.score);
-    return scored.slice(0, 12).map((entry) => entry.ticket);
+    return scored
+      .sort((a, b) => a.score - b.score)
+      .slice(0, 12)
+      .map((entry) => entry.ticket);
   });
 
   return (
@@ -303,13 +247,7 @@ export function ChatObjectPicker(props: {
             triggers={
               props.disabled
                 ? []
-                : [
-                    {
-                      char: "#",
-                      type: "ticket",
-                      insert: (item) => `${item.value} `,
-                    },
-                  ]
+                : [{ char: "#", type: "ticket", insert: (item) => `${item.value} ` }]
             }
             onQueryChange={setQuery}
           >
@@ -385,10 +323,6 @@ export function buildStatusSummary(change: Change): string {
   return t("desktop.codingAgentWorking");
 }
 
-/**
- * Quiet Running Tasks footer docked cleanly inside the bottom of the Composer
- * (covers both running Ticket Builds and running Personal/Studio Coding sessions).
- */
 export function RunningTasksFooter(props: {
   projectID: string | undefined;
   changes: readonly Change[];
@@ -405,74 +339,57 @@ export function RunningTasksFooter(props: {
   const runningTasks = createMemo<RunningTaskEntry[]>(() => {
     const projectID = props.projectID;
     if (!projectID) return [];
-    const excludedTicket = props.excludeTicketID;
     const ticketEntries: RunningTaskEntry[] = props.changes
-      .filter(
-        (change) => isRunningProjectChange(change, projectID) && change.ticketId !== excludedTicket,
-      )
-      .map((change) => {
-        const ticket = props.tickets.find((candidate) => candidate.id === change.ticketId);
-        return {
-          id: `change:${change.id}`,
-          kind: "ticket",
-          ticketId: change.ticketId,
-          ref: ticketReference(change.ticketId),
-          title: ticket?.title ?? t("desktop.ticketImplementation"),
-          summary: buildStatusSummary(change),
-        };
-      });
+      .filter((c) => isRunningProjectChange(c, projectID) && c.ticketId !== props.excludeTicketID)
+      .map((change) => ({
+        id: `change:${change.id}`,
+        kind: "ticket",
+        ticketId: change.ticketId,
+        ref: ticketReference(change.ticketId),
+        title:
+          props.tickets.find((c) => c.id === change.ticketId)?.title ??
+          t("desktop.ticketImplementation"),
+        summary: buildStatusSummary(change),
+      }));
     const codingEntries: RunningTaskEntry[] = (props.codingSessions ?? [])
-      .filter(
-        (session) => session.state === "working" && session.id !== props.excludeCodingSessionId,
-      )
-      .map((session) => ({
-        id: `coding:${session.id}`,
+      .filter((s) => s.state === "working" && s.id !== props.excludeCodingSessionId)
+      .map((s) => ({
+        id: `coding:${s.id}`,
         kind: "coding",
-        codingSpace: session.space,
-        codingSessionId: session.id,
-        ref: spaceLabelFor(session.space),
-        title: session.title,
+        codingSpace: s.space,
+        codingSessionId: s.id,
+        ref: spaceLabelFor(s.space),
+        title: s.title,
         summary: t("desktop.sessionStateWorking"),
       }));
     return [...ticketEntries, ...codingEntries];
   });
 
-  createEffect(
-    () => runningTasks().length,
-    (count) => {
-      if (count === 0) setExpanded(false);
+  createChangeEffect(
+    () => runningTasks().length === 0,
+    (empty) => {
+      if (empty) setExpanded(false);
     },
   );
 
-  function openEntry(task: RunningTaskEntry) {
+  const openEntry = (task: RunningTaskEntry) => {
     if (task.kind === "coding" && task.codingSpace && task.codingSessionId) {
       props.onOpenCodingSession?.(task.codingSpace, task.codingSessionId);
-      return;
+    } else if (task.ticketId) {
+      props.onOpenThread(task.ticketId);
     }
-    if (task.ticketId) props.onOpenThread(task.ticketId);
-  }
+  };
 
   const label = () => {
     const tasks = runningTasks();
-    if (tasks.length === 0) return "";
-    if (tasks.length === 1) {
-      const first = tasks[0];
-      return first
-        ? `${first.ref} · ${first.summary}`
-        : formatPlural(1, {
-            one: "desktop.tasksRunningOne",
-            other: "desktop.tasksRunningOther",
-          });
-    }
-    return props.excludeTicketID || props.excludeCodingSessionId
-      ? formatPlural(tasks.length, {
-          one: "desktop.otherTasksRunningOne",
-          other: "desktop.otherTasksRunningOther",
-        })
-      : formatPlural(tasks.length, {
-          one: "desktop.tasksRunningOne",
-          other: "desktop.tasksRunningOther",
-        });
+    if (!tasks.length) return "";
+    if (tasks.length === 1 && tasks[0]) return `${tasks[0].ref} · ${tasks[0].summary}`;
+    return formatPlural(
+      tasks.length,
+      props.excludeTicketID || props.excludeCodingSessionId
+        ? { one: "desktop.otherTasksRunningOne", other: "desktop.otherTasksRunningOther" }
+        : { one: "desktop.tasksRunningOne", other: "desktop.tasksRunningOther" },
+    );
   };
 
   const isHome = () => props.variant === "home";
@@ -490,12 +407,10 @@ export function RunningTasksFooter(props: {
         <Popover
           open={expanded()}
           onOpenChange={(next) => {
-            if (next) {
-              const tasks = runningTasks();
-              if (tasks.length === 1 && tasks[0]) {
-                openEntry(tasks[0]);
-                return;
-              }
+            const tasks = runningTasks();
+            if (next && tasks.length === 1 && tasks[0]) {
+              openEntry(tasks[0]);
+              return;
             }
             setExpanded(next);
           }}
@@ -523,7 +438,6 @@ export function RunningTasksFooter(props: {
               </span>
             </Show>
           </PopoverTrigger>
-
           <PopoverContent
             side="top"
             align={isHome() ? "center" : "start"}

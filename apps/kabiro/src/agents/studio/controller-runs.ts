@@ -14,6 +14,7 @@ import {
   type RepoAgentSummary,
 } from "#domain/project-agents";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import {
   type AgentRow,
@@ -486,28 +487,19 @@ export function createEvalOperations(ctx: ProjectAgentsContext) {
       const scorerIds = normalizeProjectAgentCapabilities(agentRow.capabilities).scorers;
 
       const results: Array<{ evalView?: ProjectAgentEvalView; runView?: ProjectAgentRunView }> = [];
-      let nextIndex = 0;
-      await Promise.all(
-        Array.from({ length: Math.min(4, targets.length) }, async () => {
-          while (nextIndex < targets.length) {
-            const index = nextIndex++;
-            const testCase = targets[index];
-            if (testCase) {
-              results[index] = await runSingleEvalCase(ctx, {
-                userID,
-                projectID,
-                agentRow,
-                testCase,
-                modelId,
-                connection,
-                tools,
-                repoMatch,
-                scorerIds,
-              });
-            }
-          }
-        }),
-      );
+      await runBounded(targets, 4, async (testCase, index) => {
+        results[index] = await runSingleEvalCase(ctx, {
+          userID,
+          projectID,
+          agentRow,
+          testCase,
+          modelId,
+          connection,
+          tools,
+          repoMatch,
+          scorerIds,
+        });
+      });
       return {
         evals: results.flatMap((r) => (r?.evalView ? [r.evalView] : [])),
         runs: results.flatMap((r) => (r?.runView ? [r.runView] : [])),

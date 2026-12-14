@@ -1,10 +1,9 @@
-import { createMemo, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import { localAgentPrompt, workspaceSSHCommand } from "#domain/workspace";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { getSSHGatewayInfo } from "../../platform/server-functions/platform";
-import { serverCall } from "../../platform/server-functions/result";
 
 export type LocalConnectTarget = {
   workspaceID?: string | undefined;
@@ -20,22 +19,23 @@ export function LocalIDEDialog(props: {
   target?: LocalConnectTarget | undefined;
   onClose: () => void;
 }) {
-  const [copiedKey, setCopiedKey] = createSignal<"prompt" | "url" | "ssh" | undefined>(undefined);
-  let copyResetTimer: ReturnType<typeof setTimeout> | undefined;
-  const clearCopyResetTimer = () => {
-    if (copyResetTimer !== undefined) {
-      clearTimeout(copyResetTimer);
-      copyResetTimer = undefined;
-    }
-  };
-  onCleanup(clearCopyResetTimer);
+  const [copied, setCopied] = createSignal<
+    { key: "prompt" | "url" | "ssh"; seq: number } | undefined
+  >(undefined);
+  const copiedKey = () => copied()?.key;
+
+  createEffect(copied, (current) => {
+    if (!current) return;
+    const timer = setTimeout(() => setCopied(undefined), 1800);
+    return () => clearTimeout(timer);
+  });
 
   const sshInfoQuery = createLiveQuery<{ enabled: boolean; host: string; port: number }, true>({
     scope: () => (props.open ? true : undefined),
     readSource: () => null,
     staleCacheKey: () => "ssh:gateway-info",
     fetch: async (_scope, signal) =>
-      serverCall(getSSHGatewayInfo({ ...(signal ? { signal } : {}), data: [] })).catch(() => ({
+      getSSHGatewayInfo({ ...(signal ? { signal } : {}), data: [] }).catch(() => ({
         enabled: false,
         host: "",
         port: 2222,
@@ -46,10 +46,7 @@ export function LocalIDEDialog(props: {
   createChangeEffect(
     () => props.open,
     (open) => {
-      if (open) {
-        clearCopyResetTimer();
-        setCopiedKey(undefined);
-      }
+      if (open) setCopied(undefined);
     },
   );
 
@@ -86,12 +83,7 @@ export function LocalIDEDialog(props: {
   async function copy(key: "prompt" | "url" | "ssh", value: string) {
     if (!value || typeof navigator === "undefined" || !navigator.clipboard) return;
     await navigator.clipboard.writeText(value);
-    clearCopyResetTimer();
-    setCopiedKey(key);
-    copyResetTimer = setTimeout(() => {
-      copyResetTimer = undefined;
-      if (copiedKey() === key) setCopiedKey(undefined);
-    }, 1800);
+    setCopied((prev) => ({ key, seq: (prev?.seq ?? 0) + 1 }));
   }
 
   return (

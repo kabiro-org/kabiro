@@ -148,7 +148,8 @@ test.each(["development", "production"] as const)(
         const cookie = cookies.map((value) => value.split(";")[0]).join("; ");
         const session = await sessionRead({ ...headers, cookie });
         expect(session.status).toBe(200);
-        expect(session.headers.get("cache-control")).toBe("no-store");
+        expect(session.headers.get("cache-control")).toBe("no-store, no-transform");
+        expect(session.headers.get("x-accel-buffering")).toBe("no");
         expect(await session.json()).toMatchObject({ result: { name: "App user" } });
         expect(await (await sessionRead(headers)).json()).toMatchObject({ result: null });
 

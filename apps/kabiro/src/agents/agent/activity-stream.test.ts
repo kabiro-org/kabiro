@@ -5,11 +5,7 @@ import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { ComputeCapacityError } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { agentActivityStream } from "./activity-stream";
-import {
-  isTransientRenewalFailure,
-  reopenableBrowserFailure,
-  safeBrowserFailureMessage,
-} from "./browser-controller-session";
+import { classifyBrowserFailure } from "./browser-controller-session";
 import {
   browserMcpResult,
   createBuildBrowserEndpoint,
@@ -647,10 +643,11 @@ describe("build browser MCP endpoint & failure classification", () => {
   ] as const)(
     "classifies browser failure cleanly: %s",
     (_l, cause, reopenable, transient, safe) => {
+      const classified = classifyBrowserFailure(cause);
       expect([
-        reopenableBrowserFailure(cause),
-        isTransientRenewalFailure(cause),
-        safeBrowserFailureMessage(cause),
+        classified.category !== "terminal",
+        classified.category === "transient",
+        classified.message,
       ]).toEqual([reopenable, transient, safe]);
     },
   );

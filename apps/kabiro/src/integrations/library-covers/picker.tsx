@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, createUniqueId, For, Show } from "solid-js";
 import {
   type LibraryCover,
   type LibraryCoverKey,
@@ -17,7 +17,7 @@ export function LibraryCoverPicker(props: {
   const [selected, setSelected] = createSignal<LibraryCoverKey>();
   const [basis, setBasis] = createSignal(0);
   const [error, setError] = createSignal("");
-  const identity = `library-cover-${crypto.randomUUID()}`;
+  const identity = `library-cover-${createUniqueId()}`;
   let trigger: HTMLButtonElement | undefined;
   let panel: HTMLElement | undefined;
   const selectedName = () => libraryCoverCatalog.find((cover) => cover.key === selected())?.name;

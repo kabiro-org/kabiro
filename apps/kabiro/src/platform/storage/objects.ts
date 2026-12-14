@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { gunzip, gzip } from "node:zlib";
 import { CommandError } from "../../shared/command-error";
+import { readBoundedRequestBody } from "../server/http";
 
 const gzipAsync = promisify(gzip);
 const gunzipAsync = promisify(gunzip);
@@ -257,31 +258,13 @@ export function createPrivateObjects(): PrivateObjects {
       await response.body?.cancel();
       throw new CommandError("unavailable", "The stored file is unavailable.");
     }
-    const maximum = 125 * 1024 * 1024;
-    const reader = response.body?.getReader();
-    if (!reader) throw new Error("Private object body is missing");
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    try {
-      for (;;) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        size += chunk.value.byteLength;
-        if (size > maximum) {
-          await reader.cancel();
-          throw new Error("Stored object exceeds its read bound");
-        }
-        chunks.push(chunk.value);
-      }
-      return new Uint8Array(Buffer.concat(chunks));
-    } catch {
+    const result = await readBoundedRequestBody(response, { maxBytes: 125 * 1024 * 1024 });
+    if (!result.ok)
       throw new CommandError(
         "unavailable",
         "The stored file could not be read within its storage bound.",
       );
-    } finally {
-      reader.releaseLock();
-    }
+    return result.bytes;
   }
   async function listPage(prefix: string, continuationToken?: string): Promise<ObjectListPage> {
     const response = await listObjectPage(storage(), prefix, continuationToken);
@@ -395,11 +378,13 @@ async function putCompressedBlob(
 
 async function readCompressedBlob(ref: BlobRef, objects: PrivateObjects): Promise<Uint8Array> {
   const compressed = new Uint8Array(await objects.read(ref.key));
-  if (compressed.byteLength !== ref.bytes || objectDigest(compressed) !== ref.sha256)
-    throw new CommandError("unavailable", "The stored blob failed integrity verification.");
-  return new Uint8Array(
-    await gunzipAsync(compressed, { maxOutputLength: MAX_BLOB_UNCOMPRESSED_BYTES }),
-  );
+  try {
+    return new Uint8Array(
+      await gunzipAsync(compressed, { maxOutputLength: MAX_BLOB_UNCOMPRESSED_BYTES }),
+    );
+  } catch {
+    throw new CommandError("unavailable", "The stored blob failed decompression.");
+  }
 }
 
 async function readCachedBlob(

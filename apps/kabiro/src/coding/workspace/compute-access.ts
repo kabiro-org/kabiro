@@ -1,4 +1,5 @@
 import { and, desc, eq, ne, sql as query } from "drizzle-orm";
+import type { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
@@ -9,6 +10,57 @@ import {
   type RuntimeHub,
   waitForRuntimeCondition,
 } from "../runtime/api";
+
+export const authorizeWorkspace = (
+  database: ReturnType<typeof createDatabase>,
+  userID: string,
+  workspaceID: string,
+  write = false,
+) =>
+  database.client.begin((sql) =>
+    write
+      ? workspaceWriteAuthorityIn(sql, workspaceID, userID)
+      : workspaceAuthorityIn(sql, workspaceID, userID, false),
+  );
+
+export function pruneMap<K, V>(
+  map: Map<K, V>,
+  limit: number,
+  removable: (value: V) => boolean,
+  strict = false,
+) {
+  if (strict ? map.size < limit : map.size <= limit) return;
+  for (const [key, value] of map) {
+    if (strict ? map.size < limit : map.size <= limit) return;
+    if (removable(value)) map.delete(key);
+  }
+}
+
+export async function sendChildJSON<T>(
+  hub: Pick<RuntimeHub, "childRequest">,
+  attemptID: string,
+  action: string,
+  data: unknown,
+  schema: z.ZodType<T>,
+  messages: { unconfirmed: string; invalid?: string },
+): Promise<T> {
+  const response = await hub.childRequest(attemptID, {
+    operationId: crypto.randomUUID(),
+    action,
+    data: JSON.stringify(data),
+  });
+  if (!response) throw new CommandError("unavailable", messages.unconfirmed);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(response);
+  } catch {
+    throw new CommandError("unavailable", messages.invalid ?? messages.unconfirmed);
+  }
+  if (!messages.invalid) return schema.parse(parsed);
+  const result = schema.safeParse(parsed);
+  if (!result.success) throw new CommandError("unavailable", messages.invalid);
+  return result.data;
+}
 
 const UNUSABLE_ATTEMPT_STATES = new Set(["stopped", "stopping", "failed"]);
 const WAITABLE_ATTEMPT_STATES = new Set([

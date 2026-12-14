@@ -1,4 +1,4 @@
-import { lazy, Match, Show, Switch } from "solid-js";
+import { Match, Show, Switch } from "solid-js";
 import { readPersonalTicketDraft, type Ticket } from "../../coding/change/contracts";
 import { openLocalConnect } from "../../coding/workspace/client";
 import { TicketAttentionControls } from "../../planning/inbox/ticket-people";
@@ -7,70 +7,63 @@ import {
   getKnowledgeSources,
   restoreKnowledgePage,
 } from "../../platform/server-functions/planning";
-import { serverCall } from "../../platform/server-functions/result";
-import { ensureI18nNamespaces, t } from "../i18n/client";
-import { PaneBoundary } from "../ui/feedback";
+import { t } from "../i18n/client";
+import { definePanel, PaneBoundary } from "../ui/feedback";
 import { KeepMounted, type StudioWindowChrome } from "../ui/workspace-chrome";
 import { resolveLocalConnectContext } from "./desktop-modals";
 import { latestAgentToolActivity } from "./kabiro-agent-state";
 import { type DesktopContext, useDesktopWorkspace } from "./kabiro-view-models";
 import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "./runtime-navigation";
 
-const EpicProposalWorkspace = lazy(async () => {
-  const [, mod] = await Promise.all([
-    ensureI18nNamespaces("tickets"),
-    import("../../planning/tickets/epic-proposal-workspace"),
-  ]);
-  return { default: mod.EpicProposalWorkspace };
-});
-const TicketDraftWorkspace = lazy(async () => {
-  const [, mod] = await Promise.all([
-    ensureI18nNamespaces("tickets"),
-    import("../../planning/tickets/ticket-draft-workspace"),
-  ]);
-  return { default: mod.TicketDraftWorkspace };
-});
-const TicketWorkspace = lazy(async () => {
-  const [, mod] = await Promise.all([
-    ensureI18nNamespaces("tickets", "knowledge", "workspace"),
-    import("../../planning/tickets/ticket-workspace"),
-  ]);
-  return { default: mod.TicketWorkspace };
-});
-const TrashWorkspace = lazy(async () => {
-  const [, mod] = await Promise.all([
-    ensureI18nNamespaces("tickets"),
-    import("../../planning/tickets/trash-workspace"),
-  ]);
-  return { default: mod.TrashWorkspace };
-});
-const InboxWorkspace = lazy(async () => {
-  const [, mod] = await Promise.all([
-    ensureI18nNamespaces("knowledge", "tickets"),
-    import("../../planning/inbox/workspace"),
-  ]);
-  return { default: mod.InboxWorkspace };
-});
-const KnowledgeWorkspace = lazy(async () => {
-  const [, mod] = await Promise.all([
-    ensureI18nNamespaces("knowledge", "tickets"),
-    import("../../planning/knowledge/knowledge-workspace"),
-  ]);
-  return { default: mod.KnowledgeWorkspace };
-});
-const AgentsWorkspace = lazy(async () => ({
-  default: (await import("../../agents/studio/agents-workspace")).AgentsWorkspace,
-}));
-const SystemStudioWorkspace = lazy(async () => {
-  const [, mod] = await Promise.all([
-    ensureI18nNamespaces("settingsOps"),
-    import("../../coding/system-topology/system-studio-workspace"),
-  ]);
-  return { default: mod.SystemStudioWorkspace };
-});
+const PANELS = {
+  epicProposal: definePanel(
+    ["tickets"],
+    async () =>
+      (await import("../../planning/tickets/epic-proposal-workspace")).EpicProposalWorkspace,
+  ),
+  ticketDraft: definePanel(
+    ["tickets"],
+    async () =>
+      (await import("../../planning/tickets/ticket-draft-workspace")).TicketDraftWorkspace,
+  ),
+  ticket: definePanel(
+    ["tickets", "knowledge", "workspace"],
+    async () => (await import("../../planning/tickets/ticket-workspace")).TicketWorkspace,
+  ),
+  trash: definePanel(
+    ["tickets"],
+    async () => (await import("../../planning/tickets/trash-workspace")).TrashWorkspace,
+  ),
+  inbox: definePanel(
+    ["knowledge", "tickets"],
+    async () => (await import("../../planning/inbox/workspace")).InboxWorkspace,
+  ),
+  knowledge: definePanel(
+    ["knowledge", "tickets"],
+    async () => (await import("../../planning/knowledge/knowledge-workspace")).KnowledgeWorkspace,
+  ),
+  agents: definePanel(
+    [],
+    async () => (await import("../../agents/studio/agents-workspace")).AgentsWorkspace,
+  ),
+  system: definePanel(
+    ["settingsOps"],
+    async () =>
+      (await import("../../coding/system-topology/system-studio-workspace")).SystemStudioWorkspace,
+  ),
+};
+
+const EpicProposalWorkspace = PANELS.epicProposal.View;
+const TicketDraftWorkspace = PANELS.ticketDraft.View;
+const TicketWorkspace = PANELS.ticket.View;
+const TrashWorkspace = PANELS.trash.View;
+const InboxWorkspace = PANELS.inbox.View;
+const KnowledgeWorkspace = PANELS.knowledge.View;
+const AgentsWorkspace = PANELS.agents.View;
+const SystemStudioWorkspace = PANELS.system.View;
 
 export function prefetchTicketWorkspace(): void {
-  void TicketWorkspace.preload().catch(() => {});
+  PANELS.ticket.preload();
 }
 
 function createTicketFromWikiSelection(
@@ -524,7 +517,7 @@ export function DocumentWindowPanels(props: {
               if (target) void runtimeNavigation.openIDETarget(target);
             }}
             onRestore={(pageID, revisionID, expectedVersion) =>
-              serverCall(restoreKnowledgePage({ data: [pageID, revisionID, expectedVersion] }))
+              restoreKnowledgePage({ data: [pageID, revisionID, expectedVersion] })
             }
             drafts={knowledge.drafts}
             pages={knowledge.pages.data() ?? []}
@@ -544,9 +537,7 @@ export function DocumentWindowPanels(props: {
             onSearch={(query) => knowledge.search(query)}
             onSavePage={knowledge.save}
             onHistory={knowledge.loadHistory}
-            onSources={async (pageID) =>
-              (await serverCall(getKnowledgeSources({ data: [pageID] }))).citations
-            }
+            onSources={async (pageID) => (await getKnowledgeSources({ data: [pageID] })).citations}
             onArchive={() => void urlSync.archiveKnowledgePage()}
             onMove={(input) => moveKnowledgePage(desktop, input)}
             onIcon={(icon) => updateKnowledgePageIcon(desktop, icon)}

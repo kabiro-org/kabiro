@@ -164,50 +164,13 @@ export function createSetupReadiness(input: {
           )
       : [];
     const generations = extractGenerations(row?.knowledgeState);
-    const settled: Array<{
-      task: SetupTask;
-      state: "ready" | "failed";
-      failure: string | null;
-      operationID: string;
-    }> = [];
-    const views = Object.entries(readiness)
+    return Object.entries(readiness)
       .sort(([a], [b]) => {
         const ra = TASK_RANK.get(a) ?? Number.MAX_SAFE_INTEGER;
         const rb = TASK_RANK.get(b) ?? Number.MAX_SAFE_INTEGER;
         return ra - rb || (a < b ? -1 : a > b ? 1 : 0);
       })
-      .map(([name, entry]) => {
-        const observed = observeEntry(name, entry, generations, attempt?.state);
-        if (
-          entry.state === "running" &&
-          observed.operationID &&
-          (observed.state === "ready" || observed.state === "failed")
-        ) {
-          settled.push({
-            task: observed.task,
-            state: observed.state,
-            failure: observed.failure,
-            operationID: observed.operationID,
-          });
-        }
-        return observed;
-      });
-    if (settled.length > 0) {
-      const now = new Date().toISOString();
-      const updated = await Promise.all(
-        settled.map((item) =>
-          patchTask(
-            projectID,
-            item.task,
-            { state: item.state, error: item.failure, completedAt: now },
-            expression`${project.setupReadiness}->${item.task}::text->>'state' = 'running'`,
-            expression`${project.setupReadiness}->${item.task}::text->'result'->>'operationId' = ${item.operationID}`,
-          ).returning({ id: project.id }),
-        ),
-      );
-      if (updated.some((rows) => rows.length > 0)) await notifyLifecycle(projectID);
-    }
-    return views;
+      .map(([name, entry]) => observeEntry(name, entry, generations, attempt?.state));
   }
 
   async function observeWikiRetry(projectID: string, userID: string, generationID: string) {

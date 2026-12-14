@@ -1,36 +1,35 @@
-import { createSignal, Show } from "solid-js";
+import { Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
 import { kabiroIdentityClient } from "../../shared/auth-client";
 import { plainErrorMessage } from "../../shared/command-error";
+import { createSettingsAction } from "../../shared/settings-action";
 import { getAuthenticationState } from "../server-functions/platform";
-import { type ServerValue, serverCall } from "../server-functions/result";
 
 export function FreshAuthentication(props: {
   active?: boolean | undefined;
   beforeCompanySignIn?: (() => void) | undefined;
   onFresh?: ((fresh: boolean) => void) | undefined;
 }) {
-  const authQuery = createLiveQuery<ServerValue<ReturnType<typeof getAuthenticationState>>, string>(
-    {
-      scope: () => (props.active !== false ? "active" : undefined),
-      readSource: () => null,
-      // Auth freshness must always read live from the server, never stale cache.
-      staleCacheKey: () => undefined,
-      fetch: (_scope, signal) =>
-        serverCall(getAuthenticationState({ data: [], ...(signal ? { signal } : {}) })),
-      fallbackError: t("settingsCore.reauthUnavailable"),
-      formatError: () => t("settingsCore.reauthUnavailable"),
-      onSuccess: (current) => {
-        props.onFresh?.(current.fresh);
-      },
+  const authQuery = createLiveQuery<Awaited<ReturnType<typeof getAuthenticationState>>, string>({
+    scope: () => (props.active !== false ? "active" : undefined),
+    readSource: () => null,
+    // Auth freshness must always read live from the server, never stale cache.
+    staleCacheKey: () => undefined,
+    fetch: (_scope, signal) => getAuthenticationState({ data: [], ...(signal ? { signal } : {}) }),
+    fallbackError: t("settingsCore.reauthUnavailable"),
+    formatError: () => t("settingsCore.reauthUnavailable"),
+    onSuccess: (current) => {
+      props.onFresh?.(current.fresh);
     },
-  );
+  });
   const state = authQuery.data;
-  const [busy, setBusy] = createSignal(false);
-  const [signInError, setSignInError] = createSignal("");
-  const error = () => signInError() || authQuery.error();
+  const signInAction = createSettingsAction({
+    fallbackError: t("settingsCore.reauthSignInFailed"),
+  });
+  const busy = signInAction.busy;
+  const error = () => signInAction.error() || authQuery.error();
   let pendingRefresh = false;
   let refreshAgain = false;
   let refreshDisposed = false;
@@ -79,13 +78,11 @@ export function FreshAuthentication(props: {
       };
     },
   );
-  async function signIn(password?: string) {
+  function signIn(password?: string) {
     const current = state();
-    if (!current || busy()) return;
-    setBusy(true);
-    setSignInError("");
-    authQuery.reset();
-    try {
+    if (!current) return Promise.resolve();
+    return signInAction.run(async () => {
+      authQuery.reset();
       if (current.companySignIn) props.beforeCompanySignIn?.();
       const result = current.companySignIn
         ? await kabiroIdentityClient.signIn.sso({
@@ -102,19 +99,12 @@ export function FreshAuthentication(props: {
         );
       if (current.companySignIn && result.data?.url) location.assign(result.data.url);
       else {
-        const refreshed = await serverCall(getAuthenticationState({ data: [] }));
+        const refreshed = await getAuthenticationState({ data: [] });
+        if (signInAction.disposed()) return;
         authQuery.mutate(refreshed);
         props.onFresh?.(refreshed.fresh);
       }
-    } catch (cause) {
-      setSignInError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("settingsCore.reauthSignInFailed"),
-      );
-    } finally {
-      setBusy(false);
-    }
+    });
   }
   return (
     <Show when={state() && !state()?.fresh}>

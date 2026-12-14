@@ -2,13 +2,13 @@ import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
 import { implementationInput } from "#domain/change";
 import { attachmentInput } from "#domain/conversation";
-import type { knowledgeEditInput } from "#domain/knowledge";
+import { knowledgeEditInput } from "#domain/knowledge";
 import {
   saveTechnicalDesignInput,
   ticketDocumentInput,
   ticketFollowUpInput,
 } from "#domain/requirement";
-import type {
+import {
   assignTicketEpicInput,
   createEpicInput,
   createTicketInput,
@@ -23,315 +23,286 @@ import type {
   updateEpicInput,
 } from "../../planning/board/contracts";
 import { inboxReceiptInput, responsibilityInput } from "../../planning/inbox/contracts";
-import { idArg, kabiroRead, kabiroWrite, noArgs, twoIdArgs, uuid } from "./context";
+import { idArg, noArgs, twoIdArgs, writeMiddleware, zodArgs } from "./context";
 import { registerSharedReads } from "./shared-reads";
+
+const expectedVersion = z.number().int().positive();
 
 // Projects
 
 export const getPlanningProjects = createServerFn({ method: "POST" })
   .validator(noArgs)
-  .handler(async () => kabiroRead((context) => context.planning.listProjects(context.actorID)));
+  .handler(({ context: { kabiro } }) => kabiro.planning.listProjects(kabiro.actorID));
 
 export const setProjectBackground = createServerFn({ method: "POST" })
-  .validator((args: [input: z.input<typeof projectBackgroundInput>]) => args)
-  .handler(async ({ data: [input] }) =>
-    kabiroWrite((context) => context.planning.setProjectBackground(context.actorID, input)),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(projectBackgroundInput))
+  .handler(({ data: [input], context: { kabiro } }) =>
+    kabiro.planning.setProjectBackground(kabiro.actorID, input),
   );
 
 // Attachments
 
 export const getAttachmentMetadata = createServerFn({ method: "POST" })
   .validator(idArg)
-  .handler(async ({ data: [attachmentID] }) =>
-    kabiroRead((context) => context.attachments.metadata(context.actorID, uuid(attachmentID))),
+  .handler(({ data: [attachmentID], context: { kabiro } }) =>
+    kabiro.attachments.metadata(kabiro.actorID, attachmentID),
   );
 
 export const beginAttachment = createServerFn({ method: "POST" })
-  .validator((args: [input: z.input<typeof attachmentInput>]) => args)
-  .handler(async ({ data: [input] }) =>
-    kabiroWrite((context) =>
-      context.attachments.begin(context.actorID, attachmentInput.parse(input)),
-    ),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(attachmentInput))
+  .handler(({ data: [input], context: { kabiro } }) =>
+    kabiro.attachments.begin(kabiro.actorID, input),
   );
 
 // Inbox & attention
 
 export const getInbox = createServerFn({ method: "POST" })
   .validator(noArgs)
-  .handler(async () => kabiroRead((context) => context.inbox.list(context.actorID)));
+  .handler(({ context: { kabiro } }) => kabiro.inbox.list(kabiro.actorID));
 
 export const getAttentionPeople = createServerFn({ method: "POST" })
   .validator(idArg)
-  .handler(async ({ data: [projectID] }) =>
-    kabiroRead((context) => context.inbox.people(context.actorID, uuid(projectID))),
+  .handler(({ data: [projectID], context: { kabiro } }) =>
+    kabiro.inbox.people(kabiro.actorID, projectID),
   );
 
 export const getTicketAttention = createServerFn({ method: "POST" })
   .validator(idArg)
-  .handler(async ({ data: [ticketID] }) =>
-    kabiroRead((context) => context.inbox.ticket(context.actorID, uuid(ticketID))),
+  .handler(({ data: [ticketID], context: { kabiro } }) =>
+    kabiro.inbox.ticket(kabiro.actorID, ticketID),
   );
 
 export const setTicketResponsibility = createServerFn({ method: "POST" })
-  .validator((args: [ticketID: string, input: z.input<typeof responsibilityInput>]) => args)
-  .handler(async ({ data: [ticketID, input] }) =>
-    kabiroWrite((context) =>
-      context.inbox.responsibility(
-        context.actorID,
-        uuid(ticketID),
-        responsibilityInput.parse(input),
-      ),
-    ),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(z.uuid(), responsibilityInput))
+  .handler(({ data: [ticketID, input], context: { kabiro } }) =>
+    kabiro.inbox.responsibility(kabiro.actorID, ticketID, input),
   );
 
 export const setTicketFollowing = createServerFn({ method: "POST" })
-  .validator((args: [ticketID: string, following: boolean]) => args)
-  .handler(async ({ data: [ticketID, following] }) =>
-    kabiroWrite((context) =>
-      context.inbox.follow(context.actorID, uuid(ticketID), z.boolean().parse(following)),
-    ),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(z.uuid(), z.boolean()))
+  .handler(({ data: [ticketID, following], context: { kabiro } }) =>
+    kabiro.inbox.follow(kabiro.actorID, ticketID, following),
   );
 
 export const markInboxItem = createServerFn({ method: "POST" })
-  .validator((args: [input: z.input<typeof inboxReceiptInput>]) => args)
-  .handler(async ({ data: [input] }) =>
-    kabiroWrite((context) =>
-      context.inbox.receipt(context.actorID, inboxReceiptInput.parse(input)),
-    ),
-  );
+  .middleware([writeMiddleware])
+  .validator(zodArgs(inboxReceiptInput))
+  .handler(({ data: [input], context: { kabiro } }) => kabiro.inbox.receipt(kabiro.actorID, input));
 
 // Knowledge & repository documents
 
 export const getPlanningKnowledgeOutline = createServerFn({ method: "POST" })
   .validator(idArg)
-  .handler(async ({ data: [projectID] }) =>
-    kabiroRead((context) => context.planning.listKnowledgeOutline(context.actorID, projectID)),
+  .handler(({ data: [projectID], context: { kabiro } }) =>
+    kabiro.planning.listKnowledgeOutline(kabiro.actorID, projectID),
   );
 
 export const getPlanningKnowledgePage = createServerFn({ method: "POST" })
   .validator(twoIdArgs)
-  .handler(async ({ data: [projectID, pageID] }) =>
-    kabiroRead((context) => context.planning.getKnowledgePage(context.actorID, projectID, pageID)),
+  .handler(({ data: [projectID, pageID], context: { kabiro } }) =>
+    kabiro.planning.getKnowledgePage(kabiro.actorID, projectID, pageID),
   );
 
 export const movePlanningKnowledgePage = createServerFn({ method: "POST" })
-  .validator((args: [input: z.input<typeof moveKnowledgePageInput>]) => args)
-  .handler(async ({ data: [input] }) =>
-    kabiroWrite((context) => context.planning.moveKnowledgePage(context.actorID, input)),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(moveKnowledgePageInput))
+  .handler(({ data: [input], context: { kabiro } }) =>
+    kabiro.planning.moveKnowledgePage(kabiro.actorID, input),
   );
 
 export const setPlanningKnowledgePageIcon = createServerFn({ method: "POST" })
-  .validator((args: [input: z.input<typeof knowledgePageIconInput>]) => args)
-  .handler(async ({ data: [input] }) =>
-    kabiroWrite((context) => context.planning.setKnowledgePageIcon(context.actorID, input)),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(knowledgePageIconInput))
+  .handler(({ data: [input], context: { kabiro } }) =>
+    kabiro.planning.setKnowledgePageIcon(kabiro.actorID, input),
   );
 
 export const getKnowledgeGeneration = createServerFn({ method: "POST" })
   .validator(idArg)
-  .handler(async ({ data: [projectID] }) =>
-    kabiroRead((context) => context.knowledge.generation(context.actorID, uuid(projectID))),
+  .handler(({ data: [projectID], context: { kabiro } }) =>
+    kabiro.knowledge.generation(kabiro.actorID, projectID),
   );
 
 export const generateKnowledge = createServerFn({ method: "POST" })
+  .middleware([writeMiddleware])
   .validator(idArg)
-  .handler(async ({ data: [projectID] }) =>
-    kabiroWrite((context) => context.knowledge.generate(context.actorID, uuid(projectID))),
+  .handler(({ data: [projectID], context: { kabiro } }) =>
+    kabiro.knowledge.generate(kabiro.actorID, projectID),
   );
 
 export const saveKnowledgePage = createServerFn({ method: "POST" })
-  .validator((args: [pageID: string, input: z.input<typeof knowledgeEditInput>]) => args)
-  .handler(async ({ data: [pageID, input] }) =>
-    kabiroWrite((context) => context.knowledge.save(context.actorID, uuid(pageID), input)),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(z.uuid(), knowledgeEditInput))
+  .handler(({ data: [pageID, input], context: { kabiro } }) =>
+    kabiro.knowledge.save(kabiro.actorID, pageID, input),
   );
 
 export const archiveKnowledgePage = createServerFn({ method: "POST" })
-  .validator((args: [pageID: string, expectedVersion: number]) => args)
-  .handler(async ({ data: [pageID, expectedVersion] }) =>
-    kabiroWrite((context) =>
-      context.knowledge.archive(
-        context.actorID,
-        uuid(pageID),
-        z.number().int().positive().parse(expectedVersion),
-      ),
-    ),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(z.uuid(), expectedVersion))
+  .handler(({ data: [pageID, version], context: { kabiro } }) =>
+    kabiro.knowledge.archive(kabiro.actorID, pageID, version),
   );
 
 export const restoreKnowledgePage = createServerFn({ method: "POST" })
-  .validator((args: [pageID: string, revisionID: string, expectedVersion: number]) => args)
-  .handler(async ({ data: [pageID, revisionID, expectedVersion] }) =>
-    kabiroWrite((context) =>
-      context.knowledge.restore(
-        context.actorID,
-        uuid(pageID),
-        uuid(revisionID),
-        z.number().int().positive().parse(expectedVersion),
-      ),
-    ),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(z.uuid(), z.uuid(), expectedVersion))
+  .handler(({ data: [pageID, revisionID, version], context: { kabiro } }) =>
+    kabiro.knowledge.restore(kabiro.actorID, pageID, revisionID, version),
   );
 
 export const getKnowledgeSources = createServerFn({ method: "POST" })
   .validator(idArg)
-  .handler(async ({ data: [pageID] }) =>
-    kabiroRead((context) => context.knowledge.sources(context.actorID, uuid(pageID))),
+  .handler(({ data: [pageID], context: { kabiro } }) =>
+    kabiro.knowledge.sources(kabiro.actorID, pageID),
   );
 
 export const getKnowledgeHistory = createServerFn({ method: "POST" })
   .validator(idArg)
-  .handler(async ({ data: [pageID] }) =>
-    kabiroRead((context) => context.knowledge.history(context.actorID, uuid(pageID))),
+  .handler(({ data: [pageID], context: { kabiro } }) =>
+    kabiro.knowledge.history(kabiro.actorID, pageID),
   );
 
 export const searchKnowledge = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string, query: string]) => args)
-  .handler(async ({ data: [projectID, query] }) =>
-    kabiroRead((context) =>
-      context.knowledge.search(context.actorID, uuid(projectID), z.string().parse(query)),
-    ),
+  .validator(zodArgs(z.uuid(), z.string()))
+  .handler(({ data: [projectID, query], context: { kabiro } }) =>
+    kabiro.knowledge.search(kabiro.actorID, projectID, query),
   );
 
 export const getRepositoryDocuments = createServerFn({ method: "POST" })
   .validator(idArg)
-  .handler(async ({ data: [projectID] }) =>
-    kabiroRead((context) => context.knowledge.documents(context.actorID, uuid(projectID))),
+  .handler(({ data: [projectID], context: { kabiro } }) =>
+    kabiro.knowledge.documents(kabiro.actorID, projectID),
   );
 
 export const getRepositoryDocument = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string, path: string]) => args)
-  .handler(async ({ data: [projectID, path] }) =>
-    kabiroRead((context) =>
-      context.knowledge.document(context.actorID, uuid(projectID), z.string().min(1).parse(path)),
-    ),
+  .validator(zodArgs(z.uuid(), z.string().min(1)))
+  .handler(({ data: [projectID, path], context: { kabiro } }) =>
+    kabiro.knowledge.document(kabiro.actorID, projectID, path),
   );
 
 // Tickets & board
 
 export const getPlanningBoard = createServerFn({ method: "POST" })
-  .validator((args: [input: z.input<typeof planningBoardQueryInput>]) => args)
-  .handler(async ({ data: [input] }) =>
-    kabiroRead((context) =>
-      context.planning.getProjectBoard(context.actorID, input.projectId, {
-        ...(input.activeLimit !== undefined ? { activeLimit: input.activeLimit } : {}),
-        ...(input.historyLimit !== undefined ? { historyLimit: input.historyLimit } : {}),
-      }),
-    ),
+  .validator(zodArgs(planningBoardQueryInput))
+  .handler(({ data: [input], context: { kabiro } }) =>
+    kabiro.planning.getProjectBoard(kabiro.actorID, input.projectId, {
+      activeLimit: input.activeLimit,
+      historyLimit: input.historyLimit,
+    }),
   );
 
 export const getPlanningTrash = createServerFn({ method: "POST" })
-  .validator((args: [input: z.input<typeof planningTrashQueryInput>]) => args)
-  .handler(async ({ data: [input] }) =>
-    kabiroRead((context) =>
-      context.planning.listTrashTickets(context.actorID, input.projectId, input.limit),
-    ),
+  .validator(zodArgs(planningTrashQueryInput))
+  .handler(({ data: [input], context: { kabiro } }) =>
+    kabiro.planning.listTrashTickets(kabiro.actorID, input.projectId, input.limit),
   );
 
 export const findPlanningTickets = createServerFn({ method: "POST" })
-  .validator((args: [input: z.input<typeof planningFindTicketsQueryInput>]) => args)
-  .handler(async ({ data: [input] }) =>
-    kabiroRead((context) =>
-      context.planning.findTickets(context.actorID, input.projectId, input.text),
-    ),
+  .validator(zodArgs(planningFindTicketsQueryInput))
+  .handler(({ data: [input], context: { kabiro } }) =>
+    kabiro.planning.findTickets(kabiro.actorID, input.projectId, input.text),
   );
 
 export const createPlanningTicket = createServerFn({ method: "POST" })
-  .validator((args: [input: z.input<typeof createTicketInput>]) => args)
-  .handler(async ({ data: [input] }) =>
-    kabiroWrite((context) => context.planning.createTicket(context.actorID, input)),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(createTicketInput))
+  .handler(({ data: [input], context: { kabiro } }) =>
+    kabiro.planning.createTicket(kabiro.actorID, input),
   );
 
 export const movePlanningTicket = createServerFn({ method: "POST" })
-  .validator((args: [input: z.input<typeof moveTicketInput>]) => args)
-  .handler(async ({ data: [input] }) =>
-    kabiroWrite((context) => context.planning.moveTicket(context.actorID, input)),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(moveTicketInput))
+  .handler(({ data: [input], context: { kabiro } }) =>
+    kabiro.planning.moveTicket(kabiro.actorID, input),
   );
 
 export const assignPlanningTicketEpic = createServerFn({ method: "POST" })
-  .validator((args: [input: z.input<typeof assignTicketEpicInput>]) => args)
-  .handler(async ({ data: [input] }) =>
-    kabiroWrite((context) => context.planning.assignTicketEpic(context.actorID, input)),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(assignTicketEpicInput))
+  .handler(({ data: [input], context: { kabiro } }) =>
+    kabiro.planning.assignTicketEpic(kabiro.actorID, input),
   );
 
 export const createPlanningEpic = createServerFn({ method: "POST" })
-  .validator((args: [input: z.input<typeof createEpicInput>]) => args)
-  .handler(async ({ data: [input] }) =>
-    kabiroWrite((context) => context.planning.createEpic(context.actorID, input)),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(createEpicInput))
+  .handler(({ data: [input], context: { kabiro } }) =>
+    kabiro.planning.createEpic(kabiro.actorID, input),
   );
 
 export const updatePlanningEpic = createServerFn({ method: "POST" })
-  .validator((args: [input: z.input<typeof updateEpicInput>]) => args)
-  .handler(async ({ data: [input] }) =>
-    kabiroWrite((context) => context.planning.updateEpic(context.actorID, input)),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(updateEpicInput))
+  .handler(({ data: [input], context: { kabiro } }) =>
+    kabiro.planning.updateEpic(kabiro.actorID, input),
   );
 
 export const addPlanningTicketDependency = createServerFn({ method: "POST" })
-  .validator((args: [input: z.input<typeof ticketDependencyInput>]) => args)
-  .handler(async ({ data: [input] }) =>
-    kabiroWrite((context) => context.planning.addTicketDependency(context.actorID, input)),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(ticketDependencyInput))
+  .handler(({ data: [input], context: { kabiro } }) =>
+    kabiro.planning.addTicketDependency(kabiro.actorID, input),
   );
 
 export const removePlanningTicketDependency = createServerFn({ method: "POST" })
-  .validator((args: [input: z.input<typeof ticketDependencyInput>]) => args)
-  .handler(async ({ data: [input] }) =>
-    kabiroWrite((context) => context.planning.removeTicketDependency(context.actorID, input)),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(ticketDependencyInput))
+  .handler(({ data: [input], context: { kabiro } }) =>
+    kabiro.planning.removeTicketDependency(kabiro.actorID, input),
   );
 
 export const saveTicketTechnicalDesign = createServerFn({ method: "POST" })
-  .validator((args: [ticketID: string, input: z.input<typeof saveTechnicalDesignInput>]) => args)
-  .handler(async ({ data: [ticketID, input] }) =>
-    kabiroWrite((context) =>
-      context.tickets.saveTechnicalDesign(
-        context.actorID,
-        uuid(ticketID),
-        saveTechnicalDesignInput.parse(input),
-      ),
-    ),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(z.uuid(), saveTechnicalDesignInput))
+  .handler(({ data: [ticketID, input], context: { kabiro } }) =>
+    kabiro.tickets.saveTechnicalDesign(kabiro.actorID, ticketID, input),
   );
 
 export const getTicketDetail = createServerFn({ method: "POST" })
   .validator(idArg)
-  .handler(async ({ data: [ticketID] }) =>
-    kabiroRead((context) => context.tickets.detail(context.actorID, uuid(ticketID))),
+  .handler(({ data: [ticketID], context: { kabiro } }) =>
+    kabiro.tickets.detail(kabiro.actorID, ticketID),
   );
 
 export const saveTicketDocument = createServerFn({ method: "POST" })
-  .validator((args: [ticketID: string, input: z.input<typeof ticketDocumentInput>]) => args)
-  .handler(async ({ data: [ticketID, input] }) =>
-    kabiroWrite((context) =>
-      context.tickets.save(context.actorID, uuid(ticketID), ticketDocumentInput.parse(input)),
-    ),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(z.uuid(), ticketDocumentInput))
+  .handler(({ data: [ticketID, input], context: { kabiro } }) =>
+    kabiro.tickets.save(kabiro.actorID, ticketID, input),
   );
 
 export const createTicketFollowUp = createServerFn({ method: "POST" })
-  .validator((args: [ticketID: string, input: z.input<typeof ticketFollowUpInput>]) => args)
-  .handler(async ({ data: [ticketID, input] }) =>
-    kabiroWrite((context) =>
-      context.tickets.followUp(context.actorID, uuid(ticketID), ticketFollowUpInput.parse(input)),
-    ),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(z.uuid(), ticketFollowUpInput))
+  .handler(({ data: [ticketID, input], context: { kabiro } }) =>
+    kabiro.tickets.followUp(kabiro.actorID, ticketID, input),
   );
 
 export const trashTicket = createServerFn({ method: "POST" })
+  .middleware([writeMiddleware])
   .validator(idArg)
-  .handler(async ({ data: [ticketID] }) =>
-    kabiroWrite((context) => context.tickets.trash(context.actorID, uuid(ticketID))),
+  .handler(({ data: [ticketID], context: { kabiro } }) =>
+    kabiro.tickets.trash(kabiro.actorID, ticketID),
   );
 
 export const restoreTicket = createServerFn({ method: "POST" })
-  .validator((args: [ticketID: string, expectedVersion: number]) => args)
-  .handler(async ({ data: [ticketID, expectedVersion] }) =>
-    kabiroWrite((context) =>
-      context.tickets.restore(
-        context.actorID,
-        uuid(ticketID),
-        z.number().int().positive().parse(expectedVersion),
-      ),
-    ),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(z.uuid(), expectedVersion))
+  .handler(({ data: [ticketID, version], context: { kabiro } }) =>
+    kabiro.tickets.restore(kabiro.actorID, ticketID, version),
   );
 
 export const implementTicket = createServerFn({ method: "POST" })
-  .validator((args: [ticketID: string, input: z.input<typeof implementationInput>]) => args)
-  .handler(async ({ data: [ticketID, input] }) =>
-    kabiroWrite((context) =>
-      context.tickets.implement(context.actorID, uuid(ticketID), implementationInput.parse(input)),
-    ),
+  .middleware([writeMiddleware])
+  .validator(zodArgs(z.uuid(), implementationInput))
+  .handler(({ data: [ticketID, input], context: { kabiro } }) =>
+    kabiro.tickets.implement(kabiro.actorID, ticketID, input),
   );
 
 registerSharedReads(

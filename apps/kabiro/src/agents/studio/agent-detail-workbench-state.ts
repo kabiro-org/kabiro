@@ -1,10 +1,11 @@
 import {
-  createEffect,
+  createContext,
   createMemo,
   createSignal,
   createStore,
   onCleanup,
-  type Setter,
+  untrack,
+  useContext,
 } from "solid-js";
 import {
   type AgentReasoningEffort,
@@ -12,6 +13,8 @@ import {
   normalizeProjectAgentCapabilities,
   type ProjectAgentCapabilities,
   type ProjectAgentChatMessage,
+  type ProjectAgentEvalView,
+  type ProjectAgentKnowledgeDoc,
   type ProjectAgentSkill,
   type ProjectAgentView,
 } from "#domain/project-agents";
@@ -29,7 +32,6 @@ import {
   updateProjectAgent,
   uploadProjectAgentKnowledge,
 } from "../../platform/server-functions/agents";
-import { serverCall } from "../../platform/server-functions/result";
 import {
   buildChatThreads,
   errorText,
@@ -52,18 +54,8 @@ type LiveVoiceAudioEvents = {
   onTrackEnded?: (() => void) | undefined;
 };
 
-async function commitAgentUpdate(props: AgentStudioDetailProps, updated: ProjectAgentView) {
-  if (props.onAgentUpdated) props.onAgentUpdated(updated);
-  else await props.onChanged();
-}
-
-function patchTurn(
-  setTurns: Setter<AgentStudioChatTurn[]>,
-  turnId: string,
-  update: (item: AgentStudioChatTurn) => AgentStudioChatTurn,
-) {
-  setTurns((prev) => prev.map((item) => (item.id === turnId ? update(item) : item)));
-}
+const commitAgentUpdate = (props: AgentStudioDetailProps, updated: ProjectAgentView) =>
+  props.onAgentUpdated ? props.onAgentUpdated(updated) : props.onChanged();
 
 async function runWithErrorCleared(setError: (msg: string) => void, action: () => Promise<void>) {
   setError("");
@@ -76,39 +68,6 @@ async function runWithErrorCleared(setError: (msg: string) => void, action: () =
   }
 }
 
-async function executeImportEvalBatch(
-  props: AgentStudioDetailProps,
-  draft: AgentDraftState,
-  cases: readonly ParsedEvalCase[],
-  onProgress: (done: number, total: number) => void,
-): Promise<{ created: number; failed: number; error?: string }> {
-  draft.setError("");
-  let created = 0;
-  let failed = 0;
-  let firstError: string | undefined;
-  try {
-    const target = props.agent ?? (await props.onEnsureMaterialized());
-    for (let i = 0; i < cases.length; i += 1) {
-      const item = cases[i];
-      if (!item) continue;
-      try {
-        await serverCall(createProjectAgentEval({ data: [props.projectID, target.id, item] }));
-        created += 1;
-      } catch (cause) {
-        failed += 1;
-        firstError ??= errorText(cause);
-      }
-      onProgress(i + 1, cases.length);
-    }
-    if (created > 0) await props.onChanged();
-  } catch (cause) {
-    failed = cases.length - created;
-    firstError = errorText(cause);
-  }
-  if (firstError) draft.setError(firstError);
-  return { created, failed, ...(firstError ? { error: firstError } : {}) };
-}
-
 export function useAgentWorkbenchState(
   props: AgentStudioDetailProps,
   draft: AgentDraftState,
@@ -116,7 +75,7 @@ export function useAgentWorkbenchState(
 ) {
   const [workbenchTab, setWorkbenchTab] = createSignal<"configure" | "chat" | "evals">("configure");
   const [threadId, setThreadId] = createSignal("");
-  const [turns, setTurns] = createSignal<AgentStudioChatTurn[]>([]);
+  const [turns, setTurns] = createStore<AgentStudioChatTurn[]>([]);
   const [chatInput, setChatInput] = createSignal("");
   const [replayHintVisible, setReplayHintVisible] = createSignal(false);
   const [compareMode, setCompareMode] = createSignal(false);
@@ -145,22 +104,19 @@ export function useAgentWorkbenchState(
     queueMicrotask(() => {
       if (chatScrollRef) chatScrollRef.scrollTop = chatScrollRef.scrollHeight;
     });
-
-  function stopVoicePlayback() {
+  const stopVoicePlayback = () => {
     if (typeof window !== "undefined") window.speechSynthesis?.cancel();
     setVoicePlaybackSource("idle");
-  }
-
-  function speakTurnText(rawText: string) {
+  };
+  const speakTurnText = (rawText: string) => {
     if (!rawText.trim()) return;
     stopVoicePlayback();
     setVoicePlaybackSource("browser");
     speakPreviewText(rawText, draft.capabilities().voice?.language, () =>
       setVoicePlaybackSource("idle"),
     );
-  }
-
-  function closeLiveVoice() {
+  };
+  const closeLiveVoice = () => {
     liveVoiceGeneration += 1;
     setStartingLiveVoice(false);
     pendingLiveAudio?.destroy();
@@ -169,48 +125,53 @@ export function useAgentWorkbenchState(
     if (!current) return;
     setLiveVoiceSession(null);
     current.audio.destroy();
-  }
-
+  };
   onCleanup(() => {
     stopVoicePlayback();
     closeLiveVoice();
   });
 
-  const agentChatRuns = createMemo(() => {
-    const agentId = props.agent?.id;
-    return agentId
+  const agentChatRuns = createMemo(() =>
+    props.agent?.id
       ? props.runs
-          .filter((r) => r.agentId === agentId && r.kind === "chat" && r.source !== "production")
+          .filter(
+            (r) => r.agentId === props.agent?.id && r.kind === "chat" && r.source !== "production",
+          )
           .slice()
           .reverse()
-      : [];
-  });
+      : [],
+  );
   const chatThreads = createMemo(() => buildChatThreads(agentChatRuns()));
-
-  function loadThreadTurns(tid: string) {
+  const patchTurn = (turnId: string, update: (item: AgentStudioChatTurn) => void) =>
+    setTurns((list) => {
+      const target = list.find((item) => item.id === turnId);
+      if (target) update(target);
+    });
+  const loadThreadTurns = (tid: string) => {
     setThreadId(tid);
-    setTurns(hydrateThreadTurns(agentChatRuns(), tid));
-  }
+    setTurns(() => hydrateThreadTurns(agentChatRuns(), tid));
+  };
 
-  const activeOptionKey = createMemo(() => props.activeOptionKey);
-  createEffect(activeOptionKey, () => {
-    closeLiveVoice();
-    stopVoicePlayback();
-    const first = chatThreads()[0];
-    if (first) loadThreadTurns(first.id);
-    else {
-      setThreadId(newChatThreadId());
-      setTurns([]);
-    }
-  });
-
+  createChangeEffect(
+    () => props.activeOptionKey,
+    () => {
+      closeLiveVoice();
+      stopVoicePlayback();
+      const first = chatThreads()[0];
+      if (first) loadThreadTurns(first.id);
+      else {
+        setThreadId(newChatThreadId());
+        setTurns(() => []);
+      }
+    },
+  );
   createChangeEffect(
     () => props.replayPrompt?.id,
     (replayId) => {
       if (!replayId || !props.replayPrompt?.text) return;
       setWorkbenchTab("chat");
       setThreadId(newChatThreadId());
-      setTurns([]);
+      setTurns(() => []);
       setChatInput(props.replayPrompt.text);
       setReplayHintVisible(true);
     },
@@ -227,7 +188,6 @@ export function useAgentWorkbenchState(
     const gen = liveVoiceGeneration;
     setStartingLiveVoice(true);
     draft.setError("");
-    // Synchronously construct & unlock Web Audio INSIDE the click gesture before any await.
     const onAudioEvent: LiveVoiceAudioEvents = {};
     const audio = createDuplexAudioEngine({
       onMicPcmBase64: (b64, rms) => onAudioEvent.onMicPcmBase64?.(b64, rms),
@@ -259,19 +219,6 @@ export function useAgentWorkbenchState(
     }
   }
 
-  function commitLiveVoiceTurn(turn: { userText: string; assistantText: string }) {
-    setTurns((prev) => [
-      ...prev,
-      ...(turn.userText
-        ? [{ id: crypto.randomUUID(), role: "user" as const, content: turn.userText }]
-        : []),
-      ...(turn.assistantText
-        ? [{ id: crypto.randomUUID(), role: "assistant" as const, content: turn.assistantText }]
-        : []),
-    ]);
-    scrollChatBottom();
-  }
-
   async function sendChat(event?: Event) {
     event?.preventDefault();
     const message = chatInput().trim();
@@ -280,33 +227,32 @@ export function useAgentWorkbenchState(
     draft.setError("");
     const activeTid = threadId() || newChatThreadId();
     setThreadId(activeTid);
-    const history: ProjectAgentChatMessage[] = turns().map(({ role, content }) => ({
+    const history: ProjectAgentChatMessage[] = turns.map(({ role, content }) => ({
       role,
       content,
     }));
     const assistantTurnId = crypto.randomUUID();
-    setTurns((prev) => [
-      ...prev,
-      { id: crypto.randomUUID(), role: "user", content: message },
-      { id: assistantTurnId, role: "assistant", content: "", steps: [] },
-    ]);
+    setTurns((list) => {
+      list.push(
+        { id: crypto.randomUUID(), role: "user", content: message },
+        { id: assistantTurnId, role: "assistant", content: "", steps: [] },
+      );
+    });
     setChatInput("");
     setReplayHintVisible(false);
     scrollChatBottom();
-
     try {
       const target = await ensureAndFlush();
       if (compareMode() && props.repoAgent && !isPublished()) {
-        const compared = await serverCall(
-          compareProjectAgentPrompt({ data: [props.projectID, target.id, message] }),
-        );
-        patchTurn(setTurns, assistantTurnId, (item) => ({
-          ...item,
-          content: compared.draft.outputText,
-          durationMs: compared.draft.durationMs,
-          tokens: compared.draft.tokens ?? undefined,
-          comparison: { published: compared.published, draft: compared.draft },
-        }));
+        const compared = await compareProjectAgentPrompt({
+          data: [props.projectID, target.id, message],
+        });
+        patchTurn(assistantTurnId, (item) => {
+          item.content = compared.draft.outputText;
+          item.durationMs = compared.draft.durationMs;
+          item.tokens = compared.draft.tokens ?? undefined;
+          item.comparison = { published: compared.published, draft: compared.draft };
+        });
       } else {
         await streamAgentChatTurn({
           projectID: props.projectID,
@@ -315,36 +261,36 @@ export function useAgentWorkbenchState(
           message,
           history,
           onDelta: (text) => {
-            patchTurn(setTurns, assistantTurnId, (item) => ({
-              ...item,
-              content: `${item.content}${text}`,
-            }));
+            patchTurn(assistantTurnId, (item) => {
+              item.content += text;
+            });
             scrollChatBottom();
           },
           onStep: (step) =>
-            patchTurn(setTurns, assistantTurnId, (item) => ({
-              ...item,
-              steps: [...(item.steps ?? []), step],
-            })),
+            patchTurn(assistantTurnId, (item) => {
+              if (!item.steps) item.steps = [step];
+              else item.steps.push(step);
+            }),
           onDone: (run) => {
             if (speakReplies() && voiceActive() && !realtimeVoiceActive()) {
               speakTurnText(run.outputText);
             }
-            patchTurn(setTurns, assistantTurnId, (item) => ({
-              ...item,
-              id: run.id,
-              content: run.outputText,
-              durationMs: run.durationMs,
-              tokens: totalRunTokens(run.inputTokens, run.outputTokens),
-              steps: run.steps,
-            }));
+            patchTurn(assistantTurnId, (item) => {
+              item.id = run.id;
+              item.content = run.outputText;
+              item.durationMs = run.durationMs;
+              item.tokens = totalRunTokens(run.inputTokens, run.outputTokens);
+              item.steps = run.steps;
+            });
           },
         });
         await props.onChanged();
       }
     } catch (cause) {
       const msg = errorText(cause);
-      patchTurn(setTurns, assistantTurnId, (item) => ({ ...item, error: msg }));
+      patchTurn(assistantTurnId, (item) => {
+        item.error = msg;
+      });
       draft.setError(msg);
     } finally {
       setSending(false);
@@ -361,7 +307,10 @@ export function useAgentWorkbenchState(
     threadId,
     setThreadId,
     turns,
-    setTurns,
+    resetChat: () => {
+      setThreadId(newChatThreadId());
+      setTurns(() => []);
+    },
     chatInput,
     setChatInput,
     replayHintVisible,
@@ -384,7 +333,16 @@ export function useAgentWorkbenchState(
     liveVoiceSession,
     closeLiveVoice,
     startLiveVoice,
-    commitLiveVoiceTurn,
+    commitLiveVoiceTurn(turn: { userText: string; assistantText: string }) {
+      setTurns((list) => {
+        if (turn.userText)
+          list.push({ id: crypto.randomUUID(), role: "user", content: turn.userText });
+        if (turn.assistantText) {
+          list.push({ id: crypto.randomUUID(), role: "assistant", content: turn.assistantText });
+        }
+      });
+      scrollChatBottom();
+    },
     sendChat,
     setChatScrollRef: (el: HTMLDivElement) => {
       chatScrollRef = el;
@@ -393,28 +351,52 @@ export function useAgentWorkbenchState(
     createEval: (item: ParsedEvalCase) =>
       runWithErrorCleared(draft.setError, async () => {
         const target = props.agent ?? (await props.onEnsureMaterialized());
-        await serverCall(createProjectAgentEval({ data: [props.projectID, target.id, item] }));
+        await createProjectAgentEval({ data: [props.projectID, target.id, item] });
         await props.onChanged();
       }),
     runEvals: (evalID?: string) =>
       runGuardedAction(runningEvals, setRunningEvals, draft.setError, async () => {
         const target = await ensureAndFlush();
-        await serverCall(
-          runProjectAgentEvals({
-            data: evalID ? [props.projectID, target.id, evalID] : [props.projectID, target.id],
-          }),
-        );
+        await runProjectAgentEvals({
+          data: evalID ? [props.projectID, target.id, evalID] : [props.projectID, target.id],
+        });
         await props.onChanged();
       }),
     removeEval: (evalID: string) =>
       runWithErrorCleared(draft.setError, async () => {
-        await serverCall(deleteProjectAgentEval({ data: [props.projectID, evalID] }));
+        await deleteProjectAgentEval({ data: [props.projectID, evalID] });
         await props.onChanged();
       }),
-    importEvalBatch: (
+    async importEvalBatch(
       cases: readonly ParsedEvalCase[],
       onProgress: (done: number, total: number) => void,
-    ) => executeImportEvalBatch(props, draft, cases, onProgress),
+    ): Promise<{ created: number; failed: number; error?: string }> {
+      draft.setError("");
+      let created = 0;
+      let failed = 0;
+      let firstError: string | undefined;
+      try {
+        const target = props.agent ?? (await props.onEnsureMaterialized());
+        for (let i = 0; i < cases.length; i += 1) {
+          const item = cases[i];
+          if (!item) continue;
+          try {
+            await createProjectAgentEval({ data: [props.projectID, target.id, item] });
+            created += 1;
+          } catch (cause) {
+            failed += 1;
+            firstError ??= errorText(cause);
+          }
+          onProgress(i + 1, cases.length);
+        }
+        if (created > 0) await props.onChanged();
+      } catch (cause) {
+        failed = cases.length - created;
+        firstError = errorText(cause);
+      }
+      if (firstError) draft.setError(firstError);
+      return { created, failed, ...(firstError ? { error: firstError } : {}) };
+    },
   };
 }
 
@@ -443,7 +425,6 @@ export type AgentDraftStore = {
 };
 
 function readEditableDraftValues(props: AgentStudioDetailProps) {
-  const reasoning = props.agent?.reasoningEffort ?? props.repoAgent?.reasoningEffort ?? null;
   const rm = props.repoAgent?.model;
   return {
     name: props.agent?.name ?? props.repoAgent?.name ?? "Agent",
@@ -460,7 +441,9 @@ function readEditableDraftValues(props: AgentStudioDetailProps) {
           ? rm.split("/").slice(1).join("/")
           : rm
         : "",
-    reasoningEffort: (reasoning ?? "") as "" | AgentReasoningEffort,
+    reasoningEffort: (props.agent?.reasoningEffort ?? props.repoAgent?.reasoningEffort ?? "") as
+      | ""
+      | AgentReasoningEffort,
     memoryEnabled: props.agent?.memoryEnabled ?? true,
     lastPrUrl: props.agent?.publishedPrUrl ?? null,
     lastBranch: props.agent?.publishedBranch ?? null,
@@ -470,7 +453,7 @@ function readEditableDraftValues(props: AgentStudioDetailProps) {
 
 export function useAgentDraftState(props: AgentStudioDetailProps) {
   const [state, setState] = createStore<AgentDraftStore>({
-    ...readEditableDraftValues(props),
+    ...untrack(() => readEditableDraftValues(props)),
     saveState: "idle",
     error: "",
   });
@@ -481,9 +464,8 @@ export function useAgentDraftState(props: AgentStudioDetailProps) {
       props.agent?.capabilities ?? props.repoAgent?.capabilities ?? DEFAULT_AGENT_CAPABILITIES,
     ),
   );
-
   let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
-  let lastSyncedKey = "";
+  let lastSyncedKey = untrack(() => props.activeOptionKey);
   let pendingSaves = 0;
 
   const clearAutosaveTimer = () => {
@@ -494,26 +476,25 @@ export function useAgentDraftState(props: AgentStudioDetailProps) {
   onCleanup(clearAutosaveTimer);
 
   const patch = (updates: Partial<AgentDraftStore>) =>
-    setState((draft) => {
-      Object.assign(draft, updates);
-    });
+    setState((d) => void Object.assign(d, updates));
   const setField = <K extends keyof AgentDraftStore>(key: K, value: AgentDraftStore[K]) =>
-    setState((draft) => {
-      draft[key] = value;
+    setState((d) => {
+      d[key] = value;
     });
   const syncFromProps = () => patch(readEditableDraftValues(props));
 
-  createEffect(
-    () => `${props.activeOptionKey}:${props.agent?.updatedAt ?? "repo"}`,
-    () => {
-      const switchedAgent = props.activeOptionKey !== lastSyncedKey;
-      lastSyncedKey = props.activeOptionKey;
-      if (switchedAgent) {
+  createChangeEffect(
+    () => [props.activeOptionKey, props.agent?.updatedAt ?? "repo"] as const,
+    ([optionKey]) => {
+      const switched = optionKey !== lastSyncedKey;
+      lastSyncedKey = optionKey;
+      if (switched) {
         clearAutosaveTimer();
         patch({ saveState: "idle", error: "" });
       }
-      if (switchedAgent || (state.saveState !== "saving" && !autosaveTimer)) syncFromProps();
+      if (switched || (state.saveState !== "saving" && !autosaveTimer)) syncFromProps();
     },
+    { defer: true },
   );
 
   async function persistNow(overrides?: PersistOverrides) {
@@ -536,9 +517,7 @@ export function useAgentDraftState(props: AgentStudioDetailProps) {
     patch({ saveState: "saving", error: "" });
     try {
       const target = props.agent ?? (await props.onEnsureMaterialized());
-      const updated = await serverCall(
-        updateProjectAgent({ data: [props.projectID, target.id, payload] }),
-      );
+      const updated = await updateProjectAgent({ data: [props.projectID, target.id, payload] });
       if (pendingSaves === 1) {
         await commitAgentUpdate(props, updated);
         if (!autosaveTimer) setField("saveState", "saved");
@@ -577,6 +556,24 @@ export function useAgentDraftState(props: AgentStudioDetailProps) {
 
 export type AgentDraftState = ReturnType<typeof useAgentDraftState>;
 
+export interface AgentDetailContextValue {
+  readonly detail: AgentStudioDetailProps;
+  readonly draft: AgentDraftState;
+  readonly repoActions: ReturnType<typeof useAgentRepoActions>;
+  readonly wb: ReturnType<typeof useAgentWorkbenchState>;
+  readonly knowledgeDocs: () => readonly ProjectAgentKnowledgeDoc[];
+  readonly agentEvals: () => readonly ProjectAgentEvalView[];
+  readonly isPublished: () => boolean;
+  readonly hasRepoDrift: () => boolean;
+  readonly activeModelLabel: () => string;
+  readonly modelMismatch: () => string | undefined;
+  readonly onOpenIntegrate: () => void;
+  readonly onGenerateEvals: () => void;
+}
+
+export const AgentDetailContext = createContext<AgentDetailContextValue>();
+export const useAgentDetailContext = (): AgentDetailContextValue => useContext(AgentDetailContext);
+
 export function useAgentRepoActions(props: AgentStudioDetailProps, draft: AgentDraftState) {
   const [publishing, setPublishing] = createSignal(false);
   const [syncingRepo, setSyncingRepo] = createSignal(false);
@@ -593,30 +590,26 @@ export function useAgentRepoActions(props: AgentStudioDetailProps, draft: AgentD
       file
         ? runGuardedAction(uploading, setUploading, draft.setError, async () => {
             const target = await ensureTarget();
-            const updated = await serverCall(
-              uploadProjectAgentKnowledge({
-                data: [
-                  props.projectID,
-                  target.id,
-                  {
-                    fileName: file.name,
-                    mediaType: file.type || "application/octet-stream",
-                    base64: await fileToBase64(file),
-                  },
-                ],
-              }),
-            );
+            const updated = await uploadProjectAgentKnowledge({
+              data: [
+                props.projectID,
+                target.id,
+                {
+                  fileName: file.name,
+                  mediaType: file.type || "application/octet-stream",
+                  base64: await fileToBase64(file),
+                },
+              ],
+            });
             await commitAgentUpdate(props, updated);
           })
         : Promise.resolve(),
     removeKnowledge: (docID: string) =>
       props.agent
         ? runWithErrorCleared(draft.setError, async () => {
-            const updated = await serverCall(
-              deleteProjectAgentKnowledge({
-                data: [props.projectID, props.agent?.id ?? "", docID],
-              }),
-            );
+            const updated = await deleteProjectAgentKnowledge({
+              data: [props.projectID, props.agent?.id ?? "", docID],
+            });
             await commitAgentUpdate(props, updated);
           })
         : Promise.resolve(false),
@@ -624,11 +617,9 @@ export function useAgentRepoActions(props: AgentStudioDetailProps, draft: AgentD
       runGuardedAction(publishing, setPublishing, draft.setError, async () => {
         const target = await ensureTarget();
         await draft.flushPendingAutosave();
-        const result = await serverCall(
-          publishProjectAgentToRepo({
-            data: [props.projectID, target.id, draft.state.selectedMastraRoot],
-          }),
-        );
+        const result = await publishProjectAgentToRepo({
+          data: [props.projectID, target.id, draft.state.selectedMastraRoot],
+        });
         draft.patch({ lastPrUrl: result.prUrl, lastBranch: result.branch });
         await props.onChanged();
       }),
@@ -636,9 +627,9 @@ export function useAgentRepoActions(props: AgentStudioDetailProps, draft: AgentD
       props.agent
         ? runGuardedAction(syncingRepo, setSyncingRepo, draft.setError, async () => {
             draft.cancelPendingAutosave();
-            const updated = await serverCall(
-              syncProjectAgentFromRepo({ data: [props.projectID, props.agent?.id ?? ""] }),
-            );
+            const updated = await syncProjectAgentFromRepo({
+              data: [props.projectID, props.agent?.id ?? ""],
+            });
             await commitAgentUpdate(props, updated);
             draft.syncFromProps();
           })
@@ -650,9 +641,7 @@ export function useAgentRepoActions(props: AgentStudioDetailProps, draft: AgentD
             setDeleting,
             draft.setError,
             async () => {
-              await serverCall(
-                deleteProjectAgent({ data: [props.projectID, props.agent?.id ?? ""] }),
-              );
+              await deleteProjectAgent({ data: [props.projectID, props.agent?.id ?? ""] });
               await props.onDeleted();
             },
             false,

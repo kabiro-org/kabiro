@@ -159,6 +159,7 @@ export type KnowledgeGenerationRecord = {
   pageCount: number | null;
   failure: string | null;
   createdBy: string;
+  automatic?: boolean;
   modelId: string | null;
   attemptId: string | null;
   modelConnectionId: string | null;
@@ -193,7 +194,6 @@ export type ProjectKnowledgeState = {
 };
 
 const MAX_RETAINED_GENERATIONS = 20;
-const MAX_RETAINED_SOURCE_UPDATES = 20;
 
 export function parseKnowledgeState(raw: unknown): ProjectKnowledgeState {
   const value =
@@ -202,15 +202,16 @@ export function parseKnowledgeState(raw: unknown): ProjectKnowledgeState {
     ? (value["generations"] as KnowledgeGenerationRecord[])
     : [];
   const sourceUpdates = Array.isArray(value["sourceUpdates"])
-    ? (value["sourceUpdates"] as KnowledgeSourceUpdateRecord[])
+    ? (value["sourceUpdates"] as KnowledgeSourceUpdateRecord[]).slice(-1)
     : [];
-  return { generations: [...generations], sourceUpdates: [...sourceUpdates] };
+  return { generations: [...generations], sourceUpdates };
 }
 
 export function pruneKnowledgeState(state: ProjectKnowledgeState): ProjectKnowledgeState {
-  const generations = pruneGenerations(state.generations);
-  const sourceUpdates = pruneSourceUpdates(state.sourceUpdates);
-  return { generations, sourceUpdates };
+  return {
+    generations: pruneGenerations(state.generations),
+    sourceUpdates: state.sourceUpdates.slice(-1),
+  };
 }
 
 function pruneGenerations(list: readonly KnowledgeGenerationRecord[]): KnowledgeGenerationRecord[] {
@@ -232,28 +233,6 @@ function pruneGenerations(list: readonly KnowledgeGenerationRecord[]): Knowledge
       .map(({ entry }) => entry.id),
   );
   return list.filter((entry) => activeIds.has(entry.id) || recentIds.has(entry.id));
-}
-
-function pruneSourceUpdates(
-  list: readonly KnowledgeSourceUpdateRecord[],
-): KnowledgeSourceUpdateRecord[] {
-  if (list.length <= MAX_RETAINED_SOURCE_UPDATES) return [...list];
-  const indexed = list.map((entry, index) => ({
-    entry,
-    index,
-    time: Date.parse(entry.updatedAt) || 0,
-  }));
-  const keepIds = new Set(
-    [...indexed]
-      .sort((a, b) => b.time - a.time || b.index - a.index)
-      .slice(0, MAX_RETAINED_SOURCE_UPDATES)
-      .map(({ entry }) => entry.id),
-  );
-  return list.filter(
-    (entry) =>
-      keepIds.has(entry.id) ||
-      BigInt(entry.handledVersion || "0") < BigInt(entry.eventVersion || "0"),
-  );
 }
 
 function latestSucceededCommitSha(
@@ -418,11 +397,10 @@ export function createKnowledgeRepository(
 
   type InventorySnapshot = Awaited<ReturnType<typeof inventory>>;
 
-  async function readVerifiedBlob(
+  async function readBlob(
     current: InventorySnapshot,
     path: string,
     expectedSha: string,
-    mismatchMessage: string,
     options?: { maxBytes?: number; rejectNull?: boolean },
   ) {
     return repositoryCache.content(
@@ -430,8 +408,8 @@ export function createKnowledgeRepository(
       expectedSha,
       async () => {
         const file = await reader.getFileInfo(current.project.repository, path, current.commitSha);
-        if (file.sha !== expectedSha || (options?.rejectNull && file.content.includes("\0")))
-          throw new Error(mismatchMessage);
+        if (options?.rejectNull && file.content.includes("\0"))
+          throw new Error("Code source contains binary null bytes");
         return file.content;
       },
       options?.maxBytes,
@@ -442,12 +420,7 @@ export function createKnowledgeRepository(
     const entry = current.files.find((file) => file.path === path);
     if (!entry || !isMarkdownDocument(entry))
       throw new CommandError("not-found", "Repository document is unavailable at this revision.");
-    const body = await readVerifiedBlob(
-      current,
-      path,
-      entry.sha,
-      "Repository document blob does not match its inventory",
-    );
+    const body = await readBlob(current, path, entry.sha);
     return { entry, body };
   }
 
@@ -504,12 +477,7 @@ export function createKnowledgeRepository(
       const loaded = await Promise.all(
         missing.map(async ({ path, entry }) => ({
           path,
-          content: await readVerifiedBlob(
-            current,
-            path,
-            entry.sha,
-            "Wiki source blob changed unexpectedly",
-          ),
+          content: await readBlob(current, path, entry.sha),
         })),
       );
       for (const value of loaded) {
@@ -569,7 +537,6 @@ export function createKnowledgeRepository(
       await access.requireDevelopment(userID, projectID);
       const current = await inventory(projectID, commitSha);
       const matches = findReadableCodePaths(current.files, query);
-      await access.requireDevelopment(userID, projectID);
       return {
         commitSha: current.commitSha,
         ...matches,
@@ -582,14 +549,10 @@ export function createKnowledgeRepository(
       const entry = current.files.find((file) => file.path === input.path);
       if (!entry || entry.size > maximumReadableCodeBytes || !readableCodePath(input.path))
         throw new CommandError("not-found", "Code source is unavailable");
-      const content = await readVerifiedBlob(
-        current,
-        input.path,
-        entry.sha,
-        "Code blob does not match its readable inventory",
-        { maxBytes: Math.max(250_000, entry.size), rejectNull: true },
-      );
-      await access.requireDevelopment(userID, projectID);
+      const content = await readBlob(current, input.path, entry.sha, {
+        maxBytes: Math.max(250_000, entry.size),
+        rejectNull: true,
+      });
       return codeReadResult.parse({
         ...input,
         ...readCodePage(content, input),

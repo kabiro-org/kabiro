@@ -8,10 +8,15 @@ import { createProjectAgentsController } from "../../apps/kabiro/src/agents/stud
 import { createSystemTopologyController } from "../../apps/kabiro/src/coding/system-topology/controller";
 import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
 import { createMonitoringRoutes } from "../../apps/kabiro/src/integrations/monitoring/routes";
-import { seedProjectGraph, withOwnedResource } from "../fixtures/integration-helpers";
-import { kabiroProcess } from "../fixtures/kabiro-process";
+import {
+  seedMember,
+  seedProjectGraph,
+  seedUser,
+  type TestDb,
+  uid,
+  withTestDb,
+} from "../fixtures/integration-helpers";
 
-const uid = () => crypto.randomUUID();
 const attr = (key: string, value: string) => ({ key, value: { stringValue: value } });
 const otlpTraces = (
   resourceAttrs: Array<{ key: string; value: Record<string, unknown> }>,
@@ -24,7 +29,7 @@ const otlpTraces = (
 function withAgentsDb<T>(
   prefix: string,
   run: (ctx: {
-    db: ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
+    db: TestDb;
     ctrl: ReturnType<typeof createProjectAgentsController>;
     mgr: string;
     pid: string;
@@ -35,39 +40,34 @@ function withAgentsDb<T>(
     ) => Promise<string>;
   }) => Promise<T>,
 ) {
-  return withOwnedResource(kabiroProcess, async (host) => {
-    const db = host.connect();
-    try {
-      const pid = uid();
-      const { userId: mgr } = await seedProjectGraph(db.client, {
-        userName: "Project Manager",
-        projectId: pid,
-        projectSlug: `${prefix}-${pid.slice(0, 8)}`,
-        projectName: "Agents Studio Test",
-        repositoryUrl: `https://example.invalid/${prefix}.git`,
-        desktopBackgroundKey: "the-harvesters",
-      });
-      const addUser = async (
-        name: string,
-        role?: "developer" | "product-contributor",
-        manage = false,
-      ) => {
-        const id = uid();
-        await db.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${id},${name},${`${id}@agents.test`},true)`;
-        if (role)
-          await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by) VALUES(${pid},${id},${role},${manage},${mgr})`;
-        return id;
-      };
-      return await run({
-        db,
-        ctrl: createProjectAgentsController({ database: db }),
-        mgr,
-        pid,
-        addUser,
-      });
-    } finally {
-      await db.client.end();
-    }
+  return withTestDb(async (db) => {
+    const pid = uid();
+    const { userId: mgr } = await seedProjectGraph(db.client, {
+      userName: "Project Manager",
+      projectId: pid,
+      projectSlug: `${prefix}-${pid.slice(0, 8)}`,
+      projectName: "Agents Studio Test",
+      repositoryUrl: `https://example.invalid/${prefix}.git`,
+      desktopBackgroundKey: "the-harvesters",
+    });
+    const addUser = async (
+      name: string,
+      role?: "developer" | "product-contributor",
+      manage = false,
+    ) => {
+      const id = uid();
+      await seedUser(db.client, { id, name, email: `${id}@agents.test` });
+      if (role)
+        await seedMember(db.client, pid, id, { role, manageProject: manage, updatedBy: mgr });
+      return id;
+    };
+    return run({
+      db,
+      ctrl: createProjectAgentsController({ database: db }),
+      mgr,
+      pid,
+      addUser,
+    });
   });
 }
 

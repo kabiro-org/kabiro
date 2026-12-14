@@ -11,7 +11,6 @@ import {
   WINDOW_HEADER_TAB_INDICATOR_CLASS,
 } from "../../app/ui/workspace-chrome";
 import { getProjectSystemTopology } from "../../platform/server-functions/coding";
-import { serverCall } from "../../platform/server-functions/result";
 import { SystemCanvasWorkspace, type SystemStudioTab } from "./system-canvas-workspace";
 import { SystemReleasesPanel, SystemSignalsPanel } from "./system-panels";
 
@@ -52,7 +51,9 @@ const TABS: ReadonlyArray<{
 ];
 
 export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
-  const [activeTab, setActiveTab] = createSignal<SystemStudioTab>(props.initialTab ?? "topology");
+  const [activeTab, setActiveTab] = createSignal<SystemStudioTab>(
+    untrack(() => props.initialTab ?? "topology"),
+  );
 
   createChangeEffect(
     () => props.initialTab,
@@ -69,12 +70,10 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
       readSource: (projectId) => ({ projectId, scope: "system", resourceId: projectId }),
       staleCacheKey: (projectId) => `system-studio:${projectId}`,
       fetch: async (projectID, signal): Promise<SystemTopologySnapshot | null> => {
-        const topo = await serverCall(
-          getProjectSystemTopology({
-            data: [projectID, { includeRepo: true }],
-            ...(signal ? { signal } : {}),
-          }),
-        ).catch(() => null);
+        const topo = await getProjectSystemTopology({
+          data: [projectID, { includeRepo: true }],
+          ...(signal ? { signal } : {}),
+        }).catch(() => null);
         const previous = untrack(studioQuery.data);
         return topo ?? (previous?.projectId === projectID ? previous : null);
       },
@@ -132,7 +131,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
                 class={WINDOW_HEADER_TAB_CLASS}
                 onClick={() => setActiveTab(tab.id)}
               >
-                <Icon name={tab.icon} />
+                <Icon name={tab.icon} weight={active() ? "duotone" : "regular"} />
                 <span>{t(tab.labelKey)}</span>
                 <Show when={badge()}>
                   {(b) => (

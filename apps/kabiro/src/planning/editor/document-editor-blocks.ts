@@ -7,6 +7,7 @@ import {
 } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
 import { t } from "../../app/i18n/client";
+import { iconSvgMarkup } from "../../app/ui/icon-glyphs";
 import {
   CALLOUT_START_RE,
   type CalloutKind,
@@ -220,8 +221,7 @@ export const ToggleNode = TipTapNode.create({
       trigger.contentEditable = "false";
       trigger.setAttribute("aria-label", t("tickets.editorToggleExpandAria"));
       trigger.setAttribute("aria-expanded", isOpen ? "true" : "false");
-      trigger.innerHTML =
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 7 6 5-6 5V7Z"/></svg>';
+      trigger.innerHTML = iconSvgMarkup("toggle");
       const syncOpen = (nextOpen: boolean) => {
         isOpen = nextOpen;
         dom.setAttribute("data-open", isOpen ? "true" : "false");
@@ -433,9 +433,7 @@ export const SpecBlockNode = TipTapNode.create({
         icon.className = isAcceptance
           ? "inline-grid size-5 flex-none place-items-center rounded-xs bg-accent text-river-deep [&_svg]:size-3"
           : "inline-grid size-5 flex-none place-items-center rounded-xs bg-metadata text-ink-muted [&_svg]:size-3";
-        icon.innerHTML = isAcceptance
-          ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>'
-          : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg>';
+        icon.innerHTML = isAcceptance ? iconSvgMarkup("check") : iconSvgMarkup("minus-circle");
         title.className = isAcceptance
           ? "font-sans text-xs font-semibold tracking-[0.01em] text-ink-soft"
           : "font-sans text-xs font-medium tracking-[0.01em] text-ink-muted";

@@ -6,7 +6,6 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -56,10 +55,8 @@ func RunNativeBrowserGateway(ctx context.Context) error {
 	if os.Getpid() != 1 || os.Geteuid() != 0 || os.Getegid() != 0 || len(text) > 32<<10 {
 		return errors.New("native Browser gateway requires its fixed root Actor entry")
 	}
-	var bootstrap nativeBrowserBootstrap
-	decoder := json.NewDecoder(strings.NewReader(text))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&bootstrap) != nil || decoder.Decode(new(any)) != io.EOF || bootstrap.validate() != nil {
+	bootstrap, err := protocol.DecodeStrictJSON[nativeBrowserBootstrap](strings.NewReader(text))
+	if err != nil || bootstrap.validate() != nil {
 		return errors.New("invalid native Browser bootstrap")
 	}
 	identity, err := os.ReadFile("/run/ate/identity/uid")
@@ -216,16 +213,20 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 		}
 	}()
 	defer func() { cancel(); peer.close(); worker.cancel(); <-done }()
+	sendOpError := func(op *protocol.Message, msg string) {
+		response := protocol.Message{
+			Type: "operation-response", OperationID: op.OperationID, Action: op.Action, Error: msg,
+		}
+		_ = peer.send(nativeBrowserFrame{Type: "operation-response", Operation: &response})
+	}
 	seen := make(map[string]bool)
 	for {
 		kind, data, err := connection.ReadMessage()
 		if err != nil {
 			return
 		}
-		var frame nativeBrowserFrame
-		decoder := json.NewDecoder(bytes.NewReader(data))
-		decoder.DisallowUnknownFields()
-		if kind != websocket.TextMessage || decoder.Decode(&frame) != nil || decoder.Decode(new(any)) != io.EOF {
+		frame, err := protocol.DecodeStrictJSON[nativeBrowserFrame](bytes.NewReader(data))
+		if kind != websocket.TextMessage || err != nil {
 			return
 		}
 		if frame.Type == "vnc-open" || frame.Type == "vnc-data" || frame.Type == "vnc-close" {
@@ -246,9 +247,7 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 		}
 		scope, scopeError := decodeBrowserRuntimeRequest(*operation, worker.assignment)
 		if scopeError != nil || !sameBrowserScope(scope, gateway.bootstrap.Scope) {
-			response := protocol.Message{Type: "operation-response", OperationID: operation.OperationID,
-				Action: operation.Action, Error: "browser operation does not match its admitted execution scope"}
-			_ = peer.send(nativeBrowserFrame{Type: "operation-response", Operation: &response})
+			sendOpError(operation, "browser operation does not match its admitted execution scope")
 			continue
 		}
 		if operation.Action == "browser-renew" {
@@ -262,18 +261,14 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 			worker.cancel()
 		}
 		if seen[operation.OperationID] || len(seen) >= 16384 {
-			response := protocol.Message{Type: "operation-response", OperationID: operation.OperationID,
-				Action: operation.Action, Error: "browser operation was already dispatched or its scope ended"}
-			_ = peer.send(nativeBrowserFrame{Type: "operation-response", Operation: &response})
+			sendOpError(operation, "browser operation was already dispatched or its scope ended")
 			continue
 		}
 		seen[operation.OperationID] = true
 		select {
 		case queue <- *operation:
 		default:
-			response := protocol.Message{Type: "operation-response", OperationID: operation.OperationID,
-				Action: operation.Action, Error: "browser operation queue is full"}
-			_ = peer.send(nativeBrowserFrame{Type: "operation-response", Operation: &response})
+			sendOpError(operation, "browser operation queue is full")
 		}
 	}
 }

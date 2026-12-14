@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, flush, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import type { ReviewActions } from "../../coding/review/panel";
@@ -62,7 +62,18 @@ function TicketDocument(props: TicketWorkspaceProps) {
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [technicalOpen, setTechnicalOpen] = createSignal(false);
   const [historyRevisionID, setHistoryRevisionID] = createSignal<string>();
-  const [dismissedDocumentID, setDismissedDocumentID] = createSignal<string>();
+  const [dismissedDocumentID, setDismissedDocumentID] = createSignal<string | undefined>(
+    (() => {
+      try {
+        return (
+          sessionStorage.getItem(`document-notice:${untrack(() => props.current.ticket.id)}`) ??
+          undefined
+        );
+      } catch {
+        return undefined;
+      }
+    })(),
+  );
   let bodyEditorElement: HTMLElement | undefined;
 
   const canEditSpecification = () => canEditTicketSpecification(props.current.ticket);
@@ -88,12 +99,9 @@ function TicketDocument(props: TicketWorkspaceProps) {
     // Every new edit must regain draft protection before a server revision arrives.
     draft.beginEditing();
     update(value);
-    // Solid 2 commits signal writes at the microtask boundary. Persist the new
-    // draft after that commit rather than reading the previous keystroke.
-    onSettled(() => {
-      if (!draft.ownsEditor()) return;
-      draft.scheduleAutosave();
-    });
+    flush();
+    if (!draft.ownsEditor()) return;
+    draft.scheduleAutosave();
   }
 
   function handleEditorKeyDown(event: KeyboardEvent) {
@@ -153,22 +161,6 @@ function TicketDocument(props: TicketWorkspaceProps) {
       // Dismissal still works for this view when browser storage is unavailable.
     }
   }
-
-  createEffect(
-    () => props.current.ticket.id,
-    (ticketID, previousID) => {
-      if (ticketID === previousID) return;
-      setHistoryOpen(false);
-      setTechnicalOpen(false);
-      setHistoryRevisionID(undefined);
-      setDismissedDocumentID(undefined);
-      try {
-        setDismissedDocumentID(sessionStorage.getItem(`document-notice:${ticketID}`) ?? undefined);
-      } catch {
-        // Storage availability does not govern document access.
-      }
-    },
-  );
 
   function closeHistory() {
     setHistoryOpen(false);

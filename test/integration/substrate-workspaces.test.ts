@@ -36,10 +36,7 @@ import {
   substrateWorkspaceGrantIn,
 } from "../../apps/kabiro/src/coding/runtime/substrate-authority";
 import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
-import {
-  baseTagName,
-  clearBaseTagCache,
-} from "../../apps/kabiro/src/coding/runtime/substrate-configuration";
+import { baseTagName } from "../../apps/kabiro/src/coding/runtime/substrate-configuration";
 import {
   renderSubstrateTemplate,
   substrateBootstrapCA,
@@ -98,29 +95,24 @@ async function initGitRepo(repo: string, files: Record<string, string>) {
   return (await Bun.$`git -C ${repo} rev-parse HEAD`.text()).trim();
 }
 
-function installConfig(
+const installConfig = (
   f: SubFixture,
   kabiroCAFile: string,
   deployment: SubstrateInstallationConfiguration["deployment"] = "fresh-workspaces",
-): SubstrateInstallationConfiguration {
-  return {
-    deployment,
-    database: f.config.database,
-    connection: f.config.connection,
-    provisioner: { ...f.config.connection, tokenFile: "/owner-token" },
-    editorPrincipal: "user:system:serviceaccount:owned:kabiro-control",
-    connectorURL: f.config.connectorURL,
-    kabiroCAFile,
-    workloadImage: defaultImage,
-    profile: f.config.profile,
-    runtime: f.config.runtime,
-    workerSelector: {
-      "kabiro.runtime/profile": f.config.profile,
-      "kabiro.dev/deployment": "owned",
-    },
-    egressHosts: [],
-  };
-}
+): SubstrateInstallationConfiguration => ({
+  deployment,
+  database: f.config.database,
+  connection: f.config.connection,
+  provisioner: { ...f.config.connection, tokenFile: "/owner-token" },
+  editorPrincipal: "user:system:serviceaccount:owned:kabiro-control",
+  connectorURL: f.config.connectorURL,
+  kabiroCAFile,
+  workloadImage: defaultImage,
+  profile: f.config.profile,
+  runtime: f.config.runtime,
+  workerSelector: { "kabiro.runtime/profile": f.config.profile, "kabiro.dev/deployment": "owned" },
+  egressHosts: [],
+});
 
 const makeRuntime = (
   f: SubFixture,
@@ -194,11 +186,12 @@ async function seedNativeTicketAttempt(
       jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${f.attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${JSON.stringify(opts.bindingIntent ?? {})}::jsonb),'{}'::jsonb)`;
   await tx`UPDATE kabiro.runtime_attempt SET state=${opts.attemptState} WHERE id=${f.attemptID}`;
   await tx`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID},session_runtime_attempt_id=${f.attemptID},opencode_session_id=${opts.sessionID},session_state=${opts.sessionState},session_created_by=${f.userID},session_updated_at=now(),session_active_turn_id=${opts.turnID},meta=meta || jsonb_build_object('sessionCreatedAt',now()::text,'sessionNativeSessionConfirmedAt',CASE WHEN ${opts.confirmed ?? true} THEN now()::text ELSE NULL::text END) WHERE id=${f.changeID}`;
+  const turnMeta = tx`jsonb_build_object('codingPromptText',${opts.promptText}::text,'codingBootstrap',${opts.bootstrap ?? true}::boolean,'codingSessionTitle',${opts.promptText}::text,'codingIntentCreatedAt',now()::text)`;
   if (opts.completeTurn) {
     await tx`UPDATE kabiro.agent_turn SET state='dispatching' WHERE id=${opts.turnID}`;
-    await tx`UPDATE kabiro.agent_turn SET state='completed',owner_token=NULL,owner_expires_at=NULL,coding_session_id=${opts.sessionID},coding_prompt_id=${`msg_${opts.turnID.replaceAll("-", "")}`},coding_runtime_attempt_id=${f.attemptID},meta=meta || jsonb_build_object('codingPromptText',${opts.promptText}::text,'codingBootstrap',${opts.bootstrap ?? true}::boolean,'codingSessionTitle',${opts.promptText}::text,'codingIntentCreatedAt',now()::text) WHERE id=${opts.turnID}`;
+    await tx`UPDATE kabiro.agent_turn SET state='completed',owner_token=NULL,owner_expires_at=NULL,coding_session_id=${opts.sessionID},coding_prompt_id=${`msg_${opts.turnID.replaceAll("-", "")}`},coding_runtime_attempt_id=${f.attemptID},meta=meta || ${turnMeta} WHERE id=${opts.turnID}`;
   } else {
-    await tx`UPDATE kabiro.agent_turn SET coding_session_id=${opts.sessionID},coding_prompt_id=${`msg_${opts.turnID.replaceAll("-", "")}`},coding_runtime_attempt_id=${f.attemptID},meta=meta || jsonb_build_object('codingPromptText',${opts.promptText}::text,'codingBootstrap',${opts.bootstrap ?? true}::boolean,'codingSessionTitle',${opts.promptText}::text,'codingIntentCreatedAt',now()::text) WHERE id=${opts.turnID}`;
+    await tx`UPDATE kabiro.agent_turn SET coding_session_id=${opts.sessionID},coding_prompt_id=${`msg_${opts.turnID.replaceAll("-", "")}`},coding_runtime_attempt_id=${f.attemptID},meta=meta || ${turnMeta} WHERE id=${opts.turnID}`;
   }
 }
 
@@ -229,6 +222,17 @@ async function admitTicketTurn(f: SubFixture) {
   return { turns, turn };
 }
 
+type RepoWorkspaceCtx = {
+  f: SubFixture;
+  sql: SubFixture["database"]["client"];
+  dir: string;
+  repo: string;
+  revision: string;
+  ca: string;
+  config: SubstrateInstallationConfiguration;
+  track: (id: string | undefined) => void;
+};
+
 async function withRepoWorkspace<T>(
   opts: {
     prefix: string;
@@ -237,21 +241,10 @@ async function withRepoWorkspace<T>(
     revision?: string;
     deployment?: SubstrateInstallationConfiguration["deployment"];
     resources?: { cpuMilli: number; memoryMiB: number };
-    clearCache?: boolean;
   },
-  run: (ctx: {
-    f: SubFixture;
-    sql: SubFixture["database"]["client"];
-    dir: string;
-    repo: string;
-    revision: string;
-    ca: string;
-    config: SubstrateInstallationConfiguration;
-    track: (id: string | undefined) => void;
-  }) => Promise<T>,
+  run: (ctx: RepoWorkspaceCtx) => Promise<T>,
 ) {
   return withTempDir(opts.prefix, async (dir) => {
-    if (opts.clearCache) clearBaseTagCache();
     const repo = join(dir, "repository");
     const revision = await initGitRepo(repo, opts.files);
     const ca = join(dir, "ca.pem");
@@ -278,7 +271,6 @@ async function withRepoWorkspace<T>(
             },
           });
         } finally {
-          if (opts.clearCache) clearBaseTagCache();
           for (const id of tracked) {
             f.hub.revoke(id);
             await removeRuntimeRepository(id);
@@ -326,7 +318,10 @@ test("Workspace bootstrap carries installation registry CA without changing Proj
         substrateTemplateSHA256(
           renderSubstrateTemplate(
             "owned",
-            { workloadImage: defaultImage, workerSelector: { "kabiro.dev/deployment": "owned" } },
+            {
+              workloadImage: defaultImage,
+              workerSelector: { "kabiro.dev/deployment": "owned" },
+            },
             nativeProjectBootstrap({ kabiroCA: testCA }),
             nativeProjectDefinition,
           ),
@@ -345,7 +340,10 @@ test(
     withRepoWorkspace(
       {
         prefix: "substrate-provision-",
-        files: { README: "source\n", [nativeProjectTemplate.path]: nativeProjectTemplate.content },
+        files: {
+          README: "source\n",
+          [nativeProjectTemplate.path]: nativeProjectTemplate.content,
+        },
       },
       async ({ f, sql, repo, config, track }) => {
         track(f.attemptID);
@@ -367,17 +365,18 @@ test(
         expect((await controller().start(f.projectID, f.userID))?.native?.state).toBe(
           "ACTOR_STATE_RUNNING",
         );
-        for (const k of ["Atespace", "AtespaceAccessPolicy", "ActorTemplate", "Actor"])
-          expect(store.creates.get(k)).toBe(1);
+        expect(
+          ["Atespace", "AtespaceAccessPolicy", "ActorTemplate", "Actor"].map((k) =>
+            store.creates.get(k),
+          ),
+        ).toEqual([1, 1, 1, 1]);
 
         const collaborator = await addDeveloper(sql, f.projectID, f.userID, "Collaborator");
         await expect(
           controller().start(f.projectID, collaborator, f.workspaceID),
         ).rejects.toThrow();
-
         const objects = store.bucket(`proj-${f.projectID.replaceAll("-", "")}`);
 
-        // Upgrade safety: rotating image, resources, and connectorURL does not brick recovery/reuse of existing Actor.
         const originalImage = config.workloadImage;
         config.workloadImage = `registry.test/native@sha256:${"b".repeat(64)}`;
         config.resources = { cpuMilli: 2000, memoryMiB: 4096 };
@@ -399,7 +398,6 @@ test(
           )[0]?.["image"],
         ).toBe(originalImage);
 
-        // Compute quota admission blocks oversubscribed second Workspace and admits once ceiling allows it.
         const { userId: other, projectId: otherProjectID } = await seedProjectGraph(sql, {
           userName: "Dev",
           projectName: "Second",
@@ -516,61 +514,6 @@ test("Ticket Workspace startPersisted enforces admitted turn lease, Delivery que
     resolve(".kabiro/test-results"),
   );
 }, 60_000);
-
-test.each([
-  ["repository configuration", null],
-  ["missing repository contract", null],
-  ["invalid repository contract", ".kabiro/system.json is not valid JSON"],
-  ["missing repository template", "is required for Workspace Start"],
-  ["invalid repository template", "Project ActorTemplate must be valid JSON"],
-  ["oversized repository template", "Project ActorTemplate exceeds 64 KiB"],
-  ["unavailable revision", /Cannot read \.kabiro\/(system|actor-template)\.json/],
-] as const)(
-  "Workspace Start reads authoritative repository configuration: %s",
-  (scenario, expectedFailure) => {
-    const contract = {
-      version: 1 as const,
-      primaryApp: "py",
-      apps: [{ id: "py", label: "Py", command: ["python", "app.py"], port: 9000, healthPath: "/" }],
-    };
-    const files: Record<string, string> = { README: "Saved\n" };
-    if (scenario !== "missing repository template")
-      files[nativeProjectTemplate.path] =
-        scenario === "invalid repository template"
-          ? "{invalid"
-          : scenario === "oversized repository template"
-            ? " ".repeat(65537)
-            : nativeProjectTemplate.content;
-    if (scenario !== "missing repository contract")
-      files[".kabiro/system.json"] =
-        scenario === "invalid repository contract" ? "{invalid" : JSON.stringify(contract);
-    return withRepoWorkspace(
-      {
-        prefix: "kabiro-repo-cfg-",
-        files,
-        ...(scenario === "unavailable revision" ? { revision: "e".repeat(40) } : {}),
-      },
-      async ({ f, config }) => {
-        const runtime = makeRuntime(f, config, async (m) => {
-          if (m.startsWith("Get")) throw new SubstrateRPCError("NotFound", "absent");
-          throw new Error("owned-provisioning-boundary");
-        });
-        await expect(runtime.start(f.projectID, f.userID, f.workspaceID)).rejects.toThrow(
-          expectedFailure ?? "owned-provisioning-boundary",
-        );
-        const [provision] = await f.database.client<
-          { intent: { systemContract: unknown } }[]
-        >`SELECT provision_intent AS intent FROM kabiro.runtime_attempt WHERE workspace_id=${f.workspaceID} AND provision_intent IS NOT NULL`;
-        if (expectedFailure) expect(provision).toBeUndefined();
-        else
-          expect(provision?.intent.systemContract).toEqual(
-            scenario === "missing repository contract" ? null : contract,
-          );
-      },
-    );
-  },
-  60_000,
-);
 
 test(
   "first Source ensure creates personal Workspace without creating native compute and enforces disabled account",
@@ -710,11 +653,16 @@ test(
     withRepoWorkspace(
       {
         prefix: "substrate-crashed-bootstrap-",
-        files: { README: "source\n", [nativeProjectTemplate.path]: nativeProjectTemplate.content },
+        files: {
+          README: "source\n",
+          [nativeProjectTemplate.path]: nativeProjectTemplate.content,
+        },
       },
       async ({ f, sql, config, track }) => {
-        const gen1AttemptID = runtimeIdentity(f.workspaceID, 1).attemptID;
-        const gen2AttemptID = runtimeIdentity(f.workspaceID, 2).attemptID;
+        const [gen1AttemptID, gen2AttemptID] = [
+          runtimeIdentity(f.workspaceID, 1).attemptID,
+          runtimeIdentity(f.workspaceID, 2).attemptID,
+        ];
         track(gen1AttemptID);
         track(gen2AttemptID);
         const projectAtespace = `proj-${f.projectID.replaceAll("-", "")}`;
@@ -857,7 +805,6 @@ test(
         await sql`DELETE FROM kabiro.development_workspace WHERE id=${f.workspaceID}`;
         await sql`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
         const secondUser = await addDeveloper(sql, f.projectID, f.userID, "Second Dev");
-
         await createEnvironmentController(f.database, secrets, secret).save(
           f.projectID,
           f.userID,
@@ -870,7 +817,6 @@ test(
             ],
           },
         );
-
         const runtime = makeRuntime(f, config, store.call);
         const [first, second] = await Promise.all([
           runtime.start(f.projectID, f.userID),
@@ -879,12 +825,11 @@ test(
         if (!first || !second) throw new Error("Both workspaces must be admitted");
         track(second.id);
         expect(first.id).not.toBe(second.id);
-
-        // Both workspaces share proj-<projectId> and the exact same tpl-<hash> template:
-        expect(store.creates.get("Atespace")).toBe(1);
-        expect(store.creates.get("AtespaceAccessPolicy")).toBe(1);
-        expect(store.creates.get("ActorTemplate")).toBe(1);
-        expect(store.creates.get("Actor")).toBe(2);
+        expect(
+          ["Atespace", "AtespaceAccessPolicy", "ActorTemplate", "Actor"].map((k) =>
+            store.creates.get(k),
+          ),
+        ).toEqual([1, 1, 1, 2]);
 
         const projectAtespace = `proj-${f.projectID.replaceAll("-", "")}`;
         const bucket = store.bucket(projectAtespace);
@@ -910,8 +855,9 @@ test(
             expect(serializedTemplate).not.toContain(forbidden);
         }
 
-        const [firstRow] = await sql<{ actorUID: string }[]>`
-          SELECT actor_uid AS "actorUID" FROM kabiro.runtime_attempt WHERE id=${first.id}`;
+        const [firstRow] = await sql<
+          { actorUID: string }[]
+        >`SELECT actor_uid AS "actorUID" FROM kabiro.runtime_attempt WHERE id=${first.id}`;
         const actorUID = firstRow?.actorUID ?? "";
         expect(actorUID).toMatch(/^[0-9a-f-]{36}$/);
 
@@ -963,8 +909,10 @@ test(
           secret,
           f.hub,
         );
-        const workEntryToken = runtimeProjectEntryTokenV2(secret, f.projectID, "work");
-        const dbEntryToken = runtimeProjectEntryTokenV2(secret, f.projectID, "database");
+        const [workEntryToken, dbEntryToken] = [
+          runtimeProjectEntryTokenV2(secret, f.projectID, "work"),
+          runtimeProjectEntryTokenV2(secret, f.projectID, "database"),
+        ];
         const byActorReq = (
           container: string,
           token: string,
@@ -1009,7 +957,7 @@ test(
           "childToken",
           "environment",
         ]);
-        expect(workBody.childToken).toBe(firstTokens.child);
+        expect(workBody.childToken).toEqual(firstTokens.child);
         expect(workBody.environment).toEqual({
           version: 1,
           bundle: {
@@ -1030,10 +978,10 @@ test(
         const agentProc = workBody.assignment.processes.find(
           (p: { name: string }) => p.name === "agent",
         );
-        expect(agentProc?.env?.["KABIRO_OPENCODE_TOKEN"]).toBe(
+        expect(agentProc?.env?.["KABIRO_OPENCODE_TOKEN"]).toEqual(
           runtimeModelToken(secret, first.id, 1),
         );
-        expect(agentProc?.env?.["KABIRO_BUILD_BROWSER_TOKEN"]).toBe(
+        expect(agentProc?.env?.["KABIRO_BUILD_BROWSER_TOKEN"]).toEqual(
           runtimeBuildBrowserToken(secret, first.id, 1),
         );
         expect(
@@ -1054,7 +1002,6 @@ test(
           controlUrl: f.config.connectorURL,
           environmentVersion: 1,
         });
-
         for (const [container, token, overrides, status] of [
           ["work", dbEntryToken, {}, 401],
           ["work", workEntryToken, { "X-Kabiro-Project-ID": uid() }, 401],
@@ -1066,9 +1013,9 @@ test(
           );
 
         expect((await runtime.stop(first.id))?.state).toBe("stopped");
-        expect(deletedActors).toHaveLength(1);
-        expect(deletedActors[0]?.name).toBe(`runtime-${first.id.replaceAll("-", "")}`);
-        expect(deletedTemplates).toHaveLength(0);
+        expect(deletedActors.length).toBe(1);
+        expect(deletedActors[0]?.name).toEqual(`runtime-${first.id.replaceAll("-", "")}`);
+        expect(deletedTemplates.length).toBe(0);
         expect(bucket.has("Atespace")).toBe(true);
         expect(bucket.has(`ActorTemplate:${template.metadata.name}`)).toBe(true);
         expect(bucket.has(`Actor:runtime-${second.id.replaceAll("-", "")}`)).toBe(true);
@@ -1077,6 +1024,60 @@ test(
         expect((await runtime.get(second.id))?.native?.state).toBe("ACTOR_STATE_RUNNING");
       },
     ),
+  60_000,
+);
+
+test.each([
+  ["repository configuration", null],
+  ["missing repository contract", null],
+  ["invalid repository contract", ".kabiro/system.json is not valid JSON"],
+  ["missing repository template", "is required for Workspace Start"],
+  ["invalid repository template", "Project ActorTemplate must be valid JSON"],
+  ["oversized repository template", "Project ActorTemplate exceeds 64 KiB"],
+  ["unavailable revision", /Cannot read \.kabiro\/(system|actor-template)\.json/],
+] as const)(
+  "Workspace Start reads authoritative repository configuration: %s",
+  (scenario, expectedFailure) => {
+    const contract = {
+      version: 1 as const,
+      primaryApp: "py",
+      apps: [{ id: "py", label: "Py", command: ["python", "app.py"], port: 9000, healthPath: "/" }],
+    };
+    const files: Record<string, string> = { README: "Saved\n" };
+    if (scenario !== "missing repository template")
+      files[nativeProjectTemplate.path] =
+        scenario === "invalid repository template"
+          ? "{invalid"
+          : scenario === "oversized repository template"
+            ? " ".repeat(65537)
+            : nativeProjectTemplate.content;
+    if (scenario !== "missing repository contract")
+      files[".kabiro/system.json"] =
+        scenario === "invalid repository contract" ? "{invalid" : JSON.stringify(contract);
+    return withRepoWorkspace(
+      {
+        prefix: "kabiro-repo-cfg-",
+        files,
+        ...(scenario === "unavailable revision" ? { revision: "e".repeat(40) } : {}),
+      },
+      async ({ f, config }) => {
+        const runtime = makeRuntime(f, config, async (m) => {
+          if (m.startsWith("Get")) throw new SubstrateRPCError("NotFound", "absent");
+          throw new Error("owned-provisioning-boundary");
+        });
+        await expect(runtime.start(f.projectID, f.userID, f.workspaceID)).rejects.toThrow(
+          expectedFailure ?? "owned-provisioning-boundary",
+        );
+        const [provision] = await f.database.client<{ intent: { systemContract: unknown } }[]>`
+          SELECT provision_intent AS intent FROM kabiro.runtime_attempt WHERE workspace_id=${f.workspaceID} AND provision_intent IS NOT NULL`;
+        if (expectedFailure) expect(provision).toBeUndefined();
+        else
+          expect(provision?.intent.systemContract).toEqual(
+            scenario === "missing repository contract" ? null : contract,
+          );
+      },
+    );
+  },
   60_000,
 );
 
@@ -1096,7 +1097,6 @@ test.each([
       {
         prefix: "substrate-base-tag-",
         kind: "ticket",
-        clearCache: true,
         resources: { cpuMilli: 1000, memoryMiB: 1024 },
         files: {
           README: "base tag source\n",
@@ -1114,7 +1114,6 @@ test.each([
         });
         const runtime = makeRuntime(f, config, store.call);
         markHubReady(f);
-
         if (scenario === "staging-never-tags" || scenario === "personal-never-tags") {
           const started =
             scenario === "staging-never-tags"
@@ -1123,11 +1122,11 @@ test.each([
           if (!started) throw new Error("Attempt missing");
           track(started.id);
           await runtime.status(started.id, "ready");
-          expect((await runtime.pause(started.id))?.state).toBe("paused");
-          expect(store.creates.get("Tag") ?? 0).toBe(0);
+          expect([(await runtime.pause(started.id))?.state, store.creates.get("Tag") ?? 0]).toEqual(
+            ["paused", 0],
+          );
           return;
         }
-
         const { turns, turn } = await admitTicketTurn(f);
         if (!(await turns.claimPending(turn.id, 60_000))?.ownerToken)
           throw new Error("Lease missing");
@@ -1144,15 +1143,13 @@ test.each([
         if (!tplEntry) throw new Error("Project template missing");
         const tagNameV0 = baseTagName(tplEntry[0].slice("ActorTemplate:".length), 0);
         if (!tagNameV0) throw new Error("Base tag name missing");
-        expect(store.creates.get("Tag")).toBe(1);
-        expect(bucket.has(`Tag:${tagNameV0}`)).toBe(true);
+        expect([store.creates.get("Tag"), bucket.has(`Tag:${tagNameV0}`)]).toEqual([1, true]);
 
         const secondUserID = await addDeveloper(sql, f.projectID, f.userID, "Second dev");
-        if (scenario === "env-version-rotates-tag") {
+        if (scenario === "env-version-rotates-tag")
           await sql`UPDATE kabiro.project SET environments = jsonb_set(environments, '{development}', '{"version":1,"secretKey":"dev-k1"}'::jsonb, true) WHERE id=${f.projectID}`;
-        } else if (scenario === "fallback-NotFound") {
-          bucket.delete(`Tag:${tagNameV0}`);
-        } else if (
+        else if (scenario === "fallback-NotFound") bucket.delete(`Tag:${tagNameV0}`);
+        else if (
           scenario === "fallback-FailedPrecondition" ||
           scenario === "fallback-InvalidArgument"
         ) {
@@ -1169,16 +1166,18 @@ test.each([
         if (!ws2) throw new Error("Workspace 2 missing");
         track(ws2.id);
         const actor = nativeActor.parse(bucket.get(`Actor:runtime-${ws2.id.replaceAll("-", "")}`));
-        if (scenario === "workspace-fork-from-base-tag") {
+        if (scenario === "workspace-fork-from-base-tag")
           expect(actor.sourceTag).toEqual({ atespace: projectAtespace, name: tagNameV0 });
-        } else {
-          expect(actor.sourceTag).toBeUndefined();
+        else {
+          expect(actor.sourceTag).toBe(undefined);
           expect((await runtime.get(ws2.id))?.native?.state).toBe("ACTOR_STATE_RUNNING");
-          const [row] = await sql<{ intentTag: unknown; bindingTag: unknown }[]>`
-            SELECT provision_intent->'sourceTag' AS "intentTag",
-              meta->'bindingIntent'->'sourceTag' AS "bindingTag"
-            FROM kabiro.runtime_attempt WHERE id=${ws2.id}`;
-          expect(row).toEqual({ intentTag: null, bindingTag: null });
+          expect(
+            (
+              await sql<
+                { intentTag: unknown; bindingTag: unknown }[]
+              >`SELECT provision_intent->'sourceTag' AS "intentTag", meta->'bindingIntent'->'sourceTag' AS "bindingTag" FROM kabiro.runtime_attempt WHERE id=${ws2.id}`
+            )[0],
+          ).toEqual({ intentTag: null, bindingTag: null });
         }
       },
     ),
@@ -1247,7 +1246,6 @@ test.each<
       {
         prefix: "substrate-async-suspend-",
         kind: kind === "ticket" ? "ticket" : "personal",
-        clearCache: true,
         resources: { cpuMilli: 1000, memoryMiB: 1024 },
         files: {
           README: "async suspend source\n",
@@ -1300,24 +1298,22 @@ test.each<
         markHubReady(f, ["app", "app-docs"]);
 
         let started: RuntimeAttemptView | null;
-        if (kind === "staging") {
-          started = await runtime.ensureStaging(f.projectID, f.userID);
-        } else if (kind === "ticket") {
+        if (kind === "staging") started = await runtime.ensureStaging(f.projectID, f.userID);
+        else if (kind === "ticket") {
           const { turns, turn } = await admitTicketTurn(f);
           if (!(await turns.claimPending(turn.id, 60_000))?.ownerToken)
             throw new Error("Lease missing");
           started = await runtime.startPersisted(f.changeID, f.userID);
           await sql`UPDATE kabiro.agent_turn SET state='completed' WHERE id=${turn.id}`;
-        } else {
-          started = await runtime.start(f.projectID, f.userID);
-        }
+        } else started = await runtime.start(f.projectID, f.userID);
         if (!started) throw new Error("Attempt missing");
         const attemptID = started.id;
         track(attemptID);
         await runtime.status(attemptID, "ready");
 
-        const [actorRow] = await sql<{ actorUID: string }[]>`
-          SELECT actor_uid AS "actorUID" FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
+        const [actorRow] = await sql<
+          { actorUID: string }[]
+        >`SELECT actor_uid AS "actorUID" FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
         const bootRes = await createRuntimeBootstrapEndpoint(
           f.database,
           secret,
@@ -1327,33 +1323,35 @@ test.each<
           source: { shallow?: boolean };
           assignment: { processes: Array<{ name: string; autoStart?: boolean }> };
         };
-        expect(bootBody.source.shallow).toBe(expectedShallow);
-        expect(
-          bootBody.assignment.processes.find((p) => p.name === "app")?.autoStart,
-        ).toBeUndefined();
+        expect(bootBody.source.shallow).toEqual(expectedShallow);
+        expect(bootBody.assignment.processes.find((p) => p.name === "app")?.autoStart).toBe(
+          undefined,
+        );
         expect(bootBody.assignment.processes.find((p) => p.name === "app-docs")?.autoStart).toBe(
           false,
         );
 
         rpcLog.length = 0;
-        const paused = await runtime.pause(
-          attemptID,
-          explicitDurability ? { durability: explicitDurability } : undefined,
-        );
-        expect(paused?.state).toBe("paused");
+        expect(
+          (
+            await runtime.pause(
+              attemptID,
+              explicitDurability ? { durability: explicitDurability } : undefined,
+            )
+          )?.state,
+        ).toBe("paused");
         expect(rpcLog.find((entry) => entry.method === "SuspendActor")?.request).toMatchObject({
           options: { mode: expectedMode },
         });
         const suspendIdx = rpcLog.findIndex((entry) => entry.method === "SuspendActor");
         expect(
-          rpcLog.slice(suspendIdx + 1).filter((entry) => entry.method === "GetActor"),
-        ).toHaveLength(1);
-        expect(store.creates.get("Tag") ?? 0).toBe(expectedTags);
-
-        if (kind !== "staging") {
-          const resumed = await runtime.resumeForApp(attemptID, f.userID);
-          expect(resumed?.native?.state).toBe("ACTOR_STATE_RUNNING");
-        }
+          rpcLog.slice(suspendIdx + 1).filter((entry) => entry.method === "GetActor").length,
+        ).toBe(1);
+        expect(store.creates.get("Tag") ?? 0).toEqual(expectedTags);
+        if (kind !== "staging")
+          expect((await runtime.resumeForApp(attemptID, f.userID))?.native?.state).toBe(
+            "ACTOR_STATE_RUNNING",
+          );
       },
     ),
   60_000,

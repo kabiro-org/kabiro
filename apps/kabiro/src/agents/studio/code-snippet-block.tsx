@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
@@ -40,22 +40,22 @@ export function CodeSnippetBlock(props: {
   const [copied, setCopied] = createSignal(false);
   const [highlighterReady, setHighlighterReady] = createSignal(Boolean(cachedHighlighter));
   let scrollContainer: HTMLDivElement | undefined;
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
-  createEffect(
-    () => highlighterReady(),
-    (ready) => {
-      if (ready) return;
-      let cancelled = false;
+  onSettled(() => {
+    let cancelled = false;
+    if (!cachedHighlighter) {
       void loadHighlighter()
         .then(() => {
           if (!cancelled) setHighlighterReady(true);
         })
         .catch(() => undefined);
-      return () => {
-        cancelled = true;
-      };
-    },
-  );
+    }
+    return () => {
+      cancelled = true;
+      if (copyTimer) clearTimeout(copyTimer);
+    };
+  });
 
   const lines = createMemo(() => props.code.replace(/\n$/, "").split("\n"));
   const highlightedLines = createMemo(() => {
@@ -81,7 +81,8 @@ export function CodeSnippetBlock(props: {
     try {
       await navigator.clipboard.writeText(props.code);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => setCopied(false), 1800);
     } catch {
       /* Clipboard unavailable in non-secure context. */
     }

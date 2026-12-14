@@ -1,5 +1,6 @@
 import * as auth from "./schema/auth";
 
+export type { TicketState } from "#domain/ticket";
 export * from "./schema/access";
 export * from "./schema/agents";
 export * from "./schema/attachments";
@@ -7,7 +8,6 @@ export * from "./schema/auth";
 export * from "./schema/coding";
 export * from "./schema/conversations";
 export * from "./schema/delivery";
-export * from "./schema/enums";
 export * from "./schema/installation";
 export * from "./schema/knowledge";
 export * from "./schema/learning";

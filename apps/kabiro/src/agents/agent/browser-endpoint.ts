@@ -12,7 +12,7 @@ import { attachmentToolCallInput } from "#domain/conversation";
 import { candidateReviewCallInput, feedbackToolCallInput } from "#domain/review";
 import type { createVisualReviewController } from "../../coding/review/api";
 import type { createAttachmentTools } from "../../planning/attachments/api";
-import { json } from "../../platform/server/http";
+import { json, readBoundedJSON } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import type { createBuildBrowserController } from "./browser-controller";
 import type { createCandidateReviewController } from "./candidate-review";
@@ -70,36 +70,10 @@ export function browserMcpResult(result: BuildBrowserResult): BuildBrowserResult
 }
 
 async function readRPC(request: Request) {
-  if (Number(request.headers.get("content-length")) > 16_384) return null;
-  const reader = request.body?.getReader();
-  if (!reader) return null;
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  let expired = false;
-  const deadline = setTimeout(() => {
-    expired = true;
-    void reader.cancel().catch(() => {});
-  }, 5_000);
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      size += chunk.value.byteLength;
-      if (size > 16_384) {
-        await reader.cancel();
-        return null;
-      }
-      chunks.push(chunk.value);
-    }
-    if (expired) return null;
-    const decoded = rpcInput.safeParse(JSON.parse(Buffer.concat(chunks).toString()));
-    return decoded.success ? decoded.data : null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(deadline);
-    reader.releaseLock();
-  }
+  const parsed = await readBoundedJSON(request, { maxBytes: 16_384, timeoutMs: 5_000 });
+  if (!parsed.ok) return null;
+  const decoded = rpcInput.safeParse(parsed.value);
+  return decoded.success ? decoded.data : null;
 }
 
 type BrowserEndpointController = Pick<

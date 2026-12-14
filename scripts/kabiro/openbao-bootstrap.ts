@@ -2,10 +2,9 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
 
-const bootstrapSchema = z.object({
-  keys_base64: z.array(z.string().min(1)).length(1),
-  root_token: z.string(),
-});
+const sealStatusSchema = z.object({ initialized: z.boolean(), sealed: z.boolean() });
+const unsealMaterialSchema = z.object({ keys_base64: z.array(z.string().min(1)).length(1) });
+const bootstrapSchema = unsealMaterialSchema.extend({ root_token: z.string() });
 const loginSchema = z.object({ role_id: z.string().min(1), secret_id: z.string().min(1) });
 export const openBaoPolicy = [
   'path "kabiro/data/projects/*" { capabilities = ["create", "read", "update"] }',
@@ -83,22 +82,19 @@ async function privateWrite(file: string, content: unknown) {
   await rename(temporary, file);
 }
 
-// Bootstrap is infrastructure work. Only the scoped, renewable AppRole token is
-// handed to the running application; the root token is revoked before readiness.
-// A least-privilege backup login is returned for the backup Job. Later policy updates use a
-// short-lived retained `kabiro-admin` AppRole. Missing administrator credentials refuse an
-// upgrade without generating another root token or changing the retained store's identity.
-export async function bootstrapOpenBao(input: {
+type OpenBaoConnectionInput = {
   directory: string;
   address: string;
   caFile: string;
   fetch?: (url: URL, options: RequestInit) => Promise<Response>;
-}) {
-  await mkdir(input.directory, { recursive: true, mode: 0o700 });
+};
+
+async function createOpenBaoClient(input: OpenBaoConnectionInput) {
   const address = new URL(input.address);
   if (address.protocol !== "https:" || address.username || address.password)
     throw new Error("OpenBao requires authenticated TLS");
   const ca = await readFile(input.caFile, "utf8");
+  const request = input.fetch ?? fetch;
   async function api(path: string, body?: unknown, token?: string) {
     const options = {
       method: body === undefined ? "GET" : "POST",
@@ -110,7 +106,7 @@ export async function bootstrapOpenBao(input: {
       headers: { "content-type": "application/json", ...(token ? { "X-Vault-Token": token } : {}) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     };
-    const response = await (input.fetch ?? fetch)(new URL(`/v1/${path}`, address), options);
+    const response = await request(new URL(`/v1/${path}`, address), options);
     if (!response.ok) {
       await response.body?.cancel();
       throw new BootstrapHTTPError(response.status, path);
@@ -121,13 +117,36 @@ export async function bootstrapOpenBao(input: {
     }
     return response.json();
   }
+  return { address, ca, request, api };
+}
+
+export async function unsealOpenBao(
+  input: OpenBaoConnectionInput,
+): Promise<"unsealed" | "already-unsealed" | "uninitialized"> {
+  const { api } = await createOpenBaoClient(input);
+  const status = sealStatusSchema.parse(await api("sys/seal-status"));
+  if (!status.initialized) return "uninitialized";
+  if (!status.sealed) return "already-unsealed";
+  const bootstrap = unsealMaterialSchema.parse(
+    JSON.parse(await readFile(resolve(input.directory, "bootstrap.json"), "utf8")),
+  );
+  await api("sys/unseal", { key: bootstrap.keys_base64[0] });
+  return "unsealed";
+}
+
+// Bootstrap is infrastructure work. Only the scoped, renewable AppRole token is
+// handed to the running application; the root token is revoked before readiness.
+// A least-privilege backup login is returned for the backup Job. Later policy updates use a
+// short-lived retained `kabiro-admin` AppRole. Missing administrator credentials refuse an
+// upgrade without generating another root token or changing the retained store's identity.
+export async function bootstrapOpenBao(input: OpenBaoConnectionInput) {
+  await mkdir(input.directory, { recursive: true, mode: 0o700 });
+  const { address, ca, request, api } = await createOpenBaoClient(input);
   let health: { initialized: boolean; sealed: boolean } | undefined;
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline) {
     try {
-      health = z
-        .object({ initialized: z.boolean(), sealed: z.boolean() })
-        .parse(await api("sys/seal-status"));
+      health = sealStatusSchema.parse(await api("sys/seal-status"));
       break;
     } catch {
       await Bun.sleep(500);
@@ -167,10 +186,9 @@ export async function bootstrapOpenBao(input: {
       tls: { ca },
       signal: AbortSignal.timeout(1000),
     };
-    const status = await (input.fetch ?? fetch)(
-      new URL("/v1/sys/health", address),
-      healthOptions,
-    ).catch(() => null);
+    const status = await request(new URL("/v1/sys/health", address), healthOptions).catch(
+      () => null,
+    );
     active = status?.status === 200;
     await status?.body?.cancel();
     if (active) break;

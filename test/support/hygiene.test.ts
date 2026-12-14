@@ -133,13 +133,13 @@ checkBool(h.hasControlledInputOnInput, [
 
 check(h.findFreshWriteAuthViolations, "apps/kabiro/src/platform/server-functions/models.ts", [
   [
-    "flags sensitive server function using kabiroWrite instead of kabiroFreshWrite",
-    `export const saveModelConnection = createServerFn({ method: "POST" }).handler(async (input) => kabiroWrite(async () => input));`,
+    "flags sensitive server function using writeMiddleware instead of freshWriteMiddleware",
+    `export const saveModelConnection = createServerFn({ method: "POST" }).middleware([writeMiddleware]).handler(async ({ data }) => data);`,
     1,
   ],
   [
-    "allows sensitive server function using kabiroFreshWrite",
-    `export const saveModelConnection = createServerFn({ method: "POST" }).handler(async (input) => kabiroFreshWrite(async () => input));`,
+    "allows sensitive server function using freshWriteMiddleware",
+    `export const saveModelConnection = createServerFn({ method: "POST" }).middleware([freshWriteMiddleware]).handler(async ({ data }) => data);`,
     0,
   ],
 ]);
@@ -232,8 +232,44 @@ check(h.findSolidErroredAccessorViolations, "apps/kabiro/src/app/ui/feedback.tsx
     2,
   ],
   [
+    "flags Solid 2 <Errored> fallback using err.message, String(err), JSX child, template, instanceof, or non-accessor prop",
+    [
+      `export function B() {`,
+      `  return (`,
+      `    <Errored fallback={(err) => (`,
+      `      <div>`,
+      `        <p>{err.message}</p>`,
+      `        <p>{String(err)}</p>`,
+      `        <p>{err}</p>`,
+      `        <p>{\`boom: \${err}\`}</p>`,
+      `        <p>{err instanceof Error ? "e" : "u"}</p>`,
+      `        <ErrorView error={err} />`,
+      `      </div>`,
+      `    )}><div /></Errored>`,
+      `  );`,
+      `}`,
+    ].join("\n"),
+    6,
+  ],
+  [
     "allows Solid 2 <Errored> fallback unwrapping cause()",
     `export function B() { return <Errored fallback={(cause) => <p>{isChunkLoadError(cause()) ? "a" : plainErrorFor(cause())}</p>}><div /></Errored>; }`,
+    0,
+  ],
+  [
+    "allows Solid 2 <Errored> fallback forwarding accessor to same-file accessor-typed prop, reactive consumer, or shadowed param",
+    [
+      `export function Helper(props: { cause?: () => unknown }) { return <p>{String(props.cause?.())}</p>; }`,
+      `export function B() {`,
+      `  return (`,
+      `    <Errored fallback={(error) => {`,
+      `      createChangeEffect(error, (e) => console.error(e));`,
+      `      const fmt = (error: Error) => error.message;`,
+      `      return <><Helper cause={error} /><span>{fmt(new Error(String(error())))}</span></>;`,
+      `    }}><div /></Errored>`,
+      `  );`,
+      `}`,
+    ].join("\n"),
     0,
   ],
 ]);
@@ -525,6 +561,184 @@ check(h.findRawServerCallReadInEffectViolations, "apps/kabiro/src/demo/panel.tsx
     `createEffect(id, (v) => { void serverCall(getTicketDetail({ data: [v] })); });`,
     0,
     "apps/kabiro/src/demo/reads.ts",
+  ],
+  [
+    "flags direct imported platform/server-functions get*/list* read inside createEffect in .tsx",
+    [
+      `import { getTicketDetail, listProjects } from "../../platform/server-functions/planning";`,
+      `createEffect(() => props.id, (id) => { void getTicketDetail({ data: [id] }); void listProjects({ data: [] }); });`,
+    ].join("\n"),
+    2,
+  ],
+  [
+    "flags Starter server-functions read and useServerFn alias inside createEffect/createChangeEffect",
+    [
+      `import { useServerFn } from "@tanstack/solid-start";`,
+      `import { getSession } from "./server-functions/session.ts";`,
+      `const readSession = useServerFn(getSession);`,
+      `createChangeEffect(() => props.id, () => { void readSession(); });`,
+    ].join("\n"),
+    { single: "direct server-function read readSession(...)" },
+    "templates/starter-app/src/web.tsx",
+  ],
+  [
+    "allows direct imported server-function read inside createLiveQuery fetch, createMemo, or event handler",
+    [
+      `import { getTicketDetail, saveDesktopState } from "../../platform/server-functions/planning";`,
+      `const q = createLiveQuery({ scope: () => props.id, readSource: () => null, fetch: (id) => getTicketDetail({ data: [id] }), fallbackError: "e", staleCacheKey: (id) => id });`,
+      `const data = createMemo(() => getTicketDetail({ data: [props.id] }));`,
+      `async function onRefresh() { return getTicketDetail({ data: [props.id] }); }`,
+      `createEffect(draft, (value) => { void saveDesktopState({ data: [value] }); });`,
+    ].join("\n"),
+    0,
+  ],
+]);
+
+check(h.findOneShotSolidEffectViolations, "apps/kabiro/src/demo/panel.tsx", [
+  [
+    "flags one-shot createEffect(() => undefined, ...)",
+    `createEffect(() => undefined, () => { mount(); });`,
+    { single: "onSettled" },
+  ],
+  [
+    "flags one-shot createEffect(() => null|true|0|{}, ...)",
+    [
+      `createEffect(() => null, () => { a(); });`,
+      `createEffect(() => true, () => { b(); });`,
+      `createEffect(() => 0, () => { c(); });`,
+      `createEffect(() => {}, () => { d(); });`,
+      `createEffect(() => { return undefined; }, () => { e(); });`,
+    ].join("\n"),
+    5,
+  ],
+  [
+    "allows reactive createEffect and onSettled",
+    [
+      `createEffect(() => count(), (n) => { log(n); });`,
+      `createEffect(selectedKey, (key) => { load(key); });`,
+      `onSettled(() => { mount(); return () => unmount(); });`,
+    ].join("\n"),
+    0,
+  ],
+]);
+
+check(h.findSolidLegacyApiViolations, "apps/kabiro/src/demo/view.tsx", [
+  [
+    "flags Solid 1.x classList= and use:/on:/attr:/bool: JSX directives on native elements",
+    `export function V() { return <div classList={{ active: true }} use:tip={1} on:click={fn} attr:title="t" bool:hidden={true} />; }`,
+    5,
+  ],
+  [
+    "allows Solid 2.0 native JSX attributes and custom component props",
+    [
+      `import { createEffect, createSignal, Errored, For, Loading, onSettled, Show } from "solid-js";`,
+      `export function V() { return <button type="button" class="btn" data-state="open" onClick={() => {}}><Custom classList={{ a: true }} /></button>; }`,
+    ].join("\n"),
+    0,
+  ],
+]);
+
+check(h.findSolidPropsDestructuringViolations, "apps/kabiro/src/demo/view.tsx", [
+  [
+    "flags props destructuring in uppercase FunctionDeclaration returning JSX",
+    `export function Panel({ title, count }: { title: string; count: number }) { return <div>{title}: {count}</div>; }`,
+    { single: "props destructuring in Solid JSX component Panel" },
+  ],
+  [
+    "flags props destructuring in uppercase arrow/default component and route component callbacks",
+    [
+      `const Badge = ({ label }: { label: string }) => <span>{label}</span>;`,
+      `export default function ({ open }: { open: boolean }) { return <Show when={open}><div /></Show>; }`,
+      `export const Route = createFileRoute("/")({ errorComponent: ({ error }) => <p>{String(error)}</p> });`,
+    ].join("\n"),
+    3,
+  ],
+  [
+    "allows props parameter, non-JSX helpers, router data callbacks, and anonymous render props",
+    [
+      `export function Panel(props: { title: string }) { return <div>{props.title}</div>; }`,
+      `function formatUser({ first, last }: { first: string; last: string }) { return \`\${first} \${last}\`; }`,
+      `function BuildConfig({ id }: { id: string }) { return { id }; }`,
+      `export const Route = createFileRoute("/")({ loader: ({ params }) => load(params.id), beforeLoad: ({ context }) => context });`,
+      `export function Host() { return <Toolbar render={({ selectedText, dismiss }) => <button onClick={dismiss}>{selectedText}</button>} />; }`,
+    ].join("\n"),
+    0,
+  ],
+]);
+
+check(
+  h.findServerFunctionValidatorViolations,
+  "apps/kabiro/src/platform/server-functions/demo.ts",
+  [
+    [
+      "flags exported createServerFn missing .validator(...)",
+      `import { createServerFn } from "@tanstack/solid-start";\nexport const run = createServerFn({ method: "POST" }).middleware([writeMiddleware]).handler(async () => 1);`,
+      { single: "must declare .validator(...)" },
+    ],
+    [
+      "flags pass-through identity arrow .validator((args) => args) and cast/block variants",
+      [
+        `import { createServerFn } from "@tanstack/solid-start";`,
+        `export const a = createServerFn({ method: "POST" }).validator((args) => args).handler(async () => 1);`,
+        `export const b = createServerFn({ method: "POST" }).validator((args: unknown) => args as string).handler(async () => 1);`,
+        `export const c = createServerFn({ method: "POST" }).validator((input) => { return input; }).handler(async () => 1);`,
+      ].join("\n"),
+      3,
+    ],
+    [
+      "allows exported createServerFn with Zod validator and ignores non-serverFn exports",
+      [
+        `import { createMiddleware, createServerFn } from "@tanstack/solid-start";`,
+        `export const sessionMiddleware = createMiddleware({ type: "function" }).server(({ next }) => next());`,
+        `export const getSession = createServerFn({ method: "POST" }).validator(emptyInputSchema).handler(async () => null);`,
+        `export const saveItem = createServerFn({ method: "POST" }).validator((args) => schema.parse(args)).handler(async ({ data }) => data);`,
+      ].join("\n"),
+      0,
+      "templates/starter-app/src/server-functions/session.ts",
+    ],
+  ],
+);
+
+check(h.findNullRouteComponentViolations, "apps/kabiro/src/routes/stub.tsx", [
+  [
+    "flags stub route component: () => null and block/method variants",
+    [
+      `export const R1 = createFileRoute("/a")({ component: () => null });`,
+      `export const R2 = createFileRoute("/b")({ component: () => { return null; } });`,
+      `export const R3 = createFileRoute("/c")({ component() { return null; } });`,
+    ].join("\n"),
+    3,
+  ],
+  [
+    "allows real route component functions and JSX components",
+    [
+      `export const R1 = createFileRoute("/")({ component: IndexPage });`,
+      `export const R2 = createFileRoute("/home")({ component: () => <main /> });`,
+    ].join("\n"),
+    0,
+    "templates/starter-app/src/routes/index.tsx",
+  ],
+]);
+
+check(h.findRawServerEndpointFetchViolations, "apps/kabiro/src/app/ui/view.tsx", [
+  [
+    "flags raw fetch('/_server/...') and window/globalThis/URL/template variants",
+    [
+      `await fetch("/_server/data/getBootstrap", { method: "POST" });`,
+      `await window.fetch(\`/_server/\${id}\`);`,
+      `await globalThis.fetch(\`\${origin}/_server/data/\${id}\`);`,
+      `await fetch(new URL("/_server/fn", location.origin));`,
+    ].join("\n"),
+    4,
+  ],
+  [
+    "allows normal API fetches and server-side pathname checks",
+    [
+      `await fetch("/api/auth/sign-out", { method: "POST" });`,
+      `if (url.pathname.startsWith("/_server/")) return handle(request);`,
+    ].join("\n"),
+    0,
+    "templates/starter-app/src/server.ts",
   ],
 ]);
 

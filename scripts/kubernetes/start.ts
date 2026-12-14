@@ -21,11 +21,13 @@ import {
   requireNativeRuntimeArtifact,
   requireNativeStarterImages,
 } from "../kabiro/native-installation";
-import { bootstrapOpenBao } from "../kabiro/openbao-bootstrap";
+import { bootstrapOpenBao, unsealOpenBao } from "../kabiro/openbao-bootstrap";
 import { waitForKabiro } from "../kabiro/readiness";
 import { runCommand } from "./command";
 import { kubernetesCommand } from "./config";
 import { inClusterKubernetesRequest, serviceAccountConfiguration } from "./kubernetes-api";
+
+export { unsealOpenBao };
 
 export async function verifyStateStorageWritable(stateDirectory: string): Promise<void> {
   const probePath = resolve(stateDirectory, `.storage-probe-${crypto.randomUUID()}`);
@@ -111,59 +113,6 @@ const forgeTokenSchema = z.object({
   mutation: z.string().regex(/^[a-zA-Z0-9_-]{20,256}$/),
   admin: z.string().regex(/^[a-zA-Z0-9_-]{20,256}$/),
 });
-
-const openbaoSealStatusSchema = z.object({
-  initialized: z.boolean(),
-  sealed: z.boolean(),
-});
-const openbaoUnsealMaterialSchema = z.object({
-  keys_base64: z.array(z.string().min(1)).length(1),
-});
-
-export async function unsealOpenBao(input: {
-  directory: string;
-  address: string;
-  caFile: string;
-  fetch?: (url: URL, options: RequestInit) => Promise<Response>;
-}): Promise<"unsealed" | "already-unsealed" | "uninitialized"> {
-  const address = new URL(input.address);
-  if (address.protocol !== "https:" || address.username || address.password)
-    throw new Error("OpenBao requires authenticated TLS");
-  const ca = await readFile(input.caFile, "utf8");
-  const request = input.fetch ?? fetch;
-  const statusOptions = {
-    method: "GET",
-    redirect: "error" as const,
-    signal: AbortSignal.timeout(5_000),
-    tls: { ca },
-  };
-  const statusResponse = await request(new URL("/v1/sys/seal-status", address), statusOptions);
-  if (!statusResponse.ok) {
-    await statusResponse.body?.cancel();
-    throw new Error(`OpenBao seal-status returned HTTP ${statusResponse.status}`);
-  }
-  const status = openbaoSealStatusSchema.parse(await statusResponse.json());
-  if (!status.initialized) return "uninitialized";
-  if (!status.sealed) return "already-unsealed";
-  const bootstrap = openbaoUnsealMaterialSchema.parse(
-    JSON.parse(await readFile(resolve(input.directory, "bootstrap.json"), "utf8")),
-  );
-  const unsealOptions = {
-    method: "POST",
-    redirect: "error" as const,
-    signal: AbortSignal.timeout(10_000),
-    tls: { ca },
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ key: bootstrap.keys_base64[0] }),
-  };
-  const unsealResponse = await request(new URL("/v1/sys/unseal", address), unsealOptions);
-  if (!unsealResponse.ok) {
-    await unsealResponse.body?.cancel();
-    throw new Error(`OpenBao unseal returned HTTP ${unsealResponse.status}`);
-  }
-  await unsealResponse.body?.cancel();
-  return "unsealed";
-}
 
 async function startKubernetesInstallation() {
   const bootStart = Date.now();

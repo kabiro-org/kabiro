@@ -16,28 +16,13 @@ import { connectOpenCodeBrowser } from "../../apps/kabiro/src/agents/agent/openc
 import { requirePublishedRuntimeArtifacts } from "../../scripts/kabiro/artifacts";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID } from "../fixtures/change-agent-turns";
-import { withMockHttpServer, withOwnedResource } from "../fixtures/integration-helpers";
+import {
+  chatCompletionResponse,
+  withMockHttpServer,
+  withOwnedResource,
+} from "../fixtures/integration-helpers";
 import { docker, observe, pinnedOpenCode } from "../fixtures/pinned-opencode";
 import { fixtureValue } from "../fixtures/value";
-
-const sseCompletion = (
-  id: string,
-  model: string,
-  delta: unknown,
-  finishReason: "tool_calls" | "stop",
-) => {
-  const chunk = (d: unknown, finish_reason: string | null) =>
-    `data: ${JSON.stringify({ id, object: "chat.completion.chunk", model, choices: [{ index: 0, delta: d, finish_reason }] })}\n\n`;
-  return new Response(`${chunk(delta, null)}${chunk({}, finishReason)}data: [DONE]\n\n`, {
-    headers: { "content-type": "text/event-stream" },
-  });
-};
-
-const toolCallDelta = (id: string, name: string, args: unknown) => ({
-  tool_calls: [
-    { index: 0, id, type: "function", function: { name, arguments: JSON.stringify(args) } },
-  ],
-});
 
 test(
   "pinned OpenCode reviewer denies shell, edits and writing descendants while retaining fixed source tools",
@@ -118,13 +103,20 @@ test(
               (body.tools ?? []).map((t: { function: { name: string } }) => t.function.name),
             );
             const call = script[requests++];
-            return sseCompletion(
-              `owned-review-${requests}`,
-              buildModelID,
+            return chatCompletionResponse(
+              true,
+              { id: `owned-review-${requests}`, model: buildModelID },
               call
-                ? toolCallDelta(`owned-call-${requests}`, call.name, call.arguments)
+                ? {
+                    toolCalls: [
+                      {
+                        id: `owned-call-${requests}`,
+                        type: "function",
+                        function: { name: call.name, arguments: JSON.stringify(call.arguments) },
+                      },
+                    ],
+                  }
                 : { content: "Owned read-only review finished." },
-              call ? "tool_calls" : "stop",
             );
           },
           ({ server: provider }) =>
@@ -283,30 +275,45 @@ test("Kabiro Coding excludes native question forms while retaining text clarific
       }
       const call = coding && codingCalls === 1;
       const child = coding && codingCalls === 4;
-      const delta = call
-        ? toolCallDelta("call_owned_question", "question", {
-            questions: [
-              {
-                header: "Demo",
-                question: "Proceed with the demo heading?",
-                options: [{ label: "Proceed", description: "Continue the admitted task." }],
-              },
-            ],
-          })
+      const toolCall = call
+        ? {
+            id: "call_owned_question",
+            type: "function",
+            function: {
+              name: "question",
+              arguments: JSON.stringify({
+                questions: [
+                  {
+                    header: "Demo",
+                    question: "Proceed with the demo heading?",
+                    options: [{ label: "Proceed", description: "Continue the admitted task." }],
+                  },
+                ],
+              }),
+            },
+          }
         : child
-          ? toolCallDelta("call_owned_child", "subagent", {
-              agent: "general",
-              description: "Owned child interaction boundary",
-              prompt: "Owned read-only child check.",
-            })
+          ? {
+              id: "call_owned_child",
+              type: "function",
+              function: {
+                name: "subagent",
+                arguments: JSON.stringify({
+                  agent: "general",
+                  description: "Owned child interaction boundary",
+                  prompt: "Owned read-only child check.",
+                }),
+              },
+            }
+          : undefined;
+      return chatCompletionResponse(
+        true,
+        { id: "owned-question-response", model: modelID },
+        toolCall
+          ? { toolCalls: [toolCall] }
           : {
               content: codingCalls <= 2 ? "Proceed with the demo heading?" : "Follow-up received.",
-            };
-      return sseCompletion(
-        "owned-question-response",
-        modelID,
-        delta,
-        call || child ? "tool_calls" : "stop",
+            },
       );
     },
     async ({ server: provider }) => {

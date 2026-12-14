@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { children, createSignal, For, onCleanup } from "solid-js";
+import { children, createSignal, For, onSettled } from "solid-js";
 import { type TranslationKey, t } from "../i18n/client";
 import { useAttachmentPending } from "./attachment-pending";
 import { WorkspaceActionBar } from "./workspace-actions";
@@ -60,7 +60,7 @@ export function TicketActionBar(props: {
   const uploading = useAttachmentPending();
   const [impact, setImpact] = createSignal<{ id: string; tone: "success" | "accent" | "danger" }>();
   let impactTimer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => clearTimeout(impactTimer));
+  onSettled(() => () => clearTimeout(impactTimer));
   function triggerImpact(action: TicketHeaderAction) {
     clearTimeout(impactTimer);
     const tone = action.danger ? "danger" : action.id === primary() ? "success" : "accent";

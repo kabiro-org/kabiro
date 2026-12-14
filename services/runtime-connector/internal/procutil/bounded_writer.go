@@ -97,3 +97,40 @@ func (w *BoundedWriter) Truncated() bool {
 	defer w.mu.Unlock()
 	return w.truncated
 }
+
+// TailBuffer retains the most recent maxBytes of a byte stream alongside the
+// total byte count, supporting cursor-based paged reads with loss detection.
+type TailBuffer struct {
+	Data  []byte
+	Total uint64
+}
+
+func (t *TailBuffer) Append(data []byte, maxBytes int) {
+	t.Total += uint64(len(data))
+	if len(data) >= maxBytes {
+		t.Data = append(t.Data[:0], data[len(data)-maxBytes:]...)
+		return
+	}
+	t.Data = append(t.Data, data...)
+	if len(t.Data) > maxBytes {
+		t.Data = append([]byte(nil), t.Data[len(t.Data)-maxBytes:]...)
+	}
+}
+
+// Read returns bytes starting at cursor (clamped to the retained window).
+// If maxChunk > 0, at most maxChunk bytes are returned.
+func (t *TailBuffer) Read(cursor, maxChunk uint64) (chunk []byte, from, next uint64, lost bool) {
+	start := t.Total - uint64(len(t.Data))
+	lost = cursor < start
+	if cursor < start {
+		cursor = start
+	}
+	if cursor > t.Total {
+		cursor = t.Total
+	}
+	end := t.Total
+	if maxChunk > 0 {
+		end = min(end, cursor+maxChunk)
+	}
+	return append([]byte(nil), t.Data[cursor-start:end-start]...), cursor, end, lost
+}

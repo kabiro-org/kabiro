@@ -17,7 +17,18 @@ import {
   buildModelID,
   disableStarterSkillsIn,
 } from "../fixtures/change-agent-turns";
-import { seedProjectGraph, withOwnedResource } from "../fixtures/integration-helpers";
+import {
+  chatCompletionResponse,
+  createMockOpenAIServer,
+  seedMember,
+  seedProjectGraph,
+  seedUser,
+  signInCookie,
+  type TestDb,
+  uid,
+  withOwnedResource,
+  withTestDb,
+} from "../fixtures/integration-helpers";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import {
   decodeKabiroResponse as decodeResponse,
@@ -30,10 +41,9 @@ const requirementsInterviewSkill = fixtureValue(
   "requirements-interview starter skill",
 ).content;
 
-const uid = () => crypto.randomUUID();
 const must = <T>(v: T | undefined, label = "fixture") => fixtureValue(v, label);
 const admin = "01994a7d-0000-7000-8000-000000000001";
-type Db = ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
+type Db = TestDb;
 
 const providerRequest = z
   .object({
@@ -169,97 +179,63 @@ async function createSkillFixture(live = false) {
     replacement: boolean;
     tools: string[];
   }> = [];
-  const provider = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(request) {
-      if (new URL(request.url).pathname !== "/v1/chat/completions")
-        return new Response(null, { status: 404 });
-      const raw: unknown = await request.json();
-      const body = providerRequest.parse(raw);
-      const msgs = JSON.stringify(body.messages);
-      const o = {
-        model: body.model,
-        instructions: msgs.includes(
-          requirementsInterviewSkill.instructions.replaceAll("\n", "\\n"),
-        ),
-        reference: msgs.includes(
-          requirementsInterviewSkill.references
-            .map((r) => r.body)
-            .join("\n")
-            .replaceAll("\n", "\\n"),
-        ),
-        replacement: msgs.includes("Replacement content must not reach this admitted turn"),
-        tools: (body.tools ?? []).map((t) => t.function.name),
-      };
-      obs.push(o);
-      if (live)
-        return fetch(`${init.baseURL?.replace(/\/$/, "")}/chat/completions`, {
-          method: "POST",
-          headers: { "content-type": "application/json", authorization: `Bearer ${init.apiKey}` },
-          body: JSON.stringify(raw),
-          redirect: "error",
-          signal: AbortSignal.timeout(90_000),
-        });
-      const skillName = msgs.match(/kabiro-[a-f0-9-]{36}/)?.[0];
-      const toolCall =
-        skillName && (!o.instructions || !o.reference)
-          ? {
-              id: `call_${o.instructions ? "read" : "load"}`,
-              type: "function",
-              function: {
-                name: o.instructions ? "skill_read" : "skill",
-                arguments: JSON.stringify(
-                  o.instructions
-                    ? { skillName, path: "references/decision-checklist.md" }
-                    : { name: skillName },
-                ),
-              },
-            }
-          : undefined;
-      const content = JSON.stringify({
-        output: {
-          kind: "answer",
-          message: "A decision checklist was loaded for planning.",
-          citations: [],
-        },
+  const provider = createMockOpenAIServer(async (raw, _request, rawBody) => {
+    const body = providerRequest.parse(raw);
+    const msgs = JSON.stringify(body.messages);
+    const o = {
+      model: body.model,
+      instructions: msgs.includes(requirementsInterviewSkill.instructions.replaceAll("\n", "\\n")),
+      reference: msgs.includes(
+        requirementsInterviewSkill.references
+          .map((r) => r.body)
+          .join("\n")
+          .replaceAll("\n", "\\n"),
+      ),
+      replacement: msgs.includes("Replacement content must not reach this admitted turn"),
+      tools: (body.tools ?? []).map((t) => t.function.name),
+    };
+    obs.push(o);
+    if (live)
+      return fetch(`${init.baseURL?.replace(/\/$/, "")}/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${init.apiKey}` },
+        body: rawBody,
+        redirect: "error",
+        signal: AbortSignal.timeout(90_000),
       });
-      const common = { id: "chatcmpl-approved-skill", created: 1, model: body.model };
-      const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
-      const finish_reason = toolCall ? "tool_calls" : "stop";
-      if (!body.stream)
-        return Response.json({
-          ...common,
-          object: "chat.completion",
-          choices: [
-            {
-              index: 0,
-              message: {
-                role: "assistant",
-                content: toolCall ? null : content,
-                ...(toolCall ? { tool_calls: [toolCall] } : {}),
-              },
-              finish_reason,
+    const skillName = msgs.match(/kabiro-[a-f0-9-]{36}/)?.[0];
+    const toolCall =
+      skillName && (!o.instructions || !o.reference)
+        ? {
+            id: `call_${o.instructions ? "read" : "load"}`,
+            type: "function",
+            function: {
+              name: o.instructions ? "skill_read" : "skill",
+              arguments: JSON.stringify(
+                o.instructions
+                  ? { skillName, path: "references/decision-checklist.md" }
+                  : { name: skillName },
+              ),
             },
-          ],
-          usage,
-        });
-      const sse = (chunk: object) =>
-        `data: ${JSON.stringify({ ...common, object: "chat.completion.chunk", ...chunk })}\n\n`;
-      const delta = {
-        role: "assistant",
-        ...(toolCall ? { tool_calls: [{ index: 0, ...toolCall }] } : { content }),
-      };
-      return new Response(
-        `${sse({ choices: [{ index: 0, delta, finish_reason: null }] })}${sse({ choices: [{ index: 0, delta: {}, finish_reason }], usage })}data: [DONE]\n\n`,
-        { headers: { "content-type": "text/event-stream" } },
-      );
-    },
+          }
+        : undefined;
+    const content = JSON.stringify({
+      output: {
+        kind: "answer",
+        message: "A decision checklist was loaded for planning.",
+        citations: [],
+      },
+    });
+    return chatCompletionResponse(
+      body.stream,
+      { id: "chatcmpl-approved-skill", created: 1, model: body.model },
+      toolCall ? { toolCalls: [toolCall] } : { content },
+    );
   });
   const env = {
     KABIRO_PLANNING_MODEL_BASE_URL: "",
     KABIRO_PLANNING_MODEL_API_KEY: "",
-    KABIRO_MODEL_BASE_URL: `http://127.0.0.1:${provider.port}/v1`,
+    KABIRO_MODEL_BASE_URL: provider.baseURL,
     KABIRO_MODEL_API_KEY: "owned-skill-provider-capability",
     KABIRO_PROJECT_AGENT_MODEL: init.modelID,
   };
@@ -270,7 +246,7 @@ async function createSkillFixture(live = false) {
     for (const [k, v] of prev)
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
-    await provider.stop(true);
+    await provider.dispose();
     await db.client.end();
     await proc.dispose();
   };
@@ -278,31 +254,24 @@ async function createSkillFixture(live = false) {
     await proc.start();
     Object.assign(process.env, env);
     const u = uid();
-    await db.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${u},'Owned Skill Developer',${`skills-${u}@kabiro.local`},true)`;
+    const devEmail = `skills-${u}@kabiro.local`;
+    await seedUser(db.client, { id: u, name: "Owned Skill Developer", email: devEmail });
     const { projectId: pid } = await seedProjectGraph(db.client, {
       existingUserId: admin,
       projectName: "Owned Skill Project",
       repositoryUrl: "https://example.invalid/skill.git",
       membership: false,
     });
-    await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${pid},${u},'developer',${admin})`;
+    await seedMember(db.client, pid, u, { role: "developer", updatedBy: admin });
     await db.client.begin((sql) => disableStarterSkillsIn(sql, u, pid, db));
     const sysCookie = await proc.signIn();
     await db.client`INSERT INTO auth.account(id,account_id,provider_id,user_id,password)
       SELECT ${uid()},${u},'credential',${u},password FROM auth.account WHERE user_id=${admin} AND provider_id='credential'`;
-    const login = await fetch(`${proc.base}/api/auth/sign-in/email`, {
-      method: "POST",
-      headers: { origin: proc.base, "content-type": "application/json" },
-      body: JSON.stringify({
-        email: `skills-${u}@kabiro.local`,
-        password: "owned-process-password-not-a-secret",
-      }),
-    });
-    if (!login.ok) throw new Error("Owned Skill Developer could not sign in");
-    const devCookie = login.headers
-      .getSetCookie()
-      .map((c) => c.split(";")[0])
-      .join("; ");
+    const devCookie = await signInCookie(
+      proc.base,
+      devEmail,
+      "owned-process-password-not-a-secret",
+    );
     const cmd = async (name: string, args: unknown[], actor: "system" | "developer" = "system") =>
       must(
         await decodeResponse<ServerResult<unknown>>(
@@ -340,163 +309,161 @@ describe("skill library", () => {
   test(
     "product authors keep a private cross-Project library; managers share exact copies and choices inherit",
     () =>
-      withOwnedResource(kabiroProcess, async (proc) => {
-        const database = proc.connect();
+      withTestDb(async (database, proc) => {
         const [author, collaborator, project, secondProject] = [uid(), uid(), uid(), uid()];
-        try {
-          await proc.start();
-          for (const [id, name] of [
-            [author, "Product author"],
-            [collaborator, "Product collaborator"],
-          ] as const)
-            await database.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES (${id},${name},${`${id}@kabiro.local`},true)`;
-          for (const id of [project, secondProject]) {
-            await seedProjectGraph(database.client, {
-              existingUserId: admin,
-              projectId: id,
-              projectSlug: `skills-${id}`,
-              projectName: "Skill library proof",
-              repositoryUrl: "https://example.invalid/owned.git",
-              membership: false,
-            });
-            for (const user of [author, collaborator])
-              await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
-                VALUES (${id},${user},'product-contributor',${user === collaborator},${admin})`;
-          }
-          const skills = createSkillController(database);
-          const resolvePlan = (projectID: string) =>
-            database.client.begin((sql) =>
-              skills.resolve("planning", sql, { projectID, userID: author }),
-            );
-          const hasEntry = async (actor: string, id: string, proj = project, byRev = false) =>
-            (await skills.getLibrary(actor, proj)).entries.some((e) =>
-              byRev ? e.current.id === id : e.id === id,
-            );
-          const choosePlan = (
-            actor: string,
-            libraryId: string,
-            scope: "personal" | "project",
-            state: "enable" | "disable" | "inherit" | "required",
-          ) =>
-            skills.chooseLibrary(
-              { libraryId, scope, state, projectId: project, role: "planning" },
-              actor,
-              project,
-            );
-
-          expect((await skills.getLibrary(author, project)).entries).toHaveLength(7);
-          expect(await resolvePlan(project)).toHaveLength(2);
-          const [libraryId, revisionId] = [uid(), uid()];
-          const content: SkillContent = {
-            key: "corporate-design",
-            name: "Corporate design",
-            description: "Use for our interfaces",
-            instructions: "Use our blue and generous spacing.",
-            roles: ["planning", "build"],
-            references: [],
-          };
-          const save = { libraryId, revisionId, expectedRevision: 0, scope: "personal", content };
-          await skills.library.save(save, author);
-          await skills.library.save(save, author);
-          expect(await hasEntry(author, libraryId, secondProject)).toBe(true);
-          expect(await hasEntry(collaborator, libraryId)).toBe(false);
-          await expect(skills.library.inspect(revisionId, collaborator, project)).rejects.toThrow(
-            "not found",
-          );
-          await expect(
-            skills.library.save({ ...save, revisionId: uid() }, collaborator),
-          ).rejects.toThrow("not found");
-          await expect(
-            skills.library.save(
-              {
-                ...save,
-                libraryId: uid(),
-                revisionId: uid(),
-                scope: "project",
-                projectId: project,
-              },
-              author,
-            ),
-          ).rejects.toThrow("manager");
-
-          await choosePlan(author, libraryId, "personal", "enable");
-          expect(await resolvePlan(project)).toContain(revisionId);
-          expect(await resolvePlan(secondProject)).not.toContain(revisionId);
-
-          await admitPlanTurn(database, project, author, null, "Use our corporate guidance.", {
-            modelId: "controlled",
-            skillRevisionIds: [revisionId],
+        await proc.start();
+        for (const [id, name] of [
+          [author, "Product author"],
+          [collaborator, "Product collaborator"],
+        ] as const)
+          await seedUser(database.client, { id, name, email: `${id}@kabiro.local` });
+        for (const id of [project, secondProject]) {
+          await seedProjectGraph(database.client, {
+            existingUserId: admin,
+            projectId: id,
+            projectSlug: `skills-${id}`,
+            projectName: "Skill library proof",
+            repositoryUrl: "https://example.invalid/owned.git",
+            membership: false,
           });
-          await expect(skills.library.inspect(revisionId, collaborator, project)).rejects.toThrow(
-            "not found",
+          for (const user of [author, collaborator])
+            await seedMember(database.client, id, user, {
+              role: "product-contributor",
+              manageProject: user === collaborator,
+              updatedBy: admin,
+            });
+        }
+        const skills = createSkillController(database);
+        const resolvePlan = (projectID: string) =>
+          database.client.begin((sql) =>
+            skills.resolve("planning", sql, { projectID, userID: author }),
           );
-
-          const ticketId = uid();
-          await database.client`INSERT INTO kabiro.ticket(id,project_id,title,description,created_by)
-            VALUES (${ticketId},${project},'Shared Skill proof','Inspect exact shared guidance.',${author})`;
-          await admitPlanTurn(
-            database,
+        const hasEntry = async (actor: string, id: string, proj = project, byRev = false) =>
+          (await skills.getLibrary(actor, proj)).entries.some((e) =>
+            byRev ? e.current.id === id : e.id === id,
+          );
+        const choosePlan = (
+          actor: string,
+          libraryId: string,
+          scope: "personal" | "project",
+          state: "enable" | "disable" | "inherit" | "required",
+        ) =>
+          skills.chooseLibrary(
+            { libraryId, scope, state, projectId: project, role: "planning" },
+            actor,
             project,
-            author,
-            ticketId,
-            "Use the exact guidance for this shared Ticket.",
-            { modelId: "controlled", skillRevisionIds: [revisionId] },
           );
-          expect(
-            (await skills.library.inspect(revisionId, collaborator, project)).content.instructions,
-          ).toBe(content.instructions);
 
-          const [sharedLibraryId, sharedRevisionId] = [uid(), uid()];
-          await skills.library.save(
-            {
-              libraryId: sharedLibraryId,
-              revisionId: sharedRevisionId,
-              expectedRevision: 0,
-              scope: "project",
-              projectId: project,
-              content,
-            },
-            collaborator,
-          );
-          const sharedRevision = must(
-            (await skills.getLibrary(collaborator, project)).entries.find(
-              (e) => e.id === sharedLibraryId,
-            ),
-            "shared entry",
-          ).current;
-          const nextRevision = uid();
-          await skills.library.save(
+        expect((await skills.getLibrary(author, project)).entries).toHaveLength(7);
+        expect(await resolvePlan(project)).toHaveLength(2);
+        const [libraryId, revisionId] = [uid(), uid()];
+        const content: SkillContent = {
+          key: "corporate-design",
+          name: "Corporate design",
+          description: "Use for our interfaces",
+          instructions: "Use our blue and generous spacing.",
+          roles: ["planning", "build"],
+          references: [],
+        };
+        const save = { libraryId, revisionId, expectedRevision: 0, scope: "personal", content };
+        await skills.library.save(save, author);
+        await skills.library.save(save, author);
+        expect(await hasEntry(author, libraryId, secondProject)).toBe(true);
+        expect(await hasEntry(collaborator, libraryId)).toBe(false);
+        await expect(skills.library.inspect(revisionId, collaborator, project)).rejects.toThrow(
+          "not found",
+        );
+        await expect(
+          skills.library.save({ ...save, revisionId: uid() }, collaborator),
+        ).rejects.toThrow("not found");
+        await expect(
+          skills.library.save(
             {
               ...save,
-              revisionId: nextRevision,
-              expectedRevision: 1,
-              content: { ...content, instructions: "Use red instead." },
+              libraryId: uid(),
+              revisionId: uid(),
+              scope: "project",
+              projectId: project,
             },
             author,
-          );
-          expect(
-            (await skills.library.inspect(sharedRevision.id, collaborator, project)).content
-              .instructions,
-          ).toBe(content.instructions);
-          expect(await hasEntry(collaborator, libraryId)).toBe(false);
-          await expect(skills.library.inspect(nextRevision, collaborator, project)).rejects.toThrow(
-            "not found",
-          );
-          expect(await resolvePlan(project)).toContain(nextRevision);
+          ),
+        ).rejects.toThrow("manager");
 
-          await choosePlan(collaborator, sharedLibraryId, "project", "required");
-          await expect(choosePlan(author, sharedLibraryId, "personal", "disable")).rejects.toThrow(
-            "required",
-          );
-          await choosePlan(author, libraryId, "personal", "inherit");
-          const effective = await resolvePlan(project);
-          expect(effective).toContain(sharedRevision.id);
-          expect(effective).not.toContain(revisionId);
-          expect(effective).not.toContain(nextRevision);
-          expect(await hasEntry(collaborator, nextRevision, project, true)).toBe(false);
-        } finally {
-          await database.client.end();
-        }
+        await choosePlan(author, libraryId, "personal", "enable");
+        expect(await resolvePlan(project)).toContain(revisionId);
+        expect(await resolvePlan(secondProject)).not.toContain(revisionId);
+
+        await admitPlanTurn(database, project, author, null, "Use our corporate guidance.", {
+          modelId: "controlled",
+          skillRevisionIds: [revisionId],
+        });
+        await expect(skills.library.inspect(revisionId, collaborator, project)).rejects.toThrow(
+          "not found",
+        );
+
+        const ticketId = uid();
+        await database.client`INSERT INTO kabiro.ticket(id,project_id,title,description,created_by)
+          VALUES (${ticketId},${project},'Shared Skill proof','Inspect exact shared guidance.',${author})`;
+        await admitPlanTurn(
+          database,
+          project,
+          author,
+          ticketId,
+          "Use the exact guidance for this shared Ticket.",
+          { modelId: "controlled", skillRevisionIds: [revisionId] },
+        );
+        expect(
+          (await skills.library.inspect(revisionId, collaborator, project)).content.instructions,
+        ).toBe(content.instructions);
+
+        const [sharedLibraryId, sharedRevisionId] = [uid(), uid()];
+        await skills.library.save(
+          {
+            libraryId: sharedLibraryId,
+            revisionId: sharedRevisionId,
+            expectedRevision: 0,
+            scope: "project",
+            projectId: project,
+            content,
+          },
+          collaborator,
+        );
+        const sharedRevision = must(
+          (await skills.getLibrary(collaborator, project)).entries.find(
+            (e) => e.id === sharedLibraryId,
+          ),
+          "shared entry",
+        ).current;
+        const nextRevision = uid();
+        await skills.library.save(
+          {
+            ...save,
+            revisionId: nextRevision,
+            expectedRevision: 1,
+            content: { ...content, instructions: "Use red instead." },
+          },
+          author,
+        );
+        expect(
+          (await skills.library.inspect(sharedRevision.id, collaborator, project)).content
+            .instructions,
+        ).toBe(content.instructions);
+        expect(await hasEntry(collaborator, libraryId)).toBe(false);
+        await expect(skills.library.inspect(nextRevision, collaborator, project)).rejects.toThrow(
+          "not found",
+        );
+        expect(await resolvePlan(project)).toContain(nextRevision);
+
+        await choosePlan(collaborator, sharedLibraryId, "project", "required");
+        await expect(choosePlan(author, sharedLibraryId, "personal", "disable")).rejects.toThrow(
+          "required",
+        );
+        await choosePlan(author, libraryId, "personal", "inherit");
+        const effective = await resolvePlan(project);
+        expect(effective).toContain(sharedRevision.id);
+        expect(effective).not.toContain(revisionId);
+        expect(effective).not.toContain(nextRevision);
+        expect(await hasEntry(collaborator, nextRevision, project, true)).toBe(false);
       }),
     120_000,
   );
@@ -716,10 +683,10 @@ describe("skill planning", () => {
   test(
     "Build installs exact native packages, records actual loading and keeps them across viewers",
     () =>
-      withOwnedResource(kabiroProcess, async (proc) => {
+      withTestDb(async (db, proc) => {
         await proc.start();
         await withOwnedResource(
-          () => buildFixture(undefined, undefined, proc.connect()),
+          () => buildFixture(undefined, undefined, db),
           async (cur) => {
             const skills = createSkillController(cur.database);
             await cur.database.client.begin((sql) =>

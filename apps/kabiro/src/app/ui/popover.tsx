@@ -51,12 +51,43 @@ export function navigatePopoverList(
   container: HTMLElement | undefined,
   selector: string,
   event: KeyboardEvent,
-  options?: { allowFromInput?: boolean },
+  options?: {
+    allowFromInput?: boolean;
+    searchInput?: HTMLInputElement | undefined;
+    selectFirstOnEnter?: boolean;
+  },
 ): boolean {
   if (!container) return false;
+  const fromInput = event.target instanceof HTMLInputElement;
+  if (fromInput && options?.selectFirstOnEnter && event.key === "Enter") {
+    const first = focusableMenuElements(container, selector)[0];
+    if (first) {
+      event.preventDefault();
+      first.click();
+      return true;
+    }
+    return false;
+  }
+  if (
+    fromInput &&
+    options?.searchInput &&
+    event.target === options.searchInput &&
+    event.key === "ArrowUp"
+  ) {
+    return false;
+  }
   const items = focusableMenuElements(container, selector);
   if (!items.length) return false;
-  const fromInput = event.target instanceof HTMLInputElement;
+  if (
+    !fromInput &&
+    event.key === "ArrowUp" &&
+    options?.searchInput?.isConnected &&
+    event.target === items[0]
+  ) {
+    event.preventDefault();
+    options.searchInput.focus({ preventScroll: true });
+    return true;
+  }
   if (
     fromInput &&
     (!options?.allowFromInput || (event.key !== "ArrowDown" && event.key !== "ArrowUp"))

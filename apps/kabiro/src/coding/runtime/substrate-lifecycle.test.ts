@@ -16,23 +16,20 @@ import {
   rankIdlePreemptionCandidates,
 } from "./idle";
 import { drainNativeOperations, trackNativeOperation } from "./native-lock";
-import {
-  requireDurableROOTFS,
-  requireSubstrateActor,
-  type SubstrateConfiguration,
-} from "./substrate";
+import type { SubstrateConfiguration } from "./substrate";
 import {
   absentBoundNativeResource,
   applyProjectExecutionPolicy,
   baseTagName,
   buildDeclaredAppAssignment,
-  clearBaseTagCache,
   deleteNativeResource,
   ensureActorEgressPolicy,
   ensureProjectBaseTag,
   resolveProjectBaseTag,
+  retainedSubstrateConfiguration,
   type SubstrateWorkspaceConfiguration,
 } from "./substrate-configuration";
+import { requireDurableROOTFS, requireSubstrateActor } from "./substrate-observation";
 import {
   type BoundNativeProvisioningFacts,
   provisionBoundNativeResources,
@@ -40,7 +37,6 @@ import {
 import { substrateResourceReservation } from "./substrate-resources";
 import { renderSubstrateTemplate } from "./substrate-template";
 import {
-  retainedSubstrateConfiguration,
   type SubstrateInstallationConfiguration,
   substrateInstallationConfiguration,
   substrateWorkspaceConfiguration,
@@ -827,7 +823,6 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
   });
 
   test("createSubstrateControl tag/revert wrappers and ensureProjectBaseTag/resolveProjectBaseTag lifecycle", async () => {
-    clearBaseTagCache();
     let tagSnapshotState = "SNAPSHOT_STORAGE_STATE_COMPLETED";
     const store = createMockSubstrateStore(fixtureRuntime, {
       tagSnapshotState: () => tagSnapshotState,

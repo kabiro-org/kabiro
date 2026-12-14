@@ -1,5 +1,5 @@
 import { useShortcut } from "@ui-sdk/solid/shortcuts";
-import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { Change, Ticket } from "../../coding/change/contracts";
 import { VoiceInputButton } from "../../integrations/voice/client";
 import { TextareaAttachments } from "../../planning/attachments/ui";
@@ -469,7 +469,7 @@ function HomeBrainDump(props: HomeBrainDumpProps) {
     }
   }
 
-  onCleanup(() => {
+  onSettled(() => () => {
     textareaResizeObserver?.disconnect();
   });
 
@@ -664,14 +664,12 @@ function HomeBrainDump(props: HomeBrainDumpProps) {
 
             <button
               type="submit"
-              class="home-dump-send inline-grid size-[34px] min-h-[34px] min-w-[34px] flex-none cursor-pointer place-items-center rounded-full border border-[color-mix(in_srgb,var(--color-river-deep)_64%,white_36%)] bg-river-deep [background-image:var(--material-primary-sheen)] p-0 text-ink-inverse shadow-primary hover:not-disabled:[background-image:var(--material-primary-sheen-hover)] disabled:cursor-default disabled:opacity-35 [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:[stroke-width:2]"
+              class="home-dump-send inline-grid size-[34px] min-h-[34px] min-w-[34px] flex-none cursor-pointer place-items-center rounded-full border border-[color-mix(in_srgb,var(--color-river-deep)_64%,white_36%)] bg-river-deep [background-image:var(--material-primary-sheen)] p-0 text-ink-inverse shadow-primary hover:not-disabled:[background-image:var(--material-primary-sheen-hover)] disabled:cursor-default disabled:opacity-35 [&_svg]:size-4"
               aria-label={t("desktop.sendToOrchestratorAria")}
               title={t("desktop.sendEnterTitle")}
               disabled={isBusy() || !hasContent()}
             >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M12 19V5m0 0-6 6m6-6 6 6" />
-              </svg>
+              <Icon name="send" />
             </button>
           </div>
         </div>

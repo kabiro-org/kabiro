@@ -1,4 +1,4 @@
-import { type Accessor, createEffect, createMemo, createSignal, untrack } from "solid-js";
+import { type Accessor, createMemo, createSignal, untrack } from "solid-js";
 import type { z } from "zod";
 import { monitoringSave, monitoringSourceAvailable, type monitoringView } from "#domain/monitoring";
 import { type MCPLibraryView, resolveMCPChoice } from "#domain/skills-and-mcp";
@@ -10,7 +10,6 @@ import {
   rotateProjectMonitoring,
   saveProjectMonitoring,
 } from "../../platform/server-functions/integrations";
-import { serverCall } from "../../platform/server-functions/result";
 import { createSettingsAction } from "../../shared/settings-action";
 import {
   createMonitoringDraft,
@@ -31,15 +30,14 @@ function createInputReads(projectID: Accessor<string | undefined>, active: Acces
   const inputs = createLiveQuery<View>({
     scope,
     readSource: (id) => ({ projectId: id, scope: "inputs", resourceId: id }),
-    fetch: (id, signal) =>
-      serverCall(getProjectMonitoring({ data: [id], ...(signal ? { signal } : {}) })),
+    fetch: (id, signal) => getProjectMonitoring({ data: [id], ...(signal ? { signal } : {}) }),
     fallbackError: "Inputs could not load.",
     staleCacheKey: (id) => `monitoring:inputs:${id}`,
   });
   const sources = createLiveQuery<MCPLibraryView>({
     scope,
     readSource: (id) => ({ projectId: id, scope: "sources", resourceId: id }),
-    fetch: (id, signal) => serverCall(getMCPLibrary({ data: [id], ...(signal ? { signal } : {}) })),
+    fetch: (id, signal) => getMCPLibrary({ data: [id], ...(signal ? { signal } : {}) }),
     fallbackError: "Sources could not load.",
     staleCacheKey: (id) => `mcp:library:${id}`,
   });
@@ -69,14 +67,10 @@ function nextMonitoringScreen(
 
 function callMonitoringOperation(operation: MonitoringOperation) {
   if (operation.action === "save")
-    return serverCall(saveProjectMonitoring({ data: [operation.projectId, operation.input] }));
+    return saveProjectMonitoring({ data: [operation.projectId, operation.input] });
   if (operation.action === "disable")
-    return serverCall(
-      disableProjectMonitoring({ data: [operation.projectId, operation.id, operation.input] }),
-    );
-  return serverCall(
-    rotateProjectMonitoring({ data: [operation.projectId, operation.id, operation.input] }),
-  );
+    return disableProjectMonitoring({ data: [operation.projectId, operation.id, operation.input] });
+  return rotateProjectMonitoring({ data: [operation.projectId, operation.id, operation.input] });
 }
 
 export function createMonitoringSettingsState(props: {
@@ -84,8 +78,10 @@ export function createMonitoringSettingsState(props: {
   project: { id: string; name: string } | undefined;
   sourceRequest?: { id: string; projectId: string; connectionId: string } | undefined;
 }) {
-  const isActive = createMemo(() => props.active);
-  const reads = createInputReads(() => props.project?.id, isActive);
+  const reads = createInputReads(
+    () => props.project?.id,
+    () => props.active,
+  );
   const [screen, setScreen] = createSignal<MonitoringScreen>({ kind: "list" });
   const commandAction = createSettingsAction({
     fallbackError: "The Input command could not be confirmed.",
@@ -134,10 +130,10 @@ export function createMonitoringSettingsState(props: {
     selectedIds().every((id) => available().some((source) => source.id === id));
   const sourceName = (id: string) => resolveMonitoringSourceName(sources(), id);
 
-  createEffect(
-    () => `${props.project?.id ?? ""}:${isActive() ? "1" : "0"}`,
-    () => {
-      setScreen((current) => nextMonitoringScreen(current, props.project?.id, isActive()));
+  createChangeEffect(
+    () => [props.project?.id, props.active] as const,
+    ([projectId, active]) => {
+      setScreen((current) => nextMonitoringScreen(current, projectId, active));
       if (!running()) commandAction.reset();
     },
   );

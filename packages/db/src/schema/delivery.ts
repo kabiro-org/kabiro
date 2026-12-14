@@ -15,11 +15,35 @@ import {
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
 import { agentTurn } from "./coding";
-import type { ChangeAgentState, ChangeState, VerificationState } from "./enums";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { runtimeAttempt } from "./runtime";
 import { ticket } from "./tickets";
+
+export type ChangeAgentState =
+  | "starting"
+  | "working"
+  | "waiting"
+  | "stopped"
+  | "failed"
+  | "committed";
+
+type ChangeState =
+  | "starting"
+  | "active"
+  | "cancelling"
+  | "cancelled"
+  | "failed"
+  | "delivering"
+  | "delivered";
+
+type VerificationState =
+  | "pending"
+  | "runner-starting"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "cancelled";
 
 export type DeliveryApprovalRecord = {
   id: string;
@@ -121,14 +145,8 @@ export const change = kabiroSchema.table(
     sessionActiveTurnId: uuid("session_active_turn_id"),
     sessionStopPending: boolean("session_stop_pending").default(false).notNull(),
     meta: jsonb("meta").$type<ChangeMeta>().default({}).notNull(),
-    deliveryApprovals: jsonb("delivery_approvals")
-      .$type<DeliveryApprovalRecord[]>()
-      .default([])
-      .notNull(),
-    stagingPromotions: jsonb("staging_promotions")
-      .$type<StagingPromotionRecord[]>()
-      .default([])
-      .notNull(),
+    deliveryApproval: jsonb("delivery_approval").$type<DeliveryApprovalRecord | null>(),
+    stagingPromotion: jsonb("staging_promotion").$type<StagingPromotionRecord | null>(),
   },
   (table): PgTableExtraConfigValue[] => [
     index("change_project_created_idx").on(table.projectId, table.createdAt),
@@ -199,10 +217,6 @@ export const change = kabiroSchema.table(
       sql`${table.branchName} ~ '^kabiro/change-[0-9a-f]{12}$'::text`,
     ),
     check("change_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
-    check(
-      "change_delivery_approvals_array_check",
-      sql`jsonb_typeof(${table.deliveryApprovals}) = 'array'::text`,
-    ),
   ],
 );
 

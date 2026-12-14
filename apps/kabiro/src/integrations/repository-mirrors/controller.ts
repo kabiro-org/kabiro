@@ -65,19 +65,22 @@ export function createRepositoryMirrorController(options: {
     );
   }
 
-  async function get(actor: string, projectID: string): Promise<RepositoryMirrorView> {
-    await access.requireSystemManager(actor);
-    const repo = await project(projectID);
+  async function listMirrors(
+    projectID: string,
+    repo: ForgeRepository,
+  ): Promise<RepositoryMirrorView> {
     let mirrors: RepositoryMirror[];
     try {
       mirrors = await forge.pushMirrors.list(repo);
     } catch {
       throw new CommandError("unavailable", "Mirror status is unavailable. Reload to check again.");
     }
-    return {
-      projectID,
-      mirrors,
-    };
+    return { projectID, mirrors };
+  }
+
+  async function get(actor: string, projectID: string): Promise<RepositoryMirrorView> {
+    await access.requireSystemManager(actor);
+    return listMirrors(projectID, await project(projectID));
   }
 
   async function execute(
@@ -90,10 +93,9 @@ export function createRepositoryMirrorController(options: {
     await access.requireSystemManager(actor);
     const repo = await project(projectID);
     return projectQueue.run(projectID, async () => {
-      const before = await get(actor, projectID);
+      const before = await listMirrors(projectID, repo);
       assertMirrorActionAdmissible(action, before, value);
       try {
-        await access.requireSystemManager(actor);
         await effect(repo);
       } catch (cause) {
         if (cause instanceof CommandError) throw cause;
@@ -105,7 +107,7 @@ export function createRepositoryMirrorController(options: {
             : "Forgejo refused the mirror operation. Check the target URL, allowed host and access token.",
         );
       }
-      return get(actor, projectID);
+      return listMirrors(projectID, repo);
     });
   }
 

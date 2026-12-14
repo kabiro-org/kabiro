@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
 import { and, desc, eq, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { change, ticket } from "#db/schema";
 import { broadcastWorkerGateIn } from "../conversations/api";
+import { deterministicUuidV5 } from "../turn-authority/api";
 import type { Database } from "./controller-types";
 
 export const ORCHESTRATOR_FORGE_EVENTS = [
@@ -54,11 +54,6 @@ const forgeEventSchema = z.object({
     })
     .optional(),
 });
-
-function deterministicUUID(seed: string): string {
-  const hash = createHash("sha256").update(seed).digest("hex");
-  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
-}
 
 function isBotOrSelf(sender: z.infer<typeof senderSchema>, forgeOwner: string): boolean {
   if (!sender) return false;
@@ -113,39 +108,24 @@ export function createOrchestratorTriggerRouter(deps: {
     headBranch: string | undefined,
     prNumber: number | undefined,
   ) {
-    if (headBranch) {
-      const [byBranch] = await deps.database.db
-        .select(subscribedChangeColumns)
-        .from(change)
-        .innerJoin(ticket, eq(ticket.id, change.ticketId))
-        .where(
-          and(
-            eq(change.projectId, projectID),
-            eq(change.branchName, headBranch),
-            isNull(ticket.trashedAt),
-          ),
-        )
-        .orderBy(desc(change.createdAt))
-        .limit(1);
-      if (byBranch) return byBranch;
-    }
-    if (prNumber !== undefined) {
-      const [byPR] = await deps.database.db
-        .select(subscribedChangeColumns)
-        .from(change)
-        .innerJoin(ticket, eq(ticket.id, change.ticketId))
-        .where(
-          and(
+    const lookup = async (predicate: ReturnType<typeof eq>) =>
+      (
+        await deps.database.db
+          .select(subscribedChangeColumns)
+          .from(change)
+          .innerJoin(ticket, eq(ticket.id, change.ticketId))
+          .where(and(eq(change.projectId, projectID), predicate, isNull(ticket.trashedAt)))
+          .orderBy(desc(change.createdAt))
+          .limit(1)
+      )[0];
+    return (
+      (headBranch ? await lookup(eq(change.branchName, headBranch)) : undefined) ??
+      (prNumber !== undefined
+        ? await lookup(
             eq(query<string>`${change.meta}->'pullRequest'->>'number'`, String(prNumber)),
-            eq(change.projectId, projectID),
-            isNull(ticket.trashedAt),
-          ),
-        )
-        .orderBy(desc(change.createdAt))
-        .limit(1);
-      if (byPR) return byPR;
-    }
-    return undefined;
+          )
+        : undefined)
+    );
   }
 
   async function broadcastGate(input: {
@@ -170,7 +150,7 @@ export function createOrchestratorTriggerRouter(deps: {
     feedbackBody: string,
     subscribed: NonNullable<Awaited<ReturnType<typeof findSubscribedChange>>>,
   ): Promise<{ disposition: "routed" | "broadcast" }> {
-    const commandID = deterministicUUID(
+    const commandID = deterministicUuidV5(
       `forge-pr-trigger:${projectID}:${subscribed.changeId}:${dedupeKey}`,
     );
     let routedDirectly = false;

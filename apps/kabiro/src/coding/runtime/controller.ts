@@ -1,20 +1,8 @@
 import { stripVTControlCharacters } from "node:util";
-import {
-  and,
-  eq,
-  exists,
-  inArray,
-  isNotNull,
-  isNull,
-  ne,
-  notInArray,
-  or,
-  sql as query,
-} from "drizzle-orm";
+import { and, eq, isNotNull, isNull, ne, notInArray, or, sql as query } from "drizzle-orm";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import {
-  agentTurn,
   change as changeModel,
   developmentWorkspace,
   projectRelease,
@@ -54,6 +42,7 @@ import {
   preemptIdleAttemptForCapacity,
   registerRuntimeIdlePreempter,
 } from "./idle";
+import { activeAgentTurnExistsSQL } from "./substrate-authority";
 import type { SuspendDurability } from "./substrate-exec-actor";
 import { createSubstrateIsolated } from "./substrate-isolated";
 import { createSubstrateVerification } from "./substrate-verification";
@@ -64,27 +53,20 @@ import {
   substrateInstallationConfiguration,
   substrateWorkspaceConfiguration,
 } from "./substrate-workspaces";
-import type { RuntimeAttemptView } from "./types";
 
 type Database = ReturnType<typeof createDatabase>;
-
 type IsolatedRuntimeKind = "staging" | "verification" | "publication" | null;
-
 type PersonalStartRecorder = (sql: DatabaseTransaction, workspaceID: string) => Promise<void>;
 
 export function selectRuntimeOwner<I, V, W>(
   owners: { isolated: I; verification: V; workspaces: W },
   isolatedKind: IsolatedRuntimeKind,
 ): I | V | W {
-  switch (isolatedKind) {
-    case "staging":
-    case "publication":
-      return owners.isolated;
-    case "verification":
-      return owners.verification;
-    case null:
-      return owners.workspaces;
-  }
+  return isolatedKind === "staging" || isolatedKind === "publication"
+    ? owners.isolated
+    : isolatedKind === "verification"
+      ? owners.verification
+      : owners.workspaces;
 }
 
 const STOP_RECONCILE_BATCH = 16;
@@ -101,16 +83,19 @@ function createStopReconciler(
     const work = (async (): Promise<boolean> => {
       const currentTime = now();
       const skipped = backoff.blockedIDs(currentTime);
-      const predicates = [eq(runtimeAttempt.state, "stopping")];
-      if (skipped.length) predicates.push(notInArray(runtimeAttempt.id, skipped));
       const stops = await database.db
         .select({ id: runtimeAttempt.id })
         .from(runtimeAttempt)
-        .where(and(...predicates))
+        .where(
+          and(
+            eq(runtimeAttempt.state, "stopping"),
+            skipped.length ? notInArray(runtimeAttempt.id, skipped) : undefined,
+          ),
+        )
         .orderBy(runtimeAttempt.updatedAt, runtimeAttempt.id)
         .limit(STOP_RECONCILE_BATCH);
       if (stops.length < STOP_RECONCILE_BATCH) {
-        const returned = new Set(stops.map((stop) => stop.id));
+        const returned = new Set(stops.map((s) => s.id));
         backoff.prune((id, retryAt) => retryAt > currentTime || returned.has(id));
       }
       for (const stop of stops) {
@@ -134,83 +119,6 @@ function createStopReconciler(
   };
 }
 
-async function authorizePersonalWorkspaceStart(
-  database: Database,
-  projectID: string,
-  userID: string,
-  selectedWorkspaceID?: string,
-  access?: Pick<ReturnType<typeof createAccessController>, "requireDevelopment">,
-) {
-  await (access ?? createAccessController(database)).requireDevelopment(userID, projectID);
-  if (!selectedWorkspaceID) return;
-  const selected = await database.client.begin((sql) =>
-    workspaceWriteAuthorityIn(sql, selectedWorkspaceID, userID),
-  );
-  if (selected.kind !== "personal" || selected.projectID !== projectID || !selected.ownerID)
-    throw new CommandError("not-found", "Personal Workspace not found");
-  if (selectedWorkspaceID !== personalWorkspaceIdentity(projectID, selected.ownerID).workspaceID)
-    throw new CommandError(
-      "conflict",
-      "Personal Workspace identity differs from its retained owner",
-    );
-}
-
-async function resolveChangeProject(database: Database, changeID: string) {
-  const [change] = await database.db
-    .select({ projectID: changeModel.projectId })
-    .from(changeModel)
-    .where(eq(changeModel.id, changeID));
-  if (!change) throw new CommandError("not-found", "Change not found");
-  return change.projectID;
-}
-
-async function resolveVerificationProject(
-  database: Database,
-  verificationID: string,
-  userID: string,
-) {
-  const [verification] = await database.db
-    .select({ projectID: changeModel.projectId })
-    .from(verificationModel)
-    .innerJoin(changeModel, eq(changeModel.id, verificationModel.changeId))
-    .where(eq(verificationModel.id, verificationID));
-  if (!verification) return null;
-  await database.client.begin((sql) => projectAuthorityIn(sql, userID, verification.projectID));
-  return verification.projectID;
-}
-
-async function resolvePublicationProject(database: Database, publicationID: string) {
-  const [publication] = await database.db
-    .select({ projectID: projectRelease.projectId })
-    .from(projectRelease)
-    .where(
-      and(
-        isNotNull(projectRelease.attempt),
-        or(
-          eq(projectRelease.id, publicationID),
-          query`${projectRelease.attempt}->>'id' = ${publicationID}`,
-        ),
-      ),
-    );
-  if (!publication) throw new CommandError("not-found", "Publication not found");
-  return publication.projectID;
-}
-
-async function resolvePromotionProject(database: Database, promotionID: string) {
-  const [promotion] = await database.db
-    .select({ projectID: changeModel.projectId })
-    .from(changeModel)
-    .where(
-      query`EXISTS (
-        SELECT 1 FROM jsonb_array_elements(${changeModel.stagingPromotions}) AS el
-        WHERE el->>'id' = ${promotionID}
-      )`,
-    )
-    .limit(1);
-  if (!promotion) throw new CommandError("not-found", "Promotion not found");
-  return promotion.projectID;
-}
-
 async function pauseRuntimeAttempt(
   database: Database,
   suspend: () => Promise<unknown>,
@@ -227,11 +135,10 @@ async function pauseRuntimeAttempt(
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 2_000);
-    const message = detail || "Native Pause is unconfirmed";
     const marked = await database.db
       .update(runtimeAttempt)
       .set({
-        failure: query`coalesce(${runtimeAttempt.failure}, ${message})`,
+        failure: query`coalesce(${runtimeAttempt.failure}, ${detail || "Native Pause is unconfirmed"})`,
         updatedAt: query`now()`,
       })
       .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.state, "pausing")))
@@ -244,15 +151,10 @@ async function pauseRuntimeAttempt(
 async function stopRuntimeAttempt(
   database: Database,
   hub: RuntimeHub,
-  deps: {
-    clearReconnect: (attemptID: string) => void;
-    get: (attemptID: string) => Promise<RuntimeAttemptView | null>;
-    stopNative: (attemptID: string) => Promise<unknown>;
-    stopCoding?: ((changeID: string) => Promise<unknown>) | undefined;
-  },
+  stopNative: (attemptID: string) => Promise<unknown>,
+  stopCoding: ((changeID: string) => Promise<unknown>) | undefined,
   attemptID: string,
 ) {
-  deps.clearReconnect(attemptID);
   const [coding] = await database.db
     .select({ changeID: changeModel.id })
     .from(runtimeAttempt)
@@ -274,56 +176,23 @@ async function stopRuntimeAttempt(
               notInArray(changeModel.sessionState, ["committed", "stopped"]),
             ),
           ),
-          exists(
-            database.db
-              .select({ id: agentTurn.id })
-              .from(agentTurn)
-              .where(
-                and(
-                  eq(agentTurn.changeId, changeModel.id),
-                  inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
-                ),
-              ),
-          ),
+          activeAgentTurnExistsSQL(query`${changeModel.id}`),
         ),
       ),
     );
   const codingStop = coding ? createChangeAgentStop(database, hub) : undefined;
   if (coding && codingStop) {
-    if (deps.stopCoding) await deps.stopCoding(coding.changeID);
+    if (stopCoding) await stopCoding(coding.changeID);
     else {
       await codingStop.persist(coding.changeID);
       await codingStop.confirm(coding.changeID);
     }
   }
-  // Do not hold the native Workspace lock while taking Turn locks or
-  // waiting for ordered engine HTTP. The adapter checks this barrier again
-  // under its own lifecycle lock before snapshot or deletion.
+  // Do not hold the native Workspace lock while taking Turn locks or waiting for ordered engine HTTP.
   await requireStoppedAgentInputsIn(database.client, attemptID);
-  await deps.stopNative(attemptID);
+  await stopNative(attemptID);
   if (coding && codingStop && !(await codingStop.confirm(coding.changeID)))
     throw new CommandError("unavailable", "Compute stopped but Coding Stop is not confirmed");
-}
-
-async function createProjectRecoveryTrigger(
-  database: Database,
-  recoverProject: (projectID: string) => void,
-) {
-  const ids = await database.db
-    .selectDistinct({ projectID: runtimeAttempt.projectId })
-    .from(runtimeAttempt)
-    .where(
-      and(
-        notInArray(runtimeAttempt.state, ["stopped", "provisioning"]),
-        isNull(runtimeAttempt.deletedAt),
-      ),
-    );
-  let observing = false;
-  return () => {
-    if (observing) return;
-    observing = true;
-    for (const id of ids) recoverProject(id.projectID);
-  };
 }
 
 export type RuntimeControllerOptions = {
@@ -333,11 +202,7 @@ export type RuntimeControllerOptions = {
   stopCoding?: (changeID: string) => Promise<unknown>;
   onAttemptDeactivated?: (attemptID: string) => void | Promise<void>;
   forge: ReturnType<typeof createForgejoClient>;
-  forgeConfig?: {
-    apiURL: string;
-    publicURL?: string;
-    owner: string;
-  };
+  forgeConfig?: { apiURL: string; publicURL?: string; owner: string };
   access?: Pick<ReturnType<typeof createAccessController>, "requireRuntime" | "requireDevelopment">;
 };
 
@@ -356,14 +221,9 @@ export function createRuntimeController(
   const forgePublicURL = options.forgeConfig?.publicURL ?? process.env["KABIRO_FORGEJO_PUBLIC_URL"];
   const forgeOwner = options.forgeConfig?.owner ?? process.env["KABIRO_FORGEJO_OWNER"];
   if (!forgeAPIURL || !forgeOwner) throw new Error("Forgejo configuration is required");
-  const forgeBinding = {
-    apiURL: forgeAPIURL,
-    publicURL: forgePublicURL,
-    owner: forgeOwner,
-  };
-  const forge = options.forge;
+  const forgeBinding = { apiURL: forgeAPIURL, publicURL: forgePublicURL, owner: forgeOwner };
   const access = options.access ?? createAccessController(database);
-  const repository = createProjectRepositoryReader(forge, forgeOwner);
+  const repository = createProjectRepositoryReader(options.forge, forgeOwner);
   const shutdownCoding = createCodingRuntimeShutdown(database, hub);
   const projects = new Map<
     string,
@@ -375,62 +235,62 @@ export function createRuntimeController(
   >();
 
   function project(projectID: string) {
-    const existing = projects.get(projectID);
-    if (existing) return existing;
-    const configuration = substrateWorkspaceConfiguration({ ...installation, projectID });
-    const owners = {
-      workspaces: createSubstrateWorkspaces(
-        database,
-        hub,
-        connectorSecret,
-        configuration,
-        options.call,
-        options.provisionerCall,
-        repository.readWorkspaceConfiguration,
-        shutdownCoding,
-      ),
-      verification: createSubstrateVerification(
-        database,
-        hub,
-        connectorSecret,
-        configuration,
-        options.call,
-        options.provisionerCall,
-        shutdownCoding,
-        repository.readWorkspaceConfiguration,
-      ),
-      isolated: createSubstrateIsolated(
-        database,
-        hub,
-        connectorSecret,
-        configuration,
-        repository.readContract,
-        options.call,
-        options.provisionerCall,
-        shutdownCoding,
-        repository.readWorkspaceConfiguration,
-      ),
-    };
-    projects.set(projectID, owners);
+    let owners = projects.get(projectID);
+    if (!owners) {
+      const configuration = substrateWorkspaceConfiguration({ ...installation, projectID });
+      owners = {
+        workspaces: createSubstrateWorkspaces(
+          database,
+          hub,
+          connectorSecret,
+          configuration,
+          options.call,
+          options.provisionerCall,
+          repository.readWorkspaceConfiguration,
+          shutdownCoding,
+        ),
+        verification: createSubstrateVerification(
+          database,
+          hub,
+          connectorSecret,
+          configuration,
+          options.call,
+          options.provisionerCall,
+          shutdownCoding,
+          repository.readWorkspaceConfiguration,
+        ),
+        isolated: createSubstrateIsolated(
+          database,
+          hub,
+          connectorSecret,
+          configuration,
+          repository.readContract,
+          options.call,
+          options.provisionerCall,
+          shutdownCoding,
+          repository.readWorkspaceConfiguration,
+        ),
+      };
+      projects.set(projectID, owners);
+    }
     return owners;
   }
 
   async function execution(attemptID: string) {
     const [attempt] = await database.db
-      .select({
-        projectID: runtimeAttempt.projectId,
-        isolatedKind: runtimeAttempt.isolatedKind,
-      })
+      .select({ projectID: runtimeAttempt.projectId, isolatedKind: runtimeAttempt.isolatedKind })
       .from(runtimeAttempt)
       .where(and(eq(runtimeAttempt.id, attemptID), ne(runtimeAttempt.state, "provisioning")));
     if (!attempt) throw new CommandError("not-found", "Runtime Attempt not found");
-    const owner = selectRuntimeOwner(project(attempt.projectID), attempt.isolatedKind);
-    const runtime = await owner.forAttempt(attemptID);
+    const runtime = await selectRuntimeOwner(
+      project(attempt.projectID),
+      attempt.isolatedKind,
+    ).forAttempt(attemptID);
     if (!runtime) throw new Error("Runtime Attempt requires its persisted Substrate owner binding");
     return runtime;
   }
 
-  const observer = createStatusObserver(database, hub, execution);
+  const status = createStatusObserver(database, hub, execution);
   const reconcileStops = createStopReconciler(database, async (id) =>
     (await execution(id)).recover(),
   );
@@ -449,12 +309,26 @@ export function createRuntimeController(
         return false;
       }
     },
-    recover() {
-      return createProjectRecoveryTrigger(database, (projectID) => {
-        const owners = project(projectID);
-        for (const owner of [owners.workspaces, owners.verification, owners.isolated])
-          void owner.recover().catch(reportFailure("Native runtime observation is unavailable"));
-      });
+    async recover() {
+      const ids = await database.db
+        .selectDistinct({ projectID: runtimeAttempt.projectId })
+        .from(runtimeAttempt)
+        .where(
+          and(
+            notInArray(runtimeAttempt.state, ["stopped", "provisioning"]),
+            isNull(runtimeAttempt.deletedAt),
+          ),
+        );
+      let observing = false;
+      return () => {
+        if (observing) return;
+        observing = true;
+        for (const { projectID } of ids) {
+          const owners = project(projectID);
+          for (const owner of [owners.workspaces, owners.verification, owners.isolated])
+            void owner.recover().catch(reportFailure("Native runtime observation is unavailable"));
+        }
+      };
     },
     async start(
       projectID: string,
@@ -462,13 +336,19 @@ export function createRuntimeController(
       selectedWorkspaceID?: string,
       recordStart?: PersonalStartRecorder,
     ) {
-      await authorizePersonalWorkspaceStart(
-        database,
-        projectID,
-        userID,
-        selectedWorkspaceID,
-        access,
-      );
+      await access.requireDevelopment(userID, projectID);
+      if (selectedWorkspaceID) {
+        const sel = await database.client.begin((sql) =>
+          workspaceWriteAuthorityIn(sql, selectedWorkspaceID, userID),
+        );
+        if (sel.kind !== "personal" || sel.projectID !== projectID || !sel.ownerID)
+          throw new CommandError("not-found", "Personal Workspace not found");
+        if (selectedWorkspaceID !== personalWorkspaceIdentity(projectID, sel.ownerID).workspaceID)
+          throw new CommandError(
+            "conflict",
+            "Personal Workspace identity differs from its retained owner",
+          );
+      }
       return this.get(
         await project(projectID).workspaces.start(
           userID,
@@ -478,15 +358,23 @@ export function createRuntimeController(
         ),
       );
     },
-    async startPersisted(changeID: string, userID: string, options?: { sourceOnly?: boolean }) {
-      const projectID = await resolveChangeProject(database, changeID);
+    async startPersisted(
+      changeID: string,
+      userID: string,
+      startOptions?: { sourceOnly?: boolean },
+    ) {
+      const [row] = await database.db
+        .select({ projectID: changeModel.projectId })
+        .from(changeModel)
+        .where(eq(changeModel.id, changeID));
+      if (!row) throw new CommandError("not-found", "Change not found");
       return this.get(
-        await project(projectID).workspaces.start(
+        await project(row.projectID).workspaces.start(
           userID,
           changeID,
           undefined,
           undefined,
-          options?.sourceOnly,
+          startOptions?.sourceOnly,
         ),
       );
     },
@@ -495,18 +383,40 @@ export function createRuntimeController(
       return this.get(await project(projectID).isolated.stage(userID));
     },
     async startVerification(verificationID: string, userID: string) {
-      const projectID = await resolveVerificationProject(database, verificationID, userID);
-      if (!projectID) return null;
-      await resolveVerificationJobHandle(database, forge, forgeBinding, verificationID);
-      return this.get(await project(projectID).verification.start(verificationID, userID));
+      const [row] = await database.db
+        .select({ projectID: changeModel.projectId })
+        .from(verificationModel)
+        .innerJoin(changeModel, eq(changeModel.id, verificationModel.changeId))
+        .where(eq(verificationModel.id, verificationID));
+      if (!row) return null;
+      await database.client.begin((sql) => projectAuthorityIn(sql, userID, row.projectID));
+      await resolveVerificationJobHandle(database, options.forge, forgeBinding, verificationID);
+      return this.get(await project(row.projectID).verification.start(verificationID, userID));
     },
     async startPublication(publicationID: string, userID: string) {
-      const projectID = await resolvePublicationProject(database, publicationID);
-      return this.get(await project(projectID).isolated.publish(publicationID, userID));
+      const [row] = await database.db
+        .select({ projectID: projectRelease.projectId })
+        .from(projectRelease)
+        .where(
+          and(
+            isNotNull(projectRelease.attempt),
+            or(
+              eq(projectRelease.id, publicationID),
+              query`${projectRelease.attempt}->>'id' = ${publicationID}`,
+            ),
+          ),
+        );
+      if (!row) throw new CommandError("not-found", "Publication not found");
+      return this.get(await project(row.projectID).isolated.publish(publicationID, userID));
     },
     async startStagingReplacement(promotionID: string, userID: string) {
-      const projectID = await resolvePromotionProject(database, promotionID);
-      return this.get(await project(projectID).isolated.stage(userID, promotionID));
+      const [row] = await database.db
+        .select({ projectID: changeModel.projectId })
+        .from(changeModel)
+        .where(query`${changeModel.stagingPromotion}->>'id' = ${promotionID}`)
+        .limit(1);
+      if (!row) throw new CommandError("not-found", "Promotion not found");
+      return this.get(await project(row.projectID).isolated.stage(userID, promotionID));
     },
     async resumeForApp(attemptID: string, userID: string) {
       await access.requireRuntime(userID, attemptID, "app");
@@ -532,26 +442,18 @@ export function createRuntimeController(
       await stopRuntimeAttempt(
         database,
         hub,
-        {
-          clearReconnect: observer.clearReconnect,
-          get: (id) => this.get(id),
-          stopNative: async (id) => (await execution(id)).stop(),
-          stopCoding: options.stopCoding,
-        },
+        async (id) => (await execution(id)).stop(),
+        options.stopCoding,
         attemptID,
       );
       return this.get(attemptID);
     },
-    get(attemptID: string) {
-      return getRuntimeAttempt(database, async (id) => (await execution(id)).get(), attemptID);
-    },
-    list(projectID: string | undefined, userID: string) {
-      return listRuntimeAttempts(database, projectID, userID);
-    },
-    processOutput(attemptID: string) {
-      return readProcessOutput(database, hub, attemptID);
-    },
-    processAction(
+    get: (attemptID: string) =>
+      getRuntimeAttempt(database, async (id) => (await execution(id)).get(), attemptID),
+    list: (projectID: string | undefined, userID: string) =>
+      listRuntimeAttempts(database, projectID, userID),
+    processOutput: (attemptID: string) => readProcessOutput(database, hub, attemptID),
+    processAction: (
       attemptID: string,
       process: string,
       action: "start" | "stop" | "restart",
@@ -560,13 +462,10 @@ export function createRuntimeController(
         waitForReady?: boolean;
         signal?: AbortSignal;
       },
-    ) {
-      return runProcessAction(database, hub, attemptID, process, action, actionOptions);
-    },
-    closeTerminal(attemptID: string, terminalID: string) {
-      return closeWorkspaceTerminal(database, hub, attemptID, terminalID);
-    },
-    status: observer.status,
+    ) => runProcessAction(database, hub, attemptID, process, action, actionOptions),
+    closeTerminal: (attemptID: string, terminalID: string) =>
+      closeWorkspaceTerminal(database, hub, attemptID, terminalID),
+    status,
   };
   registerRuntimeIdlePreempter(hub, (excludeAttemptID) =>
     preemptIdleAttemptForCapacity(database, controller, excludeAttemptID, { hub }),
@@ -575,6 +474,11 @@ export function createRuntimeController(
 }
 
 const isoTime = (value: unknown) => (value instanceof Date ? value.toISOString() : value);
+const withIsoDates = <T extends { createdAt: unknown; updatedAt: unknown }>(row: T) => ({
+  ...row,
+  createdAt: isoTime(row.createdAt),
+  updatedAt: isoTime(row.updatedAt),
+});
 
 export function createRuntimeService(options: {
   database: Database;
@@ -599,34 +503,20 @@ export function createRuntimeService(options: {
         "unavailable",
         "Runtime response is unconfirmed. Observe this same runtime before retrying.",
       );
-    return runtimeAttemptSchema.parse({
-      ...row,
-      createdAt: isoTime(row.createdAt),
-      updatedAt: isoTime(row.updatedAt),
-    });
+    return runtimeAttemptSchema.parse(withIsoDates(row));
   };
   const serializeChanges = (rows: Awaited<ReturnType<typeof options.changes.list>>) =>
     changesResponseSchema.parse({
       changes: rows.map((row) => ({ ...row, deliveryApprovedAt: isoTime(row.deliveryApprovedAt) })),
     });
   const serializeAttempts = (rows: Awaited<ReturnType<typeof options.runtime.list>>) =>
-    attemptsResponseSchema.parse({
-      attempts: rows.map((row) => ({
-        ...row,
-        createdAt: isoTime(row.createdAt),
-        updatedAt: isoTime(row.updatedAt),
-      })),
-    });
+    attemptsResponseSchema.parse({ attempts: rows.map(withIsoDates) });
   return {
-    async startPersonal(userID: string, projectID: string) {
-      return serializeAttempt(await options.runtime.start(projectID, userID));
-    },
+    startPersonal: async (userID: string, projectID: string) =>
+      serializeAttempt(await options.runtime.start(projectID, userID)),
     async startTicket(userID: string, changeID: string) {
       const [row] = await options.database.db
-        .select({
-          projectID: changeModel.projectId,
-          workspaceID: developmentWorkspace.id,
-        })
+        .select({ projectID: changeModel.projectId, workspaceID: developmentWorkspace.id })
         .from(changeModel)
         .leftJoin(developmentWorkspace, eq(developmentWorkspace.changeId, changeModel.id))
         .where(eq(changeModel.id, changeID));
@@ -634,12 +524,11 @@ export function createRuntimeService(options: {
       await options.access.requireDevelopment(userID, row.projectID);
       if (!row.workspaceID)
         throw new CommandError("conflict", "Prepare workspace source before starting compute");
-      if (await hasActiveCodingTurnIn(options.database.client, changeID)) {
+      if (await hasActiveCodingTurnIn(options.database.client, changeID))
         throw new CommandError(
           "conflict",
           "Coding agent is working on this Ticket. Stop Coding before editing.",
         );
-      }
       return serializeAttempt(await options.runtime.startPersisted(changeID, userID));
     },
     async stop(userID: string, attemptID: string) {

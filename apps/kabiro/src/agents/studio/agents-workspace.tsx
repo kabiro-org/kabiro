@@ -17,7 +17,6 @@ import {
   getProjectAgentsStudio,
   importProjectRepoAgent,
 } from "../../platform/server-functions/agents";
-import { serverCall } from "../../platform/server-functions/result";
 import { errorText } from "./agent-detail-helpers";
 import { AgentStudioDetail, type UnifiedAgentOption } from "./agent-studio-detail";
 import {
@@ -143,12 +142,10 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
     readSource: (projectId) => ({ projectId, scope: "agents", resourceId: projectId }),
     staleCacheKey: (projectId) => `agents-studio:${projectId}`,
     fetch: (projectID, signal) =>
-      serverCall(
-        getProjectAgentsStudio({
-          data: [projectID, { includeRepo: true, includeRuns: true }],
-          ...(signal ? { signal } : {}),
-        }),
-      ),
+      getProjectAgentsStudio({
+        data: [projectID, { includeRepo: true, includeRuns: true }],
+        ...(signal ? { signal } : {}),
+      }),
     fallbackError: "",
     formatError: errorText,
     onSuccess: () => setActionError(""),
@@ -266,18 +263,16 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
     setCreating(true);
     setActionError("");
     try {
-      const created = await serverCall(
-        createProjectAgent({
-          data: [
-            props.projectID,
-            {
-              name: input.name.trim(),
-              description: input.description.trim(),
-              instructions: input.instructions.trim(),
-            },
-          ],
-        }),
-      );
+      const created = await createProjectAgent({
+        data: [
+          props.projectID,
+          {
+            name: input.name.trim(),
+            description: input.description.trim(),
+            instructions: input.instructions.trim(),
+          },
+        ],
+      });
       upsertAgentInSnapshot(created);
       setSection("agents");
       setSelectedAgentKey(`db:${created.id}`);
@@ -328,19 +323,15 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
   async function ensureMaterialized(entry: UnifiedAgentEntry): Promise<ProjectAgentView> {
     if (entry.agent) return entry.agent;
     if (entry.key === NEW_AGENT_KEY) {
-      const created = await serverCall(
-        createProjectAgent({
-          data: [props.projectID, { name: "Untitled agent", description: "", instructions: "" }],
-        }),
-      );
+      const created = await createProjectAgent({
+        data: [props.projectID, { name: "Untitled agent", description: "", instructions: "" }],
+      });
       upsertAgentInSnapshot(created);
       setSelectedAgentKey(`db:${created.id}`);
       return created;
     }
     if (!entry.repoAgent) throw new Error("Agent not found.");
-    const imported = await serverCall(
-      importProjectRepoAgent({ data: [props.projectID, entry.repoAgent.id] }),
-    );
+    const imported = await importProjectRepoAgent({ data: [props.projectID, entry.repoAgent.id] });
     upsertAgentInSnapshot(imported);
     setSelectedAgentKey(`db:${imported.id}`);
     if (entry.repoAgent.evals.length > 0) void refresh();
@@ -441,7 +432,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                       active={props.active}
                       agent={entry().agent}
                       repoAgent={entry().repoAgent}
-                      allAgents={snap().agents}
                       switcherOptions={switcherOptions()}
                       activeOptionKey={selectedAgentKey() ?? entry().key}
                       onSelectOption={setSelectedAgentKey}
@@ -517,7 +507,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                         )
                       }
                       onOpenSystem={props.onOpenSystem}
-                      onOpenPreview={props.onOpenPreview}
                       onOpenSettings={props.onOpenSettings}
                       onOpenIDE={props.onOpenIDE}
                     />

@@ -1,5 +1,9 @@
 import { t, translateErrorCode } from "../../app/i18n/client";
-import { type PcmStreamCaptureHandle, startPcmStreamCapture } from "./voice-audio-worklet";
+import {
+  type PcmStreamCaptureHandle,
+  startPcmStreamCapture,
+  tryIgnore,
+} from "./voice-audio-worklet";
 import {
   DEFAULT_MAX_BYTES,
   DEFAULT_MAX_SECONDS,
@@ -44,14 +48,6 @@ export interface VoiceRecorderController {
 const AUDIO_CONSTRAINTS: MediaStreamConstraints = {
   audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
 };
-
-function tryIgnore(fn: () => void): void {
-  try {
-    fn();
-  } catch {
-    // Teardown operations on WebSocket/MediaRecorder/SpeechRecognition/AudioContext may throw if already closed.
-  }
-}
 
 function startElapsedTicker(
   intervalMs: number,

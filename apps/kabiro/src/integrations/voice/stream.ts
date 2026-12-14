@@ -1,5 +1,6 @@
 import type { ServerWebSocket } from "bun";
 import type { VoiceTranscriptionConfig } from "./routes";
+import { tryIgnore } from "./voice-audio-worklet";
 
 const DEFAULT_MAX_CONCURRENT_STREAMS = 4;
 const DEFAULT_MAX_STREAM_SECONDS = 180;
@@ -116,14 +117,6 @@ function parseJSONRecord(raw: unknown): Record<string, unknown> | undefined {
       : undefined;
   } catch {
     return undefined;
-  }
-}
-
-function tryIgnore(fn: () => void): void {
-  try {
-    fn();
-  } catch {
-    // WebSocket send/close calls may fail when the socket is already closing or closed.
   }
 }
 

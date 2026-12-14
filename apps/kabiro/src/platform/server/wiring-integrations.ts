@@ -2,20 +2,14 @@ import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { project } from "#db/schema";
 import { forgeRepositoryFromURL } from "#forge/repository";
-import {
-  createExternalKabiroMCP,
-  type ExternalMCPReleasesPort,
-  type ExternalMCPSetupPort,
-  type ExternalMCPStudioPort,
-  type ExternalMCPTicketsPort,
-  type ExternalMCPTopologyPort,
-} from "../../integrations/mcp/external";
+import { createExternalKabiroMCP, type ExternalMCPServices } from "../../integrations/mcp/external";
 import { createMonitoringController } from "../../integrations/monitoring/controller";
 import { createMonitoringRoutes } from "../../integrations/monitoring/routes";
 import { createMonitoringWorker } from "../../integrations/monitoring/worker";
 import { createRepositoryMirrorController } from "../../integrations/repository-mirrors/controller";
 import { createVoiceRoutes } from "../../integrations/voice/routes";
 import { createVoiceStreamHandler } from "../../integrations/voice/stream";
+import { createPlanningService } from "../../planning/board/service";
 import type { createKnowledgeController } from "../../planning/knowledge/controller";
 import type { createProjectService } from "../../planning/projects/service";
 import type { ServerConfig } from "./config";
@@ -93,11 +87,11 @@ export function wireIntegrationSurfaces({
   platform: PlatformSubsystem;
   runtime: RuntimeSubsystem;
   projectService: ReturnType<typeof createProjectService>;
-  studio?: ExternalMCPStudioPort | undefined;
-  topology?: ExternalMCPTopologyPort | undefined;
-  releases?: ExternalMCPReleasesPort | undefined;
-  tickets?: ExternalMCPTicketsPort | undefined;
-  setup?: ExternalMCPSetupPort | undefined;
+  studio?: ExternalMCPServices["studio"] | undefined;
+  topology?: ExternalMCPServices["topology"] | undefined;
+  releases?: ExternalMCPServices["releases"] | undefined;
+  tickets?: ExternalMCPServices["tickets"] | undefined;
+  setup?: ExternalMCPServices["setup"] | undefined;
 }) {
   const { kabiroOrigin } = config;
   const { apiURL: forgeAPIURL, owner: forgeOwner, publicOrigin: forgePublicOrigin } = config.forge;
@@ -132,6 +126,7 @@ export function wireIntegrationSurfaces({
     workspaceSubmission: runtime.workspaceSubmission,
     runtimeHub: runtime.runtimeHub,
     projects: projectService,
+    planning: createPlanningService(database, platform.accessController),
     ...(studio ? { studio } : {}),
     ...(topology ? { topology } : {}),
     ...(releases ? { releases } : {}),

@@ -117,16 +117,32 @@ export function createEvidenceCollector() {
       caseTargets.reduce((sum, t) => sum + Buffer.byteLength(t.text), 0);
     if (totalBytes > budget) {
       const perItemCap = Math.floor(budget / Math.max(1, evidence.length + caseTargets.length));
-      for (const item of evidence) {
-        const capped = capUtf8Bytes(item.body, perItemCap);
-        item.truncated ||= capped.length < item.body.length;
-        item.body = capped;
-      }
-      for (const target of caseTargets) {
-        const capped = capUtf8Bytes(target.text, perItemCap);
-        target.truncated ||= capped.length < target.text.length;
-        target.text = capped;
-      }
+      const trimField = <T extends { truncated: boolean }>(
+        items: T[],
+        get: (item: T) => string,
+        set: (item: T, value: string) => void,
+      ) => {
+        for (const item of items) {
+          const text = get(item);
+          const capped = capUtf8Bytes(text, perItemCap);
+          item.truncated ||= capped.length < text.length;
+          set(item, capped);
+        }
+      };
+      trimField(
+        evidence,
+        (i) => i.body,
+        (i, v) => {
+          i.body = v;
+        },
+      );
+      trimField(
+        caseTargets,
+        (i) => i.text,
+        (i, v) => {
+          i.text = v;
+        },
+      );
     }
     const retainedEvidence = evidence.filter((item) => item.body.trim());
     return learningCase.parse({

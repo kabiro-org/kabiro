@@ -17,7 +17,6 @@ import {
   plainErrorMessage,
   plainFailureMessage,
   unreachableMessage,
-  untilReachable,
 } from "../../shared/command-error";
 import {
   appRuntimeOrigin,
@@ -135,45 +134,6 @@ describe("command-error", () => {
     );
   });
 
-  test("untilReachable retries brief outages, surfaces other errors immediately, and gives up past timeout", async () => {
-    let calls = 0;
-    expect(
-      await untilReachable(
-        async () => {
-          calls += 1;
-          if (calls < 3) throw new Error(unreachableMessage);
-          return "ok";
-        },
-        1_000,
-        1,
-      ),
-    ).toBe("ok");
-    expect(calls).toBe(3);
-
-    let errCalls = 0;
-    await expect(
-      untilReachable(
-        async () => {
-          errCalls += 1;
-          throw new Error("Name is already used.");
-        },
-        1_000,
-        1,
-      ),
-    ).rejects.toThrow("Name is already used.");
-    expect(errCalls).toBe(1);
-
-    await expect(
-      untilReachable(
-        async () => {
-          throw new Error(unreachableMessage);
-        },
-        20,
-        5,
-      ),
-    ).rejects.toThrow(unreachableMessage);
-  });
-
   test("CommandError construction, reasons, reachability, and plainErrorFor fallbacks", async () => {
     for (const [code, status] of [
       ["invalid", 400],
@@ -218,19 +178,6 @@ describe("command-error", () => {
     expect(
       isUnreachable(new CommandError("unavailable", "rate limit", { reason: "rate-limited" })),
     ).toBe(false);
-    let calls = 0;
-    expect(
-      await untilReachable(
-        async () => {
-          calls += 1;
-          if (calls < 2) throw unreachable;
-          return "recovered";
-        },
-        1_000,
-        1,
-      ),
-    ).toBe("recovered");
-    expect(calls).toBe(2);
 
     for (const reason of Object.keys(expectedByReason) as CommandErrorReason[]) {
       const expected = expectedByReason[reason];

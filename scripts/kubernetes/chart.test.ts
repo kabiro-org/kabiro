@@ -47,6 +47,20 @@ type PolicyPeer = {
 };
 
 const helmCache = new Map<string, Promise<{ stdout: string; stderr: string; exitCode: number }>>();
+async function exec(cmd: string[], stdin?: string) {
+  const child = Bun.spawn(cmd, {
+    ...(stdin !== undefined ? { stdin: new Response(stdin) } : {}),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  return { stdout, stderr, exitCode };
+}
+
 function helm(args: string[], nativeDefaults = true, cache = true) {
   const effective = [...args];
   if (effective[0] === "template" && nativeDefaults) {
@@ -58,15 +72,7 @@ function helm(args: string[], nativeDefaults = true, cache = true) {
   const key = JSON.stringify(effective);
   let run = cache ? helmCache.get(key) : undefined;
   if (!run) {
-    run = (async () => {
-      const child = Bun.spawn(["helm", ...effective], { stdout: "pipe", stderr: "pipe" });
-      const [stdout, stderr, exitCode] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ]);
-      return { stdout, stderr, exitCode };
-    })();
+    run = exec(["helm", ...effective]);
     if (cache) helmCache.set(key, run);
   }
   return run;
@@ -113,6 +119,7 @@ function at<T = unknown>(obj: unknown, path: string): T {
 const nameOf = (r: Doc | undefined) => at<string>(r, "metadata.name");
 const annOf = (r: Doc | undefined, k: string) =>
   at<Dict | undefined>(r, "metadata.annotations")?.[k];
+const byKind = (all: Doc[], kind: string) => all.filter((r) => r["kind"] === kind);
 const find = (all: Doc[], kind: string, name?: string) =>
   all.find((r) => r["kind"] === kind && (!name || nameOf(r) === name));
 const dep = (all: Doc[], name = "portable") => find(all, "Deployment", name);
@@ -121,6 +128,8 @@ const svc = (all: Doc[], name: string) => find(all, "Service", name);
 const sec = (all: Doc[], name: string) => find(all, "Secret", name);
 const cfgOf = (all: Doc[], name = "portable-config") =>
   at<Dict>(find(all, "ConfigMap", name), "data");
+const rulesOf = (all: Doc[], kind: string, name: string) =>
+  at<Rule[]>(find(all, kind, name), "rules");
 const tplOf = (r: Doc | undefined) =>
   at<Doc | undefined>(
     r,
@@ -129,17 +138,22 @@ const tplOf = (r: Doc | undefined) =>
 const tplAnn = (r: Doc | undefined, k: string) =>
   at<Dict | undefined>(tplOf(r), "metadata.annotations")?.[k];
 const podOf = (r: Doc | undefined) => at<Doc | undefined>(tplOf(r), "spec");
+const automountOf = (r: Doc | undefined) =>
+  at<boolean | undefined>(podOf(r), "automountServiceAccountToken");
 const c0 = (r: Doc | undefined) => at<Doc | undefined>(podOf(r), "containers.0");
 const sts0 = (all: Doc[], role: string) => c0(sts(all, role));
-const volOf = (r: Doc | undefined, name: string) =>
-  at<Doc[] | undefined>(podOf(r), "volumes")?.find((v) => v["name"] === name);
+const initsOf = (r: Doc | undefined) => at<Doc[] | undefined>(podOf(r), "initContainers") ?? [];
+const volsOf = (r: Doc | undefined) => at<Doc[] | undefined>(podOf(r), "volumes") ?? [];
+const volOf = (r: Doc | undefined, name: string) => volsOf(r).find((v) => v["name"] === name);
+const mountsOf = (c: Doc | undefined) => at<Doc[] | undefined>(c, "volumeMounts") ?? [];
 const containersOf = (r: Doc | undefined) => [
-  ...(at<Doc[] | undefined>(podOf(r), "initContainers") ?? []),
+  ...initsOf(r),
   ...(at<Doc[] | undefined>(podOf(r), "containers") ?? []),
 ];
 const workloads = (all: Doc[]) =>
   all.filter((r) => ["Deployment", "StatefulSet", "Job", "CronJob"].includes(String(r["kind"])));
-const policies = (all: Doc[]) => all.filter((r) => r["kind"] === "NetworkPolicy");
+const workload = (all: Doc[], name: string) => workloads(all).find((w) => nameOf(w) === name);
+const policies = (all: Doc[]) => byKind(all, "NetworkPolicy");
 const b64 = (r: Doc | undefined, k: string) =>
   Buffer.from(at<Dict | undefined>(r, "data")?.[k] ?? "", "base64").toString();
 const envMap = (c: Doc | undefined) =>
@@ -249,7 +263,7 @@ test.concurrent("default local chart configuration, security, images, probes, an
     ports: [{ name: "http", port: 3000, targetPort: "http" }],
   });
   const ide = dep(all, "portable-developer-ide");
-  expect(at(podOf(ide), "automountServiceAccountToken")).toBe(false);
+  expect(automountOf(ide)).toBe(false);
   expect(at(podOf(ide), "enableServiceLinks")).toBe(false);
   expect(c0(ide)).toMatchObject({
     name: "developer-ide",
@@ -293,7 +307,7 @@ test.concurrent("default local chart configuration, security, images, probes, an
     KABIRO_OBJECT_S3_SECRET_ACCESS_KEY: secretRef("portable-objects", "secret-access-key"),
   });
 
-  const ownState = at<Doc>(appPod, "initContainers.0");
+  const ownState = initsOf(app)[0];
   expect(ownState).toMatchObject({
     name: "own-state",
     image: at(appMain, "image"),
@@ -308,7 +322,7 @@ test.concurrent("default local chart configuration, security, images, probes, an
   for (const wf of [".github/workflows/checks.yaml", ".github/workflows/images.yaml"])
     expect(await readFile(wf, "utf8")).toContain("--user 1000:1000");
 
-  expect(JSON.stringify(at(appPod, "volumes"))).toContain('"secretName":"native-provisioner"');
+  expect(JSON.stringify(volsOf(app))).toContain('"secretName":"native-provisioner"');
   expect(volOf(app, "substrate-control")).toEqual({
     name: "substrate-control",
     projected: {
@@ -338,24 +352,20 @@ test.concurrent("default local chart configuration, security, images, probes, an
       ],
     },
   });
-  expect(at(appMain, "volumeMounts")).toContainEqual({
+  expect(mountsOf(appMain)).toContainEqual({
     name: "substrate-control",
     mountPath: "/run/kabiro/substrate-control",
     readOnly: true,
   });
   for (const c of at<Doc[]>(appPod, "containers"))
-    for (const m of at<Doc[] | undefined>(c, "volumeMounts") ?? [])
+    for (const m of mountsOf(c))
       if (m["name"] === "substrate-control") {
         expect(c["name"]).toBe("kabiro");
         expect(m["subPath"]).toBeUndefined();
         expect(m["readOnly"]).toBe(true);
       }
-  for (const c of at<Doc[]>(appPod, "initContainers"))
-    expect(
-      (at<Doc[] | undefined>(c, "volumeMounts") ?? []).some(
-        (m) => m["name"] === "substrate-control",
-      ),
-    ).toBe(false);
+  for (const c of initsOf(app))
+    expect(mountsOf(c).some((m) => m["name"] === "substrate-control")).toBe(false);
   for (const r of all.filter((r) => r !== app))
     expect(JSON.stringify(r)).not.toContain("podidentity.podcert.ate.dev/identity");
 
@@ -365,9 +375,9 @@ test.concurrent("default local chart configuration, security, images, probes, an
   );
   for (const r of all.filter((r) => at(r, "spec.template")))
     hasNone(JSON.stringify(r["spec"]), forbiddenHost);
-  const statefulSets = all.filter((r) => r["kind"] === "StatefulSet");
+  const statefulSets = byKind(all, "StatefulSet");
   expect(statefulSets).toHaveLength(5);
-  for (const s of statefulSets) expect(at(podOf(s), "automountServiceAccountToken")).toBe(false);
+  for (const s of statefulSets) expect(automountOf(s)).toBe(false);
   for (const w of workloads(all))
     if (w["kind"] === "Deployment" || w["kind"] === "StatefulSet")
       expect(at(w, "spec.replicas")).toBe(1);
@@ -466,7 +476,7 @@ test.concurrent("default local chart configuration, security, images, probes, an
     expect(live.periodSeconds * live.failureThreshold).toBeGreaterThanOrEqual(120);
   }
   for (const n of split("portable portable-forgejo portable-openbao"))
-    expect(at(c0(workloads(all).find((w) => nameOf(w) === n)), "startupProbe")).toBeDefined();
+    expect(at(c0(workload(all, n)), "startupProbe")).toBeDefined();
 });
 
 test.concurrent("workload security contexts, root init allowlist, and non-root image UIDs", async () => {
@@ -489,7 +499,7 @@ test.concurrent("workload security contexts, root init allowlist, and non-root i
       });
       if (at(c, "securityContext.runAsNonRoot") !== true) roots.push(`${nameOf(w)}/${c["name"]}`);
     }
-    for (const init of at<Doc[] | undefined>(podOf(w), "initContainers") ?? [])
+    for (const init of initsOf(w))
       addedCaps.push(...(at<string[] | undefined>(init, "securityContext.capabilities.add") ?? []));
   }
   expect(roots.sort()).toEqual(
@@ -509,17 +519,17 @@ test.concurrent("workload security contexts, root init allowlist, and non-root i
 test.concurrent("RBAC grants for application, preflight test hook, and backup are strictly least-privilege", async () => {
   const all = await defaultAll();
   const bindingFor = (sa: string) =>
-    all.find(
-      (r) =>
-        r["kind"] === "ClusterRoleBinding" &&
-        (at<Array<{ kind: string; name: string }> | undefined>(r, "subjects") ?? []).some(
-          (s) => s.kind === "ServiceAccount" && s.name === sa,
-        ),
+    byKind(all, "ClusterRoleBinding").find((r) =>
+      (at<Array<{ kind: string; name: string }> | undefined>(r, "subjects") ?? []).some(
+        (s) => s.kind === "ServiceAccount" && s.name === sa,
+      ),
     );
   const appSa = at<string>(podOf(dep(all)), "serviceAccountName");
   expect(bindingFor(appSa)).toBeUndefined();
-  expect(find(all, "ClusterRole", "kabiro-proof-portable")).toBeUndefined();
-  expect(find(all, "ClusterRoleBinding", "kabiro-proof-portable")).toBeUndefined();
+  expectMissing(all, [
+    ["ClusterRole", "kabiro-proof-portable"],
+    ["ClusterRoleBinding", "kabiro-proof-portable"],
+  ]);
   const appRoleBinding = find(all, "RoleBinding", "portable");
   expect(at(appRoleBinding, "subjects")).toEqual([
     { kind: "ServiceAccount", name: appSa, namespace: "kabiro-proof" },
@@ -538,8 +548,7 @@ test.concurrent("RBAC grants for application, preflight test hook, and backup ar
     ...split(
       "namespaces namespaces/finalize pods/portforward pods/log nodes events persistentvolumeclaims persistentvolumes services configmaps replicationcontrollers",
     ).map((r): [string, string] => ["", r]),
-    ["ate.dev", "workerpools"],
-    ["ate.dev", "sandboxconfigs"],
+    ...split("workerpools sandboxconfigs").map((r): [string, string] => ["ate.dev", r]),
     ["metrics.k8s.io", "pods"],
     ["storage.k8s.io", "storageclasses"],
     ...split("deployments replicasets daemonsets statefulsets").map((r): [string, string] => [
@@ -592,8 +601,9 @@ test.concurrent("RBAC grants for application, preflight test hook, and backup ar
     );
   }
 
-  const backupPods = ["portable-postgres-0", "portable-forgejo-0"];
-  expect(at(find(all, "Role", "portable-backup"), "rules")).toEqual(backupRules(backupPods));
+  expect(rulesOf(all, "Role", "portable-backup")).toEqual(
+    backupRules(["portable-postgres-0", "portable-forgejo-0"]),
+  );
   expect(at(find(all, "RoleBinding", "portable-backup"), "subjects")).toEqual([
     { kind: "ServiceAccount", name: "portable-backup" },
   ]);
@@ -613,7 +623,7 @@ test.concurrent("default backup schedule, store, scripts, image pins, AppRole lo
   expect(at(cron, "spec")).toMatchObject({ schedule: "17 2 * * *", concurrencyPolicy: "Forbid" });
   const pod = podOf(cron);
   const runner = c0(cron);
-  const inits = at<Doc[]>(pod, "initContainers");
+  const inits = initsOf(cron);
   expect(inits.map((c) => c["name"])).toEqual(["own-backup", "stage-kubectl", "stage-bao"]);
   expect(at<Doc[]>(pod, "containers").map((c) => c["name"])).toEqual(["backup"]);
   expect(at(runner, "command")).toEqual(["sh", "/scripts/run.sh"]);
@@ -623,15 +633,11 @@ test.concurrent("default backup schedule, store, scripts, image pins, AppRole lo
     expect(c["volumeMounts"]).toEqual([{ name: "tools", mountPath: "/tools" }]);
   const allC = containersOf(cron);
   const mounting = (vol: string) =>
-    allC
-      .filter((c) =>
-        (at<Doc[] | undefined>(c, "volumeMounts") ?? []).some((m) => m["name"] === vol),
-      )
-      .map((c) => c["name"]);
+    allC.filter((c) => mountsOf(c).some((m) => m["name"] === vol)).map((c) => c["name"]);
   expect(mounting("backup")).toEqual(["own-backup", "backup"]);
   expect(mounting("state")).toEqual(["backup"]);
   expect(mounting("openbao-login")).toEqual(["backup"]);
-  const rMounts = at<Doc[]>(runner, "volumeMounts");
+  const rMounts = mountsOf(runner);
   expect(rMounts).toEqual(
     expect.arrayContaining([
       { name: "tools", mountPath: "/tools", readOnly: true },
@@ -641,9 +647,7 @@ test.concurrent("default backup schedule, store, scripts, image pins, AppRole lo
   expect(rMounts.find((m) => m["name"] === "state")?.["readOnly"]).toBe(true);
   expect(rMounts.some((m) => m["name"] === "openbao-token")).toBe(false);
   expect(
-    at<Doc[]>(pod, "volumes").flatMap((v) =>
-      v["persistentVolumeClaim"] ? [v["persistentVolumeClaim"]] : [],
-    ),
+    volsOf(cron).flatMap((v) => (v["persistentVolumeClaim"] ? [v["persistentVolumeClaim"]] : [])),
   ).toEqual([
     { claimName: "store-portable-backup-store-0" },
     { claimName: "portable-state", readOnly: true },
@@ -734,21 +738,15 @@ test.concurrent("default backup schedule, store, scripts, image pins, AppRole lo
     BACKUP_REMOTE: "offsite:bucket/kabiro",
     BACKUP_RETENTION: "14",
   });
-  expect(at(remoteRunner, "volumeMounts")).toEqual(
+  expect(mountsOf(remoteRunner)).toEqual(
     expect.arrayContaining([
       { name: "remote", mountPath: "/rclone", readOnly: true },
       { name: "openbao-token", mountPath: "/openbao-token", readOnly: true },
     ]),
   );
-  expect(at<Doc[]>(remoteRunner, "volumeMounts").some((m) => m["name"] === "openbao-login")).toBe(
-    false,
-  );
+  expect(mountsOf(remoteRunner).some((m) => m["name"] === "openbao-login")).toBe(false);
   expect(volOf(remoteCron, "openbao-login")).toBeUndefined();
-  expect(
-    at<Doc[]>(podOf(remoteCron), "volumes").some(
-      (v) => at(v, "secret.secretName") === "backup-remote",
-    ),
-  ).toBe(true);
+  expect(volsOf(remoteCron).some((v) => at(v, "secret.secretName") === "backup-remote")).toBe(true);
   expect(JSON.stringify(await allOf("backup.enabled=false"))).not.toContain("portable-backup");
 });
 
@@ -782,7 +780,7 @@ test.concurrent("chart overrides: starterImages, maintenance fence, CPU right-si
     resources: { requests: { cpu: "10m", memory: "48Mi" }, limits: { cpu: "1", memory: "256Mi" } },
   });
   expect(annOf(fenceJob, "helm.sh/hook")).toBe("pre-upgrade");
-  expect(at(podOf(fenceJob), "automountServiceAccountToken")).toBe(false);
+  expect(automountOf(fenceJob)).toBe(false);
   expect(at(c0(dep(fenceCustom)), "resources.requests.cpu")).toBe("200m");
 
   const sized = await allOf(
@@ -822,9 +820,9 @@ test.concurrent("chart overrides: starterImages, maintenance fence, CPU right-si
     FORGEJO__repository__DISABLE_FORKS: "true",
     FORGEJO__server__LFS_START_SERVER: "false",
   });
-  const forgeInit = at<Doc[] | undefined>(podOf(sts(mirror, "forgejo")), "initContainers");
-  expect(forgeInit?.map((c) => c["name"])).toEqual(["ensure-database"]);
-  expect(forgeInit?.[0]?.["image"]).toBe(imagePins.postgres);
+  const forgeInit = initsOf(sts(mirror, "forgejo"));
+  expect(forgeInit.map((c) => c["name"])).toEqual(["ensure-database"]);
+  expect(forgeInit[0]?.["image"]).toBe(imagePins.postgres);
   const blocked = String(forgeEnv["FORGEJO__migrations__BLOCKED_DOMAINS"] ?? "");
   hasAll(blocked, ["169.254.*", "172.1[6-9].*", "fe[89ab]*:*"]);
   expect(blocked).not.toContain("/");
@@ -851,7 +849,7 @@ test.concurrent("chart overrides: starterImages, maintenance fence, CPU right-si
     FORGEJO__database__DB_TYPE: "sqlite3",
     FORGEJO__database__PATH: "/var/lib/gitea/data/forgejo.db",
   });
-  expect(at<Doc[] | undefined>(podOf(sts(ext, "forgejo")), "initContainers")).toBeUndefined();
+  expect(initsOf(sts(ext, "forgejo"))).toEqual([]);
   expect(find(ext, "ServiceMonitor")).toBeDefined();
   expect(dep(ext, "portable-edge")).toBeDefined();
   const extMaintEnv = envMap(c0(find(ext, "Job", "portable-maintenance")));
@@ -886,12 +884,10 @@ test.concurrent("chart overrides: starterImages, maintenance fence, CPU right-si
   expect(tplAnn(dep(changedApp), "checksum/config")).not.toBe(
     tplAnn(dep(baselineApp), "checksum/config"),
   );
-  expect(tplAnn(sts(changedApp, "openbao"), "checksum/openbao-config")).toBe(
-    tplAnn(sts(baselineApp, "openbao"), "checksum/openbao-config"),
-  );
-  expect(tplAnn(sts(changedApp, "forgejo"), "checksum/forgejo-config")).toBe(
-    tplAnn(sts(baselineApp, "forgejo"), "checksum/forgejo-config"),
-  );
+  for (const role of ["openbao", "forgejo"] as const)
+    expect(tplAnn(sts(changedApp, role), `checksum/${role}-config`)).toBe(
+      tplAnn(sts(baselineApp, role), `checksum/${role}-config`),
+    );
 
   const localPreset = (
     await render(
@@ -908,26 +904,19 @@ test.concurrent("chart overrides: starterImages, maintenance fence, CPU right-si
     KABIRO_BASE_URL: "http://127.0.0.1:58000",
     KABIRO_FORGEJO_PUBLIC_URL: "https://git.kabiro.example",
   });
-  expect(dep(localPreset, "kabiro-edge")).toBeUndefined();
-  expect(find(localPreset, "Ingress")).toBeUndefined();
+  expectMissing(localPreset, [["Deployment", "kabiro-edge"], ["Ingress"]]);
 
-  expect(
-    baselineApp
-      .filter((r) => r["kind"] === "Secret")
-      .map(nameOf)
-      .sort(),
-  ).toEqual(split("portable-credentials portable-objects portable-openbao-tls"));
+  expect(byKind(baselineApp, "Secret").map(nameOf).sort()).toEqual(
+    split("portable-credentials portable-objects portable-openbao-tls"),
+  );
   const checksumOf = (docs: Doc[], name: string) =>
-    tplAnn(
-      workloads(docs).find((w) => nameOf(w) === name),
-      "checksum/existing-secrets",
-    );
+    tplAnn(workload(docs, name), "checksum/existing-secrets");
   for (const w of workloads(baselineApp).filter((w) => nameOf(w) !== "portable"))
     expect(tplAnn(w, "checksum/existing-secrets")).toBeUndefined();
   const owned = await allOf(
     "existingSecrets.credentials=owned-credentials existingSecrets.objects=owned-objects existingSecrets.openbaoTLS=owned-tls existingSecrets.revision=7",
   );
-  expect(owned.filter((r) => r["kind"] === "Secret")).toEqual([]);
+  expect(byKind(owned, "Secret")).toEqual([]);
   const refs = new Set(
     workloads(owned).flatMap((w) =>
       containersOf(w).flatMap((c) =>
@@ -1150,15 +1139,10 @@ test.each<[string, string | string[]]>([
   "the %s renders valid Kubernetes objects",
   async (_name, extra) => {
     const { text } = await render(Array.isArray(extra) ? extra : set(extra));
-    const checker = Bun.spawn(
+    const { stdout, stderr, exitCode } = await exec(
       split("kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.35.0"),
-      { stdin: new Response(text), stdout: "pipe", stderr: "pipe" },
+      text,
     );
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(checker.stdout).text(),
-      new Response(checker.stderr).text(),
-      checker.exited,
-    ]);
     expect(`${stdout}${stderr}`).toContain("Invalid: 0, Errors: 0");
     expect(exitCode).toBe(0);
   },
@@ -1253,7 +1237,7 @@ test.each([
     ].join(" ");
     const all = await allOf(`postgres.enabled=${pgOn} objectStorage.enabled=${s3On}`, extStr);
     const pods = pgOn ? ["portable-postgres-0", "portable-forgejo-0"] : ["portable-forgejo-0"];
-    expect(at(find(all, "Role", "portable-backup"), "rules")).toEqual(backupRules(pods));
+    expect(rulesOf(all, "Role", "portable-backup")).toEqual(backupRules(pods));
     const env = envMap(c0(find(all, "CronJob")));
     expect(env["POSTGRES_POD"]).toBe(pgOn ? "portable-postgres-0" : undefined);
     expect(env).toMatchObject(
@@ -1330,7 +1314,7 @@ test.concurrent("Built-in Edge supports domain derivation, local CA, public ACME
   const edgeDep = dep(all, "portable-edge");
   expect(at(c0(edgeDep), "image")).toBe(imagePins.edge);
   expect(at(c0(edgeDep), "securityContext")).toMatchObject(nonRootSecurity(65532));
-  expect(at(podOf(edgeDep), "automountServiceAccountToken")).toBe(false);
+  expect(automountOf(edgeDep)).toBe(false);
   const edgeSvc = svc(all, "portable-edge");
   expect(at(edgeSvc, "spec.type")).toBe("LoadBalancer");
   expect(at<Array<{ port: number }>>(edgeSvc, "spec.ports").map((p) => p.port)).toEqual([
@@ -1343,7 +1327,7 @@ test.concurrent("Built-in Edge supports domain derivation, local CA, public ACME
     directory: "/etc/traefik/dynamic",
     watch: true,
   });
-  expect(at(find(all, "Role", "portable-edge-reload"), "rules")).toEqual([
+  expect(rulesOf(all, "Role", "portable-edge-reload")).toEqual([
     {
       apiGroups: ["apps"],
       resources: ["deployments"],
@@ -1360,7 +1344,7 @@ test.concurrent("Built-in Edge supports domain derivation, local CA, public ACME
   );
   expect(at(traefikDynamic, "tls.certificates.0.certFile")).toBe("/run/traefik/tls/tls.crt");
 
-  const tlsCron = all.find((r) => r["kind"] === "CronJob" && nameOf(r).endsWith("-ingress-tls"));
+  const tlsCron = byKind(all, "CronJob").find((r) => nameOf(r).endsWith("-ingress-tls"));
   expect(at(tlsCron, "spec")).toMatchObject({
     schedule: "43 3 * * *",
     concurrencyPolicy: "Forbid",
@@ -1370,7 +1354,7 @@ test.concurrent("Built-in Edge supports domain derivation, local CA, public ACME
   expect(JSON.stringify(podOf(tlsCron))).toContain('"key":"ca.key"');
   expect(
     at(
-      all.find((r) => r["kind"] === "Role" && nameOf(r).endsWith("-ingress-tls")),
+      byKind(all, "Role").find((r) => nameOf(r).endsWith("-ingress-tls")),
       "rules",
     ),
   ).toEqual([
@@ -1383,19 +1367,16 @@ test.concurrent("Built-in Edge supports domain derivation, local CA, public ACME
   ]);
 
   const app = dep(all);
-  const appInits = at<Doc[]>(podOf(app), "initContainers");
+  const appInits = initsOf(app);
   const ownScript = at<string[]>(
     appInits.find((c) => c["name"] === "own-state"),
     "command",
   ).join("\n");
   expect(ownScript).toContain("chmod 0700 /var/lib/kabiro");
   expect(ownScript.indexOf("chmod 0700")).toBeLessThan(ownScript.indexOf('test -e "$marker"'));
-  expect(at<Doc[]>(c0(app), "volumeMounts").map((m) => m["name"])).not.toContain("ingress-ca");
+  expect(mountsOf(c0(app)).map((m) => m["name"])).not.toContain("ingress-ca");
   expect(
-    at<Doc[]>(
-      appInits.find((c) => c["name"] === "ensure-ingress-tls"),
-      "volumeMounts",
-    ).map((m) => m["name"]),
+    mountsOf(appInits.find((c) => c["name"] === "ensure-ingress-tls")).map((m) => m["name"]),
   ).toContain("ingress-ca");
   const pfJob = find(all, "Job", "portable-preflight");
   expect(pfJob).toBeDefined();
@@ -1427,7 +1408,7 @@ test.concurrent("Built-in Edge supports domain derivation, local CA, public ACME
   ]);
   const acmeEdge = dep(acmeAll, "portable-edge");
   expect(at(acmeEdge, "spec.strategy")).toEqual({ type: "Recreate" });
-  expect(at(podOf(acmeEdge), "automountServiceAccountToken")).toBe(true);
+  expect(automountOf(acmeEdge)).toBe(true);
   expect(at(c0(acmeEdge), "envFrom")).toEqual([{ secretRef: { name: "dns-creds" } }]);
   expect(find(acmeAll, "PersistentVolumeClaim", "portable-edge-acme")).toBeDefined();
   const { staticCfg: acmeStatic, dynamicCfg: acmeDynamic } = parseEdgeCfg(acmeAll);
@@ -1557,8 +1538,8 @@ function startMockK8sSecretsAPI(saved: Map<string, Doc>) {
 }
 
 test("online upgrades retain renewed leaves and refuse lost or changed CA ownership", async () => {
-  const generated = (await renderEdge()).all.filter(
-    (r) => r["kind"] === "Secret" && nameOf(r).startsWith("portable-ingress-"),
+  const generated = byKind((await renderEdge()).all, "Secret").filter((r) =>
+    nameOf(r).startsWith("portable-ingress-"),
   );
   const saved = new Map(generated.map((r) => [nameOf(r), r]));
   const api = startMockK8sSecretsAPI(saved);
@@ -1571,8 +1552,8 @@ test("online upgrades retain renewed leaves and refuse lost or changed CA owners
     ),
   ];
   try {
-    const upgraded = (await renderEdge(extra, false)).all.filter(
-      (r) => r["kind"] === "Secret" && saved.has(nameOf(r)),
+    const upgraded = byKind((await renderEdge(extra, false)).all, "Secret").filter((r) =>
+      saved.has(nameOf(r)),
     );
     expect(upgraded).toHaveLength(2);
     for (const r of upgraded) expect(r["data"]).toEqual(saved.get(nameOf(r))?.["data"]);

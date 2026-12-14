@@ -12,59 +12,13 @@ import {
   type createWorkspaceSourceController,
   type createWorkspaceSubmission,
 } from "../../coding/workspace/api";
+import type { createPlanningService } from "../../planning/board/service";
 import type { createProjectService } from "../../planning/projects/service";
 import type { createIdentityConfiguration } from "../../platform/access/api";
 import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import { registerFactoryTools } from "./external-factory";
 import { registerWorkspaceControlTools } from "./external-workspaces";
-
-export type ExternalMCPStudioPort = {
-  snapshot(userID: string, projectID: string): Promise<unknown>;
-  createAgent(userID: string, projectID: string, input: ProjectAgentCreate): Promise<unknown>;
-  updateAgent(
-    userID: string,
-    projectID: string,
-    agentID: string,
-    input: ProjectAgentUpdate,
-  ): Promise<unknown>;
-  syncFromRepo(userID: string, projectID: string, agentID: string): Promise<unknown>;
-  publishToRepo(
-    userID: string,
-    projectID: string,
-    agentID: string,
-    mastraRoot?: string,
-  ): Promise<unknown>;
-};
-
-export type ExternalMCPTopologyPort = {
-  snapshot(userID: string, projectID: string): Promise<unknown>;
-};
-
-export type ExternalMCPReleasesPort = {
-  view(userID: string, projectID: string): Promise<unknown>;
-  publish(
-    userID: string,
-    projectID: string,
-    input: z.input<typeof publishRelease>,
-  ): Promise<unknown>;
-};
-
-export type ExternalMCPTicketsPort = {
-  save(userID: string, ticketID: string, input: TicketDocumentInput): Promise<unknown>;
-  implement(
-    userID: string,
-    ticketID: string,
-    input: z.output<typeof implementationInput>,
-  ): Promise<unknown>;
-};
-
-export type ExternalMCPSetupPort = {
-  readiness(userID: string, projectID: string): Promise<unknown>;
-  scanAdoption(paths: readonly string[]): unknown;
-  validateFiles(files: readonly { path: string; content: string }[]): unknown;
-  listRepoPaths?: (userID: string, projectID: string) => Promise<string[]>;
-};
 
 export type ExternalMCPServices = {
   database: ReturnType<typeof createDatabase>;
@@ -76,11 +30,47 @@ export type ExternalMCPServices = {
   runtimeController: ReturnType<typeof createRuntimeController>;
   runtimeHub: RuntimeHub;
   projects: ReturnType<typeof createProjectService>;
-  studio?: ExternalMCPStudioPort;
-  topology?: ExternalMCPTopologyPort;
-  releases?: ExternalMCPReleasesPort;
-  tickets?: ExternalMCPTicketsPort;
-  setup?: ExternalMCPSetupPort;
+  planning?: ReturnType<typeof createPlanningService>;
+  studio?: {
+    snapshot(userID: string, projectID: string): Promise<unknown>;
+    createAgent(userID: string, projectID: string, input: ProjectAgentCreate): Promise<unknown>;
+    updateAgent(
+      userID: string,
+      projectID: string,
+      agentID: string,
+      input: ProjectAgentUpdate,
+    ): Promise<unknown>;
+    syncFromRepo(userID: string, projectID: string, agentID: string): Promise<unknown>;
+    publishToRepo(
+      userID: string,
+      projectID: string,
+      agentID: string,
+      mastraRoot?: string,
+    ): Promise<unknown>;
+  };
+  topology?: { snapshot(userID: string, projectID: string): Promise<unknown> };
+  releases?: {
+    view(userID: string, projectID: string): Promise<unknown>;
+    publish(
+      userID: string,
+      projectID: string,
+      input: z.input<typeof publishRelease>,
+    ): Promise<unknown>;
+  };
+  tickets?: {
+    save(userID: string, ticketID: string, input: TicketDocumentInput): Promise<unknown>;
+    implement(
+      userID: string,
+      ticketID: string,
+      input: z.output<typeof implementationInput>,
+    ): Promise<unknown>;
+  };
+  setup?: {
+    readiness(userID: string, projectID: string): Promise<unknown>;
+    scanAdoption(paths: readonly string[]): unknown;
+    validateFiles(files: readonly { path: string; content: string }[]): unknown;
+    listRepoPaths?: (userID: string, projectID: string) => Promise<string[]>;
+  };
 };
 
 type ExternalMCPActor = Awaited<ReturnType<ExternalMCPServices["kabiroAuth"]["mcpSession"]>>;

@@ -2,13 +2,30 @@ import { createTwoFilesPatch } from "diff";
 import type { createDatabase } from "#db/client";
 import type { BuildBrowserResult } from "#domain/agent-execution";
 import type { candidateReviewCallInput } from "#domain/review";
-import type { createForgejoClient } from "#forge/forge";
-import { boundForgeRepositoryFromURL } from "#forge/repository";
+import { createForgejoClient } from "#forge/forge";
+import { boundForgeRepositoryFromURL, forgeRepositoryFromURL } from "#forge/repository";
 import { CommandError } from "../../shared/command-error";
 
 export type Database = ReturnType<typeof createDatabase>;
 export type ReviewForgeClient = ReturnType<typeof createForgejoClient>;
 export type ReviewCall = ReturnType<typeof candidateReviewCallInput.parse>;
+
+export function readForgeEnvBinding(): ReviewForgeBinding {
+  return {
+    apiURL: process.env["KABIRO_FORGEJO_API_URL"] ?? "",
+    publicURL: process.env["KABIRO_FORGEJO_PUBLIC_URL"],
+    owner: process.env["KABIRO_FORGEJO_OWNER"] ?? "",
+  };
+}
+
+export function createEnvForgeClient(binding = readForgeEnvBinding()): ReviewForgeClient {
+  return createForgejoClient({
+    apiURL: binding.apiURL,
+    token: process.env["KABIRO_FORGEJO_TOKEN"] ?? "",
+  });
+}
+
+export { boundForgeRepositoryFromURL, forgeRepositoryFromURL };
 
 export type ReviewScope = {
   id: string;

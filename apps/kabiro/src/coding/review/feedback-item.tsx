@@ -1,12 +1,4 @@
-import {
-  type Accessor,
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  Show,
-  untrack,
-} from "solid-js";
+import { type Accessor, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type { z } from "zod";
 import type { ReviewFeedback, reviewRegion } from "#domain/review";
 import { formatDateTime, formatPlural, t } from "../../app/i18n/client";
@@ -34,11 +26,7 @@ const REVIEW_MESSAGE_BODY_CLASS =
 
 function handleComposerKeyDown(
   event: KeyboardEvent & { currentTarget: HTMLFormElement },
-  options: {
-    disabled: boolean;
-    hasText: boolean;
-    onEscape?: (() => void) | undefined;
-  },
+  options: { disabled: boolean; hasText: boolean; onEscape?: (() => void) | undefined },
 ) {
   if (options.disabled) return;
   if (event.key === "Escape" && options.onEscape) {
@@ -123,7 +111,7 @@ export function ReviewComposer(props: {
     input.style.height = `${Math.min(120, Math.max(32, input.scrollHeight))}px`;
   };
 
-  createEffect(
+  createChangeEffect(
     () => props.active && !props.locked,
     (ready) => {
       if (ready)
@@ -135,12 +123,9 @@ export function ReviewComposer(props: {
         });
     },
   );
-
   createChangeEffect(
     () => props.body,
-    () => {
-      queueMicrotask(autoResize);
-    },
+    () => queueMicrotask(autoResize),
   );
 
   const disabled = () => props.busy || props.locked;
@@ -190,9 +175,11 @@ export function ReviewComposer(props: {
           ariaLabel={t("workspace.reviewComposerCommentLabel")}
           placeholder={
             props.placeholder ??
-            (props.inlineBar
-              ? t("workspace.reviewComposerGeneralPlaceholder")
-              : t("workspace.reviewComposerCommentPlaceholder"))
+            t(
+              props.inlineBar
+                ? "workspace.reviewComposerGeneralPlaceholder"
+                : "workspace.reviewComposerCommentPlaceholder",
+            )
           }
           textareaRef={(el) => {
             input = el;
@@ -203,11 +190,9 @@ export function ReviewComposer(props: {
         <button
           type="submit"
           class={REVIEW_COMPOSER_SEND_CLASS}
-          aria-label={
-            props.busy
-              ? t("workspace.reviewComposerSavingAria")
-              : t("workspace.reviewComposerPostAria")
-          }
+          aria-label={t(
+            props.busy ? "workspace.reviewComposerSavingAria" : "workspace.reviewComposerPostAria",
+          )}
           title={t("workspace.reviewComposerPostTitle")}
           disabled={disabled() || !props.body.trim()}
         >
@@ -219,11 +204,11 @@ export function ReviewComposer(props: {
         <figure class="review-context-preview is-compact m-0 max-h-24 overflow-hidden rounded-xs [&>img]:block [&>img]:max-w-full [&>img]:max-h-20 [&>img]:object-contain [&>img]:object-left [&>img]:h-auto [&>img]:mt-1">
           <img
             src={props.image}
-            alt={
+            alt={t(
               props.reconstructed
-                ? t("workspace.reviewFrameAltReconstructed")
-                : t("workspace.reviewFrameAltCaptured")
-            }
+                ? "workspace.reviewFrameAltReconstructed"
+                : "workspace.reviewFrameAltCaptured",
+            )}
           />
         </figure>
       </Show>
@@ -231,10 +216,10 @@ export function ReviewComposer(props: {
   );
 }
 
-function authorInitials(name: string): string {
+const authorInitials = (name: string) => {
   const parts = name.trim().split(/\s+/);
   return `${parts[0]?.[0] ?? ""}${parts[1]?.[0] ?? ""}`.toLocaleUpperCase();
-}
+};
 
 const formatMessageTime = (value: string) =>
   formatDateTime(value, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -307,21 +292,28 @@ export function FeedbackItem(props: {
       if (value) setReplying(true);
     },
   );
-  createEffect(replying, (shown) => {
+  createChangeEffect(replying, (shown) => {
     if (shown) queueMicrotask(() => replyInput?.focus());
   });
   const annotation = () => props.item.annotation;
-  const representation = () => {
+  const isReconstructed = () => {
     const a = annotation();
-    return a?.source === "preview" ? a.representation : undefined;
+    return a?.source === "preview" && a.representation === "dom-reconstruction";
   };
   const timestamp = () => {
     const a = annotation();
     return a?.source === "recording" ? a.timestampMs : undefined;
   };
   const annotationMediaId = () => annotation()?.mediaId;
+  const shortSha = () => props.item.commitSha.slice(0, 8);
   const timeSourceLabel = () =>
     t("workspace.feedbackVideoTime", { time: reviewTime((timestamp() ?? 0) / 1000, true) });
+  const contextLabel = () =>
+    t(
+      isReconstructed()
+        ? "workspace.feedbackContextReconstructed"
+        : "workspace.feedbackContextSaved",
+    );
   const status = () => feedbackThreadStatus(props.item);
   const readyForRecheck = () =>
     props.item.kind === "thread" &&
@@ -335,11 +327,12 @@ export function FeedbackItem(props: {
       id={`review-feedback-${props.item.id}`}
       class="review-feedback py-3 px-0 border-b border-line-subtle first:pt-0 focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-[3px] [&_small]:text-xs"
       tabindex="-1"
-      aria-label={
+      aria-label={t(
         props.item.kind === "thread"
-          ? t("workspace.feedbackAriaThreadBy", { author: props.item.author })
-          : t("workspace.feedbackAriaCommentBy", { author: props.item.author })
-      }
+          ? "workspace.feedbackAriaThreadBy"
+          : "workspace.feedbackAriaCommentBy",
+        { author: props.item.author },
+      )}
     >
       <header class="review-message-heading flex items-center flex-wrap gap-2">
         <ReviewAuthorByline
@@ -349,10 +342,7 @@ export function FeedbackItem(props: {
             props.previous
               ? "workspace.feedbackTimeTitlePrevious"
               : "workspace.feedbackTimeTitleCurrent",
-            {
-              time: formatMessageTime(props.item.createdAt),
-              sha: props.item.commitSha.slice(0, 8),
-            },
+            { time: formatMessageTime(props.item.createdAt), sha: shortSha() },
           )}
         />
         <Show when={props.item.kind === "thread" && status()}>
@@ -386,11 +376,7 @@ export function FeedbackItem(props: {
               <PopoverTrigger
                 class={`${REVIEW_TEXT_ACTION_BASE} review-context-trigger max-w-full text-xs`}
                 aria-label={props.canSeek ? t("workspace.feedbackViewSavedFrameAria") : undefined}
-                title={
-                  representation() === "dom-reconstruction"
-                    ? t("workspace.feedbackContextReconstructed")
-                    : t("workspace.feedbackContextSaved")
-                }
+                title={contextLabel()}
               >
                 <Show when={!thumbnailFailed() && annotationMediaId()}>
                   {(mediaID) => (
@@ -425,11 +411,7 @@ export function FeedbackItem(props: {
                 aria-label={t("workspace.feedbackContextSaved")}
               >
                 <header class="review-context-heading flex items-center justify-between gap-2 mb-2 [&>strong]:text-sm [&>strong]:font-medium">
-                  <strong>
-                    {representation() === "dom-reconstruction"
-                      ? t("workspace.feedbackContextReconstructed")
-                      : t("workspace.feedbackContextSaved")}
-                  </strong>
+                  <strong>{contextLabel()}</strong>
                   <PopoverClose
                     class="bare-icon flex-none"
                     aria-label={t("workspace.feedbackCloseContext")}
@@ -439,13 +421,12 @@ export function FeedbackItem(props: {
                   </PopoverClose>
                 </header>
                 <small>
-                  {props.previous
-                    ? t("workspace.feedbackEarlierCommit", {
-                        sha: props.item.commitSha.slice(0, 8),
-                      })
-                    : t("workspace.feedbackCurrentCommit", {
-                        sha: props.item.commitSha.slice(0, 8),
-                      })}
+                  {t(
+                    props.previous
+                      ? "workspace.feedbackEarlierCommit"
+                      : "workspace.feedbackCurrentCommit",
+                    { sha: shortSha() },
+                  )}
                 </small>
                 <Show when={props.item.annotation}>
                   {(currentAnnotation) => (
@@ -454,21 +435,16 @@ export function FeedbackItem(props: {
                         when={annotationMediaId()}
                         fallback={<p>{t("workspace.feedbackNoContextImage")}</p>}
                       >
-                        {(mediaID) => {
-                          const region = currentAnnotation().region;
-                          return (
-                            <div class="review-saved-frame-window max-h-none overflow-visible my-2">
-                              <FrameRegion
-                                image={props.mediaURL(mediaID())}
-                                region={
-                                  representation() === "dom-reconstruction" ? undefined : region
-                                }
-                                pinLabel={props.pinLabel}
-                                reconstructed={representation() === "dom-reconstruction"}
-                              />
-                            </div>
-                          );
-                        }}
+                        {(mediaID) => (
+                          <div class="review-saved-frame-window max-h-none overflow-visible my-2">
+                            <FrameRegion
+                              image={props.mediaURL(mediaID())}
+                              region={isReconstructed() ? undefined : currentAnnotation().region}
+                              pinLabel={props.pinLabel}
+                              reconstructed={isReconstructed()}
+                            />
+                          </div>
+                        )}
                       </Show>
                       <small>{currentAnnotation().page}</small>
                       <Show when={currentAnnotation().source === "preview"}>
@@ -476,7 +452,7 @@ export function FeedbackItem(props: {
                           {t("workspace.feedbackCapturedLivePreviewNote")}
                         </p>
                       </Show>
-                      <Show when={representation() === "dom-reconstruction"}>
+                      <Show when={isReconstructed()}>
                         <p class="review-context-note text-ink-muted text-xs">
                           {t("workspace.feedbackApproximateSnapshotNote")}
                         </p>
@@ -541,9 +517,11 @@ export function FeedbackItem(props: {
                   void props.onAction(props.item.state === "resolved" ? "reopen" : "resolve")
                 }
               >
-                {props.item.state === "resolved"
-                  ? t("workspace.feedbackReopen")
-                  : t("workspace.feedbackResolve")}
+                {t(
+                  props.item.state === "resolved"
+                    ? "workspace.feedbackReopen"
+                    : "workspace.feedbackResolve",
+                )}
               </button>
               <Show when={readyForRecheck()}>
                 <button
@@ -623,11 +601,11 @@ function FrameRegion(props: {
       <img
         class={`block h-auto ${props.reconstructed ? "w-auto max-w-full" : "w-full"}`}
         src={imageSource()}
-        alt={
+        alt={t(
           props.reconstructed
-            ? t("workspace.reviewFrameAltReconstructed")
-            : t("workspace.reviewFrameAltOriginal")
-        }
+            ? "workspace.reviewFrameAltReconstructed"
+            : "workspace.reviewFrameAltOriginal",
+        )}
         draggable={false}
       />
       <Show when={props.region}>

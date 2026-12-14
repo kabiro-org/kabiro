@@ -18,6 +18,7 @@ import type { createForgejoClient } from "#forge/forge";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { readPersonalWorkspaceOverlay } from "../../coding/workspace/api";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 import {
   findRepoAgentMatch,
   hydrateAgentRow,
@@ -105,25 +106,14 @@ export function createProjectAgentRepoSync(dependencies: {
       const candidateEntries = entries
         .filter((entry) => isMastraPath(entry.path) && entry.size <= 128_000)
         .slice(0, 115);
-      const FORGE_FETCH_CONCURRENCY = 8;
       const files = new Map<string, string>();
-      let nextIndex = 0;
-      await Promise.all(
-        Array.from(
-          { length: Math.min(FORGE_FETCH_CONCURRENCY, candidateEntries.length) },
-          async () => {
-            for (;;) {
-              const entry = candidateEntries[nextIndex++];
-              if (!entry) return;
-              const content =
-                (await forge.getOptionalFile(repository, entry.path, defaultBranch.headSha)) ?? "";
-              if (content.length > 0) {
-                files.set(entry.path, content);
-              }
-            }
-          },
-        ),
-      );
+      await runBounded(candidateEntries, 8, async (entry) => {
+        const content =
+          (await forge.getOptionalFile(repository, entry.path, defaultBranch.headSha)) ?? "";
+        if (content.length > 0) {
+          files.set(entry.path, content);
+        }
+      });
       const paths = entries.map((entry) => entry.path);
       if (forgeFileCache.size >= FORGE_CACHE_MAX) {
         const oldest = forgeFileCache.keys().next().value;

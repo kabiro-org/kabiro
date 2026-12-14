@@ -116,9 +116,12 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     { once: true },
   );
 
-  async function readAttemptComputeWait(attemptID: string): Promise<string | null> {
-    const [waiting] = await database.db
+  async function readAttemptComputeWait(
+    attemptID: string,
+  ): Promise<{ state: string; reason: string | null } | null> {
+    const [row] = await database.db
       .select({
+        state: runtimeAttempt.state,
         reason: expression<string | null>`${runtimeAttempt.meta}->>'computeWaitReason'`,
       })
       .from(runtimeAttempt)
@@ -128,21 +131,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
           expression`(${runtimeAttempt.meta}->>'computeWaitReason') IS NOT NULL`,
         ),
       );
-    return waiting?.reason ?? null;
-  }
-
-  async function isWaitingForComputeCapacity(attemptID: string): Promise<boolean> {
-    const [waiting] = await database.db
-      .select({ id: runtimeAttempt.id })
-      .from(runtimeAttempt)
-      .where(
-        and(
-          eq(runtimeAttempt.id, attemptID),
-          eq(runtimeAttempt.state, "starting"),
-          expression`${runtimeAttempt.meta}->>'computeWaitReason' = 'compute-capacity'`,
-        ),
-      );
-    return Boolean(waiting);
+    return row ?? null;
   }
 
   async function releaseForComputeWait(
@@ -257,8 +246,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
       ),
     );
     await confirmCheckout();
-    if (!(await turns.validateExecution(turnID, ownerToken)))
-      throw new CommandError("conflict", "Review authority changed during App preparation");
   }
 
   async function prepareTurnSession(
@@ -402,10 +389,10 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     } catch (cause) {
       if (cause instanceof CommandError && cause.code === "unavailable") {
         const updated = await readCurrentChange(database, changeID);
-        if (
-          updated.runtimeAttemptID &&
-          (await isWaitingForComputeCapacity(updated.runtimeAttemptID))
-        ) {
+        const wait = updated.runtimeAttemptID
+          ? await readAttemptComputeWait(updated.runtimeAttemptID)
+          : null;
+        if (wait?.state === "starting" && wait.reason === "compute-capacity") {
           return { current: updated, capacityWaiting: true };
         }
       }
@@ -449,8 +436,8 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
       return null;
     }
     if (capacityWaiting) return releaseForComputeWait(turnID, ownerToken, "compute-capacity");
-    const waitReason = await readAttemptComputeWait(attemptID);
-    if (waitReason) return releaseForComputeWait(turnID, ownerToken, waitReason);
+    const wait = await readAttemptComputeWait(attemptID);
+    if (wait?.reason) return releaseForComputeWait(turnID, ownerToken, wait.reason);
     clearCapacityRetry(turnID);
     return { attemptID, current };
   }
@@ -535,8 +522,9 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
       "The retained OpenCode session does not match its recorded configuration",
     );
     await confirmNativeSession(database, changeID, turnID, attemptID, intent.sessionID);
-    if (!(await turns.validateExecution(turnID, ownerToken)))
+    if (!(await turns.validateExecution(turnID, ownerToken))) {
       throw new CommandError("conflict", "Build authority changed before prompt submission");
+    }
     await Promise.all([
       ensureOpenCodeMessageBoundary(client, intent.sessionID),
       usageJournal.prepare(turnID, client, intent.sessionID),

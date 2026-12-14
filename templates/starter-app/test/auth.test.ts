@@ -29,7 +29,8 @@ test("production HTTP routing protects sessions and uses real authentication", a
     assert.equal((await fetch(`${base}/health`)).status, 200);
     const anonymous = await readSession(base);
     assert.equal(anonymous.status, 200);
-    assert.equal(anonymous.headers.get("cache-control"), "no-store");
+    assert.equal(anonymous.headers.get("cache-control"), "no-store, no-transform");
+    assert.equal(anonymous.headers.get("x-accel-buffering"), "no");
     assert.equal(await sessionValue(anonymous), null);
     assert.equal((await fetch(`${base}/api/session`, { redirect: "manual" })).status, 404);
     assert.equal((await readSession(base, "", "https://foreign.example")).status, 403);
