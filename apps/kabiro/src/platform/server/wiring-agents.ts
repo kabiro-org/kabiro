@@ -1,14 +1,16 @@
-import type { createDatabase, DatabaseTransaction } from "#db/client";
+import type { createDatabase } from "#db/client";
 import { createAgentController } from "../../agents/agent/controller";
 import {
   createOrchestratorTriggerRouter,
   ORCHESTRATOR_FORGE_EVENTS,
 } from "../../agents/agent/triggers";
-import { installationPlanningConnection } from "../../agents/models/resolver";
+import { configureDefaultTurnMcpBinding, type TurnMcpBinding } from "../../agents/agent/turn-store";
 import { createProjectAgentController } from "../../agents/orchestrator/controller";
-import { createAgentVoiceLiveHandler } from "../../agents/studio/agent-voice-live";
 import { createProjectAgentsController } from "../../agents/studio/controller";
 import { createProjectAgentRoutes } from "../../agents/studio/routes";
+import { createMCPLibrary } from "../../integrations/mcp/library-service";
+import { inputTicketAssignmentsIn } from "../../integrations/monitoring/authority";
+import { createAgentVoiceLiveHandler } from "../../integrations/voice/api";
 import { convertAttachment } from "../../planning/attachments/conversion";
 import type { createKnowledgeController } from "../../planning/knowledge/controller";
 import type { ServerConfig } from "./config";
@@ -17,36 +19,11 @@ import type { PlatformSubsystem, RuntimeSubsystem } from "./wiring-runtime";
 
 type Database = ReturnType<typeof createDatabase>;
 
-export function createPlanningBroadcast({
-  platform,
-}: {
-  database?: Database;
-  platform: PlatformSubsystem;
-}) {
-  const { modelSettingsController, modelConnections } = platform;
-  return {
-    resolvePlanningModelRefIn: async (
-      projectID: string,
-      userID: string,
-      tx: DatabaseTransaction,
-    ) => {
-      const modelID = await modelSettingsController.resolve("planning", tx, { projectID, userID });
-      const ref = await modelConnections.reference("planning", tx);
-      return {
-        modelID,
-        connectionID: ref?.connectionID ?? null,
-        connectionVersion: ref?.version ?? null,
-      };
-    },
-    resolvePlanningConnection: (ref: {
-      connectionID: string | null;
-      connectionVersion: number | null;
-    }) =>
-      ref.connectionID && ref.connectionVersion
-        ? modelConnections.resolve(ref.connectionID, ref.connectionVersion)
-        : installationPlanningConnection(),
-  };
-}
+const turnMcpBinding: TurnMcpBinding = {
+  admitMcpIn: (database, transaction, turnId, projectId, userId, role, personal) =>
+    createMCPLibrary(database).admitIn(transaction, turnId, projectId, userId, role, personal),
+  inputTicketAssignmentsIn,
+};
 
 export async function wireCodingAgent({
   config,
@@ -61,6 +38,7 @@ export async function wireCodingAgent({
   runtime: RuntimeSubsystem;
   hooks: WiringHooks;
 }) {
+  configureDefaultTurnMcpBinding(turnMcpBinding);
   const agentController = createAgentController(
     database,
     runtime.runtimeHub,
@@ -71,6 +49,7 @@ export async function wireCodingAgent({
       connections: platform.modelConnections,
       allowedOrigins: config.modelAllowedOrigins,
     },
+    turnMcpBinding,
   );
   hooks.registerAgent({
     stopCoding: (changeID) => agentController.stop(changeID),
@@ -100,6 +79,7 @@ export async function wireProjectAgent({
   knowledgeController: ReturnType<typeof createKnowledgeController>;
   agentController: ReturnType<typeof createAgentController>;
 }) {
+  configureDefaultTurnMcpBinding(turnMcpBinding);
   const projectAgentController = createProjectAgentController(
     database,
     knowledgeController,
@@ -110,6 +90,12 @@ export async function wireProjectAgent({
       modelSettings: platform.modelSettingsController,
       modelConnections: platform.modelConnections,
       modelAllowedOrigins: config.modelAllowedOrigins,
+      forge: platform.forgeClient,
+      forgeOrigin: {
+        apiURL: config.forge.apiURL,
+        owner: config.forge.owner,
+        ...(config.forge.publicOrigin ? { publicURL: config.forge.publicOrigin } : {}),
+      },
       coordinator: {
         promptWorker: (cid, text, uid, cmd) => agentController.prompt(cid, text, uid, cmd),
         stopWorker: (cid) => agentController.stop(cid),

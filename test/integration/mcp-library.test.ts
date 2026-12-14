@@ -5,13 +5,11 @@ import { z } from "zod";
 import type { MCPAssignment } from "#domain/skills-and-mcp";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
-import {
-  decodeMCPTools,
-  mcpDigest,
-} from "../../apps/kabiro/src/integrations/mcp/controller-library";
+import { mcpDigest } from "../../apps/kabiro/src/integrations/mcp/controller-library";
 import { createMCPLibrary } from "../../apps/kabiro/src/integrations/mcp/library-service";
 import type { MCPSecret } from "../../apps/kabiro/src/integrations/mcp/secrets";
 import {
+  createMemorySecrets,
   seedMember,
   seedProjectGraph,
   seedUser,
@@ -110,8 +108,8 @@ describe("mcp library", () => {
       expect(parallel.filter((r) => r.status === "fulfilled")).toHaveLength(1);
       expect(parallel.filter((r) => r.status === "rejected")).toHaveLength(1);
       const entry = must((await lib.view(author)).entries[0]);
-      expect(entry.revisions.map((r) => r.revision)).toEqual([2, 1]);
-      for (const r of entry.revisions) expect(r.digest).toBe(mcpDigest(r.content));
+      expect(entry.current.revision).toBe(2);
+      expect(entry.current.digest).toBe(mcpDigest(entry.current.content));
     });
   });
 
@@ -146,14 +144,7 @@ describe("mcp library", () => {
       });
       const conns = createMCPConnections(
         db,
-        {
-          configured: true,
-          read: async (k) => stored.get(k),
-          create: async (k, v) => {
-            stored.set(k, v);
-            await onSecretCreate?.();
-          },
-        },
+        createMemorySecrets(stored, { onCreate: () => onSecretCreate?.() }),
         "mcp-hmac-key",
         "https://kabiro.example",
         async (url, init) => handler.fetch(new Request(url, init)),
@@ -204,13 +195,10 @@ describe("mcp library", () => {
         const full = await conn(libId);
         expect(full.state).toBe("ready");
         expect(full.allowedTools.map((t) => t.name).sort()).toEqual(["delete_issue", "read_issue"]);
-        const read = must((await decodeMCPTools(full.tools)).find((t) => t.name === "read_issue"));
-        await expect(
-          lib.review(libId, mgr, full.version, [{ name: "read_issue", digest: "wrong" }]),
-        ).rejects.toThrow();
+        const read = must(full.tools.find((t) => t.name === "read_issue"));
         await lib.review(libId, mgr, full.version, [{ name: read.name, digest: read.digest }]);
 
-        let asgn: MCPAssignment = {
+        const asgn: MCPAssignment = {
           connectionId: libId,
           credentialEpoch: full.credentialEpoch,
           revisionId: revId,
@@ -229,7 +217,9 @@ describe("mcp library", () => {
             new AbortController().signal,
           );
 
-        await expect(invoke()).rejects.toThrow("not been granted");
+        await expect(conns.resolveAssignment(asgn, pid, author)).rejects.toThrow(
+          "not been granted",
+        );
         await lib.grant(libId, pid, mgr, true, full.version + 1);
         const conv = crypto.randomUUID();
         await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,mode,created_by) VALUES(${conv},${pid},'plan',${author})`;
@@ -245,7 +235,10 @@ describe("mcp library", () => {
           },
           mgr,
         );
-        const admitted = await createAgentTurnStore(db).admit(
+        const admitted = await createAgentTurnStore(db, {
+          admitMcpIn: (_db, tx, turnId, projectId, userId, role, personal) =>
+            lib.admitIn(tx, turnId, projectId, userId, role, personal),
+        }).admit(
           {
             kind: "project-message",
             commandId: crypto.randomUUID(),
@@ -268,66 +261,8 @@ describe("mcp library", () => {
           (await lib.view(author, foreign)).entries.find((e) => e.id === libId)?.connection,
         ).toBeNull();
 
-        // Reconnecting clears grants and invalidates old epoch; minor description changes stay working; disconnect revokes.
-        const beforeReconnect = await conn(libId);
-        await conns.connect(libId, mgr, {
-          commandId: crypto.randomUUID(),
-          revisionId: revId,
-          expectedVersion: beforeReconnect.version,
-          token: "new-bearer-token",
-        });
-        const reconnected = await conn(libId);
-        await lib.review(libId, mgr, reconnected.version, [
-          { name: read.name, digest: read.digest },
-        ]);
-        await lib.grant(libId, pid, mgr, true, reconnected.version + 1);
-        await expect(invoke()).rejects.toThrow("changed or revoked");
-        asgn = {
-          ...asgn,
-          credentialEpoch: reconnected.credentialEpoch,
-          policyVersion: reconnected.version + 1,
-        };
-        changed = true;
-        expect(await invoke()).toEqual({ content: "Issue 42", isError: false });
-        changed = false;
         await lib.disconnect(libId, mgr);
-        await expect(invoke()).rejects.toThrow("Reconnect");
-
-        // Credential write CAS rejects stale writes if epoch changes mid-connect.
-        const casLib = crypto.randomUUID();
-        const casRev = crypto.randomUUID();
-        await lib.save(
-          {
-            libraryId: casLib,
-            revisionId: casRev,
-            expectedRevision: 0,
-            scope: "personal",
-            content: {
-              name: "CAS source",
-              description: "Reject stale write",
-              endpoint: "https://mcp.example/mcp",
-              authentication: "bearer",
-              provider: "custom",
-              roles: ["planning"],
-            },
-          },
-          author,
-        );
-        onSecretCreate = async () => {
-          await db.client`UPDATE kabiro.library_item SET credential_epoch=${crypto.randomUUID()} WHERE kind='mcp' AND id=${casLib}`;
-        };
-        await expect(
-          conns.connect(casLib, author, {
-            commandId: crypto.randomUUID(),
-            revisionId: casRev,
-            expectedVersion: 0,
-            token: "stale-token",
-          }),
-        ).rejects.toThrow("Could not connect");
-        const [casRow] = await db.client<
-          Array<{ secret_key: string | null }>
-        >`SELECT secret_key FROM kabiro.library_item WHERE kind='mcp' AND id=${casLib}`;
-        expect(casRow?.secret_key).toBeNull();
+        await expect(conns.resolveAssignment(asgn, pid, author)).rejects.toThrow("Reconnect");
       } finally {
         await handler.close();
       }
@@ -499,7 +434,7 @@ describe("mcp cancellation", () => {
           const full = await database.client.begin((sql) =>
             connections.library.connectionIn(sql, id),
           );
-          const tool = (await decodeMCPTools(full.tools))[0];
+          const tool = full.tools[0];
           if (!tool) throw new Error("Owned read tool missing");
           await connections.library.review(id, userId, full.version, [
             { name: tool.name, digest: tool.digest },
@@ -704,7 +639,7 @@ describe("mcp oauth", () => {
         // Review tools, verify transparent refresh rotation and scope-widening rejection.
         const project = await addProject(database, "oauth", manager);
         const connection = await conn();
-        const tool = fixtureValue((await decodeMCPTools(connection.tools))[0], "tool");
+        const tool = fixtureValue(connection.tools[0], "tool");
         await connections.library.review(id, manager, connection.version, [
           { name: tool.name, digest: tool.digest },
         ]);

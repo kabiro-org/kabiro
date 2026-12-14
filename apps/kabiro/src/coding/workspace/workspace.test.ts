@@ -3,11 +3,7 @@ import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/dige
 import { CommandError } from "../../shared/command-error";
 import { deriveWorkspaceID } from "./client";
 import { developerIDEOrigin } from "./developer-ide-origin";
-import {
-  retryPersonalWorkspaceStart,
-  scheduleWorkspaceSelectionHandshake,
-  WORKSPACE_SELECTION_RETRY_DELAYS_MS,
-} from "./ide-handshake";
+import { retryPersonalWorkspaceStart, scheduleWorkspaceSelectionHandshake } from "./ide-handshake";
 import {
   classifyWorkspaceSource,
   createDeveloperIDESession,
@@ -15,8 +11,8 @@ import {
   postWorkspaceSelection,
   sourceWaitDetailMessage,
 } from "./ide-messages";
-import { selectWorkspaceState } from "./personal-coding";
-import { boundedSourceBody } from "./source-controller";
+import { createPersonalCoding } from "./personal-coding";
+import { boundedSourceBody } from "./source-cache";
 import { createWorkspaceSourceProtocol } from "./source-protocol";
 
 describe("developer IDE state, session, origin, and workspace ID derivation", () => {
@@ -234,19 +230,42 @@ describe("source protocol routing and body bounds", () => {
 describe("workspace self-healing startup transitions", () => {
   test.each([
     [true, "ready", "ready"],
-    [true, "starting", "ready"],
-    [false, "create-intended", "waking"],
+    [true, "starting", "waking"],
     [false, "starting", "waking"],
-    [false, "resuming", "waking"],
     [false, "ready", "waking"],
     [false, "paused", "stopped"],
     [false, "stopped", "stopped"],
     [false, "failed", "failed"],
     [false, null, "stopped"],
   ] as const)(
-    "selectWorkspaceState(connected=%s, attemptState=%s) -> %s",
-    (connected, attemptState, expected) => {
-      expect(selectWorkspaceState(connected, attemptState)).toBe(expected);
+    "createPersonalCoding.view workspaceState(connected=%s, attemptState=%s) -> %s",
+    async (connected, attemptState, expected) => {
+      const coding = createPersonalCoding(
+        {} as never,
+        {
+          connected: () => connected,
+          request: async () => new Response(),
+          parentOperation: async () => ({}) as never,
+        },
+        {
+          resolveWorkspace: async () =>
+            ({
+              workspaceID: "01994a7d-0000-7000-8000-000000000010",
+              projectID: "01994a7d-0000-7000-8000-000000000020",
+              attemptID: "01994a7d-0000-7000-8000-000000000040",
+              attemptState,
+              repositoryURL: "https://forge.test/owned/demo",
+              defaultBranch: "main",
+            }) as never,
+          loadSessions: async () => [],
+          readGitStatus: async () => null,
+        },
+      );
+      const view = await coding.view(
+        "01994a7d-0000-7000-8000-000000000030",
+        "01994a7d-0000-7000-8000-000000000010",
+      );
+      expect(view.workspaceState).toBe(expected);
     },
   );
 
@@ -261,9 +280,9 @@ describe("workspace self-healing startup transitions", () => {
     {
       name: "retries with bounded backoff and fires onStalled once when handshake hangs",
       cancelAfterSends: null,
-      expectedSends: 1 + WORKSPACE_SELECTION_RETRY_DELAYS_MS.length,
+      expectedSends: 5,
       expectedStalled: 1,
-      expectedDelays: [...WORKSPACE_SELECTION_RETRY_DELAYS_MS, 5_000],
+      expectedDelays: [500, 1_500, 3_000, 5_000, 5_000],
     },
   ])(
     "scheduleWorkspaceSelectionHandshake: $name",

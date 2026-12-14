@@ -438,10 +438,6 @@ export async function kabiroFunctionMatcher(name: string) {
   return (url: URL) => functionName(url, manifest) === name;
 }
 
-export async function kabiroFunctionMatches(url: string, name: string) {
-  return (await kabiroFunctionMatcher(name))(new URL(url));
-}
-
 export async function createCompiledCaller(
   options: Omit<Parameters<typeof createServerFunctionEndpoint>[0], "handle" | "publicFunctionIDs">,
   entrypoint?: string,

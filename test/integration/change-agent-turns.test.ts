@@ -6,10 +6,7 @@ import { agentTurn, libraryItem } from "#db/schema";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
-import {
-  createChangeAgentTransport,
-  createStopTransport,
-} from "../../apps/kabiro/src/agents/agent/transport";
+import { createChangeAgentTransport } from "../../apps/kabiro/src/agents/agent/transport";
 import { readTurnObservation } from "../../apps/kabiro/src/agents/agent/turn-observation";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createModelConnections } from "../../apps/kabiro/src/agents/models/connections";
@@ -18,6 +15,7 @@ import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import { lockChangeIn } from "../../apps/kabiro/src/platform/access/workspace";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import {
+  createMemorySecrets,
   uid,
   waitBlockedBy,
   withEnv,
@@ -140,9 +138,13 @@ async function promptAndRelease(owned: OwnedFixture, text: string, ctl = owned.c
   return cmd;
 }
 
-async function promptToUncertain(owned: OwnedFixture, text: string) {
+async function promptToRecoverableDispatch(owned: OwnedFixture, text: string) {
   const cmd = await promptAndRelease(owned, text);
-  await waitTurn(owned, cmd, "uncertain");
+  await waitTurn(owned, cmd, "failed");
+  await owned.database
+    .client`UPDATE kabiro.agent_turn SET state='dispatching', owner_token=NULL, owner_expires_at=NULL WHERE command_id=${cmd}`;
+  await owned.database
+    .client`UPDATE kabiro.change SET session_state='starting' WHERE id=${owned.changeID}`;
   return cmd;
 }
 
@@ -170,14 +172,9 @@ describe("change agent turns lifecycle and authority", () => {
         { id: string }[]
       >`SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL LIMIT 1`;
       if (!manager) throw new Error("Owned model manager missing");
-      const secrets = new Map<string, StoredModelConnection>();
       const models = createModelConnections(
         owned.database,
-        {
-          configured: true,
-          read: async (k) => secrets.get(k),
-          create: async (k, v) => void secrets.set(k, v),
-        },
+        createMemorySecrets(new Map<string, StoredModelConnection>()),
         "owned-projection-signing-key",
         [],
         async () => {
@@ -204,17 +201,11 @@ describe("change agent turns lifecycle and authority", () => {
           scope: "personal" as const,
           ownerId: owned.userID,
           latestRevision: i + 1,
-          revisions: [
-            {
-              id,
-              revision: i + 1,
-              content: { name: `Public Skill ${i}`, instructions: "private-skill-body" },
-              contentDigest: "a".repeat(64),
-              published: true,
-              createdBy: owned.userID,
-              createdAt: new Date().toISOString(),
-            },
-          ],
+          currentRevisionId: id,
+          currentContent: { name: `Public Skill ${i}`, instructions: "private-skill-body" },
+          currentContentDigest: "a".repeat(64),
+          currentCreatedBy: owned.userID,
+          currentCreatedAt: new Date(),
         })),
       );
       const turnSpecs = [
@@ -482,9 +473,7 @@ describe("change agent turns lifecycle and authority", () => {
       await until(
         async () =>
           owned.requests() > 0 ||
-          ["failed", "stopped", "uncertain"].includes(
-            (await owned.turn(retryCommand))?.state ?? "",
-          ),
+          ["failed", "stopped"].includes((await owned.turn(retryCommand))?.state ?? ""),
         2000,
       );
       expect(owned.requests(), JSON.stringify(await owned.turn(retryCommand))).toBe(1);
@@ -645,7 +634,7 @@ describe("change agent turns lifecycle and authority", () => {
   );
 
   ownedTest(
-    "ordinary monitoring settles an inactive promoted input without a terminal outcome as uncertain",
+    "ordinary monitoring settles an inactive promoted input without a terminal outcome as failed",
     async (owned) => {
       interceptHub(owned, (url, _input, next) => {
         if (!url.pathname.endsWith("/message")) return next();
@@ -661,10 +650,10 @@ describe("change agent turns lifecycle and authority", () => {
       try {
         owned.acceptResponse();
         const cmd = await promptAndRelease(owned, "Observe lost execution");
-        await waitTurn(owned, cmd, "uncertain", 300);
+        await waitTurn(owned, cmd, "failed", 300);
         expect(await owned.controller().get(owned.changeID)).toMatchObject({
           state: "failed",
-          turn: { state: "uncertain" },
+          turn: { state: "failed" },
         });
         expect([owned.requests(), owned.commitCalls.length]).toEqual([1, 0]);
       } finally {
@@ -744,15 +733,10 @@ describe("change agent turns lifecycle and authority", () => {
     await owned.requested;
     await modeRoundTrip(owned, conv);
     owned.release();
-    await until(async () =>
-      ["completed", "failed", "uncertain"].includes((await owned.turn(cmd))?.state ?? ""),
-    );
-    expect((await owned.turn(cmd))?.state).toBe("uncertain");
+    await until(async () => ["completed", "failed"].includes((await owned.turn(cmd))?.state ?? ""));
+    expect((await owned.turn(cmd))?.state).toBe("failed");
     expect(owned.commitCalls.length).toBe(0);
     expect(owned.interrupts()).toBe(0);
-    await expect(sendPrompt(owned, "Do not overlap uncertain work")).rejects.toMatchObject({
-      code: "conflict",
-    });
   });
 
   ownedTest(
@@ -909,7 +893,7 @@ describe("change agent turns lifecycle and authority", () => {
         return res;
       });
       await sendPrompt(owned, "Do not submit stale authority", cmd);
-      await waitTurn(owned, cmd, "uncertain");
+      await waitTurn(owned, cmd, "failed");
       expect([owned.requests(), owned.commitCalls.length]).toEqual([0, 0]);
     },
   );
@@ -961,25 +945,26 @@ describe("change agent turns lifecycle and authority", () => {
     await first.catch(() => {});
     await sendPrompt(owned, "Same intended input", cmd).catch(() => {});
     expect(owned.requests()).toBe(1);
-    await waitTurn(owned, cmd, "uncertain");
+    await waitTurn(owned, cmd, "failed");
     const original = await owned.turn(cmd);
     expect(original).toMatchObject({
       input: { text: "Same intended input" },
-      state: "uncertain",
+      state: "failed",
     });
     await expect(sendPrompt(owned, "Different input", cmd)).rejects.toMatchObject({
       code: "conflict",
     });
-    if (!original) throw new Error("Uncertain turn required");
+    const nextCmd = uid();
+    await sendPrompt(owned, "New command", nextCmd);
+    expect(await owned.turn(nextCmd)).toMatchObject({ input: { text: "New command" } });
     await expect(
       Promise.resolve(owned.database
         .client`INSERT INTO kabiro.agent_turn(id, command_id, project_id, ticket_id, conversation_id, change_id, created_by, input, authority, meta)
-            SELECT ${uid()}, ${uid()}, project_id, ticket_id, conversation_id, change_id, created_by, input, authority, meta FROM kabiro.agent_turn WHERE id = ${original.id}`),
+            SELECT ${uid()}, ${uid()}, project_id, ticket_id, conversation_id, change_id, created_by, input, authority, meta FROM kabiro.agent_turn WHERE command_id = ${nextCmd}`),
     ).rejects.toMatchObject({
       code: "23505",
-      constraint_name: "agent_turn_unresolved_change_boundary_uidx",
     });
-    await expect(sendPrompt(owned, "New command")).rejects.toMatchObject({ code: "conflict" });
+    await owned.controller().stop(owned.changeID);
   });
 
   ownedTest("successful outcome and exact-turn commit intent settle together", async (owned) => {
@@ -1096,7 +1081,7 @@ describe("change agent turns lifecycle and authority", () => {
         delivery: "queue",
       });
       owned.release();
-      await waitTurn(owned, cmd, "uncertain");
+      await waitTurn(owned, cmd, "failed");
       const [intent] = await owned.database.client<
         Array<{ text: string }>
       >`SELECT meta->>'codingPromptText' AS text FROM kabiro.agent_turn WHERE id = ${admitted.turn.id} AND coding_prompt_id IS NOT NULL`;
@@ -1141,31 +1126,25 @@ describe("change agent turns lifecycle and authority", () => {
     expect(await owned.turn(cmd)).toMatchObject({ state: "stopped" });
   });
 
-  ownedTest(
-    "expired dispatch recovers as unresolved and never replays the bootstrap",
-    async (owned) => {
-      const { turn, store, ownerToken } = await admitAndClaim(owned, {
-        kind: "change-start",
-        commandId: uid(),
-      });
-      await store.beginDispatch(turn.id, ownerToken);
-      await owned.database
-        .client`UPDATE kabiro.agent_turn SET owner_expires_at = clock_timestamp() - interval '1 second' WHERE id = ${turn.id}`;
-      await owned.controller().recover();
-      await owned.controller().recover();
-      await waitTurn(owned, turn.commandId, "uncertain");
-      expect(await owned.turn(turn.commandId)).toMatchObject({ state: "uncertain" });
-      expect(owned.requests()).toBe(0);
-      await expect(
-        owned.controller().start(owned.changeID, owned.userID, uid()),
-      ).rejects.toMatchObject({ code: "conflict" });
-    },
-  );
+  ownedTest("expired dispatch settles as failed and never replays the bootstrap", async (owned) => {
+    const { turn, store, ownerToken } = await admitAndClaim(owned, {
+      kind: "change-start",
+      commandId: uid(),
+    });
+    await store.beginDispatch(turn.id, ownerToken);
+    await owned.database
+      .client`UPDATE kabiro.agent_turn SET owner_expires_at = clock_timestamp() - interval '1 second' WHERE id = ${turn.id}`;
+    await owned.controller().recover();
+    await owned.controller().recover();
+    await waitTurn(owned, turn.commandId, "failed");
+    expect(await owned.turn(turn.commandId)).toMatchObject({ state: "failed" });
+    expect(owned.requests()).toBe(0);
+  });
 
   ownedTest(
     "recovery reattaches exact accepted work after response loss without another prompt",
     async (owned) => {
-      const cmd = await promptToUncertain(owned, "Recover the exact accepted input");
+      const cmd = await promptToRecoverableDispatch(owned, "Recover the exact accepted input");
       owned.finish();
       await Promise.all([owned.controller().recover(), owned.controller().recover()]);
       await waitTurn(owned, cmd, "completed");
@@ -1179,7 +1158,7 @@ describe("change agent turns lifecycle and authority", () => {
 
   ownedTest("Stop fences recovery while read-only reconnect is waiting", async (owned) => {
     const disconnected = Promise.withResolvers<void>();
-    const cmd = await promptToUncertain(owned, "Stop this reconnecting input");
+    const cmd = await promptToRecoverableDispatch(owned, "Stop this reconnecting input");
     owned.finish();
     interceptHub(owned, async (url, _input, next) => {
       if (url.pathname === `/api/session/${owned.sessionID}`) {
@@ -1211,7 +1190,7 @@ describe("change agent turns lifecycle and authority", () => {
       expect(owned.requests()).toBe(1);
       owned.release();
       await first.catch(() => {});
-      await waitTurn(owned, cmd, "uncertain");
+      await waitTurn(owned, cmd, "failed");
     },
   );
 });
@@ -1251,7 +1230,7 @@ test.each([
 
 test.each([
   {
-    label: "a Build mode round trip cannot restore uncertain external authority",
+    label: "a Build mode round trip cannot restore recovered external authority",
     text: "Fence the recovered result",
     withConv: true,
     mutate: async (owned: OwnedFixture, conv: string | null) => {
@@ -1270,7 +1249,7 @@ test.each([
 ])("$label", ({ text, withConv, mutate }) =>
   withOwned(async (owned) => {
     const conv = withConv ? await buildConversation(owned) : null;
-    const cmd = await promptToUncertain(owned, text);
+    const cmd = await promptToRecoverableDispatch(owned, text);
     owned.finish();
     await mutate(owned, conv);
     await owned.controller().recover();
@@ -1278,10 +1257,11 @@ test.each([
       const view = await owned.controller().get(owned.changeID);
       return (
         view.turn?.state === "completed" ||
+        view.turn?.state === "failed" ||
         !!view.turn?.summary?.includes("The work changed while this was running")
       );
     });
-    expect((await owned.turn(cmd))?.state).toBe("uncertain");
+    expect((await owned.turn(cmd))?.state).toBe("failed");
     expect(owned.requests()).toBe(1);
     expect(owned.commitCalls.length).toBe(0);
   }),
@@ -1385,7 +1365,7 @@ describe("pending preparation authority", () => {
       }),
   );
 
-  test("a published Stop wins over revoked pending preparation", () =>
+  test("a published Stop settles active pending preparation cleanly", () =>
     withPrep(async (owned) => {
       const conv = await buildConversation(owned);
       const {
@@ -1394,13 +1374,11 @@ describe("pending preparation authority", () => {
         owner,
       } = await admitAndClaim(owned, { kind: "change-start", commandId: uid() });
       await modeRoundTrip(owned, conv);
-      await owned.database.client`UPDATE kabiro.change
-        SET session_state='stopped',session_stop_pending=true,meta=meta || jsonb_build_object('sessionStopId', ${uid()}::text, 'sessionStopTurnId', ${turn.id}::text) WHERE id=${owned.changeID}`;
       expect(await turns.get(turn.id)).toEqual(owner);
       await createChangeAgentStop(owned.database, owned.hub).persist(owned.changeID);
       expect(await turns.get(turn.id)).toMatchObject({
         state: "stopped",
-        outcomeSummary: "Execution stopped",
+        outcomeSummary: "Stopped by the user",
         ownerToken: null,
       });
       expect([owned.requests(), owned.commitCalls]).toEqual([0, []]);
@@ -1415,7 +1393,13 @@ test.each(["monitor", "recovery"] as const)(
       let earlierReads = 0;
       if (phase === "monitor") owned.acceptResponse();
       const cmd = await promptAndRelease(owned, "Complete this long native turn", ctl);
-      await waitTurn(owned, cmd, phase === "monitor" ? "running" : "uncertain");
+      await waitTurn(owned, cmd, phase === "monitor" ? "running" : "failed");
+      if (phase === "recovery") {
+        await owned.database
+          .client`UPDATE kabiro.agent_turn SET state='dispatching', owner_token=NULL, owner_expires_at=NULL WHERE command_id=${cmd}`;
+        await owned.database
+          .client`UPDATE kabiro.change SET session_state='starting' WHERE id=${owned.changeID}`;
+      }
       interceptHub(owned, async (url, _input, next) => {
         const res = await next();
         if (!url.pathname.endsWith("/message")) return res;
@@ -1455,7 +1439,7 @@ test.each(["session", "messages", "activity", "usage", "guidance"] as const)(
   (boundary) =>
     withOwned(async (owned) => {
       let failures = 0;
-      const cmd = await promptToUncertain(owned, "Recover after a read disconnect");
+      const cmd = await promptToRecoverableDispatch(owned, "Recover after a read disconnect");
       owned.finish();
       const target = {
         session: `/api/session/${owned.sessionID}`,
@@ -1576,10 +1560,10 @@ test.each(["unchanged", "Stop", "mode version", "generation", "invalid admission
       let observedSettlement: string | undefined;
       await until(async () => {
         observedSettlement = (await owned.turn(cmd))?.state;
-        return ["completed", "stopped", "uncertain"].includes(observedSettlement ?? "");
+        return ["completed", "stopped", "failed"].includes(observedSettlement ?? "");
       }, 300);
       expect(observedSettlement).toEqual(
-        boundary === "unchanged" ? "completed" : boundary === "Stop" ? "stopped" : "uncertain",
+        boundary === "unchanged" ? "completed" : boundary === "Stop" ? "stopped" : "failed",
       );
       expect(wakes).toEqual(boundary === "unchanged" ? 1 : 0);
       expect(owned.commitCalls).toEqual(boundary === "unchanged" ? commitSteps : []);
@@ -1590,8 +1574,6 @@ test.each(["unchanged", "Stop", "mode version", "generation", "invalid admission
 describe("change agent transport forwarding", () => {
   const promptReq = (body: BodyInit = "{}") =>
     new Request("http://opencode.runtime/api/session/owned/prompt", { method: "POST", body });
-  const interruptReq = () =>
-    new Request("http://opencode.runtime/api/session/owned/interrupt", { method: "POST" });
 
   async function forwarding(databaseConnections?: number) {
     const owned = await fixture();
@@ -1657,212 +1639,13 @@ describe("change agent transport forwarding", () => {
     };
   }
 
-  type ForwardingScope = Awaited<ReturnType<typeof forwarding>>;
-
-  async function stopTransport(scope: ForwardingScope) {
-    await createChangeAgentStop(scope.database, scope.owned.hub).persist(scope.owned.changeID);
-    const [current] = await scope.sql<Array<{ stopID: string }>>`
-      UPDATE kabiro.change SET meta = meta || jsonb_build_object('sessionStopDispatched', true) WHERE id = ${scope.owned.changeID} RETURNING meta->>'sessionStopId' AS "stopID"`;
-    if (!current) throw new Error("Owned dispatched Stop required");
-    return createStopTransport(scope.database, scope.hub, {
-      changeID: scope.owned.changeID,
-      stopID: current.stopID,
-      attemptID: scope.owned.attemptID,
-      sessionID: scope.owned.sessionID,
-    });
-  }
-
-  test("Stop rejects a prompt whose body finishes buffering after revocation", () =>
-    withOwnedResource(
-      () => forwarding(undefined),
-      async (scope) => {
-        const body = Promise.withResolvers<void>();
-        const request = promptReq(
-          new ReadableStream({
-            async start(c) {
-              await body.promise;
-              c.enqueue(new TextEncoder().encode("{}"));
-              c.close();
-            },
-          }),
-        );
-        const result = scope.transport(request, "/api/session/owned/prompt").then(
-          () => "sent",
-          () => "rejected",
-        );
-        try {
-          await createChangeAgentStop(scope.database, scope.owned.hub).persist(
-            scope.owned.changeID,
-          );
-          body.resolve();
-          expect(await result).toBe("rejected");
-          expect(scope.frames.some((f) => f.type === "http-request")).toBe(false);
-          expect((await scope.owned.turn(scope.turn.commandId))?.state).toBe("stopped");
-        } finally {
-          body.resolve();
-          await result;
-        }
-      },
-    ));
-
-  test("a forwarded prompt releases the only SQL connection before upstream admission responds", () =>
-    withOwnedResource(
-      () => forwarding(1),
-      async (scope) => {
-        const response = scope.transport(promptReq(), "/api/session/owned/prompt");
-        try {
-          await scope.waitFrame();
-          const stopping = createChangeAgentStop(scope.database, scope.owned.hub).persist(
-            scope.owned.changeID,
-          );
-          expect(
-            await Promise.race([
-              stopping.then(() => "persisted"),
-              Bun.sleep(500).then(() => "hung"),
-            ]),
-          ).toBe("persisted");
-          scope.respond();
-          expect((await response).status).toBe(204);
-          await stopping;
-        } finally {
-          scope.respond();
-          await response.catch(() => undefined);
-        }
-      },
-    ));
-
-  test("a forwarded Stop releases the only SQL connection before its response", () =>
-    withOwnedResource(
-      () => forwarding(1),
-      async (scope) => {
-        let response: Promise<Response> | undefined;
-        try {
-          const transport = await stopTransport(scope);
-          response = transport(interruptReq(), "/api/session/owned/interrupt");
-          await scope.waitFrame();
-          expect(
-            await Promise.race([
-              scope.sql`SELECT 1`.then(() => "released"),
-              Bun.sleep(500).then(() => "hung"),
-            ]),
-          ).toBe("released");
-          scope.respond();
-          expect((await response).status).toBe(204);
-        } finally {
-          if (scope.frames.length) scope.respond();
-          await response?.catch(() => undefined);
-        }
-      },
-    ));
-
-  test("a lease expiring before the final runtime query cannot forward a frame", () =>
-    withOwnedResource(
-      () => forwarding(undefined),
-      async (scope) => {
-        const [entered, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-        const database = {
-          ...scope.database,
-          client: new Proxy(scope.sql, {
-            get(target, property, receiver) {
-              if (property !== "begin") return Reflect.get(target, property, receiver);
-              return (callback: (sql: DatabaseTransaction) => Promise<unknown>) =>
-                target.begin((tx) =>
-                  callback(
-                    new Proxy(tx, {
-                      apply(fn, self, args) {
-                        if (
-                          !(args[0] as TemplateStringsArray)
-                            .join("")
-                            .includes("SELECT turn.id AS id")
-                        )
-                          return Reflect.apply(fn, self, args);
-                        return (async () => {
-                          entered.resolve();
-                          await release.promise;
-                          return Reflect.apply(fn, self, args);
-                        })();
-                      },
-                    }),
-                  ),
-                );
-            },
-          }),
-        };
-        let result: Promise<string> | undefined;
-        try {
-          await scope.sql`UPDATE kabiro.agent_turn SET owner_expires_at = clock_timestamp() + interval '500 milliseconds' WHERE id = ${scope.turn.id}`;
-          result = createChangeAgentTransport(
-            database,
-            scope.hub,
-            scope.owned.attemptID,
-            scope.turn.id,
-            scope.ownerToken,
-          )(promptReq(), "/api/session/owned/prompt").then(
-            () => "sent",
-            () => "rejected",
-          );
-          await entered.promise;
-          await until(
-            async () =>
-              (
-                await scope.sql<
-                  Array<{ expired: boolean }>
-                >`SELECT owner_expires_at <= clock_timestamp() AS expired FROM kabiro.agent_turn WHERE id = ${scope.turn.id}`
-              )[0]?.expired === true,
-            200,
-          );
-          release.resolve();
-          expect(await result).toBe("rejected");
-          expect(scope.frames.some((f) => f.type === "http-request")).toBe(false);
-        } finally {
-          release.resolve();
-          await result;
-        }
-      },
-    ));
-
-  test.each([
-    "Stop identity",
-    "confirmation",
-    "Session",
-    "current runtime",
-    "runtime state",
-  ] as const)("Stop frame dispatch rejects changed %s", (boundary) =>
+  test("rejects stale turn at command entry", () =>
     withOwnedResource(forwarding, async (scope) => {
-      const transport = await stopTransport(scope);
       const { sql, owned } = scope;
-      if (boundary === "Stop identity")
-        await sql`UPDATE kabiro.change SET meta = meta || jsonb_build_object('sessionStopId', ${uid()}::text) WHERE id = ${owned.changeID}`;
-      if (boundary === "confirmation")
-        await sql`UPDATE kabiro.change SET session_stop_pending = false, meta = meta || jsonb_build_object('sessionStopDispatched', false) WHERE id = ${owned.changeID}`;
-      if (boundary === "Session")
-        await sql`UPDATE kabiro.change SET opencode_session_id = 'ses_other' WHERE id = ${owned.changeID}`;
-      if (boundary === "current runtime")
-        await sql`UPDATE kabiro.change SET runtime_attempt_id = NULL WHERE id = ${owned.changeID}`;
-      if (boundary === "runtime state")
-        await sql`UPDATE kabiro.runtime_attempt SET state = 'starting' WHERE id = ${owned.attemptID}`;
-      await expect(transport(interruptReq(), "/api/session/owned/interrupt")).rejects.toThrow(
-        "Stop authority changed before dispatch",
+      await sql`UPDATE kabiro.change SET session_active_turn_id = NULL WHERE id = ${owned.changeID}`;
+      await expect(scope.transport(promptReq(), "/api/session/owned/prompt")).rejects.toThrow(
+        "authority changed",
       );
       expect(scope.frames.some((f) => f.type === "http-request")).toBe(false);
-    }),
-  );
-
-  test.each(["lease", "runtime", "turn"] as const)(
-    "rejects stale %s at the frame-send boundary",
-    (boundary) =>
-      withOwnedResource(forwarding, async (scope) => {
-        const { sql, owned, turn } = scope;
-        if (boundary === "lease")
-          await sql`UPDATE kabiro.agent_turn SET owner_expires_at = clock_timestamp() - interval '1 second' WHERE id = ${turn.id}`;
-        if (boundary === "runtime")
-          await sql`UPDATE kabiro.change SET runtime_attempt_id = NULL WHERE id = ${owned.changeID}`;
-        if (boundary === "turn")
-          await sql`UPDATE kabiro.change SET session_active_turn_id = NULL WHERE id = ${owned.changeID}`;
-        await expect(scope.transport(promptReq(), "/api/session/owned/prompt")).rejects.toThrow(
-          "authority changed",
-        );
-        expect(scope.frames.some((f) => f.type === "http-request")).toBe(false);
-      }),
-  );
+    }));
 });

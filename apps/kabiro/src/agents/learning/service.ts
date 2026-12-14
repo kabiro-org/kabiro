@@ -3,7 +3,6 @@ import { type DatabaseTransaction, drizzleTransaction, isUniqueViolation } from 
 import { conversationInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import {
   learningCase as caseRecord,
-  knowledgePage,
   project,
   learningProposal as proposalRecord,
   ticketConversation,
@@ -11,7 +10,6 @@ import {
 import { insertInitialTicketIn } from "#db/ticket-authoring";
 import { requirementDigest } from "#domain/digests";
 import {
-  applyLearningEdit,
   type LearningCase,
   learningDecisionCommand,
   learningPolicyCommand,
@@ -23,12 +21,6 @@ import {
   validateLearningResult,
 } from "#domain/learning";
 import { canonicalRequirementContent } from "#domain/requirement";
-import {
-  appendKnowledgeRevision,
-  type PreStoredKnowledgeRevisions,
-  readKnowledgeRevisions,
-  storeKnowledgeRevisions,
-} from "../../planning/knowledge/edit";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
@@ -141,7 +133,6 @@ async function applyProposalEdit(
   input: DecisionInput,
   userId: string,
   revisionId: string,
-  preStoredKnowledgeRevisions?: PreStoredKnowledgeRevisions,
 ): Promise<{ applicationId: string; revisionId: string }> {
   if (!content.edit || !scope || input.editDigest !== learningEditDigest(content.edit))
     throw new CommandError("conflict", "Confirm the exact proposed edit before applying it.");
@@ -191,7 +182,6 @@ async function applyProposalEdit(
     userId,
     projectId: proposal.projectId,
     revisionId,
-    preStoredKnowledgeRevisions,
   });
   await db
     .update(proposalRecord)
@@ -279,70 +269,6 @@ async function createProposalTicket(
   return ticketId;
 }
 
-async function preStoreKnowledgeRevision(
-  database: LearningDatabase,
-  input: {
-    pageId: string;
-    projectId: string;
-    expectedVersion: number;
-    expectedRevisionId: string;
-    revisionId: string;
-    userId: string;
-    resolveBody: (
-      body: string,
-      loadRevisions: () => Promise<Awaited<ReturnType<typeof readKnowledgeRevisions>>>,
-    ) => Promise<string | undefined>;
-  },
-): Promise<{ preStored?: PreStoredKnowledgeRevisions; resolvedBody?: string }> {
-  const [page] = await database.db
-    .select({
-      title: knowledgePage.title,
-      body: knowledgePage.currentBody,
-      revisionId: knowledgePage.currentRevisionId,
-      version: knowledgePage.version,
-      commitSha: knowledgePage.sourceCommitSha,
-      citations: knowledgePage.citations,
-      revisions: knowledgePage.revisions,
-    })
-    .from(knowledgePage)
-    .where(
-      and(
-        eq(knowledgePage.id, input.pageId),
-        eq(knowledgePage.projectId, input.projectId),
-        eq(knowledgePage.state, "active"),
-      ),
-    );
-  if (
-    !page ||
-    page.version !== input.expectedVersion ||
-    page.revisionId !== input.expectedRevisionId
-  )
-    return {};
-  let loaded: Awaited<ReturnType<typeof readKnowledgeRevisions>> | undefined;
-  const loadRevisions = async () => (loaded ??= await readKnowledgeRevisions(page.revisions));
-  const nextBody = await input.resolveBody(page.body, loadRevisions);
-  if (nextBody === undefined) return {};
-  if (nextBody === page.body) return { resolvedBody: nextBody };
-  const { revisions } = appendKnowledgeRevision(await loadRevisions(), {
-    id: input.revisionId,
-    kind: "human",
-    title: page.title,
-    body: nextBody,
-    sourceCommitSha: page.commitSha,
-    citations: page.citations,
-    generationId: null,
-    createdBy: input.userId,
-  });
-  return {
-    resolvedBody: nextBody,
-    preStored: {
-      expectedVersion: page.version,
-      expectedRevisionId: page.revisionId,
-      stored: await storeKnowledgeRevisions(revisions),
-    },
-  };
-}
-
 async function decideLearningProposal(
   database: LearningDatabase,
   targets: LearningTargets,
@@ -361,24 +287,6 @@ async function decideLearningProposal(
       : undefined;
   const preloadedCases = matchingEdit ? await readLearningReviewInput(preview.cases) : [];
   const revisionId = crypto.randomUUID();
-  const { preStored: preStoredKnowledgeRevisions } =
-    matchingEdit?.target.kind === "knowledge"
-      ? await preStoreKnowledgeRevision(database, {
-          pageId: matchingEdit.target.id,
-          projectId: preview.projectId,
-          expectedVersion: matchingEdit.target.version,
-          expectedRevisionId: matchingEdit.target.revisionId,
-          revisionId,
-          userId,
-          resolveBody: async (body) => {
-            try {
-              return applyLearningEdit(body, matchingEdit);
-            } catch {
-              return undefined;
-            }
-          },
-        })
-      : {};
 
   try {
     return await database.client.begin(async (sql) => {
@@ -408,7 +316,6 @@ async function decideLearningProposal(
           input,
           userId,
           revisionId,
-          preStoredKnowledgeRevisions,
         );
       const ticketId =
         input.decision === "create-ticket"
@@ -452,19 +359,6 @@ async function rollbackLearningApplication(
   if (!preview?.application) throw new CommandError("not-found", "Applied improvement not found");
   const previewTarget = learningTarget.parse(preview.application.target);
   const revisionId = crypto.randomUUID();
-  const { preStored: preStoredKnowledgeRevisions, resolvedBody: preloadedOriginalText } =
-    previewTarget.kind === "knowledge"
-      ? await preStoreKnowledgeRevision(database, {
-          pageId: previewTarget.id,
-          projectId: preview.projectId,
-          expectedVersion: preview.application.appliedVersion,
-          expectedRevisionId: preview.application.appliedRevisionId,
-          revisionId,
-          userId,
-          resolveBody: async (_body, loadRevisions) =>
-            (await loadRevisions()).find((entry) => entry.id === previewTarget.revisionId)?.body,
-        })
-      : {};
 
   return database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
@@ -491,8 +385,6 @@ async function rollbackLearningApplication(
       userId,
       projectId: source.projectId,
       revisionId,
-      preStoredKnowledgeRevisions,
-      preloadedOriginalText,
     });
     await db
       .update(proposalRecord)

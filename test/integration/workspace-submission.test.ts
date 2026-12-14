@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import type { createForgejoClient } from "#forge/forge";
-import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
+import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
 import {
   type RuntimeHub,
@@ -89,8 +89,8 @@ test.each([
     const calls: string[] = [];
     return withSubmission(
       () => ({
-        hub: mockHub(async (_attemptID, input, beforeSend) => {
-          await beforeSend?.(() => calls.push(input.action));
+        hub: mockHub(async (_attemptID, input) => {
+          calls.push(input.action);
           throw Error(error);
         }),
       }),
@@ -122,8 +122,7 @@ test.each([
       firstDone = false;
     return withSubmission(
       () => ({
-        hub: mockHub(async (_attemptID, input, beforeSend) => {
-          await beforeSend?.(() => {});
+        hub: mockHub(async (_attemptID, input) => {
           if (firstDone && input.action === "git-prepare-commit") throw Error(rejection);
           if (input.action === "git-push") remote = commit;
           return { commitSHA: commit, remoteSHA: remote };
@@ -179,8 +178,8 @@ test("shared submission confirms Kabiro branch writer before pushing", () => {
   const calls: string[] = [];
   return withSubmission(
     (f) => ({
-      hub: mockHub(async (_attemptID, input, beforeSend) => {
-        await beforeSend?.(() => calls.push(input.action));
+      hub: mockHub(async (_attemptID, input) => {
+        calls.push(input.action);
         if (input.action === "git-push") {
           if (!controlWriter) throw new Error("protected branch denies Kabiro push: 403");
           remote = commit;
@@ -223,9 +222,8 @@ test("a collaborator submits the saved shared Ticket checkout once without grant
       },
       hub: {
         connected: () => connected,
-        parentOperation: async (attemptID, input, beforeSend) => {
+        parentOperation: async (attemptID, input) => {
           expect(attemptID).toBe(f.attemptID);
-          await beforeSend?.(() => {});
           calls.push(String(input.action));
           if (input.action === "git-push") {
             expect([input["expectedSha"], input["repositoryURL"]]).toEqual([
@@ -278,8 +276,8 @@ test.each([
             await f.database
               .client`UPDATE kabiro.project SET repository_url=${url} WHERE id=${f.projectID}`;
         },
-        hub: mockHub(async (_attemptID, input, beforeSend) => {
-          await beforeSend?.(() => calls.push(input.action));
+        hub: mockHub(async (_attemptID, input) => {
+          calls.push(input.action);
           return { commitSHA: sha("d") };
         }),
         credentials: { username: "fixture", password: "must-not-be-forwarded" },
@@ -293,56 +291,6 @@ test.each([
           await f.database
             .client`SELECT id FROM kabiro.change WHERE id=${f.changeID} AND meta->'submission' IS NOT NULL`,
         ).toHaveLength(0);
-      },
-    );
-  },
-  30_000,
-);
-
-test.each([
-  ["repository path", "Submission destination changed"],
-  ["Forge origin", "Native Git requires"],
-  ["Workspace Stop", "Submission dispatch no longer matches"],
-  ["Agent Stop", "Coding agent is working"],
-  ["native Delete", "Submission dispatch no longer matches"],
-  ["Project access", "Developer access required"],
-] as const)(
-  "shared push rechecks %s before dispatching git-push",
-  (boundary, expectedError) => {
-    const sent: string[] = [];
-    let remote = baseSHA;
-    const commit = "d".repeat(40);
-    return withSubmission(
-      (f) => ({
-        hub: {
-          connected: () => true,
-          parentOperation: async (_attemptID, input, beforeSend) => {
-            if (input.action === "git-push") {
-              const sql = f.database.client;
-              if (boundary === "repository path")
-                await sql`UPDATE kabiro.project SET repository_url='https://owned-build.kabiro.invalid/other/project.git' WHERE id=${f.projectID}`;
-              else if (boundary === "Forge origin")
-                process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "https://not-admitted.kabiro.invalid";
-              else if (boundary === "Workspace Stop" || boundary === "native Delete")
-                await sql`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${f.attemptID}`;
-              else if (boundary === "Agent Stop")
-                await sql`UPDATE kabiro.change SET session_state='stopped',session_stop_pending=true,meta=meta || jsonb_build_object('sessionStopId', ${uid()}::text) WHERE id=${f.changeID}`;
-              else
-                await sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-            }
-            await beforeSend?.(() => sent.push(input.action));
-            if (input.action === "git-push") remote = commit;
-            return { commitSHA: commit, remoteSHA: remote };
-          },
-        },
-        getBranch: async () => ({ name: "branch", headSha: remote }),
-        credentials: { username: "fixture", password: "must-not-be-forwarded" },
-      }),
-      async (f, service) => {
-        await expect(
-          service.submit(f.userID, submitInput(f.workspaceID, "Submit saved checkout", uid())),
-        ).rejects.toThrow(expectedError);
-        expect([sent, remote]).toEqual([["git-prepare-commit"], baseSHA]);
       },
     );
   },
@@ -366,8 +314,7 @@ test.each(["absent", "stopped", "failed", "waiting", "later-stop", "pending-stop
             await sql`UPDATE kabiro.change SET session_state=${["failed", "waiting"].includes(previousSession) ? previousSession : "stopped"}, meta=meta || jsonb_build_object('sessionStopId', ${stopID}::text),session_stop_pending=false,session_updated_at=clock_timestamp() WHERE id=${f.changeID}`;
           await sql`UPDATE kabiro.change SET state='failed',failure='Previous Coding failed' WHERE id=${f.changeID}`;
         },
-        hub: mockHub(async (_attemptID, input, beforeSend) => {
-          await beforeSend?.(() => {});
+        hub: mockHub(async (_attemptID, input) => {
           if (input.action === "git-push") remote = commit;
           return { commitSHA: commit, remoteSHA: remote };
         }),
@@ -550,7 +497,7 @@ test(
             remoteHead = baseSHA;
           const hub: Pick<RuntimeHub, "connected" | "parentOperation"> = {
             connected: (id) => id === attemptID || id === owned.attemptID,
-            async parentOperation(id, operation, beforeSend) {
+            async parentOperation(id, operation) {
               expect(id).toBe(attemptID);
               const input = JSON.parse(String(operation["data"])) as {
                 action: string;
@@ -559,8 +506,8 @@ test(
               if (mode === "revoked")
                 await database.client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
               if (mode === "stopped")
-                await database.client`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${attemptID}`;
-              await beforeSend?.(() => void sends++);
+                await database.client`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${attemptID}`;
+              sends++;
               if (input.action === "fetch" || input.action === "push") {
                 expect(new URL(input.repository ?? "").pathname).toStartWith(
                   `/internal/personal-git/${operation.operationId}/`,

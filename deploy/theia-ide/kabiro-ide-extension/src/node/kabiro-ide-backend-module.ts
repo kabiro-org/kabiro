@@ -21,10 +21,7 @@ import {
 import { DiskFileSystemProvider } from "@theia/filesystem/lib/node/disk-file-system-provider";
 import { FileDownloadEndpoint } from "@theia/filesystem/lib/node/download/file-download-endpoint";
 import { NodeFileUploadService } from "@theia/filesystem/lib/node/upload/node-file-upload-service";
-import {
-  type PreferenceStorage,
-  PreferenceStorageFactory,
-} from "@theia/preferences/lib/common/abstract-resource-preference-provider";
+import { PreferenceStorageFactory } from "@theia/preferences/lib/common/abstract-resource-preference-provider";
 import {
   type SearchInWorkspaceClient,
   SearchInWorkspaceServer,
@@ -33,159 +30,126 @@ import { WorkspaceServer } from "@theia/workspace/lib/common/workspace-protocol"
 import { DefaultWorkspaceServer } from "@theia/workspace/lib/node/default-workspace-server";
 
 const noop = () => {};
-const noopAsync = async () => {};
-const emptyArray = async () => [];
-const undef = async () => undefined;
-const failRead = async (): Promise<never> => {
-  throw createFileSystemProviderError(
-    "Local backend filesystem is disabled on the shared developer IDE",
-    FileSystemProviderErrorCode.FileNotFound,
-  );
+const noopAsync = async () => undefined;
+const empty = async () => [];
+const emptyEvent = new Emitter<never>().event;
+const fsErr = (msg: string, code: FileSystemProviderErrorCode) => async (): Promise<never> => {
+  throw createFileSystemProviderError(msg, code);
 };
-const failWrite = async (): Promise<never> => {
-  throw createFileSystemProviderError(
-    "Local backend filesystem is read-only and disabled on the shared developer IDE",
-    FileSystemProviderErrorCode.NoPermissions,
-  );
-};
+const failRead = fsErr(
+  "Local backend filesystem is disabled on the shared developer IDE",
+  FileSystemProviderErrorCode.FileNotFound,
+);
+const failWrite = fsErr(
+  "Local backend filesystem is read-only and disabled on the shared developer IDE",
+  FileSystemProviderErrorCode.NoPermissions,
+);
+const WRITE_OPS = new Set([
+  "write",
+  "writeFile",
+  "delete",
+  "mkdir",
+  "rename",
+  "copy",
+  "updateFile",
+]);
+const fsFallback = (p: string) => (WRITE_OPS.has(p) ? failWrite : failRead);
 
-const statelessRemoteFs: RemoteFileSystemServer = {
-  setClient: noop,
-  dispose: noop,
-  getCapabilities: async () => FileSystemProviderCapabilities.Readonly,
-  getReadOnlyMessage: undef,
-  stat: failRead,
-  access: failRead,
-  fsPath: failRead,
-  open: failRead,
-  close: noopAsync,
-  read: failRead,
-  readFileStream: failRead,
-  readFile: failRead,
-  write: failWrite,
-  writeFile: failWrite,
-  delete: failWrite,
-  mkdir: failWrite,
-  readdir: failRead,
-  rename: failWrite,
-  copy: failWrite,
-  watch: noopAsync,
-  unwatch: noopAsync,
-  updateFile: failWrite,
-};
+const stub = (
+  overrides: Record<string, unknown> = {},
+  fallback: (prop: string) => unknown = () => noopAsync,
+): unknown =>
+  new Proxy(overrides, {
+    get: (t, p) =>
+      typeof p === "symbol" || p === "then" ? undefined : Object.hasOwn(t, p) ? t[p] : fallback(p),
+  });
 
-const statelessDiskFs: FileSystemProvider & Disposable = {
-  capabilities: FileSystemProviderCapabilities.Readonly,
-  onDidChangeCapabilities: new Emitter<void>().event,
-  onDidChangeFile: new Emitter<never>().event,
-  onFileWatchError: new Emitter<void>().event,
-  watch: () => Disposable.NULL,
-  stat: failRead,
-  mkdir: failWrite,
-  readdir: failRead,
-  delete: failWrite,
-  rename: failWrite,
-  readFile: failRead,
-  writeFile: failWrite,
-  dispose: noop,
-};
-
-const statelessWorkspace: WorkspaceServer = {
-  getMostRecentlyUsedWorkspace: undef,
-  setMostRecentlyUsedWorkspace: noopAsync,
-  removeRecentWorkspace: noopAsync,
-  getRecentWorkspaces: emptyArray,
-};
-
-const statelessFileSearch: FileSearchService = { find: emptyArray };
-
-function createStatelessSearchServer(): SearchInWorkspaceServer {
-  let client: SearchInWorkspaceClient | undefined;
-  let nextSearchID = 0;
-  return {
-    setClient(next) {
-      client = next;
-    },
-    async search() {
-      const id = ++nextSearchID;
-      client?.onDone(id);
-      return id;
-    },
-    cancel: noopAsync,
-    dispose() {
-      client = undefined;
-    },
-  };
-}
-
-const statelessEnv: EnvVariablesServer = {
-  getExecPath: async () => "",
-  getVariables: emptyArray,
-  getValue: undef,
-  getConfigDirUri: async () => "file:///.theia",
-  getHomeDirUri: async () => "file:///",
-  getDrives: emptyArray,
-};
-
-const statelessKeyStore: KeyStoreService = {
-  setPassword: noopAsync,
-  getPassword: undef,
-  deletePassword: async () => false,
-  findPassword: undef,
-  findCredentials: emptyArray,
-  keys: emptyArray,
-};
-
-const statelessSettings: SettingService = { set: noopAsync, get: undef };
-
-const statelessPreferenceStorage: PreferenceStorage = {
-  writeValue: async () => false,
-  onDidChangeFileContent: () => Disposable.NULL,
-  read: failRead,
-  dispose: noop,
-};
-
-const statelessWatcher: FileSystemWatcherService & FileSystemWatcherServer = {
-  setClient: noop,
-  dispose: noop,
-  watchFileChanges: async () => 0,
-  unwatchFileChanges: noopAsync,
-};
-
-const disabledHttpEndpoint = { configure: noop };
-
-/**
- * Shared developer-ide pods serve multiple authenticated users from one stateless
- * Node.js process. All real workspace files, git, search, terminals, and LSP traffic
- * go through Kabiro's per-user authenticated `/__kabiro/...` proxy to each user's
- * Substrate Actor. Neutralize every backend service that touches pod disk, `/home/node`,
- * `settings.json`, `recentworkspace.json`, pod env vars, or process-global memory.
- */
+/** Neutralize every backend service that touches shared pod disk, env vars, or global state. */
 export default new ContainerModule((_bind, _unbind, _isBound, rebind) => {
-  rebind(FileSystemWatcherService).toConstantValue(statelessWatcher);
-  rebind(FileSystemWatcherServer).toConstantValue(statelessWatcher);
-  rebind(DiskFileSystemProvider).toConstantValue(
-    statelessDiskFs as unknown as DiskFileSystemProvider,
-  );
-  rebind(FileSystemProvider).toService(DiskFileSystemProvider);
-  rebind(FileSystemProviderServer).toConstantValue(
-    statelessRemoteFs as unknown as FileSystemProviderServer,
-  );
-  rebind(RemoteFileSystemServer).toService(FileSystemProviderServer);
-  rebind(NodeFileUploadService).toConstantValue(
-    disabledHttpEndpoint as unknown as NodeFileUploadService,
-  );
-  rebind(FileDownloadEndpoint).toConstantValue(
-    disabledHttpEndpoint as unknown as FileDownloadEndpoint,
-  );
-  rebind(DefaultWorkspaceServer).toConstantValue(
-    statelessWorkspace as unknown as DefaultWorkspaceServer,
-  );
-  rebind(WorkspaceServer).toService(DefaultWorkspaceServer);
-  rebind(FileSearchService).toConstantValue(statelessFileSearch);
-  rebind(SearchInWorkspaceServer).toDynamicValue(createStatelessSearchServer);
-  rebind(PreferenceStorageFactory).toFactory(() => () => statelessPreferenceStorage);
-  rebind(EnvVariablesServer).toConstantValue(statelessEnv);
-  rebind(KeyStoreService).toConstantValue(statelessKeyStore);
-  rebind(SettingService).toConstantValue(statelessSettings);
+  const watcher = stub({ setClient: noop, dispose: noop, watchFileChanges: async () => 0 });
+  const endpoint = stub({ configure: noop });
+  const prefStorage = stub({
+    writeValue: async () => false,
+    onDidChangeFileContent: () => Disposable.NULL,
+    read: failRead,
+    dispose: noop,
+  });
+  const ro = FileSystemProviderCapabilities.Readonly;
+  const bindings: ReadonlyArray<readonly [unknown, unknown]> = [
+    [FileSystemWatcherService, watcher],
+    [FileSystemWatcherServer, watcher],
+    [
+      DiskFileSystemProvider,
+      stub(
+        {
+          capabilities: ro,
+          onDidChangeCapabilities: emptyEvent,
+          onDidChangeFile: emptyEvent,
+          onFileWatchError: emptyEvent,
+          watch: () => Disposable.NULL,
+          dispose: noop,
+        },
+        fsFallback,
+      ),
+    ],
+    [
+      FileSystemProviderServer,
+      stub(
+        {
+          setClient: noop,
+          dispose: noop,
+          getCapabilities: async () => ro,
+          getReadOnlyMessage: noopAsync,
+          close: noopAsync,
+          watch: noopAsync,
+          unwatch: noopAsync,
+        },
+        fsFallback,
+      ),
+    ],
+    [NodeFileUploadService, endpoint],
+    [FileDownloadEndpoint, endpoint],
+    [DefaultWorkspaceServer, stub({ getRecentWorkspaces: empty })],
+    [FileSearchService, stub({ find: empty })],
+    [
+      EnvVariablesServer,
+      stub({
+        getExecPath: async () => "",
+        getVariables: empty,
+        getConfigDirUri: async () => "file:///.theia",
+        getHomeDirUri: async () => "file:///",
+        getDrives: empty,
+      }),
+    ],
+    [
+      KeyStoreService,
+      stub({ deletePassword: async () => false, findCredentials: empty, keys: empty }),
+    ],
+    [SettingService, stub()],
+  ];
+  for (const [id, val] of bindings) rebind(id as never).toConstantValue(val as never);
+  for (const [alias, target] of [
+    [FileSystemProvider, DiskFileSystemProvider],
+    [RemoteFileSystemServer, FileSystemProviderServer],
+    [WorkspaceServer, DefaultWorkspaceServer],
+  ] as const)
+    rebind(alias as never).toService(target as never);
+  rebind(PreferenceStorageFactory).toFactory(() => () => prefStorage);
+  rebind(SearchInWorkspaceServer).toDynamicValue(() => {
+    let client: SearchInWorkspaceClient | undefined;
+    let nextID = 0;
+    return stub({
+      setClient: (c: SearchInWorkspaceClient | undefined) => {
+        client = c;
+      },
+      search: async () => {
+        const id = ++nextID;
+        client?.onDone(id);
+        return id;
+      },
+      dispose: () => {
+        client = undefined;
+      },
+    }) as SearchInWorkspaceServer;
+  });
 });

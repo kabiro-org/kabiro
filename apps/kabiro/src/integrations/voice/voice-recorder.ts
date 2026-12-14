@@ -1,53 +1,113 @@
-import { t, translateErrorCode } from "../../app/i18n/client";
+import { createEffect, createSignal, onSettled } from "solid-js";
+import { resolvedLocale, t, translateErrorCode } from "../../app/i18n/client";
 import {
+  canStreamPcmAudio,
   type PcmStreamCaptureHandle,
+  prefersReducedMotion,
   startPcmStreamCapture,
   tryIgnore,
 } from "./voice-audio-worklet";
-import {
-  DEFAULT_MAX_BYTES,
-  DEFAULT_MAX_SECONDS,
-  disableStreamingForSession,
-  micAccessErrorMessage,
-  prefersReducedMotion,
-  resolveBrowserSpeechLanguage,
-  resolveSpeechRecognition,
-  type SpeechRecognitionLike,
-  STREAM_COMMIT_FALLBACK_MS,
-  STREAM_HANDSHAKE_TIMEOUT_MS,
-  selectAudioMimeType,
-  speechErrorMessage,
-  type VoiceAudioLevels,
-  type VoicePhase,
-  type VoiceServerStatus,
-} from "./voice-capabilities";
 
-export interface VoiceRecorderCallbacks {
-  getPhase: () => VoicePhase;
-  getServerStatus: () => VoiceServerStatus | undefined;
-  canUseServerSTT: () => boolean;
-  getContextHint: () => string | undefined;
-  onPhase: (phase: VoicePhase) => void;
-  onElapsed: (seconds: number) => void;
-  onLevels: (levels: VoiceAudioLevels) => void;
-  onInterim: (text: string) => void;
-  onTranscript: (text: string) => void;
-  onError: (message: string) => void;
-  onClearNotice: () => void;
-}
+type SpeechRec = {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult:
+    | ((e: {
+        resultIndex: number;
+        results: {
+          length: number;
+          [i: number]:
+            | { isFinal: boolean; [j: number]: { transcript: string } | undefined }
+            | undefined;
+        };
+      }) => void)
+    | null;
+  onerror: ((e: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+  abort?(): void;
+};
+type VoiceServerStatus = {
+  available: boolean;
+  streaming: boolean;
+  mode: "cluster" | "external" | "none";
+  maxBytes: number;
+  maxSeconds: number;
+};
 
-export interface VoiceRecorderController {
-  startStreaming: () => Promise<void>;
-  startServerBatch: () => Promise<void>;
-  startBrowserSpeech: () => void;
-  finish: () => void;
-  cancel: () => void;
-  cleanup: () => void;
-}
+type VoicePhase = "idle" | "connecting" | "recording" | "transcribing";
+type VoiceAudioLevels = readonly [number, number, number, number];
 
+const VOICE_CLAIM_EVENT = "kabiro:voice-claim";
+const DEFAULT_VOICE_LEVELS: VoiceAudioLevels = [0.25, 0.45, 0.35, 0.25];
+const DEFAULT_MAX_SECONDS = 180;
+const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
 const AUDIO_CONSTRAINTS: MediaStreamConstraints = {
   audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
 };
+const OFFLINE_STATUS: VoiceServerStatus = {
+  available: false,
+  streaming: false,
+  mode: "none",
+  maxBytes: DEFAULT_MAX_BYTES,
+  maxSeconds: DEFAULT_MAX_SECONDS,
+};
+const SPEECH_ERR: Readonly<Record<string, string>> = {
+  "not-allowed": "voice.errPermissionDenied",
+  "service-not-allowed": "voice.errPermissionDenied",
+  "audio-capture": "voice.errNoMicrophone",
+  "no-speech": "voice.errNoSpeech",
+  network: "voice.errBrowserUnavailable",
+};
+const MIC_ERR: Readonly<Record<string, string>> = {
+  NotAllowedError: "voice.errPermissionDenied",
+  NotFoundError: "voice.errNoMicrophone",
+};
+
+let cachedStatus: Promise<VoiceServerStatus> | undefined;
+let streamingDisabledForSession = false;
+
+function fetchVoiceServerStatus(): Promise<VoiceServerStatus> {
+  if (typeof window === "undefined") return Promise.resolve(OFFLINE_STATUS);
+  cachedStatus ??= fetch("/api/voice/status", { credentials: "same-origin", cache: "no-store" })
+    .then(async (res) => {
+      if (!res.ok) throw new Error("Voice status unavailable");
+      const d = (await res.json()) as Partial<VoiceServerStatus>;
+      return {
+        available: Boolean(d.available),
+        streaming: Boolean(d.streaming),
+        mode: d.mode === "cluster" || d.mode === "external" ? d.mode : ("none" as const),
+        maxBytes: typeof d.maxBytes === "number" ? d.maxBytes : DEFAULT_MAX_BYTES,
+        maxSeconds: typeof d.maxSeconds === "number" ? d.maxSeconds : DEFAULT_MAX_SECONDS,
+      };
+    })
+    .catch(() => {
+      cachedStatus = undefined;
+      return OFFLINE_STATUS;
+    });
+  return cachedStatus;
+}
+
+function resolveSpeechRecognition(): (new () => SpeechRec) | undefined {
+  if (typeof window === "undefined") return undefined;
+  const win = window as unknown as {
+    SpeechRecognition?: new () => SpeechRec;
+    webkitSpeechRecognition?: new () => SpeechRec;
+  };
+  return win.SpeechRecognition ?? win.webkitSpeechRecognition;
+}
+
+export const formatVoiceDuration = (seconds: number): string =>
+  `${Math.floor(seconds / 60)}:${seconds % 60 < 10 ? "0" : ""}${seconds % 60}`;
+
+const selectAudioMimeType = (): string =>
+  typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function"
+    ? "audio/webm"
+    : (["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"].find((c) =>
+        MediaRecorder.isTypeSupported(c),
+      ) ?? "");
 
 function startElapsedTicker(
   intervalMs: number,
@@ -63,594 +123,533 @@ function startElapsedTicker(
   return () => clearInterval(id);
 }
 
-function parseStreamMessage(data: unknown): Record<string, unknown> | undefined {
+function parseJsonObject(data: unknown): Record<string, unknown> | undefined {
   if (typeof data !== "string") return undefined;
   try {
     const parsed: unknown = JSON.parse(data);
     return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : undefined;
   } catch {
-    // Ignore malformed WebSocket frames from the transcription server.
     return undefined;
   }
 }
 
-function buildStreamWebSocketURL(contextHint: string | undefined): string {
-  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const wsURL = new URL(`${proto}//${window.location.host}/api/voice/stream`);
-  if (contextHint) wsURL.searchParams.set("prompt", contextHint);
-  return wsURL.toString();
-}
+export function useVoiceDictation(opts: {
+  disabled: () => boolean | undefined;
+  contextHint: () => string | undefined;
+  onTranscript: (text: string) => void;
+  onInterim?: (text: string) => void;
+  onStateChange?: (active: boolean) => void;
+}) {
+  const [serverStatus, setServerStatus] = createSignal<VoiceServerStatus | undefined>(undefined);
+  const [caps, setCaps] = createSignal({ speech: false, recorder: false, streaming: false });
+  const [phase, setPhase] = createSignal<VoicePhase>("idle");
+  const [elapsed, setElapsed] = createSignal(0);
+  const [levels, setLevels] = createSignal<VoiceAudioLevels>(DEFAULT_VOICE_LEVELS);
+  const [localInterim, setLocalInterim] = createSignal("");
+  const [notice, setNotice] = createSignal("");
 
-interface StreamSessionHost {
-  readonly callbacks: VoiceRecorderCallbacks;
-  isCancelled: () => boolean;
-  onPhase: (phase: VoicePhase) => void;
-  onFallbackToBatch: () => void;
-  onStopAudio: () => void;
-}
+  const instanceID = crypto.randomUUID();
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  let mediaRecorder: MediaRecorder | undefined;
+  let mediaStream: MediaStream | undefined;
+  let audioContext: AudioContext | undefined;
+  let rafID: number | undefined;
+  let stopElapsed: (() => void) | undefined;
+  let recognition: SpeechRec | undefined;
+  let chunks: Blob[] = [];
+  let cancelled = false;
+  let speechFinalBuffer = "";
+  let ws: WebSocket | undefined;
+  let pcmCapture: PcmStreamCaptureHandle | undefined;
+  let streamTimer: ReturnType<typeof setTimeout> | undefined;
+  let streamReady = false;
+  let streamCommitting = false;
+  let emittedAnyFinal = false;
+  const interimByItem = new Map<string, string>();
 
-type StreamTimerSlot = "handshake" | "commit";
+  const useStreaming = () =>
+    Boolean(serverStatus()?.streaming && caps().streaming && !streamingDisabledForSession);
+  const useServerSTT = () => Boolean(serverStatus()?.available && caps().recorder);
+  const supported = () => useStreaming() || useServerSTT() || caps().speech;
+  const triggerTitle = () =>
+    t(
+      useStreaming()
+        ? "voice.titleStream"
+        : useServerSTT()
+          ? "voice.titleCluster"
+          : "voice.titleBrowser",
+    );
 
-class LiveVoiceStreamSession {
-  private socket: WebSocket | undefined;
-  private pcmCapture: PcmStreamCaptureHandle | undefined;
-  private readonly timers: Partial<Record<StreamTimerSlot, ReturnType<typeof setTimeout>>> = {};
-  private stopElapsed: (() => void) | undefined;
-  private ready = false;
-  private committing = false;
-  private emittedAnyFinal = false;
-  private readonly interimByItem = new Map<string, string>();
-  private readonly reducedMotion = prefersReducedMotion();
+  const emitInterim = (text: string) => {
+    setLocalInterim(text);
+    opts.onInterim?.(text);
+  };
+  const showError = (message: string) => {
+    setNotice(message);
+    if (noticeTimer) clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => {
+      setNotice("");
+      noticeTimer = undefined;
+    }, 5_000);
+  };
 
-  constructor(
-    private readonly stream: MediaStream,
-    private readonly host: StreamSessionHost,
-  ) {}
+  function closeStream(sendCancel: boolean) {
+    if (streamTimer) clearTimeout(streamTimer);
+    streamTimer = undefined;
+    pcmCapture?.stop();
+    pcmCapture = undefined;
+    const active = ws;
+    ws = undefined;
+    streamReady = false;
+    streamCommitting = false;
+    if (!active) return;
+    if (sendCancel && active.readyState === WebSocket.OPEN)
+      tryIgnore(() => active.send(JSON.stringify({ type: "cancel" })));
+    tryIgnore(() => active.close(1000, "closed"));
+  }
 
-  open(contextHint: string | undefined): boolean {
-    let ws: WebSocket;
-    try {
-      ws = new WebSocket(buildStreamWebSocketURL(contextHint));
-    } catch {
-      // WebSocket construction failed; fall back to batch recording.
-      this.triggerBatchFallback();
-      return false;
-    }
+  function stopTimersAndAudio() {
+    stopElapsed?.();
+    stopElapsed = undefined;
+    if (rafID !== undefined) cancelAnimationFrame(rafID);
+    rafID = undefined;
+    for (const tr of mediaStream?.getTracks() ?? []) tr.stop();
+    mediaStream = undefined;
+    if (audioContext) void audioContext.close().catch(() => {});
+    audioContext = undefined;
+  }
 
-    ws.binaryType = "arraybuffer";
-    this.socket = ws;
-    this.setTimer("handshake", STREAM_HANDSHAKE_TIMEOUT_MS, () => {
-      if (this.socket === ws && !this.ready) this.triggerBatchFallback();
-    });
+  function resetToIdle(errorMessage?: string) {
+    closeStream(false);
+    stopTimersAndAudio();
+    interimByItem.clear();
+    emitInterim("");
+    setPhase("idle");
+    if (errorMessage && !cancelled) showError(errorMessage);
+  }
 
-    ws.onmessage = (event) => this.handleSocketMessage(ws, event);
-    ws.onerror = () => {
-      if (this.socket === ws && !this.ready && !this.host.isCancelled()) {
-        this.triggerBatchFallback();
+  function fallbackToBatch() {
+    streamingDisabledForSession = true;
+    closeStream(false);
+    interimByItem.clear();
+    emitInterim("");
+    stopElapsed?.();
+    stopElapsed = undefined;
+    if (mediaStream && useServerSTT() && !cancelled) {
+      try {
+        beginMediaRecorder(mediaStream);
+        return;
+      } catch {
+        /* fall through to clean error reporting */
       }
-    };
-    ws.onclose = () => this.handleSocketClose(ws);
-    return true;
+    }
+    resetToIdle(t("voice.errServiceUnreachable"));
   }
 
-  commit(): void {
-    this.committing = true;
-    this.stopPcm();
-    this.stopElapsed?.();
-    this.stopElapsed = undefined;
-    this.host.onStopAudio();
-    const ws = this.socket;
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
-      this.finishIdle();
-      return;
-    }
-    this.host.onPhase("transcribing");
+  function commitStream() {
+    streamCommitting = true;
+    pcmCapture?.stop();
+    pcmCapture = undefined;
+    stopTimersAndAudio();
+    const active = ws;
+    const finishEmpty = () => resetToIdle(emittedAnyFinal ? undefined : t("voice.errNoSpeech"));
+    if (!active || active.readyState !== WebSocket.OPEN) return finishEmpty();
+    setPhase("transcribing");
     try {
-      ws.send(JSON.stringify({ type: "commit" }));
+      active.send(JSON.stringify({ type: "commit" }));
     } catch {
-      // If commit cannot be transmitted, finalize immediately with any transcript received.
-      this.finishIdle();
-      return;
+      return finishEmpty();
     }
-    this.setTimer("commit", STREAM_COMMIT_FALLBACK_MS, () => {
-      if (this.socket === ws) this.finishIdle();
-    });
+    if (streamTimer) clearTimeout(streamTimer);
+    streamTimer = setTimeout(() => {
+      if (ws === active) finishEmpty();
+    }, 16_000);
   }
 
-  close(sendCancel: boolean): void {
-    this.clearTimers();
-    this.stopPcm();
-    const ws = this.socket;
-    this.socket = undefined;
-    this.ready = false;
-    this.committing = false;
-    if (!ws) return;
-    if (sendCancel && ws.readyState === WebSocket.OPEN) {
-      tryIgnore(() => ws.send(JSON.stringify({ type: "cancel" })));
-    }
-    tryIgnore(() => ws.close(1000, "closed"));
-  }
-
-  private setTimer(slot: StreamTimerSlot, ms: number, fn: () => void): void {
-    this.clearTimer(slot);
-    this.timers[slot] = setTimeout(fn, ms);
-  }
-
-  private clearTimer(slot: StreamTimerSlot): void {
-    if (this.timers[slot] !== undefined) {
-      clearTimeout(this.timers[slot]);
-      delete this.timers[slot];
-    }
-  }
-
-  private clearTimers(): void {
-    this.clearTimer("handshake");
-    this.clearTimer("commit");
-    this.stopElapsed?.();
-    this.stopElapsed = undefined;
-  }
-
-  private stopPcm(): void {
-    this.pcmCapture?.stop();
-    this.pcmCapture = undefined;
-  }
-
-  private clearInterim(): void {
-    this.interimByItem.clear();
-    this.host.callbacks.onInterim("");
-  }
-
-  private resetToIdle(errorMessage?: string): void {
-    this.close(false);
-    this.host.onStopAudio();
-    this.clearInterim();
-    this.host.onPhase("idle");
-    if (errorMessage && !this.host.isCancelled()) {
-      this.host.callbacks.onError(errorMessage);
-    }
-  }
-
-  private finishIdle(hadFinal = this.emittedAnyFinal): void {
-    this.resetToIdle(hadFinal ? undefined : t("voice.errNoSpeech"));
-  }
-
-  private triggerBatchFallback(): void {
-    disableStreamingForSession();
-    this.close(false);
-    this.clearInterim();
-    this.host.onFallbackToBatch();
-  }
-
-  private handleSocketMessage(ws: WebSocket, event: MessageEvent): void {
-    if (this.socket !== ws) return;
-    const msg = parseStreamMessage(event.data);
-    if (!msg) return;
-    switch (msg["type"]) {
-      case "ready":
-        this.handleReady(ws);
-        break;
-      case "delta":
-      case "final":
-        this.handleTranscriptChunk(msg, msg["type"] === "final");
-        break;
-      case "done":
-        this.finishIdle();
-        break;
-      case "error":
-        this.handleErrorEvent(msg);
-        break;
-      default:
-        break;
-    }
-  }
-
-  private handleSocketClose(ws: WebSocket): void {
-    if (this.socket !== ws) return;
-    const wasReady = this.ready;
-    const wasCommitting = this.committing;
-    const hadFinal = this.emittedAnyFinal;
-    const wasCancelled = this.host.isCancelled();
-    this.socket = undefined;
-    if (!wasCancelled && !wasReady) {
-      this.triggerBatchFallback();
-      return;
-    }
-    const err = wasCancelled
-      ? undefined
-      : wasCommitting
-        ? hadFinal
-          ? undefined
-          : t("voice.errNoSpeech")
-        : t("voice.errStreamDisconnected");
-    this.resetToIdle(err);
-  }
-
-  private handleReady(ws: WebSocket): void {
-    this.clearTimer("handshake");
-    if (this.host.isCancelled()) {
-      this.close(true);
-      this.host.onStopAudio();
-      this.host.onPhase("idle");
-      return;
-    }
-    this.ready = true;
-    void startPcmStreamCapture(this.stream, {
+  function handleStreamReady(active: WebSocket, stream: MediaStream) {
+    if (streamTimer) clearTimeout(streamTimer);
+    streamTimer = undefined;
+    if (cancelled) return resetToIdle();
+    streamReady = true;
+    const reduced = prefersReducedMotion();
+    void startPcmStreamCapture(stream, {
       onChunk: (pcm16) => {
         if (
-          this.socket === ws &&
-          ws.readyState === WebSocket.OPEN &&
-          !this.committing &&
-          !this.host.isCancelled()
-        ) {
-          ws.send(pcm16);
-        }
+          ws === active &&
+          active.readyState === WebSocket.OPEN &&
+          !streamCommitting &&
+          !cancelled
+        )
+          active.send(pcm16);
       },
-      onLevels: (nextLevels) => {
-        if (!this.reducedMotion && this.host.callbacks.getPhase() === "recording") {
-          this.host.callbacks.onLevels(nextLevels);
-        }
+      onLevels: (next) => {
+        if (!reduced && phase() === "recording") setLevels(next);
       },
     })
       .then((handle) => {
-        if (this.socket !== ws || this.host.isCancelled() || this.committing) {
-          handle.stop();
-          return;
-        }
-        this.pcmCapture = handle;
-        const maxSeconds = this.host.callbacks.getServerStatus()?.maxSeconds ?? DEFAULT_MAX_SECONDS;
-        this.stopElapsed = startElapsedTicker(250, this.host.callbacks.onElapsed, {
-          maxSeconds,
-          onReached: () => this.commit(),
+        if (ws !== active || cancelled || streamCommitting) return handle.stop();
+        pcmCapture = handle;
+        stopElapsed = startElapsedTicker(250, setElapsed, {
+          maxSeconds: serverStatus()?.maxSeconds ?? DEFAULT_MAX_SECONDS,
+          onReached: commitStream,
         });
-        this.host.onPhase("recording");
+        setPhase("recording");
       })
       .catch(() => {
-        if (this.socket === ws) this.triggerBatchFallback();
+        if (ws === active) fallbackToBatch();
       });
   }
 
-  private handleTranscriptChunk(msg: Record<string, unknown>, isFinal: boolean): void {
-    if (this.host.isCancelled()) return;
+  function applyStreamTranscript(msg: Record<string, unknown>, isFinal: boolean) {
+    if (cancelled) return;
     const itemId = typeof msg["itemId"] === "string" && msg["itemId"] ? msg["itemId"] : "default";
     const raw = typeof msg["text"] === "string" ? msg["text"] : "";
     if (isFinal) {
-      this.interimByItem.delete(itemId);
+      interimByItem.delete(itemId);
       const text = raw.trim();
       if (text) {
-        this.emittedAnyFinal = true;
-        this.host.callbacks.onTranscript(text);
+        emittedAnyFinal = true;
+        opts.onTranscript(text);
       }
-    } else {
-      if (!raw) return;
-      this.interimByItem.set(itemId, `${this.interimByItem.get(itemId) ?? ""}${raw}`);
+    } else if (raw) {
+      interimByItem.set(itemId, `${interimByItem.get(itemId) ?? ""}${raw}`);
     }
-    this.host.callbacks.onInterim([...this.interimByItem.values()].join(" ").trim());
+    emitInterim([...interimByItem.values()].join(" ").trim());
   }
 
-  private handleErrorEvent(msg: Record<string, unknown>): void {
+  function handleStreamError(msg: Record<string, unknown>) {
     const code = typeof msg["code"] === "string" ? msg["code"] : undefined;
     const message = typeof msg["message"] === "string" ? msg["message"] : undefined;
-    if (!this.ready && code !== "voice.stream_busy") {
-      this.triggerBatchFallback();
-      return;
-    }
-    this.resetToIdle(translateErrorCode(code, message || t("voice.errStreamDisconnected")));
-  }
-}
-
-class VoiceRecorder implements VoiceRecorderController {
-  private mediaRecorder: MediaRecorder | undefined;
-  private mediaStream: MediaStream | undefined;
-  private audioContext: AudioContext | undefined;
-  private streamSession: LiveVoiceStreamSession | undefined;
-  private rafID: number | undefined;
-  private stopElapsed: (() => void) | undefined;
-  private recognition: SpeechRecognitionLike | undefined;
-  private chunks: Blob[] = [];
-  private cancelled = false;
-  private speechFinalBuffer = "";
-
-  constructor(private readonly callbacks: VoiceRecorderCallbacks) {}
-
-  private resetStartState(): void {
-    this.cancelled = false;
-    this.callbacks.onClearNotice();
-    this.callbacks.onElapsed(0);
+    if (!streamReady && code !== "voice.stream_busy") return fallbackToBatch();
+    resetToIdle(translateErrorCode(code, message || t("voice.errStreamDisconnected")));
   }
 
-  private async requestMicrophone(): Promise<MediaStream | undefined> {
+  function handleStreamMessage(active: WebSocket, stream: MediaStream, event: MessageEvent) {
+    if (ws !== active) return;
+    const msg = parseJsonObject(event.data);
+    if (!msg) return;
+    const kind = msg["type"];
+    if (kind === "ready") return handleStreamReady(active, stream);
+    if (kind === "done") return resetToIdle(emittedAnyFinal ? undefined : t("voice.errNoSpeech"));
+    if (kind === "error") return handleStreamError(msg);
+    if (kind === "delta" || kind === "final") applyStreamTranscript(msg, kind === "final");
+  }
+
+  async function requestMicrophone(): Promise<MediaStream | undefined> {
     try {
       const stream = await navigator.mediaDevices.getUserMedia(AUDIO_CONSTRAINTS);
-      if (this.cancelled) {
-        for (const track of stream.getTracks()) track.stop();
-        this.callbacks.onPhase("idle");
-        return undefined;
-      }
-      return stream;
+      if (!cancelled) return stream;
+      for (const tr of stream.getTracks()) tr.stop();
+      setPhase("idle");
+      return undefined;
     } catch (cause) {
-      this.stopTimersAndAudio();
-      this.callbacks.onPhase("idle");
-      this.callbacks.onError(micAccessErrorMessage(cause));
+      const name = cause instanceof Error ? cause.name : "";
+      resetToIdle(t((MIC_ERR[name] ?? "voice.errMicAccess") as "voice.errMicAccess"));
       return undefined;
     }
   }
 
-  async startStreaming(): Promise<void> {
-    this.resetStartState();
-    this.callbacks.onInterim("");
-    const stream = await this.requestMicrophone();
-    if (!stream) return;
+  async function uploadForTranscription(blob: Blob) {
+    if (blob.size > (serverStatus()?.maxBytes ?? DEFAULT_MAX_BYTES)) {
+      setPhase("idle");
+      return showError(t("voice.errClipTooLarge"));
+    }
+    setPhase("transcribing");
+    try {
+      const form = new FormData();
+      const ext = blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm";
+      form.append("file", blob, `dictation.${ext}`);
+      const hint = opts.contextHint();
+      if (hint) form.append("prompt", hint);
+      const res = await fetch("/api/voice/transcribe", {
+        method: "POST",
+        credentials: "same-origin",
+        body: form,
+      });
+      const payload = (await res.json().catch(() => null)) as {
+        text?: string;
+        error?: string;
+        code?: string;
+      } | null;
+      if (!res.ok)
+        return showError(
+          translateErrorCode(payload?.code, payload?.error || t("voice.errCouldNotTranscribe")),
+        );
+      const text = payload?.text?.trim() ?? "";
+      if (text) opts.onTranscript(text);
+      else showError(t("voice.errNoSpeech"));
+    } catch {
+      showError(t("voice.errServiceUnreachable"));
+    } finally {
+      setPhase("idle");
+    }
+  }
 
-    this.mediaStream = stream;
-    this.callbacks.onPhase("connecting");
-    const session = new LiveVoiceStreamSession(stream, {
-      callbacks: this.callbacks,
-      isCancelled: () => this.cancelled,
-      onPhase: (next) => {
-        if (next === "idle") this.streamSession = undefined;
-        this.callbacks.onPhase(next);
-      },
-      onFallbackToBatch: () => this.handleStreamFallback(),
-      onStopAudio: () => this.stopTimersAndAudio(),
+  function beginMediaRecorder(stream: MediaStream) {
+    chunks = [];
+    mediaStream = stream;
+    const mimeType = selectAudioMimeType();
+    const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+    mediaRecorder = rec;
+    rec.ondataavailable = (e) => {
+      if (e.data.size > 0) chunks.push(e.data);
+    };
+    rec.onstop = () => {
+      stopTimersAndAudio();
+      const recorded = chunks;
+      chunks = [];
+      mediaRecorder = undefined;
+      if (cancelled || recorded.length === 0) return setPhase("idle");
+      void uploadForTranscription(
+        new Blob(recorded, { type: rec.mimeType || mimeType || "audio/webm" }),
+      );
+    };
+    if (!prefersReducedMotion() && typeof AudioContext !== "undefined") {
+      tryIgnore(() => {
+        const ctx = new AudioContext();
+        audioContext = ctx;
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 64;
+        ctx.createMediaStreamSource(stream).connect(analyser);
+        const bins = new Uint8Array(analyser.frequencyBinCount);
+        const tick = () => {
+          if (phase() !== "recording") return;
+          analyser.getByteFrequencyData(bins);
+          const s = (idx: number) => Math.max(0.2, Math.min(1, (bins[idx] ?? 0) / 180));
+          setLevels([s(2), s(5), s(9), s(13)]);
+          rafID = requestAnimationFrame(tick);
+        };
+        rafID = requestAnimationFrame(tick);
+      });
+    }
+    stopElapsed = startElapsedTicker(250, setElapsed, {
+      maxSeconds: serverStatus()?.maxSeconds ?? DEFAULT_MAX_SECONDS,
+      onReached: finish,
     });
-    this.streamSession = session.open(this.callbacks.getContextHint()) ? session : undefined;
+    setPhase("recording");
+    rec.start(250);
   }
 
-  async startServerBatch(): Promise<void> {
-    this.resetStartState();
-    this.chunks = [];
-    const stream = await this.requestMicrophone();
-    if (stream) this.beginMediaRecorderWithStream(stream);
+  const resetStart = () => {
+    cancelled = false;
+    setNotice("");
+    setElapsed(0);
+  };
+
+  async function startStreaming() {
+    resetStart();
+    emitInterim("");
+    emittedAnyFinal = false;
+    interimByItem.clear();
+    const stream = await requestMicrophone();
+    if (!stream) return;
+    mediaStream = stream;
+    setPhase("connecting");
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const url = new URL(`${proto}//${window.location.host}/api/voice/stream`);
+    const hint = opts.contextHint();
+    if (hint) url.searchParams.set("prompt", hint);
+    let active: WebSocket;
+    try {
+      active = new WebSocket(url.toString());
+    } catch {
+      return fallbackToBatch();
+    }
+    active.binaryType = "arraybuffer";
+    ws = active;
+    streamReady = false;
+    streamCommitting = false;
+    streamTimer = setTimeout(() => {
+      if (ws === active && !streamReady) fallbackToBatch();
+    }, 10_000);
+    active.onmessage = (ev) => handleStreamMessage(active, stream, ev);
+    active.onerror = () => {
+      if (ws === active && !streamReady && !cancelled) fallbackToBatch();
+    };
+    active.onclose = () => {
+      if (ws !== active) return;
+      const wasReady = streamReady;
+      const wasCommitting = streamCommitting;
+      ws = undefined;
+      if (!cancelled && !wasReady) return fallbackToBatch();
+      resetToIdle(
+        cancelled
+          ? undefined
+          : wasCommitting
+            ? emittedAnyFinal
+              ? undefined
+              : t("voice.errNoSpeech")
+            : t("voice.errStreamDisconnected"),
+      );
+    };
   }
 
-  startBrowserSpeech(): void {
+  function startBrowserSpeech() {
     const Ctor = resolveSpeechRecognition();
     if (!Ctor) return;
-    this.resetStartState();
-    this.speechFinalBuffer = "";
-    this.callbacks.onInterim("");
-
+    resetStart();
+    speechFinalBuffer = "";
+    emitInterim("");
     const instance = new Ctor();
     instance.continuous = true;
     instance.interimResults = true;
-    instance.lang = resolveBrowserSpeechLanguage();
+    instance.lang =
+      resolvedLocale() === "de"
+        ? "de-DE"
+        : (typeof navigator !== "undefined" && navigator.language) || "en-US";
     instance.onresult = (event) => {
-      if (this.cancelled) return;
+      if (cancelled) return;
       let interim = "";
       for (let i = event.resultIndex; i < event.results.length; i += 1) {
         const res = event.results[i];
         const piece = res?.[0]?.transcript ?? "";
         if (!piece) continue;
-        if (res?.isFinal) {
-          this.speechFinalBuffer = this.speechFinalBuffer
-            ? `${this.speechFinalBuffer} ${piece.trim()}`
+        if (res?.isFinal)
+          speechFinalBuffer = speechFinalBuffer
+            ? `${speechFinalBuffer} ${piece.trim()}`
             : piece.trim();
-        } else {
-          interim += piece;
-        }
+        else interim += piece;
       }
-      this.callbacks.onInterim([this.speechFinalBuffer, interim.trim()].filter(Boolean).join(" "));
+      emitInterim([speechFinalBuffer, interim.trim()].filter(Boolean).join(" "));
     };
     const endSpeech = (errorCode?: string) => {
-      this.stopTimersAndAudio();
-      this.recognition = undefined;
-      const committed = this.speechFinalBuffer.trim();
-      this.speechFinalBuffer = "";
-      this.callbacks.onInterim("");
-      this.callbacks.onPhase("idle");
-      if (this.cancelled) return;
-      if (errorCode !== undefined) this.callbacks.onError(speechErrorMessage(errorCode));
-      else if (committed) this.callbacks.onTranscript(committed);
+      recognition = undefined;
+      const committed = speechFinalBuffer.trim();
+      speechFinalBuffer = "";
+      resetToIdle(
+        errorCode !== undefined
+          ? t(
+              (SPEECH_ERR[errorCode] ??
+                "voice.errStoppedUnexpectedly") as "voice.errStoppedUnexpectedly",
+            )
+          : undefined,
+      );
+      if (!cancelled && errorCode === undefined && committed) opts.onTranscript(committed);
     };
-    instance.onerror = (event) => endSpeech(event?.error ?? "");
+    instance.onerror = (e) => endSpeech(e?.error ?? "");
     instance.onend = () => endSpeech();
-
-    this.stopElapsed = startElapsedTicker(500, this.callbacks.onElapsed);
-    this.recognition = instance;
-    this.callbacks.onPhase("recording");
+    stopElapsed = startElapsedTicker(500, setElapsed);
+    recognition = instance;
+    setPhase("recording");
     try {
       instance.start();
     } catch {
-      // SpeechRecognition.start may throw if another recognition is active or unsupported.
-      this.stopTimersAndAudio();
-      this.recognition = undefined;
-      this.callbacks.onPhase("idle");
-      this.callbacks.onError(t("voice.errCouldNotStart"));
+      recognition = undefined;
+      resetToIdle(t("voice.errCouldNotStart"));
     }
   }
 
-  finish(): void {
-    if (this.callbacks.getPhase() !== "recording") return;
-    this.cancelled = false;
-    if (this.streamSession) {
-      this.streamSession.commit();
-      return;
-    }
-    if (this.mediaRecorder && this.mediaRecorder.state !== "inactive") {
-      this.mediaRecorder.stop();
-    } else if (this.recognition) {
-      this.recognition.stop();
-    }
+  function finish() {
+    if (phase() !== "recording") return;
+    cancelled = false;
+    if (ws) return commitStream();
+    if (mediaRecorder && mediaRecorder.state !== "inactive") mediaRecorder.stop();
+    else recognition?.stop();
   }
 
-  cancel(): void {
-    const phase = this.callbacks.getPhase();
-    if (phase !== "recording" && phase !== "connecting") return;
-    this.cancelled = true;
-    this.speechFinalBuffer = "";
-    this.callbacks.onInterim("");
-    if (this.streamSession || phase === "connecting") {
-      this.streamSession?.close(true);
-      this.streamSession = undefined;
-      this.stopTimersAndAudio();
-      this.callbacks.onPhase("idle");
-      return;
-    }
-    if (this.mediaRecorder && this.mediaRecorder.state !== "inactive") {
-      this.mediaRecorder.stop();
-    } else if (this.recognition) {
-      this.recognition.abort?.();
-      this.recognition.stop();
-      this.stopTimersAndAudio();
-      this.recognition = undefined;
-      this.callbacks.onPhase("idle");
-    }
-  }
-
-  cleanup(): void {
-    this.cancelled = true;
-    this.callbacks.onInterim("");
-    this.streamSession?.close(true);
-    this.streamSession = undefined;
-    this.stopTimersAndAudio();
+  function teardownAll() {
+    cancelled = true;
+    emitInterim("");
+    closeStream(true);
+    stopTimersAndAudio();
     tryIgnore(() => {
-      if (this.mediaRecorder && this.mediaRecorder.state !== "inactive") this.mediaRecorder.stop();
+      if (mediaRecorder && mediaRecorder.state !== "inactive") mediaRecorder.stop();
     });
-    this.mediaRecorder = undefined;
+    mediaRecorder = undefined;
     tryIgnore(() => {
-      this.recognition?.abort?.();
-      this.recognition?.stop();
+      recognition?.abort?.();
+      recognition?.stop();
     });
-    this.recognition = undefined;
+    recognition = undefined;
   }
 
-  private stopTimersAndAudio(): void {
-    this.stopElapsed?.();
-    this.stopElapsed = undefined;
-    if (this.rafID !== undefined) {
-      cancelAnimationFrame(this.rafID);
-      this.rafID = undefined;
-    }
-    if (this.mediaStream) {
-      for (const track of this.mediaStream.getTracks()) track.stop();
-      this.mediaStream = undefined;
-    }
-    if (this.audioContext) {
-      void this.audioContext.close().catch(() => {
-        // AudioContext may already be closed during teardown.
+  function cancel() {
+    const p = phase();
+    if (p !== "recording" && p !== "connecting") return;
+    cancelled = true;
+    speechFinalBuffer = "";
+    emitInterim("");
+    if (mediaRecorder && mediaRecorder.state !== "inactive") return mediaRecorder.stop();
+    teardownAll();
+    setPhase("idle");
+  }
+
+  function start() {
+    if (opts.disabled() || phase() !== "idle" || !supported()) return;
+    if (typeof window !== "undefined")
+      window.dispatchEvent(new CustomEvent(VOICE_CLAIM_EVENT, { detail: instanceID }));
+    if (useStreaming()) void startStreaming();
+    else if (useServerSTT()) {
+      resetStart();
+      chunks = [];
+      void requestMicrophone().then((stream) => {
+        if (stream) beginMediaRecorder(stream);
       });
-      this.audioContext = undefined;
-    }
+    } else startBrowserSpeech();
   }
 
-  private startAudioLevelMeter(stream: MediaStream): void {
-    if (prefersReducedMotion() || typeof AudioContext === "undefined") return;
-    tryIgnore(() => {
-      const ctx = new AudioContext();
-      this.audioContext = ctx;
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 64;
-      source.connect(analyser);
-      const bins = new Uint8Array(analyser.frequencyBinCount);
-      const tick = () => {
-        if (this.callbacks.getPhase() !== "recording") return;
-        analyser.getByteFrequencyData(bins);
-        const sample = (idx: number) => Math.max(0.2, Math.min(1, (bins[idx] ?? 0) / 180));
-        this.callbacks.onLevels([sample(2), sample(5), sample(9), sample(13)]);
-        this.rafID = requestAnimationFrame(tick);
+  onSettled(() => {
+    let active = true;
+    setCaps({
+      speech: Boolean(resolveSpeechRecognition()),
+      recorder:
+        typeof window !== "undefined" &&
+        typeof MediaRecorder !== "undefined" &&
+        Boolean(navigator.mediaDevices?.getUserMedia),
+      streaming: canStreamPcmAudio(),
+    });
+    void fetchVoiceServerStatus().then((s) => {
+      if (active) setServerStatus(s);
+    });
+    return () => {
+      active = false;
+      if (noticeTimer) clearTimeout(noticeTimer);
+      teardownAll();
+    };
+  });
+
+  createEffect(
+    () => phase() === "recording" || phase() === "connecting",
+    (active) => {
+      if (!active || typeof window === "undefined") return;
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key !== "Escape") return;
+        e.preventDefault();
+        e.stopPropagation();
+        cancel();
       };
-      this.rafID = requestAnimationFrame(tick);
-    });
-  }
+      const onClaim = (e: Event) => {
+        if ((e as CustomEvent<string>).detail !== instanceID) cancel();
+      };
+      window.addEventListener("keydown", onKeyDown, true);
+      window.addEventListener(VOICE_CLAIM_EVENT, onClaim);
+      return () => {
+        window.removeEventListener("keydown", onKeyDown, true);
+        window.removeEventListener(VOICE_CLAIM_EVENT, onClaim);
+      };
+    },
+  );
+  createEffect(
+    () => phase() !== "idle",
+    (active) => opts.onStateChange?.(active),
+  );
 
-  private beginMediaRecorderWithStream(stream: MediaStream): void {
-    this.chunks = [];
-    this.mediaStream = stream;
-    const mimeType = selectAudioMimeType();
-    const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-    this.mediaRecorder = recorder;
-
-    recorder.ondataavailable = (event) => {
-      if (event.data.size > 0) this.chunks.push(event.data);
-    };
-    recorder.onstop = () => {
-      this.stopTimersAndAudio();
-      const recorded = this.chunks;
-      this.chunks = [];
-      this.mediaRecorder = undefined;
-      if (this.cancelled || recorded.length === 0) {
-        this.callbacks.onPhase("idle");
-        return;
-      }
-      const blob = new Blob(recorded, { type: recorder.mimeType || mimeType || "audio/webm" });
-      void this.uploadForTranscription(blob);
-    };
-
-    this.startAudioLevelMeter(stream);
-    const maxSeconds = this.callbacks.getServerStatus()?.maxSeconds ?? DEFAULT_MAX_SECONDS;
-    this.stopElapsed = startElapsedTicker(250, this.callbacks.onElapsed, {
-      maxSeconds,
-      onReached: () => this.finish(),
-    });
-    this.callbacks.onPhase("recording");
-    recorder.start(250);
-  }
-
-  private handleStreamFallback(): void {
-    this.streamSession = undefined;
-    this.stopElapsed?.();
-    this.stopElapsed = undefined;
-    const retainedStream = this.mediaStream;
-    if (retainedStream && this.callbacks.canUseServerSTT() && !this.cancelled) {
-      try {
-        this.beginMediaRecorderWithStream(retainedStream);
-        return;
-      } catch {
-        // Fall through to clean error reporting if MediaRecorder also fails.
-      }
-    }
-    this.stopTimersAndAudio();
-    this.callbacks.onPhase("idle");
-    if (!this.cancelled) this.callbacks.onError(t("voice.errServiceUnreachable"));
-  }
-
-  private async uploadForTranscription(blob: Blob): Promise<void> {
-    const maxBytes = this.callbacks.getServerStatus()?.maxBytes ?? DEFAULT_MAX_BYTES;
-    if (blob.size > maxBytes) {
-      this.callbacks.onPhase("idle");
-      this.callbacks.onError(t("voice.errClipTooLarge"));
-      return;
-    }
-    this.callbacks.onPhase("transcribing");
-    try {
-      const form = new FormData();
-      const extension = blob.type.includes("mp4")
-        ? "m4a"
-        : blob.type.includes("ogg")
-          ? "ogg"
-          : "webm";
-      form.append("file", blob, `dictation.${extension}`);
-      const contextHint = this.callbacks.getContextHint();
-      if (contextHint) form.append("prompt", contextHint);
-      const response = await fetch("/api/voice/transcribe", {
-        method: "POST",
-        credentials: "same-origin",
-        body: form,
-      });
-      const payload = (await response.json().catch(() => null)) as {
-        text?: string;
-        error?: string;
-        code?: string;
-      } | null;
-      if (!response.ok) {
-        this.callbacks.onError(
-          translateErrorCode(payload?.code, payload?.error || t("voice.errCouldNotTranscribe")),
-        );
-        return;
-      }
-      const text = payload?.text?.trim() ?? "";
-      if (text) this.callbacks.onTranscript(text);
-      else this.callbacks.onError(t("voice.errNoSpeech"));
-    } catch {
-      // Network error while uploading audio for batch transcription.
-      this.callbacks.onError(t("voice.errServiceUnreachable"));
-    } finally {
-      this.callbacks.onPhase("idle");
-    }
-  }
-}
-
-export function createVoiceRecorder(callbacks: VoiceRecorderCallbacks): VoiceRecorderController {
-  return new VoiceRecorder(callbacks);
+  return {
+    phase,
+    elapsed,
+    levels,
+    localInterim,
+    notice,
+    supported,
+    triggerTitle,
+    start,
+    finish,
+    cancel,
+    toggle() {
+      const p = phase();
+      if (p === "idle") start();
+      else if (p === "recording") finish();
+      else if (p === "connecting") cancel();
+    },
+  };
 }

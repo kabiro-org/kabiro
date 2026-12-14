@@ -6,11 +6,23 @@ import (
 	"errors"
 	"path"
 	"regexp"
+	"runtime"
+	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
+)
+
+const (
+	maxSearchVisited      = 10_000
+	maxSearchScannedBytes = 32 << 20
+	maxSearchLineBytes    = 8192
+	maxSearchWorkers      = 8
+	searchBatchSize       = 64
 )
 
 type Search struct {
@@ -40,6 +52,15 @@ type SearchResult struct {
 	Truncated bool         `json:"truncated"`
 }
 
+type searchOutcome struct {
+	bytes     int
+	matches   []SearchMatch
+	truncated bool
+	tooLarge  bool
+	skipped   bool
+	err       error
+}
+
 func globMatches(pattern, name string) bool {
 	if !strings.Contains(pattern, "/") {
 		matched, _ := path.Match(pattern, path.Base(name))
@@ -47,20 +68,19 @@ func globMatches(pattern, name string) bool {
 	}
 	patterns, names := strings.Split(pattern, "/"), strings.Split(name, "/")
 	memo := make(map[[2]int]bool)
-	seen := make(map[[2]int]bool)
 	var match func(int, int) bool
 	match = func(p, n int) bool {
 		key := [2]int{p, n}
-		if seen[key] {
-			return memo[key]
+		if cached, ok := memo[key]; ok {
+			return cached
 		}
-		seen[key] = true
-		result := false
-		if p == len(patterns) {
+		var result bool
+		switch {
+		case p == len(patterns):
 			result = n == len(names)
-		} else if patterns[p] == "**" {
+		case patterns[p] == "**":
 			result = match(p+1, n) || (n < len(names) && match(p, n+1))
-		} else if n < len(names) {
+		case n < len(names):
 			matched, _ := path.Match(patterns[p], names[n])
 			result = matched && match(p+1, n+1)
 		}
@@ -83,10 +103,111 @@ func wordRune(value rune) bool {
 	return unicode.IsLetter(value) || unicode.IsDigit(value) || value == '_'
 }
 
-func wholeWord(line string, start, end int) bool {
-	previous, _ := utf8.DecodeLastRuneInString(line[:start])
-	next, _ := utf8.DecodeRuneInString(line[end:])
+func wholeWordBytes(line []byte, start, end int) bool {
+	previous, _ := utf8.DecodeLastRune(line[:start])
+	next, _ := utf8.DecodeRune(line[end:])
 	return (start == 0 || !wordRune(previous)) && (end == len(line) || !wordRune(next))
+}
+
+func hasOverlongLine(content []byte) bool {
+	rest := content
+	for {
+		nl := bytes.IndexByte(rest, '\n')
+		if nl < 0 {
+			return len(rest) > maxSearchLineBytes
+		}
+		if nl > maxSearchLineBytes {
+			return true
+		}
+		rest = rest[nl+1:]
+	}
+}
+
+func scanSearchContent(content, needle []byte, needleRunes int, matcher *regexp.Regexp, wholeWord bool, maxMatches int) ([]SearchMatch, bool) {
+	if len(content) == 0 || bytes.IndexByte(content, 0) >= 0 {
+		return nil, false
+	}
+	if matcher == nil && len(content) <= maxSearchLineBytes && !bytes.Contains(content, needle) {
+		return nil, false
+	}
+	if !utf8.Valid(content) {
+		return nil, false
+	}
+	if matcher == nil && !bytes.Contains(content, needle) {
+		return nil, hasOverlongLine(content)
+	}
+	var found []SearchMatch
+	truncated := false
+	rest := content
+	for row := 0; ; row++ {
+		nl := bytes.IndexByte(rest, '\n')
+		var line []byte
+		if nl >= 0 {
+			line = rest[:nl]
+			rest = rest[nl+1:]
+		} else {
+			line = rest
+		}
+		if len(line) > maxSearchLineBytes {
+			truncated = true
+		} else if len(line) > 0 {
+			var lineText string
+			recordMatch := func(start, end, length int) bool {
+				if wholeWord && !wholeWordBytes(line, start, end) {
+					return false
+				}
+				if lineText == "" {
+					lineText = string(line)
+				}
+				found = append(found, SearchMatch{
+					Line: row + 1, Character: utf8.RuneCount(line[:start]) + 1,
+					Length: length, LineText: lineText,
+				})
+				return len(found) >= maxMatches
+			}
+			if matcher == nil {
+				for pos := 0; pos <= len(line)-len(needle); {
+					idx := bytes.Index(line[pos:], needle)
+					if idx < 0 {
+						break
+					}
+					start, end := pos+idx, pos+idx+len(needle)
+					pos = end
+					if recordMatch(start, end, needleRunes) {
+						return found, true
+					}
+				}
+			} else {
+				for _, span := range matcher.FindAllIndex(line, -1) {
+					if span[0] != span[1] && recordMatch(span[0], span[1], utf8.RuneCount(line[span[0]:span[1]])) {
+						return found, true
+					}
+				}
+			}
+		}
+		if nl < 0 {
+			break
+		}
+	}
+	return found, truncated
+}
+
+func (source *Source) scanSearchFile(ctx context.Context, name string, needle []byte, needleRunes int, matcher *regexp.Regexp, wholeWord bool, maxMatches int) searchOutcome {
+	if err := ctx.Err(); err != nil {
+		return searchOutcome{err: err}
+	}
+	content, err := source.readRaw(name)
+	if errors.Is(err, ErrTooLarge) {
+		return searchOutcome{tooLarge: true}
+	}
+	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) || errors.Is(err, ErrPath) {
+		return searchOutcome{skipped: true}
+	}
+	if err != nil {
+		return searchOutcome{err: err}
+	}
+	matches, truncated := scanSearchContent(content, needle, needleRunes, matcher, wholeWord, maxMatches)
+	return searchOutcome{bytes: len(content), matches: matches, truncated: truncated}
 }
 
 func (source *Source) Search(ctx context.Context, input Search) (SearchResult, error) {
@@ -102,28 +223,42 @@ func (source *Source) Search(ctx context.Context, input Search) (SearchResult, e
 			return result, ErrPath
 		}
 	}
-	query := input.Query
-	if !input.Regex {
-		query = regexp.QuoteMeta(query)
-	}
-	if !input.MatchCase {
-		query = "(?i)" + query
-	}
-	matcher, err := regexp.Compile(query)
-	if err != nil {
-		return result, ErrPath
+	var (
+		needle      []byte
+		needleRunes int
+		matcher     *regexp.Regexp
+	)
+	if !input.Regex && input.MatchCase {
+		needle = []byte(input.Query)
+		needleRunes = utf8.RuneCount(needle)
+	} else {
+		query := input.Query
+		if !input.Regex {
+			query = regexp.QuoteMeta(query)
+		}
+		if !input.MatchCase {
+			query = "(?i)" + query
+		}
+		var err error
+		matcher, err = regexp.Compile(query)
+		if err != nil {
+			return result, ErrPath
+		}
 	}
 	limit := input.MaxResults
 	if limit <= 0 || limit > 500 {
 		limit = 500
 	}
-	var visited, scanned, matches int
+	var (
+		visited    int
+		candidates []string
+	)
 	var visit func(string, int) error
 	visit = func(directory string, depth int) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if visited >= 10_000 || scanned >= 32<<20 || matches >= limit || depth > 64 {
+		if visited >= maxSearchVisited || depth > 64 {
 			result.Truncated = true
 			return nil
 		}
@@ -131,11 +266,12 @@ func (source *Source) Search(ctx context.Context, input Search) (SearchResult, e
 		if err != nil {
 			return err
 		}
+		sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 		for _, entry := range entries {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if visited >= 10_000 || scanned >= 32<<20 || matches >= limit {
+			if visited >= maxSearchVisited {
 				result.Truncated = true
 				return nil
 			}
@@ -153,51 +289,88 @@ func (source *Source) Search(ctx context.Context, input Search) (SearchResult, e
 			if len(input.Include) > 0 && !matchesAny(input.Include, name) {
 				continue
 			}
-			file, err := source.Read(name)
-			if errors.Is(err, ErrTooLarge) {
+			if entry.Size > MaxFileBytes {
 				result.Truncated = true
 				continue
 			}
-			if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) || errors.Is(err, ErrPath) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			scanned += len(file.Content)
-			if bytes.ContainsRune(file.Content, 0) || !utf8.Valid(file.Content) {
-				continue
-			}
-			found := SearchFile{Path: name, Matches: make([]SearchMatch, 0)}
-			for row, line := range strings.Split(string(file.Content), "\n") {
-				if len(line) > 8192 {
-					result.Truncated = true
-					continue
-				}
-				for _, span := range matcher.FindAllStringIndex(line, -1) {
-					if span[0] == span[1] || (input.WholeWord && !wholeWord(line, span[0], span[1])) {
-						continue
-					}
-					found.Matches = append(found.Matches, SearchMatch{
-						Line: row + 1, Character: utf8.RuneCountInString(line[:span[0]]) + 1,
-						Length: utf8.RuneCountInString(line[span[0]:span[1]]), LineText: line,
-					})
-					matches++
-					if matches >= limit {
-						result.Truncated = true
-						break
-					}
-				}
-				if matches >= limit {
-					break
-				}
-			}
-			if len(found.Matches) > 0 {
-				result.Results = append(result.Results, found)
-			}
+			candidates = append(candidates, name)
 		}
 		return nil
 	}
-	err = visit("", 0)
-	return result, err
+	if err := visit("", 0); err != nil {
+		return result, err
+	}
+	sort.Strings(candidates)
+	workers := min(maxSearchWorkers, max(runtime.GOMAXPROCS(0), 1))
+	var scanned, matches int
+	for start := 0; start < len(candidates); start += searchBatchSize {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
+		if scanned >= maxSearchScannedBytes || matches >= limit {
+			result.Truncated = true
+			break
+		}
+		batch := candidates[start:min(len(candidates), start+searchBatchSize)]
+		outcomes := make([]searchOutcome, len(batch))
+		remainingLimit := limit - matches
+		if len(batch) == 1 || workers == 1 {
+			for i, name := range batch {
+				outcomes[i] = source.scanSearchFile(ctx, name, needle, needleRunes, matcher, input.WholeWord, remainingLimit)
+			}
+		} else {
+			var next atomic.Int64
+			var wg sync.WaitGroup
+			poolSize := min(workers, len(batch))
+			wg.Add(poolSize)
+			for range poolSize {
+				go func() {
+					defer wg.Done()
+					for {
+						idx := int(next.Add(1) - 1)
+						if idx >= len(batch) {
+							return
+						}
+						outcomes[idx] = source.scanSearchFile(ctx, batch[idx], needle, needleRunes, matcher, input.WholeWord, remainingLimit)
+					}
+				}()
+			}
+			wg.Wait()
+		}
+		for i, outcome := range outcomes {
+			if outcome.err != nil {
+				return result, outcome.err
+			}
+			if outcome.skipped {
+				continue
+			}
+			if outcome.tooLarge {
+				result.Truncated = true
+				continue
+			}
+			if scanned >= maxSearchScannedBytes || matches >= limit {
+				result.Truncated = true
+				return result, nil
+			}
+			scanned += outcome.bytes
+			if outcome.truncated {
+				result.Truncated = true
+			}
+			if len(outcome.matches) == 0 {
+				continue
+			}
+			remaining := limit - matches
+			found := outcome.matches
+			if len(found) >= remaining {
+				found = found[:remaining]
+				result.Truncated = true
+			}
+			result.Results = append(result.Results, SearchFile{Path: batch[i], Matches: found})
+			matches += len(found)
+			if matches >= limit {
+				return result, nil
+			}
+		}
+	}
+	return result, nil
 }

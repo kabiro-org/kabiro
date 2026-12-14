@@ -1,7 +1,9 @@
 import type { Accessor, SourceAccessor } from "solid-js";
 import { createContext, createMemo, createSignal, flush, useContext } from "solid-js";
 import type { InterviewQuestion, StudioFocus } from "#domain/conversation";
-import type { Change } from "../../coding/change/contracts";
+import type { Change, Ticket } from "../../coding/change/contracts";
+import type { RuntimeAttempt } from "../../coding/runtime/contracts";
+import { deriveWorkspaceID } from "../../coding/workspace/client";
 import type { InboxItem } from "../../planning/inbox/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
 import type { createProjectPlanning } from "../../planning/projects/planning";
@@ -37,6 +39,37 @@ export interface DesktopContextDependencies {
   readonly presentation: ReturnType<typeof createAssistantPresentation>;
   readonly controllers: DesktopControllers;
   readonly commands: DesktopCommands;
+}
+
+const TERMINAL_CHANGE_STATES = new Set(["cancelled", "cancelling", "delivering", "delivered"]);
+
+export async function resolveLocalConnectContext(input: {
+  projectID: string | undefined;
+  userID: string;
+  canDevelop: boolean;
+  ticket?: Pick<Ticket, "id" | "title"> | undefined;
+  change?: Pick<Change, "id" | "state"> | undefined;
+  attempts: readonly Pick<RuntimeAttempt, "changeId" | "workspaceId">[];
+}) {
+  const hasLiveChange = Boolean(
+    input.change && input.canDevelop && !TERMINAL_CHANGE_STATES.has(input.change.state),
+  );
+  const attemptWorkspaceID = input.change
+    ? input.attempts.find((attempt) => attempt.changeId === input.change?.id)?.workspaceId
+    : undefined;
+  const workspaceID =
+    hasLiveChange && input.change
+      ? (attemptWorkspaceID ?? (await deriveWorkspaceID("ticket", input.change.id)))
+      : input.canDevelop && input.projectID
+        ? await deriveWorkspaceID("personal", `${input.projectID}:${input.userID}`)
+        : undefined;
+  return {
+    projectID: input.projectID,
+    ticketID: input.ticket?.id,
+    ticketTitle: input.ticket?.title,
+    changeID: hasLiveChange ? input.change?.id : undefined,
+    workspaceID,
+  };
 }
 
 export const isRunningProjectChange = (change: Change, projectID: string | undefined): boolean =>

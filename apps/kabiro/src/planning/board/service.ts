@@ -20,7 +20,6 @@ import type { createDatabase } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
   epic,
-  type KnowledgeRevisionRecord,
   knowledgePage,
   project,
   projectMembership,
@@ -31,7 +30,6 @@ import { createPlanningTicketIn } from "#db/ticket-authoring";
 import { canPlanTicket } from "#domain/ticket";
 import type { createAccessController } from "../../platform/access/api";
 import { requireActiveAccountIn } from "../../platform/access/authority";
-import { type BlobRef, readJsonBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import {
   assignTicketEpicInput,
@@ -71,7 +69,6 @@ import {
   mapDependency,
   mapEpic,
   mapKnowledgeOutline,
-  mapKnowledgeRevision,
   mapMembership,
   mapProject,
   mapTicket,
@@ -176,29 +173,36 @@ export function createPlanningService(
       const isManager = access
         ? await access.isSystemManager(uid)
         : (await requireActiveAccountIn(database.client, uid)).systemManager;
-      return database.db.transaction(async (tx) => {
-        const memberships = (
-          await tx
-            .select(membershipFields)
-            .from(projectMembership)
-            .where(eq(projectMembership.userId, uid))
-        ).map(mapMembership);
-        if (!isManager && !memberships.length)
-          return { projects: [] as PlanningProject[], memberships };
-        const rows = await tx
+      const { db } = database;
+      const [membershipRows, projectRows] = await Promise.all([
+        db
+          .select(membershipFields)
+          .from(projectMembership)
+          .where(eq(projectMembership.userId, uid)),
+        db
           .select(projectFields)
           .from(project)
           .where(
             isManager
               ? undefined
-              : inArray(
-                  project.id,
-                  memberships.map((r) => r.projectId),
+              : exists(
+                  db
+                    .select({ one: sql`1` })
+                    .from(projectMembership)
+                    .where(
+                      and(
+                        eq(projectMembership.projectId, project.id),
+                        eq(projectMembership.userId, uid),
+                      ),
+                    ),
                 ),
           )
-          .orderBy(desc(project.createdAt));
-        return { projects: rows.map(mapProject), memberships };
-      });
+          .orderBy(desc(project.createdAt)),
+      ]);
+      return {
+        projects: projectRows.map(mapProject),
+        memberships: membershipRows.map(mapMembership),
+      };
     },
 
     getProjectBoard(
@@ -340,7 +344,7 @@ export function createPlanningService(
       });
       const pageRow = await withProjectRead(userID, parsed.projectId, async (db) => {
         const [row] = await db
-          .select({ ...knowledgeOutlineFields, revisions: knowledgePage.revisions })
+          .select({ ...knowledgeOutlineFields, currentBody: knowledgePage.currentBody })
           .from(knowledgePage)
           .where(
             and(
@@ -353,16 +357,20 @@ export function createPlanningService(
         return row ?? null;
       });
       if (!pageRow) return null;
-      const { revisions, ...outlineRow } = pageRow;
+      const { currentBody, ...outlineRow } = pageRow;
       const outline = mapKnowledgeOutline(outlineRow);
       if (!pageRow.currentRevisionId) return outline;
-      const decoded = await readJsonBlob<KnowledgeRevisionRecord[]>(
-        revisions as BlobRef | KnowledgeRevisionRecord[],
-      );
-      const rev = (Array.isArray(decoded) ? decoded : []).find(
-        (e) => e.id === pageRow.currentRevisionId,
-      );
-      return rev ? { ...outline, currentRevision: mapKnowledgeRevision(pageRow.id, rev) } : outline;
+      return {
+        ...outline,
+        currentRevision: {
+          id: pageRow.currentRevisionId,
+          pageId: pageRow.id,
+          ordinal: pageRow.version,
+          title: pageRow.title,
+          body: currentBody,
+          createdAt: pageRow.updatedAt.getTime(),
+        },
+      };
     },
 
     async setProjectBackground(

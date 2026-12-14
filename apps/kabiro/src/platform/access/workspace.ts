@@ -67,7 +67,7 @@ export async function hasActiveCodingTurnIn(
     .where(
       and(
         eq(agentTurn.changeId, changeID),
-        inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
+        inArray(agentTurn.state, ["pending", "dispatching", "running"]),
       ),
     )
     .limit(1);

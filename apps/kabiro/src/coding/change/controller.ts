@@ -81,6 +81,7 @@ export function createChangeController(
     repositoryURL: string,
     branchName: string,
     baseSha: string,
+    defaultBranch?: { name: string; headSha: string },
   ) {
     const repository = forgeRepositoryFromURL(repositoryURL);
     // Forgejo accepts protection for a branch that does not exist yet.
@@ -90,8 +91,25 @@ export function createChangeController(
     } catch {
       throw new ForgeAmbiguousWriteError("Change branch protection is not confirmed");
     }
-    const existingBranch = await forge.getBranch(repository, branchName);
-    if (!existingBranch) {
+    if (defaultBranch) {
+      if (defaultBranch.headSha !== baseSha) {
+        const existingBranch = await forge.getBranch(repository, branchName);
+        if (!existingBranch) {
+          throw new ForgeConflictError(
+            "Project default branch moved before Change branch creation",
+          );
+        }
+      }
+    } else {
+      const existingBranch = await forge.getBranch(repository, branchName);
+      if (existingBranch) {
+        if (existingBranch.headSha !== baseSha) {
+          throw new ForgeConflictError(
+            `Branch ${branchName} exists at ${existingBranch.headSha}, expected ${baseSha}`,
+          );
+        }
+        return;
+      }
       const currentDefault = await forge.getDefaultBranch(repository);
       if (currentDefault.headSha !== baseSha) {
         throw new ForgeConflictError("Project default branch moved before Change branch creation");
@@ -111,7 +129,10 @@ export function createChangeController(
     );
   }
 
-  async function ensureChangeBranch(changeID: string): Promise<boolean> {
+  async function ensureChangeBranch(
+    changeID: string,
+    defaultBranch?: { name: string; headSha: string },
+  ): Promise<boolean> {
     if (closed || running.has(changeID)) return false;
     clearBranchRetry(changeID, false);
     running.add(changeID);
@@ -131,7 +152,13 @@ export function createChangeController(
         clearBranchRetry(changeID, true);
         return false;
       }
-      await ensureProtectedBranch(changeID, row.repositoryURL, row.branchName, row.baseSha);
+      await ensureProtectedBranch(
+        changeID,
+        row.repositoryURL,
+        row.branchName,
+        row.baseSha,
+        defaultBranch,
+      );
       const [activated] = await database.db
         .update(changeTable)
         .set({ state: "active", version: query`${changeTable.version} + 1` })
@@ -195,12 +222,18 @@ export function createChangeController(
       }
     },
     async start(ticketID: string, userID: string, implementation: ImplementationAdmission) {
-      const changeID = await commissionChangeIn(database, ticketID, userID, implementation, {
-        forge,
-        forgeOrigins,
-        forgeOwner: KABIRO_FORGEJO_OWNER,
-      });
-      await ensureChangeBranch(changeID);
+      const { changeID, defaultBranch } = await commissionChangeIn(
+        database,
+        ticketID,
+        userID,
+        implementation,
+        {
+          forge,
+          forgeOrigins,
+          forgeOwner: KABIRO_FORGEJO_OWNER,
+        },
+      );
+      await ensureChangeBranch(changeID, defaultBranch);
       const change = await this.get(changeID);
       if (change?.state === "active") await onReady?.(changeID);
       return change;

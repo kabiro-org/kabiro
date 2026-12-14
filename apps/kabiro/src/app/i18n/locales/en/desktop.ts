@@ -65,11 +65,6 @@ export const desktopEn = {
   signOutFailed: "Could not sign out.",
 
   // Wallpaper picker popover
-  backgroundSharedWith: "Shared with everyone in {{ project }}.",
-  backgroundManagersOnly: "Only project managers can change it.",
-  showFewerBackgrounds: "Show fewer backgrounds",
-  showAllBackgrounds: "Show all {{ count }} backgrounds",
-  savingProjectBackground: "Saving project background…",
   backgroundSaveFailed: "Background for {{ project }} could not be saved. {{ reason }}",
   tryAgain: "Try again.",
 
@@ -339,7 +334,6 @@ export const desktopEn = {
   startImplementation: "Start build",
   sendMessage: "Send message",
   connectModelBeforeImplement: "Connect an AI model in Settings before starting a build",
-  stopUnresolvedTurn: "Stop active turn",
   stopCoding: "Stop build",
   stopResponse: "Stop response",
   modelConnectionRequired: "Connect an AI model before starting a build.",
@@ -620,8 +614,6 @@ export const desktopEn = {
     "Your message was saved, but the Project Agent could not finish its response.",
   errSavedAgentStopped:
     "Your message was saved. The Project Agent was stopped before completing its response.",
-  errSavedAgentUncertain:
-    "Your message was saved. The response outcome is unconfirmed; no request was replayed.",
   errSavedAgentWorking:
     "Your message was saved. The Project Agent is still working; no request was replayed.",
   errSavedAgentUnconfirmed:
@@ -674,16 +666,9 @@ export const desktopEn = {
   agentEmptyCommitted: "Review the submitted changes, or describe a tweak.",
 
   // Guided Studio & Personal Coding
-  spendingBlockedPersonal: "Personal monthly spending cap reached ({{ used }} / {{ cap }}).",
-  spendingBlockedProjectMember:
-    "Your monthly spending cap in this Project is reached ({{ used }} / {{ cap }}).",
   spendingBlockedProject: "This Project's monthly spending cap is reached.",
   spendingBlockedInstallation:
     "Installation monthly spending cap is reached. Contact a System Manager.",
-  spendingWarningPersonal:
-    "Approaching your personal monthly spending cap ({{ used }} / {{ cap }}).",
-  spendingWarningProjectMember:
-    "Approaching your Project monthly spending cap ({{ used }} / {{ cap }}).",
   spendingWarningProject: "Approaching this Project's monthly spending cap.",
   spendingWarningInstallation: "Approaching the installation monthly spending cap.",
   spendingViewLimits: "Usage & limits",

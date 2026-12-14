@@ -89,22 +89,28 @@ export async function readTurnObservation(
   if (!row) return undefined;
   const authority = row.authority as AgentTurnAuthority;
   const loadedSkills = new Set(row.loadedSkillRevisionIds);
-  const skillId = sql<string>`${libraryItem.revisions}->0->>'id'`;
   const skills = authority.skillRevisionIds.length
     ? (
         await db
           .select({
-            id: skillId,
-            name: sql<string>`${libraryItem.revisions}->0->'content'->>'name'`,
-            revision: sql<number>`(${libraryItem.revisions}->0->>'revision')::int`,
-            digest: sql<string>`${libraryItem.revisions}->0->>'contentDigest'`,
+            id: libraryItem.currentRevisionId,
+            name: sql<string>`${libraryItem.currentContent}->>'name'`,
+            revision: libraryItem.latestRevision,
+            digest: libraryItem.currentContentDigest,
           })
           .from(libraryItem)
-          .where(and(eq(libraryItem.kind, "skill"), inArray(skillId, authority.skillRevisionIds)))
-          .orderBy(
-            sql`array_position(${sql.param(authority.skillRevisionIds)}::uuid[], (${skillId})::uuid)`,
+          .where(
+            and(
+              eq(libraryItem.kind, "skill"),
+              inArray(libraryItem.currentRevisionId, authority.skillRevisionIds),
+            ),
           )
-      ).map((skill) => ({ ...skill, loaded: loadedSkills.has(skill.id) }))
+          .orderBy(
+            sql`array_position(${sql.param(authority.skillRevisionIds)}::uuid[], ${libraryItem.currentRevisionId})`,
+          )
+      )
+        .filter((skill): skill is typeof skill & { id: string } => skill.id !== null)
+        .map((skill) => ({ ...skill, loaded: loadedSkills.has(skill.id) }))
     : [];
   return turnObservationInput.parse({
     id: row.id,

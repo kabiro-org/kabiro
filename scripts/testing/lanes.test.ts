@@ -283,14 +283,14 @@ test("lane classification, database/build requirements, sharding, workers, batch
   expect((filter as RegExp).test("ticket journey personal rich draft")).toBe(false);
 
   const noDbNames = (
-    "attachments-store conversation-persistence native-project-releases schema-baseline " +
+    "attachments-store conversation-persistence schema-baseline " +
     "native-project-entry server-function-knowledge " +
     "server-function-workspaces server-function-attachments server-function-writer-review " +
     "server-function-mcp-inputs server-function-setup server-function-skills server-function-settings " +
     "example-baseline server-function-example"
   ).split(" ");
   for (const n of noDbNames) expect(controllerNeedsDatabase(intPath(n)), n).toBe(false);
-  for (const n of "server-functions bootstrap project-setup project-registration-authority server-function-authority".split(
+  for (const n of "bootstrap project-setup project-registration-authority server-function-authority".split(
     " ",
   ))
     expect(controllerNeedsDatabase(intPath(n)), n).toBe(true);

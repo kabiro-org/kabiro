@@ -44,6 +44,7 @@ try {
   ];
   const controlReq = (method: string, request: Record<string, unknown>) =>
     `${JSON.stringify({
+      id: crypto.randomUUID(),
       endpoint: "api.ate-system.svc:443",
       serverName: "api.ate-system.svc",
       caFile: "/run/kabiro/substrate-control/ca.pem",
@@ -72,10 +73,12 @@ try {
       if (!getResult.ok) return;
       try {
         const parsed = JSON.parse(getResult.stdout) as {
+          result?: { metadata?: { uid?: string; version?: string | number } };
           metadata?: { uid?: string; version?: string | number };
         };
-        const uid = parsed.metadata?.uid;
-        const version = parsed.metadata?.version;
+        const actor = parsed.result ?? parsed;
+        const uid = actor.metadata?.uid;
+        const version = actor.metadata?.version;
         if (!uid || !version) return;
         const delResult = await kubectl(controlArgs, {
           allowFailure: true,

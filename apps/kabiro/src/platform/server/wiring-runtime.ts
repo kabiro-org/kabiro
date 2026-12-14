@@ -20,6 +20,7 @@ import { createModelRelay } from "../../agents/models/relay";
 import { createOpenBaoModelSecrets } from "../../agents/models/secrets";
 import { projectResearchTools } from "../../agents/orchestrator/research-service";
 import { createSkillController, createSkillService } from "../../agents/skills/controller";
+import { createAgentTurnAuthority } from "../../agents/turn-authority/api";
 import { createEnvironmentController } from "../../coding/environments/controller";
 import { createOpenBaoEnvironmentSecrets } from "../../coding/environments/openbao";
 import { createRuntimeEnvironmentByActorEndpoint } from "../../coding/environments/runtime";
@@ -275,18 +276,34 @@ export async function wireRuntime({
     runtimeSecret,
     runtimeHub,
   );
+  const recordedOpenCodeUsage = createRecordedOpenCodeUsage(database);
+  const relayUsageDrainInFlight = new Set<string>();
   const relayModel = createModelRelay(
     database,
     runtimeSecret,
     undefined,
-    (turnID, attemptID, sessionID) =>
-      createRecordedOpenCodeUsage(database).drain(
-        turnID,
-        createOpenCodeClient((request, path) =>
-          runtimeHub.request(attemptID, "agent", request, path),
-        ),
-        sessionID,
-      ),
+    async (turnID, attemptID, sessionID) => {
+      if (relayUsageDrainInFlight.has(turnID)) return;
+      relayUsageDrainInFlight.add(turnID);
+      void recordedOpenCodeUsage
+        .drain(
+          turnID,
+          createOpenCodeClient((request, path) =>
+            runtimeHub.request(attemptID, "agent", request, path),
+          ),
+          sessionID,
+        )
+        .catch((cause) => {
+          logFailure("Background OpenCode usage drain failed", cause, {
+            component: "model-relay",
+            turnId: turnID,
+            attemptId: attemptID,
+          });
+        })
+        .finally(() => {
+          relayUsageDrainInFlight.delete(turnID);
+        });
+    },
     modelConnections,
   );
 
@@ -328,7 +345,7 @@ export async function wireRuntime({
     buildBrowserController,
     createCandidateReviewController(database, forgeClient),
     visualReview,
-    createAttachmentTools(database, attachmentStore),
+    createAttachmentTools(database, createAgentTurnAuthority(database), attachmentStore),
     createVerificationTools(database, forgeClient),
   );
 
@@ -429,6 +446,7 @@ export async function wireRuntime({
           }
         : undefined;
     },
+    { forge: forgeClient },
   );
   const idleCompute = createIdleCompute(
     database,
@@ -482,7 +500,6 @@ export async function wireRuntime({
   }
 
   hooks.registerSessionInvalidation(async () => {
-    workspaceSources.invalidateAll();
     await Promise.allSettled([runtimeAccess.sweep(), developerIDEEdge.sweep(), sweepDesktopVnc()]);
   });
 
@@ -497,7 +514,6 @@ export async function wireRuntime({
       hooks.revokeVoiceUser(userID);
     },
     stopRuntime: async (attemptID) => {
-      workspaceSources.invalidateAttempt(attemptID);
       await cleanupAttemptDesktop(attemptID);
       return runtimeController.stop(attemptID);
     },

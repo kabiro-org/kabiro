@@ -6,17 +6,12 @@ import type {
   RenewExecution,
   readCurrentChange,
 } from "./controller-types";
-import {
-  type createOpenCodeClient,
-  type readOpenCodeWorkspace,
-  syncOpenCodeInputGuidance,
-} from "./opencode-adapter";
+import { type createOpenCodeClient, syncOpenCodeInputGuidance } from "./opencode-adapter";
 import { connectOpenCodeBrowser, connectOpenCodeSources } from "./opencode-helpers";
 
 export type AgentIntent = Awaited<ReturnType<AgentAdmission["intent"]>>;
 export type CurrentChange = Awaited<ReturnType<typeof readCurrentChange>>;
 export type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
-export type OpenCodeLocation = Awaited<ReturnType<typeof readOpenCodeWorkspace>>["location"];
 
 export function buildGoalInstructions(criteria: number) {
   if (!Number.isSafeInteger(criteria) || criteria < 1 || criteria > 100)
@@ -111,21 +106,26 @@ export function assertOpenCodeSessionMatches(
   }
 }
 
-export async function syncOpenCodeTurnGuidance(
+async function syncOpenCodeTurnGuidance(
   client: OpenCodeClient,
   intent: AgentIntent,
   isReview: boolean,
 ): Promise<void> {
-  await syncOpenCodeInputGuidance(client, intent);
-  if (isReview)
-    await client.session.instructions.entry.put({
-      sessionID: intent.sessionID,
-      key: "kabiro-review-policy",
-      value: intent.text,
-    });
+  await Promise.all([
+    syncOpenCodeInputGuidance(client, intent),
+    ...(isReview
+      ? [
+          client.session.instructions.entry.put({
+            sessionID: intent.sessionID,
+            key: "kabiro-review-policy",
+            value: intent.text,
+          }),
+        ]
+      : []),
+  ]);
 }
 
-export async function connectTurnBrowserAndSources(params: {
+async function connectTurnBrowserAndSources(params: {
   browser: AgentBrowser | undefined;
   client: OpenCodeClient;
   turnID: string;
@@ -135,7 +135,34 @@ export async function connectTurnBrowserAndSources(params: {
   const { browser, client, turnID, ownerToken, isReview } = params;
   const browserGrant = await browser?.prepare(turnID, ownerToken);
   if (!browserGrant) return;
-  await connectOpenCodeBrowser(client, browserGrant.runtimeEndpoint, browserGrant.runtimeBearer);
-  if (!isReview)
-    await connectOpenCodeSources(client, browserGrant.runtimeEndpoint, browserGrant.runtimeBearer);
+  await Promise.all([
+    connectOpenCodeBrowser(client, browserGrant.runtimeEndpoint, browserGrant.runtimeBearer),
+    ...(isReview
+      ? []
+      : [connectOpenCodeSources(client, browserGrant.runtimeEndpoint, browserGrant.runtimeBearer)]),
+  ]);
+}
+
+export async function prepareOpenCodeTurnSession(params: {
+  client: OpenCodeClient;
+  intent: AgentIntent;
+  browser: AgentBrowser | undefined;
+  turnID: string;
+  ownerToken: string;
+  isReview: boolean;
+  confirmSession: () => Promise<void>;
+  afterConfirm?: () => Promise<void>;
+}): Promise<void> {
+  await params.confirmSession();
+  await Promise.all([
+    syncOpenCodeTurnGuidance(params.client, params.intent, params.isReview),
+    connectTurnBrowserAndSources({
+      browser: params.browser,
+      client: params.client,
+      turnID: params.turnID,
+      ownerToken: params.ownerToken,
+      isReview: params.isReview,
+    }),
+    params.afterConfirm?.(),
+  ]);
 }

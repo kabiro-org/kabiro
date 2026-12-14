@@ -99,12 +99,15 @@ export const reviewFeedback = kabiroSchema.table(
     commitSha: text("commit_sha").notNull(),
     annotation: jsonb("annotation"),
     messages: jsonb("messages").$type<ReviewMessageRecord[]>().default([]).notNull(),
+    mentionedUserIds: uuid("mentioned_user_ids").array().default(sql`'{}'::uuid[]`).notNull(),
     mediaId: uuid("media_id"),
     resolvedBy: uuid("resolved_by"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
     index("review_feedback_change_idx").on(table.changeId, table.createdAt),
+    index("review_feedback_messages_gin_idx").using("gin", sql`${table.messages} jsonb_path_ops`),
+    index("review_feedback_mentioned_user_ids_idx").using("gin", table.mentionedUserIds),
     foreignKey({
       columns: [table.authorId],
       foreignColumns: [authUser.id],

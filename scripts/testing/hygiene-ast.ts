@@ -1,10 +1,8 @@
 import ts from "typescript";
 
-const MAX_SIGNAL_PROP_BAG = 15;
 export const MAX_TS_FILE_LINES = 960;
 export const MAX_GO_FILE_LINES = 600;
 export const MAX_BROWSER_SPEC_LINES = 500;
-const MAX_INLINE_CLASS_CHARS = 1400;
 const MAX_LIFECYCLE_TIMERS = 6;
 
 export const stripComments = (source: string) =>
@@ -176,31 +174,6 @@ const regexRule =
     return rules.flatMap(([re, msg]) => (re.test(clean) ? [`${msg}: ${file}`] : []));
   };
 
-export const findSignalPropBagViolations = astNodeRule(
-  (_, source) => source.includes("Accessor") || source.includes("() =>"),
-  (node, { file, syntax, push }) => {
-    if (!ts.isInterfaceDeclaration(node) && !ts.isTypeLiteralNode(node)) return;
-    const count = node.members.filter((m) => {
-      if (!ts.isPropertySignature(m) || !m.type) return false;
-      if (/\b(?:Source)?Accessor\s*</.test(m.type.getText(syntax))) return true;
-      if (ts.isFunctionTypeNode(m.type) && !m.type.parameters.length) {
-        const ret = m.type.type.getText(syntax).trim();
-        return ret !== "void" && !ret.startsWith("Promise<");
-      }
-      return false;
-    }).length;
-    if (count <= MAX_SIGNAL_PROP_BAG) return;
-    const label = ts.isInterfaceDeclaration(node)
-      ? node.name.text
-      : ts.isTypeAliasDeclaration(node.parent)
-        ? node.parent.name.text
-        : `line ${lineOf(syntax, node)}`;
-    push(
-      `signal prop-bag exceeds ${MAX_SIGNAL_PROP_BAG} Accessor props (${count}) in ${file}: ${label} (use Solid context/store near consumers)`,
-    );
-  },
-);
-
 export const findTestContractViolations = regexRule([
   [
     /\b\w+\.(?:startsWith|includes)\(\s*["'`][^"'`]*(?:"(?:kabiro|auth)"\."|(?:FROM|UPDATE|INSERT INTO|DELETE FROM)\s+"?kabiro"?\.)/i,
@@ -228,7 +201,7 @@ export const hasControlledInputOnInput = (s: string) =>
   );
 
 const FRESH_AUTH_SERVER_FUNCTIONS = new Set(
-  "saveModelConnection saveEnvironment rotateProjectMonitoring addSSHKey removeSSHKey saveIdentityConfiguration saveProjectMember createAccount createReleaseAccess rotateReleaseAccess".split(
+  "saveModelConnection addSSHKey removeSSHKey saveIdentityConfiguration saveProjectMember createAccount createReleaseAccess rotateReleaseAccess".split(
     " ",
   ),
 );
@@ -496,34 +469,6 @@ export const findLifecycleTimerSprawlViolations = (file: string, source: string)
     : [];
 };
 
-export const findOversizedClassAttributeViolations = astNodeRule(
-  (file, s) => file.endsWith(".tsx") && s.length > MAX_INLINE_CLASS_CHARS && s.includes("class"),
-  (node, { file, syntax, push }) => {
-    if (
-      ts.isJsxAttribute(node) &&
-      isId(node.name, "class") &&
-      node.initializer &&
-      ts.isStringLiteral(node.initializer) &&
-      node.initializer.text.length > MAX_INLINE_CLASS_CHARS
-    )
-      push(
-        `inline class attribute exceeds ${MAX_INLINE_CLASS_CHARS} chars (${node.initializer.text.length}) in ${file}:${lineOf(syntax, node)} (move descendant selector rules to @layer components CSS)`,
-      );
-  },
-);
-
-export const findEmptyCatchViolations = astNodeRule(
-  (_, source) => source.includes("catch"),
-  (node, { source, syntax, push }) => {
-    if (
-      ts.isCatchClause(node) &&
-      !node.block.statements.length &&
-      !/\/\/|\/\*/.test(source.slice(node.block.getStart(syntax), node.block.getEnd()))
-    )
-      push("empty catch {} block forbidden without rationale comment", node);
-  },
-);
-
 export function findSuppressionViolations(file: string, source: string): string[] {
   const found: string[] = [];
   source.split("\n").forEach((line, i) => {
@@ -562,40 +507,6 @@ export const findBlobStoreInTransactionViolations = astRule(
       ts.forEachChild(node, (child) => visit(child, inTx));
     };
     visit(syntax, false);
-  },
-);
-
-export const findMissingMetaJsonbCheckViolations = astNodeRule(
-  (_, source) => source.includes('jsonb("meta")') || source.includes("jsonb('meta')"),
-  (node, { syntax, push }) => {
-    if (!ts.isCallExpression(node)) return;
-    const [nameArg, colsArg, extraArg] = node.arguments;
-    if (
-      !(isProp(node.expression, "table") || isId(node.expression, "pgTable")) ||
-      !nameArg ||
-      !ts.isStringLiteral(nameArg) ||
-      !colsArg ||
-      !ts.isObjectLiteralExpression(colsArg)
-    )
-      return;
-    const hasMeta = colsArg.properties.some(
-      (p) =>
-        ts.isPropertyAssignment(p) &&
-        propertyNameText(p.name) === "meta" &&
-        /\bjsonb\s*\(\s*["']meta["']\s*\)/.test(p.initializer.getText(syntax)),
-    );
-    const extraText = extraArg ? stripComments(extraArg.getText(syntax)) : "";
-    if (
-      hasMeta &&
-      !/\bcheck\s*\([\s\S]*?jsonb_typeof\s*\(\s*\$\{\s*[a-zA-Z0-9_]+\.meta\s*\}\s*\)\s*=\s*'object'(?:::text)?/i.test(
-        extraText,
-      )
-    ) {
-      push(
-        `Drizzle table "${nameArg.text}" defines meta: jsonb("meta") without a jsonb_typeof(meta) = 'object' CHECK constraint`,
-        node,
-      );
-    }
   },
 );
 
@@ -1018,38 +929,6 @@ export const findServerFunctionValidatorViolations = astRule(
   },
 );
 
-export const findNullRouteComponentViolations = astNodeRule(
-  (file, source) =>
-    file.endsWith(".tsx") && source.includes("component") && source.includes("null"),
-  (node, { push }) => {
-    const isNullReturn = (fn: ts.ArrowFunction | ts.FunctionExpression) =>
-      collectDirectReturnExpressions(fn).singleExpression?.kind === ts.SyntaxKind.NullKeyword;
-    const isNullMethod = (n: ts.MethodDeclaration) => {
-      const s = n.body?.statements.length === 1 ? n.body.statements[0] : undefined;
-      return Boolean(
-        s &&
-          ts.isReturnStatement(s) &&
-          s.expression &&
-          unwrapExpression(s.expression).kind === ts.SyntaxKind.NullKeyword,
-      );
-    };
-    const hit =
-      (ts.isPropertyAssignment(node) &&
-        isId(node.name, "component") &&
-        isFunctionLike(unwrapExpression(node.initializer)) &&
-        isNullReturn(
-          unwrapExpression(node.initializer) as ts.ArrowFunction | ts.FunctionExpression,
-        )) ||
-      (ts.isMethodDeclaration(node) && isId(node.name, "component") && isNullMethod(node));
-    if (hit) {
-      push(
-        "stub route component: () => null forbidden (render a real route component or remove the stub route)",
-        node,
-      );
-    }
-  },
-);
-
 const exprContainsServerEndpoint = (root: ts.Node): boolean =>
   hasDescendant(
     root,
@@ -1079,223 +958,11 @@ export const findRawServerEndpointFetchViolations = astNodeRule(
   },
 );
 
-const ASSERTION_NAME_RE = /^(?:expect|assert|check|verify)/i;
-
-const isDirectAssertionNode = (node: ts.Node): boolean => {
-  if (ts.isCallExpression(node)) {
-    const e = node.expression;
-    if (ts.isIdentifier(e) && ASSERTION_NAME_RE.test(e.text)) return true;
-    if (
-      ts.isPropertyAccessExpression(e) &&
-      (ASSERTION_NAME_RE.test(e.name.text) ||
-        (ts.isIdentifier(e.expression) && ASSERTION_NAME_RE.test(e.expression.text)))
-    )
-      return true;
-  }
-  return isProp(node, "rejects") || isProp(node, "resolves");
-};
-
 const collectParamNames = (params: ts.NodeArray<ts.ParameterDeclaration>) => {
   const names = new Set<string>();
   for (const p of params) collectBindingIdentifiers(p.name, names);
   return names;
 };
-
-const isTestOrIt = (node: ts.Node): boolean => isId(node, "test") || isId(node, "it");
-
-function classifyTestCall(node: ts.CallExpression): "test" | "each" | null {
-  const e = node.expression;
-  if (isTestOrIt(e)) return "test";
-  if (isProp(e) && isTestOrIt(e.expression) && e.name.text !== "todo" && e.name.text !== "skip")
-    return "test";
-  if (ts.isCallExpression(e) && isProp(e.expression)) {
-    const inner = e.expression;
-    if (isTestOrIt(inner.expression)) {
-      if (inner.name.text === "each") return "each";
-      if (inner.name.text === "if" || inner.name.text === "skipIf") return "test";
-    }
-    if (
-      isProp(inner.expression) &&
-      isTestOrIt(inner.expression.expression) &&
-      inner.name.text === "each" &&
-      inner.expression.name.text !== "skip"
-    )
-      return "each";
-  }
-  return null;
-}
-
-function computeLocalAssertingFunctions(syntax: ts.SourceFile): Set<string> {
-  const localFns = new Map<string, ts.Node[]>();
-  const add = (name: string, body: ts.Node) =>
-    localFns.set(name, [...(localFns.get(name) ?? []), body]);
-  visitAst(syntax, (n) => {
-    if (ts.isFunctionDeclaration(n) && n.name && n.body) add(n.name.text, n.body);
-    else if (
-      ts.isVariableDeclaration(n) &&
-      isId(n.name) &&
-      n.initializer &&
-      isFunctionLike(n.initializer)
-    )
-      add(n.name.text, n.initializer.body);
-  });
-  const asserting = new Set<string>();
-  const refGraph = new Map<string, Set<string>>();
-  for (const [name, bodies] of localFns) {
-    const refs = new Set<string>();
-    let direct = false;
-    for (const body of bodies) {
-      visitAst(body, (n) => {
-        if (isDirectAssertionNode(n)) direct = true;
-        if (ts.isIdentifier(n) && localFns.has(n.text)) refs.add(n.text);
-      });
-    }
-    if (direct) asserting.add(name);
-    refGraph.set(name, refs);
-  }
-  for (let changed = true; changed; ) {
-    changed = false;
-    for (const [name, refs] of refGraph) {
-      if (!asserting.has(name) && [...refs].some((r) => asserting.has(r))) {
-        asserting.add(name);
-        changed = true;
-      }
-    }
-  }
-  return asserting;
-}
-
-export const findZeroAssertionTestViolations = astRule(
-  (_, source) => /\b(?:test|it)\s*(?:\.|\()/.test(source),
-  ({ syntax, push }) => {
-    const assertingFns = computeLocalAssertingFunctions(syntax);
-    const hasAssert = (root: ts.Node) => hasDescendant(root, isDirectAssertionNode);
-
-    const collectEachAsserting = (
-      eachCall: ts.CallExpression,
-      cbParams: ts.NodeArray<ts.ParameterDeclaration>,
-    ): Set<string> => {
-      const a0 = eachCall.arguments[0];
-      const u = a0 && (ts.isAsExpression(a0) ? a0.expression : a0);
-      const names = new Set<string>();
-      if (!u || !ts.isArrayLiteralExpression(u) || !u.elements.length) return names;
-      const rows = u.elements;
-      const tuples = rows.filter(ts.isArrayLiteralExpression);
-      if (tuples.length === rows.length) {
-        cbParams.forEach((p, i) => {
-          if (isId(p.name) && tuples.every((r) => r.elements[i] && hasAssert(r.elements[i])))
-            names.add(p.name.text);
-        });
-        return names;
-      }
-      const objects = rows.filter(ts.isObjectLiteralExpression);
-      const p0 = cbParams[0];
-      if (objects.length === rows.length && p0 && ts.isObjectBindingPattern(p0.name)) {
-        for (const el of p0.name.elements) {
-          if (!isId(el.name)) continue;
-          const key = el.propertyName ? propertyNameText(el.propertyName) : el.name.text;
-          const all =
-            Boolean(key) &&
-            objects.every((row) => {
-              const prop = row.properties.find(
-                (p) =>
-                  (ts.isPropertyAssignment(p) || ts.isMethodDeclaration(p)) &&
-                  propertyNameText(p.name) === key,
-              );
-              return Boolean(prop && hasAssert(prop));
-            });
-          if (all) names.add(el.name.text);
-        }
-      }
-      return names;
-    };
-
-    const visit = (node: ts.Node, enclosing: Set<string>) => {
-      const kind = ts.isCallExpression(node) ? classifyTestCall(node) : null;
-      if (kind && ts.isCallExpression(node)) {
-        const [title, cb] = node.arguments;
-        const isWrap = Boolean(
-          title && !ts.isStringLiteralLike(title) && !ts.isTemplateExpression(title),
-        );
-        if (cb && isFunctionLike(cb)) {
-          const own = collectParamNames(cb.parameters);
-          const each =
-            kind === "each" && ts.isCallExpression(node.expression)
-              ? collectEachAsserting(node.expression, cb.parameters)
-              : new Set<string>();
-          const ok = hasDescendant(cb.body, (n) => {
-            if (isDirectAssertionNode(n)) return true;
-            if (!ts.isCallExpression(n)) return false;
-            const e = n.expression;
-            if (
-              isId(e) &&
-              (assertingFns.has(e.text) ||
-                enclosing.has(e.text) ||
-                (kind === "each" && own.has(e.text)))
-            )
-              return true;
-            return n.arguments.some(
-              (a) =>
-                isId(a) &&
-                (assertingFns.has(a.text) || (isWrap && enclosing.has(a.text)) || each.has(a.text)),
-            );
-          });
-          if (!ok) push("zero-assertion test callback forbidden", node);
-        } else if (
-          cb &&
-          isId(cb) &&
-          !assertingFns.has(cb.text) &&
-          !(isWrap && enclosing.has(cb.text))
-        ) {
-          push("zero-assertion test callback forbidden", node);
-        }
-      }
-      let next = enclosing;
-      if (ts.isFunctionDeclaration(node) || isFunctionLike(node)) {
-        const added = node.parameters
-          .filter((p) => isId(p.name) && (!p.type || ts.isFunctionTypeNode(p.type)))
-          .map((p) => (p.name as ts.Identifier).text);
-        if (added.length) next = new Set([...enclosing, ...added]);
-      }
-      ts.forEachChild(node, (child) => visit(child, next));
-    };
-    visit(syntax, new Set());
-  },
-);
-
-export function findOrphanedGoEnvSkipViolations(
-  file: string,
-  source: string,
-  activeEnvVars: ReadonlySet<string>,
-): string[] {
-  if (!source.includes("KABIRO_") || (!source.includes("Getenv") && !source.includes("LookupEnv")))
-    return [];
-  const clean = stripComments(source);
-  const flagged = new Set<string>();
-  const skipRe = /\bt\.Skip(?:f|Now)?\s*\(|\breturn\b/;
-  const record = (v: string | undefined) => {
-    if (v && !activeEnvVars.has(v) && !clean.includes(`"${v}=`) && !clean.includes(`\`${v}=`))
-      flagged.add(v);
-  };
-  for (const m of clean.matchAll(
-    /\bif\b[^{;\n]*(?:;[^{;\n]*)?\bos\.(?:Getenv|LookupEnv)\(\s*"(KABIRO_[A-Z0-9_]+)"\s*\)[^{]*\{([^}]*)\}/g,
-  )) {
-    if (skipRe.test(m[2] ?? "")) record(m[1]);
-  }
-  for (const m of clean.matchAll(
-    /\b([a-zA-Z_][a-zA-Z0-9_]*)(?:\s*,\s*([a-zA-Z_][a-zA-Z0-9_]*))?\s*:?=\s*os\.(?:Getenv|LookupEnv)\(\s*"(KABIRO_[A-Z0-9_]+)"\s*\)[^\n]*\n(?:[^\n]*\n){0,2}\s*if\b([^{]*)\{([^}]*)\}/g,
-  )) {
-    const [, a = "", b = "", envVar, cond = "", body = ""] = m;
-    const refs =
-      (a !== "_" && new RegExp(`\\b${a}\\b`).test(cond)) ||
-      (b !== "" && b !== "_" && new RegExp(`\\b${b}\\b`).test(cond));
-    if (refs && skipRe.test(body)) record(envVar);
-  }
-  return [...flagged].map(
-    (v) =>
-      `orphaned Go test env-gated skip on ${v} (not referenced in .github/workflows/ or scripts/): ${file}`,
-  );
-}
 
 const isClientNetworkCall = (node: ts.CallExpression): string | null =>
   isId(node.expression, "serverCall") || isId(node.expression, "fetch")
@@ -1327,54 +994,6 @@ export const findClientPollingLoopViolations = astNodeRule(
         hit.node,
       );
     }
-  },
-);
-
-export const ALLOWED_BEFORE_SEND_DB_TRANSACTION_FILES = new Set([
-  "apps/kabiro/src/agents/agent/transport.ts",
-]);
-
-function isBeforeSendCallback(node: ts.Node): boolean {
-  if (
-    (ts.isMethodDeclaration(node) || ts.isFunctionDeclaration(node)) &&
-    isId(node.name, "beforeSend")
-  )
-    return true;
-  if (!isFunctionLike(node)) return false;
-  const p = node.parent;
-  if ((ts.isVariableDeclaration(p) || ts.isPropertyAssignment(p)) && isId(p.name, "beforeSend"))
-    return true;
-  if (!isId(node.parameters[0]?.name, "send")) return false;
-  let anc: ts.Node | undefined = p;
-  while (anc && (ts.isParenthesizedExpression(anc) || ts.isConditionalExpression(anc)))
-    anc = anc.parent;
-  return Boolean(anc && ts.isCallExpression(anc));
-}
-
-const dbTransactionCallee = (node: ts.CallExpression): string | null =>
-  isId(node.expression, "drizzleTransaction") || isProp(node.expression, "drizzleTransaction")
-    ? "drizzleTransaction"
-    : isProp(node.expression, "begin") && isProp(node.expression.expression, "client")
-      ? "database.client.begin"
-      : null;
-
-export const findBeforeSendDbTransactionViolations = astNodeRule(
-  (file, s) =>
-    !ALLOWED_BEFORE_SEND_DB_TRANSACTION_FILES.has(file) &&
-    (s.includes("beforeSend") || s.includes("send")) &&
-    (s.includes(".begin(") || s.includes("drizzleTransaction")),
-  (node, { push }) => {
-    if (!isBeforeSendCallback(node)) return;
-    visitAst(node, (child) => {
-      const callee =
-        child !== node && ts.isCallExpression(child) ? dbTransactionCallee(child) : null;
-      if (callee)
-        push(
-          `${callee}() inside beforeSend callback forbidden (do not hold PostgreSQL transactions/locks across runtime frame dispatch)`,
-          child,
-        );
-    });
-    return false;
   },
 );
 

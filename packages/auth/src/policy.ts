@@ -31,7 +31,6 @@ export type IdentityPolicy = {
   sessionDays: number;
   provider?: NonNullable<SSOOptions["defaultSSO"]>[number];
   directory?: { token: string; subjectClaim: string };
-  setupCommandID?: string;
   emergencyOnly?: boolean;
 };
 export type IdentityPolicyStatus = {
@@ -121,9 +120,7 @@ async function prepareSsoSignInContext(
   return {
     context: {
       body: {
-        callbackURL:
-          new URL(baseURL).origin +
-          (policy.setupCommandID ? `/?identity-check=${policy.setupCommandID}` : ""),
+        callbackURL: new URL(baseURL).origin,
         providerId: policy.provider.providerId,
         providerType: "oidc",
         additionalParams: { prompt: "login", max_age: "300" },
@@ -236,7 +233,6 @@ export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
           disabledAt: { type: "date", required: false },
           directoryDisabledAt: { type: "date", required: false },
           externalIdentities: { type: "json", required: false },
-          revocation: { type: "json", required: false },
           updatedAt: { type: "date", required: false },
         },
       },

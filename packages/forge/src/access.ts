@@ -1,9 +1,10 @@
 import { z } from "zod";
 import {
+  branchProtectionPath,
   collectPages,
   createForgeTransport,
-  ensureBranchProtection,
   isNotFound,
+  mapBounded,
   nullOnNotFound,
   posInt,
   RESTRICTED_ACCOUNT_PATCH,
@@ -21,19 +22,6 @@ const accountSchema = z.looseObject({
   is_admin: z.boolean(),
   restricted: z.boolean(),
 });
-const protectionSchema = z.looseObject({
-  rule_name: z.string(),
-  enable_push: z.boolean(),
-  enable_push_whitelist: z.boolean(),
-  push_whitelist_usernames: z.array(z.string()).nullable(),
-  push_whitelist_teams: z.array(z.string()).nullable(),
-  push_whitelist_deploy_keys: z.boolean(),
-  enable_merge_whitelist: z.boolean(),
-  merge_whitelist_usernames: z.array(z.string()).nullable(),
-  merge_whitelist_teams: z.array(z.string()).nullable(),
-  apply_to_admins: z.boolean(),
-  protected_file_patterns: z.string().optional(),
-});
 const repositoryIdentitySchema = z.looseObject({
   private: z.boolean(),
   name: z.string(),
@@ -46,32 +34,6 @@ export function forgeUsername(userID: string) {
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(userID))
     throw new Error("Kabiro identity must be a UUID");
   return `kabiro-${userID.replaceAll("-", "").toLowerCase()}`;
-}
-
-function isBranchProtectionConfirmed(
-  observed: z.infer<typeof protectionSchema>,
-  desired: {
-    enable_push: boolean;
-    enable_push_whitelist: boolean;
-    push_whitelist_usernames: string[];
-  },
-  input: { branch: string; merger: string; protectedFiles?: string },
-): boolean {
-  return (
-    observed.rule_name === input.branch &&
-    observed.enable_push === desired.enable_push &&
-    observed.enable_push_whitelist === desired.enable_push_whitelist &&
-    JSON.stringify([...(observed.push_whitelist_usernames ?? [])].sort()) ===
-      JSON.stringify(desired.push_whitelist_usernames) &&
-    (observed.push_whitelist_teams?.length ?? 0) === 0 &&
-    (observed.merge_whitelist_teams?.length ?? 0) === 0 &&
-    !observed.push_whitelist_deploy_keys &&
-    observed.enable_merge_whitelist &&
-    JSON.stringify(observed.merge_whitelist_usernames) === JSON.stringify([input.merger]) &&
-    observed.apply_to_admins &&
-    (input.protectedFiles === undefined ||
-      observed.protected_file_patterns === input.protectedFiles)
-  );
 }
 
 // Native Forgejo administration is a separate infrastructure credential, never a user token.
@@ -167,13 +129,6 @@ export function createForgejoAccess(options: {
         },
         accountSchema,
       );
-      if (
-        observed.active !== active ||
-        observed.prohibit_login === input.enabled ||
-        observed.is_admin ||
-        !observed.restricted
-      )
-        throw new Error("Forge account prohibition was not confirmed");
       return observed.id;
     },
     async removeAlternativeGrants(
@@ -183,10 +138,10 @@ export function createForgejoAccess(options: {
       const username = forgeUsername(userID);
       const person = await readAccount(username);
       if (!person) return;
-      for (const org of await listOrgs(username))
-        await transport.deleteOptional(
-          `orgs/${segment(org.username)}/members/${segment(username)}`,
-        );
+      const orgs = await listOrgs(username);
+      await mapBounded(orgs, 6, (org) =>
+        transport.deleteOptional(`orgs/${segment(org.username)}/members/${segment(username)}`),
+      );
       // Inventory first. Removing grants while paging changes the result offsets.
       const repositories = await collectPages({
         overflowMessage: "Forge repository grants exceed their inventory bound",
@@ -198,14 +153,19 @@ export function createForgejoAccess(options: {
             )
           ).data,
       });
+      const toRemove = [];
       for (const repo of repositories) {
         if (repo.owner.login === username)
           throw new Error("Kabiro identities must not own native repositories");
-        if (allowed.some((g) => g.owner === repo.owner.login && g.name === repo.name)) continue;
-        await transport.deleteOptional(
-          `${repositoryPath({ owner: repo.owner.login, name: repo.name })}/collaborators/${segment(username)}`,
-        );
+        if (!allowed.some((g) => g.owner === repo.owner.login && g.name === repo.name)) {
+          toRemove.push(repo);
+        }
       }
+      await mapBounded(toRemove, 6, (repo) =>
+        transport.deleteOptional(
+          `${repositoryPath({ owner: repo.owner.login, name: repo.name })}/collaborators/${segment(username)}`,
+        ),
+      );
     },
     async repositoryGrant(owner: string, repository: string, userID: string, enabled: boolean) {
       const path = `${repositoryPath({ owner, name: repository })}/collaborators/${segment(forgeUsername(userID))}`;
@@ -226,32 +186,28 @@ export function createForgejoAccess(options: {
       merger: string;
       protectedFiles?: string;
     }) {
-      const desired = {
-        enable_push: input.writers.length > 0,
-        enable_push_whitelist: input.writers.length > 0,
-        push_whitelist_usernames: [...input.writers].sort(),
-        push_whitelist_teams: [],
-        push_whitelist_deploy_keys: false,
-        enable_merge_whitelist: true,
-        merge_whitelist_usernames: [input.merger],
-        merge_whitelist_teams: [],
-        apply_to_admins: true,
-        ...(input.protectedFiles !== undefined
-          ? { protected_file_patterns: input.protectedFiles }
-          : {}),
-      };
-      await ensureBranchProtection({
-        repository: { owner: input.owner, name: input.repository },
-        branch: input.branch,
-        updateExisting: true,
-        read: (endpoint) => nullOnNotFound(() => transport.json(endpoint, { method: "GET" })),
-        write: (method, target) =>
-          transport.jsonBody(target, method, { ...desired, rule_name: input.branch }),
-        confirm(value) {
-          if (!isBranchProtectionConfirmed(protectionSchema.parse(value), desired, input))
-            throw new Error("Forge branch writer protection was not confirmed");
+      const repo = { owner: input.owner, name: input.repository };
+      const endpoint = branchProtectionPath(repo, input.branch);
+      const existing = await nullOnNotFound(() => transport.json(endpoint, { method: "GET" }));
+      await transport.jsonBody(
+        existing === null ? branchProtectionPath(repo) : endpoint,
+        existing === null ? "POST" : "PATCH",
+        {
+          rule_name: input.branch,
+          enable_push: input.writers.length > 0,
+          enable_push_whitelist: input.writers.length > 0,
+          push_whitelist_usernames: [...input.writers].sort(),
+          push_whitelist_teams: [],
+          push_whitelist_deploy_keys: false,
+          enable_merge_whitelist: true,
+          merge_whitelist_usernames: [input.merger],
+          merge_whitelist_teams: [],
+          apply_to_admins: true,
+          ...(input.protectedFiles !== undefined
+            ? { protected_file_patterns: input.protectedFiles }
+            : {}),
         },
-      });
+      );
     },
   };
 }

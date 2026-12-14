@@ -1,22 +1,12 @@
-import { and, eq, exists, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
-import {
-  accountAccess,
-  agentTurn,
-  authUser,
-  change,
-  conversationEntry,
-  projectMembership,
-  reviewFeedback,
-  ticket,
-  ticketConversation,
-} from "#db/schema";
+import { accountAccess, authUser, projectMembership, ticket } from "#db/schema";
 import type { AttentionMember } from "#domain/ticket";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import type { InboxTicket, InboxTransactionDB } from "./attention-sources";
+import { type InboxTicket, type InboxTransactionDB, uuidList } from "./attention-sources";
 import { type AttentionPerson, type responsibilityInput, ticketAttentionSchema } from "./contracts";
 
 const memberCapabilities = {
@@ -29,11 +19,7 @@ export async function peopleIn(
   projectID: string,
 ): Promise<AttentionPerson[]> {
   return drizzleTransaction(transaction)
-    .select({
-      id: authUser.id,
-      name: authUser.name,
-      ...memberCapabilities,
-    })
+    .select({ id: authUser.id, name: authUser.name, ...memberCapabilities })
     .from(projectMembership)
     .innerJoin(authUser, eq(authUser.id, projectMembership.userId))
     .innerJoin(accountAccess, eq(accountAccess.userId, authUser.id))
@@ -71,71 +57,95 @@ export async function responsibleMembersIn(
   return new Map(rows.map((row) => [`${row.projectId}:${row.id}`, row]));
 }
 
-function ticketFollowingExpression(db: InboxTransactionDB, userID: string) {
-  const participated = or(
-    eq(ticket.createdBy, userID),
-    eq(ticket.responsibleUserId, userID),
-    exists(
-      db
-        .select({ id: agentTurn.id })
-        .from(agentTurn)
-        .where(and(eq(agentTurn.ticketId, ticket.id), eq(agentTurn.createdBy, userID))),
-    ),
-    exists(
-      db
-        .select({ id: conversationEntry.id })
-        .from(conversationEntry)
-        .innerJoin(ticketConversation, eq(ticketConversation.id, conversationEntry.conversationId))
-        .where(
-          and(
-            eq(ticketConversation.ticketId, ticket.id),
-            eq(conversationEntry.createdBy, userID),
-            eq(conversationEntry.actor, "user"),
-          ),
-        ),
-    ),
-    exists(
-      db
-        .select({ id: reviewFeedback.id })
-        .from(reviewFeedback)
-        .innerJoin(change, eq(change.id, reviewFeedback.changeId))
-        .where(
-          and(
-            eq(change.ticketId, ticket.id),
-            sql`EXISTS (
-              SELECT 1 FROM jsonb_array_elements(${reviewFeedback.messages}) AS message
-              WHERE (message->>'authorId')::uuid = ${userID}::uuid
-            )`,
-          ),
-        ),
-    ),
-  );
-  return sql<boolean>`coalesce((${ticket.followerOverrides}->>${userID}::text)::boolean, ${participated}, false)`;
-}
+const CLOSED_TICKET_LIMIT = 200;
 
 export async function ticketsIn(
-  transaction: DatabaseTransaction,
+  db: InboxTransactionDB,
   userID: string,
   projects: string[],
+  ticketID?: string,
+  includeFollowing = true,
 ): Promise<InboxTicket[]> {
-  const db = drizzleTransaction(transaction);
-  return db
-    .select({
-      id: ticket.id,
-      projectId: ticket.projectId,
-      title: ticket.title,
-      state: ticket.state,
-      responsibleId: ticket.responsibleUserId,
-      following: ticketFollowingExpression(db, userID),
-    })
-    .from(ticket)
-    .where(
-      and(
-        inArray(ticket.projectId, projects),
-        isNull(ticket.trashedAt),
-        isNull(ticket.convertedToEpicId),
-      ),
-    );
+  if (projects.length === 0) return [];
+  const pArr = uuidList(projects);
+  if (!includeFollowing) {
+    const tkFilter = ticketID ? sql`AND tk.id = ${ticketID}::uuid` : sql``;
+    return db.execute<InboxTicket>(sql`
+      SELECT tk.id, tk.project_id AS "projectId", tk.title, tk.state,
+        tk.responsible_user_id AS "responsibleId", false AS following
+      FROM kabiro.ticket tk
+      WHERE tk.project_id = ANY(${pArr}) ${tkFilter}
+        AND tk.trashed_at IS NULL AND tk.converted_to_epic_id IS NULL
+    `);
+  }
+  const candidatesSql = ticketID
+    ? sql`
+        SELECT tk.id, tk.project_id, tk.title, tk.state,
+          tk.responsible_user_id, tk.created_by, tk.follower_overrides
+        FROM kabiro.ticket tk
+        WHERE tk.project_id = ANY(${pArr}) AND tk.id = ${ticketID}::uuid
+          AND tk.trashed_at IS NULL AND tk.converted_to_epic_id IS NULL
+      `
+    : sql`
+        (
+          SELECT tk.id, tk.project_id, tk.title, tk.state,
+            tk.responsible_user_id, tk.created_by, tk.follower_overrides
+          FROM kabiro.ticket tk
+          WHERE tk.project_id = ANY(${pArr})
+            AND tk.trashed_at IS NULL AND tk.converted_to_epic_id IS NULL
+            AND tk.state NOT IN ('done', 'cancelled')
+        )
+        UNION ALL
+        (
+          SELECT tk.id, tk.project_id, tk.title, tk.state,
+            tk.responsible_user_id, tk.created_by, tk.follower_overrides
+          FROM kabiro.ticket tk
+          WHERE tk.project_id = ANY(${pArr})
+            AND tk.trashed_at IS NULL AND tk.converted_to_epic_id IS NULL
+            AND tk.state IN ('done', 'cancelled')
+            AND tk.updated_at >= now() - interval '30 days'
+          ORDER BY tk.updated_at DESC, tk.id DESC
+          LIMIT ${CLOSED_TICKET_LIMIT}
+        )
+      `;
+  const scope = (tCol: SQL, pCol: SQL) =>
+    ticketID ? sql`${tCol} = ${ticketID}::uuid` : sql`${pCol} = ANY(${pArr})`;
+  return db.execute<InboxTicket>(sql`
+    WITH candidate_tickets AS (
+      ${candidatesSql}
+    ),
+    needs_participation AS (
+      SELECT id FROM candidate_tickets
+      WHERE (follower_overrides->>${userID}) IS NULL
+        AND created_by <> ${userID}::uuid
+        AND responsible_user_id IS DISTINCT FROM ${userID}::uuid
+    ),
+    participated AS (
+      SELECT at.ticket_id FROM kabiro.agent_turn at
+      JOIN needs_participation np ON np.id = at.ticket_id
+      WHERE ${scope(sql`at.ticket_id`, sql`at.project_id`)} AND at.created_by = ${userID}::uuid AND at.ticket_id IS NOT NULL
+      UNION
+      SELECT tc.ticket_id FROM kabiro.conversation_entry ce
+      JOIN kabiro.ticket_conversation tc ON tc.id = ce.conversation_id
+      JOIN needs_participation np ON np.id = tc.ticket_id
+      WHERE ${scope(sql`tc.ticket_id`, sql`tc.project_id`)} AND ce.created_by = ${userID}::uuid AND ce.actor = 'user' AND tc.ticket_id IS NOT NULL
+      UNION
+      SELECT ch.ticket_id FROM kabiro.review_feedback rf
+      JOIN kabiro.change ch ON ch.id = rf.change_id
+      JOIN needs_participation np ON np.id = ch.ticket_id
+      WHERE ${scope(sql`ch.ticket_id`, sql`ch.project_id`)}
+        AND rf.messages @> jsonb_build_array(jsonb_build_object('authorId', (${userID}::uuid)::text))
+    )
+    SELECT tk.id, tk.project_id AS "projectId", tk.title, tk.state,
+      tk.responsible_user_id AS "responsibleId",
+      COALESCE(
+        (tk.follower_overrides->>${userID})::boolean,
+        tk.created_by = ${userID}::uuid OR tk.responsible_user_id = ${userID}::uuid OR p.ticket_id IS NOT NULL,
+        false
+      ) AS following
+    FROM candidate_tickets tk
+    LEFT JOIN participated p ON p.ticket_id = tk.id
+  `);
 }
 
 export async function readTicketAttentionIn(
@@ -173,10 +183,10 @@ export async function readTicketAttentionIn(
     )
     .for(write ? "update" : "share");
   if (!locked) throw new CommandError("not-found", "Ticket not found");
-  const [followRow] = await db
-    .select({ following: ticketFollowingExpression(db, userID) })
-    .from(ticket)
-    .where(eq(ticket.id, ticketID));
+  const [[followRow], people] = await Promise.all([
+    ticketsIn(db, userID, [foundTicket.projectId], ticketID),
+    peopleIn(transaction, foundTicket.projectId),
+  ]);
   return {
     projectID: foundTicket.projectId,
     responsibilityEvent: locked.responsibilityEvent ?? null,
@@ -184,7 +194,7 @@ export async function readTicketAttentionIn(
       responsibleId: locked.responsibleUserId,
       version: locked.version,
       following: followRow?.following ?? false,
-      people: await peopleIn(transaction, foundTicket.projectId),
+      people,
     }),
   };
 }

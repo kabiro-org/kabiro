@@ -15,9 +15,10 @@ import {
 
 const workspaceID = "11111111-1111-4111-8111-111111111111";
 const baseURL = "https://editor.invalid/editor/22222222-2222-4222-8222-222222222222/1/";
+const gitPrefix = `/editor/22222222-2222-4222-8222-222222222222/1/__kabiro/workspaces/${workspaceID}/git`;
 
-describe("developer IDE Git client", () => {
-  test("Git operations retain the exact Workspace path and never retry a lost mutation", async () => {
+describe("developer IDE Git client & SCM bridge", () => {
+  test("Git operations retain exact Workspace path and never retry a lost mutation", async () => {
     const calls: Array<{ path: string; init?: RequestInit }> = [];
     const client = new KabiroGitClient(
       async (path, init) => {
@@ -29,14 +30,12 @@ describe("developer IDE Git client", () => {
     const body = { commandID: crypto.randomUUID(), expectedHead: "a".repeat(40), message: "Work" };
     await expect(client.request(workspaceID, "commit", body)).rejects.toThrow("unconfirmed");
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.path).toBe(
-      `/editor/22222222-2222-4222-8222-222222222222/1/__kabiro/workspaces/${workspaceID}/git/commit`,
-    );
+    expect(calls[0]?.path).toBe(`${gitPrefix}/commit`);
     expect(calls[0]?.init?.credentials).toBe("same-origin");
     expect(JSON.parse(calls[0]?.init?.body as string)).toEqual(body);
   });
 
-  test("Git status validates exact commits and file identities rather than trusting remote JSON", () => {
+  test("Git status validates commit hashes and file entries strictly", () => {
     const status = {
       head: "a".repeat(40),
       branch: "main",
@@ -51,72 +50,25 @@ describe("developer IDE Git client", () => {
       expect(() => kabiroGitStatus(value)).toThrow("invalid");
   });
 
-  test("Git client supports show, stage, push, and branch actions with enriched status", async () => {
-    const calls: string[] = [];
+  test("Git client handles show, stage, commit, branch-create, push, and enriched status", async () => {
+    const paths: string[] = [];
     const client = new KabiroGitClient(
-      async (path) => {
-        calls.push(String(path));
-        if (String(path).endsWith("/git/show")) {
-          return Response.json({ content: "export const ok = true;\n", exists: true });
-        }
-        return Response.json({
-          head: "b".repeat(40),
-          branch: "feat/quick",
-          defaultBranch: "main",
-          workspaceKind: "personal",
-          files: [{ path: "src/app.ts", status: "M " }],
-          branches: ["main", "feat/quick"],
-          baseFiles: [{ path: "src/app.ts", status: "M " }],
-          commits: [
-            { sha: "b".repeat(40), subject: "Quick fix", author: "Dev", relativeDate: "1m ago" },
-          ],
-        });
-      },
-      () => baseURL,
-    );
-    const shown = await client.show(workspaceID, "src/app.ts", "HEAD");
-    expect(shown).toEqual({ content: "export const ok = true;\n", exists: true });
-    const raw = await client.request(workspaceID, "stage", {
-      commandID: crypto.randomUUID(),
-      path: "src/app.ts",
-    });
-    const parsed = kabiroGitStatus(raw);
-    expect(parsed.branch).toBe("feat/quick");
-    expect(parsed.branches).toEqual(["main", "feat/quick"]);
-    expect(parsed.baseFiles).toHaveLength(1);
-    expect(parsed.commits).toHaveLength(1);
-    expect(calls).toEqual([
-      `/editor/22222222-2222-4222-8222-222222222222/1/__kabiro/workspaces/${workspaceID}/git/show`,
-      `/editor/22222222-2222-4222-8222-222222222222/1/__kabiro/workspaces/${workspaceID}/git/stage`,
-    ]);
-  });
-});
-
-describe("IDE SCM and coding bridge", () => {
-  test("Journey 1: Personal IDE Git SCM handles status, show, stage, commit, branch, push, and stash", async () => {
-    const requests: Array<{ action: string; body: unknown }> = [];
-    const client = new KabiroGitClient(
-      async (input, init) => {
-        const action = String(input).split("/").at(-1) ?? "";
-        const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-        requests.push({ action, body });
-        if (action === "show") {
+      async (input) => {
+        const path = String(input);
+        const action = path.split("/").at(-1) ?? "";
+        paths.push(path);
+        if (action === "show")
           return Response.json({ content: "export default {};\n", exists: true });
-        }
         return Response.json({
           head: "c".repeat(40),
           branch: action === "branch-create" ? "feat/devex" : "main",
           defaultBranch: "main",
           workspaceKind: "personal",
-          files: action === "commit" ? [] : [{ path: "astro.config.mjs", status: "M " }],
+          files: action === "commit" ? [] : [{ path: "src/app.ts", status: "M " }],
           branches: ["main", "feat/devex"],
+          baseFiles: [{ path: "src/app.ts", status: "M " }],
           commits: [
-            {
-              sha: "c".repeat(40),
-              subject: "Polish IDE SCM",
-              author: "Developer",
-              relativeDate: "just now",
-            },
+            { sha: "c".repeat(40), subject: "Polish SCM", author: "Dev", relativeDate: "1m ago" },
           ],
           stashes: action === "stash-push" ? [{ index: "stash@{0}", message: "WIP" }] : [],
         });
@@ -124,22 +76,25 @@ describe("IDE SCM and coding bridge", () => {
       () => baseURL,
     );
 
-    const headContent = await client.show(workspaceID, "astro.config.mjs", "HEAD");
-    expect(headContent.exists).toBe(true);
-
+    expect(await client.show(workspaceID, "src/app.ts", "HEAD")).toEqual({
+      content: "export default {};\n",
+      exists: true,
+    });
     const staged = kabiroGitStatus(
       await client.request(workspaceID, "stage", {
         commandID: crypto.randomUUID(),
-        path: "astro.config.mjs",
+        path: "src/app.ts",
       }),
     );
     expect(staged.files[0]?.status).toBe("M ");
+    expect(staged.baseFiles).toHaveLength(1);
+    expect(staged.commits).toHaveLength(1);
 
     const committed = kabiroGitStatus(
       await client.request(workspaceID, "commit", {
         commandID: crypto.randomUUID(),
         expectedHead: "c".repeat(40),
-        message: "Polish IDE SCM",
+        message: "Polish SCM",
       }),
     );
     expect(committed.files).toHaveLength(0);
@@ -157,25 +112,19 @@ describe("IDE SCM and coding bridge", () => {
       commandID: crypto.randomUUID(),
       expectedHead: "c".repeat(40),
     });
-
-    expect(requests.map((entry) => entry.action)).toEqual([
-      "show",
-      "stage",
-      "commit",
-      "branch-create",
-      "push",
-    ]);
+    expect(paths).toEqual(
+      ["show", "stage", "commit", "branch-create", "push"].map((a) => `${gitPrefix}/${a}`),
+    );
   });
 
-  test("Journey 2 & 3: IDE frame messages bridge active file (@file) and ticket Submit & Verify", () => {
-    const session = createDeveloperIDESession();
+  test("IDE frame messages bridge active file (@file) and ticket Submit & Verify", () => {
     const observedFiles: Array<string | undefined> = [];
     const submittedWorkspaces: string[] = [];
     const frameContext = {
       workspaceID,
       selectedWorkspaceID: workspaceID,
       navigation: undefined,
-      session,
+      session: createDeveloperIDESession(),
       parsePreview: () => undefined,
       onPreview: () => {},
       onNavigationOutcome: undefined,
@@ -192,7 +141,6 @@ describe("IDE SCM and coding bridge", () => {
       { type: "kabiro:active-file", workspaceID, path: "src/pages/index.astro" },
       frameContext,
     );
-
     expect(observedFiles).toEqual(["src/pages/index.astro"]);
     expect(activeIDEFile()).toEqual({ workspaceID, path: "src/pages/index.astro" });
 
@@ -205,8 +153,6 @@ describe("IDE SCM and coding bridge", () => {
     });
     expect(parsedPrompt.mode).toBe("build");
     expect(parsedPrompt.text).toContain("src/pages/index.astro");
-
-    // Clean up module signals.
     setActiveIDEFile(undefined);
   });
 });

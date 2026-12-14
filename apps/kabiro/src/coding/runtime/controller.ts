@@ -1,8 +1,4 @@
-import { stripVTControlCharacters } from "node:util";
-import { and, eq, notInArray, sql as query } from "drizzle-orm";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
-import { notifyRuntimeAttemptById } from "#db/invalidation";
-import { runtimeAttempt } from "#db/schema";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import type { createForgejoClient } from "#forge/forge";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
@@ -31,12 +27,8 @@ import {
   runProcessAction,
 } from "./controller-views";
 import type { RuntimeHub } from "./hub";
-import {
-  createExponentialBackoffMap,
-  preemptIdleAttemptForCapacity,
-  registerRuntimeIdlePreempter,
-} from "./idle";
-import type { SuspendDurability } from "./substrate-exec-actor";
+import { type IdlePreemptHandler, preemptIdleAttemptForCapacity } from "./idle";
+import type { SuspendDurability } from "./substrate";
 import { createSubstrateIsolated } from "./substrate-isolated";
 import { createSubstrateVerification } from "./substrate-verification";
 import {
@@ -60,112 +52,6 @@ export function selectRuntimeOwner<I, V, W>(
     : isolatedKind === "verification"
       ? owners.verification
       : owners.workspaces;
-}
-
-const STOP_RECONCILE_BATCH = 16;
-
-function createStopReconciler(
-  database: Database,
-  recoverAttempt: (attemptID: string) => Promise<unknown>,
-  now: () => number = () => Date.now(),
-) {
-  const backoff = createExponentialBackoffMap({ now });
-  let continuingStops: Promise<boolean> | undefined;
-  return function reconcileStops(): Promise<boolean> {
-    if (continuingStops) return continuingStops;
-    const work = (async (): Promise<boolean> => {
-      const currentTime = now();
-      const skipped = backoff.blockedIDs(currentTime);
-      const stops = await database.db
-        .select({ id: runtimeAttempt.id })
-        .from(runtimeAttempt)
-        .where(
-          and(
-            eq(runtimeAttempt.state, "stopping"),
-            skipped.length ? notInArray(runtimeAttempt.id, skipped) : undefined,
-          ),
-        )
-        .orderBy(runtimeAttempt.updatedAt, runtimeAttempt.id)
-        .limit(STOP_RECONCILE_BATCH);
-      if (stops.length < STOP_RECONCILE_BATCH) {
-        const returned = new Set(stops.map((s) => s.id));
-        backoff.prune((id, retryAt) => retryAt > currentTime || returned.has(id));
-      }
-      for (const stop of stops) {
-        try {
-          await recoverAttempt(stop.id);
-          backoff.clear(stop.id);
-        } catch (cause) {
-          backoff.recordFailure(stop.id);
-          reportFailure("Recorded native Stop cleanup is unavailable")(cause);
-        }
-      }
-      return stops.length > 0;
-    })();
-    continuingStops = work;
-    void work
-      .finally(() => {
-        if (continuingStops === work) continuingStops = undefined;
-      })
-      .catch(() => {});
-    return work;
-  };
-}
-
-async function pauseRuntimeAttempt(
-  database: Database,
-  suspend: () => Promise<unknown>,
-  attemptID: string,
-) {
-  try {
-    await suspend();
-  } catch (cause) {
-    const detail = stripVTControlCharacters(
-      cause instanceof Error ? cause.message : "Native Pause is unconfirmed",
-    )
-      // biome-ignore lint/suspicious/noControlCharactersInRegex: Native errors must be persistable PostgreSQL text.
-      .replace(/[\u0000-\u001f\u007f]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 2_000);
-    const marked = await database.db
-      .update(runtimeAttempt)
-      .set({
-        failure: query`coalesce(${runtimeAttempt.failure}, ${detail || "Native Pause is unconfirmed"})`,
-        updatedAt: query`now()`,
-      })
-      .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.state, "pausing")))
-      .returning({ id: runtimeAttempt.id });
-    if (marked.length > 0) await notifyRuntimeAttemptById(database.db, attemptID);
-    throw cause;
-  }
-}
-
-async function stopRuntimeAttempt(
-  database: Database,
-  hub: RuntimeHub,
-  stopNative: (attemptID: string) => Promise<unknown>,
-  stopCoding: ((changeID: string) => Promise<unknown>) | undefined,
-  attemptID: string,
-) {
-  const [coding] = await database.client<{ changeID: string }[]>`
-    SELECT c.id AS "changeID" FROM kabiro.runtime_attempt a
-    JOIN kabiro.change c ON c.id=a.change_id AND c.runtime_attempt_id=a.id
-    WHERE a.id=${attemptID}
-      AND ((c.session_runtime_attempt_id=a.id AND (c.session_stop_pending OR c.session_state NOT IN ('committed','stopped')))
-        OR EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=c.id AND t.state IN ('pending','dispatching','running','uncertain')))`;
-  const codingStop = coding ? createChangeAgentStop(database, hub) : undefined;
-  if (coding && codingStop) {
-    if (stopCoding) await stopCoding(coding.changeID);
-    else {
-      await codingStop.persist(coding.changeID);
-      await codingStop.confirm(coding.changeID);
-    }
-  }
-  await requireStoppedAgentInputsIn(database.client, attemptID);
-  await stopNative(attemptID);
-  if (coding && codingStop && !(await codingStop.confirm(coding.changeID)))
-    throw new CommandError("unavailable", "Compute stopped but Coding Stop is not confirmed");
 }
 
 export type RuntimeControllerOptions = {
@@ -205,30 +91,37 @@ export function createRuntimeController(
     }
   >();
 
+  const preemptIdle: IdlePreemptHandler = (excludeAttemptID) =>
+    preemptIdleAttemptForCapacity(database, controller, excludeAttemptID, { hub });
+
   function project(projectID: string) {
     let owners = projects.get(projectID);
     if (!owners) {
       const cfg = substrateWorkspaceConfiguration({ ...installation, projectID });
+      const { call, provisionerCall: pCall } = options;
+      const readCfg = repository.readWorkspaceConfiguration;
       owners = {
         workspaces: createSubstrateWorkspaces(
           database,
           hub,
           connectorSecret,
           cfg,
-          options.call,
-          options.provisionerCall,
-          repository.readWorkspaceConfiguration,
+          call,
+          pCall,
+          readCfg,
           shutdownCoding,
+          preemptIdle,
         ),
         verification: createSubstrateVerification(
           database,
           hub,
           connectorSecret,
           cfg,
-          options.call,
-          options.provisionerCall,
+          call,
+          pCall,
           shutdownCoding,
-          repository.readWorkspaceConfiguration,
+          readCfg,
+          preemptIdle,
         ),
         isolated: createSubstrateIsolated(
           database,
@@ -236,10 +129,11 @@ export function createRuntimeController(
           connectorSecret,
           cfg,
           repository.readContract,
-          options.call,
-          options.provisionerCall,
+          call,
+          pCall,
           shutdownCoding,
-          repository.readWorkspaceConfiguration,
+          readCfg,
+          preemptIdle,
         ),
       };
       projects.set(projectID, owners);
@@ -250,9 +144,8 @@ export function createRuntimeController(
   async function execution(attemptID: string) {
     const [attempt] = await database.client<
       { projectID: string; isolatedKind: IsolatedRuntimeKind }[]
-    >`
-      SELECT project_id AS "projectID", isolated_kind AS "isolatedKind"
-      FROM kabiro.runtime_attempt WHERE id=${attemptID} AND state<>'provisioning'`;
+    >`SELECT project_id AS "projectID", isolated_kind AS "isolatedKind"
+      FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
     if (!attempt) throw new CommandError("not-found", "Runtime Attempt not found");
     const runtime = await selectRuntimeOwner(
       project(attempt.projectID),
@@ -262,16 +155,21 @@ export function createRuntimeController(
     return runtime;
   }
 
+  const requireProjectID = (rows: { projectID: string }[], label: string) => {
+    const id = rows[0]?.projectID;
+    if (!id) throw new CommandError("not-found", `${label} not found`);
+    return id;
+  };
+  const resumeAttempt = async (attemptID: string, userID: string, sourceOnly = false) => {
+    const observed = await (await execution(attemptID)).resume(userID, sourceOnly);
+    return getRuntimeAttempt(database, async () => observed, attemptID);
+  };
+
   const status = createStatusObserver(database, hub, execution);
-  const reconcileStops = createStopReconciler(database, async (id) =>
-    (await execution(id)).recover(),
-  );
 
   const controller = {
-    reconcileStops,
-    async recoverAttempt(attemptID: string) {
-      await (await execution(attemptID)).recover();
-    },
+    recoverAttempt: async (attemptID: string) =>
+      void (await (await execution(attemptID)).recover()),
     async authorizeConnector(request: Request) {
       const attemptID = request.headers.get("x-kabiro-runtime-attempt");
       if (!attemptID) return false;
@@ -284,14 +182,14 @@ export function createRuntimeController(
     async recover() {
       const ids = await database.client<{ projectID: string }[]>`
         SELECT DISTINCT project_id AS "projectID" FROM kabiro.runtime_attempt
-        WHERE state NOT IN ('stopped','provisioning') AND deleted_at IS NULL`;
+        WHERE state <> 'stopped' AND deleted_at IS NULL`;
       let observing = false;
       return () => {
         if (observing) return;
         observing = true;
         for (const { projectID } of ids) {
-          const owners = project(projectID);
-          for (const owner of [owners.workspaces, owners.verification, owners.isolated])
+          const { workspaces, verification, isolated } = project(projectID);
+          for (const owner of [workspaces, verification, isolated])
             void owner.recover().catch(reportFailure("Native runtime observation is unavailable"));
         }
       };
@@ -329,12 +227,13 @@ export function createRuntimeController(
       userID: string,
       startOptions?: { sourceOnly?: boolean },
     ) {
-      const [row] = await database.client<
-        { projectID: string }[]
-      >`SELECT project_id AS "projectID" FROM kabiro.change WHERE id=${changeID}`;
-      if (!row) throw new CommandError("not-found", "Change not found");
+      const projectID = requireProjectID(
+        await database.client<{ projectID: string }[]>`
+          SELECT project_id AS "projectID" FROM kabiro.change WHERE id=${changeID}`,
+        "Change",
+      );
       return this.get(
-        await project(row.projectID).workspaces.start(
+        await project(projectID).workspaces.start(
           userID,
           changeID,
           undefined,
@@ -356,46 +255,52 @@ export function createRuntimeController(
       return this.get(await project(row.projectID).verification.start(verificationID, userID));
     },
     async startPublication(publicationID: string, userID: string) {
-      const [row] = await database.client<{ projectID: string }[]>`
-        SELECT project_id AS "projectID" FROM kabiro.project_release
-        WHERE attempt IS NOT NULL AND (id=${publicationID} OR attempt->>'id'=${publicationID})`;
-      if (!row) throw new CommandError("not-found", "Publication not found");
-      return this.get(await project(row.projectID).isolated.publish(publicationID, userID));
+      const projectID = requireProjectID(
+        await database.client<{ projectID: string }[]>`
+          SELECT project_id AS "projectID" FROM kabiro.project_release
+          WHERE attempt IS NOT NULL AND (id=${publicationID} OR attempt->>'id'=${publicationID})`,
+        "Publication",
+      );
+      return this.get(await project(projectID).isolated.publish(publicationID, userID));
     },
     async startStagingReplacement(promotionID: string, userID: string) {
-      const [row] = await database.client<{ projectID: string }[]>`
-        SELECT project_id AS "projectID" FROM kabiro.change WHERE staging_promotion->>'id'=${promotionID} LIMIT 1`;
-      if (!row) throw new CommandError("not-found", "Promotion not found");
-      return this.get(await project(row.projectID).isolated.stage(userID, promotionID));
+      const projectID = requireProjectID(
+        await database.client<{ projectID: string }[]>`
+          SELECT project_id AS "projectID" FROM kabiro.change WHERE staging_promotion->>'id'=${promotionID} LIMIT 1`,
+        "Promotion",
+      );
+      return this.get(await project(projectID).isolated.stage(userID, promotionID));
     },
     async resumeForApp(attemptID: string, userID: string) {
       await access.requireRuntime(userID, attemptID, "app");
-      const observed = await (await execution(attemptID)).resume(userID);
-      return getRuntimeAttempt(database, async () => observed, attemptID);
+      return resumeAttempt(attemptID, userID);
     },
-    async resumeForSource(attemptID: string, userID: string) {
-      const observed = await (await execution(attemptID)).resume(userID, true);
-      return getRuntimeAttempt(database, async () => observed, attemptID);
-    },
+    resumeForSource: (attemptID: string, userID: string) => resumeAttempt(attemptID, userID, true),
     async pause(attemptID: string, pauseOptions?: { durability?: SuspendDurability }) {
       await options.onAttemptDeactivated?.(attemptID);
-      await pauseRuntimeAttempt(
-        database,
-        async () => (await execution(attemptID)).suspend(pauseOptions),
-        attemptID,
-      );
+      await (await execution(attemptID)).suspend(pauseOptions);
       return this.get(attemptID);
     },
-    /** Internal final compute cleanup; ordinary user halt uses pause(). */
     async stop(attemptID: string) {
       await options.onAttemptDeactivated?.(attemptID);
-      await stopRuntimeAttempt(
-        database,
-        hub,
-        async (id) => (await execution(id)).stop(),
-        options.stopCoding,
-        attemptID,
-      );
+      const [coding] = await database.client<{ changeID: string }[]>`
+        SELECT c.id AS "changeID" FROM kabiro.runtime_attempt a
+        JOIN kabiro.change c ON c.id=a.change_id AND c.runtime_attempt_id=a.id
+        WHERE a.id=${attemptID}
+          AND ((c.session_runtime_attempt_id=a.id AND (c.session_stop_pending OR c.session_state NOT IN ('committed','stopped')))
+            OR EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=c.id AND t.state IN ('pending','dispatching','running')))`;
+      const codingStop = coding ? createChangeAgentStop(database, hub) : undefined;
+      if (coding && codingStop) {
+        if (options.stopCoding) await options.stopCoding(coding.changeID);
+        else {
+          await codingStop.persist(coding.changeID);
+          await codingStop.confirm(coding.changeID);
+        }
+      }
+      await requireStoppedAgentInputsIn(database.client, attemptID);
+      await (await execution(attemptID)).stop();
+      if (coding && codingStop && !(await codingStop.confirm(coding.changeID)))
+        throw new CommandError("unavailable", "Compute stopped but Coding Stop is not confirmed");
       return this.get(attemptID);
     },
     get: (attemptID: string) =>
@@ -408,7 +313,6 @@ export function createRuntimeController(
       process: string,
       action: "start" | "stop" | "restart",
       actionOptions?: {
-        beforeSend?: (send: () => void) => Promise<void>;
         waitForReady?: boolean;
         signal?: AbortSignal;
       },
@@ -417,13 +321,10 @@ export function createRuntimeController(
       closeWorkspaceTerminal(database, hub, attemptID, terminalID),
     status,
   };
-  registerRuntimeIdlePreempter(hub, (excludeAttemptID) =>
-    preemptIdleAttemptForCapacity(database, controller, excludeAttemptID, { hub }),
-  );
   return controller;
 }
 
-const isoTime = (value: unknown) => (value instanceof Date ? value.toISOString() : value);
+const isoTime = (v: unknown) => (v instanceof Date ? v.toISOString() : v);
 const withIsoDates = <T extends { createdAt: unknown; updatedAt: unknown }>(row: T) => ({
   ...row,
   createdAt: isoTime(row.createdAt),
@@ -457,7 +358,7 @@ export function createRuntimeService(options: {
   };
   const serializeChanges = (rows: Awaited<ReturnType<typeof options.changes.list>>) =>
     changesResponseSchema.parse({
-      changes: rows.map((row) => ({ ...row, deliveryApprovedAt: isoTime(row.deliveryApprovedAt) })),
+      changes: rows.map((r) => ({ ...r, deliveryApprovedAt: isoTime(r.deliveryApprovedAt) })),
     });
   const serializeAttempts = (rows: Awaited<ReturnType<typeof options.runtime.list>>) =>
     attemptsResponseSchema.parse({ attempts: rows.map(withIsoDates) });
@@ -467,8 +368,7 @@ export function createRuntimeService(options: {
     async startTicket(userID: string, changeID: string) {
       const [row] = await options.database.client<
         { projectID: string; workspaceID: string | null }[]
-      >`
-        SELECT c.project_id AS "projectID", w.id AS "workspaceID"
+      >`SELECT c.project_id AS "projectID", w.id AS "workspaceID"
         FROM kabiro.change c LEFT JOIN kabiro.development_workspace w ON w.change_id=c.id WHERE c.id=${changeID}`;
       if (!row) throw new CommandError("not-found", "Change not found");
       await options.access.requireDevelopment(userID, row.projectID);
@@ -498,8 +398,10 @@ export function createRuntimeService(options: {
       }
     },
     async cancelChange(userID: string, changeID: string) {
-      const projectID = await options.access.requireChange(userID, changeID);
-      await options.access.requireDevelopment(userID, projectID);
+      await options.access.requireDevelopment(
+        userID,
+        await options.access.requireChange(userID, changeID),
+      );
       await options.changes.cancel(changeID);
       await options.closeBrowser(changeID);
       await options.cancelDelivery(changeID);
@@ -519,15 +421,15 @@ export function createRuntimeService(options: {
     },
     async projectLifecycle(userID: string, projectID: string) {
       await options.access.requireProject(userID, projectID);
-      const [changeRows, attemptRows, previewRows] = await Promise.all([
+      const [c, a, p] = await Promise.all([
         options.changes.list(projectID, userID),
         options.runtime.list(projectID, userID),
         options.previews(projectID, userID),
       ]);
       return {
-        ...serializeChanges(changeRows),
-        ...serializeAttempts(attemptRows),
-        ...appPreviewsSchema.parse({ previews: previewRows }),
+        ...serializeChanges(c),
+        ...serializeAttempts(a),
+        ...appPreviewsSchema.parse({ previews: p }),
       };
     },
     async ensureStaging(userID: string, projectID: string) {

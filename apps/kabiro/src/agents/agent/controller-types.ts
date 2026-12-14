@@ -7,7 +7,7 @@ import type { RuntimeAttemptView } from "../../coding/runtime/types";
 import type { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
 import { CommandError } from "../../shared/command-error";
 import { observedNativeSkillIds } from "../skills/api";
-import { appendLoadedSkillRevisionIdsIn } from "../turn-authority/api";
+import { appendLoadedSkillRevisionIdsIn, type createAgentTurnStore } from "../turn-authority/api";
 import type { createBuildBrowserController } from "./browser-controller";
 import type { createAgentCandidates } from "./candidate-agent";
 import type { createChangeAdmission } from "./change-admission";
@@ -15,7 +15,6 @@ import { createOpenCodeClient } from "./opencode-adapter";
 import { waitForBuildSandbox } from "./runtime-lifecycle";
 import type { createSessionArchives } from "./session-archive";
 import type { createChangeAgentStop } from "./stop";
-import type { createAgentTurnStore } from "./turn-store";
 
 export type Database = ReturnType<typeof createDatabase>;
 
@@ -78,6 +77,7 @@ export type MonitorTurn = (
   userID: string,
   turnID: string,
   ownerToken: string,
+  known?: { promptID: string; sessionID: string },
 ) => Promise<void>;
 export type ExecuteTurn = (turnID: string) => Promise<void>;
 
@@ -91,6 +91,7 @@ export async function awaitConfiguredModel(
   authorized: () => Promise<boolean>,
 ) {
   const deadline = Date.now() + 60_000;
+  let delayMS = 100;
   while (Date.now() < deadline) {
     if (!(await authorized()))
       throw new CommandError(
@@ -98,17 +99,21 @@ export async function awaitConfiguredModel(
         "Implementation startup was stopped or its authority changed",
       );
     try {
-      await client.server.info({ signal: AbortSignal.timeout(2_000) });
-      if (!(await authorized()))
-        throw new CommandError("conflict", "Build authority changed during startup");
-      const models = await client.model.list(undefined, { signal: AbortSignal.timeout(2_000) });
-      if (models.data.some((model) => model.providerID === "kabiro" && model.id === modelID))
+      const [, models] = await Promise.all([
+        client.server.info({ signal: AbortSignal.timeout(2_000) }),
+        client.model.list(undefined, { signal: AbortSignal.timeout(2_000) }),
+      ]);
+      if (models.data.some((model) => model.providerID === "kabiro" && model.id === modelID)) {
+        if (!(await authorized()))
+          throw new CommandError("conflict", "Build authority changed during startup");
         return;
+      }
     } catch (cause) {
       if (cause instanceof CommandError) throw cause;
       // Only read-only readiness probes retry. No Session or prompt has been dispatched.
     }
-    await Bun.sleep(500);
+    await Bun.sleep(delayMS);
+    delayMS = Math.min(delayMS * 2, 500);
   }
   throw new Error(
     "OpenCode and the configured Kabiro model did not become ready. The IDE remains available.",
@@ -221,12 +226,16 @@ export async function awaitReadyChange(
   turnID: string,
   attemptID: string,
   isClosed: () => boolean,
+  hub?: Pick<RuntimeHub, "waitForUpdate">,
+  signal?: AbortSignal,
 ) {
   return waitForBuildSandbox(
     attemptID,
     async () => {
-      const session = await readAgentRow(database, changeID);
-      const change = await readCurrentChange(database, changeID);
+      const [session, change] = await Promise.all([
+        readAgentRow(database, changeID),
+        readCurrentChange(database, changeID),
+      ]);
       return {
         active:
           session?.state === "starting" && session.activeTurnID === turnID && !session.stopPending,
@@ -235,6 +244,7 @@ export async function awaitReadyChange(
       };
     },
     isClosed,
+    hub ? { hub, ...(signal ? { signal } : {}) } : undefined,
   );
 }
 

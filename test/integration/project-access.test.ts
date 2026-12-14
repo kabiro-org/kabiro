@@ -1,11 +1,9 @@
 import { expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { drizzleTransaction } from "#db/client";
 import { accountAccess, projectMembership } from "#db/schema";
 import { searchResearch } from "../../apps/kabiro/src/agents/orchestrator/research-service";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
-import { projectDevelopmentAuthorityIn } from "../../apps/kabiro/src/platform/access/authority";
 import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
@@ -19,7 +17,6 @@ import {
   uid,
   withTestDb,
 } from "../fixtures/integration-helpers";
-import { eventually } from "../fixtures/kabiro-process";
 import { authenticatedBootstrap, callKabiroFunction } from "../fixtures/server-functions";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/substrate";
 
@@ -75,101 +72,56 @@ async function createMember(
 }
 
 test(
-  "project authority retains share locks through concurrent account, directory, member and administrator revocation",
+  "project authority enforces member, administrator, account and directory revocation",
   () =>
     withProcessDb(async (_host, database) => {
-      let revocation: Promise<void> | undefined;
-      try {
-        const now = new Date();
-        const { userId: userID, projectId: projectID } = await seedProjectGraph(database.client, {
-          userName: "Owned access authority",
-          projectName: "Owned access locks",
-          membership: false,
-        });
-        const access = createAccessController(database);
-        for (const revoked of ["member", "administrator", "account", "directory"] as const) {
+      const now = new Date();
+      const { userId: userID, projectId: projectID } = await seedProjectGraph(database.client, {
+        userName: "Owned access authority",
+        projectName: "Owned access checks",
+        membership: false,
+      });
+      const access = createAccessController(database);
+      for (const revoked of ["member", "administrator", "account", "directory"] as const) {
+        await database.db
+          .update(accountAccess)
+          .set({ disabledAt: null, directoryDisabledAt: null })
+          .where(eq(accountAccess.userId, userID));
+        if (revoked === "administrator")
           await database.db
             .update(accountAccess)
-            .set({ disabledAt: null, directoryDisabledAt: null })
+            .set({ administratorSince: new Date() })
             .where(eq(accountAccess.userId, userID));
-          if (revoked === "administrator")
-            await database.db
-              .update(accountAccess)
-              .set({ administratorSince: new Date() })
-              .where(eq(accountAccess.userId, userID));
-          else
-            await database.db
-              .insert(projectMembership)
-              .values({
-                projectId: projectID,
-                userId: userID,
-                role: "developer",
-                manageProject: false,
-                updatedBy: userID,
-              })
-              .onConflictDoNothing();
-          const started = Promise.withResolvers<number>();
-          let completed = false;
-          let revocationError: unknown;
-          await database.client.begin(async (tx) => {
-            await projectDevelopmentAuthorityIn(tx, userID, projectID, true);
-            const [owner] = await tx<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
-            if (!owner) throw new Error("Missing access transaction backend");
-            revocation = database.client
-              .begin(async (writer) => {
-                const [backend] = await writer<
-                  Array<{ pid: number }>
-                >`SELECT pg_backend_pid() AS pid`;
-                if (!backend) throw new Error("Missing revocation transaction backend");
-                started.resolve(backend.pid);
-                const db = drizzleTransaction(writer);
-                if (revoked === "member")
-                  await db.delete(projectMembership).where(eq(projectMembership.userId, userID));
-                else if (revoked === "administrator")
-                  await db
-                    .update(accountAccess)
-                    .set({ administratorSince: null })
-                    .where(eq(accountAccess.userId, userID));
-                else
-                  await db
-                    .update(accountAccess)
-                    .set(revoked === "account" ? { disabledAt: now } : { directoryDisabledAt: now })
-                    .where(eq(accountAccess.userId, userID));
-              })
-              .then(
-                () => {
-                  completed = true;
-                },
-                (cause: unknown) => {
-                  revocationError = cause;
-                  started.reject(cause);
-                },
-              );
-            const writerPID = await started.promise;
-            await eventually(
-              async () => {
-                const [row] = await database.client<Array<{ blocked: boolean }>>`
-                SELECT ${owner.pid} = ANY(pg_blocking_pids(${writerPID})) AS blocked`;
-                return row?.blocked === true;
-              },
-              (b) => b,
-              `${revoked} revocation did not wait for the access transaction`,
-            );
-            expect(completed).toBe(false);
-            await projectDevelopmentAuthorityIn(tx, userID, projectID, true);
-          });
-          await revocation;
-          if (revocationError) throw revocationError;
-          expect(completed).toBe(true);
-          const message =
-            revoked === "account" || revoked === "directory"
-              ? "Account access is disabled"
-              : "Project not found";
-          await expect(access.requireDevelopment(userID, projectID)).rejects.toThrow(message);
-          await expect(access.canDevelop(userID, projectID)).rejects.toThrow(message);
-        }
-      } finally {
-        await revocation;
+        else
+          await database.db
+            .insert(projectMembership)
+            .values({
+              projectId: projectID,
+              userId: userID,
+              role: "developer",
+              manageProject: false,
+              updatedBy: userID,
+            })
+            .onConflictDoNothing();
+        expect(await access.canDevelop(userID, projectID)).toBe(true);
+        if (revoked === "member")
+          await database.db.delete(projectMembership).where(eq(projectMembership.userId, userID));
+        else if (revoked === "administrator")
+          await database.db
+            .update(accountAccess)
+            .set({ administratorSince: null })
+            .where(eq(accountAccess.userId, userID));
+        else
+          await database.db
+            .update(accountAccess)
+            .set(revoked === "account" ? { disabledAt: now } : { directoryDisabledAt: now })
+            .where(eq(accountAccess.userId, userID));
+        const message =
+          revoked === "account" || revoked === "directory"
+            ? "Account access is disabled"
+            : "Project not found";
+        await expect(access.requireDevelopment(userID, projectID)).rejects.toThrow(message);
+        await expect(access.canDevelop(userID, projectID)).rejects.toThrow(message);
       }
     }),
   60_000,

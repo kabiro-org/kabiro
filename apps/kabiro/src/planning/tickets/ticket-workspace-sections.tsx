@@ -99,8 +99,8 @@ export function TicketHistoricalDocument(props: {
 }
 
 export function TicketSaveErrorBanner(props: { draft: TicketDraftController }) {
-  const visibleError = () => {
-    const state = resolveTicketSaveError({
+  const visibleError = () =>
+    resolveTicketSaveError({
       editorError: props.draft.editorError(),
       conflict: props.draft.conflict(),
       saving: props.draft.saving(),
@@ -108,8 +108,6 @@ export function TicketSaveErrorBanner(props: { draft: TicketDraftController }) {
       hasProposal: Boolean(props.draft.proposal()),
       title: props.draft.title(),
     });
-    return state.kind === "hidden" ? undefined : state;
-  };
   return (
     <Show when={visibleError()}>
       {(state) => (

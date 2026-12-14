@@ -243,7 +243,6 @@ test.each<[string, number, SystemNodeHealth]>([
   ["diagnosing", 1, "error"],
   ["prepared", 1, "error"],
   ["blocked", 1, "error"],
-  ["uncertain", 1, "error"],
   ["insufficient-context", 0, "degraded"],
   ["not-application-defect", 0, "degraded"],
   ["implementing", 0, "degraded"],

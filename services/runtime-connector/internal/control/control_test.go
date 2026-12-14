@@ -1,6 +1,7 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -274,6 +275,146 @@ func TestControlKeepaliveHasHeadroomInsideTheNativeProxyIdleWindow(t *testing.T)
 func TestControlCloseIsNilSafe(t *testing.T) {
 	var conn *Connection
 	testutil.Must(t, conn.Close())
+}
+
+func TestControlBinaryFrameRoundTrip(t *testing.T) {
+	type wireFrame struct {
+		msgType int
+		raw     []byte
+	}
+	peerRx := make(chan wireFrame, 8)
+	_, conn := dialWSFixture(t, testutil.ValidAssignment(), func(c *websocket.Conn) {
+		for range 4 {
+			mt, raw, err := c.ReadMessage()
+			if err != nil {
+				return
+			}
+			peerRx <- wireFrame{msgType: mt, raw: raw}
+		}
+		// Send binary stream-data, binary websocket-message (text + binary + empty), and legacy JSON back.
+		frames := []struct {
+			mt  int
+			raw []byte
+		}{
+			{websocket.BinaryMessage, append([]byte{protocol.BinaryOpStreamData, 3, 's', '-', '1'}, []byte("raw-http-chunk")...)},
+			{websocket.BinaryMessage, append([]byte{protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSText, 4, 'w', 's', '-', '1'}, []byte("hello-text")...)},
+			{websocket.BinaryMessage, append([]byte{protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSBinary, 4, 'w', 's', '-', '2'}, []byte{0x00, 0xff, 0x02}...)},
+			{websocket.BinaryMessage, []byte{protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSText, 4, 'w', 's', '-', '3'}},
+		}
+		for _, f := range frames {
+			if c.WriteMessage(f.mt, f.raw) != nil {
+				return
+			}
+		}
+		_ = c.WriteJSON(protocol.Message{Type: "stream-data", StreamID: "legacy-1", Data: "bGVnYWN5"})
+	})
+
+	// Outbound WriteBinary: verify exact wire format and websocket.BinaryMessage frame type.
+	testutil.Must(t, conn.WriteBinary(protocol.BinaryOpStreamData, 0, "http-1", []byte("body-chunk")))
+	testutil.Must(t, conn.WriteBinary(protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSText, "ws-t", []byte("hi")))
+	testutil.Must(t, conn.WriteBinary(protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSBinary, "ws-b", []byte{0, 255, 7}))
+	testutil.Must(t, conn.WriteBinary(protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSText, "ws-e", nil))
+
+	wantWire := [][]byte{
+		append([]byte{0x01, 6}, append([]byte("http-1"), []byte("body-chunk")...)...),
+		append([]byte{0x02, 0x00, 4}, append([]byte("ws-t"), []byte("hi")...)...),
+		append([]byte{0x02, 0x01, 4}, append([]byte("ws-b"), 0, 255, 7)...),
+		append([]byte{0x02, 0x00, 4}, []byte("ws-e")...),
+	}
+	for i, want := range wantWire {
+		got := <-peerRx
+		testutil.Checkf(t, got.msgType == websocket.BinaryMessage && bytes.Equal(got.raw, want), "wire frame %d mismatch: type=%d got=%x want=%x", i, got.msgType, got.raw, want)
+	}
+
+	// Inbound Read: verify binary fast path AND legacy JSON compatibility.
+	wantIn := []struct {
+		typ, id string
+		mt      int
+		payload []byte
+		binary  bool
+	}{
+		{"stream-data", "s-1", 0, []byte("raw-http-chunk"), true},
+		{"websocket-message", "ws-1", websocket.TextMessage, []byte("hello-text"), true},
+		{"websocket-message", "ws-2", websocket.BinaryMessage, []byte{0x00, 0xff, 0x02}, true},
+		{"websocket-message", "ws-3", websocket.TextMessage, []byte{}, true},
+		{"stream-data", "legacy-1", 0, []byte("legacy"), false},
+	}
+	for _, want := range wantIn {
+		var msg protocol.Message
+		testutil.Must(t, conn.Read(&msg))
+		gotPayload, err := msg.PayloadBytes()
+		testutil.Must(t, err)
+		testutil.Checkf(t, msg.Type == want.typ && msg.StreamID == want.id && msg.MessageType == want.mt && bytes.Equal(gotPayload, want.payload),
+			"inbound mismatch: got=%+v payload=%x want=%+v", msg, gotPayload, want)
+		testutil.Checkf(t, (msg.RawData != nil) == want.binary, "expected binary=%v for %s", want.binary, want.id)
+	}
+
+	// Malformed binary frames must be rejected cleanly.
+	for _, bad := range [][]byte{{}, {0x01}, {0x01, 0x00}, {0x01, 0x05, 'a'}, {0x02, 0x00}, {0x02, 0x02, 1, 'a'}, {0x02, 0x00, 0}, {0x02, 0x01, 5, 'a'}, {0x99, 1, 'a'}} {
+		_, err := protocol.DecodeBinaryFrame(bad)
+		testutil.Checkf(t, err != nil, "expected error for malformed binary frame %x", bad)
+	}
+}
+
+func TestWatchWallClockJumpDistinguishesStallsFromClockLeaps(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		wallDelta, monoDelta         time.Duration
+		skewThreshold, wallThreshold time.Duration
+		want                         bool
+	}{
+		{"normal-tick", 250 * time.Millisecond, 250 * time.Millisecond, wallClockSkewJumpThreshold, wallClockJumpThreshold, false},
+		{"300ms-cpu-stall", 550 * time.Millisecond, 550 * time.Millisecond, wallClockSkewJumpThreshold, wallClockJumpThreshold, false},
+		{"1500ms-cfs-gc-stall", 1750 * time.Millisecond, 1750 * time.Millisecond, wallClockSkewJumpThreshold, wallClockJumpThreshold, false},
+		{"vm-restore-wall-ahead-of-mono", 1250 * time.Millisecond, 250 * time.Millisecond, wallClockSkewJumpThreshold, wallClockJumpThreshold, true},
+		{"vm-restore-both-clocks-leap", 5 * time.Second, 5 * time.Second, wallClockSkewJumpThreshold, wallClockJumpThreshold, true},
+		{"backward-ntp-step", -3 * time.Second, 250 * time.Millisecond, wallClockSkewJumpThreshold, wallClockJumpThreshold, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := wallClockJumped(tc.wallDelta, tc.monoDelta, tc.skewThreshold, tc.wallThreshold)
+			testutil.Checkf(t, got == tc.want, "wallClockJumped(%v, %v) = %v, want %v", tc.wallDelta, tc.monoDelta, got, tc.want)
+		})
+	}
+
+	t.Run("scheduling-stall-does-not-trigger-onJump", func(t *testing.T) {
+		base := time.Now()
+		var ticks atomic.Int32
+		jumped := make(chan struct{}, 1)
+		stop := watchWallClockJumpClock(t.Context(), nil, 10*time.Millisecond, wallClockSkewJumpThreshold, wallClockJumpThreshold, func() time.Time {
+			return base.Add(time.Duration(ticks.Add(1)) * 600 * time.Millisecond)
+		}, func() {
+			select {
+			case jumped <- struct{}{}:
+			default:
+			}
+		})
+		defer stop()
+		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-jumped:
+			t.Fatal("ordinary 600ms scheduling stall falsely triggered wall-clock jump")
+		default:
+		}
+	})
+
+	t.Run("wall-leap-triggers-onJump", func(t *testing.T) {
+		base := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+		var calls atomic.Int32
+		jumped := make(chan struct{}, 1)
+		stop := watchWallClockJumpClock(t.Context(), nil, 10*time.Millisecond, wallClockSkewJumpThreshold, wallClockJumpThreshold, func() time.Time {
+			if calls.Add(1) == 1 {
+				return base
+			}
+			return base.Add(5 * time.Second)
+		}, func() {
+			select {
+			case jumped <- struct{}{}:
+			default:
+			}
+		})
+		defer stop()
+		testutil.AwaitSig(t, jumped, time.Second, "wall-clock leap did not trigger onJump")
+	})
 }
 
 func TestControlProxySubprocess(t *testing.T) {

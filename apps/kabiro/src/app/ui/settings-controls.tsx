@@ -1,7 +1,126 @@
 import type { JSX } from "@solidjs/web";
-import { For, Repeat, Show } from "solid-js";
+import { createEffect, createStore, For, Repeat, Show, snapshot, untrack } from "solid-js";
+import { createChangeEffect } from "../../shared/change-effect";
 import { Popover, PopoverContent, PopoverTrigger } from "./popover";
 import { Toggle, ToggleGroup } from "./tabs";
+
+const scopeKey = (value: unknown): string =>
+  value === undefined
+    ? "undefined"
+    : typeof value === "object"
+      ? JSON.stringify(value)
+      : String(value);
+
+export interface SettingsDraftStoreOptions<Draft extends object, Source, Scope = undefined> {
+  scope?: () => Scope;
+  source: () => Source | undefined;
+  toDraft: (source: Source | undefined) => Draft;
+  isDirty?: (draft: Draft, baseline: Source | undefined) => boolean;
+  onScopeChange?: (scope: Scope, previous: Scope | undefined) => void;
+  reopen?: {
+    active: () => boolean;
+    key?: () => unknown;
+    onReopen: () => void;
+  };
+}
+
+export interface SettingsDraftStore<Draft extends object, Source, Scope = undefined> {
+  readonly draft: Draft;
+  readonly baseline: () => Source | undefined;
+  readonly syncKey: () => number;
+  readonly dirty: () => boolean;
+  update: (updater: (draft: Draft) => void) => void;
+  patch: (partial: Partial<Draft>) => void;
+  sync: (source: Source | undefined, targetScope?: Scope) => void;
+  snapshot: () => Draft;
+}
+
+/**
+ * Solid 2.0 Settings draft store with automatic baseline hydration, scope-switch reset,
+ * and deferred active/reopen refresh.
+ */
+export function createSettingsDraftStore<Draft extends object, Source, Scope = undefined>(
+  options: SettingsDraftStoreOptions<Draft, Source, Scope>,
+): SettingsDraftStore<Draft, Source, Scope> {
+  const readScope = () => (options.scope ? options.scope() : (undefined as Scope));
+  const initialSource = untrack(options.source);
+  let hasSyncedScope = initialSource !== undefined;
+  let syncedScope: Scope | undefined = hasSyncedScope ? untrack(readScope) : undefined;
+
+  const [store, setStore] = createStore<{
+    baseline: Source | undefined;
+    draft: Draft;
+    syncKey: number;
+  }>({
+    baseline: initialSource,
+    draft: options.toDraft(initialSource),
+    syncKey: 0,
+  });
+
+  const dirty = () => (options.isDirty ? options.isDirty(store.draft, store.baseline) : false);
+
+  function sync(next: Source | undefined, targetScope: Scope = untrack(readScope)) {
+    hasSyncedScope = next !== undefined;
+    syncedScope = hasSyncedScope ? targetScope : undefined;
+    setStore((state) => {
+      state.baseline = next;
+      state.draft = options.toDraft(next);
+      state.syncKey += 1;
+    });
+  }
+
+  if (options.scope) {
+    createChangeEffect(
+      options.scope,
+      (nextScope, previous) => {
+        hasSyncedScope = false;
+        syncedScope = undefined;
+        options.onScopeChange?.(nextScope, previous);
+        sync(untrack(options.source), nextScope);
+      },
+      { defer: true },
+    );
+  }
+
+  createEffect(options.source, (next) => {
+    const currentScope = untrack(readScope);
+    const sameActiveScope = hasSyncedScope && scopeKey(syncedScope) === scopeKey(currentScope);
+    if (next === undefined) {
+      if (!sameActiveScope) sync(undefined, currentScope);
+      return;
+    }
+    if (sameActiveScope && untrack(dirty)) return;
+    sync(next, currentScope);
+  });
+
+  if (options.reopen) {
+    const { active, key, onReopen } = options.reopen;
+    createChangeEffect(
+      () => [active(), key?.()] as const,
+      ([isActive]) => {
+        if (isActive) onReopen();
+      },
+      { defer: true },
+    );
+  }
+
+  return {
+    get draft() {
+      return store.draft;
+    },
+    baseline: () => store.baseline,
+    syncKey: () => store.syncKey,
+    dirty,
+    update(updater) {
+      setStore((state) => updater(state.draft));
+    },
+    patch(partial) {
+      setStore((state) => void Object.assign(state.draft, partial));
+    },
+    sync,
+    snapshot: () => snapshot(store.draft) as Draft,
+  };
+}
 
 export type SettingsScopeOption<T extends string = string> = {
   id: T;
@@ -235,6 +354,94 @@ export function SettingsGallerySkeleton(props: {
           </div>
         )}
       </Repeat>
+    </div>
+  );
+}
+
+export const SETTINGS_BODY_CLASS =
+  "model-settings-body mx-auto w-full max-w-[calc(var(--settings-canvas-max,52rem)+2*var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1))))] px-[var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1)))] pt-4 pb-8 max-[760px]:px-4 max-[760px]:pt-3 max-[760px]:pb-5";
+
+/** Shared inline error banner with optional retry/reload button across Settings pages. */
+export function SettingsErrorBanner(props: {
+  error: string | undefined;
+  retryLabel?: string | undefined;
+  disabled?: boolean | undefined;
+  onRetry?: (() => void) | undefined;
+  class?: string | undefined;
+}) {
+  return (
+    <Show when={props.error}>
+      {(msg) => (
+        <div
+          class={`model-settings-error mt-4 text-sm text-danger${props.class ? ` ${props.class}` : ""}`}
+        >
+          <p role="alert" class="m-0">
+            {msg()}
+          </p>
+          <Show when={props.onRetry && props.retryLabel}>
+            <button
+              type="button"
+              class="quiet-button mt-2"
+              disabled={props.disabled}
+              onClick={props.onRetry}
+            >
+              {props.retryLabel}
+            </button>
+          </Show>
+        </div>
+      )}
+    </Show>
+  );
+}
+
+/** Shared labeled field wrapper for Settings forms (always associates `<label for>` with its control). */
+export function SettingsField(props: {
+  label: string;
+  for: string;
+  hint?: string | undefined;
+  class?: string | undefined;
+  labelClass?: string | undefined;
+  children: JSX.Element;
+}) {
+  return (
+    <div class={`model-role grid gap-1.5 border-t-0 py-0${props.class ? ` ${props.class}` : ""}`}>
+      <label
+        for={props.for}
+        class={props.labelClass ?? "grid gap-1 text-xs font-medium text-ink-muted"}
+      >
+        {props.label}
+      </label>
+      {props.children}
+      <Show when={props.hint}>
+        {(hint) => <small class="text-xs text-ink-muted">{hint()}</small>}
+      </Show>
+    </div>
+  );
+}
+
+/** Inline destructive confirmation strip (prompt + cancel + confirm). */
+export function SettingsConfirmInline(props: {
+  prompt?: string | undefined;
+  cancelLabel: string;
+  confirmLabel: string;
+  disabled?: boolean | undefined;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <div class="access-confirm flex flex-wrap items-center gap-2 text-sm">
+      <Show when={props.prompt}>{(text) => <span>{text()}</span>}</Show>
+      <button type="button" class="quiet-button" disabled={props.disabled} onClick={props.onCancel}>
+        {props.cancelLabel}
+      </button>
+      <button
+        type="button"
+        class="danger-button"
+        disabled={props.disabled}
+        onClick={props.onConfirm}
+      >
+        {props.confirmLabel}
+      </button>
     </div>
   );
 }

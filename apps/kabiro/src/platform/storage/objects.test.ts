@@ -1,16 +1,17 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { CommandError } from "../../shared/command-error";
-import { type BlobGcDatabase, REFERENCED_BLOB_KEYS_QUERY, sweepOrphanedBlobs } from "./blob-gc";
+import { type BlobGcDatabase, collectReferencedBlobKeys, sweepOrphanedBlobs } from "./blob-gc";
 import {
   type BlobRef,
   createBlobLruCache,
+  createPrivateObjects,
   isBlobRef,
   objectDigest,
   type PrivateObjects,
   readJsonBlob,
   readTextBlob,
-  resolveS3Client,
   storeJsonBlob,
   storeTextBlob,
 } from "./objects";
@@ -469,8 +470,18 @@ describe("sweepOrphanedBlobs", () => {
     expect(store.blobs.size).toBe(2);
   });
 
-  test("REFERENCED_BLOB_KEYS_QUERY uses targeted JSONB/prefix checks and restricts ::text LIKE to nested columns", () => {
-    const queryText = new PgDialect().sqlToQuery(REFERENCED_BLOB_KEYS_QUERY).sql;
+  test("collectReferencedBlobKeys uses targeted JSONB/prefix checks and restricts ::text LIKE to nested columns", async () => {
+    let capturedQuery: SQL | undefined;
+    await collectReferencedBlobKeys({
+      db: {
+        execute: (async (query: unknown) => {
+          capturedQuery = query as SQL;
+          return [];
+        }) as never,
+      },
+    });
+    expect(capturedQuery).toBeDefined();
+    const queryText = new PgDialect().sqlToQuery(capturedQuery as SQL).sql;
     // Newly offloaded candidate_review.evidence is registered with direct JSONB extraction.
     expect(queryText).toContain("FROM kabiro.candidate_review");
     expect(queryText).toContain("evidence->>'key'");
@@ -493,6 +504,45 @@ describe("S3 client cache and immutable blob LRU cache", () => {
     secretAccessKey: "sk-1",
   };
 
+  async function resolveViaPrivateObjects(
+    config: Partial<typeof baseConfig> = {},
+  ): Promise<InstanceType<typeof Bun.S3Client>> {
+    const merged = { ...baseConfig, ...config };
+    const envKeys = [
+      "KABIRO_OBJECT_S3_ENDPOINT",
+      "KABIRO_OBJECT_S3_BUCKET",
+      "KABIRO_OBJECT_S3_REGION",
+      "KABIRO_OBJECT_S3_ACCESS_KEY_ID",
+      "KABIRO_OBJECT_S3_SECRET_ACCESS_KEY",
+    ] as const;
+    const prev = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
+    process.env["KABIRO_OBJECT_S3_ENDPOINT"] = merged.endpoint;
+    process.env["KABIRO_OBJECT_S3_BUCKET"] = merged.bucket;
+    process.env["KABIRO_OBJECT_S3_REGION"] = merged.region;
+    process.env["KABIRO_OBJECT_S3_ACCESS_KEY_ID"] = merged.accessKeyId;
+    process.env["KABIRO_OBJECT_S3_SECRET_ACCESS_KEY"] = merged.secretAccessKey;
+    let instance: InstanceType<typeof Bun.S3Client> | undefined;
+    const presignSpy = spyOn(Bun.S3Client.prototype, "presign").mockImplementation(function (
+      this: InstanceType<typeof Bun.S3Client>,
+    ) {
+      instance = this;
+      return "https://s3.cache-test.invalid/signed";
+    });
+    const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(new Response("ok"));
+    try {
+      await createPrivateObjects().read("probe-key");
+      expect(instance).toBeDefined();
+      return instance as InstanceType<typeof Bun.S3Client>;
+    } finally {
+      presignSpy.mockRestore();
+      fetchSpy.mockRestore();
+      for (const k of envKeys) {
+        if (prev[k] === undefined) delete process.env[k];
+        else process.env[k] = prev[k];
+      }
+    }
+  }
+
   test.each([
     ["identical config reuses client", {}, true],
     ["different endpoint creates distinct client", { endpoint: "https://s3.other.invalid" }, false],
@@ -500,18 +550,18 @@ describe("S3 client cache and immutable blob LRU cache", () => {
     ["different region creates distinct client", { region: "us-east-1" }, false],
     ["different accessKeyId creates distinct client", { accessKeyId: "ak-2" }, false],
     ["different secretAccessKey creates distinct client", { secretAccessKey: "sk-2" }, false],
-  ] as const)("S3 client cache: %s", (_label, overrides, expectSame) => {
-    const first = resolveS3Client(baseConfig);
-    const second = resolveS3Client({ ...baseConfig, ...overrides });
+  ] as const)("S3 client cache: %s", async (_label, overrides, expectSame) => {
+    const first = await resolveViaPrivateObjects();
+    const second = await resolveViaPrivateObjects(overrides);
     expect(second === first).toBe(expectSame);
   });
 
-  test("bounds S3 client cache size via LRU eviction", () => {
-    const first = resolveS3Client({ ...baseConfig, bucket: "evict-bucket-0" });
+  test("bounds S3 client cache size via LRU eviction", async () => {
+    const first = await resolveViaPrivateObjects({ bucket: "evict-bucket-0" });
     for (let i = 1; i <= 16; i++) {
-      resolveS3Client({ ...baseConfig, bucket: `evict-bucket-${i}` });
+      await resolveViaPrivateObjects({ bucket: `evict-bucket-${i}` });
     }
-    const recreated = resolveS3Client({ ...baseConfig, bucket: "evict-bucket-0" });
+    const recreated = await resolveViaPrivateObjects({ bucket: "evict-bucket-0" });
     expect(recreated).not.toBe(first);
   });
 

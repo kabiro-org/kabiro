@@ -88,11 +88,10 @@ export function createOidcMcpHelpers(deps: {
     },
 
     async mcpSession(request: Request) {
-      if (policy.setupCommandID || policy.emergencyOnly) throw new APIError("UNAUTHORIZED");
+      if (policy.emergencyOnly) throw new APIError("UNAUTHORIZED");
       const payload = await resourceActions.verifyAccessTokenRequest(request, {
-        // Fetch public keys over the installation's existing backchannel, without
-        // changing the signed issuer, audience or request-bound token checks.
-        ...(backchannel ? { jwksUrl: new URL("/api/auth/jwks", backchannel).href } : {}),
+        // Omit jwksUrl so @better-auth/oauth-provider verifies in-process via localJwks
+        // instead of making an HTTP loopback request to /api/auth/jwks.
         verifyOptions: { audience: kabiroMCPResource(baseURL) },
         requiredScopes: ["kabiro:read"],
       });

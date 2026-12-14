@@ -1,7 +1,11 @@
-import type { FrontendApplicationContribution } from "@theia/core/lib/browser/frontend-application-contribution";
+import {
+  type FrontendApplicationContribution,
+  QuickInputService,
+  type QuickPickItem,
+  type QuickPickSeparator,
+} from "@theia/core/lib/browser";
 import { StatusBar, StatusBarAlignment } from "@theia/core/lib/browser/status-bar/status-bar";
 import { inject, injectable } from "@theia/core/shared/inversify";
-import { el, menuItem, mountFloatingMenu } from "./kabiro-dom";
 import {
   computeLifecycleAction,
   type KabiroRuntimeState,
@@ -31,40 +35,38 @@ const STATE_STATUS_COPY: Record<string, readonly [text: string, tooltip: string]
   stopped: ["$(debug-stop) Stopped", "Workspace compute is stopped. Click to start."],
 };
 
+type ActionPick = QuickPickItem & { run: () => void };
+
 @injectable()
 export class KabiroComputeStatusContribution implements FrontendApplicationContribution {
-  #runtimeSubscription: { dispose(): void } | undefined;
-  #writeSubscription: { dispose(): void } | undefined;
-  #processSubscription: { dispose(): void } | undefined;
-  #menu: HTMLElement | undefined;
+  #subs: Array<{ dispose(): void }> = [];
   #state: KabiroRuntimeState | undefined;
   #processes: readonly RuntimeProcess[] = [];
 
   constructor(
     @inject(StatusBar) private readonly statusBar: StatusBar,
+    @inject(QuickInputService) private readonly quickInput: QuickInputService,
     @inject(KabiroRuntimeContribution)
     private readonly consoleContribution: KabiroRuntimeContribution,
   ) {}
 
   onDidInitializeLayout(): void {
-    this.#runtimeSubscription = kabiroRuntimeContext.subscribe((state) => {
-      this.#state = state;
-      this.#renderStatusBar();
-    });
-    this.#writeSubscription = kabiroWriteContext.subscribe(() => {
-      this.#renderStatusBar();
-    });
-    this.#processSubscription = kabiroProcessHub.subscribe((processes) => {
-      this.#processes = processes;
-      this.#renderStatusBar();
-    });
+    this.#subs = [
+      kabiroRuntimeContext.subscribe((state) => {
+        this.#state = state;
+        this.#renderStatusBar();
+      }),
+      kabiroWriteContext.subscribe(() => this.#renderStatusBar()),
+      kabiroProcessHub.subscribe((processes) => {
+        this.#processes = processes;
+        this.#renderStatusBar();
+      }),
+    ];
   }
 
   onStop(): void {
-    this.#closeMenu();
-    this.#runtimeSubscription?.dispose();
-    this.#writeSubscription?.dispose();
-    this.#processSubscription?.dispose();
+    for (const sub of this.#subs) sub.dispose();
+    this.#subs = [];
     void this.statusBar.removeElement(STATUS_BAR_ID);
   }
 
@@ -74,18 +76,18 @@ export class KabiroComputeStatusContribution implements FrontendApplicationContr
       void this.statusBar.removeElement(STATUS_BAR_ID);
       return;
     }
-    const apps = this.#processes.filter((process) => process.name !== "setup");
-    const runningApps = apps.filter((process) => process.state === "running").length;
-    const failedApps = apps.filter((process) => process.state === "failed").length;
+    const apps = this.#processes.filter((p) => p.name !== "setup");
+    const running = apps.filter((p) => p.state === "running").length;
+    const failed = apps.filter((p) => p.state === "failed").length;
 
     let text = "$(vm-running) Workspace";
     let tooltip = "Workspace compute controls";
     if (state.state === "ready") {
-      if (failedApps > 0) {
-        text = `$(warning) Workspace · ${failedApps} failed`;
+      if (failed > 0) {
+        text = `$(warning) Workspace · ${failed} failed`;
         tooltip = "One or more workspace apps failed. Click to inspect logs or restart.";
-      } else if (runningApps > 0) {
-        text = `$(vm-running) Workspace · ${runningApps} ${runningApps === 1 ? "app" : "apps"}`;
+      } else if (running > 0) {
+        text = `$(vm-running) Workspace · ${running} ${running === 1 ? "app" : "apps"}`;
         tooltip = "Workspace is running. Click for compute and service controls.";
       }
     } else {
@@ -98,112 +100,72 @@ export class KabiroComputeStatusContribution implements FrontendApplicationContr
       tooltip,
       alignment: StatusBarAlignment.LEFT,
       priority: 1000,
-      onclick: () => this.#toggleMenu(),
+      onclick: () => void this.#openPicker(),
       accessibilityInformation: {
         label: `${text.replace(/\$\([^)]+\)/g, "").trim()}. ${tooltip}`,
       },
     });
   }
 
-  #toggleMenu() {
-    if (this.#menu) {
-      this.#closeMenu();
-      return;
-    }
+  async #openPicker() {
     const state = this.#state;
     if (!state) return;
     const runtime = readyRuntime(state);
     const canWrite = kabiroWriteContext.allows(state.workspaceID);
-    const menu = el("div", {
-      class: "kabiro-console-menu kabiro-compute-menu",
-      role: "menu",
-      "aria-label": "Workspace compute controls",
-    });
-    const addSection = (label: string) =>
-      menu.append(el("div", "kabiro-console-menu-heading", label));
-    const addItem = (
-      label: string,
-      icon: string,
-      disabled: boolean,
-      action: () => void,
-      detail?: string,
-    ) =>
-      menu.append(
-        menuItem(
-          label,
-          icon,
-          disabled,
-          () => {
-            this.#closeMenu();
-            action();
-          },
-          detail,
-        ),
-      );
+    const items: Array<ActionPick | QuickPickSeparator> = [];
+    const pick = (icon: string, label: string, run: () => void, description?: string) =>
+      items.push({ label: `$(${icon}) ${label}`, ...(description ? { description } : {}), run });
 
-    addSection("Workspace Compute");
     if (runtime) {
       const openConsole = (after: () => void) => () =>
         void this.consoleContribution.openView({ activate: true, reveal: true }).then(after);
-      addItem(
-        "New Linux terminal",
-        "terminal",
-        !canWrite,
-        openConsole(() => kabiroProcessHub.openTerminal()),
-        "Open interactive bash shell",
-      );
-      const apps = this.#processes.filter((process) => process.name !== "setup");
-      const firstApp = apps[0];
-      if (firstApp) {
-        addItem(
-          apps.length > 1 ? "Restart all apps" : `Restart ${processLabel(firstApp)}`,
-          "debug-restart",
-          !canWrite,
-          () => void kabiroProcessHub.restartAllApps(),
+      const apps = this.#processes.filter((p) => p.name !== "setup");
+      if (canWrite) {
+        pick(
+          "terminal",
+          "New Linux terminal",
+          openConsole(() => kabiroProcessHub.openTerminal()),
+          "Open interactive bash shell",
+        );
+        if (apps[0])
+          pick(
+            "debug-restart",
+            apps.length > 1 ? "Restart all apps" : `Restart ${processLabel(apps[0])}`,
+            () => void kabiroProcessHub.restartAllApps(),
+          );
+        pick(
+          "debug-pause",
+          "Pause workspace",
+          () => void kabiroRuntimeContext.pause(),
+          "Retains files & memory; stops active compute",
         );
       }
-      addItem(
-        "Pause workspace",
-        "debug-pause",
-        !canWrite,
-        () => void kabiroRuntimeContext.pause(),
-        "Retains files & memory; stops active compute",
-      );
-
       if (apps.length > 0) {
-        addSection("Services");
-        for (const process of apps) {
-          addItem(
-            `${processLabel(process)} · logs`,
-            process.state === "failed" ? "error" : "output",
-            false,
-            openConsole(() => kabiroProcessHub.focusService(process.name)),
-            process.state === "running" ? "Running" : process.state,
+        items.push({ type: "separator", label: "Services" });
+        for (const p of apps) {
+          pick(
+            p.state === "failed" ? "error" : "output",
+            `${processLabel(p)} · logs`,
+            openConsole(() => kabiroProcessHub.focusService(p.name)),
+            p.state === "running" ? "Running" : p.state,
           );
-          if (process.state === "running") {
-            addItem(
-              `Open ${processLabel(process)} preview`,
+          if (p.state === "running")
+            pick(
               "link-external",
-              false,
-              () => void openKabiroPreview(runtime, process.name, processLabel(process)),
+              `Open ${processLabel(p)} preview`,
+              () => void openKabiroPreview(runtime, p.name, processLabel(p)),
             );
-          }
         }
       }
     } else {
       const action = computeLifecycleAction(state, canWrite);
-      addItem(action.label, action.icon, action.disabled, action.run);
+      if (!action.disabled) pick(action.icon, action.label, action.run);
     }
 
-    this.#menu = mountFloatingMenu(
-      menu,
-      { anchor: document.getElementById(`status-bar-${STATUS_BAR_ID}`) },
-      () => this.#closeMenu(),
-    );
-  }
-
-  #closeMenu() {
-    this.#menu?.remove();
-    this.#menu = undefined;
+    if (items.length === 0) return;
+    const chosen = await this.quickInput.showQuickPick(items, {
+      placeholder: "Workspace compute controls",
+    });
+    chosen?.run();
   }
 }

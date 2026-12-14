@@ -147,7 +147,7 @@ function buildPaletteEntries(
         keywords: t("desktop.paletteKeywordsWallpaper"),
         run: () => {
           spaceActions.openHome();
-          windowState.setActiveMenu("wallpaper-menu");
+          windowState.setActiveMenu("profile-menu");
         },
       },
       ...prefEntries,
@@ -334,9 +334,12 @@ export function CommandPalette(props: CommandPaletteProps) {
   const quickJumpShortcut = () => formatShortcut("mod+k");
   const assistantShortcut = () => formatShortcut("mod+j");
 
-  const allEntries = createMemo(() => buildPaletteEntries(props, desktop, assistantShortcut()));
+  const allEntries = createMemo(() =>
+    props.open() ? buildPaletteEntries(props, desktop, assistantShortcut()) : [],
+  );
 
   const filtered = createMemo(() => {
+    if (!props.open()) return [];
     const terms = query().trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
     const entries = allEntries();
     if (!terms.length) {

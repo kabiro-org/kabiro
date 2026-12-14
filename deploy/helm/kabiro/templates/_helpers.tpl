@@ -178,7 +178,7 @@ tolerations:
 {{- $mode -}}
 {{- end -}}
 
-{{- /* Installation-owned CA + leaf renewal runs when built-in edge uses tls.mode=local. */ -}}
+{{- /* Installation-owned CA + leaf certificate generated when built-in edge uses tls.mode=local. */ -}}
 {{- define "kabiro.managedIngressTLS" -}}
 {{- if and (include "kabiro.edgeEnabled" .) (eq (include "kabiro.tlsMode" .) "local") -}}true{{- end -}}
 {{- end -}}
@@ -256,9 +256,8 @@ projected:
 {{- end -}}
 
 {{- /*
-Generate once per render. The CA and leaf are separate retained Secrets; only the issuer init
-container and renewal Job mount the CA-key Secret. An online upgrade preserves the latest leaf.
-Missing or foreign identities refuse an upgrade instead of invalidating frozen Actor trust.
+Generate once per render. The CA and leaf are separate retained Secrets; an online upgrade preserves
+them. Missing or foreign identities refuse an upgrade instead of invalidating frozen Actor trust.
 */ -}}
 {{- define "kabiro.ingressIdentity" -}}
 {{- if not (hasKey . "_kabiroIngressIdentity") -}}
@@ -283,7 +282,7 @@ Missing or foreign identities refuse an upgrade instead of invalidating frozen A
 {{- $_ := set $identity "leaf" (dict "crt" (required "Retained Ingress certificate is missing" (index $leaf.data "tls.crt")) "key" (required "Retained Ingress key is missing" (index $leaf.data "tls.key"))) -}}
 {{- else -}}
 {{- $generatedCA := genCA (printf "%s.%s Kabiro Ingress CA" $name .Release.Namespace) 3650 -}}
-{{- $generatedLeaf := genSignedCert (first (fromJsonArray $hosts)) nil (fromJsonArray $hosts) 90 $generatedCA -}}
+{{- $generatedLeaf := genSignedCert (first (fromJsonArray $hosts)) nil (fromJsonArray $hosts) 825 $generatedCA -}}
 {{- $_ := set $identity "ca" (dict "crt" ($generatedCA.Cert | b64enc) "key" ($generatedCA.Key | b64enc)) -}}
 {{- $_ := set $identity "leaf" (dict "crt" ($generatedLeaf.Cert | b64enc) "key" ($generatedLeaf.Key | b64enc)) -}}
 {{- end -}}

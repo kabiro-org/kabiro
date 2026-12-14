@@ -79,34 +79,6 @@ spec:
             limits: {cpu: 250m, memory: 64Mi}
           volumeMounts:
             - {name: state, mountPath: /var/lib/kabiro}
-        {{- if include "kabiro.managedIngressTLS" . }}
-        # Renew an expired leaf before a cold installation starts, not just on the daily schedule.
-        - name: ensure-ingress-tls
-          image: {{ include "kabiro.image" . }}
-          imagePullPolicy: {{ .Values.imagePullPolicy }}
-          command: [bun, scripts/kubernetes/ingress-tls.ts]
-          securityContext:
-            runAsUser: 1000
-            runAsGroup: 1000
-            runAsNonRoot: true
-            {{- include "kabiro.containerSecurity" . | nindent 12 }}
-          env:
-            - name: KABIRO_NAMESPACE
-              valueFrom:
-                fieldRef: {fieldPath: metadata.namespace}
-            - {name: KABIRO_HELM_RELEASE, value: {{ .Release.Name | quote }}}
-            - {name: KABIRO_INGRESS_TLS_SECRET, value: "{{ include "kabiro.name" . }}-ingress-tls"}
-            - {name: KABIRO_EDGE_DEPLOYMENT, value: "{{ include "kabiro.name" . }}-edge"}
-            - {name: KABIRO_INGRESS_TLS_HOSTS, value: {{ include "kabiro.ingressHosts" . | quote }}}
-            - {name: KABIRO_INGRESS_TLS_STATE_DIRECTORY, value: /var/lib/kabiro/ingress-tls}
-          resources:
-            requests: {cpu: 10m, memory: 64Mi}
-            limits: {cpu: "1", memory: 128Mi}
-          volumeMounts:
-            - {name: ingress-ca, mountPath: /run/kabiro/ingress-ca, readOnly: true}
-            - {name: temporary, mountPath: /tmp}
-            - {name: state, mountPath: /var/lib/kabiro}
-        {{- end }}
       containers:
         - name: kabiro
           image: {{ include "kabiro.image" . }}
@@ -233,12 +205,6 @@ spec:
           secret:
             secretName: {{ include "kabiro.openbaoTLSSecret" . }}
             items: [{key: ca.crt, path: ca.crt}]
-        {{- if include "kabiro.managedIngressTLS" . }}
-        - name: ingress-ca
-          secret:
-            secretName: {{ include "kabiro.name" . }}-ingress-ca
-            items: [{key: ca.crt, path: ca.crt}, {key: ca.key, path: ca.key}]
-        {{- end }}
         {{- if .Values.registryCASecret }}
         - name: registry-ca
           secret:

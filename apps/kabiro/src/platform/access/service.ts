@@ -13,7 +13,14 @@ import {
   notifyInvalidation,
   notifyUserInboxInvalidation,
 } from "#db/invalidation";
-import { accountAccess, authAccount, authSession, authUser, projectMembership } from "#db/schema";
+import {
+  accountAccess,
+  authAccount,
+  authSession,
+  authUser,
+  project,
+  projectMembership,
+} from "#db/schema";
 import type { ProjectRole } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
 import { reportFailure } from "../server/failure-log";
@@ -26,7 +33,6 @@ import type {
 } from "./commands";
 import { createAccessController } from "./controller";
 import type { createIdentityConfiguration } from "./identity-configuration";
-import { enqueueAccessRevocationIn } from "./revocation";
 
 async function lockAccountAccess(
   db: ReturnType<typeof drizzleTransaction>,
@@ -45,17 +51,10 @@ async function lockAccountAccess(
   return account;
 }
 
-// Serialize Project Manager invariant checks across concurrent account disablement
-// and membership edits so the last active Project Manager can never be stranded.
-async function lockProjectManagersIn(sql: DatabaseTransaction) {
-  await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro.project_managers', 0))`;
-}
-
 function createAccountCommands(database: ReturnType<typeof createDatabase>) {
   return {
     async disable(actorID: string, userID: string, disabled: boolean): Promise<boolean> {
       return database.client.begin(async (sql) => {
-        if (disabled) await lockProjectManagersIn(sql);
         await requireSystemManagerIn(sql, actorID);
         const db = drizzleTransaction(sql);
         if (disabled && (actorID === userID || userID === emergencyAdministratorID))
@@ -108,7 +107,6 @@ function createAccountCommands(database: ReturnType<typeof createDatabase>) {
         if (disabled) await db.delete(authSession).where(eq(authSession.userId, userID));
         const enqueued = disabled || previous.disabledAt !== null;
         if (enqueued) {
-          await enqueueAccessRevocationIn(sql, [userID]);
           await notifyUserInboxInvalidation(sql, userID, {
             includeAuth: true,
             includeShared: true,
@@ -312,7 +310,7 @@ export function createAccessService(options: {
     async setMember(userID: string, projectID: string, input: z.output<typeof memberInput>) {
       const saved = await memberships.change({ projectID, actorID: userID, target: input });
       if (saved) {
-        void Promise.resolve(options.onRevocationEnqueued?.()).catch(
+        void Promise.resolve(options.onRevocationEnqueued?.(saved.userId)).catch(
           reportFailure("Access revocation remains pending"),
         );
         await options.revokeMember(projectID, saved.userId);
@@ -321,7 +319,7 @@ export function createAccessService(options: {
     },
     async removeMember(userID: string, projectID: string, targetID: string) {
       await memberships.change({ projectID, actorID: userID, target: { userID: targetID } });
-      void Promise.resolve(options.onRevocationEnqueued?.()).catch(
+      void Promise.resolve(options.onRevocationEnqueued?.(targetID)).catch(
         reportFailure("Access revocation remains pending"),
       );
       await options.revokeMember(projectID, targetID);
@@ -401,7 +399,6 @@ async function applyMembershipChangeIn(
         and(eq(projectMembership.projectId, projectID), eq(projectMembership.userId, targetID)),
       );
     if (previous) {
-      await enqueueAccessRevocationIn(sql, [targetID]);
       await notifyInvalidation(sql, membershipInvalidationEvents(projectID, targetID));
     }
     return null;
@@ -431,7 +428,6 @@ async function applyMembershipChangeIn(
     });
   if (!saved) throw new CommandError("conflict", "Project membership was not saved");
   if (!previous || previous.role !== saved.role || previous.manageProject !== saved.manageProject) {
-    await enqueueAccessRevocationIn(sql, [targetID]);
     await notifyInvalidation(sql, membershipInvalidationEvents(projectID, targetID));
   }
   return saved;
@@ -444,9 +440,13 @@ export function createMembershipCommands(database: ReturnType<typeof createDatab
     target: MembershipSetting | { userID: string };
   }): Promise<Membership | null> {
     return database.client.begin(async (sql) => {
-      await lockProjectManagersIn(sql);
       await projectAuthorityIn(sql, input.actorID, input.projectID, true);
       const db = drizzleTransaction(sql);
+      await db
+        .select({ id: project.id })
+        .from(project)
+        .where(eq(project.id, input.projectID))
+        .for("update");
       const [target] = await db
         .select({ id: authUser.id })
         .from(authUser)

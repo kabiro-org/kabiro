@@ -36,7 +36,6 @@ const ZOD_FAILURE_REPLACEMENT =
 const NO_SESSION_STATE: Record<string, "stopped" | "failed"> = {
   stopped: "stopped",
   failed: "failed",
-  uncertain: "failed",
 };
 
 export type AgentViewsDeps = {
@@ -118,20 +117,17 @@ function buildSessionView(
   messagesAvailable: boolean,
   includeNavigation: boolean,
 ) {
-  const failed = turn?.state === "uncertain" || turn?.state === "failed";
+  const failed = turn?.state === "failed";
   const preparingNewTurn = Boolean(
     turn &&
       turn.id !== session.activeTurnID &&
       (turn.state === "pending" || turn.state === "dispatching"),
   );
-  const rawError =
-    turn?.state === "uncertain"
-      ? `Execution outcome uncertain. Stop or resolve this turn before new Build work. ${turn.summary ?? ""}`
-      : failed
-        ? (turn?.summary ?? session.lastError)
-        : preparingNewTurn
-          ? null
-          : session.lastError;
+  const rawError = failed
+    ? (turn?.summary ?? session.lastError)
+    : preparingNewTurn
+      ? null
+      : session.lastError;
   return {
     computeWait,
     state: resolveViewState(session, turn, preparingNewTurn, failed),
@@ -154,6 +150,7 @@ function buildSessionView(
 
 export function createAgentViews(deps: AgentViewsDeps) {
   const { database, hub, archives, activity } = deps;
+  const inFlightViews = new Map<string, Promise<Awaited<ReturnType<typeof loadView>>>>();
 
   async function retainedMessages(conversationID: string, contextID?: string) {
     const [conversation] = await database.db
@@ -239,41 +236,44 @@ export function createAgentViews(deps: AgentViewsDeps) {
       );
     try {
       const client = opencode(hub, attemptID);
-      const primary = await listOpenCodeSessionMessages(
-        client,
-        session.sessionID,
-        promptInputsFor(session.sessionID),
-        includeNavigation
-          ? {
-              checkoutDirectory: () =>
-                readOpenCodeWorkspace(client)
-                  .then((w) => w.checkoutDirectory)
-                  .catch(() => undefined),
-            }
-          : undefined,
-      );
-      let messages = primary.messages;
-      let todos = extractOpenCodeTodos(primary.page);
-      if (
+      const checkoutDirectoryPromise = includeNavigation
+        ? readOpenCodeWorkspace(client)
+            .then((w) => w.checkoutDirectory)
+            .catch(() => undefined)
+        : Promise.resolve(undefined);
+      const checkoutOption = includeNavigation
+        ? { checkoutDirectory: () => checkoutDirectoryPromise }
+        : undefined;
+      const implSessionID =
         session.implementationSessionConfirmed &&
         session.implementationSessionID &&
         session.implementationSessionID !== session.sessionID
-      ) {
-        const impl = await listOpenCodeSessionMessages(
+          ? session.implementationSessionID
+          : null;
+      const [primary, impl] = await Promise.all([
+        listOpenCodeSessionMessages(
           client,
-          session.implementationSessionID,
-          promptInputsFor(session.implementationSessionID),
-          primary.checkoutDirectory !== undefined
-            ? { checkoutDirectory: primary.checkoutDirectory }
-            : {},
-        ).catch(() => null);
-        if (impl) {
-          messages = [...impl.messages, ...messages].sort((a, b) => a.at - b.at);
-          todos = extractOpenCodeTodos([
-            ...readOpenCodePageMessages(impl.page),
-            ...readOpenCodePageMessages(primary.page),
-          ]);
-        }
+          session.sessionID,
+          promptInputsFor(session.sessionID),
+          checkoutOption,
+        ),
+        implSessionID
+          ? listOpenCodeSessionMessages(
+              client,
+              implSessionID,
+              promptInputsFor(implSessionID),
+              checkoutOption ?? {},
+            ).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      let messages = primary.messages;
+      let todos = extractOpenCodeTodos(primary.page);
+      if (impl) {
+        messages = [...impl.messages, ...messages].sort((a, b) => a.at - b.at);
+        todos = extractOpenCodeTodos([
+          ...readOpenCodePageMessages(impl.page),
+          ...readOpenCodePageMessages(primary.page),
+        ]);
       }
       if (turn) {
         const intent = intents.find(
@@ -325,7 +325,12 @@ export function createAgentViews(deps: AgentViewsDeps) {
     return { activityAttemptID, activityRuntimeState, displayRuntimeState };
   }
 
-  async function get(changeID: string, turnID?: string, history = true, includeNavigation = true) {
+  async function loadView(
+    changeID: string,
+    turnID?: string,
+    history = true,
+    includeNavigation = true,
+  ) {
     const [[waiting], turn, intents] = await Promise.all([
       database.db
         .select({
@@ -388,28 +393,23 @@ export function createAgentViews(deps: AgentViewsDeps) {
           ]
         : [],
     );
-    const { session, emptyCommit } = await database.client.begin(
-      "isolation level repeatable read read only",
-      async (sql) => {
-        const row = await readAgentRow(database, changeID, sql);
-        const [ec] =
-          turn?.state === "completed"
-            ? await drizzleTransaction(sql)
-                .select({
-                  summary: expression<string | null>`${agentTurn.meta}->>'emptyCommitSummary'`,
-                })
-                .from(agentTurn)
-                .where(
-                  and(
-                    eq(agentTurn.id, turn.id),
-                    eq(agentTurn.changeId, changeID),
-                    expression`(${agentTurn.meta}->>'emptyCommitSummary') IS NOT NULL`,
-                  ),
-                )
-            : [];
-        return { session: row, emptyCommit: ec };
-      },
-    );
+    const [session, [emptyCommit]] = await Promise.all([
+      readAgentRow(database, changeID),
+      turn?.state === "completed"
+        ? database.db
+            .select({
+              summary: expression<string | null>`${agentTurn.meta}->>'emptyCommitSummary'`,
+            })
+            .from(agentTurn)
+            .where(
+              and(
+                eq(agentTurn.id, turn.id),
+                eq(agentTurn.changeId, changeID),
+                expression`(${agentTurn.meta}->>'emptyCommitSummary') IS NOT NULL`,
+              ),
+            )
+        : Promise.resolve([]),
+    ]);
     if (turn && emptyCommit?.summary) turn.summary = emptyCommit.summary;
     if (!session) {
       activity.bindActivity(changeID);
@@ -457,6 +457,18 @@ export function createAgentViews(deps: AgentViewsDeps) {
       resolved.messagesAvailable,
       includeNavigation,
     );
+  }
+
+  function get(changeID: string, turnID?: string, history = true, includeNavigation = true) {
+    if (turnID !== undefined) return loadView(changeID, turnID, history, includeNavigation);
+    const key = `${changeID}:${history ? 1 : 0}:${includeNavigation ? 1 : 0}`;
+    const existing = inFlightViews.get(key);
+    if (existing) return existing;
+    const pending = loadView(changeID, undefined, history, includeNavigation).finally(() => {
+      if (inFlightViews.get(key) === pending) inFlightViews.delete(key);
+    });
+    inFlightViews.set(key, pending);
+    return pending;
   }
 
   async function resolveSessionMessages(

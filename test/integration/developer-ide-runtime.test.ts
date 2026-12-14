@@ -19,7 +19,6 @@ import { createWorkspaceSSHGateway } from "../../apps/kabiro/src/coding/workspac
 import {
   createAccessRevocation,
   createAccountRevocation,
-  enqueueAccessRevocationIn,
 } from "../../apps/kabiro/src/platform/access/revocation";
 import {
   createProjectAppPreviews,
@@ -437,7 +436,7 @@ describe("Developer IDE runtime", () => {
         const replacement = crypto.randomUUID();
         await sql.begin(async (tx) => {
           await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,change_id,workspace_id,generation,revision,state,created_by,atespace,meta)
-            VALUES(${replacement},${owned.projectID},${owned.changeID},${source.id},2,${"a".repeat(40)},'create-intended',${owned.userID},${`fa-${replacement.replaceAll("-", "")}`},
+            VALUES(${replacement},${owned.projectID},${owned.changeID},${source.id},2,${"a".repeat(40)},'starting',${owned.userID},${`fa-${replacement.replaceAll("-", "")}`},
               jsonb_build_object('parentConnectorTokenHash',${"d".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${replacement.replaceAll("-", "")}`}::text,'bindingIntent','{}'::jsonb))`;
           await tx`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${replacement}`;
         });
@@ -862,7 +861,6 @@ describe("Developer IDE edge ingress and identity policy", () => {
         await connected.promise;
         expect(await echoed.promise).toBe("queued immediately");
         expect(upstreamHeaders.at(-1)?.get("cookie")).toBe("theia-connection-token=frontend-token");
-        await database.client.begin((tx) => enqueueAccessRevocationIn(tx, [userID]));
         const revocations = createAccessRevocation(
           database,
           createAccountRevocation({
@@ -881,7 +879,7 @@ describe("Developer IDE edge ingress and identity policy", () => {
         );
         try {
           for (let attempt = 0; attempt < 2; attempt++) {
-            await expect(revocations.drain()).rejects.toThrow(
+            await expect(revocations.drainUser(userID)).rejects.toThrow(
               "Owned unavailable Forge rights reconciliation",
             );
             expect((await edge.route(new Request(editorURL, { headers: { cookie } }))).status).toBe(
@@ -937,6 +935,9 @@ describe("Developer IDE edge ingress and identity policy", () => {
         f.userID,
         "emergency-ide@kabiro.local",
       );
+      await f.database
+        .client`INSERT INTO kabiro.runtime_attempt(id, project_id, workspace_id, generation, revision, state, created_by, atespace, meta)
+        VALUES(${f.attemptID}, ${f.projectID}, ${f.workspaceID}, 1, ${"a".repeat(40)}, 'ready', ${f.userID}, ${f.atespace}, '{}'::jsonb)`;
       backend = Bun.serve({
         hostname: "127.0.0.1",
         port: 0,
@@ -977,36 +978,55 @@ describe("Developer IDE edge ingress and identity policy", () => {
       );
     };
 
-    test.each(SESSION_POLICY_CASES)("%s", async (_label, actor, session, policy, allowed) => {
-      const userID = actor === "emergency" ? emergencyAdministratorID : f.userID;
-      const sessionID = fixtureValue(
-        await seedAuthSession(f.database.client, userID, session),
-        "sessionID",
-      );
-      let currentPolicy: RuntimeIdentityPolicy = policy;
-      const edge = makePolicyEdge({ policy: () => currentPolicy });
-      if (!allowed) {
-        await expect(edge.issue(userID, sessionID, false)).rejects.toMatchObject({
-          code: "forbidden",
-        });
-        return;
-      }
-      const redeemed = await edge.route(
-        new Request(new URL(await edge.issue(userID, sessionID, false))),
-      );
-      expect(redeemed.status).toBe(302);
-      const cookie = (redeemed.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
-      const editorURL = new URL(redeemed.headers.get("location") ?? "");
-      const ok = await edge.route(new Request(editorURL, { headers: { cookie } }));
-      expect([ok.status, await ok.text()]).toEqual([200, "editor ok"]);
-      if (actor === "regular") {
-        currentPolicy = { companySignIn: true, emergencyOnly: true };
-        await edge.sweep(userID);
-        expect((await edge.route(new Request(editorURL, { headers: { cookie } }))).status).toBe(
-          401,
+    test.each(SESSION_POLICY_CASES)(
+      "editor edge & runtimeAccess session grant: %s",
+      async (_label, actor, session, policy, allowed) => {
+        const userID = actor === "emergency" ? emergencyAdministratorID : f.userID;
+        const sessionID = fixtureValue(
+          await seedAuthSession(f.database.client, userID, session),
+          "sessionID",
         );
-      }
-    });
+        let currentPolicy: RuntimeIdentityPolicy = policy;
+        const edge = makePolicyEdge({ policy: () => currentPolicy });
+        const revoked: string[] = [];
+        const access = createRuntimeAccess(f.database, (token) => revoked.push(token), {
+          policy: () => currentPolicy,
+        });
+        const grant = {
+          attemptID: f.attemptID,
+          channel: "app" as const,
+          userID,
+          sessionID,
+          expires: Date.now() + 60_000,
+          mode: "embedded" as const,
+        };
+        if (!allowed) {
+          await expect(edge.issue(userID, sessionID, false)).rejects.toMatchObject({
+            code: "forbidden",
+          });
+          await expect(access.issue(grant)).rejects.toMatchObject({ code: "forbidden" });
+          return;
+        }
+        const redeemed = await edge.route(
+          new Request(new URL(await edge.issue(userID, sessionID, false))),
+        );
+        expect(redeemed.status).toBe(302);
+        const cookie = (redeemed.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+        const editorURL = new URL(redeemed.headers.get("location") ?? "");
+        const ok = await edge.route(new Request(editorURL, { headers: { cookie } }));
+        expect([ok.status, await ok.text()]).toEqual([200, "editor ok"]);
+        const rtToken = await access.issue(grant);
+        expect(access.has(rtToken)).toBe(true);
+        if (actor === "regular") {
+          currentPolicy = { companySignIn: true, emergencyOnly: true };
+          await Promise.all([edge.sweep(userID), access.sweep()]);
+          expect((await edge.route(new Request(editorURL, { headers: { cookie } }))).status).toBe(
+            401,
+          );
+          expect([revoked.includes(rtToken), access.has(rtToken)]).toEqual([true, false]);
+        }
+      },
+    );
 
     test.each([
       ["http://developer-ide.internal:3000", "ws://developer-ide.internal:3000/socket.io/"],
@@ -1064,7 +1084,6 @@ describe("Runtime environment v2 by-actor and App grants", () => {
     const connectedAttempts = new Set<string>();
     const endpoint = createRuntimeEnvironmentByActorEndpoint(database, secrets, signingKey, {
       sourceConnected: (id) => connectedAttempts.has(id),
-      sourceEpoch: (id) => (connectedAttempts.has(id) ? 1 : undefined),
     });
     const workToken = runtimeProjectEntryTokenV2(signingKey, owned.projectID, "work");
     const fetchEnv = makeActorEnvFetcher(endpoint, owned.projectID, workToken);
@@ -1077,7 +1096,7 @@ describe("Runtime environment v2 by-actor and App grants", () => {
         parentHash: hashConnectorToken(token),
         childHash: hashConnectorToken(childToken),
         connectorURL: "wss://owned-build.kabiro.invalid/internal/runtime-connect",
-        state: "create-intended",
+        state: "starting",
       });
       await sql`UPDATE kabiro.change SET runtime_attempt_id=${attemptID} WHERE id=${owned.changeID}`;
       return attemptID;
@@ -1201,7 +1220,7 @@ describe("Runtime environment v2 by-actor and App grants", () => {
               (v: { name: string }) => v.name,
             ),
           ).toEqual(["PREVIEW_ONLY"]);
-          await sql`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${verificationAttempt}`;
+          await sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${verificationAttempt}`;
           expect((await fetchEnv(verificationActorUID)).status).toBe(404);
           expect((await fetchEnv(actorUID)).status).toBe(404);
           expect(
@@ -1487,41 +1506,6 @@ describe("identity policy enforcement for runtime and SSH grants", () => {
   afterAll(async () => {
     await owned?.dispose();
   });
-
-  test.each(SESSION_POLICY_CASES)(
-    "runtimeAccess session grant: %s",
-    async (_label, actor, session, policy, allowed) => {
-      const userID = actor === "emergency" ? emergencyAdministratorID : owned.userID;
-      const sessionID = fixtureValue(
-        await seedAuthSession(owned.database.client, userID, session),
-        "sessionID",
-      );
-      let currentPolicy: RuntimeIdentityPolicy = policy;
-      const revoked: string[] = [];
-      const access = createRuntimeAccess(owned.database, (token) => revoked.push(token), {
-        policy: () => currentPolicy,
-      });
-      const grant = {
-        attemptID: owned.attemptID,
-        channel: "app" as const,
-        userID,
-        sessionID,
-        expires: Date.now() + 60_000,
-        mode: "embedded" as const,
-      };
-      if (!allowed) {
-        await expect(access.issue(grant)).rejects.toMatchObject({ code: "forbidden" });
-        return;
-      }
-      const token = await access.issue(grant);
-      expect(access.has(token)).toBe(true);
-      if (actor === "regular") {
-        currentPolicy = { companySignIn: true, emergencyOnly: true };
-        await access.sweep();
-        expect([revoked.includes(token), access.has(token)]).toEqual([true, false]);
-      }
-    },
-  );
 
   test.each(SSH_POLICY_CASES)(
     "ssh-gateway & runtimeAccess SSH grant: %s",

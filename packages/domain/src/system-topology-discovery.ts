@@ -3,7 +3,6 @@ import { parseMastraRepoFiles } from "./project-agents-repo";
 import { IGNORED_REPO_PATH } from "./schema-primitives";
 
 export type SystemNodeKind = "service" | "agent" | "workflow" | "datastore" | "mcp" | "release";
-
 export type SystemNodeHealth = "healthy" | "degraded" | "error" | "unknown";
 
 export type SystemTopologyIncidentRef = {
@@ -48,7 +47,6 @@ export type SystemTopologyEdge = {
   to: string;
   label?: string | undefined;
   kind: "serves" | "calls" | "uses" | "ships";
-  /** True when synthesized heuristically from repo structure rather than explicit wiring or telemetry. */
   inferred?: boolean | undefined;
 };
 
@@ -214,19 +212,14 @@ export type SystemTopologyInput = {
   latestRelease: SystemTopologyReleaseSummary | null;
 };
 
-function topDirOf(path: string, fallback: string): string {
+const topDir = (path: string, fallback: string) => {
   const parts = path.split("/");
   return parts.length > 1 ? `${parts[0]}/` : fallback;
-}
+};
 
-type DeliveryArtifactRule = readonly [
-  RegExp,
-  SystemDeliveryArtifact["kind"],
-  string,
-  ((path: string) => string)?,
-];
-
-const DELIVERY_ARTIFACT_RULES: readonly DeliveryArtifactRule[] = [
+const ARTIFACT_RULES: ReadonlyArray<
+  readonly [RegExp, SystemDeliveryArtifact["kind"], string, ((p: string) => string)?]
+> = [
   [/^\.github\/workflows\/[^/]+\.ya?ml$/i, "ci", "GitHub Actions", () => ".github/workflows/"],
   [/^\.gitlab-ci\.ya?ml$/i, "ci", "GitLab CI"],
   [
@@ -248,68 +241,50 @@ const DELIVERY_ARTIFACT_RULES: readonly DeliveryArtifactRule[] = [
     /^terraform\/|\.tf$/i,
     "iac",
     "Terraform / OpenTofu",
-    (p) => (/^terraform\//i.test(p) ? "terraform/" : topDirOf(p, p)),
+    (p) => (/^terraform\//i.test(p) ? "terraform/" : topDir(p, p)),
   ],
   [
     /(?:^|\/)Pulumi\.ya?ml$|^pulumi\//i,
     "iac",
     "Pulumi",
-    (p) => (/^pulumi\//i.test(p) ? "pulumi/" : topDirOf(p, p)),
+    (p) => (/^pulumi\//i.test(p) ? "pulumi/" : topDir(p, p)),
   ],
-  [/^(?:k8s|kubernetes)\//i, "iac", "Kubernetes", (p) => topDirOf(p, p)],
+  [/^(?:k8s|kubernetes)\//i, "iac", "Kubernetes", (p) => topDir(p, p)],
   [/^infra\//i, "iac", "Infrastructure", () => "infra/"],
   [/(?:^|\/)(?:docker-)?compose\.ya?ml$/i, "compose", "Docker Compose"],
   [/(?:^|\/)(?:Dockerfile(?:\.[^/]+)?|[^/]+\.Dockerfile)$/i, "container", "Docker"],
 ];
 
-function classifyDeliveryArtifact(path: string): SystemDeliveryArtifact | null {
-  const rule = DELIVERY_ARTIFACT_RULES.find(([re]) => re.test(path));
-  return rule ? { kind: rule[1], tool: rule[2], path: rule[3] ? rule[3](path) : path } : null;
-}
-
 export function detectRepoDeliveryArtifacts(
   repoPaths: readonly string[],
 ): SystemDeliveryArtifact[] {
   const seen = new Map<string, SystemDeliveryArtifact>();
-  const cleanPaths = repoPaths.filter((p) => !IGNORED_REPO_PATH.test(p));
-  for (const path of cleanPaths) {
-    const artifact = classifyDeliveryArtifact(path);
-    if (!artifact) continue;
-    const key = `${artifact.kind}:${artifact.tool}:${artifact.path}`;
-    if (!seen.has(key)) seen.set(key, artifact);
+  for (const path of repoPaths) {
+    if (IGNORED_REPO_PATH.test(path)) continue;
+    const rule = ARTIFACT_RULES.find(([re]) => re.test(path));
+    if (!rule) continue;
+    const artifact: SystemDeliveryArtifact = {
+      kind: rule[1],
+      tool: rule[2],
+      path: rule[3] ? rule[3](path) : path,
+    };
+    seen.set(`${artifact.kind}:${artifact.tool}:${artifact.path}`, artifact);
   }
-  // If a specific IaC tool (Terraform / Pulumi / Helm) was detected under infra/, drop the generic infra/ entry.
-  const hasSpecificUnderInfra = [...seen.values()].some(
-    (a) => a.kind === "iac" && a.tool !== "Infrastructure" && a.path === "infra/",
-  );
-  if (hasSpecificUnderInfra) seen.delete("iac:Infrastructure:infra/");
+  if (
+    [...seen.values()].some(
+      (a) => a.kind === "iac" && a.tool !== "Infrastructure" && a.path === "infra/",
+    )
+  )
+    seen.delete("iac:Infrastructure:infra/");
   return [...seen.values()].slice(0, 16);
 }
 
 type TopologyNodeSpec = Omit<SystemTopologyNode, "metrics" | "recentIncidents" | "health"> &
   Partial<Pick<SystemTopologyNode, "health" | "metrics" | "recentIncidents">>;
 
-export type TopologyGraphBuilder = {
-  nodes: Map<string, SystemTopologyNode>;
-  edges: Map<string, SystemTopologyEdge>;
-  envSet: Set<string>;
-  agentNodeById: Map<string, string>;
-  agentNodeBySlug: Map<string, string>;
-  ensureNode: (spec: TopologyNodeSpec) => SystemTopologyNode;
-  addEdge: (
-    from: string,
-    to: string,
-    kind: SystemTopologyEdge["kind"],
-    label?: string,
-    inferred?: boolean,
-  ) => void;
-};
+export type TopologyGraphBuilder = ReturnType<typeof createTopologyGraphBuilder>;
 
-function emptyNodeMetrics(): SystemTopologyNode["metrics"] {
-  return { runs: 0, errors: 0, openIncidents: 0, avgDurationMs: null, avgScorePct: null };
-}
-
-export function createTopologyGraphBuilder(): TopologyGraphBuilder {
+export function createTopologyGraphBuilder() {
   const nodes = new Map<string, SystemTopologyNode>();
   const edges = new Map<string, SystemTopologyEdge>();
   const envSet = new Set<string>();
@@ -321,7 +296,7 @@ export function createTopologyGraphBuilder(): TopologyGraphBuilder {
     if (existing) return existing;
     const node: SystemTopologyNode = {
       health: "unknown",
-      metrics: emptyNodeMetrics(),
+      metrics: { runs: 0, errors: 0, openIncidents: 0, avgDurationMs: null, avgScorePct: null },
       recentIncidents: [],
       ...spec,
     };
@@ -359,19 +334,19 @@ export function discoverRepoServicesAndDatastores(
   builder: TopologyGraphBuilder,
   input: SystemTopologyInput,
 ): void {
-  const cleanPaths = input.repoPaths.filter((p) => !IGNORED_REPO_PATH.test(p));
+  const clean = input.repoPaths.filter((p) => !IGNORED_REPO_PATH.test(p));
   const services = new Map<string, { label: string; path: string }>();
-
-  for (const path of cleanPaths) {
-    const match = /^(apps|services)\/([^/]+)\//.exec(path);
-    if (!match?.[1] || !match[2]) continue;
-    const key = slugifyAgentName(match[2]);
-    if (!services.has(key)) services.set(key, { label: match[2], path: `${match[1]}/${match[2]}` });
+  for (const path of clean) {
+    const m = /^(apps|services)\/([^/]+)\//.exec(path);
+    if (m?.[1] && m[2]) {
+      const key = slugifyAgentName(m[2]);
+      if (!services.has(key)) services.set(key, { label: m[2], path: `${m[1]}/${m[2]}` });
+    }
   }
-  if (services.size === 0 && cleanPaths.length > 0) {
+  if (!services.size && clean.length) {
     services.set(slugifyAgentName(input.projectName), {
       label: input.projectName,
-      path: cleanPaths.includes("package.json") ? "package.json" : (cleanPaths[0] ?? "."),
+      path: clean.includes("package.json") ? "package.json" : (clean[0] ?? "."),
     });
   }
   for (const [slug, svc] of services) {
@@ -384,9 +359,8 @@ export function discoverRepoServicesAndDatastores(
       repoPath: svc.path,
     });
   }
-
-  const actorTemplate = input.repoFiles.find((f) => f.path === ".kabiro/actor-template.json");
-  const repoPath = actorTemplate ? ".kabiro/actor-template.json" : undefined;
+  const tpl = input.repoFiles.find((f) => f.path === ".kabiro/actor-template.json");
+  const repoPath = tpl ? ".kabiro/actor-template.json" : undefined;
   for (const [id, label, subtitle, tplRe, pathRe] of [
     [
       "datastore:postgres",
@@ -397,12 +371,8 @@ export function discoverRepoServicesAndDatastores(
     ],
     ["datastore:redis", "Redis / Cache", "In-memory store", /redis|valkey/i, /redis|valkey/i],
   ] as const) {
-    if (
-      (actorTemplate?.content && tplRe.test(actorTemplate.content)) ||
-      cleanPaths.some((p) => pathRe.test(p))
-    ) {
+    if ((tpl?.content && tplRe.test(tpl.content)) || clean.some((p) => pathRe.test(p)))
       builder.ensureNode({ id, kind: "datastore", label, subtitle, source: "repo", repoPath });
-    }
   }
 }
 
@@ -411,40 +381,35 @@ export function discoverMastraAndStudioEntities(
   input: SystemTopologyInput,
 ): void {
   const mastra = parseMastraRepoFiles(input.repoFiles);
-
   for (const agent of input.studioAgents) {
     const nodeId = `agent:${agent.slug}`;
     builder.agentNodeById.set(agent.id, nodeId);
     builder.agentNodeBySlug.set(agent.slug, nodeId);
-    const repoMatch = mastra.repoAgents.find(
-      (ra) => slugifyAgentName(ra.id || ra.name) === agent.slug,
-    );
+    const repo = mastra.repoAgents.find((ra) => slugifyAgentName(ra.id || ra.name) === agent.slug);
     builder.ensureNode({
       id: nodeId,
       kind: "agent",
       label: agent.name,
-      subtitle: agent.description || (repoMatch ? repoMatch.path : "Agents Studio"),
-      source: repoMatch ? "repo" : "studio",
-      repoPath: repoMatch?.path,
+      subtitle: agent.description || (repo ? repo.path : "Agents Studio"),
+      source: repo ? "repo" : "studio",
+      repoPath: repo?.path,
       agentId: agent.id,
     });
   }
-
-  for (const repoAgent of mastra.repoAgents) {
-    const slug = slugifyAgentName(repoAgent.id || repoAgent.name);
+  for (const ra of mastra.repoAgents) {
+    const slug = slugifyAgentName(ra.id || ra.name);
     if (builder.agentNodeBySlug.has(slug)) continue;
     const nodeId = `agent:${slug}`;
     builder.agentNodeBySlug.set(slug, nodeId);
     builder.ensureNode({
       id: nodeId,
       kind: "agent",
-      label: repoAgent.name,
-      subtitle: repoAgent.path,
+      label: ra.name,
+      subtitle: ra.path,
       source: "repo",
-      repoPath: repoAgent.path,
+      repoPath: ra.path,
     });
   }
-
   for (const wf of mastra.repoWorkflows) {
     const nodeId = `workflow:${slugifyAgentName(wf.id)}`;
     builder.ensureNode({

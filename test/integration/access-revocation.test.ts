@@ -2,25 +2,13 @@ import { expect, test } from "bun:test";
 import { reconcileDirectoryAccess } from "#auth/adapter-bridge";
 import { createProjectService } from "../../apps/kabiro/src/planning/projects/service";
 import { createForgeIdentityRoutes } from "../../apps/kabiro/src/platform/access/forge";
-import {
-  createAccessRevocation,
-  enqueueAccessRevocationIn,
-} from "../../apps/kabiro/src/platform/access/revocation";
+import { createAccessRevocation } from "../../apps/kabiro/src/platform/access/revocation";
 import {
   createAccessService,
   createMembershipCommands,
 } from "../../apps/kabiro/src/platform/access/service";
-import { seedUser, type TestDb, uid, withTestDb } from "../fixtures/integration-helpers";
+import { seedUser, uid, withTestDb } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
-
-const revOf = async (db: TestDb, userId: string) =>
-  (
-    await db.client<
-      { version: string | null; processed_version: string | null; done: boolean }[]
-    >`SELECT revocation->>'version' AS version,revocation->>'processedVersion' AS processed_version,
-      (revocation->>'version')::bigint=(revocation->>'processedVersion')::bigint AS done
-      FROM kabiro.account_access WHERE user_id=${userId}`
-  )[0];
 
 const postJson = (path: string, body: unknown) =>
   new Request(`https://kabiro.test${path}`, {
@@ -30,7 +18,7 @@ const postJson = (path: string, body: unknown) =>
   });
 
 test(
-  "native Forge connection confirms independently while failed account reconciliation stays durable",
+  "native Forge connection confirms independently while failed account reconciliation stays non-blocking",
   () =>
     withTestDb(async (db) => {
       const id = await seedUser(db.client, { name: "Owned connection manager", admin: true });
@@ -38,7 +26,8 @@ test(
       const redirectURI = "https://forge.test/user/oauth2/Kabiro/callback";
       let fresh = true,
         loseClientReply = true,
-        clientCalls = 0;
+        clientCalls = 0,
+        reconcileCalls = 0;
       const route = createForgeIdentityRoutes({
         database: db,
         identity: {
@@ -68,6 +57,7 @@ test(
         forgeOrigin: "https://forge.test",
         discoveryURL,
         reconcile: async () => {
+          reconcileCalls++;
           throw new Error("Owned native account mismatch");
         },
       });
@@ -91,41 +81,35 @@ test(
           await db.client`SELECT state,payload->>'sourceId' AS source_id FROM kabiro.installation_setting WHERE key='forge_connection'`
         )[0],
       ).toMatchObject({ state: "ready", source_id: "7" });
-      expect((await revOf(db, id))?.done).toBe(false);
+      expect(reconcileCalls).toBe(1);
       expect((await route(connReq(8), id))?.status).toBe(409);
-      const before = (await revOf(db, id))?.version;
-      if (!before) throw new Error("Owned revocation version missing");
       expect((await route(connReq(7), id))?.status).toBe(204);
-      expect((await revOf(db, id))?.version).toBe(String(BigInt(before) + 1n));
+      expect(reconcileCalls).toBe(2);
     }),
   30_000,
 );
 
 test(
-  "failed native reconciliation stays pending without blocking other accounts or server startup",
+  "failed native reconciliation does not block other accounts or server startup",
   () =>
     withTestDb(async (db) => {
       const [failedID, healthyID] = [uid(), uid()];
       const laterIDs: string[] = Array.from({ length: 65 }, uid);
+      const reconciled = new Set<string>();
       const observer = createAccessRevocation(db, async (id) => {
         if (id === failedID) throw new Error("Owned invalid forge mapping");
+        reconciled.add(id);
       });
       try {
         const ids = [failedID, healthyID, ...laterIDs];
         await db.client.begin(async (tx) => {
           await tx`INSERT INTO auth."user"(id,name,email) SELECT id::uuid,'Owned reconciliation',id||'@company.test' FROM unnest(${ids}::text[]) id`;
           await tx`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=ANY(${ids}::uuid[])`;
-          await enqueueAccessRevocationIn(tx, ids);
         });
         await observer.start();
-        const rows = await db.client<{ userID: string; done: boolean }[]>`
-        SELECT user_id::text AS "userID",(revocation->>'version')::bigint=(revocation->>'processedVersion')::bigint AS done
-        FROM kabiro.account_access WHERE revocation IS NOT NULL`;
-        expect([
-          rows.find((r) => r.userID === failedID)?.done,
-          rows.find((r) => r.userID === healthyID)?.done,
-          rows.filter((r) => laterIDs.includes(r.userID) && r.done).length,
-        ]).toEqual([false, true, 65]);
+        expect(reconciled.has(failedID)).toBe(false);
+        expect(reconciled.has(healthyID)).toBe(true);
+        expect(laterIDs.filter((id) => reconciled.has(id)).length).toBe(65);
         await expect(observer.drain()).rejects.toThrow("Owned invalid forge mapping");
       } finally {
         await observer.close();
@@ -135,7 +119,7 @@ test(
 );
 
 test(
-  "native directory disablement commits recoverable revocation; response loss and a newer change stay pending",
+  "native directory disablement and account disablement trigger direct and periodic revocation",
   () =>
     withTestDb(async (db) => {
       let observer: ReturnType<typeof createAccessRevocation> | undefined;
@@ -154,7 +138,8 @@ test(
         },
         revokeMember: async () => {},
         revokeAccount: async () => {},
-        onRevocationEnqueued: () => observer?.wake(),
+        onRevocationEnqueued: (targetUserID) =>
+          targetUserID ? void observer?.drainUser(targetUserID) : observer?.wake(),
         forgeOrigin: undefined,
       });
       try {
@@ -165,34 +150,33 @@ test(
         expect(await db.client`SELECT id FROM auth.session WHERE user_id=${userID}`).toHaveLength(
           0,
         );
-        const calls: boolean[] = [];
+        const calls: Array<{ id: string; disabled: boolean }> = [];
         let lost = true;
-        observer = createAccessRevocation(db, async (_, disabled) => {
-          calls.push(disabled);
-          if (lost) {
+        observer = createAccessRevocation(db, async (id, disabled) => {
+          if (id === userID) calls.push({ id, disabled });
+          if (id === userID && lost) {
             lost = false;
             throw new Error("Owned lost revocation acknowledgement");
           }
         });
         await expect(observer.drain()).rejects.toThrow("lost revocation");
-        expect((await revOf(db, userID))?.processed_version).toBe("0");
         await observer.close();
         observer = createAccessRevocation(db, async (id, disabled) => {
-          calls.push(disabled);
-          if (disabled) await reconcileDirectoryAccess(db.db, id, true);
+          if (id === userID) calls.push({ id, disabled });
+          if (id === userID && disabled) await reconcileDirectoryAccess(db.db, id, true);
         });
-        await observer.drain();
-        expect(await revOf(db, userID)).toMatchObject({ version: "2", processed_version: "0" });
-        await observer.drain();
-        expect(calls).toEqual([true, true, false]);
-        await observer.start();
+        expect(await observer.drain()).toBe(true);
+        // Active accounts are skipped by periodic drain; explicit drainUser reconciles re-enabled accounts.
+        expect(await observer.drain()).toBe(false);
+        expect(await observer.drainUser(userID)).toBe(true);
+        expect(calls.map((c) => c.disabled)).toEqual([true, true, false]);
         await accessService.setAccountAccess(adminID, userID, true);
         await eventually(
-          async () => (await revOf(db, userID))?.done,
+          async () => calls.at(-1)?.disabled,
           Boolean,
-          "Committed access notification was not consumed",
+          "Committed account disablement did not trigger direct revocation",
         );
-        expect(calls.at(-1)).toBe(true);
+        expect(calls.at(-1)).toEqual({ id: userID, disabled: true });
       } finally {
         await observer?.close();
       }
@@ -201,41 +185,7 @@ test(
 );
 
 test(
-  "revocation acknowledgement preserves bigint versions above the safe-integer limit and leaves a newer intent pending",
-  () =>
-    withTestDb(async (db) => {
-      const userID = await seedUser(db.client, { name: "Owned exact revocation" });
-      let calls = 0;
-      const observer = createAccessRevocation(db, async () => {
-        if (++calls === 1)
-          await db.client`UPDATE kabiro.account_access SET revocation = jsonb_build_object(
-          'state','pending','version',((revocation->>'version')::bigint + 1),'processedVersion',COALESCE((revocation->>'processedVersion')::bigint,0),'updatedAt',now()::text,'completedAt',NULL
-        ) WHERE user_id=${userID}`;
-      });
-      try {
-        await db.client`UPDATE kabiro.account_access SET revocation = jsonb_build_object(
-        'state','pending','version',9007199254740993::bigint,'processedVersion',0,'updatedAt',now()::text,'completedAt',NULL
-      ) WHERE user_id=${userID}`;
-        await observer.drain();
-        expect(await revOf(db, userID)).toMatchObject({
-          version: "9007199254740994",
-          processed_version: "0",
-        });
-        await observer.drain();
-        expect(await revOf(db, userID)).toMatchObject({
-          version: "9007199254740994",
-          processed_version: "9007199254740994",
-        });
-        expect(calls).toBe(2);
-      } finally {
-        await observer.close();
-      }
-    }),
-  30_000,
-);
-
-test(
-  "new Projects and membership changes commit access reconciliation for existing System Managers and affected members",
+  "new Projects and membership changes reconcile System Managers explicitly while periodic drain stays idle",
   () =>
     withTestDb(async (db) => {
       const managerID = await seedUser(db.client, { name: "Owned manager", admin: true });
@@ -258,16 +208,18 @@ test(
         defaultBranch: "main",
         actorTemplatePath: ".kabiro/actor-template.json",
       });
-      for (const adminID of [managerID, otherManagerID])
-        expect(await revOf(db, adminID)).toMatchObject({ version: "1", processed_version: "0" });
       const calls: string[] = [];
       const observer = createAccessRevocation(db, async (id) => void calls.push(id));
       try {
-        await observer.start();
+        expect(await observer.drain()).toBe(false);
+        expect(calls).toEqual([]);
+        await observer.drainUser(managerID);
+        await observer.drainUser(otherManagerID);
       } finally {
         await observer.close();
       }
-      expect(calls.sort()).toEqual([managerID, otherManagerID].sort());
+      expect(calls).toContain(managerID);
+      expect(calls).toContain(otherManagerID);
 
       const memberships = createMembershipCommands(db);
       const change = (
@@ -275,15 +227,12 @@ test(
           | { email: string; role: "developer" | "product-contributor"; manageProject: boolean }
           | { userID: string },
       ) => memberships.change({ projectID: created.id, actorID: managerID, target });
-      for (const [target, version] of [
-        [{ email: memberEmail, role: "developer", manageProject: false }, "1"],
-        [{ email: memberEmail, role: "developer", manageProject: false }, "1"],
-        [{ email: memberEmail, role: "product-contributor", manageProject: false }, "2"],
-        [{ userID: memberID }, "3"],
-      ] as const) {
-        await change(target);
-        expect((await revOf(db, memberID))?.version).toBe(version);
-      }
+      await change({ email: memberEmail, role: "developer", manageProject: false });
+      await change({ email: memberEmail, role: "product-contributor", manageProject: false });
+      await change({ userID: memberID });
+      expect(
+        await db.client`SELECT user_id FROM kabiro.project_membership WHERE project_id=${created.id} AND user_id=${memberID}`,
+      ).toHaveLength(0);
     }),
   30_000,
 );

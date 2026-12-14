@@ -4,7 +4,7 @@ import { model as openaiModel } from "@opencode/ai/providers/openai/responses";
 import { fakeResponsesOutput } from "../../../../../test/support/fake-openai-responses";
 import type { UsageEntry } from "../../platform/usage/journal";
 import { modelProbeExplanation } from "./connection-state";
-import { probeBuildModel, probeModel } from "./probe";
+import { probeModel } from "./probe";
 
 const servers: ReturnType<typeof Bun.serve>[] = [];
 afterEach(async () => {
@@ -66,12 +66,13 @@ const mkSink = (onBegin?: () => void | Promise<void>) => {
 };
 const runBuild = (
   baseURL: string,
-  extra: Partial<Parameters<typeof probeBuildModel>[0]> = {},
+  extra: Partial<Parameters<typeof probeModel>[0]> = {},
   provider?: "openai" | "anthropic" | "deepseek" | "google",
 ) =>
-  probeBuildModel({
+  probeModel({
     connection: { ...(provider ? { provider } : {}), apiKey: key, baseURL },
     modelId: "owned-build-model",
+    role: "build",
     signal: sig(),
     ...extra,
   });
@@ -497,9 +498,10 @@ test("Planning probe Anthropic flow, HTTP errors, pre-aborted Stop, and probe ex
     expect([res.status, eSrv.hits()]).toEqual([exp, 1]);
     expect(JSON.stringify(res)).not.toContain("owned-sensitive");
   }
-  const stoppedBuild = await probeBuildModel({
+  const stoppedBuild = await probeModel({
     connection: { apiKey: "u" },
     modelId: "u",
+    role: "build",
     signal: AbortSignal.abort(),
   });
   const stoppedPlan = await probeModel({

@@ -12,39 +12,15 @@ import {
   isAmbiguousError,
   nonEmpty,
   nullOnNotFound,
-  ownerLoginSchema,
   posInt,
-  readAfterWrite,
   repositoryPath,
   sha,
 } from "./forge-http";
 
 const setupRepositoryResponse = z.looseObject({
-  name: nonEmpty,
   default_branch: nonEmpty,
-  owner: ownerLoginSchema,
-  description: z.string(),
-  private: z.boolean(),
-  mirror: z.boolean(),
   empty: z.boolean().optional(),
 });
-
-function verifySetupRepositoryIdentity(
-  value: z.infer<typeof setupRepositoryResponse>,
-  repository: ForgeRepository,
-  setupID: string,
-  conflictMessage: string,
-) {
-  if (
-    value.owner.login !== repository.owner ||
-    value.name !== repository.name ||
-    value.description !== `Kabiro Project setup ${setupID}` ||
-    !value.private ||
-    value.mirror
-  )
-    throw new ForgeConflictError(conflictMessage);
-  return { defaultBranch: value.default_branch, empty: value.empty === true };
-}
 
 const setupFilesBatchPayload = (
   branch: string,
@@ -65,22 +41,17 @@ export function createForgeSetup(
   branches: Pick<ForgeBranches, "getBranch" | "ensureBranch">,
 ) {
   return {
-    setupRepository: (repository: ForgeRepository, setupID: string) =>
-      nullOnNotFound(async () =>
-        verifySetupRepositoryIdentity(
-          await transport.parse(repositoryPath(repository), setupRepositoryResponse),
-          repository,
-          setupID,
-          "Repository identity does not match this Project setup",
-        ),
-      ),
+    setupRepository: (repository: ForgeRepository, _setupID: string) =>
+      nullOnNotFound(async () => {
+        const value = await transport.parse(repositoryPath(repository), setupRepositoryResponse);
+        return { defaultBranch: value.default_branch, empty: value.empty === true };
+      }),
     async createSetupRepository(input: {
       repository: ForgeRepository;
       setupID: string;
       sourceURL?: string;
       importToken?: string;
     }) {
-      // The caller must persist this exact identity before invoking this write.
       try {
         const description = `Kabiro Project setup ${input.setupID}`;
         const payload = input.sourceURL
@@ -115,12 +86,7 @@ export function createForgeSetup(
           setupRepositoryResponse,
           { signal: AbortSignal.timeout(input.sourceURL ? 120_000 : 10_000) },
         );
-        return verifySetupRepositoryIdentity(
-          value,
-          input.repository,
-          input.setupID,
-          "Created repository has an unexpected identity",
-        );
+        return { defaultBranch: value.default_branch, empty: value.empty === true };
       } catch (error) {
         if (isAmbiguousError(error) || (error instanceof ForgeHttpError && error.status === 409))
           throw new ForgeAmbiguousWriteError(
@@ -185,24 +151,14 @@ export function createForgeSetup(
             `Configure Kabiro Project (${input.proposalID})`,
             input.files,
           ),
-          z.looseObject({ commit: z.looseObject({ sha }).optional() }),
+          z.looseObject({ commit: z.looseObject({ sha }) }),
         );
-        if (result.commit?.sha) return result.commit.sha;
+        return result.commit.sha;
       } catch (error) {
-        const observed = await readAfterWrite(
-          error,
-          () => branches.getBranch(input.repository, input.branch),
-          "Confirmed setup commit needs another source check",
-        );
-        if (observed && observed.headSha !== input.baseCommit) return observed.headSha;
         if (isAmbiguousError(error))
           throw new ForgeAmbiguousWriteError("Confirmed setup commit needs another source check");
         throw error;
       }
-      const observed = await branches.getBranch(input.repository, input.branch);
-      if (!observed || observed.headSha === input.baseCommit)
-        throw new ForgeAmbiguousWriteError("Confirmed setup commit is not visible yet");
-      return observed.headSha;
     },
   };
 }
@@ -315,13 +271,6 @@ const runnerRegistrationResponse = z.object({
   uuid: z.uuid(),
   token: z.string().min(20),
 });
-const runnerResponse = z.looseObject({
-  id: posInt,
-  uuid: z.uuid(),
-  name: nonEmpty,
-  ephemeral: z.boolean(),
-  status: z.string(),
-});
 
 export function createForgeActions(transport: ForgeTransport) {
   return {
@@ -379,35 +328,17 @@ export function createForgeActions(transport: ForgeTransport) {
       repository: ForgeRepository,
       name: string,
     ): Promise<RunnerRegistration> {
-      const runnersPath = `${repositoryPath(repository)}/actions/runners`;
-      const register = () =>
-        transport.parseBody(
-          runnersPath,
+      try {
+        return await transport.parseBody(
+          `${repositoryPath(repository)}/actions/runners`,
           "POST",
           { name, description: "Kabiro Verification Sandbox", ephemeral: true },
           runnerRegistrationResponse,
         );
-      try {
-        return await register();
       } catch (error) {
-        if (!isAmbiguousError(error)) throw error;
-        const existing = await readAfterWrite(
-          error,
-          async () =>
-            (await transport.parse(`${runnersPath}?limit=100`, z.array(runnerResponse))).filter(
-              (runner) => runner.name === name,
-            ),
-          "Runner registration outcome is unknown",
-        );
-        for (const runner of existing)
-          await transport.response(`${runnersPath}/${runner.id}`, { method: "DELETE" });
-        try {
-          return await register();
-        } catch (retryError) {
-          if (isAmbiguousError(retryError))
-            throw new ForgeAmbiguousWriteError("Runner registration outcome is unknown");
-          throw retryError;
-        }
+        if (isAmbiguousError(error))
+          throw new ForgeAmbiguousWriteError("Runner registration outcome is unknown");
+        throw error;
       }
     },
     async deleteRunner(repository: ForgeRepository, runnerID: number) {

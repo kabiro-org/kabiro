@@ -1,20 +1,22 @@
-import { eq, inArray, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyUserInboxInvalidation } from "#db/invalidation";
-import { accountAccess, authUser, inboxReceipt, project, projectMembership } from "#db/schema";
+import { inboxReceipt } from "#db/schema";
 import { receivesAttention } from "#domain/ticket";
 import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import {
   type AttentionSource,
+  collectActionSources,
   collectActivitySources,
-  collectChangeSources,
-  collectDeliverySources,
-  collectPlanningSources,
+  collectSingleSource,
+  discussionTicketId,
   type InboxDatabase,
   type InboxQueryContext,
+  type InboxTransactionDB,
   type ProjectScope,
+  parseInboxItemId,
 } from "./attention-sources";
 import {
   type InboxItem,
@@ -66,30 +68,79 @@ function sourceIsVisibleToViewer(params: {
   });
 }
 
+async function loadViewerScopes(
+  db: InboxTransactionDB,
+  userID: string,
+): Promise<{ scopes: Map<string, ProjectScope>; projectIDs: string[] }> {
+  const rows = await db.execute<{
+    disabled: boolean;
+    projectId: string | null;
+    projectName: string | null;
+    develop: boolean | null;
+    manage: boolean | null;
+  }>(sql`
+    WITH viewer AS (
+      SELECT
+        au.id,
+        (aa.disabled_at IS NOT NULL OR aa.directory_disabled_at IS NOT NULL) AS disabled,
+        (aa.administrator_since IS NOT NULL) AS is_admin
+      FROM auth."user" au
+      JOIN kabiro.account_access aa ON aa.user_id = au.id
+      WHERE au.id = ${userID}::uuid
+    )
+    SELECT
+      v.disabled,
+      scoped.id AS "projectId",
+      scoped.name AS "projectName",
+      scoped.develop,
+      scoped.manage
+    FROM viewer v
+    LEFT JOIN LATERAL (
+      SELECT p.id, p.name, true AS develop, true AS manage
+      FROM kabiro.project p
+      WHERE NOT v.disabled AND v.is_admin
+      UNION ALL
+      SELECT p.id, p.name, (pm.role = 'developer') AS develop, pm.manage_project AS manage
+      FROM kabiro.project_membership pm
+      JOIN kabiro.project p ON p.id = pm.project_id
+      WHERE NOT v.disabled AND NOT v.is_admin AND pm.user_id = v.id
+    ) scoped ON true
+  `);
+  if (rows.length === 0 || rows[0]?.disabled) {
+    throw new CommandError("forbidden", "Account access is disabled");
+  }
+  const scopes = new Map<string, ProjectScope>();
+  const projectIDs: string[] = [];
+  for (const row of rows) {
+    if (!row.projectId || row.projectName === null) continue;
+    scopes.set(row.projectId, {
+      id: row.projectId,
+      name: row.projectName,
+      develop: Boolean(row.develop),
+      manage: Boolean(row.manage),
+    });
+    projectIDs.push(row.projectId);
+  }
+  return { scopes, projectIDs };
+}
+
 // The Inbox projects retained source records. It cannot approve, retry, dispatch,
 // or invent work. Resolved/superseded source state removes an obligation for all
 // recipients, independently of their personal read receipts.
 async function listPooled(database: InboxDatabase, userID: string): Promise<InboxView> {
   const db = database.db;
-  const [[account], memberships, receiptRows] = await Promise.all([
-    db
-      .select({
-        id: authUser.id,
-        disabledAt: accountAccess.disabledAt,
-        directoryDisabledAt: accountAccess.directoryDisabledAt,
-        administratorSince: accountAccess.administratorSince,
-      })
-      .from(authUser)
-      .innerJoin(accountAccess, eq(accountAccess.userId, authUser.id))
-      .where(eq(authUser.id, userID)),
-    db
-      .select({
-        projectId: projectMembership.projectId,
-        role: projectMembership.role,
-        manage: projectMembership.manageProject,
-      })
-      .from(projectMembership)
-      .where(eq(projectMembership.userId, userID)),
+  const { scopes, projectIDs } = await loadViewerScopes(db, userID);
+  if (!projectIDs.length) return { items: [], count: 0 };
+
+  const baseCtx: InboxQueryContext = {
+    db,
+    userID,
+    projectIDs,
+    followedIDs: [],
+    scopes,
+    tickets: new Map(),
+  };
+  const [receiptRows, ticketStage, actionSources] = await Promise.all([
     db
       .select({
         itemId: inboxReceipt.itemId,
@@ -98,80 +149,39 @@ async function listPooled(database: InboxDatabase, userID: string): Promise<Inbo
       })
       .from(inboxReceipt)
       .where(eq(inboxReceipt.userId, userID)),
-  ]);
-  if (!account || account.disabledAt || account.directoryDisabledAt)
-    throw new CommandError("forbidden", "Account access is disabled");
-  const isAdmin = Boolean(account.administratorSince);
-  if (!isAdmin && memberships.length === 0) return { items: [], count: 0 };
-
-  const projects = await db
-    .select({ id: project.id, name: project.name })
-    .from(project)
-    .where(
-      isAdmin
-        ? undefined
-        : inArray(
-            project.id,
-            memberships.map((row) => row.projectId),
+    ticketsIn(db, userID, projectIDs).then(async (ticketRows) => {
+      const tickets = new Map(ticketRows.map((row) => [row.id, row]));
+      const followedIDs = ticketRows.filter((row) => row.following).map((row) => row.id);
+      const responsibleIDs = [
+        ...new Set(
+          ticketRows.flatMap((row) =>
+            row.responsibleId && row.state !== "done" && row.state !== "cancelled"
+              ? [row.responsibleId]
+              : [],
           ),
-    );
-  if (!projects.length) return { items: [], count: 0 };
-
-  const membershipByProject = new Map(memberships.map((row) => [row.projectId, row]));
-  const scopes = new Map<string, ProjectScope>(
-    projects.map((row) => {
-      const membership = membershipByProject.get(row.id);
-      return [
-        row.id,
-        {
-          ...row,
-          develop: Boolean(isAdmin || membership?.role === "developer"),
-          manage: Boolean(isAdmin || membership?.manage),
-        },
+        ),
       ];
+      const [responsibleByScope, activitySources] = await Promise.all([
+        responsibleIDs.length > 0
+          ? responsibleMembersIn(db, projectIDs, responsibleIDs)
+          : Promise.resolve(new Map<string, { id: string; develop: boolean; manage: boolean }>()),
+        collectActivitySources({ ...baseCtx, followedIDs, tickets }),
+      ]);
+      return { tickets, responsibleByScope, activitySources };
     }),
-  );
-  const projectIDs = projects.map((row) => row.id);
-  const receipts = new Map(receiptRows.map((row) => [row.itemId, row]));
-  const baseQueryContext: InboxQueryContext = {
-    db,
-    userID,
-    projectIDs,
-    followedIDs: [],
-    scopes,
-    tickets: new Map(),
-  };
-
-  const [ticketStage, planningSources, changeSources, deliverySources] = await Promise.all([
-    database.client
-      .begin((tx) => ticketsIn(tx, userID, projectIDs))
-      .then(async (ticketRows) => {
-        const tickets = new Map(ticketRows.map((row) => [row.id, row]));
-        const followedIDs = ticketRows.filter((row) => row.following).map((row) => row.id);
-        const responsibleIDs = [
-          ...new Set(ticketRows.flatMap((row) => (row.responsibleId ? [row.responsibleId] : []))),
-        ];
-        const queryContext = { db, userID, projectIDs, followedIDs, scopes, tickets };
-        const [responsibleByScope, activitySources] = await Promise.all([
-          responsibleIDs.length > 0
-            ? responsibleMembersIn(db, projectIDs, responsibleIDs)
-            : Promise.resolve(new Map<string, { id: string; develop: boolean; manage: boolean }>()),
-          collectActivitySources(queryContext),
-        ]);
-        return { tickets, responsibleByScope, activitySources };
-      }),
-    collectPlanningSources(baseQueryContext),
-    collectChangeSources(baseQueryContext),
-    collectDeliverySources(baseQueryContext),
+    collectActionSources(baseCtx),
   ]);
 
+  const receipts = new Map(receiptRows.map((row) => [row.itemId, row]));
   const { tickets, responsibleByScope, activitySources } = ticketStage;
-  const items = new Map<string, InboxItem>();
+  const items: InboxItem[] = [];
+
   function append(source: AttentionSource, needsAction: boolean) {
     const scope = scopes.get(source.projectId);
     const foundTicket = source.ticketId ? tickets.get(source.ticketId) : undefined;
-    if (!scope || (source.ticketId && !foundTicket)) return;
     if (
+      !scope ||
+      (source.ticketId && !foundTicket) ||
       !sourceIsVisibleToViewer({
         source,
         scope,
@@ -180,12 +190,13 @@ async function listPooled(database: InboxDatabase, userID: string): Promise<Inbo
         userID,
         responsibleByScope,
       })
-    )
+    ) {
       return;
+    }
     const receipt = receipts.get(source.id);
-    const previous = items.get(source.id);
-    items.set(source.id, {
+    items.push({
       id: source.id,
+      kind: source.kind,
       eventId: source.eventId,
       projectId: scope.id,
       projectName: scope.name,
@@ -200,7 +211,7 @@ async function listPooled(database: InboxDatabase, userID: string): Promise<Inbo
       needsAction,
       unread: receipt?.seen !== source.eventId,
       archived: !needsAction && receipt?.archived === true && receipt.seen === source.eventId,
-      updates: (previous?.updates ?? 0) + 1,
+      updates: source.updates ?? 1,
       target: source.target,
       targetId: source.targetId ?? null,
       contextId: source.contextId ?? null,
@@ -208,16 +219,12 @@ async function listPooled(database: InboxDatabase, userID: string): Promise<Inbo
   }
 
   for (const source of activitySources) append(source, false);
-  for (const source of planningSources) append(source, true);
-  for (const source of changeSources) append(source, true);
-  for (const source of deliverySources) append(source, true);
+  for (const source of actionSources) append(source, true);
+  items.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
 
-  const values = [...items.values()].sort(
-    (a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id),
-  );
   return inboxViewSchema.parse({
-    items: values,
-    count: values.filter((item) => item.needsAction || (!item.archived && item.unread)).length,
+    items,
+    count: items.filter((item) => item.needsAction || (!item.archived && item.unread)).length,
   });
 }
 
@@ -231,27 +238,98 @@ async function saveReceiptIn(
   const archived = input.action === "archive";
   await drizzleTransaction(transaction)
     .insert(inboxReceipt)
-    .values({
-      userId: userID,
-      itemId: input.itemId,
-      seenEventId,
-      archived,
-    })
+    .values({ userId: userID, itemId: input.itemId, seenEventId, archived })
     .onConflictDoUpdate({
       target: [inboxReceipt.userId, inboxReceipt.itemId],
-      set: {
-        seenEventId,
-        archived,
-        updatedAt: sql`now()`,
-      },
+      set: { seenEventId, archived, updatedAt: sql`now()` },
     });
   await notifyUserInboxInvalidation(transaction, userID);
 }
 
+async function validateReceiptItem(
+  database: InboxDatabase,
+  userID: string,
+  input: z.output<typeof inboxReceiptInput>,
+): Promise<void> {
+  const db = database.db;
+  const { scopes, projectIDs } = await loadViewerScopes(db, userID);
+  const parsed = parseInboxItemId(input.itemId);
+  if (!parsed || !projectIDs.length) throw new CommandError("conflict", ITEM_CHANGED_MESSAGE);
+
+  const isDiscussion =
+    parsed.prefix === "conversation" || parsed.prefix === "coding" || parsed.prefix === "feedback";
+  const discussionTicket = isDiscussion
+    ? await discussionTicketId(db, parsed).then((tid) =>
+        tid ? ticketsIn(db, userID, projectIDs, tid).then((rows) => rows[0]) : undefined,
+      )
+    : undefined;
+  if (isDiscussion && !discussionTicket) throw new CommandError("conflict", ITEM_CHANGED_MESSAGE);
+
+  const source = await collectSingleSource(
+    {
+      db,
+      userID,
+      projectIDs,
+      followedIDs: discussionTicket?.following ? [discussionTicket.id] : [],
+      scopes,
+      tickets: discussionTicket ? new Map([[discussionTicket.id, discussionTicket]]) : new Map(),
+    },
+    parsed,
+  );
+  const scope = source ? scopes.get(source.projectId) : undefined;
+  if (!source || !scope || source.eventId !== input.eventId) {
+    throw new CommandError("conflict", ITEM_CHANGED_MESSAGE);
+  }
+
+  const foundTicket =
+    discussionTicket ??
+    (source.ticketId
+      ? (await ticketsIn(db, userID, [scope.id], source.ticketId, false))[0]
+      : undefined);
+  if (source.ticketId && !foundTicket) throw new CommandError("conflict", ITEM_CHANGED_MESSAGE);
+
+  const responsibleByScope =
+    parsed.needsAction && foundTicket?.responsibleId
+      ? await responsibleMembersIn(db, [scope.id], [foundTicket.responsibleId])
+      : new Map<string, { id: string; develop: boolean; manage: boolean }>();
+
+  if (
+    !sourceIsVisibleToViewer({
+      source,
+      scope,
+      foundTicket,
+      needsAction: parsed.needsAction,
+      userID,
+      responsibleByScope,
+    })
+  ) {
+    throw new CommandError("conflict", ITEM_CHANGED_MESSAGE);
+  }
+  if (parsed.needsAction && input.action === "archive") {
+    throw new CommandError("conflict", ACTION_ARCHIVE_MESSAGE);
+  }
+}
+
+/** Stage 2: no-op compatibility export while wiring still imports invalidateInboxCache. */
+export function invalidateInboxCache(_client: object | undefined, _userID?: string): void {}
+
 export function createInboxService(database: InboxDatabase) {
+  const inFlight = new Map<string, Promise<InboxView>>();
+
   return {
     async list(userID: string) {
-      return listPooled(database, userID);
+      const pending = inFlight.get(userID);
+      if (pending) return pending;
+      let run!: Promise<InboxView>;
+      run = (async () => {
+        try {
+          return await listPooled(database, userID);
+        } finally {
+          if (inFlight.get(userID) === run) inFlight.delete(userID);
+        }
+      })();
+      inFlight.set(userID, run);
+      return run;
     },
     async people(userID: string, projectID: string) {
       return database.client.begin(async (transaction) => {
@@ -279,14 +357,7 @@ export function createInboxService(database: InboxDatabase) {
       );
     },
     async receipt(userID: string, input: z.output<typeof inboxReceiptInput>) {
-      const { items } = await listPooled(database, userID);
-      const current = items.find((item) => item.id === input.itemId);
-      if (!current || current.eventId !== input.eventId) {
-        throw new CommandError("conflict", ITEM_CHANGED_MESSAGE);
-      }
-      if (current.needsAction && input.action === "archive") {
-        throw new CommandError("conflict", ACTION_ARCHIVE_MESSAGE);
-      }
+      await validateReceiptItem(database, userID, input);
       return database.client.begin((transaction) => saveReceiptIn(transaction, userID, input));
     },
   };

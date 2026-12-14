@@ -24,6 +24,8 @@ import type { RuntimeHub } from "../runtime/api";
 import { readPersonalWorkspaceOverlay } from "../workspace/api";
 
 const REPO_SCAN_CONCURRENCY = 8;
+const REPO_SCAN_CACHE_MAX = 64;
+const INCIDENT_HYDRATION_CONCURRENCY = 8;
 
 const repositoryNameFromURL = (rawUrl: string): string | null =>
   /\/([\w.-]+?)(?:\.git)?$/i.exec(rawUrl.trim())?.[1] ?? null;
@@ -46,9 +48,10 @@ export function createSystemTopologyController(dependencies: {
   runtimeHub?: Pick<RuntimeHub, "connected" | "parentOperation" | "childRequest"> | undefined;
 }) {
   const { database, forge, forgeOwner, mcpConnections, runtimeHub } = dependencies;
+  const repoScanCache = new Map<string, RepoScanResult>();
 
   async function requireSystemAuthority(userID: string, projectID: string) {
-    const access = await projectAccessIn(database.client, userID, projectID, false);
+    const access = await projectAccessIn(database.db, userID, projectID, false);
     if (!access.develop && !access.manage) {
       throw new CommandError(
         "forbidden",
@@ -64,12 +67,12 @@ export function createSystemTopologyController(dependencies: {
       const view = await mcpConnections.library.view(userID, projectID);
       return view.entries.flatMap((entry) => {
         if (!entry.connection) return [];
-        const rev = entry.revisions[0];
+        const { content } = entry.current;
         return [
           {
             id: entry.id,
-            name: rev?.content.name ?? entry.id,
-            description: rev?.content.description ?? "",
+            name: content.name,
+            description: content.description,
             connected: entry.connection.state === "ready",
           },
         ];
@@ -86,17 +89,42 @@ export function createSystemTopologyController(dependencies: {
     try {
       const repository = { owner: forgeOwner, name: repoName };
       const defaultBranch = await forge.getDefaultBranchCached(repository);
+      const cacheKey = defaultBranch.headSha
+        ? `${forgeOwner}/${repoName}:${defaultBranch.headSha}`
+        : null;
+      if (cacheKey) {
+        const cached = repoScanCache.get(cacheKey);
+        if (cached) {
+          repoScanCache.delete(cacheKey);
+          repoScanCache.set(cacheKey, cached);
+          return cached;
+        }
+      }
       const entries = await forge.listFiles(repository, defaultBranch.headSha);
       const candidates = entries
         .filter((entry) => isTopologyCandidatePath(entry.path) && entry.size <= 128_000)
         .slice(0, 75);
-      const repoFiles: Array<{ path: string; content: string }> = [];
-      await runBounded(candidates, REPO_SCAN_CONCURRENCY, async (entry) => {
+      const loaded = new Array<{ path: string; content: string } | undefined>(candidates.length);
+      await runBounded(candidates, REPO_SCAN_CONCURRENCY, async (entry, index) => {
         const content =
           (await forge.getOptionalFile(repository, entry.path, defaultBranch.headSha)) ?? "";
-        if (content.length > 0) repoFiles.push({ path: entry.path, content });
+        if (content.length > 0) loaded[index] = { path: entry.path, content };
       });
-      return { repoPaths: entries.map((e) => e.path), repoFiles };
+      const result: RepoScanResult = {
+        repoPaths: entries.map((e) => e.path),
+        repoFiles: loaded.filter(
+          (file): file is { path: string; content: string } => file !== undefined,
+        ),
+      };
+      if (cacheKey) {
+        repoScanCache.delete(cacheKey);
+        if (repoScanCache.size >= REPO_SCAN_CACHE_MAX) {
+          const oldest = repoScanCache.keys().next().value;
+          if (oldest !== undefined) repoScanCache.delete(oldest);
+        }
+        repoScanCache.set(cacheKey, result);
+      }
+      return result;
     } catch {
       /* Repository may still be initializing; never block the System view. */
       return { repoPaths: [], repoFiles: [] };
@@ -223,15 +251,24 @@ export function createSystemTopologyController(dependencies: {
             .where(eq(monitoringIncident.projectId, projectID))
             .orderBy(desc(monitoringIncident.lastSeenAt))
             .limit(60)
-            .then((rows) =>
-              Promise.all(
-                rows.map(async (i) => ({
-                  ...i,
-                  context: await readTextBlob(i.context),
-                  createdAt: i.createdAt.toISOString(),
-                })),
-              ),
-            ),
+            .then(async (rows) => {
+              const hydrated: Array<{
+                id: string;
+                title: string;
+                status: (typeof rows)[number]["status"];
+                context: string;
+                ticketId: string | null;
+                createdAt: string;
+              }> = new Array(rows.length);
+              await runBounded(rows, INCIDENT_HYDRATION_CONCURRENCY, async (row, index) => {
+                hydrated[index] = {
+                  ...row,
+                  context: await readTextBlob(row.context),
+                  createdAt: row.createdAt.toISOString(),
+                };
+              });
+              return hydrated;
+            }),
           database.db
             .select({
               id: projectRelease.id,

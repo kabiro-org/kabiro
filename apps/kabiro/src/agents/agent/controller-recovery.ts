@@ -51,9 +51,8 @@ import { createChangeAgentTransport } from "./transport";
 import {
   assertOpenCodeSessionMatches,
   classifyAgentTurn,
-  connectTurnBrowserAndSources,
+  prepareOpenCodeTurnSession,
   startExecutionRenewal,
-  syncOpenCodeTurnGuidance,
 } from "./turn-lifecycle";
 import type { AgentTurnRecord } from "./turn-record";
 
@@ -62,50 +61,9 @@ export function createStopReconciler(deps: {
   stop: AgentStop;
   activity: AgentActivity;
 }): ReconcileStop {
-  const { database, stop, activity } = deps;
-  const stopping = new Set<string>();
-  const readyStops = new Set<string>();
-
-  async function reconcileStop(changeID: string, runtimeReady = false, expectedStopID?: string) {
-    if (activity.isClosed()) return;
-    const target = await readAgentRow(database, changeID);
-    if (
-      activity.isClosed() ||
-      !target?.stopPending ||
-      !target.stopID ||
-      (expectedStopID && target.stopID !== expectedStopID)
-    ) {
-      return;
-    }
-    const stopID = target.stopID;
-    if (stopping.has(stopID)) {
-      if (runtimeReady) readyStops.add(stopID);
-      return;
-    }
-    stopping.add(stopID);
-    try {
-      let confirmed = false;
-      try {
-        confirmed = await stop.confirm(changeID, stopID);
-      } catch {
-        // Keep admission blocked until persisted Stop is confirmed.
-      }
-      if (!confirmed && !activity.isClosed()) {
-        await stop.recordUnconfirmed(changeID, {
-          stopID,
-          attemptID: target.runtimeAttemptID,
-          sessionID: target.sessionID,
-        });
-      }
-    } finally {
-      stopping.delete(stopID);
-      if (readyStops.delete(stopID) && !activity.isClosed()) {
-        activity.run(reconcileStop(changeID, false, stopID));
-      }
-    }
-  }
-
-  return reconcileStop;
+  return async (changeID: string) => {
+    if (!deps.activity.isClosed()) await deps.stop.confirm(changeID).catch(() => {});
+  };
 }
 
 type AgentRecoveryDeps = {
@@ -125,6 +83,14 @@ type AgentRecoveryDeps = {
   execute: ExecuteTurn;
   isMonitoring(turnID: string): boolean;
   isStarting(turnID: string): boolean;
+};
+
+type RecoveryContext = {
+  owned: AgentTurnRecord;
+  intent: Awaited<ReturnType<AgentAdmission["intent"]>>;
+  changeID: string;
+  turnID: string;
+  ownerToken: string;
 };
 
 export function createAgentRecovery(deps: AgentRecoveryDeps) {
@@ -147,89 +113,49 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
   const candidates = deps.candidates ?? createAgentCandidates(database, hub, activity.isClosed);
   const recovering = new Set<string>();
 
-  async function claimTurnForRecovery(turnID: string): Promise<AgentTurnRecord | null> {
-    for (let attempt = 0; attempt < 35 && !activity.isClosed(); attempt += 1) {
-      const owned = await turns.claimExternalRecovery(turnID);
-      if (owned) return owned;
-      const current = await turns.get(turnID);
-      if (
-        !current ||
-        !("changeId" in current.command) ||
-        !["dispatching", "running", "uncertain"].includes(current.state)
-      ) {
-        return null;
-      }
-      const remainingMs = current.ownerExpiresAt
-        ? Date.parse(current.ownerExpiresAt) - Date.now()
-        : 0;
-      if (remainingMs <= 0) return turns.claimExternalRecovery(turnID);
-      await Bun.sleep(Math.min(remainingMs + 50, 1_000));
-    }
-    return null;
-  }
-
-  async function restoreWorkingSession(
-    changeID: string,
-    turnID: string,
-    ownerToken: string,
-    attemptID: string,
-    sessionID: string,
-    promptID: string,
-  ): Promise<boolean> {
+  async function restoreWorkingSession(ctx: RecoveryContext, attemptID: string): Promise<boolean> {
+    const liveTurn = database.db
+      .select({ id: agentTurn.id })
+      .from(agentTurn)
+      .where(
+        and(
+          eq(agentTurn.id, ctx.turnID),
+          eq(agentTurn.state, "running"),
+          eq(agentTurn.ownerToken, ctx.ownerToken),
+          gt(agentTurn.ownerExpiresAt, expression`clock_timestamp()`),
+        ),
+      );
     const rows = await database.db
       .update(changeTable)
       .set({
         sessionState: "working",
-        meta: expression`${changeTable.meta} || jsonb_build_object('sessionActiveInboxId', ${promptID}::text, 'sessionLastError', NULL::text)`,
+        meta: expression`${changeTable.meta} || jsonb_build_object('sessionActiveInboxId', ${ctx.intent.promptID}::text, 'sessionLastError', NULL::text)`,
         sessionUpdatedAt: expression`now()`,
       })
       .where(
         and(
-          eq(changeTable.id, changeID),
-          eq(changeTable.sessionActiveTurnId, turnID),
+          eq(changeTable.id, ctx.changeID),
+          eq(changeTable.sessionActiveTurnId, ctx.turnID),
           ne(changeTable.sessionState, "stopped"),
-          eq(changeTable.opencodeSessionId, sessionID),
+          eq(changeTable.opencodeSessionId, ctx.intent.sessionID),
           eq(changeTable.sessionRuntimeAttemptId, attemptID),
-          exists(
-            database.db
-              .select({ id: agentTurn.id })
-              .from(agentTurn)
-              .where(
-                and(
-                  eq(agentTurn.id, turnID),
-                  eq(agentTurn.state, "running"),
-                  eq(agentTurn.ownerToken, ownerToken),
-                  gt(agentTurn.ownerExpiresAt, expression`clock_timestamp()`),
-                ),
-              ),
-          ),
+          exists(liveTurn),
         ),
       )
       .returning({ id: changeTable.id });
-    if (rows.length === 1) await notifyChangeById(database.db, changeID);
+    if (rows.length === 1) await notifyChangeById(database.db, ctx.changeID);
     return rows.length === 1;
   }
 
   async function reconcileObserved(
-    owned: AgentTurnRecord,
-    intent: Awaited<ReturnType<AgentAdmission["intent"]>>,
-    changeID: string,
-    turnID: string,
-    ownerToken: string,
+    ctx: RecoveryContext,
     attemptID: string,
     client: ReturnType<typeof createOpenCodeClient>,
     work: Awaited<ReturnType<typeof observeOpenCodeWork>>,
     messages: Awaited<ReturnType<typeof readOpenCodeInputMessages>>,
     state: { queueWakeRequested: boolean },
   ): Promise<"continue" | "sleep" | "done"> {
-    await confirmNativeSession(database, changeID, turnID, attemptID, intent.sessionID);
-    await connectTurnBrowserAndSources({
-      browser,
-      client,
-      turnID,
-      ownerToken,
-      isReview: owned.authority.mode === "build" && Boolean(owned.authority.review),
-    });
+    const { owned, intent, changeID, turnID, ownerToken } = ctx;
     await recordNativeSkillLoads(
       database,
       turns,
@@ -240,9 +166,6 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
     );
     const input = messages.data.find((m) => m.type === "user" && m.id === intent.promptID);
     if (!input) {
-      if (!(await turns.validateExecution(turnID, ownerToken))) {
-        throw new CommandError("conflict", "Build authority changed before queue admission");
-      }
       await ensureOpenCodeMessageBoundary(client, intent.sessionID);
       await usageJournal.prepare(turnID, client, intent.sessionID);
       const admitted = await promptRecordedOpenCodeInput(client, intent, false);
@@ -258,52 +181,36 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
         "The recorded OpenCode input is not identifiable in message history; no execution was repeated",
       );
     }
-    if (!(await turns.validateExecution(turnID, ownerToken))) {
-      throw new CommandError("conflict", "Build authority changed before restoring execution");
-    }
-    const outcome = classifyAgentTurn(messages.data, intent.promptID, work.running);
-    if (outcome.state === "pending" && !work.running) {
+    if (
+      classifyAgentTurn(messages.data, intent.promptID, work.running).state === "pending" &&
+      !work.running
+    ) {
       throw new Error(
         "Recorded OpenCode input is retained, but no running or completed outcome can be established; no inference was repeated",
       );
     }
-    if (
-      await restoreWorkingSession(
-        changeID,
-        turnID,
-        ownerToken,
-        attemptID,
-        intent.sessionID,
-        intent.promptID,
-      )
-    ) {
+    if (await restoreWorkingSession(ctx, attemptID)) {
       await monitor(changeID, owned.command.createdBy, turnID, ownerToken);
     }
     return "done";
   }
 
-  async function checkRecoveryReady(
-    changeID: string,
-    turnID: string,
-    ownerToken: string,
-    intent: Awaited<ReturnType<AgentAdmission["intent"]>>,
-    lastObservedAt: number,
-  ): Promise<string | null> {
-    if (!(await turns.renew(turnID, ownerToken))) {
+  async function readyAttemptForRecovery(ctx: RecoveryContext, lastObservedAt: number) {
+    if (!(await turns.renew(ctx.turnID, ctx.ownerToken))) {
       throw new CommandError("conflict", "Build authority changed before external recovery");
     }
     const [session, current] = await Promise.all([
-      readAgentRow(database, changeID),
-      readCurrentChange(database, changeID),
+      readAgentRow(database, ctx.changeID),
+      readCurrentChange(database, ctx.changeID),
     ]);
     if (
       !session ||
-      session.activeTurnID !== turnID ||
+      session.activeTurnID !== ctx.turnID ||
       session.state === "stopped" ||
-      session.sessionID !== intent.sessionID ||
-      !intent.attemptID ||
-      session.runtimeAttemptID !== intent.attemptID ||
-      current.runtimeAttemptID !== intent.attemptID
+      session.sessionID !== ctx.intent.sessionID ||
+      !ctx.intent.attemptID ||
+      session.runtimeAttemptID !== ctx.intent.attemptID ||
+      current.runtimeAttemptID !== ctx.intent.attemptID
     ) {
       throw new Error("Recorded OpenCode work no longer owns this session and runtime generation");
     }
@@ -312,119 +219,120 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
     }
     if (performance.now() - lastObservedAt >= nativeLifecycleWindowMS) {
       throw new Error(
-        "OpenCode execution could not be observed within the recovery window; its outcome is uncertain",
+        "OpenCode execution could not be observed within the recovery window. Send a new message to retry.",
       );
     }
-    return current.runtimeState === "ready" && hub.connected(intent.attemptID)
-      ? intent.attemptID
+    return current.runtimeState === "ready" && hub.connected(ctx.intent.attemptID)
+      ? ctx.intent.attemptID
       : null;
   }
 
-  async function runRecoveryLoop(
-    owned: AgentTurnRecord,
-    changeID: string,
-    turnID: string,
-    ownerToken: string,
-    intent: Awaited<ReturnType<AgentAdmission["intent"]>>,
-  ) {
+  async function runRecoveryLoop(ctx: RecoveryContext) {
     const state = { queueWakeRequested: false };
     let lastObservedAt = performance.now();
     while (!activity.isClosed()) {
-      const attemptID = await checkRecoveryReady(
-        changeID,
-        turnID,
-        ownerToken,
-        intent,
-        lastObservedAt,
-      );
+      const attemptID = await readyAttemptForRecovery(ctx, lastObservedAt);
       if (!attemptID) {
         await Bun.sleep(1_000);
         continue;
       }
-      if (owned.authority.mode !== "build") return;
+      if (ctx.owned.authority.mode !== "build") return;
       const client = createOpenCodeClient(
-        createChangeAgentTransport(database, hub, attemptID, turnID, ownerToken),
+        createChangeAgentTransport(database, hub, attemptID, ctx.turnID, ctx.ownerToken),
       );
-      let work: Awaited<ReturnType<typeof observeOpenCodeWork>>;
-      let messages: Awaited<ReturnType<typeof readOpenCodeInputMessages>>;
       try {
         const { location } = await readOpenCodeWorkspace(client);
-        const retained = await client.session.get(
-          { sessionID: intent.sessionID },
-          { signal: AbortSignal.any([activity.signal, AbortSignal.timeout(5_000)]) },
-        );
+        const signal = AbortSignal.any([activity.signal, AbortSignal.timeout(5_000)]);
+        const retained = await client.session.get({ sessionID: ctx.intent.sessionID }, { signal });
         assertOpenCodeSessionMatches(
           retained,
           {
-            sessionID: intent.sessionID,
+            sessionID: ctx.intent.sessionID,
             directory: location.directory,
-            modelID: owned.authority.modelId,
+            modelID: ctx.owned.authority.modelId,
           },
           "Recovered OpenCode session does not match its recorded configuration",
         );
-        await syncOpenCodeTurnGuidance(client, intent, Boolean(owned.authority.review));
-        await usageJournal.drain(turnID, client, intent.sessionID);
-        [work, messages] = await Promise.all([
-          observeOpenCodeWork(client, intent.sessionID),
+        await prepareOpenCodeTurnSession({
+          client,
+          intent: ctx.intent,
+          browser,
+          turnID: ctx.turnID,
+          ownerToken: ctx.ownerToken,
+          isReview: Boolean(ctx.owned.authority.review),
+          confirmSession: () =>
+            confirmNativeSession(
+              database,
+              ctx.changeID,
+              ctx.turnID,
+              attemptID,
+              ctx.intent.sessionID,
+            ),
+          afterConfirm: () => usageJournal.drain(ctx.turnID, client, ctx.intent.sessionID),
+        });
+        const [work, messages] = await Promise.all([
+          observeOpenCodeWork(client, ctx.intent.sessionID),
           readOpenCodeInputMessages(
             client,
-            intent.sessionID,
-            intent.promptID,
+            ctx.intent.sessionID,
+            ctx.intent.promptID,
             AbortSignal.any([activity.signal, AbortSignal.timeout(5_000)]),
           ),
         ]);
+        lastObservedAt = performance.now();
+        const step = await reconcileObserved(ctx, attemptID, client, work, messages, state);
+        if (step === "done") return;
+        if (step === "sleep") await Bun.sleep(1_000);
       } catch (cause) {
         if (!isOpenCodeObservationTransportError(cause)) throw cause;
         await Bun.sleep(1_000);
-        continue;
       }
-      lastObservedAt = performance.now();
-      const step = await reconcileObserved(
-        owned,
-        intent,
-        changeID,
-        turnID,
-        ownerToken,
-        attemptID,
-        client,
-        work,
-        messages,
-        state,
-      );
-      if (step === "done") return;
-      if (step === "sleep") await Bun.sleep(1_000);
     }
   }
 
   async function recoverExternal(turnID: string) {
-    if (
-      activity.isClosed() ||
-      recovering.has(turnID) ||
-      isMonitoring(turnID) ||
-      isStarting(turnID)
-    ) {
+    if (activity.isClosed() || recovering.has(turnID) || isMonitoring(turnID) || isStarting(turnID))
       return;
-    }
     recovering.add(turnID);
     let owned: AgentTurnRecord | null = null;
     let stopRenewal: (() => Promise<void>) | undefined;
     try {
-      owned = await claimTurnForRecovery(turnID);
-      if (
-        !owned?.ownerToken ||
-        owned.authority.mode !== "build" ||
-        !("changeId" in owned.command)
-      ) {
+      owned = await turns.claimExternalRecovery(turnID);
+      if (!owned) {
+        const pending = await turns.get(turnID);
+        if (
+          !activity.isClosed() &&
+          pending &&
+          (pending.state === "dispatching" || pending.state === "running") &&
+          pending.ownerExpiresAt
+        ) {
+          const delay = Math.max(
+            50,
+            Math.min(35_000, Date.parse(pending.ownerExpiresAt) - Date.now() + 50),
+          );
+          const timer = setTimeout(() => {
+            if (!activity.isClosed()) activity.run(recoverExternal(turnID));
+          }, delay);
+          timer.unref();
+        }
         return;
       }
+      if (!owned.ownerToken || owned.authority.mode !== "build" || !("changeId" in owned.command))
+        return;
       const intent = await admission.intent(turnID);
       stopRenewal = startExecutionRenewal(activity, renewExecution, turnID, owned.ownerToken);
-      await runRecoveryLoop(owned, owned.command.changeId, turnID, owned.ownerToken, intent);
+      await runRecoveryLoop({
+        owned,
+        intent,
+        changeID: owned.command.changeId,
+        turnID,
+        ownerToken: owned.ownerToken,
+      });
     } catch (cause) {
       if (!activity.isClosed() && owned?.ownerToken && "changeId" in owned.command) {
         const changeID = owned.command.changeId;
         const summary = bounded(readableError(cause), 2_000);
-        await turns.settle(turnID, owned.ownerToken, "uncertain", summary, undefined, (sql) =>
+        await turns.settle(turnID, owned.ownerToken, "failed", summary, undefined, (sql) =>
           markSessionFailedIn(
             sql,
             changeID,
@@ -456,7 +364,7 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
           .where(
             and(
               isNotNull(agentTurn.changeId),
-              inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
+              inArray(agentTurn.state, ["pending", "dispatching", "running"]),
             ),
           )
           .orderBy(asc(agentTurn.createdAt)),
@@ -482,27 +390,25 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
           .from(changeTable)
           .where(eq(changeTable.sessionStopPending, true)),
       ]);
-      for (const turn of liveTurns) {
+      for (const turn of liveTurns)
         activity.run(turn.state === "pending" ? execute(turn.id) : recoverExternal(turn.id));
-      }
       for (const turn of uncommitted) activity.run(candidates.commitTurn(turn.id));
       for (const session of stopped) activity.run(reconcileStop(session.changeID));
     },
 
     recoverRuntimeWork(attemptID: string) {
       activity.run(archives.savePending());
-      const work = (async () => {
-        const stopped = await database.db
-          .select({ changeID: changeTable.id })
-          .from(changeTable)
-          .where(
-            and(
-              eq(changeTable.sessionRuntimeAttemptId, attemptID),
-              eq(changeTable.sessionStopPending, true),
-            ),
-          );
-        await Promise.all(stopped.map((s) => reconcileStop(s.changeID, true)));
-      })();
+      const work = database.db
+        .select({ changeID: changeTable.id })
+        .from(changeTable)
+        .where(
+          and(
+            eq(changeTable.sessionRuntimeAttemptId, attemptID),
+            eq(changeTable.sessionStopPending, true),
+          ),
+        )
+        .then((stopped) => Promise.all(stopped.map((s) => reconcileStop(s.changeID, true))))
+        .then(() => {});
       activity.run(work);
       return work;
     },
@@ -523,10 +429,10 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
 
     async recoverRetainedStops(): Promise<boolean> {
       if (activity.isClosed()) return false;
-      const stopped = await database.client<{ changeID: string }[]>`
-        SELECT session.id AS "changeID" FROM kabiro.change session
-        JOIN kabiro.runtime_attempt attempt ON attempt.id=session.session_runtime_attempt_id
-        WHERE session.session_stop_pending AND attempt.state IN ('failed','stopped','paused')`;
+      const stopped = await database.db
+        .select({ changeID: changeTable.id })
+        .from(changeTable)
+        .where(eq(changeTable.sessionStopPending, true));
       for (const session of stopped) activity.run(reconcileStop(session.changeID));
       return stopped.length > 0;
     },

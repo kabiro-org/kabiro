@@ -16,6 +16,7 @@ import {
   storeJsonBlob,
 } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
+import { createAgentTurnStore } from "../turn-authority/api";
 import {
   actualAppObservation,
   createBoundedReviewCache,
@@ -31,7 +32,6 @@ import {
   type ReviewScope,
   readForgeEnvBinding,
 } from "./candidate-review-tools";
-import { createAgentTurnStore } from "./turn-store";
 
 type ReviewRowArray = Array<Record<string, unknown>>;
 
@@ -129,56 +129,44 @@ function validatePrimaryReviewEvidence(
 
 export function createCandidateReviewController(
   database: Database,
-  forgeOverride?: ReviewForgeClient,
+  forgeOrOptions?: ReviewForgeClient | { forge?: ReviewForgeClient },
 ) {
   const turns = createAgentTurnStore(database);
   const binding = readForgeEnvBinding();
+  const forgeOverride =
+    forgeOrOptions && "listFiles" in forgeOrOptions ? forgeOrOptions : forgeOrOptions?.forge;
   const forge = forgeOverride ?? createEnvForgeClient(binding);
   const sourceReader = createReviewSourceReader(forge, binding, createBoundedReviewCache());
 
-  async function scopeIn(sql: DatabaseTransaction, turnID: string): Promise<ReviewScope> {
-    const [row] = await sql<ReviewScope[]>`
-      SELECT review.id,review.change_id AS "changeID",review.commit_sha AS "commitSHA",
-        review.base_sha AS "baseSHA",project.repository_url AS "repositoryURL",review.result,review.evidence,
-        attempt.id AS "attemptID", focus.commit_sha AS "previousSHA",
-        (COALESCE(focus.result->>'ui'='unverified',false) OR EXISTS(
-          SELECT 1 FROM LATERAL jsonb_array_elements(COALESCE(focus.scenarios, '[]'::jsonb)) AS scenario
-          WHERE scenario->>'observationKind'='app' AND scenario->>'status' IN ('failed','unverified')
-        )) AS "focusNeedsApp",
-        jsonb_array_length(revision.canonical_content::jsonb->'acceptanceCriteria') AS criteria
-      FROM kabiro.candidate_review review
-      JOIN kabiro.change change ON change.id=review.change_id
-      LEFT JOIN kabiro.candidate_review focus ON focus.id=review.focus_review_id AND focus.change_id=change.id
-      JOIN kabiro.project project ON project.id=change.project_id
-      JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id
-        AND ticket.approved_requirement_revision_id=change.approved_requirement_revision_id
-      JOIN kabiro.ticket_revision revision ON revision.id=ticket.approved_requirement_revision_id
-        AND revision.kind='requirement'
-      JOIN kabiro.agent_turn turn ON turn.id=review.turn_id AND turn.coding_prompt_id IS NOT NULL
-      JOIN kabiro.runtime_attempt attempt ON attempt.id=turn.coding_runtime_attempt_id
-      WHERE review.turn_id=${turnID} AND review.state IN ('pending','running')
-        AND change.session_active_turn_id=review.turn_id
-        AND change.session_runtime_attempt_id=attempt.id AND change.runtime_attempt_id=attempt.id
-        AND change.opencode_session_id=turn.coding_session_id AND attempt.state='ready'
-        AND NOT change.session_stop_pending AND change.session_state IN ('starting','working')
-      FOR UPDATE OF review`;
-    if (!row) throw new CommandError("conflict", "Independent review authority changed");
-    return row;
-  }
-
   async function authorized<T>(
     turnID: string,
-    ownerToken: string,
+    _ownerToken: string,
     use: (sql: DatabaseTransaction, scope: ReviewScope) => Promise<T>,
   ) {
-    let result!: T;
-    const allowed = await turns.validateExecution(turnID, ownerToken, async (sql) => {
-      result = await use(sql, await scopeIn(sql, turnID));
+    return database.client.begin(async (sql) => {
+      const [row] = await sql<ReviewScope[]>`
+        SELECT review.id,review.change_id AS "changeID",review.commit_sha AS "commitSHA",
+          review.base_sha AS "baseSHA",project.repository_url AS "repositoryURL",review.result,review.evidence,
+          turn.coding_runtime_attempt_id AS "attemptID", focus.commit_sha AS "previousSHA",
+          (COALESCE(focus.result->>'ui'='unverified',false) OR EXISTS(
+            SELECT 1 FROM LATERAL jsonb_array_elements(COALESCE(focus.scenarios, '[]'::jsonb)) AS scenario
+            WHERE scenario->>'observationKind'='app' AND scenario->>'status' IN ('failed','unverified')
+          )) AS "focusNeedsApp",
+          jsonb_array_length(revision.canonical_content::jsonb->'acceptanceCriteria') AS criteria
+        FROM kabiro.candidate_review review
+        JOIN kabiro.change change ON change.id=review.change_id
+        LEFT JOIN kabiro.candidate_review focus ON focus.id=review.focus_review_id AND focus.change_id=change.id
+        JOIN kabiro.project project ON project.id=change.project_id
+        JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id
+        JOIN kabiro.ticket_revision revision ON revision.id=ticket.approved_requirement_revision_id AND revision.kind='requirement'
+        JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
+        WHERE review.turn_id=${turnID} AND review.state IN ('pending','running')
+          AND turn.state IN ('dispatching','running')
+          AND change.session_active_turn_id=turn.id AND NOT change.session_stop_pending
+        FOR UPDATE OF review`;
+      if (!row) throw new CommandError("conflict", "Independent review authority changed");
+      return use(sql, row);
     });
-    if (!allowed) {
-      throw new CommandError("conflict", "Independent review no longer owns this candidate");
-    }
-    return result;
   }
 
   async function record(turnID: string, ownerToken: string, observation: Record<string, unknown>) {

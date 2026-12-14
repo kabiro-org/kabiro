@@ -1,11 +1,11 @@
 import { and, asc, eq, exists, sql as query } from "drizzle-orm";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { change, ticket, ticketDependency } from "#db/schema";
 import { CommandError } from "../../shared/command-error";
 
 // Call after acquiring the dependent Ticket lock and checking Project access.
 export async function requireDeliveredPrerequisites(
-  sql: DatabaseTransaction,
+  sql: DatabaseTransaction | ReturnType<typeof createDatabase>["client"],
   projectID: string,
   ticketID: string,
 ) {

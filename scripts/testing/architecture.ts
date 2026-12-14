@@ -458,7 +458,7 @@ function cycles(graph: ReadonlyMap<string, Module>) {
   return errors;
 }
 
-const MAX_SCC_FEATURE_COUNT = 19;
+const MAX_SCC_FEATURE_COUNT = 0;
 const MAX_PLATFORM_UPWARD_IMPORTS = 0;
 const productFeatureDomain = /^(?:planning|coding|agents|integrations)\//;
 

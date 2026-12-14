@@ -1,20 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import { turnObservationInput } from "#domain/conversation";
-import { fixtureValue } from "../../../../../test/fixtures/value";
 import type { ActivityEvent, AgentView } from "../../agents/agent/contracts";
 import { observeAgentStream } from "../../agents/agent/observe-stream";
 import { generateProjectResponse } from "../../agents/orchestrator/adapter";
-import { generateWiki } from "../../planning/knowledge/generation-agent";
-import { inspectConfiguration } from "../../platform/setup/inspection-agent";
-import { composerKeyDown, followConversation } from "./assistant-interaction";
 import {
   buildAgentActivityStopped,
   buildAgentEmptyMessage,
   buildAgentHint,
   buildAgentNeedsStart,
   buildAgentStatus,
+  composerKeyDown,
   createAgentCommandIds,
   createAgentReadFence,
+  followConversation,
   retainAgentActivity,
 } from "./kabiro-agent-state";
 
@@ -144,10 +142,6 @@ describe("agent-view-state", () => {
       expect(buildAgentNeedsStart(v)).toBe(false);
     for (const blocked of [
       { ...failedReady, sessionAvailable: false },
-      {
-        ...failedReady,
-        turn: { ...fixtureValue(failedReady.turn, "turn"), state: "uncertain" as const },
-      },
       { ...failedReady, stopPending: true },
     ])
       expect(buildAgentNeedsStart(blocked)).toBe(true);
@@ -400,27 +394,14 @@ describe("assistant-interaction", () => {
 });
 
 describe("inference-loading", () => {
-  test.each([
-    [
-      "research",
-      (signal: AbortSignal) =>
-        generateProjectResponse({ signal } as Parameters<typeof generateProjectResponse>[0]),
-    ],
-    [
-      "knowledge",
-      (signal: AbortSignal) => generateWiki({ signal } as Parameters<typeof generateWiki>[0]),
-    ],
-    [
-      "setup",
-      (signal: AbortSignal) =>
-        inspectConfiguration({ signal } as Parameters<typeof inspectConfiguration>[0]),
-    ],
-  ])("%s preserves cancellation before and during lazy engine loading", async (_name, invoke) => {
+  test("research preserves cancellation before and during lazy engine loading", async () => {
     for (const beforeImport of [true, false]) {
       const controller = new AbortController();
       const reason = new Error("Owned cancellation before inference");
       if (beforeImport) controller.abort(reason);
-      const pending = invoke(controller.signal);
+      const pending = generateProjectResponse({
+        signal: controller.signal,
+      } as Parameters<typeof generateProjectResponse>[0]);
       if (!beforeImport) controller.abort(reason);
       await expect(pending).rejects.toBe(reason);
     }

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/creack/pty"
@@ -57,6 +58,7 @@ type Manager struct {
 	ctx        context.Context
 	assignment protocol.Assignment
 	send       func(protocol.Message) error
+	sendBinary atomic.Pointer[func(opcode, flags byte, streamID string, payload []byte) error]
 	mutex      sync.Mutex
 	sessions   map[string]*terminalSession
 	starting   map[string]chan struct{}
@@ -65,6 +67,29 @@ type Manager struct {
 	busy       int
 	completed  map[string]protocol.CommandView
 	closedIDs  []string
+}
+
+func (manager *Manager) SetBinarySender(fn func(opcode, flags byte, streamID string, payload []byte) error) {
+	if fn == nil {
+		manager.sendBinary.Store(nil)
+		return
+	}
+	manager.sendBinary.Store(&fn)
+}
+
+func (manager *Manager) sendWebSocket(streamID string, payload []byte) error {
+	if manager.ctx.Err() != nil {
+		return manager.ctx.Err()
+	}
+	if fn := manager.sendBinary.Load(); fn != nil && *fn != nil {
+		return (*fn)(protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSBinary, streamID, payload)
+	}
+	return manager.send(protocol.Message{
+		Type:        "websocket-message",
+		StreamID:    streamID,
+		MessageType: websocket.BinaryMessage,
+		Data:        base64.StdEncoding.EncodeToString(payload),
+	})
 }
 
 func (manager *Manager) Observation() protocol.Message {
@@ -192,12 +217,7 @@ func (manager *Manager) Attach(message protocol.Message) {
 		return
 	}
 	if len(replay) > 0 {
-		_ = manager.send(protocol.Message{
-			Type:        "websocket-message",
-			StreamID:    message.StreamID,
-			MessageType: websocket.BinaryMessage,
-			Data:        base64.StdEncoding.EncodeToString(replay),
-		})
+		_ = manager.sendWebSocket(message.StreamID, replay)
 	}
 }
 
@@ -224,12 +244,7 @@ func (manager *Manager) read(session *terminalSession) {
 			streamID := session.attachment
 			manager.mutex.Unlock()
 			if streamID != "" {
-				_ = manager.send(protocol.Message{
-					Type:        "websocket-message",
-					StreamID:    streamID,
-					MessageType: websocket.BinaryMessage,
-					Data:        base64.StdEncoding.EncodeToString(content),
-				})
+				_ = manager.sendWebSocket(streamID, content)
 			}
 		}
 		if err != nil {
@@ -289,7 +304,7 @@ func (manager *Manager) read(session *terminalSession) {
 }
 
 func (manager *Manager) Write(message protocol.Message) (bool, error) {
-	data, err := base64.StdEncoding.DecodeString(message.Data)
+	data, err := message.PayloadBytes()
 	if err != nil || len(data) > protocol.MaxMessageBytes {
 		return true, errors.New("invalid terminal message")
 	}

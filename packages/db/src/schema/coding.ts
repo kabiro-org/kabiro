@@ -72,12 +72,24 @@ export const agentTurn = kabiroSchema.table(
     codingRuntimeAttemptId: uuid("coding_runtime_attempt_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    mentionedUserIds: uuid("mentioned_user_ids").array().default(sql`'{}'::uuid[]`).notNull(),
     meta: jsonb("meta").$type<AgentTurnMeta>().default({}).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
-    index("agent_turn_change_id_idx").using("btree", table.changeId.asc().nullsLast()),
+    index("agent_turn_change_id_idx").using(
+      "btree",
+      table.changeId.asc().nullsLast(),
+      table.createdAt.desc().nullsFirst(),
+      table.id.desc().nullsFirst(),
+    ),
     index("agent_turn_conversation_id_idx").using("btree", table.conversationId.asc().nullsLast()),
     index("agent_turn_ticket_id_idx").using("btree", table.ticketId.asc().nullsLast()),
+    index("agent_turn_project_state_idx").on(table.projectId, table.state),
+    index("agent_turn_project_created_by_idx").on(table.projectId, table.createdBy),
+    index("agent_turn_mentioned_user_ids_idx").using("gin", table.mentionedUserIds),
+    index("agent_turn_coding_runtime_attempt_idx")
+      .on(table.codingRuntimeAttemptId)
+      .where(sql`${table.codingRuntimeAttemptId} IS NOT NULL`),
     uniqueIndex("agent_turn_active_boundary_uidx")
       .using(
         "btree",
@@ -94,12 +106,12 @@ END) text_ops`,
     index("agent_turn_recovery_idx")
       .using("btree", table.state.asc().nullsLast(), table.ownerExpiresAt.asc().nullsLast())
       .where(
-        sql`(${table.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'uncertain'::text]))`,
+        sql`(${table.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text]))`,
       ),
     uniqueIndex("agent_turn_unresolved_change_boundary_uidx")
       .using("btree", table.projectId.asc().nullsLast(), table.ticketId.asc().nullsLast())
       .where(
-        sql`((${table.changeId} IS NOT NULL) AND (${table.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'uncertain'::text])))`,
+        sql`((${table.changeId} IS NOT NULL) AND (${table.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text])))`,
       ),
     foreignKey({
       columns: [table.changeId],

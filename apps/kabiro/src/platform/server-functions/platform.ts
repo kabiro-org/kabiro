@@ -8,13 +8,7 @@ import {
   setupInspectionCommand,
   setupTask,
 } from "#domain/project";
-import {
-  executionPolicyCommand,
-  spendingCapOverrideCommand,
-  type UsageSettingsView,
-  usageExportCommand,
-  usageMonth,
-} from "#domain/usage";
+import { executionPolicyCommand, type UsageSettingsView, usageMonth } from "#domain/usage";
 import { CommandError } from "../../shared/command-error";
 import {
   managedUserInput,
@@ -22,7 +16,6 @@ import {
   ownProfileInput,
   passwordChangeInput,
 } from "../access/commands";
-import { contractRateCommand } from "../usage/contract-rates";
 import {
   freshWriteMiddleware,
   idArg,
@@ -56,11 +49,6 @@ export const createSetupProject = createServerFn({ method: "POST" })
   .validator(zodArgs(projectSetupCreate))
   .handler(({ data: [input], context: { kabiro } }) => kabiro.setup.create(kabiro.actorID, input));
 
-export const checkSetupProject = createServerFn({ method: "POST" })
-  .middleware([writeMiddleware])
-  .validator(idArg)
-  .handler(({ data: [id], context: { kabiro } }) => kabiro.setup.check(kabiro.actorID, id));
-
 export const retrySetupProject = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(projectSetupRetry))
@@ -89,20 +77,6 @@ export const startSetupInspection = createServerFn({ method: "POST" })
     }),
   );
 
-export const confirmSetupInspection = createServerFn({ method: "POST" })
-  .middleware([writeMiddleware])
-  .validator(twoIdArgs)
-  .handler(({ data: [projectID, id], context: { kabiro } }) =>
-    kabiro.setup.confirm(kabiro.actorID, projectID, id),
-  );
-
-export const stopSetupInspection = createServerFn({ method: "POST" })
-  .middleware([writeMiddleware])
-  .validator(twoIdArgs)
-  .handler(({ data: [projectID, id], context: { kabiro } }) =>
-    kabiro.setup.stop(kabiro.actorID, projectID, id),
-  );
-
 export const getSetupReadiness = createServerFn({ method: "POST" })
   .validator(idArg)
   .handler(({ data: [projectID], context: { kabiro } }) =>
@@ -125,7 +99,7 @@ export const getUsage = createServerFn({ method: "POST" })
   );
 
 export const saveUsage = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid().nullable(), executionPolicyCommand))
   .handler(
     async ({ data: [projectID, input], context: { kabiro } }): Promise<UsageSettingsView> => {
@@ -137,31 +111,11 @@ export const saveUsage = createServerFn({ method: "POST" })
     },
   );
 
-export const saveMemberSpendingCap = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
-  .validator(zodArgs(z.uuid().nullable(), spendingCapOverrideCommand))
-  .handler(({ data: [projectID, input], context: { kabiro } }) =>
-    kabiro.usage.setMemberCap(kabiro.actorID, projectID, input),
-  );
-
-export const exportUsage = createServerFn({ method: "POST" })
-  .validator(zodArgs(usageExportCommand))
-  .handler(({ data: [input], context: { kabiro } }) => kabiro.usage.export(kabiro.actorID, input));
-
 export const getSpendingStatus = createServerFn({ method: "POST" })
   .validator(idArg)
   .handler(({ data: [projectID], context: { kabiro } }) =>
     kabiro.usage.status(kabiro.actorID, projectID),
   );
-
-export const getContractPrices = createServerFn({ method: "POST" })
-  .validator(noArgs)
-  .handler(({ context: { kabiro } }) => kabiro.usage.rates(kabiro.actorID));
-
-export const saveContractPrices = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
-  .validator(zodArgs(contractRateCommand))
-  .handler(({ data: [input], context: { kabiro } }) => kabiro.usage.setRate(kabiro.actorID, input));
 
 // --- Access & Identity ---
 
@@ -322,7 +276,6 @@ registerSharedReads(
   getSetupReadiness,
   getUsage,
   getSpendingStatus,
-  getContractPrices,
   getSecurityPolicy,
   getAuthenticationState,
   getAccounts,

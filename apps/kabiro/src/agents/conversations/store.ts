@@ -16,6 +16,7 @@ import type {
   NonTicketConversationSpace,
   sourceCitationInput,
 } from "#domain/conversation";
+import { mentionedPeople } from "#domain/ticket";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { readJsonBlob, storeJsonBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
@@ -215,6 +216,7 @@ export async function appendConversationEntry(
       inReplyToEntryId: entry.inReplyToEntryId,
       requirementRevisionId: entry.requirementRevisionId,
       createdBy: entry.createdBy ?? null,
+      mentionedUserIds: mentionedPeople(entry.body),
     })
     .returning(entryFields);
   const created = rows[0];
@@ -319,9 +321,9 @@ export async function readConversationEntries(
   }));
 }
 
-export const MAX_ARCHIVED_CONVERSATION_CONTEXTS = 10;
+const MAX_ARCHIVED_CONVERSATION_CONTEXTS = 10;
 
-export function capArchivedContexts(
+function capArchivedContexts(
   contexts: readonly ConversationContextRecord[],
   activeCodingContextId: string | null | undefined,
   maxArchived = MAX_ARCHIVED_CONVERSATION_CONTEXTS,

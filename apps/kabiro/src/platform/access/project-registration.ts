@@ -5,7 +5,6 @@ import {
   notifyInvalidation,
 } from "#db/invalidation";
 import { projectMembership } from "#db/schema";
-import { enqueueProjectAccessIn } from "./revocation";
 
 export async function commitProjectRegistrationIn<TCreated>(
   transaction: DatabaseTransaction,
@@ -28,12 +27,11 @@ export async function commitProjectRegistrationIn<TCreated>(
     manageProject: true,
     updatedBy: input.createdBy,
   });
-  const skippedAdmins = await enqueueProjectAccessIn(transaction, input.id, input.createdBy);
   await options.afterAccessEnqueued?.(db, input.id);
   await notifyInvalidation(transaction, [
     ...membershipInvalidationEvents(input.id, input.createdBy),
     ...(options.extraInvalidations ?? []),
     { projectId: input.id, scope: "lifecycle" },
   ]);
-  return { created, skippedAdmins };
+  return { created, skippedAdmins: [] };
 }

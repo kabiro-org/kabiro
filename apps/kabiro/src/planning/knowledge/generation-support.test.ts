@@ -8,43 +8,29 @@ import {
   setLocalePreference,
 } from "../../app/i18n/client";
 import { knowledgeGenerationSchema } from "./contracts";
-import { localizeWikiGenerationFailure, wikiElapsed, wikiGenerationProgress } from "./draft";
-import { generateWiki } from "./generation-agent";
+import { localizeWikiGenerationFailure, wikiGenerationProgress } from "./draft";
+import { generateWiki } from "./generation-workflow";
 import {
   describeStructuredFailure,
+  documentedReaderAreas,
+  pageExcerpt,
+  promptSources,
   rejectedWikiStructuredResult,
+  sourceExcerpt,
+  stripSourcesFooter,
   structuredFailure,
+  unlinkUnavailableGuides,
   WikiHumanEditConflict,
   WikiSourceEvidenceError,
   WikiStructuredResultError,
   WikiTopicPlanError,
   WikiTopicQualityError,
   wikiGenerationFailureMessage,
-} from "./generation-failure";
-import { createWikiMetrics, wikiInstructions, wikiWriterTask } from "./generation-prompts";
-import {
-  documentedReaderAreas,
-  pageExcerpt,
-  promptSources,
-  sourceExcerpt,
-  stripSourcesFooter,
-  unlinkUnavailableGuides,
   wikiLinkIssues,
 } from "./generation-support";
-import { searchSnippet } from "./page-operations";
+import { createKnowledgePages } from "./page-operations";
 
-test("metrics, page tidying, wikiLinkIssues, and documentedReaderAreas", () => {
-  let now = 0;
-  const metrics = createWikiMetrics(() => now);
-  metrics.step(1);
-  metrics.step(1);
-  metrics.step(0);
-  metrics.wait(1500);
-  now = 4000;
-  metrics.step(0);
-  expect(metrics.totals()).toEqual({ modelSteps: 4, toolRounds: 2, pausedMs: 1500 });
-  expect(metrics.elapsedMs()).toBe(4000);
-
+test("page tidying, wikiLinkIssues, and documentedReaderAreas", () => {
   const middle = "Text.\n\n## Sources\n\nHow sources work.\n\n## Next\n\nMore.";
   expect(stripSourcesFooter("Text.\n\n## Sources\n\n- a.ts")).toBe("Text.");
   expect(stripSourcesFooter("Text.\n\nSources:\n\n- a.ts")).toBe("Text.");
@@ -137,9 +123,32 @@ test("excerpts, snippets, language detection, and generation progress format cle
     `${"x".repeat(20)}…`,
   ]);
 
-  const snippet = searchSnippet(
+  const snippetFor = async (body: string, query: string) => {
+    const pages = createKnowledgePages(
+      {
+        db: {
+          select: () => ({
+            from: () => ({
+              where: () => ({
+                orderBy: () => ({
+                  limit: async () => [
+                    { id: "p1", slug: "s1", title: "Guide", currentBody: body, rank: 1 },
+                  ],
+                }),
+              }),
+            }),
+          }),
+        },
+      } as never,
+      {} as never,
+      { canDevelop: async () => false, requireDevelopment: async () => ({}) as never },
+    );
+    return (await pages.search("proj-1", query, "user-1"))[0]?.snippet ?? "";
+  };
+
+  const snippet = await snippetFor(
     `${"Introduction ".repeat(30)}## Build\nRun **node** locally. ${"Details ".repeat(40)}`,
-    ["node"],
+    "node",
   );
   expect(
     snippet.includes("node locally") &&
@@ -148,9 +157,9 @@ test("excerpts, snippets, language detection, and generation progress format cle
       snippet.length <= 182,
   ).toBe(true);
 
-  const linkSnippet = searchSnippet(
+  const linkSnippet = await snippetFor(
     "See [authentication and sessions](#wiki/authentication-sessions) for cookie rules.",
-    ["sessions"],
+    "sessions",
   );
   expect(linkSnippet).toBe("See authentication and sessions for cookie rules.");
 
@@ -200,13 +209,9 @@ test("excerpts, snippets, language detection, and generation progress format cle
   });
   expect(finishing).toContain("Wrapping up the update.");
   expect(finishing).not.toContain("takes a few minutes");
-  expect([wikiElapsed(59_000), wikiElapsed(60_000), wikiElapsed(5 * 60_000 + 59_000)]).toEqual([
-    "under a minute",
-    "1 minute",
-    "5 minutes",
-  ]);
-  expect(wikiInstructions).toContain("plain engineering terminology");
-  expect(wikiWriterTask).toContain("practical developer documentation");
+  expect(prog({ state: "running" }, 59_000)).toContain("under a minute");
+  expect(prog({ state: "running" }, 60_000)).toContain("1 minute");
+  expect(prog({ state: "running" }, 5 * 60_000 + 59_000)).toContain("5 minutes");
   await loadLocaleDictionary("de");
   await setLocalePreference("de");
   await ensureI18nNamespaces("knowledge");

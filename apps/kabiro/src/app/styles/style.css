@@ -8,7 +8,6 @@
 @import "./surfaces.css";
 
 @source "../..";
-@source "../../../../../test/fixtures";
 
 @theme inline {
   --font-display: var(--font-display);

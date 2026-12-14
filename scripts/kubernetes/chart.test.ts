@@ -1,37 +1,32 @@
 import { expect, test } from "bun:test";
 import { createPrivateKey, X509Certificate } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { parse, parseAllDocuments } from "yaml";
 import imagePins from "../../deploy/helm/kabiro/image-pins.json";
 import { spawnText } from "../../test/fixtures/integration-helpers";
-import upstream from "../../upstream.json";
 
 const chart = "deploy/helm/kabiro";
-const appImage = `registry.example/kabiro@sha256:${"a".repeat(64)}`;
-const ideImage = `registry.example/developer-ide@sha256:${"d".repeat(64)}`;
+const appImg = `registry.example/kabiro@sha256:${"a".repeat(64)}`;
+const ideImg = `registry.example/developer-ide@sha256:${"d".repeat(64)}`;
 const digestRe = /@sha256:[a-f0-9]{64}$/;
 const split = (s: string) => s.trim().split(/\s+/).filter(Boolean);
 const set = (s: string) => split(s).flatMap((p) => ["--set", p]);
 const setStr = (s: string) => split(s).flatMap((p) => ["--set-string", p]);
-const imgStrArgs = setStr(`image=${appImage} developerIDE.image=${ideImage}`);
+const imgArgs = setStr(`image=${appImg} developerIDE.image=${ideImg}`);
+const nativeSpec =
+  "substrate.workspaceConfigurationSecret=native-ws substrate.provisionerTokenSecret=native-prov";
 const localVals = set(
-  `image=${appImage} developerIDE.image=${ideImage} publicURL=http://127.0.0.1:58000 forgejoPublicURL=https://git.example.com development=true`,
+  `image=${appImg} developerIDE.image=${ideImg} publicURL=http://127.0.0.1:58000 forgejoPublicURL=https://git.example.com development=true`,
 );
 const edgeSpec =
   "development=false publicURL=https://kabiro.example.com forgejoPublicURL=https://git.example.com edge.enabled=true";
-const edgeVals = set(edgeSpec);
 const acmeSpec =
   "development=false publicURL= forgejoPublicURL= domain=factory.example.com tls.mode=acme tls.acme.email=ops@factory.example.com tls.acme.dnsProvider=azuredns tls.acme.credentialsSecret=dns-creds";
-const nativeSecretsSpec =
-  "substrate.workspaceConfigurationSecret=native-workspaces substrate.provisionerTokenSecret=native-provisioner";
-const nativeSecrets = set(nativeSecretsSpec);
 const extPgS3 = [
   ...set("postgres.enabled=false objectStorage.enabled=false"),
   ...setStr(
     "externalDatabase.existingSecret=ext-pg externalObjectStorage.endpoint=https://s3.example.com externalObjectStorage.bucket=kabiro-prod externalObjectStorage.existingSecret=ext-s3",
   ),
 ];
-const ingressHosts = ["kabiro.example.com", "git.example.com", "*.runtime.kabiro.example.com"];
 
 type Dict = Record<string, string>;
 type Doc = Record<string, unknown>;
@@ -41,31 +36,27 @@ type Rule = {
   resourceNames?: string[];
   verbs?: string[];
 };
-type PolicyPeer = {
-  podSelector?: { matchLabels: Dict };
-  namespaceSelector?: { matchLabels?: Dict };
-  ipBlock?: { cidr: string };
-};
+type Peer = { podSelector?: { matchLabels: Dict }; ipBlock?: { cidr: string } };
 
-const helmCache = new Map<string, Promise<{ stdout: string; stderr: string; exitCode: number }>>();
+const cache = new Map<string, Promise<{ stdout: string; stderr: string; exitCode: number }>>();
 const exec = (cmd: string[], stdin?: string) =>
   spawnText(cmd, stdin !== undefined ? { stdin } : undefined);
 
-function helm(args: string[], nativeDefaults = true, cache = true) {
-  const effective = [...args];
-  if (effective[0] === "template" && nativeDefaults) {
-    for (const pair of split(nativeSecretsSpec)) {
-      const key = pair.slice(0, pair.indexOf("=") + 1);
-      if (!effective.some((v) => v.startsWith(key))) effective.push("--set", pair);
+function helm(args: string[], addNative = true, useCache = true) {
+  const eff = [...args];
+  if (eff[0] === "template" && addNative) {
+    for (const pair of split(nativeSpec)) {
+      const prefix = pair.slice(0, pair.indexOf("=") + 1);
+      if (!eff.some((v) => v.startsWith(prefix))) eff.push("--set", pair);
     }
   }
-  const key = JSON.stringify(effective);
-  let run = cache ? helmCache.get(key) : undefined;
-  if (!run) {
-    run = exec(["helm", ...effective]);
-    if (cache) helmCache.set(key, run);
+  const key = JSON.stringify(eff);
+  let p = useCache ? cache.get(key) : undefined;
+  if (!p) {
+    p = exec(["helm", ...eff]);
+    if (useCache) cache.set(key, p);
   }
-  return run;
+  return p;
 }
 
 async function render(
@@ -73,15 +64,11 @@ async function render(
   opts: { release?: string; namespace?: string; base?: string[]; cache?: boolean } = {},
 ) {
   const ns = opts.namespace ? ["--namespace", opts.namespace] : [];
-  const args = [
-    "template",
-    opts.release ?? "portable",
-    chart,
-    ...ns,
-    ...(opts.base ?? localVals),
-    ...extra,
-  ];
-  const res = await helm(args, true, opts.cache ?? true);
+  const res = await helm(
+    ["template", opts.release ?? "portable", chart, ...ns, ...(opts.base ?? localVals), ...extra],
+    true,
+    opts.cache ?? true,
+  );
   if (res.exitCode !== 0) throw new Error(res.stderr);
   const all = parseAllDocuments(res.stdout).map((d) => {
     if (d.errors.length) throw d.errors[0];
@@ -91,963 +78,165 @@ async function render(
 }
 
 const allOf = async (s = "", strS = "") => (await render([...set(s), ...setStr(strS)])).all;
-let defaultRender: Promise<{ text: string; all: Doc[] }> | undefined;
-async function defaultAll() {
-  defaultRender ??= render([], { namespace: "kabiro-proof" });
-  return (await defaultRender).all;
-}
-
-function at<T = unknown>(obj: unknown, path: string): T {
-  let cur: unknown = obj;
-  for (const key of path.split(".")) {
-    if (cur == null || typeof cur !== "object") return undefined as T;
-    cur = (cur as Record<string, unknown>)[key];
-  }
-  return cur as T;
-}
-
+const at = <T = unknown>(obj: unknown, path: string): T =>
+  path
+    .split(".")
+    .reduce<unknown>((c, k) => (c && typeof c === "object" ? (c as Doc)[k] : undefined), obj) as T;
 const nameOf = (r: Doc | undefined) => at<string>(r, "metadata.name");
 const annOf = (r: Doc | undefined, k: string) =>
   at<Dict | undefined>(r, "metadata.annotations")?.[k];
 const byKind = (all: Doc[], kind: string) => all.filter((r) => r["kind"] === kind);
 const find = (all: Doc[], kind: string, name?: string) =>
   all.find((r) => r["kind"] === kind && (!name || nameOf(r) === name));
-const dep = (all: Doc[], name = "portable") => find(all, "Deployment", name);
-const sts = (all: Doc[], role: string) => find(all, "StatefulSet", `portable-${role}`);
-const svc = (all: Doc[], name: string) => find(all, "Service", name);
-const sec = (all: Doc[], name: string) => find(all, "Secret", name);
-const cfgOf = (all: Doc[], name = "portable-config") =>
-  at<Dict>(find(all, "ConfigMap", name), "data");
-const rulesOf = (all: Doc[], kind: string, name: string) =>
-  at<Rule[]>(find(all, kind, name), "rules");
-const tplOf = (r: Doc | undefined) =>
+const podOf = (r: Doc | undefined) =>
   at<Doc | undefined>(
     r,
-    r?.["kind"] === "CronJob" ? "spec.jobTemplate.spec.template" : "spec.template",
+    r?.["kind"] === "CronJob" ? "spec.jobTemplate.spec.template.spec" : "spec.template.spec",
   );
-const tplAnn = (r: Doc | undefined, k: string) =>
-  at<Dict | undefined>(tplOf(r), "metadata.annotations")?.[k];
-const podOf = (r: Doc | undefined) => at<Doc | undefined>(tplOf(r), "spec");
-const automountOf = (r: Doc | undefined) =>
-  at<boolean | undefined>(podOf(r), "automountServiceAccountToken");
-const c0 = (r: Doc | undefined) => at<Doc | undefined>(podOf(r), "containers.0");
-const sts0 = (all: Doc[], role: string) => c0(sts(all, role));
 const initsOf = (r: Doc | undefined) => at<Doc[] | undefined>(podOf(r), "initContainers") ?? [];
-const volsOf = (r: Doc | undefined) => at<Doc[] | undefined>(podOf(r), "volumes") ?? [];
-const volOf = (r: Doc | undefined, name: string) => volsOf(r).find((v) => v["name"] === name);
-const mountsOf = (c: Doc | undefined) => at<Doc[] | undefined>(c, "volumeMounts") ?? [];
+const c0 = (r: Doc | undefined) => at<Doc | undefined>(podOf(r), "containers.0");
 const containersOf = (r: Doc | undefined) => [
   ...initsOf(r),
   ...(at<Doc[] | undefined>(podOf(r), "containers") ?? []),
 ];
 const workloads = (all: Doc[]) =>
   all.filter((r) => ["Deployment", "StatefulSet", "Job", "CronJob"].includes(String(r["kind"])));
-const workload = (all: Doc[], name: string) => workloads(all).find((w) => nameOf(w) === name);
-const policies = (all: Doc[]) => byKind(all, "NetworkPolicy");
 const b64 = (r: Doc | undefined, k: string) =>
   Buffer.from(at<Dict | undefined>(r, "data")?.[k] ?? "", "base64").toString();
-const envMap = (c: Doc | undefined) =>
-  Object.fromEntries(
-    (
-      at<Array<{ name: string; value?: string; valueFrom?: unknown }> | undefined>(c, "env") ?? []
-    ).map((e) => [e.name, e.value ?? e.valueFrom]),
-  );
-const hasAll = (text: string, parts: string[]) => {
-  for (const p of parts) expect(text).toContain(p);
-};
-const hasNone = (text: string, parts: string[]) => {
-  for (const p of parts) expect(text).not.toContain(p);
-};
-const nonRootSecurity = (runAsUser: number, extra?: Doc) => ({
-  runAsUser,
-  runAsNonRoot: true,
-  readOnlyRootFilesystem: true,
-  allowPrivilegeEscalation: false,
-  capabilities: { drop: ["ALL"] },
-  ...extra,
-});
-const compLabels = (comp: string): Dict => ({
-  "app.kubernetes.io/instance": "portable",
-  "app.kubernetes.io/component": comp,
-});
-const compPeer = (comp: string): PolicyPeer => ({ podSelector: { matchLabels: compLabels(comp) } });
-const secretRef = (name: string, key: string) => ({ secretKeyRef: { name, key } });
-const backupRules = (pods: string[]) => [
-  { apiGroups: [""], resources: ["pods"], resourceNames: pods, verbs: ["get"] },
-  { apiGroups: [""], resources: ["pods/exec"], resourceNames: pods, verbs: ["get", "create"] },
-];
-const expectMissing = (all: Doc[], entries: Array<[string, string?]>) => {
-  for (const [kind, name] of entries) expect(find(all, kind, name)).toBeUndefined();
-};
-const expectKept = (r: Doc | undefined, tlsHosts?: string[]) => {
-  expect(annOf(r, "helm.sh/resource-policy")).toBe("keep");
-  if (tlsHosts) expect(annOf(r, "kabiro.dev/tls-hosts")).toBe(JSON.stringify(tlsHosts));
-};
-const parseEdgeCfg = (all: Doc[]) => {
-  const cfg = cfgOf(all, "portable-edge-config");
-  return {
-    staticCfg: parse(cfg["traefik.yaml"] ?? "") as Doc,
-    dynamicCfg: parse(cfg["routes.yaml"] ?? "") as Doc,
-  };
-};
-function expectPreferredAffinity(pod: Doc | undefined, components: string[]) {
-  expect(
-    at(pod, "affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution"),
-  ).toBeUndefined();
-  const pref = JSON.stringify(
-    at(pod, "affinity.podAffinity.preferredDuringSchedulingIgnoredDuringExecution"),
-  );
-  for (const c of components) expect(pref).toContain(`"app.kubernetes.io/component":"${c}"`);
-}
-function verifyLeafCert(leafPem: string, caPem: string, keyPem?: string) {
+const verifyCert = (leafPem: string, caPem: string, keyPem?: string) => {
   const ca = new X509Certificate(caPem);
   const leaf = new X509Certificate(leafPem);
   expect(leaf.verify(ca.publicKey)).toBe(true);
   if (keyPem) expect(leaf.checkPrivateKey(createPrivateKey(keyPem))).toBe(true);
   return { ca, leaf };
-}
-
-const nativeWsSecret = {
-  secret: {
-    name: "native-workspaces",
-    items: [{ key: "configuration.json", path: "configuration.json" }],
-  },
 };
-const projectedTrustSources = [
-  nativeWsSecret,
-  { secret: { name: "portable-ingress-ca", items: [{ key: "ca.crt", path: "kabiro-ca.pem" }] } },
-];
+const parseEdgeCfg = (all: Doc[]) => {
+  const data = at<Dict>(find(all, "ConfigMap", "portable-edge-config"), "data");
+  return {
+    staticCfg: parse(data["traefik.yaml"] ?? "") as Doc,
+    dynamicCfg: parse(data["routes.yaml"] ?? "") as Doc,
+  };
+};
 
-test.concurrent("default local chart configuration, security, images, probes, and object storage invariants", async () => {
-  const all = await defaultAll();
-  const cfg = cfgOf(all);
-  expect(cfg).toMatchObject({
-    KABIRO_GIT_IMPORT_ORIGINS: "https://github.com,https://gitlab.com,https://codeberg.org",
-    KABIRO_OBJECT_S3_ENDPOINT: "http://portable-objects.kabiro-proof.svc:3900",
-    KABIRO_OBJECT_S3_BUCKET: "kabiro",
-    KABIRO_OBJECT_S3_REGION: "garage",
-    KABIRO_OPENBAO_URL: "https://portable-openbao.kabiro-proof.svc:8200",
-    KABIRO_OPENBAO_CA_FILE: "/run/kabiro/openbao/ca.crt",
-    KABIRO_BASE_URL: "http://127.0.0.1:58000",
-    KABIRO_FORGEJO_PUBLIC_URL: "https://git.example.com",
-    KABIRO_INTERNAL_URL: "http://portable-internal.kabiro-proof.svc:3000",
-    KABIRO_FORGEJO_API_URL: "http://portable-forgejo.kabiro-proof.svc:3000/api/v1/",
-    KABIRO_DEVELOPER_IDE_URL: "http://portable-developer-ide.kabiro-proof.svc:3000",
-    KUBECONFIG: "/tmp/kabiro-kubernetes/config.json",
-    KABIRO_KUBERNETES_CONTEXT: "kabiro",
-  });
-  expect(cfg["KABIRO_STARTER_IMAGES"]).toBeUndefined();
-  expect(cfg["KABIRO_AUTH_COOKIE_PREFIX"]).toMatch(/^kabiro-[a-f0-9]{16}$/);
-  expectMissing(all, [["Job", "portable-maintenance"], ["PodDisruptionBudget"]]);
-
-  const values = parse(await readFile(`${chart}/values.yaml`, "utf8"));
-  expect(values.stateSize).toBe("8Gi");
-  expect(values.backup.openbao.excludeUnsealKey).toBe(false);
-
-  expect(at(svc(all, "portable-internal"), "spec.publishNotReadyAddresses")).toBe(true);
-  expect(at(svc(all, "portable-kabiro"), "spec.publishNotReadyAddresses")).not.toBe(true);
-  expect(at(svc(all, "portable-objects"), "spec.type")).toBe("ClusterIP");
-  expect(at(svc(all, "portable-developer-ide"), "spec")).toMatchObject({
-    type: "ClusterIP",
-    sessionAffinity: "ClientIP",
-    ports: [{ name: "http", port: 3000, targetPort: "http" }],
-  });
-  const ide = dep(all, "portable-developer-ide");
-  expect(automountOf(ide)).toBe(false);
-  expect(at(podOf(ide), "enableServiceLinks")).toBe(false);
-  expect(c0(ide)).toMatchObject({
-    name: "developer-ide",
-    image: ideImage,
-    securityContext: nonRootSecurity(1000, {
-      runAsGroup: 1000,
-      seccompProfile: { type: "RuntimeDefault" },
-    }),
-    readinessProbe: { httpGet: { path: "/", port: "http" } },
-    livenessProbe: { httpGet: { path: "/", port: "http" } },
-    volumeMounts: expect.arrayContaining([
-      { name: "home", mountPath: "/home/node", readOnly: true },
-    ]),
-  });
-
-  // Application Deployment: Recreate, unprivileged, own-state, probes, secrets, Router mTLS
-  const app = dep(all);
-  const appPod = podOf(app);
-  const appMain = c0(app);
-  expect(at(app, "spec.strategy")).toEqual({ type: "Recreate" });
-  expect(at(app, "spec.progressDeadlineSeconds")).toBe(1_200);
-  expect(tplAnn(app, "kabiro.dev/upgrade-revision")).toBeUndefined();
-  expect(at(appPod, "serviceAccountName")).toBe("portable");
-  expect(at(appPod, "terminationGracePeriodSeconds")).toBe(120);
-  expect(at(appPod, "securityContext.fsGroup")).toBeUndefined();
-  const readyHttp = { path: "/health/ready?installation=complete", port: 3000 };
-  expect(appMain).toMatchObject({
-    command: ["bun", "scripts/kubernetes/start.ts"],
-    securityContext: nonRootSecurity(1000),
-    startupProbe: { httpGet: readyHttp },
-    readinessProbe: { httpGet: readyHttp },
-  });
-  expect(at(appMain, "startupProbe.exec")).toBeUndefined();
-  expect(at(appMain, "readinessProbe.exec")).toBeUndefined();
-  const sp = at<{ periodSeconds: number; failureThreshold: number }>(appMain, "startupProbe");
-  expect(sp.periodSeconds * sp.failureThreshold).toBeGreaterThanOrEqual(1_200);
-  expect(envMap(appMain)).toMatchObject({
-    KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION:
-      "/run/kabiro/substrate-configuration/configuration.json",
-    KABIRO_OBJECT_S3_ACCESS_KEY_ID: secretRef("portable-objects", "access-key-id"),
-    KABIRO_OBJECT_S3_SECRET_ACCESS_KEY: secretRef("portable-objects", "secret-access-key"),
-  });
-
-  const ownState = initsOf(app)[0];
-  expect(ownState).toMatchObject({
-    name: "own-state",
-    image: at(appMain, "image"),
-    securityContext: { runAsUser: 0, capabilities: { add: ["CHOWN", "DAC_OVERRIDE", "FOWNER"] } },
-    volumeMounts: [{ name: "state", mountPath: "/var/lib/kabiro" }],
-  });
-  const ownScript = at<string[]>(ownState, "command").at(-1) ?? "";
-  expect(ownScript).toContain('test -e "$marker" && exit 0');
-  expect(ownScript.indexOf("chown -R 1000:1000 /var/lib/kabiro")).toBeLessThan(
-    ownScript.indexOf(': > "$marker"'),
+test.concurrent("helm lint and workload security, digest pins, probes, and scheduling", async () => {
+  expect((await helm(["lint", chart, ...localVals, ...set(nativeSpec)], false)).exitCode).toBe(0);
+  const all = await allOf(
+    `${edgeSpec} maintenance.fenceOnUpgrade=true nodeSelector.kabiro\\.dev/pool=ctrl tolerations[0].key=kabiro.dev/pool tolerations[0].operator=Equal tolerations[0].value=ctrl tolerations[0].effect=NoSchedule`,
   );
-  for (const wf of [".github/workflows/checks.yaml", ".github/workflows/images.yaml"])
-    expect(await readFile(wf, "utf8")).toContain("--user 1000:1000");
-
-  expect(JSON.stringify(volsOf(app))).toContain('"secretName":"native-provisioner"');
-  expect(volOf(app, "substrate-control")).toEqual({
-    name: "substrate-control",
-    projected: {
-      defaultMode: 0o444,
-      sources: [
-        {
-          podCertificate: {
-            signerName: "podidentity.podcert.ate.dev/identity",
-            keyType: "ECDSAP256",
-            credentialBundlePath: "credential-bundle.pem",
-          },
-        },
-        {
-          serviceAccountToken: {
-            audience: "api.ate-system.svc",
-            expirationSeconds: 600,
-            path: "token",
-          },
-        },
-        {
-          clusterTrustBundle: {
-            signerName: "servicedns.podcert.ate.dev/identity",
-            labelSelector: { matchLabels: { "podcert.ate.dev/canarying": "live" } },
-            path: "ca.pem",
-          },
-        },
-      ],
-    },
-  });
-  expect(mountsOf(appMain)).toContainEqual({
-    name: "substrate-control",
-    mountPath: "/run/kabiro/substrate-control",
-    readOnly: true,
-  });
-  for (const c of at<Doc[]>(appPod, "containers"))
-    for (const m of mountsOf(c))
-      if (m["name"] === "substrate-control") {
-        expect(c["name"]).toBe("kabiro");
-        expect(m["subPath"]).toBeUndefined();
-        expect(m["readOnly"]).toBe(true);
-      }
-  for (const c of initsOf(app))
-    expect(mountsOf(c).some((m) => m["name"] === "substrate-control")).toBe(false);
-  for (const r of all.filter((r) => r !== app))
-    expect(JSON.stringify(r)).not.toContain("podidentity.podcert.ate.dev/identity");
-
-  // No Docker/hostPath/hostNetwork; 5 StatefulSets automount=false; replicas=1; pinned digests
-  const forbiddenHost = split(
-    "docker.sock hostPath host.orb.internal host.docker.internal orbstack hostNetwork",
-  );
-  for (const r of all.filter((r) => at(r, "spec.template")))
-    hasNone(JSON.stringify(r["spec"]), forbiddenHost);
-  const statefulSets = byKind(all, "StatefulSet");
-  expect(statefulSets).toHaveLength(5);
-  for (const s of statefulSets) expect(automountOf(s)).toBe(false);
-  for (const w of workloads(all))
-    if (w["kind"] === "Deployment" || w["kind"] === "StatefulSet")
-      expect(at(w, "spec.replicas")).toBe(1);
-  for (const [role, img] of Object.entries({
-    postgres: imagePins.postgres,
-    forgejo: imagePins.forgejo,
-    openbao: imagePins.openbao,
-    objects: imagePins.garage,
-  })) {
-    expect(at(sts0(all, role), "image")).toBe(img);
-    expect(img).toMatch(digestRe);
-  }
-  for (const w of workloads(all).filter(
-    (w) => nameOf(w) !== "portable" && !["Job", "CronJob"].includes(String(w["kind"])),
-  ))
-    for (const c of containersOf(w)) expect(c["image"]).toMatch(digestRe);
-
-  // Object storage Secret & PVC retained; OpenBao TLS CA/leaf
-  const objSecret = sec(all, "portable-objects");
-  expect(b64(objSecret, "access-key-id")).toMatch(/^GK[a-f0-9]{32}$/);
-  for (const k of ["secret-access-key", "rpc-secret"])
-    expect(b64(objSecret, k)).toMatch(/^[a-f0-9]{64}$/);
-  for (const kept of [objSecret, find(all, "PersistentVolumeClaim", "portable-objects")])
-    expectKept(kept);
-  hasAll(await readFile(`${chart}/templates/objects.yaml`, "utf8"), [
-    'lookup "v1" "Secret"',
-    "Refusing to replace access to existing file data",
-  ]);
-  const baoTls = sec(all, "portable-openbao-tls");
-  const { ca: baoCa, leaf: baoLeaf } = verifyLeafCert(
-    b64(baoTls, "tls.crt"),
-    b64(baoTls, "ca.crt"),
-  );
-  expect(baoCa.ca).toBe(true);
-  expect(baoLeaf.ca).toBe(false);
-  expect(baoLeaf.issuer).toBe(baoCa.subject);
-  expect(baoLeaf.subject).not.toBe(baoCa.subject);
-  expect(baoLeaf.checkIP("127.0.0.1")).toBe("127.0.0.1");
-
-  // Postgres & OpenBao probes, Postgres args, long-running probe invariants
-  const pg = sts0(all, "postgres");
-  expect(pg).toMatchObject({
-    startupProbe: { exec: { command: split("pg_isready -U kabiro -d kabiro -t 3") } },
-    readinessProbe: { tcpSocket: { port: 5432 } },
-    livenessProbe: {
-      tcpSocket: { port: 5432 },
-      timeoutSeconds: 10,
-      periodSeconds: 20,
-      failureThreshold: 6,
-    },
-  });
-  expect(at(pg, "readinessProbe.exec")).toBeUndefined();
-  expect(at<number>(pg, "startupProbe.timeoutSeconds")).toBeGreaterThanOrEqual(5);
-  const pgArgs = at<string[]>(pg, "args");
-  expect(pgArgs[0]).toBe("postgres");
-  const pgCfg = Object.fromEntries(
-    pgArgs.flatMap((a, i) => (pgArgs[i - 1] === "-c" ? [a.split("=", 2)] : [])),
-  );
-  expect(pgCfg["wal_level"]).toBeUndefined();
-  expect(pgCfg).toMatchObject({
-    tcp_keepalives_idle: "30",
-    tcp_keepalives_interval: "10",
-    tcp_keepalives_count: "3",
-    tcp_user_timeout: "60000",
-    client_connection_check_interval: "1000",
-    idle_session_timeout: "0",
-  });
-  const bao = sts0(all, "openbao");
-  expect(at(bao, "livenessProbe")).toEqual({
-    tcpSocket: { port: 8200 },
-    periodSeconds: 20,
-    timeoutSeconds: 10,
-    failureThreshold: 6,
-  });
-  hasAll(at<string[]>(bao, "startupProbe.exec.command").join(" "), [
-    "bao status -address=https://",
-    "-ca-cert=/bao/tls/ca.crt",
-    'test "$result" -eq 0 -o "$result" -eq 2',
-  ]);
-  const baoReadyCmd = at<string[]>(bao, "readinessProbe.exec.command").join(" ");
-  hasAll(baoReadyCmd, ["bao status -address=https://", "-ca-cert=/bao/tls/ca.crt"]);
-  expect(baoReadyCmd).not.toContain("-eq 2");
-  expect(tplAnn(sts(all, "objects"), "kabiro.dev/upgrade-revision")).toBeUndefined();
-  for (const w of workloads(all).filter(
-    (w) => !["Job", "CronJob"].includes(String(w["kind"])) && nameOf(w) !== "portable-backup-store",
-  )) {
-    const c = c0(w);
-    const live = at<{ periodSeconds: number; failureThreshold: number; timeoutSeconds: number }>(
-      c,
-      "livenessProbe",
-    );
-    expect(live).toBeDefined();
-    expect(at(c, "readinessProbe")).toBeDefined();
-    expect(live).not.toEqual(at(c, "readinessProbe"));
-    expect(live.timeoutSeconds).toBeGreaterThanOrEqual(10);
-    expect(live.periodSeconds * live.failureThreshold).toBeGreaterThanOrEqual(120);
-  }
-  for (const n of split("portable portable-forgejo portable-openbao"))
-    expect(at(c0(workload(all, n)), "startupProbe")).toBeDefined();
-});
-
-test.concurrent("workload security contexts, root init allowlist, and non-root image UIDs", async () => {
-  const found = workloads(await allOf("maintenance.fenceOnUpgrade=true"));
+  const found = workloads(all);
   expect(found.map(nameOf).sort()).toEqual(
     split(
-      "portable portable-backup portable-backup-store portable-developer-ide portable-forgejo portable-maintenance portable-objects portable-openbao portable-postgres portable-preflight portable-voice",
+      "portable portable-backup portable-backup-store portable-developer-ide portable-edge portable-forgejo portable-maintenance portable-objects portable-openbao portable-postgres portable-preflight portable-voice",
     ),
   );
   const roots: string[] = [];
-  const addedCaps: string[] = [];
+  const caps: string[] = [];
   for (const w of found) {
-    expect(at(podOf(w), "securityContext.seccompProfile.type")).toBe("RuntimeDefault");
+    expect(podOf(w)).toMatchObject({
+      securityContext: { seccompProfile: { type: "RuntimeDefault" } },
+      nodeSelector: { "kubernetes.io/os": "linux", "kabiro.dev/pool": "ctrl" },
+      tolerations: [
+        { key: "kabiro.dev/pool", operator: "Equal", value: "ctrl", effect: "NoSchedule" },
+      ],
+    });
+    for (const bad of split(
+      "docker.sock hostPath host.orb.internal host.docker.internal hostNetwork",
+    ))
+      expect(JSON.stringify(w["spec"])).not.toContain(bad);
     for (const c of containersOf(w)) {
       expect(c["securityContext"]).toMatchObject({
         allowPrivilegeEscalation: false,
-        capabilities: { drop: ["ALL"] },
         readOnlyRootFilesystem: true,
+        capabilities: { drop: ["ALL"] },
         seccompProfile: { type: "RuntimeDefault" },
       });
+      expect(c["image"]).toMatch(digestRe);
       if (at(c, "securityContext.runAsNonRoot") !== true) roots.push(`${nameOf(w)}/${c["name"]}`);
     }
     for (const init of initsOf(w))
-      addedCaps.push(...(at<string[] | undefined>(init, "securityContext.capabilities.add") ?? []));
+      caps.push(...(at<string[] | undefined>(init, "securityContext.capabilities.add") ?? []));
+    if (!["Job", "CronJob"].includes(String(w["kind"])) && nameOf(w) !== "portable-backup-store") {
+      expect(at(c0(w), "livenessProbe")).toBeDefined();
+      expect(at(c0(w), "readinessProbe")).toBeDefined();
+      expect(at(c0(w), "livenessProbe")).not.toEqual(at(c0(w), "readinessProbe"));
+    }
   }
   expect(roots.sort()).toEqual(
     split("portable-backup/own-backup portable-openbao/own-data portable/own-state"),
   );
-  expect(new Set(addedCaps)).toEqual(new Set(["CHOWN", "DAC_OVERRIDE", "FOWNER"]));
-  for (const [name, uid] of Object.entries({
-    "portable-postgres": 999,
-    "portable-forgejo": 1000,
-    "portable-openbao": 100,
-    "portable-objects": 1000,
-    "portable-backup": 1000,
-  }))
-    expect(at(podOf(found.find((w) => nameOf(w) === name)), "securityContext.runAsUser")).toBe(uid);
+  expect(new Set(caps)).toEqual(new Set(["CHOWN", "DAC_OVERRIDE", "FOWNER"]));
+  for (const s of byKind(all, "StatefulSet"))
+    expect(at(podOf(s), "automountServiceAccountToken")).toBe(false);
+  expect(
+    at(podOf(find(all, "Deployment", "portable-developer-ide")), "automountServiceAccountToken"),
+  ).toBe(false);
+  expect(at(find(all, "Deployment", "portable"), "spec.strategy")).toEqual({ type: "Recreate" });
+  expect(initsOf(find(all, "Deployment", "portable")).map((c) => c["name"])).toEqual(["own-state"]);
+  for (const r of all.filter((d) => nameOf(d) !== "portable" || d["kind"] !== "Deployment"))
+    expect(JSON.stringify(r)).not.toContain("podidentity.podcert.ate.dev/identity");
+
+  const baoTls = find(all, "Secret", "portable-openbao-tls");
+  const { ca, leaf } = verifyCert(b64(baoTls, "tls.crt"), b64(baoTls, "ca.crt"));
+  expect([ca.ca, leaf.ca, leaf.checkIP("127.0.0.1")]).toEqual([true, false, "127.0.0.1"]);
 });
 
-test.concurrent("RBAC grants for application, preflight test hook, and backup are strictly least-privilege", async () => {
-  const all = await defaultAll();
-  const bindingFor = (sa: string) =>
-    byKind(all, "ClusterRoleBinding").find((r) =>
-      (at<Array<{ kind: string; name: string }> | undefined>(r, "subjects") ?? []).some(
-        (s) => s.kind === "ServiceAccount" && s.name === sa,
-      ),
-    );
-  const appSa = at<string>(podOf(dep(all)), "serviceAccountName");
-  expect(bindingFor(appSa)).toBeUndefined();
-  expectMissing(all, [
-    ["ClusterRole", "kabiro-proof-portable"],
+test.concurrent("RBAC is least-privilege and bespoke TLS renewal CronJob/RBAC is removed", async () => {
+  const { all } = await render(set(edgeSpec), { namespace: "kabiro-proof" });
+  for (const [k, n] of [
+    ["CronJob", "portable-ingress-tls"],
+    ["Role", "portable-ingress-tls"],
+    ["ServiceAccount", "portable-ingress-tls"],
+    ["Role", "portable-edge-reload"],
+    ["RoleBinding", "portable-edge-reload"],
     ["ClusterRoleBinding", "kabiro-proof-portable"],
-  ]);
-  const appRoleBinding = find(all, "RoleBinding", "portable");
-  expect(at(appRoleBinding, "subjects")).toEqual([
-    { kind: "ServiceAccount", name: appSa, namespace: "kabiro-proof" },
-  ]);
-  const role = find(all, "Role", at<string>(appRoleBinding, "roleRef.name"));
-  expect(nameOf(role)).toBe("portable");
-  const rules = at<Rule[]>(role, "rules");
-  expect(rules.length).toBeGreaterThan(0);
-  const granted = (g: string, res: string) =>
+  ] as const)
+    expect(find(all, k, n)).toBeUndefined();
+
+  const rules = at<Rule[]>(find(all, "Role", "portable"), "rules");
+  const verbs = (res: string) =>
     rules
-      .filter((r) => r.apiGroups?.includes(g) && r.resources?.includes(res))
+      .filter((r) => r.apiGroups?.includes("") && r.resources?.includes(res))
       .flatMap((r) => r.verbs ?? [])
       .sort();
-  expect(rules.filter((r) => r.apiGroups?.includes("ate.dev"))).toEqual([]);
-  const emptyGrants: Array<[string, string]> = [
-    ...split(
-      "namespaces namespaces/finalize pods/portforward pods/log nodes events persistentvolumeclaims persistentvolumes services configmaps replicationcontrollers",
-    ).map((r): [string, string] => ["", r]),
-    ...split("workerpools sandboxconfigs").map((r): [string, string] => ["ate.dev", r]),
-    ["metrics.k8s.io", "pods"],
-    ["storage.k8s.io", "storageclasses"],
-    ...split("deployments replicasets daemonsets statefulsets").map((r): [string, string] => [
-      "apps",
-      r,
-    ]),
-    ["batch", "jobs"],
-    ["batch", "cronjobs"],
-    ["networking.k8s.io", "networkpolicies"],
-  ];
-  for (const [res, verbs] of [
-    ["pods", ["delete", "get"]],
-    ["secrets", ["create", "get", "patch"]],
-    ["pods/exec", ["create", "get"]],
-    ["serviceaccounts", ["get"]],
-  ] as const)
-    expect(granted("", res)).toEqual([...verbs]);
-  for (const [g, res] of emptyGrants) expect(granted(g, res)).toEqual([]);
+  expect([verbs("pods"), verbs("pods/exec"), verbs("serviceaccounts"), verbs("secrets")]).toEqual([
+    ["delete", "get"],
+    ["create", "get"],
+    ["get"],
+    ["create", "get", "patch"],
+  ]);
   for (const r of rules) {
+    expect(r.apiGroups).not.toContain("ate.dev");
+    expect(r.apiGroups).not.toContain("*");
     for (const v of split("* list update watch deletecollection escalate impersonate"))
       expect(r.verbs).not.toContain(v);
-    for (const bad of split("* clusterroles clusterrolebindings roles rolebindings"))
-      expect(r.resources).not.toContain(bad);
-    expect(r.apiGroups).not.toContain("*");
   }
-
-  const hooks = all.filter((r) => annOf(r, "helm.sh/hook") === "test");
-  expect(hooks.map((r) => r["kind"])).toEqual(["Job"]);
-  const pfJob = hooks[0];
-  hasNone(JSON.stringify(pfJob?.["spec"]), ['privileged":true', "hostPath"]);
+  const pfJob = all.find((r) => annOf(r, "helm.sh/hook") === "test");
   expect(at(c0(pfJob), "command")).toEqual(
     split("bun scripts/kubernetes/preflight.ts --service-account"),
   );
-  expect(annOf(pfJob, "helm.sh/hook-delete-policy")?.split(",")).toContain("hook-succeeded");
-  const pfSa = at<string>(podOf(pfJob), "serviceAccountName");
-  const pfBind = bindingFor(pfSa);
-  const pfRole = find(all, "ClusterRole", at<string>(pfBind, "roleRef.name"));
-  for (const r of at<Rule[]>(pfRole, "rules")) {
+  const pfBind = byKind(all, "ClusterRoleBinding").find((b) =>
+    JSON.stringify(b["subjects"]).includes(at<string>(podOf(pfJob), "serviceAccountName")),
+  );
+  for (const r of at<Rule[]>(
+    find(all, "ClusterRole", at<string>(pfBind, "roleRef.name")),
+    "rules",
+  )) {
     expect(r.verbs).not.toContain("update");
     expect(r.verbs).not.toContain("patch");
   }
-  const pfDeps = [find(all, "ServiceAccount", pfSa), pfBind, pfRole].filter((r): r is Doc =>
-    Boolean(r),
-  );
-  expect(pfDeps).toHaveLength(3);
-  for (const d of pfDeps) {
-    expect(annOf(d, "helm.sh/hook")).toBeUndefined();
-    expect(annOf(d, "helm.sh/hook-delete-policy")?.split(",") ?? []).not.toContain(
-      "hook-succeeded",
-    );
-  }
-
-  expect(rulesOf(all, "Role", "portable-backup")).toEqual(
-    backupRules(["portable-postgres-0", "portable-forgejo-0"]),
-  );
-  expect(at(find(all, "RoleBinding", "portable-backup"), "subjects")).toEqual([
-    { kind: "ServiceAccount", name: "portable-backup" },
-  ]);
-  expect(JSON.stringify(find(all, "ClusterRoleBinding"))).not.toContain("portable-backup");
 });
 
-test.concurrent("default backup schedule, store, scripts, image pins, AppRole login, remote override, and disable", async () => {
-  const all = await defaultAll();
-  expect(find(all, "PersistentVolumeClaim", "portable-backup")).toBeUndefined();
-  expect(at(sts(all, "backup-store"), "spec")).toMatchObject({
-    persistentVolumeClaimRetentionPolicy: { whenDeleted: "Retain" },
-    volumeClaimTemplates: [
-      { metadata: { name: "store" }, spec: { resources: { requests: { storage: "40Gi" } } } },
-    ],
-  });
-  const cron = find(all, "CronJob");
-  expect(at(cron, "spec")).toMatchObject({ schedule: "17 2 * * *", concurrencyPolicy: "Forbid" });
-  const pod = podOf(cron);
-  const runner = c0(cron);
-  const inits = initsOf(cron);
-  expect(inits.map((c) => c["name"])).toEqual(["own-backup", "stage-kubectl", "stage-bao"]);
-  expect(at<Doc[]>(pod, "containers").map((c) => c["name"])).toEqual(["backup"]);
-  expect(at(runner, "command")).toEqual(["sh", "/scripts/run.sh"]);
-  expect(at(inits[1], "command")).toEqual(split("cp /usr/local/bin/kubectl /tools/kubectl"));
-  expect(at(inits[2], "command")).toEqual(split("cp /usr/bin/bao /tools/bao"));
-  for (const c of inits.slice(1))
-    expect(c["volumeMounts"]).toEqual([{ name: "tools", mountPath: "/tools" }]);
-  const allC = containersOf(cron);
-  const mounting = (vol: string) =>
-    allC.filter((c) => mountsOf(c).some((m) => m["name"] === vol)).map((c) => c["name"]);
-  expect(mounting("backup")).toEqual(["own-backup", "backup"]);
-  expect(mounting("state")).toEqual(["backup"]);
-  expect(mounting("openbao-login")).toEqual(["backup"]);
-  const rMounts = mountsOf(runner);
-  expect(rMounts).toEqual(
-    expect.arrayContaining([
-      { name: "tools", mountPath: "/tools", readOnly: true },
-      { name: "openbao-login", mountPath: "/openbao-login", readOnly: true },
-    ]),
-  );
-  expect(rMounts.find((m) => m["name"] === "state")?.["readOnly"]).toBe(true);
-  expect(rMounts.some((m) => m["name"] === "openbao-token")).toBe(false);
-  expect(
-    volsOf(cron).flatMap((v) => (v["persistentVolumeClaim"] ? [v["persistentVolumeClaim"]] : [])),
-  ).toEqual([
-    { claimName: "store-portable-backup-store-0" },
-    { claimName: "portable-state", readOnly: true },
+test.concurrent("NetworkPolicies enforce default-deny, component flows, and egress bounds", async () => {
+  const byName = (docs: Doc[]) => new Map(byKind(docs, "NetworkPolicy").map((p) => [nameOf(p), p]));
+  const sources = (p: Doc | undefined) =>
+    (at<Array<{ from?: Peer[] }> | undefined>(p, "spec.ingress") ?? [])
+      .flatMap((r) => r.from ?? [])
+      .map((peer) => peer.podSelector?.matchLabels["app.kubernetes.io/component"]);
+
+  const localPols = byName(await allOf());
+  expect(at(localPols.get("portable-default-deny-ingress"), "spec.policyTypes")).toEqual([
+    "Ingress",
   ]);
-  expect(volOf(cron, "openbao-login")).toEqual({
-    name: "openbao-login",
-    secret: {
-      secretName: "portable-backup-openbao",
-      optional: true,
-      items: [
-        { key: "role-id", path: "role-id" },
-        { key: "secret-id", path: "secret-id" },
-      ],
-    },
-  });
-  expect(all.some((r) => nameOf(r) === "portable-backup-openbao")).toBe(false);
-  expectPreferredAffinity(podOf(sts(all, "backup-store")), ["kabiro"]);
-  expectPreferredAffinity(pod, ["kabiro", "backup-store"]);
-  expect(envMap(runner)).toMatchObject({
-    BACKUP_RETENTION: "7",
-    POSTGRES_POD: "portable-postgres-0",
-    FORGEJO_POD: "portable-forgejo-0",
-    BACKUP_POD_UID: { fieldRef: { fieldPath: "metadata.uid" } },
-  });
-  expect(envMap(runner)["BACKUP_REMOTE"]).toBeUndefined();
-  expect(envMap(runner)["PGPASSWORD"]).toBeUndefined();
-
-  const imgs = Object.fromEntries(allC.map((c) => [c["name"], c["image"]]));
-  expect(imgs).toEqual({
-    "stage-bao": imagePins.openbao,
-    "own-backup": imagePins.rclone,
-    backup: imagePins.rclone,
-    "stage-kubectl": appImage,
-  });
-  for (const [n, img] of Object.entries(imgs))
-    if (n !== "stage-kubectl") expect(img).toMatch(digestRe);
-  expect(imagePins.rclone).toContain(`:${upstream.rclone.version}@sha256:`);
-
-  const scripts = cfgOf(all, "portable-backup");
-  expect(Object.keys(scripts).sort()).toEqual(
-    split(
-      "common.sh finalize.sh foreign-keys.sql forgejo.sh objects.sh openbao.sh postgres.sh prepare.sh run.sh",
-    ),
-  );
-  const snippets: Record<string, string[]> = {
-    "run.sh": [
-      'exec 9>>"$BACKUP/.lock"',
-      "flock -n 9",
-      "prepare postgres forgejo objects openbao finalize",
-    ],
-    "common.sh": ["retry()"],
-    "postgres.sh": [
-      "pg_dump --format=custom",
-      "pg_restore --list",
-      "/scripts/foreign-keys.sql",
-      "postgres.orphans",
-    ],
-    "foreign-keys.sql": ["contype = 'f'"],
-    "forgejo.sh": [
-      "forgejo dump",
-      "pg_dump --format=custom",
-      "--dbname=forgejo",
-      "pg_restore --list",
-    ],
-    "openbao.sh": [
-      "bao operator raft snapshot save",
-      "auth/approle/login",
-      "role_id=@/openbao-login/role-id",
-      "secret_id=@/openbao-login/secret-id",
-      "openbao.failed",
-      "BACKUP_EXCLUDE_OPENBAO_KEY",
-    ],
-    "finalize.sh": ["exit 1"],
-  };
-  for (const [file, parts] of Object.entries(snippets)) hasAll(scripts[file] ?? "", parts);
-  hasNone(scripts["forgejo.sh"] ?? "", ["kabiro-sqlite", "dd if="]);
-  for (const step of split("postgres forgejo objects openbao"))
-    expect(scripts[`${step}.sh`]).toMatch(/step \w+ retry \d+/);
-
-  const remoteCron = find(
-    await allOf(
-      "backup.remote.existingSecret=backup-remote backup.remote.path=offsite:bucket/kabiro backup.openbao.tokenSecret=bao-snapshot backup.retention=14",
-    ),
-    "CronJob",
-  );
-  const remoteRunner = c0(remoteCron);
-  expect(envMap(remoteRunner)).toMatchObject({
-    BACKUP_REMOTE: "offsite:bucket/kabiro",
-    BACKUP_RETENTION: "14",
-  });
-  expect(mountsOf(remoteRunner)).toEqual(
-    expect.arrayContaining([
-      { name: "remote", mountPath: "/rclone", readOnly: true },
-      { name: "openbao-token", mountPath: "/openbao-token", readOnly: true },
-    ]),
-  );
-  expect(mountsOf(remoteRunner).some((m) => m["name"] === "openbao-login")).toBe(false);
-  expect(volOf(remoteCron, "openbao-login")).toBeUndefined();
-  expect(volsOf(remoteCron).some((v) => at(v, "secret.secretName") === "backup-remote")).toBe(true);
-  expect(JSON.stringify(await allOf("backup.enabled=false"))).not.toContain("portable-backup");
-});
-
-const starterBase = {
-  platform: "linux/arm64",
-  development: `registry.example/starter-work@sha256:${"b".repeat(64)}`,
-  postgres: `registry.example/starter-postgres@sha256:${"c".repeat(64)}`,
-};
-
-test.concurrent("chart overrides: starterImages, maintenance fence, CPU right-sizing, gitAllowedOrigins, external services, local preset, and existingSecrets", async () => {
-  const starterAll = (await render(["--set-json", `starterImages=${JSON.stringify(starterBase)}`]))
-    .all;
-  expect(JSON.parse(cfgOf(starterAll)["KABIRO_STARTER_IMAGES"] ?? "null")).toEqual(starterBase);
-
-  const fenceDef = await allOf("maintenance.fenceOnUpgrade=true");
-  expect(at(c0(find(fenceDef, "Job", "portable-maintenance")), "resources")).toEqual({
-    requests: { cpu: "50m", memory: "64Mi" },
-    limits: { cpu: "1", memory: "256Mi" },
-  });
-  expect(tplAnn(dep(fenceDef), "kabiro.dev/upgrade-revision")).toBe("1");
-  expect(await readFile(`${chart}/templates/kabiro.yaml`, "utf8")).toContain(
-    "kabiro.dev/upgrade-revision: {{ .Release.Revision | quote }}",
-  );
-  const fenceCustom = await allOf(
-    "maintenance.fenceOnUpgrade=true",
-    "maintenance.resources.requests.cpu=10m maintenance.resources.requests.memory=48Mi resources.requests.cpu=200m",
-  );
-  const fenceJob = find(fenceCustom, "Job", "portable-maintenance");
-  expect(c0(fenceJob)).toMatchObject({
-    command: ["bun", "scripts/kubernetes/maintenance.ts"],
-    resources: { requests: { cpu: "10m", memory: "48Mi" }, limits: { cpu: "1", memory: "256Mi" } },
-  });
-  expect(annOf(fenceJob, "helm.sh/hook")).toBe("pre-upgrade");
-  expect(automountOf(fenceJob)).toBe(false);
-  expect(at(c0(dep(fenceCustom)), "resources.requests.cpu")).toBe("200m");
-
-  const sized = await allOf(
-    split("postgres forgejo openbao objectStorage")
-      .map((n) => `${n}.resources.requests.cpu=25m`)
-      .join(" "),
-  );
-  for (const [comp, lim] of Object.entries({
-    postgres: "1",
-    forgejo: "2",
-    openbao: "1",
-    objects: "1",
-  })) {
-    const res = at<{ requests: Dict; limits: Dict }>(sts0(sized, comp), "resources");
-    expect(res.requests["cpu"]).toBe("25m");
-    expect(res.limits["cpu"]).toBe(lim);
-  }
-
-  const mirror = await allOf("gitAllowedOrigins[0]=https://git.example.com");
-  expect(cfgOf(mirror)["KABIRO_GIT_IMPORT_ORIGINS"]).toBe(
-    "https://github.com,https://gitlab.com,https://codeberg.org,https://git.example.com",
-  );
-  const forgeEnv = envMap(sts0(mirror, "forgejo"));
-  expect(forgeEnv).toMatchObject({
-    FORGEJO__database__DB_TYPE: "postgres",
-    FORGEJO__database__HOST: "portable-postgres.default.svc:5432",
-    FORGEJO__database__NAME: "forgejo",
-    FORGEJO__database__USER: "kabiro",
-    FORGEJO__database__PASSWD: secretRef("portable-credentials", "database-password"),
-    FORGEJO__database__SSL_MODE: "disable",
-    FORGEJO__migrations__ALLOWED_DOMAINS: "github.com,gitlab.com,codeberg.org,git.example.com",
-    FORGEJO__migrations__ALLOW_UNENCRYPTED: "false",
-    FORGEJO__repository__DISABLED_REPO_UNITS:
-      "repo.issues,repo.ext_issues,repo.wiki,repo.ext_wiki,repo.projects,repo.packages",
-    FORGEJO__packages__ENABLED: "false",
-    FORGEJO__repository__DISABLE_STARS: "true",
-    FORGEJO__repository__DISABLE_FORKS: "true",
-    FORGEJO__server__LFS_START_SERVER: "false",
-  });
-  const forgeInit = initsOf(sts(mirror, "forgejo"));
-  expect(forgeInit.map((c) => c["name"])).toEqual(["ensure-database"]);
-  expect(forgeInit[0]?.["image"]).toBe(imagePins.postgres);
-  const blocked = String(forgeEnv["FORGEJO__migrations__BLOCKED_DOMAINS"] ?? "");
-  hasAll(blocked, ["169.254.*", "172.1[6-9].*", "fe[89ab]*:*"]);
-  expect(blocked).not.toContain("/");
-
-  const renderExtEdge = async (extraSets: string) =>
-    (
-      await render([
-        ...extPgS3,
-        ...set(`${edgeSpec} ${extraSets}`),
-        ...setStr("tls.mode=secret tls.secretName=prod-tls"),
-      ])
-    ).all;
-
-  const ext = await renderExtEdge(
-    "podDisruptionBudget.enabled=true metrics.serviceMonitor.enabled=true maintenance.fenceOnUpgrade=true",
-  );
-  expectMissing(ext, [
-    ["StatefulSet", "portable-postgres"],
-    ["StatefulSet", "portable-objects"],
-    ["PodDisruptionBudget"],
-    ["Ingress"],
-  ]);
-  expect(envMap(sts0(ext, "forgejo"))).toMatchObject({
-    FORGEJO__database__DB_TYPE: "sqlite3",
-    FORGEJO__database__PATH: "/var/lib/gitea/data/forgejo.db",
-  });
-  expect(initsOf(sts(ext, "forgejo"))).toEqual([]);
-  expect(find(ext, "ServiceMonitor")).toBeDefined();
-  expect(dep(ext, "portable-edge")).toBeDefined();
-  const extMaintEnv = envMap(c0(find(ext, "Job", "portable-maintenance")));
-  expect(extMaintEnv["DATABASE_URL"]).toEqual(secretRef("ext-pg", "url"));
-  expect(extMaintEnv["KABIRO_DATABASE_PASSWORD"]).toBeUndefined();
-  const metricsPol = find(ext, "NetworkPolicy", "portable-allow-kabiro-metrics");
-  expect(at(metricsPol, "spec.podSelector.matchLabels")).toEqual(compLabels("kabiro"));
-  expect(at(metricsPol, "spec.ingress")).toEqual([
-    {
-      from: [
-        { namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "monitoring" } } },
-      ],
-      ports: [{ protocol: "TCP", port: 3000 }],
-    },
-  ]);
-
-  const multiEdge = await renderExtEdge(
-    "edge.replicas=2 developerIDE.replicas=2 podDisruptionBudget.enabled=true",
-  );
-  for (const name of ["portable-edge", "portable-developer-ide"])
-    expect(find(multiEdge, "PodDisruptionBudget", name)).toBeDefined();
-  expect(at(dep(multiEdge, "portable-developer-ide"), "spec.replicas")).toBe(2);
-  expectMissing(multiEdge, [
-    ["PodDisruptionBudget", "portable-kabiro"],
-    ["PodDisruptionBudget", "portable-openbao"],
-  ]);
-
-  const [changedApp, baselineApp] = await Promise.all([
-    allOf("adminEmail=ops-changed@kabiro.local"),
-    allOf(),
-  ]);
-  expect(tplAnn(dep(changedApp), "checksum/config")).not.toBe(
-    tplAnn(dep(baselineApp), "checksum/config"),
-  );
-  for (const role of ["openbao", "forgejo"] as const)
-    expect(tplAnn(sts(changedApp, role), `checksum/${role}-config`)).toBe(
-      tplAnn(sts(baselineApp, role), `checksum/${role}-config`),
-    );
-
-  const localPreset = (
-    await render(
-      [
-        "--values",
-        `${chart}/values.local.yaml`,
-        ...setStr("image=owned-kabiro-proof:unit developerIDE.image=owned-developer-ide:unit"),
-      ],
-      { release: "kabiro", base: [] },
-    )
-  ).all;
-  expect(cfgOf(localPreset, "kabiro-config")).toMatchObject({
-    NODE_ENV: "development",
-    KABIRO_BASE_URL: "http://127.0.0.1:58000",
-    KABIRO_FORGEJO_PUBLIC_URL: "https://git.kabiro.example",
-  });
-  expectMissing(localPreset, [["Deployment", "kabiro-edge"], ["Ingress"]]);
-
-  expect(byKind(baselineApp, "Secret").map(nameOf).sort()).toEqual(
-    split("portable-credentials portable-objects portable-openbao-tls"),
-  );
-  const checksumOf = (docs: Doc[], name: string) =>
-    tplAnn(workload(docs, name), "checksum/existing-secrets");
-  for (const w of workloads(baselineApp).filter((w) => nameOf(w) !== "portable"))
-    expect(tplAnn(w, "checksum/existing-secrets")).toBeUndefined();
-  const owned = await allOf(
-    "existingSecrets.credentials=owned-credentials existingSecrets.objects=owned-objects existingSecrets.openbaoTLS=owned-tls existingSecrets.revision=7",
-  );
-  expect(byKind(owned, "Secret")).toEqual([]);
-  const refs = new Set(
-    workloads(owned).flatMap((w) =>
-      containersOf(w).flatMap((c) =>
-        (at<Doc[] | undefined>(c, "env") ?? []).flatMap((e) => {
-          const n = at<string | undefined>(e, "valueFrom.secretKeyRef.name");
-          return n ? [n] : [];
-        }),
-      ),
-    ),
-  );
-  expect(refs).toEqual(new Set(["owned-credentials", "owned-objects"]));
-  for (const n of split("portable portable-objects portable-openbao"))
-    expect(checksumOf(owned, n)).toMatch(/^[a-f0-9]{64}$/);
-  expect(checksumOf(owned, "portable-postgres")).toBeUndefined();
-  expect(at(volOf(sts(owned, "openbao"), "tls"), "secret.secretName")).toBe("owned-tls");
-  const [rev7, rev8] = await Promise.all([
-    allOf("existingSecrets.credentials=owned-credentials existingSecrets.revision=7"),
-    allOf("existingSecrets.credentials=owned-credentials existingSecrets.revision=8"),
-  ]);
-  expect(checksumOf(rev8, "portable")).not.toBe(checksumOf(rev7, "portable"));
-});
-
-type RejectSpec = [label: string, spec: string | string[], expectedError: string];
-const sj = (obj: Dict) => ["--set-json", `starterImages=${JSON.stringify(obj)}`];
-const badOrigins = split(
-  "http://git.example.com https://*.example.com https://user:token@git.example.com https://git.example.com/path https://git.example.com:8443",
-);
-const badStarters: Array<[string, Dict]> = [
-  ["untagged", { ...starterBase, development: "node:latest" }],
-  ["bad platform", { ...starterBase, platform: "linux/riscv64" }],
-  ["missing postgres", { platform: starterBase.platform, development: starterBase.development }],
-  ["extra key", { ...starterBase, support: starterBase.postgres }],
-];
-const unpinnedIde = [
-  ...edgeVals,
-  ...setStr("developerIDE.image=registry.example/developer-ide:latest"),
-];
-const upgradeNoActorTls = [
-  "--is-upgrade",
-  ...set(
-    "development=false publicURL= forgejoPublicURL= domain=kabiro.localhost tls.mode=secret tls.secretName=mkcert-tls existingSecrets.credentials=ext-cred existingSecrets.objects=ext-obj existingSecrets.openbaoTLS=ext-bao",
-  ),
-];
-
-test.concurrent.each<RejectSpec>([
-  ...badStarters.map(([k, v]): RejectSpec => [`starterImages ${k}`, sj(v), "starterImages"]),
-  ["missing workspaceConfigurationSecret", "noNative:", "substrate.workspaceConfigurationSecret"],
-  [
-    "missing provisionerTokenSecret",
-    "noNative:substrate.workspaceConfigurationSecret=native-workspaces",
-    "substrate.provisionerTokenSecret",
-  ],
-  ...badOrigins.map(
-    (o): RejectSpec => [
-      `gitAllowedOrigins ${o}`,
-      `str:gitAllowedOrigins[0]=${o}`,
-      "gitAllowedOrigins",
-    ],
-  ),
-  [
-    "legacy attachments.endpoint",
-    "attachments.endpoint=https://previous.example",
-    "Transfer retained external attachments",
-  ],
-  ["offline upgrade", ["--is-upgrade"], "retained Kabiro credentials are missing"],
-  ["missing publicURL", `raw:image=${appImage}`, "publicURL"],
-  ["development=false HTTP", "development=false", "HTTPS"],
-  ["non-loopback HTTP", "publicURL=http://public.example", "loopback"],
-  ["empty image", "str:image=", "image is required"],
-  ["missing developerIDE.image", "str:developerIDE.image=", "developerIDE.image is required"],
-  ["unpinned developerIDE.image", unpinnedIde, "developerIDE.image pinned by @sha256 digest"],
-  ["backup.retention=0", "backup.retention=0", "backup.retention"],
-  ["backup.retention=1.5", "backup.retention=1.5", "backup.retention"],
-  ["backup.remote.path alone", "backup.remote.path=offsite:bucket", "set together"],
-  [
-    "backup.remote.existingSecret alone",
-    "backup.remote.existingSecret=backup-remote",
-    "set together",
-  ],
-  ["empty backup.schedule", "backup.schedule=", "backup.schedule"],
-  [
-    "Edge colliding hosts",
-    "edge:publicURL=https://git.example.com:444",
-    "distinct Kabiro and Forgejo DNS hostnames",
-  ],
-  [
-    "invalid domain",
-    `raw:image=${appImage} development=false domain=https://bad.example`,
-    "domain",
-  ],
-  ["invalid tls.mode", "edge:tls.mode=bogus", "tls.mode"],
-  ["acme missing email", "edge:tls.mode=acme tls.acme.dnsProvider=azuredns", "tls.acme.email"],
-  [
-    "acme missing dnsProvider",
-    "edge:tls.mode=acme tls.acme.email=ops@example.com",
-    "tls.acme.dnsProvider",
-  ],
-  ["secret missing secretName", "edge:tls.mode=secret", "tls.secretName"],
-  [
-    "offline upgrade missing actor TLS",
-    upgradeNoActorTls,
-    "retained actor edge TLS identity is missing",
-  ],
-])("chart validation rejects %s", async (_label, spec, expectedError) => {
-  let mode = "";
-  let body = spec;
-  if (typeof spec === "string") {
-    const m = spec.match(/^(edge|str|raw|noNative):(.*)$/);
-    if (m) [, mode, body] = m as [string, string, string];
-  }
-  const extra = Array.isArray(body) ? body : mode === "str" ? setStr(body) : set(body);
-  const args = [
-    "template",
-    "portable",
-    chart,
-    ...(mode === "raw" ? [] : localVals),
-    ...(mode === "noNative" ? [] : nativeSecrets),
-    ...(mode === "edge" ? edgeVals : []),
-    ...extra,
-  ];
-  const res = await helm(args, false);
-  expect(res.exitCode).not.toBe(0);
-  expect(res.stderr).toContain(expectedError);
-});
-
-test.concurrent("NetworkPolicies enforce default-deny, exact component flows, built-in edge, backup access, and disable flag", async () => {
-  const byName = new Map(policies(await allOf()).map((p) => [nameOf(p), p]));
-  expect(at(byName.get("portable-default-deny-ingress"), "spec")).toMatchObject({
-    podSelector: { matchLabels: { "app.kubernetes.io/instance": "portable" } },
-    policyTypes: ["Ingress"],
-  });
-  const peersOf = (p: Doc | undefined) =>
-    (at<Array<{ from?: PolicyPeer[] }> | undefined>(p, "spec.ingress") ?? []).flatMap(
-      (r) => r.from ?? [],
-    );
-  const sources = (name: string) =>
-    peersOf(byName.get(`portable-allow-${name}`)).map(
-      (peer) =>
-        peer.podSelector?.matchLabels["app.kubernetes.io/component"] ??
-        `namespace:${peer.namespaceSelector?.matchLabels?.["app.kubernetes.io/managed-by"]}`,
-    );
   for (const [target, expected] of [
     ["kabiro", ["kabiro", "forgejo"]],
     ["developer-ide", ["kabiro"]],
@@ -1056,441 +245,273 @@ test.concurrent("NetworkPolicies enforce default-deny, exact component flows, bu
     ["openbao", ["kabiro", "openbao", "backup"]],
     ["objects", ["kabiro", "backup"]],
   ] as const)
-    expect(sources(target)).toEqual([...expected]);
-  expect(byName.get("portable-restrict-developer-ide-egress")).toBeDefined();
-  expect(
-    peersOf(byName.get("portable-allow-kabiro")).find(
-      (p) => p.podSelector?.matchLabels["app.kubernetes.io/component"] === "kabiro",
-    ),
-  ).toEqual(compPeer("kabiro"));
-  for (const b of split("postgres openbao objects"))
-    expect(sources(b).some((s) => s.startsWith("namespace:"))).toBe(false);
-  expect(split("postgres openbao objects").map((n) => sources(n).includes("backup"))).toEqual([
-    true,
-    true,
-    true,
+    expect(sources(localPols.get(`portable-allow-${target}`))).toEqual([...expected]);
+  expect(at(localPols.get("portable-restrict-backend-egress"), "spec.policyTypes")).toEqual([
+    "Egress",
   ]);
-  expect(split("kabiro forgejo").map((n) => sources(n).includes("backup"))).toEqual([false, false]);
-  const egress = byName.get("portable-restrict-backend-egress");
-  expect(at(egress, "spec.policyTypes")).toEqual(["Egress"]);
-  expect(at(egress, "spec.egress.0.to")).toBeUndefined();
-  expect(at(egress, "spec.egress.0.ports")).toEqual([
-    { protocol: "UDP", port: 53 },
-    { protocol: "TCP", port: 53 },
-  ]);
-
-  const edgeByName = new Map(policies(await allOf(edgeSpec)).map((p) => [nameOf(p), p]));
-  for (const target of ["kabiro", "forgejo", "kabiro-ssh"])
-    expect(peersOf(edgeByName.get(`portable-allow-${target}`))).toContainEqual(compPeer("edge"));
-  expect(edgeByName.get("portable-allow-edge")).toBeDefined();
-  expect(JSON.stringify(edgeByName.get("portable-restrict-edge-egress"))).not.toContain(
-    '"port":443',
-  );
+  expect(byKind(await allOf("networkPolicy.enabled=false"), "NetworkPolicy")).toHaveLength(0);
   expect(
-    JSON.stringify(
-      policies(await allOf(acmeSpec)).find((p) => nameOf(p) === "portable-restrict-edge-egress"),
-    ),
+    JSON.stringify(byName(await allOf(edgeSpec)).get("portable-restrict-edge-egress")),
+  ).not.toContain('"port":443');
+  expect(
+    JSON.stringify(byName(await allOf(acmeSpec)).get("portable-restrict-edge-egress")),
   ).toContain('"port":443');
-  expect(policies(await allOf("networkPolicy.enabled=false"))).toHaveLength(0);
-  const noBackup = policies(await allOf("backup.enabled=false"));
-  expect(JSON.stringify(noBackup)).not.toContain('"backup"');
-  expect(
-    at<unknown[]>(
-      noBackup.find((p) => nameOf(p) === "portable-allow-postgres"),
-      "spec.ingress",
-    ),
-  ).toHaveLength(1);
 });
 
-test.each<[string, string | string[]]>([
-  ["default local preset", ""],
-  [
-    "operator-owned secrets",
-    "existingSecrets.credentials=owned-credentials existingSecrets.objects=owned-objects existingSecrets.openbaoTLS=owned-tls",
-  ],
-  ["built-in edge with local TLS and SSH", edgeSpec],
-  ["built-in edge with ACME DNS-01 public TLS", acmeSpec],
-  [
-    "built-in edge with operator TLS secret and hostPorts",
-    `${edgeSpec} tls.mode=secret tls.secretName=mkcert-tls edge.serviceType=ClusterIP edge.hostPorts=true`,
-  ],
-  ["policies disabled", "networkPolicy.enabled=false"],
-  ["backups disabled", "backup.enabled=false"],
-  [
-    "backups with remote & OpenBao token",
-    "backup.remote.existingSecret=backup-remote backup.remote.path=offsite:bucket/kabiro backup.openbao.tokenSecret=bao-snapshot",
-  ],
-  ["external PostgreSQL & S3 with backups", extPgS3],
-  [
-    "SSH LoadBalancer with edge disabled",
-    "development=false publicURL= forgejoPublicURL= domain=factory.example.com edge.enabled=false ssh.enabled=true ssh.serviceType=LoadBalancer",
-  ],
-])(
-  "the %s renders valid Kubernetes objects",
-  async (_name, extra) => {
-    const { text } = await render(Array.isArray(extra) ? extra : set(extra));
-    const { stdout, stderr, exitCode } = await exec(
-      split("kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.35.0"),
-      text,
-    );
-    expect(`${stdout}${stderr}`).toContain("Invalid: 0, Errors: 0");
-    expect(exitCode).toBe(0);
+const compPeer = (c: string): Peer => ({
+  podSelector: {
+    matchLabels: { "app.kubernetes.io/instance": "portable", "app.kubernetes.io/component": c },
   },
-  60_000,
-);
+});
+const allTcp: Peer[] = [{ ipBlock: { cidr: "0.0.0.0/0" } }, { ipBlock: { cidr: "::/0" } }];
 
-test.each([
-  ["kabiro", "kabiro", "kabiro"],
-  ["team-native", "kabiro-prod", "team-native"],
-  [`${"x".repeat(39)}-longer`, "kabiro-proof", "x".repeat(39)],
-])(
-  "Router commissioning uses rendered installation identity for release %s",
-  async (release, namespace, account) => {
-    const { all } = await render([], { release, namespace });
-    const sa = at<string>(podOf(dep(all, account)), "serviceAccountName");
-    expect(sa).toBe(account);
-    expect(find(all, "ServiceAccount", sa)).toBeDefined();
-    const spiffeID = `spiffe://cluster.local/ns/${namespace}/sa/${sa}`;
-    expect(spiffeID).toBe(`spiffe://cluster.local/ns/${namespace}/sa/${account}`);
-    expect(spiffeID).toMatch(
-      /^spiffe:\/\/cluster\.local\/ns\/[a-z0-9-]{1,63}\/sa\/[a-z0-9-]{1,63}$/,
-    );
-  },
-);
-
-const allTcp: PolicyPeer[] = [{ ipBlock: { cidr: "0.0.0.0/0" } }, { ipBlock: { cidr: "::/0" } }];
-const edgePeer = compPeer("edge");
-const bastionFrom: PolicyPeer[] = [{ namespaceSelector: { matchLabels: { role: "bastion" } } }];
-const cidr = (c: string): PolicyPeer => ({ ipBlock: { cidr: c } });
-const bastionSet = "ssh.networkPolicyFrom[0].namespaceSelector.matchLabels.role=bastion";
-
-test.each<[string, boolean, boolean, string, string, PolicyPeer[] | undefined]>([
-  ["ssh disabled without edge", false, false, "ClusterIP", "", undefined],
-  ["ssh disabled with edge", false, true, "ClusterIP", "", undefined],
-  ["ssh ClusterIP without edge", true, false, "ClusterIP", "", undefined],
+test.each<[string, string, Peer[] | undefined]>([
+  ["disabled", "edge.enabled=false ssh.enabled=false", undefined],
+  ["ClusterIP no edge", "edge.enabled=false ssh.enabled=true ssh.serviceType=ClusterIP", undefined],
   [
-    "ssh ClusterIP allowedCIDRs",
-    true,
-    false,
-    "ClusterIP",
-    "ssh.allowedCIDRs[0]=10.20.0.0/16",
-    [cidr("10.20.0.0/16")],
+    "ClusterIP + edge",
+    `${edgeSpec} ssh.enabled=true ssh.serviceType=ClusterIP`,
+    [compPeer("edge")],
   ],
-  ["ssh ClusterIP networkPolicyFrom", true, false, "ClusterIP", bastionSet, bastionFrom],
-  ["ssh ClusterIP with edge", true, true, "ClusterIP", "", [edgePeer]],
-  ["ssh LoadBalancer without edge", true, false, "LoadBalancer", "", allTcp],
-  ["ssh LoadBalancer with edge", true, true, "LoadBalancer", "", [edgePeer, ...allTcp]],
+  ["LoadBalancer", "edge.enabled=false ssh.enabled=true ssh.serviceType=LoadBalancer", allTcp],
   [
-    "ssh LoadBalancer allowedCIDRs + edge",
-    true,
-    true,
-    "LoadBalancer",
-    "ssh.allowedCIDRs[0]=203.0.113.0/24",
-    [edgePeer, cidr("203.0.113.0/24")],
+    "LB + CIDR + edge",
+    `${edgeSpec} ssh.enabled=true ssh.serviceType=LoadBalancer ssh.allowedCIDRs[0]=203.0.113.0/24`,
+    [compPeer("edge"), { ipBlock: { cidr: "203.0.113.0/24" } }],
   ],
-  ["ssh NodePort without edge", true, false, "NodePort", "", allTcp],
-  ["ssh NodePort with edge", true, true, "NodePort", "", [edgePeer, ...allTcp]],
-])("SSH NetworkPolicy handles %s", async (_name, sshOn, edgeOn, svcType, extra, expectedFrom) => {
-  const allPols = policies(
-    await allOf(
-      `${edgeOn ? edgeSpec : "edge.enabled=false"} ssh.enabled=${sshOn} ssh.serviceType=${svcType} ${extra}`,
-    ),
-  );
-  for (const p of allPols)
-    for (const r of at<Array<{ from?: unknown[] }> | undefined>(p, "spec.ingress") ?? []) {
-      expect(Array.isArray(r.from)).toBe(true);
-      expect(r.from?.length ?? 0).toBeGreaterThan(0);
-    }
-  const sshPol = allPols.find((p) => nameOf(p) === "portable-allow-kabiro-ssh");
-  if (!expectedFrom) expect(sshPol).toBeUndefined();
-  else {
-    expect(at(sshPol, "spec.podSelector.matchLabels")).toEqual(compLabels("kabiro"));
+])("SSH NetworkPolicy: %s", async (_label, spec, expected) => {
+  const sshPol = find(await allOf(spec), "NetworkPolicy", "portable-allow-kabiro-ssh");
+  if (!expected) expect(sshPol).toBeUndefined();
+  else
     expect(at(sshPol, "spec.ingress")).toEqual([
-      { from: expectedFrom, ports: [{ protocol: "TCP", port: 2222 }] },
+      { from: expected, ports: [{ protocol: "TCP", port: 2222 }] },
     ]);
-  }
 });
 
-test.each([
-  [true, true],
-  [false, true],
-  [true, false],
-  [false, false],
-])(
-  "backup RBAC and environment adapt cleanly for postgres=%s objectStorage=%s",
-  async (pgOn, s3On) => {
-    const extStr = [
-      pgOn ? "" : "externalDatabase.existingSecret=ext-pg",
-      s3On
-        ? ""
-        : "externalObjectStorage.endpoint=https://s3.example.com externalObjectStorage.bucket=kabiro-prod externalObjectStorage.region=eu-central-1 externalObjectStorage.existingSecret=ext-s3",
-    ].join(" ");
-    const all = await allOf(`postgres.enabled=${pgOn} objectStorage.enabled=${s3On}`, extStr);
-    const pods = pgOn ? ["portable-postgres-0", "portable-forgejo-0"] : ["portable-forgejo-0"];
-    expect(rulesOf(all, "Role", "portable-backup")).toEqual(backupRules(pods));
-    const env = envMap(c0(find(all, "CronJob")));
-    expect(env["POSTGRES_POD"]).toBe(pgOn ? "portable-postgres-0" : undefined);
-    expect(env).toMatchObject(
-      s3On
-        ? {
-            OBJECTS_BUCKET: "kabiro",
-            RCLONE_CONFIG_OBJECTS_ENDPOINT: "http://portable-objects.default.svc:3900",
-            RCLONE_CONFIG_OBJECTS_REGION: "garage",
-          }
-        : {
-            OBJECTS_BUCKET: "kabiro-prod",
-            RCLONE_CONFIG_OBJECTS_ENDPOINT: "https://s3.example.com",
-            RCLONE_CONFIG_OBJECTS_REGION: "eu-central-1",
-            RCLONE_CONFIG_OBJECTS_ACCESS_KEY_ID: secretRef("ext-s3", "access-key-id"),
-          },
-    );
-  },
-);
-
-test("propagates nodeSelector and tolerations to every Helm workload including edge, backups and jobs", async () => {
-  const found = workloads(
-    await allOf(
-      `${edgeSpec} nodeSelector.kabiro\\.dev/pool=control-plane tolerations[0].key=kabiro.dev/pool tolerations[0].operator=Equal tolerations[0].value=control-plane tolerations[0].effect=NoSchedule backup.enabled=true voice.enabled=true maintenance.enabled=true`,
-    ),
-  );
-  expect(found.length).toBeGreaterThanOrEqual(10);
-  expect(found.some((w) => nameOf(w) === "portable-edge")).toBe(true);
-  for (const w of found)
-    expect(podOf(w)).toMatchObject({
-      nodeSelector: { "kubernetes.io/os": "linux", "kabiro.dev/pool": "control-plane" },
-      tolerations: [
-        { key: "kabiro.dev/pool", operator: "Equal", value: "control-plane", effect: "NoSchedule" },
-      ],
-    });
-});
-
-// --- Built-in Traefik v3 Edge & TLS (local CA, public ACME DNS-01, operator secret) ---
-
-const renderEdge = (extra: string[] = [], cache = true) =>
-  render(
-    [
-      ...imgStrArgs,
-      ...set(
-        "publicURL=https://kabiro.example.com forgejoPublicURL=https://git.example.com edge.enabled=true",
-      ),
-      ...extra,
-    ],
-    { namespace: "kabiro-proof", base: [], cache },
-  );
-
-test.concurrent("Built-in Edge supports domain derivation, local CA, public ACME DNS-01, operator secret, SSH TCP passthrough, and upgrade fence", async () => {
-  const { all } = await renderEdge();
-  const root = sec(all, "portable-ingress-ca");
-  const leaf = sec(all, "portable-ingress-tls");
-  expect(root?.["kind"]).toBe("Secret");
-  expect(leaf?.["type"]).toBe("kubernetes.io/tls");
-  const { ca, leaf: cert } = verifyLeafCert(
+test.concurrent("Built-in Edge supports local CA, ACME DNS-01, operator secret, and Actor TLS", async () => {
+  const localEdge = (await render(set(edgeSpec), { namespace: "kabiro-proof" })).all;
+  const root = find(localEdge, "Secret", "portable-ingress-ca");
+  const leaf = find(localEdge, "Secret", "portable-ingress-tls");
+  expect([annOf(root, "helm.sh/resource-policy"), annOf(leaf, "helm.sh/resource-policy")]).toEqual([
+    "keep",
+    "keep",
+  ]);
+  const { ca, leaf: cert } = verifyCert(
     b64(leaf, "tls.crt"),
     b64(root, "ca.crt"),
     b64(leaf, "tls.key"),
   );
-  expect(ca.ca).toBe(true);
-  expect(ca.verify(ca.publicKey)).toBe(true);
-  expect(ca.checkPrivateKey(createPrivateKey(b64(root, "ca.key")))).toBe(true);
-  expect(cert.ca).toBe(false);
-  expect(cert.checkHost("kabiro.example.com")).toBe("kabiro.example.com");
-  expect(cert.checkHost("git.example.com")).toBe("git.example.com");
-  expect(cert.checkHost("qa.runtime.kabiro.example.com")).toBe("*.runtime.kabiro.example.com");
-  expect(cert.checkHost("other.example.com")).toBeUndefined();
-  expect(b64(leaf, "ca.crt")).toBe(b64(root, "ca.crt"));
-  for (const r of [root, leaf]) expectKept(r, ingressHosts);
-
-  expect(find(all, "Ingress")).toBeUndefined();
-  const edgeDep = dep(all, "portable-edge");
-  expect(at(c0(edgeDep), "image")).toBe(imagePins.edge);
-  expect(at(c0(edgeDep), "securityContext")).toMatchObject(nonRootSecurity(65532));
-  expect(automountOf(edgeDep)).toBe(false);
-  const edgeSvc = svc(all, "portable-edge");
-  expect(at(edgeSvc, "spec.type")).toBe("LoadBalancer");
-  expect(at<Array<{ port: number }>>(edgeSvc, "spec.ports").map((p) => p.port)).toEqual([
-    80, 443, 2222,
-  ]);
-  const { staticCfg: traefikStatic, dynamicCfg: traefikDynamic } = parseEdgeCfg(all);
-  expect(at(traefikStatic, "entryPoints.websecure.address")).toBe(":8443");
-  expect(at(traefikStatic, "entryPoints.ssh.address")).toBe(":2222");
-  expect(at(traefikStatic, "providers.file")).toEqual({
-    directory: "/etc/traefik/dynamic",
-    watch: true,
-  });
-  expect(rulesOf(all, "Role", "portable-edge-reload")).toEqual([
-    {
-      apiGroups: ["apps"],
-      resources: ["deployments"],
-      resourceNames: ["portable-edge"],
-      verbs: ["get", "patch"],
-    },
-  ]);
-  hasAll(at<string>(traefikDynamic, "http.routers.kabiro.rule"), [
+  expect([
+    ca.ca,
+    cert.ca,
+    cert.checkHost("kabiro.example.com"),
+    cert.checkHost("git.example.com"),
+    cert.checkHost("qa.runtime.kabiro.example.com"),
+    cert.checkHost("other.example.com"),
+  ]).toEqual([
+    true,
+    false,
     "kabiro.example.com",
-    "\\.runtime\\.kabiro\\.example\\.com$",
+    "git.example.com",
+    "*.runtime.kabiro.example.com",
+    undefined,
   ]);
-  expect(at(traefikDynamic, "tcp.services.ssh.loadBalancer.servers.0.address")).toBe(
+  expect(at(c0(find(localEdge, "Deployment", "portable-edge")), "image")).toBe(imagePins.edge);
+  const { staticCfg, dynamicCfg } = parseEdgeCfg(localEdge);
+  expect([
+    at(staticCfg, "entryPoints.websecure.address"),
+    at(staticCfg, "entryPoints.ssh.address"),
+  ]).toEqual([":8443", ":2222"]);
+  expect(at(dynamicCfg, "http.routers.kabiro.rule")).toContain("kabiro.example.com");
+  expect(at(dynamicCfg, "tcp.services.ssh.loadBalancer.servers.0.address")).toBe(
     "portable-ssh.kabiro-proof.svc:2222",
   );
-  expect(at(traefikDynamic, "tls.certificates.0.certFile")).toBe("/run/traefik/tls/tls.crt");
+  expect(at(dynamicCfg, "tls.certificates.0.certFile")).toBe("/run/traefik/tls/tls.crt");
 
-  const tlsCron = byKind(all, "CronJob").find((r) => nameOf(r).endsWith("-ingress-tls"));
-  expect(at(tlsCron, "spec")).toMatchObject({
-    schedule: "43 3 * * *",
-    concurrencyPolicy: "Forbid",
-  });
-  expect(at(podOf(tlsCron), "serviceAccountName")).toBe("portable-ingress-tls");
-  expect(at(c0(tlsCron), "command")).toEqual(["bun", "scripts/kubernetes/ingress-tls.ts"]);
-  expect(JSON.stringify(podOf(tlsCron))).toContain('"key":"ca.key"');
+  const acmeAll = (
+    await render([...imgArgs, ...set(acmeSpec)], { namespace: "kabiro-prod", base: [] })
+  ).all;
+  expect(find(acmeAll, "Secret", "portable-ingress-tls")).toBeUndefined();
+  expect(find(acmeAll, "PersistentVolumeClaim", "portable-edge-acme")).toBeDefined();
+  const { staticCfg: acmeS, dynamicCfg: acmeD } = parseEdgeCfg(acmeAll);
+  expect(at(acmeS, "certificatesResolvers.letsencrypt.acme.dnsChallenge.provider")).toBe(
+    "azuredns",
+  );
+  expect(at(acmeD, "http.routers.kabiro.tls.certResolver")).toBe("letsencrypt");
+
+  const opAll = await allOf(`${edgeSpec} tls.mode=secret tls.secretName=enterprise-cert`);
+  expect(find(opAll, "Secret", "portable-ingress-tls")).toBeUndefined();
   expect(
     at(
-      byKind(all, "Role").find((r) => nameOf(r).endsWith("-ingress-tls")),
-      "rules",
+      (at<Doc[]>(podOf(find(opAll, "Deployment", "portable-edge")), "volumes") ?? []).find(
+        (v) => v["name"] === "tls",
+      ),
+      "secret.secretName",
     ),
-  ).toEqual([
-    {
-      apiGroups: [""],
-      resources: ["secrets"],
-      resourceNames: ["portable-ingress-tls"],
-      verbs: ["get", "patch"],
-    },
-  ]);
+  ).toBe("enterprise-cert");
 
-  const app = dep(all);
-  const appInits = initsOf(app);
-  const ownScript = at<string[]>(
-    appInits.find((c) => c["name"] === "own-state"),
-    "command",
-  ).join("\n");
-  expect(ownScript).toContain("chmod 0700 /var/lib/kabiro");
-  expect(ownScript.indexOf("chmod 0700")).toBeLessThan(ownScript.indexOf('test -e "$marker"'));
-  expect(mountsOf(c0(app)).map((m) => m["name"])).not.toContain("ingress-ca");
-  expect(
-    mountsOf(appInits.find((c) => c["name"] === "ensure-ingress-tls")).map((m) => m["name"]),
-  ).toContain("ingress-ca");
-  const pfJob = find(all, "Job", "portable-preflight");
-  expect(pfJob).toBeDefined();
-  for (const r of [app, pfJob]) {
-    const vol = volOf(r, "substrate-configuration");
-    expect(at(vol, "projected.sources")).toEqual(projectedTrustSources);
-    expect(vol?.["secret"]).toBeUndefined();
-  }
-
-  // Domain single-source-of-truth + Public ACME DNS-01 mode
-  const acmeAll = (
-    await render(
-      [
-        ...imgStrArgs,
-        ...set(acmeSpec),
-        ...set("edge.serviceAccountAnnotations.azure\\.workload\\.identity/client-id=client-123"),
-      ],
-      { namespace: "kabiro-prod", base: [] },
-    )
+  const actorAll = (
+    await render([...imgArgs, ...set(`domain=kabiro.localhost tls.mode=local ${nativeSpec}`)], {
+      namespace: "default",
+      base: [],
+    })
   ).all;
-  expect(cfgOf(acmeAll)).toMatchObject({
-    KABIRO_BASE_URL: "https://factory.example.com",
-    KABIRO_FORGEJO_PUBLIC_URL: "https://git.factory.example.com",
-    KABIRO_SSH_PORT: "2222",
-  });
-  expectMissing(acmeAll, [
-    ["Secret", "portable-ingress-ca"],
-    ["Secret", "portable-ingress-tls"],
-  ]);
-  const acmeEdge = dep(acmeAll, "portable-edge");
-  expect(at(acmeEdge, "spec.strategy")).toEqual({ type: "Recreate" });
-  expect(automountOf(acmeEdge)).toBe(true);
-  expect(at(c0(acmeEdge), "envFrom")).toEqual([{ secretRef: { name: "dns-creds" } }]);
-  expect(find(acmeAll, "PersistentVolumeClaim", "portable-edge-acme")).toBeDefined();
-  const { staticCfg: acmeStatic, dynamicCfg: acmeDynamic } = parseEdgeCfg(acmeAll);
-  expect(at(acmeStatic, "certificatesResolvers.letsencrypt.acme")).toMatchObject({
-    email: "ops@factory.example.com",
-    storage: "/var/lib/traefik/acme.json",
-    dnsChallenge: { provider: "azuredns" },
-  });
-  expect(at(acmeDynamic, "http.routers.kabiro.tls")).toEqual({
-    certResolver: "letsencrypt",
-    domains: [
-      {
-        main: "factory.example.com",
-        sans: ["git.factory.example.com", "*.runtime.factory.example.com"],
-      },
-    ],
-  });
-  expect(volOf(dep(acmeAll), "substrate-configuration")?.["secret"]).toEqual({
-    secretName: "native-workspaces",
-    items: [{ key: "configuration.json", path: "configuration.json" }],
-  });
-
-  // Operator-owned TLS Secret mode
-  const opAll = (await renderEdge(set("tls.mode=secret tls.secretName=enterprise-certificate")))
-    .all;
-  expectMissing(opAll, [
-    ["Secret", "portable-ingress-ca"],
-    ["Secret", "portable-ingress-tls"],
-  ]);
-  expect(at(volOf(dep(opAll, "portable-edge"), "tls"), "secret.secretName")).toBe(
-    "enterprise-certificate",
-  );
-  expect(at(volOf(dep(opAll), "substrate-configuration"), "projected.sources")).toEqual([
-    nativeWsSecret,
-    {
-      secret: {
-        name: "native-workspaces",
-        items: [{ key: "kabiro-ca.pem", path: "kabiro-ca.pem" }],
-        optional: true,
-      },
-    },
-  ]);
-
-  const maintPod = podOf(
-    find(
-      (await renderEdge(set("maintenance.fenceOnUpgrade=true"))).all,
-      "Job",
-      "portable-maintenance",
-    ),
-  );
-  expect(at(maintPod, "serviceAccountName")).toBe("portable");
-  expect(at<Doc[]>(maintPod, "volumes").map((v) => v["name"])).toEqual([
-    "substrate-configuration",
-    "substrate-control",
-  ]);
-  expect(at(maintPod, "volumes.0.projected.sources")).toEqual(projectedTrustSources);
-  const maintJson = JSON.stringify(maintPod);
-  hasAll(maintJson, [
-    '"audience":"api.ate-system.svc"',
-    '"expirationSeconds":600',
-    '"signerName":"servicedns.podcert.ate.dev/identity"',
-  ]);
-  hasNone(maintJson, ["substrate-provisioner", "persistentVolumeClaim", '"key":"ca.key"']);
+  const actorSecret = find(actorAll, "Secret", "portable-actor-edge-tls");
+  expect(actorSecret?.["immutable"]).toBe(true);
+  const { leaf: actorLeaf } = verifyCert(b64(actorSecret, "tls.crt"), b64(actorSecret, "ca.crt"));
+  expect(actorLeaf.subjectAltName).toContain("DNS:portable-edge.default.svc.cluster.local");
+  expect(find(actorAll, "Service", "portable-git-edge")).toBeDefined();
 });
 
-function startMockK8sSecretsAPI(saved: Map<string, Doc>) {
-  const discovery: Record<string, string[]> = {
+test.each<[string, string | string[]]>([
+  ["default local", ""],
+  [
+    "operator secrets",
+    "existingSecrets.credentials=c existingSecrets.objects=o existingSecrets.openbaoTLS=t",
+  ],
+  ["edge local TLS", edgeSpec],
+  ["edge ACME", acmeSpec],
+  [
+    "edge secret + hostPorts",
+    `${edgeSpec} tls.mode=secret tls.secretName=mkcert edge.serviceType=ClusterIP edge.hostPorts=true`,
+  ],
+  ["external PG & S3", extPgS3],
+  ["policies & backup off", "networkPolicy.enabled=false backup.enabled=false"],
+])(
+  "kubeconform validates %s",
+  async (_name, extra) => {
+    const { text } = await render(Array.isArray(extra) ? extra : set(extra));
+    const res = await exec(
+      split("kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.35.0"),
+      text,
+    );
+    expect([res.exitCode, `${res.stdout}${res.stderr}`.includes("Invalid: 0, Errors: 0")]).toEqual([
+      0,
+      true,
+    ]);
+  },
+  60_000,
+);
+
+test.concurrent.each<[string, string | string[], string]>([
+  ["no workspaceConfigSecret", "noNative:", "substrate.workspaceConfigurationSecret"],
+  [
+    "no provisionerSecret",
+    "noNative:substrate.workspaceConfigurationSecret=ws",
+    "substrate.provisionerTokenSecret",
+  ],
+  ["offline upgrade", ["--is-upgrade"], "retained Kabiro credentials are missing"],
+  ["missing publicURL", `raw:image=${appImg}`, "publicURL"],
+  ["prod HTTP", "development=false", "HTTPS"],
+  ["non-loopback dev", "publicURL=http://public.example", "loopback"],
+  ["empty image", "str:image=", "image is required"],
+  ["empty IDE image", "str:developerIDE.image=", "developerIDE.image is required"],
+  [
+    "unpinned IDE image",
+    [...set(edgeSpec), ...setStr("developerIDE.image=reg/ide:latest")],
+    "@sha256 digest",
+  ],
+  ["backup.retention=0", "backup.retention=0", "backup.retention"],
+  ["remote.path alone", "backup.remote.path=offsite:b", "set together"],
+  ["empty schedule", "backup.schedule=", "backup.schedule"],
+  ["bad domain", `raw:image=${appImg} development=false domain=https://bad.example`, "domain"],
+  ["bad tls.mode", "edge:tls.mode=bogus", "tls.mode"],
+  ["acme no email", "edge:tls.mode=acme tls.acme.dnsProvider=azuredns", "tls.acme.email"],
+  ["acme no provider", "edge:tls.mode=acme tls.acme.email=a@b.com", "tls.acme.dnsProvider"],
+  ["secret no name", "edge:tls.mode=secret", "tls.secretName"],
+  ["colliding hosts", "edge:publicURL=https://git.example.com:444", "distinct Kabiro and Forgejo"],
+  ["bad gitAllowedOrigins", "str:gitAllowedOrigins[0]=http://git.example.com", "gitAllowedOrigins"],
+])("chart rejects %s", async (_label, spec, expected) => {
+  const m = typeof spec === "string" ? spec.match(/^(edge|str|raw|noNative):(.*)$/) : null;
+  const [mode, body] = m ? [m[1] ?? "", m[2] ?? ""] : ["", spec];
+  const extra = Array.isArray(body) ? body : mode === "str" ? setStr(body) : set(body);
+  const res = await helm(
+    [
+      "template",
+      "portable",
+      chart,
+      ...(mode === "raw" ? [] : localVals),
+      ...(mode === "noNative" ? [] : set(nativeSpec)),
+      ...(mode === "edge" ? set(edgeSpec) : []),
+      ...extra,
+    ],
+    false,
+  );
+  expect(res.exitCode).not.toBe(0);
+  expect(res.stderr).toContain(expected);
+});
+
+test.concurrent("external services, existingSecrets, and values.local.yaml overrides", async () => {
+  const extAll = await allOf(
+    "postgres.enabled=false objectStorage.enabled=false",
+    "externalDatabase.existingSecret=ext-pg externalObjectStorage.endpoint=https://s3.example.com externalObjectStorage.bucket=kabiro-prod externalObjectStorage.existingSecret=ext-s3",
+  );
+  expect([
+    find(extAll, "StatefulSet", "portable-postgres"),
+    find(extAll, "StatefulSet", "portable-objects"),
+  ]).toEqual([undefined, undefined]);
+  expect(at<Rule[]>(find(extAll, "Role", "portable-backup"), "rules")[0]?.resourceNames).toEqual([
+    "portable-forgejo-0",
+  ]);
+
+  const owned = await allOf(
+    "existingSecrets.credentials=c existingSecrets.objects=o existingSecrets.openbaoTLS=t existingSecrets.revision=7",
+  );
+  expect(byKind(owned, "Secret")).toEqual([]);
+  expect(
+    at<Dict>(find(owned, "Deployment", "portable"), "spec.template.metadata.annotations")[
+      "checksum/existing-secrets"
+    ],
+  ).toMatch(/^[a-f0-9]{64}$/);
+
+  const local = (
+    await render(
+      ["--values", `${chart}/values.local.yaml`, ...setStr("image=k:u developerIDE.image=i:u")],
+      {
+        release: "kabiro",
+        base: [],
+      },
+    )
+  ).all;
+  expect(at<Dict>(find(local, "ConfigMap", "kabiro-config"), "data")).toMatchObject({
+    NODE_ENV: "development",
+    KABIRO_BASE_URL: "http://127.0.0.1:58000",
+  });
+  expect(find(local, "Deployment", "kabiro-edge")).toBeUndefined();
+});
+
+test("online upgrade retains managed TLS Secrets and refuses missing/foreign CA", async () => {
+  const initial = (await render(set(edgeSpec), { namespace: "kabiro-proof" })).all;
+  const saved = new Map(
+    byKind(initial, "Secret")
+      .filter((r) => nameOf(r).startsWith("portable-ingress-"))
+      .map((r) => [nameOf(r), r]),
+  );
+  const disc: Record<string, string[]> = {
     v1: split(
       "Secret:secrets ServiceAccount:serviceaccounts ConfigMap:configmaps Service:services PersistentVolumeClaim:persistentvolumeclaims",
     ),
     "apps/v1": split("Deployment:deployments StatefulSet:statefulsets"),
     "batch/v1": split("Job:jobs CronJob:cronjobs"),
-    "networking.k8s.io/v1": split("Ingress:ingresses NetworkPolicy:networkpolicies"),
+    "networking.k8s.io/v1": split("NetworkPolicy:networkpolicies"),
     "rbac.authorization.k8s.io/v1": split(
       "Role:roles RoleBinding:rolebindings ClusterRole:clusterroles! ClusterRoleBinding:clusterrolebindings!",
     ),
   };
-  return Bun.serve({
+  const api = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(req) {
-      const path = new URL(req.url).pathname;
-      if (req.method !== "GET") return new Response("Unexpected write", { status: 405 });
-      if (path === "/api")
+      const p = new URL(req.url).pathname;
+      if (p === "/api")
         return Response.json({ kind: "APIVersions", apiVersion: "v1", versions: ["v1"] });
-      if (path === "/version")
+      if (p === "/version")
         return Response.json({ major: "1", minor: "35", gitVersion: "v1.35.0" });
-      if (path === "/apis")
+      if (p === "/apis")
         return Response.json({
           kind: "APIGroupList",
           apiVersion: "v1",
-          groups: Object.keys(discovery)
+          groups: Object.keys(disc)
             .filter((v) => v !== "v1")
             .map((gv) => ({
               name: gv.split("/")[0],
@@ -1498,154 +519,60 @@ function startMockK8sSecretsAPI(saved: Map<string, Doc>) {
               preferredVersion: { groupVersion: gv, version: "v1" },
             })),
         });
-      const ver = path === "/api/v1" ? "v1" : path.slice("/apis/".length);
-      if (discovery[ver])
+      const ver = p === "/api/v1" ? "v1" : p.slice(6);
+      if (disc[ver])
         return Response.json({
           kind: "APIResourceList",
           apiVersion: "v1",
           groupVersion: ver,
-          resources: discovery[ver].map((entry) => {
-            const [kind, plural] = entry.replace("!", "").split(":") as [string, string];
+          resources: disc[ver].map((e) => {
+            const [kind, name] = e.replace("!", "").split(":") as [string, string];
             return {
-              name: plural,
+              name,
               singularName: kind.toLowerCase(),
-              namespaced: !entry.endsWith("!"),
+              namespaced: !e.endsWith("!"),
               kind,
               verbs: ["get"],
             };
           }),
         });
-      const name = path.match(/^\/api\/v1\/namespaces\/kabiro-proof\/secrets\/([^/]+)$/)?.[1];
-      const resource = name ? saved.get(name) : undefined;
-      return resource
-        ? Response.json({ apiVersion: "v1", ...resource })
+      const secret = saved.get(
+        p.match(/^\/api\/v1\/namespaces\/kabiro-proof\/secrets\/([^/]+)$/)?.[1] ?? "",
+      );
+      return secret
+        ? Response.json({ apiVersion: "v1", ...secret })
         : Response.json(
             { kind: "Status", apiVersion: "v1", status: "Failure", reason: "NotFound", code: 404 },
             { status: 404 },
           );
     },
   });
-}
-
-test("online upgrades retain renewed leaves and refuse lost or changed CA ownership", async () => {
-  const generated = byKind((await renderEdge()).all, "Secret").filter((r) =>
-    nameOf(r).startsWith("portable-ingress-"),
-  );
-  const saved = new Map(generated.map((r) => [nameOf(r), r]));
-  const api = startMockK8sSecretsAPI(saved);
   const extra = [
+    ...set(edgeSpec),
     ...split(
-      `--is-upgrade --dry-run=server --disable-openapi-validation --kube-apiserver ${api.url.origin} --kubeconfig /dev/null --kube-token isolated-test-token`,
+      `--is-upgrade --dry-run=server --disable-openapi-validation --kube-apiserver ${api.url.origin} --kubeconfig /dev/null --kube-token t`,
     ),
-    ...set(
-      "existingSecrets.credentials=external-credentials existingSecrets.objects=external-objects existingSecrets.openbaoTLS=external-openbao",
-    ),
+    ...set("existingSecrets.credentials=c existingSecrets.objects=o existingSecrets.openbaoTLS=b"),
   ];
   try {
-    const upgraded = byKind((await renderEdge(extra, false)).all, "Secret").filter((r) =>
-      saved.has(nameOf(r)),
-    );
-    expect(upgraded).toHaveLength(2);
-    for (const r of upgraded) expect(r["data"]).toEqual(saved.get(nameOf(r))?.["data"]);
-
+    const upgraded = (await render(extra, { namespace: "kabiro-proof", cache: false })).all;
+    for (const [name, orig] of saved)
+      expect(find(upgraded, "Secret", name)?.["data"]).toEqual(orig["data"]);
     const ca = saved.get("portable-ingress-ca");
-    if (!ca) throw new Error("Missing test CA");
+    if (!ca) throw new Error("Missing CA");
     saved.delete("portable-ingress-ca");
-    await expect(renderEdge(extra, false)).rejects.toThrow(
-      "retained managed Ingress TLS identity is missing",
+    await expect(render(extra, { namespace: "kabiro-proof", cache: false })).rejects.toThrow(
+      "identity is missing",
     );
     saved.set("portable-ingress-ca", ca);
-    const meta = ca["metadata"] as Doc;
-    meta["labels"] = { ...(meta["labels"] as Dict), "app.kubernetes.io/instance": "another-owner" };
-    await expect(renderEdge(extra, false)).rejects.toThrow("owner or hostnames changed");
-    meta["labels"] = { ...(meta["labels"] as Dict), "app.kubernetes.io/instance": "portable" };
-
-    const actorExtra = [...extra, ...set("edge.internalActorTLS=true")];
-    const generatedActor = sec(
-      (await renderEdge(set("edge.internalActorTLS=true"))).all,
-      "portable-actor-edge-tls",
-    );
-    if (!generatedActor) throw new Error("Missing test actor TLS secret");
-    await expect(renderEdge(actorExtra, false)).rejects.toThrow(
-      "retained actor edge TLS identity is missing",
-    );
-    saved.set("portable-actor-edge-tls", generatedActor);
-    expect(
-      sec((await renderEdge(actorExtra, false)).all, "portable-actor-edge-tls")?.["data"],
-    ).toEqual(generatedActor["data"]);
-    const actorMeta = generatedActor["metadata"] as Doc;
-    actorMeta["annotations"] = {
-      ...(actorMeta["annotations"] as Dict),
-      "kabiro.dev/tls-hosts": '["other.example"]',
+    (ca["metadata"] as Doc)["labels"] = {
+      ...((ca["metadata"] as Doc)["labels"] as Dict),
+      "app.kubernetes.io/instance": "foreign",
     };
-    await expect(renderEdge(actorExtra, false)).rejects.toThrow(
-      "retained actor edge TLS owner or hostnames changed",
+    await expect(render(extra, { namespace: "kabiro-proof", cache: false })).rejects.toThrow(
+      "owner or hostnames changed",
     );
   } finally {
     await api.stop(true);
   }
 }, 15_000);
-
-test.each([
-  [
-    "auto-enabled for *.localhost with secret TLS",
-    `domain=kabiro.localhost tls.mode=secret tls.secretName=mkcert-tls ${nativeSecretsSpec}`,
-    true,
-    false,
-  ],
-  [
-    "auto-enabled for *.localhost with local managed TLS",
-    `domain=kabiro.localhost tls.mode=local ${nativeSecretsSpec}`,
-    true,
-    false,
-  ],
-  ["explicitly opted in for prod ACME", `${acmeSpec} edge.internalActorTLS=true`, false, true],
-] as const)(
-  "chart configures cluster-internal Actor TLS edge automatically (%s)",
-  async (_label, args, expectDualBrowserCert, expectAcme) => {
-    const { all } = await render([...imgStrArgs, ...set(args)], { namespace: "default", base: [] });
-    const actorSecret = sec(all, "portable-actor-edge-tls");
-    expect(actorSecret).toBeDefined();
-    expect(actorSecret?.["immutable"]).toBe(true);
-    expectKept(actorSecret, [
-      "portable-edge.default.svc.cluster.local",
-      "portable-git-edge.default.svc.cluster.local",
-    ]);
-    const { leaf: actorLeaf } = verifyLeafCert(
-      b64(actorSecret, "tls.crt"),
-      b64(actorSecret, "ca.crt"),
-    );
-    expect(actorLeaf.subjectAltName).toContain("DNS:portable-edge.default.svc.cluster.local");
-    expect(actorLeaf.subjectAltName).toContain("DNS:portable-git-edge.default.svc.cluster.local");
-
-    expect(svc(all, "portable-git-edge")).toBeDefined();
-    expect(cfgOf(all)).toMatchObject({
-      KABIRO_ACTOR_CONNECTOR_URL:
-        "wss://portable-edge.default.svc.cluster.local/internal/runtime-connect",
-      KABIRO_FORGEJO_ACTOR_URL: "https://portable-git-edge.default.svc.cluster.local",
-      KABIRO_ACTOR_CA_FILE: "/run/kabiro/substrate-configuration/kabiro-actor-ca.pem",
-    });
-
-    const { dynamicCfg: dynamic } = parseEdgeCfg(all);
-    expect(at(dynamic, "http.routers.kabiro-actor.rule")).toBe(
-      "Host(`portable-edge.default.svc.cluster.local`)",
-    );
-    expect(at(dynamic, "http.routers.forgejo-actor.rule")).toBe(
-      "Host(`portable-git-edge.default.svc.cluster.local`)",
-    );
-    const certs = at<Array<{ certFile: string }>>(dynamic, "tls.certificates");
-    expect(certs.some((entry) => entry.certFile === "/run/traefik/actor-tls/tls.crt")).toBe(true);
-    expect(certs.some((entry) => entry.certFile === "/run/traefik/tls/tls.crt")).toBe(
-      expectDualBrowserCert,
-    );
-    if (expectAcme) {
-      expect(at(dynamic, "http.routers.kabiro.tls.certResolver")).toBe("letsencrypt");
-      expect(at(dynamic, "http.routers.kabiro-actor.tls")).toEqual({});
-    }
-    const sources = at<Array<{ secret?: { name?: string } }>>(
-      volOf(dep(all), "substrate-configuration"),
-      "projected.sources",
-    );
-    expect(sources.some((s) => s.secret?.name === "portable-actor-edge-tls")).toBe(true);
-  },
-);

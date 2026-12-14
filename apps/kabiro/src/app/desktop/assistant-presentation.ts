@@ -5,10 +5,12 @@ import {
   unansweredClarification,
 } from "#domain/conversation";
 import { assistantContext } from "#domain/interface";
+import type { AgentMessage } from "../../agents/agent/contracts";
 import {
   conversationTimeline,
   groupConversationActivities,
 } from "../../agents/conversations/client";
+import type { PersonalCodingMessage } from "../../coding/workspace/contracts";
 import { requirementContent } from "../../planning/projects/contracts";
 import { isActiveTurnState } from "../../planning/tickets/client";
 import { t } from "../i18n/client";
@@ -211,8 +213,6 @@ export function createAssistantPresentation(dependencies: AssistantPresentationD
     ["starting", "working"].includes(agentState.agent().state) ||
     isActiveTurnState(agentState.agent().turn?.state);
 
-  const agentNeedsResolution = () => agentState.agent().turn?.state === "uncertain";
-
   const latestRevision = () => signals.detail()?.revisions[0];
 
   const latestRequirement = () =>
@@ -248,7 +248,6 @@ export function createAssistantPresentation(dependencies: AssistantPresentationD
     agentTurnBusy,
     agentViewLoaded,
     agentCanRun,
-    agentNeedsResolution,
     visibleConversation,
     answeredQuestionIDs,
     answerSummary,
@@ -328,4 +327,75 @@ export function resolveWorkerBroadcastState(
     tagKey: stillWaiting ? "desktop.statusNeedsYourReply" : "desktop.statusAnswered",
     ...(stillWaiting ? { ctaKey: "common.ctaReply" as const } : {}),
   };
+}
+
+const VALID_TOOL_STATUSES = new Set(["pending", "streaming", "running", "completed", "error"]);
+
+export type PersonalThreadDisplayItem =
+  | { kind: "message"; id: string; message: PersonalCodingMessage; grouped: boolean }
+  | { kind: "activity-group"; id: string; messages: AgentMessage[] };
+
+function mapPersonalTool(
+  message: PersonalCodingMessage,
+  tool: PersonalCodingMessage["tools"][number],
+  index: number,
+): AgentMessage {
+  const detail =
+    tool.title && tool.filePath && tool.filePath !== tool.title
+      ? `${tool.title} · ${tool.filePath}`
+      : (tool.title ?? tool.filePath);
+  return {
+    id: `${message.id}:tool:${index}`,
+    role: "tool",
+    text: "",
+    at: message.createdAt ?? 0,
+    activity: {
+      name: tool.name,
+      status: VALID_TOOL_STATUSES.has(tool.status)
+        ? (tool.status as NonNullable<AgentMessage["activity"]>["status"])
+        : "completed",
+      ...(detail ? { detail } : {}),
+      ...(tool.filePath ? { navigation: { path: tool.filePath } } : {}),
+    },
+  };
+}
+
+export function buildPersonalThreadItems(
+  messages: readonly PersonalCodingMessage[],
+): PersonalThreadDisplayItem[] {
+  const items: PersonalThreadDisplayItem[] = [];
+  let pendingTools: AgentMessage[] = [];
+  let lastBubbleRole: PersonalCodingMessage["role"] | undefined;
+  const flushTools = () => {
+    const first = pendingTools[0];
+    if (!first) return;
+    items.push({
+      kind: "activity-group",
+      id: `activity-group:${first.id}`,
+      messages: pendingTools,
+    });
+    pendingTools = [];
+  };
+  for (const message of messages) {
+    if (message.role === "user") {
+      flushTools();
+      items.push({ kind: "message", id: message.id, message, grouped: lastBubbleRole === "user" });
+      lastBubbleRole = "user";
+      continue;
+    }
+    pendingTools.push(...message.tools.map((tool, i) => mapPersonalTool(message, tool, i)));
+    if (message.text.trim()) {
+      const hadTools = pendingTools.length > 0;
+      flushTools();
+      items.push({
+        kind: "message",
+        id: message.id,
+        message,
+        grouped: lastBubbleRole === "assistant" || hadTools,
+      });
+      lastBubbleRole = "assistant";
+    }
+  }
+  flushTools();
+  return items;
 }

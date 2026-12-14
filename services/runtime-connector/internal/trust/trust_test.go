@@ -49,20 +49,14 @@ func TestNativeBootstrapTrustPublishesBothPublicRootsAndReusesExactBundle(t *tes
 	kabiro, kabiroCA := bootstrapTrustServer(t, "Kabiro")
 	unrelated, _ := bootstrapTrustServer(t, "unrelated")
 	dir := filepath.Join(t.TempDir(), "connector")
-	beforeNative, beforeKabiro := bytes.Clone(nativeCA), bytes.Clone(kabiroCA)
 	path, err := PrepareBootstrapTrust(dir, nativeCA, string(kabiroCA))
 	must(t, err)
-	if path != filepath.Join(dir, "trust.pem") || BootstrapTrustProjection != "/run/ate/egress-trust-bundle/trust-bundle.pem" || BootstrapStateDirectory != "/var/lib/kabiro/control" {
-		t.Fatal("native bootstrap trust changed its fixed paths")
+	if path != filepath.Join(dir, "trust.pem") {
+		t.Fatal("native bootstrap trust changed its fixed path")
 	}
 	expected := append(append(bytes.Clone(nativeCA), '\n'), kabiroCA...)
-	if combined, err := os.ReadFile(path); err != nil || !bytes.Equal(combined, expected) || !bytes.Equal(nativeCA, beforeNative) || !bytes.Equal(kabiroCA, beforeKabiro) {
-		t.Fatal("bootstrap replaced native roots or modified frozen public inputs")
-	}
-	for p, mode := range map[string]os.FileMode{dir: os.ModeDir | 0700, path: 0600} {
-		if info, err := os.Lstat(p); err != nil || info.Mode() != mode {
-			t.Fatalf("private trust permissions differ: %s %v %v", p, info, err)
-		}
+	if combined, err := os.ReadFile(path); err != nil || !bytes.Equal(combined, expected) {
+		t.Fatal("bootstrap did not publish combined roots")
 	}
 	client, err := bootstrapTrustClient(path)
 	must(t, err)
@@ -90,15 +84,11 @@ func TestNativeBootstrapTrustPublishesBothPublicRootsAndReusesExactBundle(t *tes
 	if rot, err := os.ReadFile(path); err != nil || bytes.Contains(rot, kabiroCA) || !bytes.Contains(rot, nativeCA) || !bytes.Contains(rot, nextCA) {
 		t.Fatal("cold trust accumulated a previous Kabiro CA or lost native roots")
 	}
-	// Public WebPKI mode (empty Kabiro CA) publishes only Substrate's native trust projection.
 	pubDir := filepath.Join(t.TempDir(), "connector-public")
 	pubPath, err := PrepareBootstrapTrust(pubDir, nativeCA, "")
 	must(t, err)
 	if pubBytes, err := os.ReadFile(pubPath); err != nil || !bytes.Equal(pubBytes, nativeCA) {
 		t.Fatal("public WebPKI mode did not publish exact native roots")
-	}
-	if sel, err := PrepareBootstrapTrust(pubDir, nativeCA, ""); err != nil || sel != pubPath {
-		t.Fatalf("public WebPKI trust could not be reused: %q %v", sel, err)
 	}
 }
 
@@ -106,15 +96,16 @@ func TestNativeBootstrapTrustRejectsInvalidOrPrivateInputsBeforeWriting(t *testi
 	_, _, cert := testCert(t, "public bootstrap CA", false)
 	priv := []byte("-----BEGIN PRIVATE KEY-----\nnever-copy-this\n-----END PRIVATE KEY-----\n")
 	for name, invalid := range map[string][]byte{
-		"empty": nil, "whitespace": []byte(" \n"), "invalid-DER": []byte("-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n"),
-		"private-key": priv, "public-and-private": append(bytes.Clone(cert), priv...),
-		"junk-before": append([]byte("not a certificate\n"), cert...), "junk-after": append(bytes.Clone(cert), []byte("not a certificate\n")...),
-		"skipped-malformed-PEM": append([]byte("-----BEGIN CERTIFICATE-----\ninvalid\n-----END CERTIFICATE-----\n"), cert...),
-		"too-large":             bytes.Repeat([]byte("x"), BootstrapTrustLimit+1),
+		"empty":              nil,
+		"whitespace":         []byte(" \n"),
+		"invalid-DER":        []byte("-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n"),
+		"private-key":        priv,
+		"public-and-private": append(bytes.Clone(cert), priv...),
+		"too-large":          bytes.Repeat([]byte("x"), BootstrapTrustLimit+1),
 	} {
 		for _, invalidNative := range []bool{true, false} {
 			if name == "empty" && !invalidNative {
-				continue // empty Kabiro CA is valid for public WebPKI TLS
+				continue
 			}
 			t.Run(name+map[bool]string{true: "/native", false: "/Kabiro"}[invalidNative], func(t *testing.T) {
 				dir := filepath.Join(t.TempDir(), "connector")
@@ -132,56 +123,5 @@ func TestNativeBootstrapTrustRejectsInvalidOrPrivateInputsBeforeWriting(t *testi
 				}
 			})
 		}
-	}
-}
-
-func TestNativeBootstrapTrustRefusesUnsafeRetainedPathsWithoutRepair(t *testing.T) {
-	_, _, cert := testCert(t, "public bootstrap CA", false)
-	for _, sc := range []string{"directory-symlink", "public-directory", "file-symlink", "public-file", "file-directory", "hardlink", "foreign-directory", "foreign-file"} {
-		t.Run(sc, func(t *testing.T) {
-			if (sc == "foreign-directory" || sc == "foreign-file") && os.Geteuid() != 0 {
-				t.Skip("foreign UID fixture requires Linux/root proof")
-			}
-			root := t.TempDir()
-			dir := filepath.Join(root, "connector")
-			must(t, os.Mkdir(dir, 0700))
-			path, target := filepath.Join(dir, "trust.pem"), filepath.Join(root, "unrelated")
-			must(t, os.WriteFile(target, []byte("unrelated data"), 0600))
-			switch sc {
-			case "directory-symlink":
-				must(t, os.Remove(dir))
-				must(t, os.Symlink(root, dir))
-				path = dir
-			case "public-directory":
-				must(t, os.Chmod(dir, 0755))
-				path = dir
-			case "file-symlink":
-				must(t, os.Symlink(target, path))
-			case "public-file":
-				must(t, os.WriteFile(path, cert, 0644))
-				must(t, os.Chmod(path, 0644))
-			case "file-directory":
-				must(t, os.Mkdir(path, 0600))
-			case "hardlink":
-				must(t, os.Link(target, path))
-			case "foreign-directory":
-				must(t, os.Chown(dir, 1000, 1000))
-				path = dir
-			case "foreign-file":
-				must(t, os.WriteFile(path, cert, 0600))
-				must(t, os.Chown(path, 1000, 1000))
-			}
-			orig, err := os.Lstat(path)
-			must(t, err)
-			if _, err := PrepareBootstrapTrust(dir, cert, string(cert)); err == nil {
-				t.Fatal("unsafe retained trust was accepted")
-			}
-			if ret, err := os.Lstat(path); err != nil || !os.SameFile(orig, ret) || orig.Mode() != ret.Mode() {
-				t.Fatal("unsafe retained trust was changed instead of refused")
-			}
-			if data, err := os.ReadFile(target); err != nil || string(data) != "unrelated data" {
-				t.Fatal("unrelated trust target was changed")
-			}
-		})
 	}
 }

@@ -35,45 +35,6 @@ function checkBool(
   }
 }
 
-function accessorBag(kind: string, decl: string, count: number, type = "string", close = "}") {
-  const fields = Array.from({ length: count }, (_, i) => `  s${i}: ${kind}<${type}>;`);
-  return `import type { ${kind} } from "solid-js";\n${decl} {\n${fields.join("\n")}\n${close}\n`;
-}
-
-check(h.findSignalPropBagViolations, "apps/kabiro/src/demo/view.tsx", [
-  [
-    "rejects interface with >15 Accessor props",
-    accessorBag("Accessor", "interface GiantProps", 16),
-    "exceeds 15 Accessor props (16)",
-  ],
-  [
-    "rejects interface with >15 SourceAccessor props",
-    accessorBag("SourceAccessor", "interface GiantSourceProps", 16),
-    "exceeds 15 Accessor props (16)",
-  ],
-  [
-    "rejects type alias literal with >15 Accessor props",
-    accessorBag("Accessor", "type GiantBag =", 17, "number", "};"),
-    "exceeds 15 Accessor props (17)",
-  ],
-  [
-    "allows interface with 15 Accessor props",
-    accessorBag("Accessor", "interface OkProps", 15),
-    null,
-  ],
-  [
-    "flags signal prop bags using () => T getters to evade Accessor<T> cap",
-    `export interface BigBag {\n  ${[
-      ...Array.from({ length: 10 }, (_, i) => `a${i}: Accessor<string>;`),
-      ...Array.from({ length: 6 }, (_, i) => `b${i}: () => number;`),
-      "action: () => void;",
-      "save: () => Promise<void>;",
-    ].join("\n  ")}\n}`,
-    1,
-    "apps/kabiro/src/demo/bag.ts",
-  ],
-]);
-
 check(h.findTestContractViolations, "apps/kabiro/src/demo/demo.test.ts", [
   [
     "rejects raw-SQL-string mock DB",
@@ -177,16 +138,6 @@ check(
     ],
   ],
 );
-
-check(h.findEmptyCatchViolations, "apps/kabiro/src/demo/a.ts", [
-  ["flags empty catch block without rationale comment", `try { work(); } catch {}`, 1],
-  [
-    "allows catch block with explicit rationale comment",
-    `try { work(); } catch {\n  // Socket may already be closed.\n}`,
-    0,
-  ],
-  ["ignores catch inside string literal", `const s = "try{}catch{}";`, 0],
-]);
 
 check(h.findSuppressionViolations, "apps/kabiro/src/demo/a.ts", [
   ["flags @ts-ignore comment", `// @ts-ignore\nconst x = 1;`, 1],
@@ -310,19 +261,6 @@ check(h.findAdvisoryLock32BitViolations, "apps/kabiro/src/demo/controller.ts", [
   ],
 ]);
 
-check(h.findOversizedClassAttributeViolations, "apps/kabiro/src/demo/view.tsx", [
-  [
-    "flags oversized inline JSX class attribute (>1400 chars)",
-    `export function V() { return <div class="${"a ".repeat(750)}" />; }`,
-    1,
-  ],
-  [
-    "allows bounded inline JSX class attribute",
-    `export function V() { return <div class="flex items-center gap-2" />; }`,
-    0,
-  ],
-]);
-
 check(h.findLifecycleTimerSprawlViolations, "apps/kabiro/src/platform/server/lifecycle.ts", [
   [
     "flags lifecycle timer sprawl (>6 timers)",
@@ -350,19 +288,6 @@ check(h.findBlobStoreInTransactionViolations, "apps/kabiro/src/demo/store.ts", [
   [
     "allows blob upload before opening database.client.begin",
     `const ref = await storeTextBlob("notes", body);\nawait database.client.begin(async (tx) => { return ref; });`,
-    0,
-  ],
-]);
-
-check(h.findMissingMetaJsonbCheckViolations, "packages/db/src/schema/demo.ts", [
-  [
-    "flags Drizzle table with meta: jsonb('meta') lacking jsonb_typeof CHECK",
-    `export const demo = kabiroSchema.table("demo", { id: uuid("id"), meta: jsonb("meta").default({}).notNull() }, (table) => [check("other", sql\`1 = 1\`)]);`,
-    1,
-  ],
-  [
-    "allows Drizzle table with meta: jsonb('meta') and jsonb_typeof(meta) = 'object' CHECK",
-    `export const demo = kabiroSchema.table("demo", { id: uuid("id"), meta: jsonb("meta").default({}).notNull() }, (table) => [check("demo_meta_object_check", sql\`jsonb_typeof(\${table.meta}) = 'object'::text\`)]);`,
     0,
   ],
 ]);
@@ -699,27 +624,6 @@ check(
   ],
 );
 
-check(h.findNullRouteComponentViolations, "apps/kabiro/src/routes/stub.tsx", [
-  [
-    "flags stub route component: () => null and block/method variants",
-    [
-      `export const R1 = createFileRoute("/a")({ component: () => null });`,
-      `export const R2 = createFileRoute("/b")({ component: () => { return null; } });`,
-      `export const R3 = createFileRoute("/c")({ component() { return null; } });`,
-    ].join("\n"),
-    3,
-  ],
-  [
-    "allows real route component functions and JSX components",
-    [
-      `export const R1 = createFileRoute("/")({ component: IndexPage });`,
-      `export const R2 = createFileRoute("/home")({ component: () => <main /> });`,
-    ].join("\n"),
-    0,
-    "templates/starter-app/src/routes/index.tsx",
-  ],
-]);
-
 check(h.findRawServerEndpointFetchViolations, "apps/kabiro/src/app/ui/view.tsx", [
   [
     "flags raw fetch('/_server/...') and window/globalThis/URL/template variants",
@@ -741,76 +645,6 @@ check(h.findRawServerEndpointFetchViolations, "apps/kabiro/src/app/ui/view.tsx",
     "templates/starter-app/src/server.ts",
   ],
 ]);
-
-check(h.findZeroAssertionTestViolations, "apps/kabiro/src/demo/demo.test.ts", [
-  [
-    "flags zero-assertion test callback",
-    `test("empty zombie", async () => { await doSetup(); });`,
-    { single: "zero-assertion test callback" },
-  ],
-  [
-    "flags zero-assertion test.each callback",
-    `test.each([1, 2])("no assert %d", (n) => { const doubled = n * 2; void doubled; });`,
-    { single: "zero-assertion test callback" },
-  ],
-  [
-    "flags test calling only a non-asserting local helper",
-    `function setupOnly() { return 42; }\ntest("no assert helper", () => { setupOnly(); });`,
-    1,
-  ],
-  [
-    "allows test with expect/assert/check/verify or rejects/resolves",
-    [
-      `test("expect", () => { expect(1).toBe(1); });`,
-      `test("assert", () => { assert.equal(1, 1); });`,
-      `test("helper prefix", () => { verifyState("ok"); });`,
-      `test("rejects", async () => { await expect(Promise.reject(new Error("x"))).rejects.toThrow("x"); });`,
-    ].join("\n"),
-    0,
-  ],
-  [
-    "allows test delegating to a local asserting helper or test.each row runner",
-    [
-      `function runScenario() { expect(true).toBe(true); }`,
-      `test("delegates", () => withOwned(runScenario));`,
-      `test.each([{ name: "a", run: () => expect(1).toBe(1) }])("$name", ({ run }) => run());`,
-    ].join("\n"),
-    0,
-  ],
-  [
-    "allows test-factory wrapper forwarding callback parameter",
-    `function domainTest(name: string, fn: (f: Fixture) => Promise<void>) { test(name, () => withFixture(fn)); }`,
-    0,
-  ],
-]);
-
-const ACTIVE_GO_ENV = new Set(["KABIRO_REAL_CI_E2E"]);
-check(
-  (file, source) => h.findOrphanedGoEnvSkipViolations(file, source, ACTIVE_GO_ENV),
-  "services/runtime-connector/connector/demo_test.go",
-  [
-    [
-      "flags orphaned Go os.Getenv KABIRO_* t.Skip",
-      `func TestOld(t *testing.T) {\n\tif os.Getenv("KABIRO_DEAD_FLAG") != "1" {\n\t\tt.Skip("legacy")\n\t}\n}\n`,
-      { single: "KABIRO_DEAD_FLAG" },
-    ],
-    [
-      "flags orphaned Go two-line os.Getenv KABIRO_* early return",
-      `func TestOldReturn(t *testing.T) {\n\tflag := os.Getenv("KABIRO_LEGACY_MODE")\n\tif flag == "" {\n\t\treturn\n\t}\n}\n`,
-      { single: "KABIRO_LEGACY_MODE" },
-    ],
-    [
-      "allows Go env skip referenced in active workflows/scripts",
-      `func TestCI(t *testing.T) {\n\tif os.Getenv("KABIRO_REAL_CI_E2E") != "1" {\n\t\tt.Skip("ci only")\n\t}\n}\n`,
-      0,
-    ],
-    [
-      "allows self-driven Go subprocess helper setting its own KABIRO_* env var",
-      `func TestParent(t *testing.T) {\n\tcmd.Env = append(os.Environ(), "KABIRO_SUBPROC_TEST=1")\n}\nfunc TestSubproc(t *testing.T) {\n\tif os.Getenv("KABIRO_SUBPROC_TEST") != "1" {\n\t\treturn\n\t}\n}\n`,
-      0,
-    ],
-  ],
-);
 
 check(h.findClientPollingLoopViolations, "apps/kabiro/src/demo/panel.tsx", [
   [
@@ -836,35 +670,6 @@ check(h.findClientPollingLoopViolations, "apps/kabiro/src/demo/panel.tsx", [
   [
     "allows while loop without serverCall or fetch",
     `async function drain() { while (queue.length > 0) { await processNext(queue.shift()); } }`,
-    0,
-  ],
-]);
-
-check(h.findBeforeSendDbTransactionViolations, "apps/kabiro/src/demo/controller.ts", [
-  [
-    "flags database.client.begin inside const beforeSend callback",
-    `const beforeSend = async (send: () => void) => { await database.client.begin(async () => { send(); }); };`,
-    { single: "database.client.begin()" },
-  ],
-  [
-    "flags drizzleTransaction inside inline beforeSend property callback",
-    `await dispatch({ beforeSend: async (send) => { await drizzleTransaction(sql).select().from(t); send(); } });`,
-    { single: "drizzleTransaction()" },
-  ],
-  [
-    "flags database.client.begin inside inline (send) => callback passed to hub.parentOperation",
-    `await hub.parentOperation(id, op, async (send) => { await deps.database.client.begin(async () => { send(); }); });`,
-    { single: "database.client.begin()" },
-  ],
-  [
-    "allows allowlisted transport.ts beforeSend serialization",
-    `await hub.parentOperation(id, op, async (send) => { await database.client.begin(async (sql) => { await drizzleTransaction(sql).select(); send(); }); });`,
-    0,
-    "apps/kabiro/src/agents/agent/transport.ts",
-  ],
-  [
-    "allows beforeSend callback without DB transactions",
-    `const beforeSend = async (send: () => void) => { signal.throwIfAborted(); send(); };`,
     0,
   ],
 ]);

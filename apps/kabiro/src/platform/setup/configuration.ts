@@ -1,13 +1,12 @@
 import { parseDocument } from "yaml";
 import { z } from "zod";
-import { type SetupInspectionOutput, setupFile, setupInspectionOutput } from "#domain/project";
+import { setupFile, setupInspectionOutput } from "#domain/project";
 import { parseSystemContract } from "#domain/system-contract";
 import {
   parseSubstrateProjectTemplate,
   SubstrateProjectTemplateError,
 } from "#runtime-kubernetes/substrate-project-template";
 
-export const setupInspectionTimeoutMS = 120_000;
 export const requiredConfiguration = [
   ".kabiro/actor-template.json",
   ".kabiro/system.json",
@@ -15,33 +14,14 @@ export const requiredConfiguration = [
 ];
 export const configurationPath = (path: string) => setupFile.shape.path.safeParse(path).success;
 
-const REQUIRED_RECOVERY =
-  "The proposal omitted required configuration. Retry to request all missing files. Answers and source are unchanged.";
-const VALIDATION_FEEDBACK_PREFIX = "Proposed ";
-
 export class SetupConfigurationError extends Error {
   readonly kind: "required" | "workflow" | "proposal";
-  readonly recovery: string;
   constructor(kind: "required" | "workflow" | "proposal", message: string) {
     super(message);
     this.name = "SetupConfigurationError";
     this.kind = kind;
-    this.recovery =
-      kind === "required"
-        ? REQUIRED_RECOVERY
-        : kind === "workflow"
-          ? `Proposed verification workflow was invalid (${message}). Previous answers and source are unchanged; retry when ready.`
-          : `Proposed setup configuration was invalid (${message}). Previous answers and source are unchanged; retry when ready.`;
   }
 }
-
-export const setupConfigurationFeedback = (failure: string | null) => {
-  const trimmed = failure?.trim();
-  if (!trimmed) return undefined;
-  if (trimmed === REQUIRED_RECOVERY || trimmed.startsWith(VALIDATION_FEEDBACK_PREFIX))
-    return trimmed;
-  return undefined;
-};
 
 function validateActorTemplate(content: string) {
   const template = parseSubstrateProjectTemplate(content);
@@ -128,7 +108,7 @@ function validateWorkflow(content: string) {
 
 export function validateConfiguration(
   files: readonly { path: string; content: string }[],
-  _paths: readonly string[],
+  _paths: readonly string[] = [],
 ) {
   for (const file of setupInspectionOutput.shape.files.parse(files)) {
     if (file.path === ".kabiro/actor-template.json") validateActorTemplate(file.content);
@@ -136,30 +116,6 @@ export function validateConfiguration(
     else if (file.path === ".forgejo/workflows/kabiro-verification.yml")
       validateWorkflow(file.content);
   }
-}
-
-export function validateSetupProposal(
-  output: SetupInspectionOutput,
-  existingPaths: readonly string[],
-) {
-  setupInspectionOutput.parse(output);
-  const paths = output.files.map((file) => file.path);
-  if (new Set(paths).size !== paths.length || paths.some((path) => existingPaths.includes(path)))
-    throw new SetupConfigurationError("proposal", "Setup cannot overwrite existing files");
-  if (output.questions.length && output.files.length)
-    throw new SetupConfigurationError(
-      "proposal",
-      "Resolve open questions before proposing configuration files",
-    );
-  validateConfiguration(output.files, [...existingPaths, ...paths]);
-  if (
-    !output.questions.length &&
-    requiredConfiguration.some((path) => !existingPaths.includes(path) && !paths.includes(path))
-  )
-    throw new SetupConfigurationError(
-      "required",
-      "Setup proposal does not contain the missing required files",
-    );
 }
 
 export type RepositoryAdoptionReport = {
@@ -208,7 +164,7 @@ function adoptionRecommendations(input: {
   const list: string[] = [];
   if (input.missing.length)
     list.push(
-      `Add missing Kabiro Factory files (${input.missing.join(", ")}) and validate them via setup({ action: "validate" }).`,
+      `Add missing Kabiro Factory files (${input.missing.join(", ")}) via Kabiro's Orchestrator and validate them with setup({ action: "validate" }).`,
     );
   if (
     input.ciFiles.some((f) => f.startsWith(".github/workflows/")) &&

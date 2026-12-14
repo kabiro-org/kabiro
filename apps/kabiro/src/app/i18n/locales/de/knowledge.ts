@@ -7,11 +7,8 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   wikiPages: "Seiten",
   wikiNavigation: "Wiki-Navigation",
   wikiNavigationWidth: "Breite der Wiki-Navigation",
-  wikiRestoreFailed: "Revision konnte nicht wiederhergestellt werden.",
   wikiPageUnavailable:
     "Diese Wiki-Seite ist nicht verfügbar. Sie wurde möglicherweise archiviert oder umbenannt.",
-  wikiHistoryLoadFailed:
-    "Verlauf konnte nicht geladen werden. Schließe ihn und versuche es erneut.",
   wikiStorageUnavailable:
     "Der Browser-Speicher ist nicht verfügbar. Lass diese Seite geöffnet, bis sie gespeichert ist.",
   wikiSaveFailed: "Deine Änderungen konnten nicht gespeichert werden.",
@@ -148,17 +145,6 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   wikiFailureRepeatedConflict:
     "Das Wiki wurde während der Aktualisierung mehrfach geändert. Gespeicherte Inhalte bleiben erhalten; versuche es erneut, sobald die Bearbeitungen abgeschlossen sind.",
 
-  // Wiki revision history
-  wikiSelectedRevision: "Ausgewählte Wiki-Revision",
-  wikiRevisionActions: "Aktionen für Wiki-Revision",
-  wikiViewSourceChange: "Quelländerung ansehen",
-  wikiHumanEdit: "Manuelle Bearbeitung",
-  wikiAiUpdate: "KI-Aktualisierung",
-  wikiHistoricalPage: "Historische Seite",
-  wikiHistoryPanel: "Wiki-Verlauf",
-  wikiCurrentVersion: "Aktuelle Version",
-  wikiAiAuthor: "KI",
-
   // Inbox mentions
   inboxMembersLoadFailed:
     "Projektmitglieder konnten nicht geladen werden. Tippe erneut @, um es noch einmal zu versuchen.",
@@ -272,7 +258,6 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningProblem: "Problem",
   learningInsufficientEvidence: "Unzureichende Belege",
   learningPlusUnknown: "+ unbekannt",
-  learningReviewStateUncertain: "Unbestätigt",
   learningActivitySetup: "Projekt-Setup",
   learningActivityProjectMessage: "Projekt-Chat",
   learningActivityProjectAnswer: "Projekt-Antwort",

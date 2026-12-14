@@ -17,7 +17,7 @@ export function defaultExpandedKeys(
   return keys;
 }
 
-export function wikiElapsed(milliseconds: number) {
+function wikiElapsed(milliseconds: number) {
   const minutes = Math.floor(Math.max(0, milliseconds) / 60_000);
   if (minutes < 1) return t("knowledge.wikiElapsedUnderMinute");
   return minutes === 1
@@ -116,7 +116,7 @@ export function localizeWikiGenerationFailure(failure: string): string {
 export type PageSnapshot = { id: string; version: number; title: string; body: string };
 export type KnowledgeDraft = { base: PageSnapshot; title: string; body: string; conflict: boolean };
 export type KnowledgeSubmission = {
-  kind: "save" | "restore";
+  kind: "save";
   draft: KnowledgeDraft;
   target: PageSnapshot;
 };
@@ -124,21 +124,13 @@ export type KnowledgeSubmission = {
 /** Advance the saved base without discarding work made after submission. */
 export function acknowledgeDraft(
   current: KnowledgeDraft,
-  submission: KnowledgeSubmission,
+  _submission: KnowledgeSubmission,
   saved: PageSnapshot,
 ): KnowledgeDraft {
   if (current.base.id !== saved.id || current.base.version > saved.version) return current;
   return {
     ...current,
     base: saved,
-    title:
-      submission.kind === "restore" && current.title === submission.draft.title
-        ? saved.title
-        : current.title,
-    body:
-      submission.kind === "restore" && current.body === submission.draft.body
-        ? saved.body
-        : current.body,
     conflict: false,
   };
 }

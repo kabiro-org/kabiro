@@ -8,13 +8,13 @@ import (
 	"sync"
 	"time"
 	"kabiro.dev/services/runtime-connector/internal/commands"
-	"kabiro.dev/services/runtime-connector/internal/containerfiles"
 	"kabiro.dev/services/runtime-connector/internal/control"
 	"kabiro.dev/services/runtime-connector/internal/language"
 	"kabiro.dev/services/runtime-connector/internal/processes"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/sshserver"
 	"kabiro.dev/services/runtime-connector/internal/terminal"
+	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
 var errActorForked = errors.New("native Actor identity changed")
@@ -32,7 +32,7 @@ type childManagers struct {
 	languages   *language.Manager
 	ssh         *sshserver.Manager
 	commands    *commands.Manager
-	files       *containerfiles.Manager
+	files       *workspacefiles.ContainerManager
 }
 
 type childRuntime struct {
@@ -131,7 +131,11 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string,
 		assignment:  assignment,
 		preparation: opts.preparation,
 		httpClient: &http.Client{
-			Transport: &http.Transport{ResponseHeaderTimeout: 120 * time.Second},
+			Transport: &http.Transport{
+				ResponseHeaderTimeout: 120 * time.Second,
+				MaxIdleConns:          128,
+				MaxIdleConnsPerHost:   64,
+			},
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -204,7 +208,9 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string,
 			}
 		}
 	}
+	quickDisconnects := 0
 	for {
+		attemptStarted := time.Now()
 		_, _, mgrs := runtime.snapshot()
 		if mgrs.languages != nil {
 			mgrs.languages.Reconnect()
@@ -239,12 +245,27 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string,
 				detach()
 			}
 		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case err := <-procs.Fatal():
-			return err
-		case <-time.After(50 * time.Millisecond):
+		if time.Since(attemptStarted) < 100*time.Millisecond {
+			quickDisconnects++
+		} else {
+			quickDisconnects = 0
+		}
+		if quickDisconnects > 1 {
+			select {
+			case <-ctx.Done():
+				return nil
+			case err := <-procs.Fatal():
+				return err
+			case <-time.After(50 * time.Millisecond):
+			}
+		} else {
+			select {
+			case <-ctx.Done():
+				return nil
+			case err := <-procs.Fatal():
+				return err
+			default:
+			}
 		}
 		for {
 			if opts.readActorUID != nil && opts.onFork != nil {
@@ -285,8 +306,8 @@ func (runtime *childRuntime) watchTerminals(ctx context.Context) {
 	}
 }
 
-func initContainerFiles(ctx context.Context) (*containerfiles.Manager, chan struct{}, error) {
-	files, err := containerfiles.NewManager("/")
+func initContainerFiles(ctx context.Context) (*workspacefiles.ContainerManager, chan struct{}, error) {
+	files, err := workspacefiles.NewContainerManager("/")
 	if err != nil {
 		return nil, nil, errors.New("container file access could not initialize")
 	}

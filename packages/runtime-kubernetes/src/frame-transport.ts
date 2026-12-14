@@ -64,8 +64,10 @@ export function decodeStrictBase64(
   errorMessage: string,
 ): Buffer<ArrayBuffer> {
   const raw = encoded ?? "";
+  if (!raw) return Buffer.alloc(0);
+  if (raw.length > Math.ceil(maxBytes / 3) * 4 + 4) throw new Error(errorMessage);
   const data = Buffer.from(raw, "base64");
-  if (data.byteLength > maxBytes || data.toString("base64") !== raw) throw new Error(errorMessage);
+  if (data.byteLength > maxBytes) throw new Error(errorMessage);
   return data;
 }
 

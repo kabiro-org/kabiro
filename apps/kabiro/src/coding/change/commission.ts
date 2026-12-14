@@ -20,7 +20,6 @@ import {
 } from "./requirement-approval";
 
 type Database = ReturnType<typeof createDatabase>;
-type TransactionDB = ReturnType<typeof drizzleTransaction>;
 
 export type ForgeCommissionConfig = {
   forge: ReturnType<typeof createForgejoClient>;
@@ -50,90 +49,10 @@ function validateForgeRepository(
   return repository;
 }
 
-async function loadApprovedProjectInputIn(db: TransactionDB, ticketID: string) {
-  const latestRevision = db
-    .select({ id: ticketRevision.id })
-    .from(ticketRevision)
-    .where(and(eq(ticketRevision.ticketId, ticketTable.id), eq(ticketRevision.kind, "requirement")))
-    .orderBy(desc(ticketRevision.ordinal))
-    .limit(1);
-  const [input] = await db
-    .select({
-      repositoryURL: project.repositoryUrl,
-      defaultBranch: project.defaultBranch,
-      approvedRequirementRevisionID: ticketTable.approvedRequirementRevisionId,
-    })
-    .from(project)
-    .innerJoin(ticketTable, eq(ticketTable.projectId, project.id))
-    .where(
-      and(
-        eq(ticketTable.id, ticketID),
-        isNotNull(ticketTable.approvedRequirementRevisionId),
-        eq(ticketTable.approvedRequirementRevisionId, latestRevision),
-      ),
-    );
-  if (!input?.approvedRequirementRevisionID)
-    throw new CommandError("conflict", "Ticket requires an approved Requirement Revision");
-  return { ...input, approvedRequirementRevisionID: input.approvedRequirementRevisionID };
-}
-
-function verifyBaseScope(baseHeadSha: string, implementation: ImplementationAdmission) {
-  if (implementation.expectedBaseSHA && baseHeadSha !== implementation.expectedBaseSHA)
-    throw new CommandError(
-      "conflict",
-      "The default branch changed after monitoring diagnosis. Review the incident against the current source.",
-    );
-}
-
-async function createCommissionedChangeIn(
-  db: TransactionDB,
-  params: {
-    projectID: string;
-    ticketID: string;
-    userID: string;
-    approvedRequirementRevisionID: string;
-    baseHeadSha: string;
-  },
-) {
-  const identity = changeIdentity(params.ticketID, params.approvedRequirementRevisionID);
-  await db.insert(changeTable).values({
-    id: identity.changeID,
-    projectId: params.projectID,
-    ticketId: params.ticketID,
-    approvedRequirementRevisionId: params.approvedRequirementRevisionID,
-    branchName: identity.branchName,
-    baseSha: params.baseHeadSha,
-    state: "starting",
-    createdBy: params.userID,
-  });
-  await db
-    .update(ticketTable)
-    .set({
-      state: "in-progress",
-      version: query`${ticketTable.version} + 1`,
-      updatedAt: query`now()`,
-    })
-    .where(
-      and(
-        eq(ticketTable.id, params.ticketID),
-        inArray(ticketTable.state, ["inbox", "backlog", "ready"]),
-      ),
-    );
-  await notifyInvalidation(db, [
-    ...changeInvalidationEvents({
-      projectId: params.projectID,
-      changeId: identity.changeID,
-      ticketId: params.ticketID,
-    }),
-    ...ticketInvalidationEvents({
-      projectId: params.projectID,
-      ticketId: params.ticketID,
-      planning: true,
-      conversation: true,
-    }),
-  ]);
-  return identity.changeID;
-}
+export type CommissionedChange = {
+  changeID: string;
+  defaultBranch?: { name: string; headSha: string };
+};
 
 export async function commissionChangeIn(
   database: Database,
@@ -141,33 +60,83 @@ export async function commissionChangeIn(
   userID: string,
   implementation: ImplementationAdmission,
   forgeConfig: ForgeCommissionConfig,
-): Promise<string> {
+): Promise<CommissionedChange> {
   if (!implementation)
     throw new CommandError(
       "invalid",
       "Use Implement with an exact saved Requirement Revision and command identity.",
     );
+
+  // Resolve Forge default branch outside the Ticket row lock so external HTTP never blocks Postgres.
+  const [meta] = await database.db
+    .select({
+      projectID: ticketTable.projectId,
+      state: ticketTable.state,
+      trashed: query<boolean>`${isNotNull(ticketTable.trashedAt)} OR ${isNotNull(ticketTable.convertedToEpicId)}`,
+      repositoryURL: project.repositoryUrl,
+      defaultBranch: project.defaultBranch,
+    })
+    .from(ticketTable)
+    .innerJoin(project, eq(project.id, ticketTable.projectId))
+    .where(eq(ticketTable.id, ticketID));
+  if (!meta) throw new CommandError("not-found", "Ticket not found");
+  await projectAuthorityIn(database.db, userID, meta.projectID);
+  if (meta.trashed || meta.state === "cancelled" || meta.state === "done")
+    throw new CommandError("conflict", "Completed or trashed Tickets cannot start implementation");
+
+  const [activeChange] = await database.db
+    .select({ id: changeTable.id })
+    .from(changeTable)
+    .where(
+      and(
+        eq(changeTable.ticketId, ticketID),
+        inArray(changeTable.state, ["starting", "active", "cancelling"]),
+      ),
+    )
+    .limit(1);
+
+  let defaultBranch: { name: string; headSha: string } | undefined;
+  if (!activeChange) {
+    await requireDeliveredPrerequisites(database.client, meta.projectID, ticketID);
+    const repository = validateForgeRepository(
+      meta.repositoryURL,
+      forgeConfig.forgeOrigins,
+      forgeConfig.forgeOwner,
+    );
+    const resolved = await forgeConfig.forge.getDefaultBranch(repository);
+    if (resolved.name !== meta.defaultBranch)
+      throw new Error("Project default branch does not match Forge");
+    if (implementation.expectedBaseSHA && resolved.headSha !== implementation.expectedBaseSHA)
+      throw new CommandError(
+        "conflict",
+        "The default branch changed after monitoring diagnosis. Review the incident against the current source.",
+      );
+    defaultBranch = resolved;
+  }
+
   return database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    const [ticket] = await db
+    const [locked] = await db
       .select({
         projectID: ticketTable.projectId,
         state: ticketTable.state,
-        trashed: query<boolean>`${isNotNull(ticketTable.trashedAt)}
-          OR ${isNotNull(ticketTable.convertedToEpicId)}`,
+        trashed: query<boolean>`${isNotNull(ticketTable.trashedAt)} OR ${isNotNull(ticketTable.convertedToEpicId)}`,
+        repositoryURL: project.repositoryUrl,
+        defaultBranch: project.defaultBranch,
       })
       .from(ticketTable)
+      .innerJoin(project, eq(project.id, ticketTable.projectId))
       .where(eq(ticketTable.id, ticketID))
-      .for("update");
-    if (!ticket) throw new CommandError("not-found", "Ticket not found");
-    await projectAuthorityIn(sql, userID, ticket.projectID);
-    if (ticket.trashed || ticket.state === "cancelled" || ticket.state === "done")
+      .for("update", { of: ticketTable });
+    if (!locked) throw new CommandError("not-found", "Ticket not found");
+    if (locked.trashed || locked.state === "cancelled" || locked.state === "done")
       throw new CommandError(
         "conflict",
         "Completed or trashed Tickets cannot start implementation",
       );
-    await ensureImplementationApprovalIn(sql, ticketID, ticket.projectID, userID, implementation);
-    const existing = await db
+    await ensureImplementationApprovalIn(sql, ticketID, locked.projectID, userID, implementation);
+
+    const [existing] = await db
       .select({ id: changeTable.id })
       .from(changeTable)
       .where(
@@ -175,36 +144,84 @@ export async function commissionChangeIn(
           eq(changeTable.ticketId, ticketID),
           inArray(changeTable.state, ["starting", "active", "cancelling"]),
         ),
-      );
-    if (existing[0]) {
-      await admitChangeBuildIn(sql, existing[0].id, implementation);
-      return existing[0].id;
+      )
+      .limit(1);
+    if (existing) {
+      await admitChangeBuildIn(sql, existing.id, implementation);
+      return { changeID: existing.id, ...(defaultBranch ? { defaultBranch } : {}) };
     }
+
     await assertSpendingBudgetIn(database, sql, {
-      projectID: ticket.projectID,
+      projectID: locked.projectID,
       userID,
       purpose: "coding",
     });
-    const input = await loadApprovedProjectInputIn(db, ticketID);
-    const repository = validateForgeRepository(
-      input.repositoryURL,
-      forgeConfig.forgeOrigins,
-      forgeConfig.forgeOwner,
-    );
-    await requireDeliveredPrerequisites(sql, ticket.projectID, ticketID);
-    // Resolve the current default only after waiting for the Ticket and checking delivered prerequisites.
-    const base = await forgeConfig.forge.getDefaultBranch(repository);
-    if (base.name !== input.defaultBranch)
-      throw new Error("Project default branch does not match Forge");
-    verifyBaseScope(base.headSha, implementation);
-    const changeID = await createCommissionedChangeIn(db, {
-      projectID: ticket.projectID,
-      ticketID,
-      userID,
-      approvedRequirementRevisionID: input.approvedRequirementRevisionID,
-      baseHeadSha: base.headSha,
+    const latestRevision = db
+      .select({ id: ticketRevision.id })
+      .from(ticketRevision)
+      .where(
+        and(eq(ticketRevision.ticketId, ticketTable.id), eq(ticketRevision.kind, "requirement")),
+      )
+      .orderBy(desc(ticketRevision.ordinal))
+      .limit(1);
+    const [approved] = await db
+      .select({ revisionID: ticketTable.approvedRequirementRevisionId })
+      .from(ticketTable)
+      .where(
+        and(
+          eq(ticketTable.id, ticketID),
+          isNotNull(ticketTable.approvedRequirementRevisionId),
+          eq(ticketTable.approvedRequirementRevisionId, latestRevision),
+        ),
+      );
+    if (!approved?.revisionID)
+      throw new CommandError("conflict", "Ticket requires an approved Requirement Revision");
+    await requireDeliveredPrerequisites(sql, locked.projectID, ticketID);
+    if (
+      !defaultBranch ||
+      locked.repositoryURL !== meta.repositoryURL ||
+      locked.defaultBranch !== meta.defaultBranch
+    )
+      throw new CommandError("conflict", "Project repository changed during Change commissioning");
+
+    const identity = changeIdentity(ticketID, approved.revisionID);
+    await db.insert(changeTable).values({
+      id: identity.changeID,
+      projectId: locked.projectID,
+      ticketId: ticketID,
+      approvedRequirementRevisionId: approved.revisionID,
+      branchName: identity.branchName,
+      baseSha: defaultBranch.headSha,
+      state: "starting",
+      createdBy: userID,
     });
-    await admitChangeBuildIn(sql, changeID, implementation);
-    return changeID;
+    await db
+      .update(ticketTable)
+      .set({
+        state: "in-progress",
+        version: query`${ticketTable.version} + 1`,
+        updatedAt: query`now()`,
+      })
+      .where(
+        and(
+          eq(ticketTable.id, ticketID),
+          inArray(ticketTable.state, ["inbox", "backlog", "ready"]),
+        ),
+      );
+    await notifyInvalidation(db, [
+      ...changeInvalidationEvents({
+        projectId: locked.projectID,
+        changeId: identity.changeID,
+        ticketId: ticketID,
+      }),
+      ...ticketInvalidationEvents({
+        projectId: locked.projectID,
+        ticketId: ticketID,
+        planning: true,
+        conversation: true,
+      }),
+    ]);
+    await admitChangeBuildIn(sql, identity.changeID, implementation);
+    return { changeID: identity.changeID, defaultBranch };
   });
 }

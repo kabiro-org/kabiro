@@ -30,6 +30,7 @@ export const UNAVAILABLE_RUNTIME_STATES = new Set([
   "resuming",
   "pause-uncertain",
 ]);
+const PAUSE_UNCONFIRMED = "Pause status could not be confirmed. Click Refresh or Retry Pause.";
 
 export function kabiroWorkspaceRuntimePath(workspaceID: string, href = window.location.href) {
   if (!UUID.test(workspaceID)) throw new Error("Workspace identity is invalid");
@@ -66,18 +67,12 @@ export const readyRuntime = (
     ? { workspaceID: value.workspaceID, attemptID: value.attemptID }
     : undefined;
 
-// Native restore failures can carry whole log excerpts and host paths. Keep a readable bound.
 function boundedFailure(failure: string, limit = 240) {
   const text = failure.replace(/\s+/g, " ").trim();
   if (text.length <= limit) return text;
   const cut = text.slice(0, limit);
   return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), limit - 40))}…`;
 }
-
-const runtimeSettled = (v: KabiroRuntimeState | undefined) =>
-  !v ||
-  !PREPARING.has(v.state) ||
-  ((v.state === "pausing" || v.state === "resuming") && Boolean(v.failure));
 
 export function runtimePreparationCopy(v: KabiroRuntimeState | undefined) {
   if (!v) return "Select a Workspace to use its environment.";
@@ -101,25 +96,22 @@ export function createReconnectTimer(options: {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let attempts = 0;
   const cancel = () => {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
   };
   return {
     get pending() {
       return timer !== undefined;
     },
     cancel,
-    reset() {
+    reset: () => {
       cancel();
       attempts = 0;
     },
     schedule(callback: () => void) {
       if (options.maxAttempts !== undefined && attempts >= options.maxAttempts) return null;
       cancel();
-      const delay = Math.min(options.baseMs * 2 ** Math.min(attempts, 10), options.maxMs);
-      attempts += 1;
+      const delay = Math.min(options.baseMs * 2 ** Math.min(attempts++, 10), options.maxMs);
       timer = setTimeout(() => {
         timer = undefined;
         callback();
@@ -129,13 +121,9 @@ export function createReconnectTimer(options: {
   };
 }
 
-const POLL_INITIAL_MS = 1_000;
-const POLL_MAX_MS = 5_000;
-const POLL_DEADLINE_MS = 300_000;
-const PAUSE_UNCONFIRMED = "Pause status could not be confirmed. Click Refresh or Retry Pause.";
-
 export class KabiroRuntimeContext {
   readonly #listeners = new Set<(state: KabiroRuntimeState | undefined) => void>();
+  readonly #prepareTimer: ReturnType<typeof createReconnectTimer>;
   #value: KabiroRuntimeState | undefined;
   #selection = 0;
   #cancel: AbortController | undefined;
@@ -143,7 +131,6 @@ export class KabiroRuntimeContext {
   #writable = false;
   #lastActivity = -Infinity;
   #preparationFailure: string | undefined;
-  #wakeWait: (() => void) | undefined;
 
   constructor(
     private readonly href: () => string = () => window.location.href,
@@ -151,7 +138,21 @@ export class KabiroRuntimeContext {
       input: RequestInfo | URL,
       init?: RequestInit,
     ) => Promise<Response> = (...a) => fetch(...a),
-  ) {}
+    prepareTimerOptions: {
+      baseMs: number;
+      maxMs: number;
+      maxAttempts?: number;
+    } = { baseMs: 1_000, maxMs: 5_000, maxAttempts: 40 },
+  ) {
+    this.#prepareTimer = createReconnectTimer(prepareTimerOptions);
+  }
+
+  dispose() {
+    this.#prepareTimer.reset();
+    this.#cancel?.abort();
+    this.#cancel = undefined;
+    this.#listeners.clear();
+  }
 
   get value() {
     return this.#value;
@@ -163,15 +164,14 @@ export class KabiroRuntimeContext {
   }
   select(workspaceID: string) {
     const same = workspaceID === this.#value?.workspaceID;
-    this.#cancel?.abort();
-    this.#cancel = new AbortController();
+    const signal = this.#resetCancel();
     const selection = ++this.#selection;
     this.#writable = false;
     this.#lastActivity = -Infinity;
     this.#preparationFailure = undefined;
     if (!same || !this.#value || this.#value.state === "loading")
       this.#set({ workspaceID, attemptID: null, state: "loading", failure: null });
-    void this.#read(workspaceID, selection, this.#cancel.signal);
+    void this.#fetch(workspaceID, selection, signal);
   }
   refresh(rt: KabiroRuntimeReference) {
     if (this.#value?.workspaceID === rt.workspaceID && this.#value.attemptID === rt.attemptID)
@@ -193,27 +193,18 @@ export class KabiroRuntimeContext {
     try {
       const res = await this.fetcher(
         `${kabiroWorkspaceRuntimePath(cur.workspaceID, this.href())}/activity`,
-        {
-          method: "POST",
-          credentials: "same-origin",
-          signal: this.#cancel?.signal ?? null,
-        },
+        { method: "POST", credentials: "same-origin", signal: this.#cancel?.signal ?? null },
       );
       if (res.status === 409 && this.#value?.workspaceID === cur.workspaceID) await this.observe();
     } catch {}
   }
   async observe() {
-    if (this.#wakeWait) return this.#wakeWait();
     const cur = this.#value;
     const signal = this.#cancel?.signal;
-    if (!cur || !signal || signal.aborted || this.#observing || !runtimeSettled(cur)) return;
-    const selection = this.#selection;
+    if (!cur || !signal || signal.aborted || this.#observing) return;
     this.#observing = true;
     try {
-      await this.#request(cur.workspaceID, selection, signal);
-      if (!runtimeSettled(this.#value)) await this.#read(cur.workspaceID, selection, signal);
-    } catch (cause) {
-      this.#fail(cur.workspaceID, selection, signal, cause);
+      await this.#fetch(cur.workspaceID, this.#selection, signal);
     } finally {
       this.#observing = false;
     }
@@ -227,15 +218,11 @@ export class KabiroRuntimeContext {
     )
       return;
     const selection = this.#selection;
+    const signal = this.#resetCancel();
     this.#preparationFailure = undefined;
-    this.#cancel?.abort();
-    this.#cancel = new AbortController();
-    const { signal } = this.#cancel;
     this.#set({ ...cur, state: cur.state === "paused" ? "resuming" : "starting", failure: null });
     try {
       await this.#request(cur.workspaceID, selection, signal, true);
-      if (!signal.aborted && !runtimeSettled(this.#value))
-        await this.#read(cur.workspaceID, selection, signal);
     } catch (cause) {
       if (!signal.aborted && selection === this.#selection)
         this.#preparationFailure =
@@ -248,19 +235,13 @@ export class KabiroRuntimeContext {
     if (!cur?.attemptID || !this.#writable || !["ready", "pause-uncertain"].includes(cur.state))
       return;
     const selection = this.#selection;
-    this.#cancel?.abort();
-    this.#cancel = new AbortController();
-    const { signal } = this.#cancel;
+    const signal = this.#resetCancel();
     this.#preparationFailure = undefined;
     this.#set({ ...cur, state: "pausing", failure: null });
     try {
       const res = await this.fetcher(
         `${kabiroWorkspaceRuntimePath(cur.workspaceID, this.href())}/pause`,
-        {
-          method: "POST",
-          credentials: "same-origin",
-          signal,
-        },
+        { method: "POST", credentials: "same-origin", signal },
       );
       const result: unknown = await res.json().catch(() => null);
       if (
@@ -273,47 +254,38 @@ export class KabiroRuntimeContext {
       )
         throw new Error(PAUSE_UNCONFIRMED);
       if (!signal.aborted && selection === this.#selection)
-        await this.#read(cur.workspaceID, selection, signal);
+        await this.#fetch(cur.workspaceID, selection, signal);
     } catch {
       if (!signal.aborted && selection === this.#selection)
         this.#set({ ...cur, state: "pause-uncertain", failure: PAUSE_UNCONFIRMED });
     }
   }
-  async #read(workspaceID: string, selection: number, signal: AbortSignal) {
+  #resetCancel() {
+    this.#prepareTimer.reset();
+    this.#cancel?.abort();
+    this.#cancel = new AbortController();
+    return this.#cancel.signal;
+  }
+  #syncStandaloneRefresh(state: KabiroRuntimeState, selection: number, signal: AbortSignal) {
+    if (
+      typeof window !== "undefined" &&
+      window.parent === window &&
+      PREPARING.has(state.state) &&
+      !state.failure
+    ) {
+      this.#prepareTimer.schedule(() => {
+        if (!signal.aborted && selection === this.#selection) void this.observe();
+      });
+    } else {
+      this.#prepareTimer.reset();
+    }
+  }
+  async #fetch(workspaceID: string, selection: number, signal: AbortSignal) {
     try {
-      const deadline = Date.now() + POLL_DEADLINE_MS;
-      for (
-        let delay = POLL_INITIAL_MS;
-        !signal.aborted && selection === this.#selection;
-        delay = Math.min(delay * 2, POLL_MAX_MS)
-      ) {
-        await this.#request(workspaceID, selection, signal);
-        if (runtimeSettled(this.#value)) return;
-        if (Date.now() > deadline)
-          throw new Error(
-            "Compute status is not yet confirmed. Reopen this Workspace to check its progress.",
-          );
-        await this.#wait(delay, signal);
-      }
+      await this.#request(workspaceID, selection, signal);
     } catch (cause) {
       this.#fail(workspaceID, selection, signal, cause);
     }
-  }
-  #wait(ms: number, signal: AbortSignal) {
-    return new Promise<void>((resolve, reject) => {
-      if (signal.aborted) return reject(signal.reason);
-      const finish = (cb: () => void) => {
-        clearTimeout(timer);
-        signal.removeEventListener("abort", onAbort);
-        if (this.#wakeWait === onWake) this.#wakeWait = undefined;
-        cb();
-      };
-      const onAbort = () => finish(() => reject(signal.reason));
-      const onWake = () => finish(resolve);
-      const timer = setTimeout(onWake, ms);
-      this.#wakeWait = onWake;
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
   }
   async #request(workspaceID: string, selection: number, signal: AbortSignal, prepare = false) {
     const res = await this.fetcher(
@@ -347,14 +319,16 @@ export class KabiroRuntimeContext {
       !observed.failure &&
       ["stopped", "paused", "create-intended", "starting", "resuming"].includes(observed.state);
     if (!keepFailure) this.#preparationFailure = undefined;
-    this.#set(
+    const next =
       keepFailure && this.#preparationFailure
         ? { ...observed, state: "failed", failure: this.#preparationFailure }
-        : observed,
-    );
+        : observed;
+    this.#set(next);
+    this.#syncStandaloneRefresh(next, selection, signal);
   }
   #fail(workspaceID: string, selection: number, signal: AbortSignal, cause: unknown) {
     if (signal.aborted || selection !== this.#selection) return;
+    this.#prepareTimer.reset();
     this.#set(
       this.#value?.state === "pause-uncertain"
         ? {

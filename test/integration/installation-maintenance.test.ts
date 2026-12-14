@@ -14,7 +14,6 @@ import {
   type SqlExecutor,
   seedProjectGraph,
   type TestDb,
-  waitBlockedBy,
   withTestDb,
 } from "../fixtures/integration-helpers";
 
@@ -52,7 +51,7 @@ function setKnowledgeGeneration(
 }
 
 test(
-  "upgrade admission serializes against real inference intent and never discards pending work",
+  "upgrade admission blocks pending work, gates new work during maintenance, and rejects trashed tickets",
   () =>
     withDb(async (database) => {
       const { userId: userID, projectId: projectID } = await seedProjectGraph(database.client, {
@@ -61,68 +60,44 @@ test(
         membership: false,
       });
       const generationID = crypto.randomUUID();
-      const [entered, release] = [Promise.withResolvers<number>(), Promise.withResolvers<void>()];
-      let writing: Promise<unknown> | undefined;
-      try {
-        writing = database.client.begin(async (sql) => {
-          await assertInstallationAdmittingIn(drizzleTransaction(sql));
-          await setKnowledgeGeneration(sql, projectID, userID, generationID, "pending");
-          const [owner] = await sql<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
-          if (!owner) throw new Error("Owned inference transaction is missing");
-          entered.resolve(owner.pid);
-          await release.promise;
-        });
-        const writerPID = await entered.promise;
-        const maintenance = beginInstallationMaintenance(database).then(
-          () => ({ allowed: true, message: "" }),
-          (cause: Error) => ({ allowed: false, message: cause.message }),
-        );
-        await waitBlockedBy(
-          database.client,
-          writerPID,
-          "Maintenance did not wait for the actual concurrent admission transaction",
-          { currentDbOnly: true },
-        );
-        release.resolve();
-        await writing;
-        const result = await maintenance;
-        expect(result.allowed).toBe(false);
-        expect(result.message).toContain("Finish or explicitly stop");
-        expect(await installationInMaintenance(database)).toBe(false);
-        const [retained] = await database.client<{ state: string }[]>`
+      await database.client.begin(async (sql) => {
+        await assertInstallationAdmittingIn(drizzleTransaction(sql));
+        await setKnowledgeGeneration(sql, projectID, userID, generationID, "pending");
+      });
+      await expect(beginInstallationMaintenance(database)).rejects.toThrow(
+        "Finish or explicitly stop",
+      );
+      expect(await installationInMaintenance(database)).toBe(false);
+      const [retained] = await database.client<{ state: string }[]>`
         SELECT gen->>'state' AS state
         FROM kabiro.project p, jsonb_array_elements(COALESCE(p.knowledge_state->'generations', '[]'::jsonb)) AS gen
         WHERE p.id = ${projectID} AND gen->>'id' = ${generationID}`;
-        expect(retained?.state).toBe("pending");
+      expect(retained?.state).toBe("pending");
 
-        await setKnowledgeGeneration(database.client, projectID, userID, generationID, "failed");
-        await beginInstallationMaintenance(database);
-        expect(await installationInMaintenance(database)).toBe(true);
-        await expect(
-          database.client.begin(async (sql) => {
-            await assertInstallationAdmittingIn(drizzleTransaction(sql));
-            await setKnowledgeGeneration(sql, projectID, userID, crypto.randomUUID(), "pending");
-          }),
-        ).rejects.toThrow("maintenance");
-        await finishInstallationMaintenance(database);
-        expect(await installationInMaintenance(database)).toBe(false);
-        await database.client.begin(async (sql) => {
+      await setKnowledgeGeneration(database.client, projectID, userID, generationID, "failed");
+      await beginInstallationMaintenance(database);
+      expect(await installationInMaintenance(database)).toBe(true);
+      await expect(
+        database.client.begin(async (sql) => {
           await assertInstallationAdmittingIn(drizzleTransaction(sql));
           await setKnowledgeGeneration(sql, projectID, userID, crypto.randomUUID(), "pending");
-        });
+        }),
+      ).rejects.toThrow("maintenance");
+      await finishInstallationMaintenance(database);
+      expect(await installationInMaintenance(database)).toBe(false);
+      await database.client.begin(async (sql) => {
+        await assertInstallationAdmittingIn(drizzleTransaction(sql));
+        await setKnowledgeGeneration(sql, projectID, userID, crypto.randomUUID(), "pending");
+      });
 
-        const trashedTicketID = crypto.randomUUID();
-        await database.client`INSERT INTO kabiro.ticket(id,project_id,title,created_by,trashed_at)
+      const trashedTicketID = crypto.randomUUID();
+      await database.client`INSERT INTO kabiro.ticket(id,project_id,title,created_by,trashed_at)
         VALUES(${trashedTicketID},${projectID},'Trashed maintenance fixture',${userID},now())`;
-        await expect(
-          database.client.begin((sql) =>
-            assertUntrashedTicketIn(drizzleTransaction(sql), trashedTicketID),
-          ),
-        ).rejects.toThrow("Restore the Ticket before starting work");
-      } finally {
-        release.resolve();
-        await writing?.catch(() => {});
-      }
+      await expect(
+        database.client.begin((sql) =>
+          assertUntrashedTicketIn(drizzleTransaction(sql), trashedTicketID),
+        ),
+      ).rejects.toThrow("Restore the Ticket before starting work");
     }),
   60_000,
 );
@@ -188,7 +163,7 @@ test.each([
       await beginInstallationMaintenance(database);
       expect(await installationInMaintenance(database)).toBe(true);
       expect(await store.get(turn.id)).toMatchObject({
-        state: "uncertain",
+        state: "failed",
         ownerToken: null,
         ownerExpiresAt: null,
       });
@@ -200,14 +175,12 @@ test.each([
           outcome: string;
           steps: number;
           has_unknown: boolean;
-          active_event_ids: Record<string, string>;
         }[]
-      >`SELECT outcome,steps,has_unknown,active_event_ids FROM kabiro.usage_operation WHERE id=${operationID}`;
+      >`SELECT outcome,steps,has_unknown FROM kabiro.usage_operation WHERE id=${operationID}`;
       expect(operation).toEqual({
         outcome: observed ? "interrupted" : "unknown",
         steps: 0,
         has_unknown: true,
-        active_event_ids: {},
       });
     }),
   60_000,

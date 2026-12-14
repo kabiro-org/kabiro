@@ -474,9 +474,9 @@ export function classifyExecutionFailure(cause: unknown, abortReason: unknown) {
     };
   }
   return {
-    status: "uncertain" as const,
+    status: "failed" as const,
     summary:
-      "The provider outcome could not be established. The same command will not be submitted again.",
+      "The provider request did not complete. Your input is saved; send a new message to try again.",
     errorToThrow: cause,
   };
 }

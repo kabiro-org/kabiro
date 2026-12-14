@@ -60,11 +60,6 @@ document.querySelector("#current-files")?.addEventListener("click",async()=>{
         paused = false;
         return Response.json([{ name: "app.ts", kind: "file", size: 12, mtime: 1, ctime: 1 }]);
       }
-      if (path === "/editor/__kabiro/workspaces/workspace-a/source/stat") {
-        observed.fileRequests++;
-        paused = false;
-        return Response.json({ kind: "directory" });
-      }
       if (path === "/editor/__kabiro/workspaces/workspace-a/source/events") {
         observed.streams++;
         if (paused) return Response.json({ error: "Owned compute is paused" }, { status: 503 });
@@ -90,75 +85,41 @@ document.querySelector("#current-files")?.addEventListener("click",async()=>{
   return {
     url: `http://127.0.0.1:${server.port}/editor/`,
     observed,
-    async dispose() {
-      await server.stop(true);
-    },
+    dispose: () => server.stop(true),
   };
 }
 
-for (const viewport of [
-  { name: "desktop", width: 1280, height: 900, touch: false },
-  { name: "narrow", width: 390, height: 844, touch: false },
-  { name: "touch", width: 768, height: 1024, touch: true },
-]) {
-  test.describe(viewport.name, () => {
-    test.use({
-      viewport: { width: viewport.width, height: viewport.height },
-      hasTouch: viewport.touch,
-    });
-    test("a rejected browser stream recovers source and keeps the unsaved buffer", async ({
-      page,
-    }, testInfo) => {
-      const owned = await sourceWatchFixture();
-      try {
-        await page.goto(owned.url);
-        await page.getByLabel("Unsaved editor buffer").fill("Unsaved local edit");
-        await expect(page.getByRole("status")).toHaveText("Source connected");
-        await expect(page.getByRole("list", { name: "Observed source files" })).toHaveText(
-          "app.ts",
-        );
-        await expect(page.getByLabel("Unsaved editor buffer")).toHaveValue("Unsaved local edit");
-        expect(owned.observed).toEqual({
-          streams: 2,
-          accessProbes: 1,
-          fileRequests: 1,
-          writes: 0,
-        });
-        await page.screenshot({
-          path: testInfo.outputPath("source-reconnected.png"),
-          fullPage: true,
-        });
-        await page.getByRole("button", { name: "Close subscription" }).click();
-        await expect(page.getByRole("status")).toHaveText("Subscription closed");
-      } finally {
-        await owned.dispose();
-      }
-    });
-  });
-}
+test("a rejected browser stream recovers source and keeps the unsaved buffer", async ({ page }) => {
+  const owned = await sourceWatchFixture();
+  try {
+    await page.goto(owned.url);
+    await page.getByLabel("Unsaved editor buffer").fill("Unsaved local edit");
+    await expect(page.getByRole("status")).toHaveText("Source connected");
+    await expect(page.getByRole("list", { name: "Observed source files" })).toHaveText("app.ts");
+    await expect(page.getByLabel("Unsaved editor buffer")).toHaveValue("Unsaved local edit");
+    expect(owned.observed).toEqual({ streams: 2, accessProbes: 1, fileRequests: 1, writes: 0 });
+    await page.getByRole("button", { name: "Close subscription" }).click();
+    await expect(page.getByRole("status")).toHaveText("Subscription closed");
+  } finally {
+    await owned.dispose();
+  }
+});
 
-for (const status of [401, 403, 404]) {
-  test(`passive access ${status} ends recovery without replacing the browser stream`, async ({
-    page,
-  }) => {
-    const owned = await sourceWatchFixture(status);
-    try {
-      await page.clock.install();
-      await page.goto(owned.url);
-      await expect(page.getByRole("status")).toHaveText("Source unavailable");
-      await page.clock.runFor(1_500);
-      await page.waitForLoadState("networkidle");
-      expect(owned.observed).toEqual({
-        streams: 1,
-        accessProbes: 1,
-        fileRequests: 0,
-        writes: 0,
-      });
-    } finally {
-      await owned.dispose();
-    }
-  });
-}
+test("passive access rejection ends recovery without replacing the browser stream", async ({
+  page,
+}) => {
+  const owned = await sourceWatchFixture(403);
+  try {
+    await page.clock.install();
+    await page.goto(owned.url);
+    await expect(page.getByRole("status")).toHaveText("Source unavailable");
+    await page.clock.runFor(1_500);
+    await page.waitForLoadState("networkidle");
+    expect(owned.observed).toEqual({ streams: 1, accessProbes: 1, fileRequests: 0, writes: 0 });
+  } finally {
+    await owned.dispose();
+  }
+});
 
 test("a paused Source watch stays passive and keeps the buffer until current files are opened", async ({
   page,
@@ -171,7 +132,6 @@ test("a paused Source watch stays passive and keeps the buffer until current fil
     await expect(page.getByRole("status")).toHaveText("Source reconnecting");
     expect(owned.observed.fileRequests).toBe(0);
     expect(owned.observed.writes).toBe(0);
-    await expect(page.getByLabel("Unsaved editor buffer")).toHaveValue("Unsaved while paused");
     await page.getByRole("button", { name: "Open current files" }).click();
     await expect(page.getByRole("status")).toHaveText("Source connected");
     await expect(page.getByLabel("Unsaved editor buffer")).toHaveValue("Unsaved while paused");

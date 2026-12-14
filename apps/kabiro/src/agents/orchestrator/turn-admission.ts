@@ -42,7 +42,9 @@ export type WorkerCoordinator = {
 export type ProjectKnowledgeTools = Pick<
   ReturnType<typeof createKnowledgeController>,
   "codePaths" | "code"
->;
+> & {
+  headCommit?: (projectID: string, userID: string) => Promise<string>;
+};
 export type RetainedMessagesReader = (
   conversationID: string,
   contextID?: string,
@@ -372,7 +374,6 @@ async function admitProjectTurnInTransaction(
   tx: DatabaseTransaction,
 ) {
   const { turns, modelSettings, modelConnections, skills } = deps;
-  await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-command:${request.commandId}`}, 0))`;
   const replayed = await replayAdmittedCommandIn(tx, turns, request.commandId, request.createdBy, {
     authorizeBeforeMatch: true,
     matches: (prev) => prev.command.kind === request.kind && prev.authority.mode !== "build",

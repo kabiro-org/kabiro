@@ -254,17 +254,28 @@ export async function shipWorkspaceToReview(
       ...payload,
     });
   const { branch, needsCreate } = resolveShipBranch(status.branch);
-  if (needsCreate) await mutateGit("branch-create", { targetBranch: branch, ...headOpt });
+  if (needsCreate)
+    await mutateGit("branch-create", { targetBranch: branch, skipEnrich: true, ...headOpt });
+  let committedStatus: { head?: string } | undefined;
   if (status.files.length > 0) {
-    await mutateGit("stage", { ...headOpt });
-    await mutateGit("commit", { message: title, ...headOpt });
+    await mutateGit("stage", { skipEnrich: true, ...headOpt });
+    committedStatus = (await mutateGit("commit", {
+      message: title,
+      skipEnrich: true,
+      ...headOpt,
+    })) as { head?: string } | undefined;
   }
-  const postCommitStatus =
+  const postCommitHead =
     status.files.length > 0
-      ? ((await readPersonalGitStatus(git, params.workspaceID, params.userID)) ?? status)
-      : status;
-  const commitSha = postCommitStatus.head || status.head || "0".repeat(40);
-  await mutateGit("push", postCommitStatus.head ? { expectedHead: postCommitStatus.head } : {});
+      ? committedStatus?.head ||
+        (await readPersonalGitStatus(git, params.workspaceID, params.userID))?.head ||
+        status.head
+      : status.head;
+  const commitSha = postCommitHead || "0".repeat(40);
+  await mutateGit("push", {
+    skipEnrich: true,
+    ...(postCommitHead ? { expectedHead: postCommitHead } : {}),
+  });
   const baseSha = await resolveShipBaseSha(database, {
     workspaceID: params.workspaceID,
     projectID: params.projectID,

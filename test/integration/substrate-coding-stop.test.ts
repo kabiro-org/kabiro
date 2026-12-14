@@ -33,7 +33,7 @@ async function seedRunningActor(f: Fixture, actor: NativeActor, sessionID?: stri
   };
   await f.database.client.begin(async (sql) => {
     await sql`UPDATE kabiro.runtime_attempt
-      SET state='create-intended',atespace=${f.atespace},actor_uid=${actor.metadata.uid},
+      SET state='starting',atespace=${f.atespace},actor_uid=${actor.metadata.uid},
         observation=${JSON.stringify(observation)}::jsonb,
         meta=jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${actor.metadata.name}::text,'bindingIntent',${JSON.stringify(bound)}::jsonb)
       WHERE id=${f.attemptID}`;
@@ -56,7 +56,7 @@ test(
         let nativeCalls = 0;
         await sql.begin(async (tx) => {
           await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_uid,meta,provision_intent)
-          VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'create-intended',${f.userID},${f.atespace},${actorUID},
+          VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'starting',${f.userID},${f.atespace},${actorUID},
             jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${f.attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${JSON.stringify({ ...f.config, actorSelector: substrateActorSelector("owned-native-secret", f.attemptID) })}::jsonb),
             ${JSON.stringify({ configuration: { connection: f.config.connection } })}::jsonb)`;
           await tx`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${f.attemptID}`;
@@ -91,7 +91,7 @@ test(
   60_000,
 );
 
-test.each(["idle", "working", "uncertain-turn"] as const)(
+test.each(["idle", "working", "active-turn"] as const)(
   "Workspace Pause suspends idle Actor cleanly and refuses active Coding: %s",
   (coding) =>
     withOwnedResource(
@@ -139,7 +139,7 @@ test.each(["idle", "working", "uncertain-turn"] as const)(
           actor,
           coding === "working" ? "ses_owned_pause_guard" : undefined,
         );
-        if (coding === "uncertain-turn") {
+        if (coding === "active-turn") {
           const [approval] = await sql<
             { revision: string }[]
           >`SELECT approved_requirement_revision_id AS revision FROM kabiro.ticket WHERE id=${f.ticketID} AND approved_requirement_revision_id IS NOT NULL`;
@@ -161,7 +161,6 @@ test.each(["idle", "working", "uncertain-turn"] as const)(
             },
           );
           await sql`UPDATE kabiro.agent_turn SET state='dispatching',owner_token=${crypto.randomUUID()},owner_expires_at=now()+interval '1 minute' WHERE id=${turn.id}`;
-          await sql`UPDATE kabiro.agent_turn SET state='uncertain',owner_token=NULL,owner_expires_at=NULL WHERE id=${turn.id}`;
         }
         const lifecycle = createWorkspaceLifecycle(f.database, runtime);
         const command = { workspaceID: f.workspaceID, requestID: crypto.randomUUID() };

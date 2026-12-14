@@ -5,10 +5,10 @@ import { agentTurn, change, project, runtimeAttempt, ticket, ticketConversation 
 import { RuntimeParentOperationError, substrateRepositoryCloneURL } from "#domain/runtime";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { CommandError } from "../../shared/command-error";
+import { createAgentTurnStore } from "../turn-authority/api";
 import { earlierSubmissionUnchanged, noChangesToSubmit } from "./candidate";
 import { bounded, readableError } from "./native-errors";
 import { createAgentCommitTransport } from "./transport";
-import { createAgentTurnStore } from "./turn-store";
 
 type Database = ReturnType<typeof createDatabase>;
 

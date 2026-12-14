@@ -1,5 +1,5 @@
 import type { FormField, FormInfo, FormOption } from "@opencode/client";
-import { and, desc, eq, notInArray, sql as query } from "drizzle-orm";
+import { and, desc, eq, ne, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyInvalidation, notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
@@ -13,7 +13,6 @@ import { type StudioFocus, studioFocusInput } from "#domain/conversation";
 import type { createOpenCodeClient } from "../../agents/agent/api";
 import { codingReasoningIn, type createModelSettingsController } from "../../agents/models/api";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { readJsonBlob, storeJsonBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import type {
   PersonalCodingDirtyFile,
@@ -153,7 +152,7 @@ function mapFormField(field: FormField): PersonalCodingFormField | null {
   };
 }
 
-export function mapPendingForm(form: FormInfo): PersonalCodingPendingForm | null {
+function mapPendingForm(form: FormInfo): PersonalCodingPendingForm | null {
   const fields = form.fields
     .map(mapFormField)
     .filter((f): f is PersonalCodingFormField => f !== null);
@@ -306,10 +305,9 @@ function projectMessages(
     .slice(-50);
 }
 
-async function readCachedMessages(raw: unknown): Promise<PersonalCodingMessage[]> {
-  const value = await readJsonBlob(raw);
-  if (!Array.isArray(value)) return [];
-  return value
+function readCachedMessages(raw: unknown): PersonalCodingMessage[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
     .filter((item): item is PersonalCodingMessage => {
       const m = asRecord(item);
       return Boolean(
@@ -368,7 +366,7 @@ export async function resolvePersonalWorkspace(
       runtimeAttempt,
       and(
         eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
-        notInArray(runtimeAttempt.state, ["provisioning", "stopping", "stopped"]),
+        ne(runtimeAttempt.state, "stopped"),
       ),
     )
     .where(and(eq(developmentWorkspace.id, workspaceID), eq(developmentWorkspace.kind, "personal")))
@@ -602,12 +600,11 @@ export async function syncSessionMessages(
       (live.length > 0 || options.markIdle) &&
       (changed || options.markIdle)
     ) {
-      const storedMessages = await storeJsonBlob("workspace-coding-messages", nextCached);
       const [updated] = await database.db
         .update(workspaceCodingSession)
         .set({
           ...(options.markIdle ? { state: "idle", activePromptId: null } : {}),
-          cachedMessages: storedMessages as unknown as Array<Record<string, unknown>>,
+          cachedMessages: nextCached as unknown as Array<Record<string, unknown>>,
           ...(nextCheckpoint ? { lastCheckpointTree: nextCheckpoint } : {}),
           updatedAt: query`now()`,
         })
@@ -782,7 +779,6 @@ export async function upsertCodingSession(
     nextCached: PersonalCodingMessage[];
   },
 ) {
-  const storedMessages = await storeJsonBlob("workspace-coding-messages", params.nextCached);
   const fields = {
     runtimeAttemptId: params.attemptID,
     opencodeSessionId: params.sessionID,
@@ -794,7 +790,7 @@ export async function upsertCodingSession(
     modelConnection: params.modelConnection,
     lastError: null,
     lastCheckpointTree: params.promptID,
-    cachedMessages: storedMessages as unknown as Array<Record<string, unknown>>,
+    cachedMessages: params.nextCached as unknown as Array<Record<string, unknown>>,
   };
   if (params.existing)
     await database.db

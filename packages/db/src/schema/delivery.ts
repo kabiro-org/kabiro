@@ -150,6 +150,7 @@ export const change = kabiroSchema.table(
   },
   (table): PgTableExtraConfigValue[] => [
     index("change_project_created_idx").on(table.projectId, table.createdAt),
+    index("change_project_state_idx").on(table.projectId, table.state),
     index("change_ticket_id_idx").using("btree", table.ticketId.asc().nullsLast()),
     index("change_stop_pending_idx")
       .on(table.sessionRuntimeAttemptId)

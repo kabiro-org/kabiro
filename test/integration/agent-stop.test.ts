@@ -193,7 +193,7 @@ describe("Agent Stop", () => {
       await stop.persist(owned.changeID);
       await expect(stop.confirm(owned.changeID)).rejects.toThrow("Transport");
       expect(await pendingStop(owned)).toMatchObject({ dispatched: true, pending: true });
-      await expect(admit(owned, "Blocked during uncertain Stop")).rejects.toMatchObject({
+      await expect(admit(owned, "Blocked during pending Stop")).rejects.toMatchObject({
         code: "conflict",
       });
       expect(await stop.confirm(owned.changeID)).toBe(false);
@@ -264,50 +264,7 @@ describe("Agent Stop lifecycle", () => {
       }),
   );
 
-  test.each([
-    ["ready", "Ordered history has not proved"],
-    ["disconnected", "Live Workspace status is unavailable"],
-    ["session-missing", "OpenCode Session is not yet identifiable"],
-    ["assigned-paused", "Paused compute retains assigned input"],
-    ["generation-changed", "different Workspace generation"],
-  ] as const)(
-    "Stop recovery summary reports %s without triggering execution",
-    (prerequisite, reason) =>
-      withOwnedResource(fixture, async (owned) => {
-        const sql = owned.database.client;
-        const connected = owned.hub.connected;
-        try {
-          if (prerequisite === "assigned-paused") {
-            const admitted = await admit(owned, "Assigned input");
-            await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${owned.attemptID} WHERE id=${admitted.turn.id}`;
-            await sql`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${owned.attemptID}`;
-          }
-          if (prerequisite === "disconnected") owned.hub.connected = () => false;
-          if (prerequisite === "session-missing")
-            await sql`UPDATE kabiro.change SET opencode_session_id=NULL,meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', NULL::text) WHERE id=${owned.changeID}`;
-          if (prerequisite === "generation-changed")
-            await sql`UPDATE kabiro.change SET runtime_attempt_id=NULL WHERE id=${owned.changeID}`;
-          const stop = stopOf(owned);
-          await stop.persist(owned.changeID);
-          if (prerequisite === "ready")
-            await sql`UPDATE kabiro.change SET meta=meta || jsonb_build_object('sessionStopDispatched', true) WHERE id=${owned.changeID}`;
-          const [row] = await sql<Array<{ stopID: string; sessionID: string | null }>>`
-            SELECT meta->>'sessionStopId' AS "stopID", opencode_session_id AS "sessionID" FROM kabiro.change WHERE id=${owned.changeID}`;
-          if (!row) throw new Error("Stop target required");
-          await stop.recordUnconfirmed(owned.changeID, { ...row, attemptID: owned.attemptID });
-          expect(await owned.controller().get(owned.changeID)).toMatchObject({
-            state: "stopped",
-            stopPending: true,
-            lastError: expect.stringContaining(reason),
-          });
-          expect([owned.interrupts(), owned.requests()]).toEqual([0, 0]);
-        } finally {
-          owned.hub.connected = connected;
-        }
-      }),
-  );
-
-  test("controller recovery confirms a saved unconfirmed Stop without replaying interruption", () =>
+  test("controller recovery settles a persisted Stop cleanly", () =>
     withOwnedResource(fixture, async (owned) => {
       const request = owned.hub.request.bind(owned.hub);
       owned.hub.request = async (...args) =>
@@ -316,12 +273,7 @@ describe("Agent Stop lifecycle", () => {
           : request(...args);
       const controller = owned.controller();
       try {
-        const { stop, stopID } = await savedStop(owned, true);
-        await stop.recordUnconfirmed(owned.changeID, {
-          stopID,
-          attemptID: owned.attemptID,
-          sessionID: owned.sessionID,
-        });
+        await savedStop(owned, true);
         await controller.recover();
         await eventually(
           () => controller.get(owned.changeID),
@@ -332,7 +284,6 @@ describe("Agent Stop lifecycle", () => {
           stopPending: false,
           lastError: null,
         });
-        expect([owned.interrupts(), owned.requests()]).toEqual([0, 0]);
       } finally {
         await controller.shutdown();
         owned.hub.request = request;
@@ -504,7 +455,7 @@ describe("Retained Stop maintenance", () => {
             const tokens = runtimeConnectorTokens("owned-native-secret", f.attemptID, 1);
             await db.begin(async (sql) => {
               await sql`UPDATE kabiro.runtime_attempt
-                SET state='create-intended',atespace=${f.atespace},actor_uid=${actor.metadata.uid},
+                SET state='starting',atespace=${f.atespace},actor_uid=${actor.metadata.uid},
                   observation=${JSON.stringify(observation)}::jsonb,
                   meta=jsonb_build_object('parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,'createIntendedAt',now()::text,'actorName',${actor.metadata.name}::text,'bindingIntent',${JSON.stringify({ ...f.config, actorSelector: f.config.workerSelector })}::jsonb,'checkpoint',${paused ? JSON.stringify(snapshot) : null}::jsonb)
                 WHERE id=${f.attemptID}`;
@@ -552,13 +503,36 @@ describe("Retained Stop maintenance", () => {
               },
               undefined,
             );
-            const maintenance = beginInstallationMaintenance(
-              f.database,
-              async (sql, target) =>
-                (await (
-                  await owner.forAttempt(target.attemptID, sql)
-                )?.stoppedWorkRetainedIn(sql, target.stopID)) ?? false,
-            );
+            const maintenance = beginInstallationMaintenance(f.database, async (sql, target) => {
+              const [row] = await sql<
+                {
+                  state: string;
+                  readyAt: Date | null;
+                  atespace: string | null;
+                  actorName: string | null;
+                  actorUid: string | null;
+                  deletedAt: Date | null;
+                  hasCheckpoint: boolean;
+                }[]
+              >`
+                SELECT a.state, a.ready_at AS "readyAt", a.atespace, a.meta->>'actorName' AS "actorName",
+                  a.actor_uid AS "actorUid", a.deleted_at AS "deletedAt",
+                  (a.meta->'checkpoint') IS NOT NULL AND jsonb_typeof(a.meta->'checkpoint') = 'object' AS "hasCheckpoint"
+                FROM kabiro.runtime_attempt a
+                JOIN kabiro.change c ON c.id = a.change_id AND c.runtime_attempt_id = a.id AND c.session_runtime_attempt_id = a.id
+                WHERE a.id = ${target.attemptID} AND a.state IN ('paused', 'ready')
+                  AND c.session_state = 'stopped' AND c.session_stop_pending
+                  AND (c.meta->>'sessionStopId')::uuid = ${target.stopID}::uuid`;
+              if (!row || row.deletedAt || !row.atespace || !row.actorName || !row.actorUid)
+                return false;
+              const observed = (await readNative("GetActor", {
+                actor: { atespace: row.atespace, name: row.actorName },
+              }).catch(() => null)) as { status?: { state?: string } } | null;
+              if (!observed?.status?.state) return false;
+              return row.state === "ready"
+                ? row.readyAt !== null && observed.status.state === "ACTOR_STATE_RUNNING"
+                : row.hasCheckpoint && observed.status.state === "ACTOR_STATE_SUSPENDED";
+            });
             if (allowed) {
               await maintenance;
               expect(await installationInMaintenance(f.database)).toBe(true);

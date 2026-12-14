@@ -29,29 +29,18 @@ export const cover = (provider: string, selected?: LibraryCover | null) =>
 export const endpointHost = (endpoint: string | undefined) =>
   endpoint ? new URL(endpoint).host : "";
 
-export const localizedMCPRole = (role: MCPRole) =>
-  role === "planning" ? t("common.planning") : t("common.build");
-
-const SCOPE_LABEL_KEYS = {
-  personal: "common.personal",
-  project: "common.project",
-  system: "common.brandName",
-} as const;
-export const localizedMCPScope = (scope: MCPScope) => t(SCOPE_LABEL_KEYS[scope]);
-
 const STATE_LABEL_KEYS = {
   authorizing: "settingsOps.mcpStateAuthorizing",
   ready: "settingsOps.mcpStateReady",
   reconnect: "settingsOps.mcpStateReconnect",
   revoked: "settingsOps.mcpStateRevoked",
 } as const;
-export function localizedMCPState(state: string | undefined) {
-  return t(
+export const localizedMCPState = (state: string | undefined) =>
+  t(
     state && state in STATE_LABEL_KEYS
       ? STATE_LABEL_KEYS[state as keyof typeof STATE_LABEL_KEYS]
       : "settingsOps.mcpStateDisconnected",
   );
-}
 
 type Navigation = {
   scope: MCPScope;
@@ -83,12 +72,12 @@ export function createMCPNavigation(setupID: Accessor<string | undefined>) {
   const field = <K extends keyof Navigation>(key: K) =>
     [
       () => current()[key],
-      (value: Navigation[K] | ((previous: Navigation[K]) => Navigation[K])) => {
-        const patch = (previous: Navigation) => ({
-          ...previous,
-          [key]: typeof value === "function" ? value(previous[key]) : value,
+      (value: Navigation[K] | ((prev: Navigation[K]) => Navigation[K])) => {
+        const patch = (prev: Navigation) => ({
+          ...prev,
+          [key]: typeof value === "function" ? value(prev[key]) : value,
         });
-        if (untrack(setupID)) setSetup((previous) => ({ ...previous, ...patch(previous) }));
+        if (untrack(setupID)) setSetup((prev) => ({ ...prev, ...patch(prev) }));
         else setNormal(patch);
       },
     ] as const;
@@ -118,7 +107,6 @@ export function createMCPNavigation(setupID: Accessor<string | undefined>) {
   };
 }
 
-export type MCPNavigation = ReturnType<typeof createMCPNavigation>;
 export type PendingMCPSave = { basis: string; input: z.input<typeof mcpSaveInput> };
 export type MCPDraftState = { draft: MCPDraft; pendingSave?: PendingMCPSave } | null;
 export type MCPDetailState = {
@@ -169,7 +157,7 @@ export function resolvePendingMCPSave(
   content: MCPDefinition,
 ): { nextState: NonNullable<MCPDraftState>; submitted: PendingMCPSave } {
   const { draft } = state;
-  const expectedRevision = draft.entry?.revisions[0]?.revision ?? 0;
+  const expectedRevision = draft.entry?.current.revision ?? 0;
   const basis = JSON.stringify({
     libraryId: draft.entry?.id ?? null,
     expectedRevision,
@@ -177,9 +165,7 @@ export function resolvePendingMCPSave(
     projectId: draft.scope === "project" ? draft.projectId : null,
     content,
   });
-  if (state.pendingSave?.basis === basis) {
-    return { nextState: state, submitted: state.pendingSave };
-  }
+  if (state.pendingSave?.basis === basis) return { nextState: state, submitted: state.pendingSave };
   const submitted: PendingMCPSave = {
     basis,
     input: {
@@ -201,7 +187,7 @@ export function syncMCPDetailAfterLoad(
 ): MCPDetailState {
   const changed =
     previousEntry &&
-    (previousEntry.revisions[0]?.id !== nextEntry?.revisions[0]?.id ||
+    (previousEntry.current.id !== nextEntry?.current.id ||
       previousEntry.connection?.version !== nextEntry?.connection?.version ||
       previousEntry.connection?.state !== nextEntry?.connection?.state);
   const allowed = changed ? (nextEntry?.connection?.allowedTools ?? []) : state.allowed;
@@ -222,9 +208,8 @@ export function filterMCPEntries(
 ) {
   const query = options.query.toLowerCase();
   return (view?.entries ?? []).filter((item) => {
-    const content = item.revisions[0]?.content;
+    const { content } = item.current;
     return (
-      content &&
       `${content.name} ${content.description} ${content.endpoint}`.toLowerCase().includes(query) &&
       (options.owner === "all" || item.scope === options.owner) &&
       (options.workType === "all" || content.roles.includes(options.workType as MCPRole)) &&

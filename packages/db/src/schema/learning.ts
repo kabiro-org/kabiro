@@ -132,7 +132,7 @@ export const learningReview = kabiroSchema.table(
     rubric: text("rubric").notNull(),
     modelId: text("model_id").notNull(),
     modelConnection: jsonb("model_connection"),
-    state: text("state").$type<"running" | "completed" | "failed" | "uncertain">().notNull(),
+    state: text("state").$type<"running" | "completed" | "failed">().notNull(),
     input: jsonb("input").notNull(),
     result: jsonb("result"),
     reason: text("reason"),

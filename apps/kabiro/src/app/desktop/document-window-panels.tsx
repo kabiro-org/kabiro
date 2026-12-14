@@ -4,17 +4,17 @@ import { readPersonalTicketDraft, type Ticket } from "../../coding/change/contra
 import { openLocalConnect } from "../../coding/workspace/client";
 import { TicketAttentionControls } from "../../planning/inbox/ticket-people";
 import { ticketReference } from "../../planning/projects/contracts";
-import {
-  getKnowledgeSources,
-  restoreKnowledgePage,
-} from "../../platform/server-functions/planning";
+import { getKnowledgeSources } from "../../platform/server-functions/planning";
 import { t } from "../i18n/client";
 import { definePanel, PaneBoundary } from "../ui/feedback";
 import { KeepMounted, type StudioWindowChrome } from "../ui/workspace-chrome";
-import { resolveLocalConnectContext } from "./desktop-modals";
 import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "./desktop-space-actions";
 import { latestAgentToolActivity } from "./kabiro-agent-state";
-import { type DesktopContext, useDesktopWorkspace } from "./kabiro-view-models";
+import {
+  type DesktopContext,
+  resolveLocalConnectContext,
+  useDesktopWorkspace,
+} from "./kabiro-view-models";
 
 const PANELS = {
   epicProposal: definePanel(
@@ -53,10 +53,6 @@ const PANELS = {
       (await import("../../coding/system-topology/system-studio-workspace")).SystemStudioWorkspace,
   ),
 };
-
-export function prefetchTicketWorkspace(): void {
-  PANELS.ticket.preload();
-}
 
 const loadingFallback = () => (
   <p class="muted" role="status">
@@ -230,7 +226,7 @@ export function DocumentWindowPanels(props: {
                 {(id) => (
                   <Show when={signals.epicProposals()[id]}>
                     {(proposal) => (
-                      <PANELS.epicProposal.View
+                      <PANELS.epicProposal
                         initial={proposal()}
                         storageKey={`epic-proposal:${bootstrap.session.user.id}:${id}`}
                         pending={pending()}
@@ -244,27 +240,25 @@ export function DocumentWindowPanels(props: {
           </Match>
           <Match when={windowState.workspaceView() === "ticket-draft"}>
             <Show
-              when={
-                signals.selectedProjectID()
-                  ? `${signals.selectedProjectID()}\0${
-                      windowState.activeWorkspaceTab()?.view === "ticket-draft"
-                        ? (windowState.activeWorkspaceTab()?.id ??
-                          `ticket-draft:${signals.selectedProjectID()}`)
-                        : `ticket-draft:${signals.selectedProjectID()}`
-                    }`
-                  : undefined
-              }
+              when={(() => {
+                const projectID = signals.selectedProjectID();
+                if (!projectID) return undefined;
+                const activeTab = windowState.activeWorkspaceTab();
+                return activeTab?.view === "ticket-draft"
+                  ? activeTab.id
+                  : `ticket-draft:${projectID}`;
+              })()}
               keyed
             >
-              {(slotKey) => {
-                const [projectID = "", tabID = `ticket-draft:${projectID}`] = slotKey.split("\0");
+              {(tabID) => {
+                const projectID = signals.selectedProjectID() ?? "";
                 const primaryTabID = `ticket-draft:${projectID}`;
                 const storageKey = tabID.replace(
                   /^ticket-draft:/,
                   `ticket-draft:${bootstrap.session.user.id}:`,
                 );
                 return (
-                  <PANELS.ticketDraft.View
+                  <PANELS.ticketDraft
                     storageKey={storageKey}
                     initial={
                       signals.personalDrafts.get(tabID) ??
@@ -298,7 +292,7 @@ export function DocumentWindowPanels(props: {
           </Match>
           <Match when={windowState.workspaceView() === "ticket" ? signals.detail() : undefined}>
             {(current) => (
-              <PANELS.ticket.View
+              <PANELS.ticket
                 projectID={current().ticket.projectId}
                 people={
                   <Show when={!current().ticket.trashedAt && !current().ticket.convertedToEpicId}>
@@ -471,7 +465,7 @@ export function DocumentWindowPanels(props: {
             )}
           </Match>
           <Match when={windowState.workspaceView() === "trash"}>
-            <PANELS.trash.View
+            <PANELS.trash
               tickets={
                 (trashTickets.data() as Ticket[] | undefined)?.slice(0, planning.trashLimit()) ?? []
               }
@@ -490,7 +484,7 @@ export function DocumentWindowPanels(props: {
         resetKey={signals.selectedProjectID()}
         class="system-tab-panel"
       >
-        <PANELS.system.View
+        <PANELS.system
           projectID={signals.selectedProjectID() ?? ""}
           projectName={board.selectedProject()?.name ?? t("common.project")}
           projectSlug={board.selectedProject()?.slug}
@@ -519,15 +513,12 @@ export function DocumentWindowPanels(props: {
         resetKey={signals.selectedProjectID()}
         class="knowledge-tab-panel"
       >
-        <PANELS.knowledge.View
+        <PANELS.knowledge
           projectID={signals.selectedProjectID() ?? ""}
           userID={bootstrap.session.user.id}
           repositoryURL={browserRepository() ?? ""}
           canDevelop={permissions.canDevelopProject()}
           onOpenIDE={openPersonalIDE}
-          onRestore={(pageID, revisionID, expectedVersion) =>
-            restoreKnowledgePage({ data: [pageID, revisionID, expectedVersion] })
-          }
           drafts={knowledge.drafts}
           pages={knowledge.pages.data() ?? []}
           loading={knowledge.loading()}
@@ -535,7 +526,6 @@ export function DocumentWindowPanels(props: {
           documents={knowledge.documents()}
           openDocument={knowledge.document()}
           generation={knowledge.generation()}
-          revisions={knowledge.history()}
           searchResults={knowledge.results()}
           searchQuery={knowledge.query()}
           pending={pending()}
@@ -545,7 +535,6 @@ export function DocumentWindowPanels(props: {
           onGenerate={() => void mutate(knowledge.generate)}
           onSearch={(query) => knowledge.search(query)}
           onSavePage={knowledge.save}
-          onHistory={knowledge.loadHistory}
           onSources={async (pageID) => (await getKnowledgeSources({ data: [pageID] })).citations}
           onArchive={() => void urlSync.archiveKnowledgePage()}
           onMove={(input) => moveKnowledgePage(desktop, input)}
@@ -556,7 +545,7 @@ export function DocumentWindowPanels(props: {
         />
       </KeptPanel>
       <KeptPanel active={windowState.workspaceView() === "inbox"} class="inbox-tab-panel">
-        <PANELS.inbox.View
+        <PANELS.inbox
           position={inboxState.inboxPosition()}
           restoreKey={inboxState.inboxRestoreKey()}
           onPosition={(patch) =>
@@ -576,7 +565,7 @@ export function DocumentWindowPanels(props: {
         resetKey={signals.selectedProjectID()}
         class="agents-tab-panel"
       >
-        <PANELS.agents.View
+        <PANELS.agents
           projectID={signals.selectedProjectID() ?? ""}
           projectName={board.selectedProject()?.name ?? t("common.project")}
           active={windowState.workspaceVisible() && windowState.workspaceView() === "agents"}

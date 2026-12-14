@@ -54,14 +54,14 @@ export async function quarantineExpiredProjectTurn(
   database: Database,
   id: string,
 ): Promise<boolean> {
-  // The provider has no recoverable operation identity. Lease loss permits
-  // recording uncertainty, never submitting the admitted input again.
+  // The provider has no recoverable operation identity. Lease loss settles
+  // the turn as failed so the user can retry explicitly without auto-replay.
   const rows = await database.db
     .update(agentTurn)
     .set({
-      state: "uncertain",
+      state: "failed",
       outcomeSummary:
-        "The provider outcome was lost after dispatch. Retry requires a new explicit attempt.",
+        "The response was interrupted before completing. Your input is saved; send a new message to try again.",
       ownerToken: null,
       ownerExpiresAt: null,
       updatedAt: expression`now()`,
@@ -165,12 +165,19 @@ export async function beginInstallationMaintenance(
       }
       const [work] = await sql<{ active: boolean }[]>`
       SELECT
-        EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE state IN ('pending','dispatching','running')
-          OR (change_id IS NOT NULL AND state='uncertain'))
+        EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE state IN ('pending','dispatching','running'))
         OR EXISTS(
-          SELECT 1 FROM kabiro.project p,
-            jsonb_array_elements(COALESCE(p.knowledge_state->'generations', '[]'::jsonb)) AS gen
-          WHERE gen->>'state' IN ('pending','running')
+          SELECT 1 FROM kabiro.project p
+          WHERE p.knowledge_state->'generation'->>'state' IN ('pending','running')
+            OR EXISTS(
+              SELECT 1 FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(p.knowledge_state->'generations') = 'array'
+                  THEN p.knowledge_state->'generations'
+                  ELSE '[]'::jsonb
+                END
+              ) AS gen
+              WHERE gen->>'state' IN ('pending','running')
+            )
         )
         OR EXISTS(
           SELECT 1 FROM kabiro.project p
@@ -202,6 +209,7 @@ export async function beginInstallationMaintenance(
         throw new Error(
           "Finish or explicitly stop active and unresolved work before upgrading. The running installation was not changed.",
         );
+      await notifyInvalidation(drizzleTransaction(sql), { kind: "setting", key: "maintenance" });
     });
   } finally {
     for (const release of singleflightReleases.values()) release();
@@ -217,4 +225,7 @@ export async function finishInstallationMaintenance(database: Database) {
       updatedAt: expression`now()`,
     })
     .where(eq(installationSetting.key, INSTALLATION_MAINTENANCE_KEY));
+  if (typeof database.db.execute === "function") {
+    await notifyInvalidation(database.db, { kind: "setting", key: "maintenance" });
+  }
 }

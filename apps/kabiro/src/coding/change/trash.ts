@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
@@ -17,6 +17,7 @@ import {
 } from "#db/schema";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
+import { stopChangeWork } from "./cancellation";
 
 type TrashRuntime = { stop(id: string): Promise<unknown> };
 type TrashAgent = { stop(id: string): Promise<unknown> };
@@ -51,15 +52,10 @@ export function createTicketTrashController(
             eq(developmentWorkspace.kind, "ticket"),
             eq(runtimeAttempt.isolatedKind, "verification"),
           ),
-          notInArray(runtimeAttempt.state, ["provisioning", "stopped"]),
+          ne(runtimeAttempt.state, "stopped"),
         ),
       );
   }
-  async function collectRejections(tasks: Array<Promise<unknown>>): Promise<unknown[]> {
-    const settled = await Promise.allSettled(tasks);
-    return settled.filter((item) => item.status === "rejected").map((item) => item.reason);
-  }
-
   async function stopTicketWork(ticketID: string) {
     // Outside the Ticket transaction: Turn settlement locks Turn before Ticket.
     const stoppedTurns = await database.db
@@ -89,14 +85,9 @@ export function createTicketTrashController(
       .select({ id: change.id })
       .from(change)
       .where(eq(change.ticketId, ticketID));
-    const failures = [
-      ...(await collectRejections(changes.map((item) => agent.stop(item.id)))),
-      ...(await collectRejections(changes.map((item) => verification.stopForTrash(item.id)))),
-      ...(await collectRejections(
-        (await unstoppedAttempts(ticketID)).map((item) => runtime.stop(item.id)),
-      )),
-    ];
-    if (failures.length) throw failures[0];
+    await stopChangeWork(changes.map((item) => agent.stop(item.id)));
+    await stopChangeWork(changes.map((item) => verification.stopForTrash(item.id)));
+    await stopChangeWork((await unstoppedAttempts(ticketID)).map((item) => runtime.stop(item.id)));
   }
 
   async function confirmAttemptsStopped(ticketID: string) {

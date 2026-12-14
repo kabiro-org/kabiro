@@ -2,9 +2,6 @@ import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { project as projectTable } from "#db/schema";
-import { nativeAgentPolicy, nativeStepGuard } from "../../agents/models/execution-policy";
-import { modelProviderOptions, nativeModel } from "../../agents/models/native";
-import { readableCodePath } from "../../planning/knowledge/code-read";
 import { createKnowledgeController } from "../../planning/knowledge/controller";
 import { kabiroForgeSource } from "../../planning/knowledge/forge-source";
 import { createWikiSourceUpdates } from "../../planning/knowledge/source-updates";
@@ -13,7 +10,6 @@ import { createProjectService } from "../../planning/projects/service";
 import { validateRepositoryActorTemplate } from "../setup/configuration";
 import { createProjectSetupController } from "../setup/controller";
 import { createSetupInspection } from "../setup/inspection";
-import { inspectConfiguration, type SetupInspectionModelRuntime } from "../setup/inspection-agent";
 import { createSetupReadiness } from "../setup/readiness";
 import type { ServerConfig } from "./config";
 import { reportFailure } from "./failure-log";
@@ -49,8 +45,6 @@ export async function wireProjectLifecycle({
   knowledgeController,
   hookEvents,
   onRepositoryEvent,
-  resolvePlanningModelRefIn,
-  resolvePlanningConnection,
 }: {
   config: ServerConfig;
   database: Database;
@@ -63,12 +57,6 @@ export async function wireProjectLifecycle({
   onRepositoryEvent: NonNullable<
     Parameters<typeof createWikiSourceUpdates>[0]["onRepositoryEvent"]
   >;
-  resolvePlanningModelRefIn: Parameters<typeof createSetupInspection>[0]["model"];
-  resolvePlanningConnection: (
-    reference: Parameters<Parameters<typeof createSetupInspection>[0]["connection"]>[0],
-  ) =>
-    | Awaited<ReturnType<Parameters<typeof createSetupInspection>[0]["connection"]>>
-    | ReturnType<Parameters<typeof createSetupInspection>[0]["connection"]>;
 }) {
   const {
     apiURL: forgeAPIURL,
@@ -127,10 +115,14 @@ export async function wireProjectLifecycle({
     hook: async (projectID) => {
       await wikiSourceUpdates.ensure(projectID);
       const row = await loadProject(projectID);
-      const updates = Array.isArray(row.knowledgeState?.["sourceUpdates"])
-        ? (row.knowledgeState["sourceUpdates"] as Array<{ state?: string }>)
-        : [];
-      if (updates.at(-1)?.state !== "ready") throw new Error("Repository hook needs retry");
+      const current = row.knowledgeState?.["sourceUpdate"];
+      const latest =
+        current && typeof current === "object" && !Array.isArray(current)
+          ? (current as { state?: string })
+          : Array.isArray(row.knowledgeState?.["sourceUpdates"])
+            ? (row.knowledgeState["sourceUpdates"] as Array<{ state?: string }>).at(-1)
+            : undefined;
+      if (latest?.state !== "ready") throw new Error("Repository hook needs retry");
     },
     wiki: async (projectID, userID, automatic) => {
       const gen = await knowledgeController.generate(projectID, userID, automatic);
@@ -144,24 +136,14 @@ export async function wireProjectLifecycle({
     },
   });
 
-  const inspectionRuntime: SetupInspectionModelRuntime = {
-    nativeModel,
-    modelProviderOptions,
-    nativeAgentPolicy,
-    nativeStepGuard,
-  };
   const setupInspection = createSetupInspection({
     database,
     forge: forgeClient,
     forgeURL: forgeAPIURL,
     forgePublicURL: forgePublicOrigin,
     forgeOwner,
-    isReadableCodePath: readableCodePath,
     resolveForgeSource: kabiroForgeSource,
     access: accessController,
-    model: resolvePlanningModelRefIn,
-    connection: async (ref) => resolvePlanningConnection(ref),
-    generate: (input) => inspectConfiguration({ ...input, runtime: inspectionRuntime }),
     ready: (pid, uid) => setupReadiness.markConfigurationReady(pid, uid),
   });
 
@@ -202,12 +184,7 @@ export async function wireProjectLifecycle({
     forgeOwner,
   });
 
-  await Promise.all([
-    setupInspection.recover().catch(reportFailure("Project inspection recovery is unavailable")),
-    projectSetup.recover().catch(reportFailure("Project setup recovery is unavailable")),
-    setupReadiness.recover().catch(reportFailure("Project preparation recovery is unavailable")),
-    projectService.recover().catch(reportFailure("Registered Project recovery is unavailable")),
-  ]);
+  await projectService.recover().catch(reportFailure("Registered Project recovery is unavailable"));
 
   return { wikiSourceUpdates, setupReadiness, setupInspection, projectSetup, projectService };
 }

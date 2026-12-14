@@ -11,25 +11,7 @@ import {
 } from "./local-kube";
 
 const runChaos = !process.argv.includes("--no-chaos");
-
-async function resolveBaseURL(): Promise<string> {
-  const raw =
-    process.env["KABIRO_LOCAL_URL"] ||
-    (await kubectlConfigMapKey(`${release}-config`, "KABIRO_BASE_URL")) ||
-    "https://kabiro.localhost";
-  return raw.replace(/\/$/, "");
-}
-
-async function resolveCredentials(): Promise<{ email: string; password: string }> {
-  const email =
-    process.env["KABIRO_ADMIN_EMAIL"] ||
-    (await kubectlConfigMapKey(`${release}-config`, "KABIRO_ADMIN_EMAIL")) ||
-    "admin@kabiro.localhost";
-  const password =
-    process.env["KABIRO_ADMIN_PASSWORD"] ||
-    (await kubectlSecretKey(`${release}-credentials`, "admin-password"));
-  return { email, password };
-}
+const btn = (page: Page, re: RegExp) => page.locator("button").filter({ hasText: re }).first();
 
 async function signInDesktop(page: Page, baseURL: string, email: string, password: string) {
   await page.goto(`${baseURL}/`, { waitUntil: "networkidle" });
@@ -38,30 +20,23 @@ async function signInDesktop(page: Page, baseURL: string, email: string, passwor
     await emailInput.fill(email);
     await page.locator('input[type="password"]').first().fill(password);
     await page.locator('button[type="submit"]').first().click();
-    await page
-      .locator("button")
-      .filter({ hasText: /^(IDE|Home)$/ })
-      .first()
-      .waitFor({ state: "visible", timeout: 15_000 });
+    await btn(page, /^(IDE|Home)$/).waitFor({ state: "visible", timeout: 15_000 });
   }
   await page.keyboard.press("Escape");
   await page.waitForTimeout(300);
 }
 
 async function ensureStarterProject(page: Page) {
-  const chooseBtn = page
-    .locator("button")
-    .filter({ hasText: /^Choose project$/ })
-    .first();
-  if (!(await chooseBtn.isVisible({ timeout: 2_000 }).catch(() => false))) return;
-  console.log("[Stage 0] Fresh Greenfield cluster detected — creating Starter project…");
+  if (
+    !(await btn(page, /^Choose project$/)
+      .isVisible({ timeout: 2_000 })
+      .catch(() => false))
+  )
+    return;
+  console.log("[Stage 0] Fresh cluster detected — creating Starter project…");
   const start = performance.now();
-  await chooseBtn.click();
-  await page
-    .locator("button")
-    .filter({ hasText: /Create project/i })
-    .first()
-    .click();
+  await btn(page, /^Choose project$/).click();
+  await btn(page, /Create project/i).click();
   const dialog = page.locator('[role="dialog"]').first();
   await dialog.waitFor({ state: "visible", timeout: 5_000 });
   await dialog.locator("input").first().fill("Kabiro Demo");
@@ -71,10 +46,10 @@ async function ensureStarterProject(page: Page) {
     .click();
   await page.waitForFunction(
     () => {
-      const btn = Array.from(document.querySelectorAll("button")).find(
-        (candidate) => candidate.textContent?.trim() === "IDE",
+      const b = Array.from(document.querySelectorAll("button")).find(
+        (c) => c.textContent?.trim() === "IDE",
       );
-      return Boolean(btn && !btn.disabled);
+      return Boolean(b && !b.disabled);
     },
     { timeout: 60_000 },
   );
@@ -83,24 +58,19 @@ async function ensureStarterProject(page: Page) {
   console.log(`  ✓ Starter project created in ${elapsedSeconds(start)}`);
 }
 
-async function waitForIDEReady(
-  page: Page,
-  timeoutMs = 90_000,
-): Promise<{ workspaceID: string; elapsed: string }> {
+async function waitForIDEReady(page: Page, timeoutMs = 90_000) {
   const start = performance.now();
-  await page.locator("button").filter({ hasText: /^IDE$/ }).first().click();
+  await btn(page, /^IDE$/).click();
   return pollUntil(
     async () => {
       const iframe = page.locator('iframe[title*="IDE"], iframe[data-workspace-id]').first();
       if ((await iframe.count()) === 0) return null;
       const workspaceID = await iframe.getAttribute("data-workspace-id");
-      const overlayVisible = await page
+      const overlay = await page
         .locator(".runtime-frame-state")
         .isVisible()
         .catch(() => false);
-      return workspaceID && !overlayVisible
-        ? { workspaceID, elapsed: elapsedSeconds(start) }
-        : null;
+      return workspaceID && !overlay ? { workspaceID, elapsed: elapsedSeconds(start) } : null;
     },
     {
       timeoutMs,
@@ -121,22 +91,22 @@ async function sourcePost(
   baseURL: string,
   workspaceID: string,
   op: "list" | "read" | "write" | "delete",
-  payload: Record<string, unknown>,
+  body: Record<string, unknown>,
 ) {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const result = await page.evaluate(
-      async ({ url, body }) => {
-        const response = await fetch(url, {
+  for (let i = 0; i < 3; i++) {
+    const res = await page.evaluate(
+      async ({ url, payload }) => {
+        const r = await fetch(url, {
           method: "POST",
           headers: { "content-type": "application/json" },
           credentials: "include",
-          body: JSON.stringify(body),
+          body: JSON.stringify(payload),
         });
-        return { status: response.status, ok: response.ok, text: await response.text() };
+        return { status: r.status, ok: r.ok, text: await r.text() };
       },
-      { url: `${baseURL}/api/workspaces/${workspaceID}/source/${op}`, body: payload },
+      { url: `${baseURL}/api/workspaces/${workspaceID}/source/${op}`, payload: body },
     );
-    if (result.ok || result.status !== 503 || attempt === 2) return result;
+    if (res.ok || res.status !== 503 || i === 2) return res;
     await page.waitForTimeout(1_000);
   }
   return { status: 503, ok: false, text: "Source unavailable" };
@@ -145,112 +115,94 @@ async function sourcePost(
 async function verifySourceRoundTrip(page: Page, baseURL: string, workspaceID: string) {
   const start = performance.now();
   const list = await sourcePost(page, baseURL, workspaceID, "list", { path: "" });
-  if (!list.ok || !list.text.includes("package.json")) {
-    throw new Error(`Workspace source list failed (${list.status}): ${list.text.slice(0, 240)}`);
-  }
-  const markerPath = `.kabiro-smoke-${Date.now()}.txt`;
-  const markerText = `smoke-ok-${crypto.randomUUID()}`;
-  const writeRes = await sourcePost(page, baseURL, workspaceID, "write", {
-    path: markerPath,
-    content: Buffer.from(markerText, "utf8").toString("base64"),
+  if (!list.ok || !list.text.includes("package.json"))
+    throw new Error(`Source list failed (${list.status}): ${list.text.slice(0, 240)}`);
+  const path = `.kabiro-smoke-${Date.now()}.txt`;
+  const expected = `smoke-ok-${crypto.randomUUID()}`;
+  const write = await sourcePost(page, baseURL, workspaceID, "write", {
+    path,
+    content: Buffer.from(expected, "utf8").toString("base64"),
   });
-  if (!writeRes.ok) {
-    throw new Error(
-      `Workspace source write failed (${writeRes.status}): ${writeRes.text.slice(0, 240)}`,
-    );
-  }
+  if (!write.ok)
+    throw new Error(`Source write failed (${write.status}): ${write.text.slice(0, 240)}`);
   try {
-    const readRes = await sourcePost(page, baseURL, workspaceID, "read", { path: markerPath });
-    if (!readRes.ok) {
-      throw new Error(
-        `Workspace source read failed (${readRes.status}): ${readRes.text.slice(0, 240)}`,
-      );
-    }
-    const parsed = JSON.parse(readRes.text) as { content?: string };
-    const decoded = Buffer.from(parsed.content ?? "", "base64").toString("utf8");
-    if (decoded !== markerText) {
-      throw new Error(`Workspace source read mismatch: expected ${markerText}, got ${decoded}`);
-    }
+    const read = await sourcePost(page, baseURL, workspaceID, "read", { path });
+    if (!read.ok)
+      throw new Error(`Source read failed (${read.status}): ${read.text.slice(0, 240)}`);
+    const decoded = Buffer.from(
+      (JSON.parse(read.text) as { content?: string }).content ?? "",
+      "base64",
+    ).toString("utf8");
+    if (decoded !== expected)
+      throw new Error(`Source read mismatch: expected ${expected}, got ${decoded}`);
   } finally {
-    await sourcePost(page, baseURL, workspaceID, "delete", { path: markerPath });
+    await sourcePost(page, baseURL, workspaceID, "delete", { path });
   }
   return elapsedSeconds(start);
 }
 
-async function verifyLivePreview(page: Page, timeoutMs = 90_000): Promise<string> {
+async function verifyLivePreview(page: Page, timeoutMs = 90_000) {
   const start = performance.now();
-  await page
-    .locator("button")
-    .filter({ hasText: /^Preview$/ })
-    .first()
-    .click();
+  await btn(page, /^Preview$/).click();
   return pollUntil(
     async () => {
-      const frameLocator = page.locator(".workspace-window-preview iframe").first();
-      if ((await frameLocator.count()) === 0) return null;
-      const src = (await frameLocator.getAttribute("src")) ?? "";
-      const frame = await frameLocator.elementHandle().then((h) => h?.contentFrame() ?? null);
+      const iframe = page.locator(".workspace-window-preview iframe").first();
+      if ((await iframe.count()) === 0) return null;
+      const src = (await iframe.getAttribute("src")) ?? "";
+      const frame = await iframe.elementHandle().then((h) => h?.contentFrame() ?? null);
       if (!frame || !src) return null;
-      const bodyText = await frame
+      const text = await frame
         .evaluate(() => document.body?.textContent?.trim() ?? "")
         .catch(() => "");
-      if (bodyText.length > 0 && !/502 Bad Gateway|503 Service Unavailable/i.test(bodyText)) {
-        return `${elapsedSeconds(start)} (${new URL(frame.url()).host})`;
-      }
-      return null;
+      return text.length > 0 && !/502 Bad Gateway|503 Service Unavailable/i.test(text)
+        ? `${elapsedSeconds(start)} (${new URL(frame.url()).host})`
+        : null;
     },
     {
       timeoutMs,
       intervalMs: 800,
-      onTimeout: () => `Live Preview iframe did not render within ${timeoutMs}ms`,
+      onTimeout: () => `Live Preview did not render within ${timeoutMs}ms`,
     },
   );
 }
 
-async function verifyPersonalCodingReady(page: Page, timeoutMs = 45_000): Promise<string> {
+async function verifyPersonalCodingReady(page: Page, timeoutMs = 45_000) {
   const start = performance.now();
-  await page
-    .locator("button")
-    .filter({ hasText: /^System$/ })
-    .first()
-    .click();
+  await btn(page, /^System$/).click();
   await page.waitForTimeout(500);
-  const chatToggle = page
+  const toggle = page
     .locator(
       'button[aria-label*="Orchestrator" i], button[aria-label*="Chat" i], button[data-tip*="Orchestrator" i]',
     )
     .first();
   if (
-    (await chatToggle.isVisible().catch(() => false)) &&
+    (await toggle.isVisible().catch(() => false)) &&
     (await page.locator(".chat-unified-shell").count()) === 0
-  ) {
-    await chatToggle.click();
-  }
+  )
+    await toggle.click();
   return pollUntil(
     async () => {
       const shell = page.locator(".chat-unified-shell").first();
-      const branchChip = shell
+      const mainVisible = await shell
         .locator("span")
         .filter({ hasText: /^\s*main\s*$/ })
-        .first();
+        .first()
+        .isVisible()
+        .catch(() => false);
       const text = (await shell.textContent().catch(() => "")) ?? "";
-      if (
-        (await branchChip.isVisible().catch(() => false)) &&
-        !/Waking workspace|Workspace wird gestartet/i.test(text)
-      ) {
-        return elapsedSeconds(start);
-      }
-      return null;
+      return mainVisible && !/Waking workspace|Workspace wird gestartet/i.test(text)
+        ? elapsedSeconds(start)
+        : null;
     },
     {
       timeoutMs,
       intervalMs: 500,
-      onTimeout: () => `Personal Coding panel did not become ready within ${timeoutMs}ms`,
+      onTimeout: () => `Personal Coding panel not ready within ${timeoutMs}ms`,
     },
   );
 }
 
-async function restartComponentPod(component: string, deploymentName: string) {
+async function restartPod(component: string, deployment: string) {
   await kubectl(
     [
       "delete",
@@ -262,19 +214,17 @@ async function restartComponentPod(component: string, deploymentName: string) {
     ],
     { captureStderr: true },
   );
-  await kubectlRollout(deploymentName, { captureStderr: true });
+  await kubectlRollout(deployment, { captureStderr: true });
 }
 
 async function runClusterChaos(page: Page, baseURL: string, workspaceID: string) {
-  console.log("\n[Stage 4a] Chaos: killing Kabiro server pod while Workspace Actor is running…");
+  console.log("\n[Stage 4a] Chaos: restarting Kabiro pod…");
   const tKabiro = performance.now();
-  await restartComponentPod("kabiro", release);
-  // Give the Actor's connector a few seconds to reconnect to the new Kabiro pod's RuntimeHub.
+  await restartPod("kabiro", release);
   await pollUntil(
     async () => {
       const list = await sourcePost(page, baseURL, workspaceID, "list", { path: "" }).catch(() => ({
         ok: false,
-        status: 0,
         text: "",
       }));
       return list.ok && list.text.includes("package.json");
@@ -282,85 +232,65 @@ async function runClusterChaos(page: Page, baseURL: string, workspaceID: string)
     {
       timeoutMs: 30_000,
       intervalMs: 1_000,
-      onTimeout: () => "Workspace Actor did not reconnect to Kabiro after server pod restart",
+      onTimeout: () => "Workspace Actor did not reconnect after Kabiro restart",
     },
   );
-  const codingAfter = await verifyPersonalCodingReady(page);
   console.log(
-    `  ✓ Kabiro pod restarted & Actor reconnected in ${elapsedSeconds(tKabiro)} (Personal Coding ready in ${codingAfter})`,
+    `  ✓ Kabiro restarted & Actor reconnected in ${elapsedSeconds(tKabiro)} (Coding ready in ${await verifyPersonalCodingReady(page)})`,
   );
 
-  console.log("\n[Stage 4b] Chaos: killing shared Developer IDE pod and verifying auto-recovery…");
-  const tEditor = performance.now();
-  await restartComponentPod("developer-ide", `${release}-developer-ide`);
+  console.log("\n[Stage 4b] Chaos: restarting Developer IDE pod…");
+  const tIde = performance.now();
+  await restartPod("developer-ide", `${release}-developer-ide`);
   await page.reload({ waitUntil: "networkidle" });
   const ideAfter = await waitForIDEReady(page, 120_000);
   console.log(
-    `  ✓ Developer IDE pod auto-recovered & mounted workspace ${ideAfter.workspaceID} in ${elapsedSeconds(tEditor)}`,
+    `  ✓ Developer IDE recovered workspace ${ideAfter.workspaceID} in ${elapsedSeconds(tIde)}`,
   );
 
-  console.log("\n[Stage 4c] Checking concurrent active Substrate Actors in Postgres…");
   const attempts = await kubectlPsql(
     "SELECT id || ' | ' || COALESCE(isolated_kind::text, 'personal') || ' | ' || state || ' | gen=' || generation FROM kabiro.runtime_attempt WHERE deleted_at IS NULL ORDER BY updated_at DESC;",
     { captureStderr: true },
   );
-  console.log(
-    attempts
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => `  • ${line}`)
-      .join("\n"),
-  );
-  const readyCount = attempts.split("\n").filter((line) => line.includes("| ready |")).length;
-  if (readyCount < 2) {
-    throw new Error(
-      `Expected at least 2 ready concurrent Sandboxes (personal + staging), found ${readyCount}`,
-    );
-  }
-  console.log(`  ✓ ${readyCount} concurrent gVisor Sandboxes verified ready`);
+  const readyCount = attempts.split("\n").filter((l) => l.includes("| ready |")).length;
+  if (readyCount < 2)
+    throw new Error(`Expected >= 2 ready concurrent Sandboxes, found ${readyCount}`);
+  console.log(`  ✓ ${readyCount} concurrent Sandboxes verified ready`);
 }
 
 const totalStart = performance.now();
-const baseURL = await resolveBaseURL();
-const { email, password } = await resolveCredentials();
+const baseURL = (
+  process.env["KABIRO_LOCAL_URL"] ||
+  (await kubectlConfigMapKey(`${release}-config`, "KABIRO_BASE_URL")) ||
+  "https://kabiro.localhost"
+).replace(/\/$/, "");
+const email =
+  process.env["KABIRO_ADMIN_EMAIL"] ||
+  (await kubectlConfigMapKey(`${release}-config`, "KABIRO_ADMIN_EMAIL")) ||
+  "admin@kabiro.localhost";
+const password =
+  process.env["KABIRO_ADMIN_PASSWORD"] ||
+  (await kubectlSecretKey(`${release}-credentials`, "admin-password"));
 console.log(`[smoke:live] Target: ${baseURL} (chaos=${runChaos})`);
 
 const browser = await chromium.launch({ headless: true });
-const context = await browser.newContext({
-  ignoreHTTPSErrors: true,
-  viewport: { width: 1440, height: 900 },
-});
-const page = await context.newPage();
+const page = await (
+  await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } })
+).newPage();
 const pageErrors: string[] = [];
-page.on("pageerror", (error) => pageErrors.push(error.message));
+page.on("pageerror", (e) => pageErrors.push(e.message));
 
 try {
   await signInDesktop(page, baseURL, email, password);
   await ensureStarterProject(page);
-
-  console.log(
-    "\n[Stage 1] IDE open & real gVisor Source file read/write round-trip (wakes paused Actor)…",
-  );
   const ide = await waitForIDEReady(page);
-  const ioSec = await verifySourceRoundTrip(page, baseURL, ide.workspaceID);
-  console.log(`  ✓ IDE mounted workspace ${ide.workspaceID} in ${ide.elapsed}`);
-  console.log(`  ✓ Real gVisor Source list/write/read/delete round-trip succeeded in ${ioSec}`);
-
-  console.log("\n[Stage 2] Live App Preview (*.runtime wildcard TLS + RuntimeHub HTTP streaming)…");
-  const previewDetail = await verifyLivePreview(page);
-  console.log(`  ✓ Live Preview rendered cleanly in ${previewDetail}`);
-
-  console.log("\n[Stage 3] Personal Coding panel readiness (Hub -> SSE bridge, main branch)…");
-  const codingSec = await verifyPersonalCodingReady(page);
-  console.log(`  ✓ Personal Coding ready with branch 'main' in ${codingSec}`);
-
-  if (runChaos) {
-    await runClusterChaos(page, baseURL, ide.workspaceID);
-  }
-
-  if (pageErrors.length > 0) {
-    throw new Error(`Browser page errors detected: ${pageErrors.join("; ")}`);
-  }
+  console.log(
+    `  ✓ [Stage 1] IDE workspace ${ide.workspaceID} (${ide.elapsed}), Source round-trip (${await verifySourceRoundTrip(page, baseURL, ide.workspaceID)})`,
+  );
+  console.log(`  ✓ [Stage 2] Live Preview (${await verifyLivePreview(page)})`);
+  console.log(`  ✓ [Stage 3] Personal Coding (${await verifyPersonalCodingReady(page)})`);
+  if (runChaos) await runClusterChaos(page, baseURL, ide.workspaceID);
+  if (pageErrors.length) throw new Error(`Browser page errors: ${pageErrors.join("; ")}`);
   console.log(`\n[smoke:live] ALL STAGES PASSED in ${elapsedSeconds(totalStart)} (0 page errors)`);
 } finally {
   await browser.close();

@@ -1,6 +1,5 @@
 import type { Server, ServerWebSocket } from "bun";
 import { hashConnectorToken } from "#domain/runtime";
-import type { AgentVoiceLiveSocketData } from "../../agents/studio/agent-voice-live";
 import type { DesktopVncSocketData } from "../../coding/runtime/api";
 import {
   appRuntimeSocketContext,
@@ -8,23 +7,23 @@ import {
   type RuntimeSocketData,
 } from "../../coding/runtime/hub";
 import type { DeveloperEditorSocketData } from "../../coding/workspace/developer-ide-edge";
+import type { AgentVoiceLiveSocketData } from "../../integrations/voice/api";
 import {
   normalizeVoiceLanguage,
   normalizeVoicePrompt,
   type VoiceStreamSocketData,
 } from "../../integrations/voice/stream";
 import { CommandError } from "../../shared/command-error";
-import { runtimeAppOriginRoute } from "../../shared/runtime-origins";
 import { installationInMaintenance } from "../installation/maintenance";
 import type { KabiroApplication } from "./application";
 import { logFailure } from "./failure-log";
 import {
   json,
-  kabiroRequestURL,
   maintenanceUnavailableResponse,
   maximumHTTPRequestBytes,
+  parseKabiroOrigin,
   requireKabiroOrigin,
-  runtimeAppRequest,
+  resolveTransportRequest,
 } from "./http";
 import { createKabiroProtocols, type KabiroProtocolServices } from "./protocols";
 
@@ -32,7 +31,6 @@ const IPV6_UNAVAILABLE = new Set(["EADDRNOTAVAIL", "EAFNOSUPPORT", "EPROTONOSUPP
 const AGENT_VOICE_LIVE_RE =
   /^\/api\/project-agents\/([0-9a-f-]{36})\/agents\/([0-9a-f-]{36})\/voice\/live$/;
 const BUILD_BROWSER_RE = /^\/internal\/build-browser\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/;
-const PROTOCOL_ROUTE_RE = /^\/(?:api|internal|runtime|editor|health|hooks)(?:\/|$)/;
 const PREVIEW_VNC_RE = /^\/runtime\/([0-9a-f-]+)\/desktop\/vnc$/;
 const APP_SOCKET_RE =
   /^\/runtime\/([0-9a-f-]+)\/(?:(app)|preview\/(app(?:-[a-z][a-z0-9-]{0,26})?))(\/.*)?$/;
@@ -62,7 +60,7 @@ function isIPv6UnavailableError(error: unknown): boolean {
   );
 }
 
-export function serveKabiro<T>(
+function serveKabiro<T>(
   hostname: string,
   options: Parameters<typeof Bun.serve<T>>[0] & { unix?: never },
 ) {
@@ -135,8 +133,10 @@ type KabiroSocketData =
 type KabiroTransportServices = KabiroProtocolServices &
   Pick<
     KabiroApplication,
-    "kabiroHost" | "runtimeController" | "startFetch" | "staticAssets" | "serverFunctionEndpoint"
+    "kabiroHost" | "runtimeController" | "staticAssets" | "serverFunctionEndpoint"
   > & {
+    startFetch?: KabiroApplication["startFetch"];
+    readInvalidationHub?: KabiroApplication["readInvalidationHub"];
     kabiroPort?: KabiroApplication["kabiroPort"];
     helmRelease?: KabiroApplication["helmRelease"];
     voiceStreamHandler?: KabiroApplication["voiceStreamHandler"];
@@ -151,7 +151,7 @@ type UpgradeReq = {
   connectionRequest: Request;
   url: URL;
   server: Server<KabiroSocketData>;
-  originApp: ReturnType<typeof runtimeAppOriginRoute>;
+  originApp: { attemptID: string; channel: string } | undefined;
 };
 
 const handled = (response?: Response): UpgradeResult =>
@@ -432,12 +432,11 @@ function createWebSocketHandlers(
   };
 }
 
-function isInternalMetricsRequest(request: Request, publicOrigin: string): boolean {
+function isInternalMetricsRequest(request: Request, publicHostname: string): boolean {
   if (request.headers.get("x-forwarded-host") || request.headers.get("x-forwarded-for"))
     return false;
   const host = (request.headers.get("host") ?? "").split(":")[0]?.toLowerCase() ?? "";
-  const pub = new URL(publicOrigin).hostname.toLowerCase();
-  if (!host || host === pub || host.endsWith(`.runtime.${pub}`)) return false;
+  if (!host || host === publicHostname || host.endsWith(`.runtime.${publicHostname}`)) return false;
   return (
     host === "127.0.0.1" ||
     host === "localhost" ||
@@ -482,11 +481,27 @@ function renderMetrics(c: {
 
 export function startKabiroTransport(app: KabiroTransportServices) {
   const { database, helmRelease, kabiroHost, kabiroOrigin, kabiroPort, workspaceSSHGateway } = app;
+  const parsedOrigin = parseKabiroOrigin(kabiroOrigin);
+  void app.readInvalidationHub?.start().catch((cause) => {
+    logFailure("Read invalidation hub failed to start", cause, { component: "transport" });
+  });
   const protocols = createKabiroProtocols(app);
   const resolvedPort = Number(kabiroPort ?? process.env["KABIRO_PORT"] ?? 3000);
   const hasHelmRelease = () => Boolean(helmRelease ?? process.env["KABIRO_HELM_RELEASE"]);
   const counters = { httpRequestsTotal: 0, httpErrorsTotal: 0, activeWebSockets: 0 };
   const tryUpgrade = createWebSocketUpgradeDispatcher(app, hasHelmRelease);
+
+  function dispatchProtocol(pathname: string, request: Request): Promise<Response> | undefined {
+    if (pathname === "/api" || pathname.startsWith("/api/")) return protocols.api(request);
+    if (pathname === "/runtime" || pathname.startsWith("/runtime/"))
+      return protocols.runtime(request);
+    if (pathname === "/editor" || pathname.startsWith("/editor/")) return protocols.editor(request);
+    if (pathname === "/internal" || pathname.startsWith("/internal/"))
+      return protocols.internal(request);
+    if (pathname === "/health" || pathname.startsWith("/health/")) return protocols.health(request);
+    if (pathname === "/hooks" || pathname.startsWith("/hooks/")) return protocols.hooks(request);
+    return undefined;
+  }
 
   async function tryDirectRoute(
     req: Request,
@@ -495,7 +510,7 @@ export function startKabiroTransport(app: KabiroTransportServices) {
   ): Promise<Response | undefined> {
     if (req.method === "GET") {
       if (url.pathname === "/metrics")
-        return isInternalMetricsRequest(connReq, kabiroOrigin)
+        return isInternalMetricsRequest(connReq, parsedOrigin.hostname)
           ? renderMetrics(counters)
           : new Response("Not found", { status: 404 });
       if (MCP_RESOURCE_PATHS.has(url.pathname))
@@ -517,9 +532,7 @@ export function startKabiroTransport(app: KabiroTransportServices) {
     idleTimeout: 180,
     async fetch(connectionRequest, server) {
       counters.httpRequestsTotal++;
-      const request = runtimeAppRequest(connectionRequest, kabiroOrigin);
-      const url = kabiroRequestURL(request, kabiroOrigin);
-      const originApp = runtimeAppOriginRoute(kabiroOrigin, url);
+      const { request, url, originApp } = resolveTransportRequest(connectionRequest, parsedOrigin);
       if (BUILD_BROWSER_RE.test(url.pathname)) server.timeout(request, 270);
 
       const direct = await tryDirectRoute(request, connectionRequest, url);
@@ -538,12 +551,11 @@ export function startKabiroTransport(app: KabiroTransportServices) {
         return json({ error: "WebSocket upgrade failed" }, 500);
       }
 
-      const response =
+      const protocolResponse =
         url.pathname === "/_server" || url.pathname.startsWith("/_server/")
-          ? await app.serverFunctionEndpoint(request)
-          : PROTOCOL_ROUTE_RE.test(url.pathname)
-            ? await app.startFetch(request, { context: { protocols } })
-            : await app.staticAssets(request);
+          ? app.serverFunctionEndpoint(request)
+          : (dispatchProtocol(url.pathname, request) ?? app.staticAssets(request));
+      const response = await protocolResponse;
       if (response.status >= 500) counters.httpErrorsTotal++;
       return response;
     },

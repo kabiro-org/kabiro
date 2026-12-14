@@ -15,7 +15,6 @@ import { APIRequestError } from "../../shared/api-client";
 import { createSettingsAction } from "../../shared/settings-action";
 
 export type Release = ReleaseSettingsView["releases"][number];
-export type ReleaseGrant = ReleaseSettingsView["access"][number];
 export type ReleaseDialog =
   | { kind: "none" }
   | {
@@ -30,8 +29,9 @@ export type ReleaseDialog =
   | { kind: "confirm-revoke"; grantID: string }
   | { kind: "show-credential"; username: string; token: string | null; revealed: boolean };
 
-const UNCONFIRMED_ERROR = "Release command outcome is unconfirmed. Refresh before trying again.";
-const stateLabelKeys: Record<Release["state"], TranslationKey> = {
+const UNCONFIRMED = "Release command outcome is unconfirmed. Refresh before trying again.";
+const REFRESH_ERR = "Could not refresh releases. Refresh to try again.";
+const STATE_KEYS: Record<Release["state"], TranslationKey> = {
   pending: "settingsOps.releaseStatePending",
   dispatching: "settingsOps.releaseStateDispatching",
   running: "settingsOps.releaseStateRunning",
@@ -39,11 +39,10 @@ const stateLabelKeys: Record<Release["state"], TranslationKey> = {
   publishing: "common.publishing",
   published: "common.published",
   failed: "common.chatActivityFailed",
-  uncertain: "settingsOps.releaseStateUncertain",
 };
 
 export const releaseStatus = (release: Release) => {
-  const status = t(stateLabelKeys[release.state]);
+  const status = t(STATE_KEYS[release.state]);
   return release.endedAt ? t("settingsOps.releaseStatusEnded", { status }) : status;
 };
 export const releaseDateLabel = (value: string) =>
@@ -52,9 +51,9 @@ export const releaseDateLabel = (value: string) =>
 export function focusDecision(trigger: HTMLElement) {
   const entry = trigger.closest("li, dialog");
   queueMicrotask(() => {
-    const decision = entry?.querySelector<HTMLElement>(".release-confirmation");
-    decision?.querySelector<HTMLElement>("h4")?.focus();
-    decision?.scrollIntoView({ block: "nearest" });
+    const el = entry?.querySelector<HTMLElement>(".release-confirmation");
+    el?.querySelector<HTMLElement>("h4")?.focus();
+    el?.scrollIntoView({ block: "nearest" });
   });
 }
 
@@ -64,7 +63,7 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
   const [name, setName] = createSignal("");
   const [scope, setScope] = createSignal<"git" | "packages">("git");
   const [dialog, setDialog] = createSignal<ReleaseDialog>({ kind: "none" });
-  const action = createSettingsAction({ fallbackError: UNCONFIRMED_ERROR });
+  const action = createSettingsAction({ fallbackError: UNCONFIRMED });
 
   let generation = 0;
   let shownProject = "";
@@ -80,11 +79,9 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     staleCacheKey: (id) => `releases:project:${id}`,
     fetch: (projectID, signal) =>
       getProjectReleases({ data: [projectID], ...(signal ? { signal } : {}) }),
-    fallbackError: "Could not refresh releases. Refresh to try again.",
-    formatError: () => "Could not refresh releases. Refresh to try again.",
+    fallbackError: REFRESH_ERR,
+    formatError: () => REFRESH_ERR,
   });
-  const view = releases.data;
-  const loadError = releases.error;
 
   const runAction = (execute: (current: () => boolean) => Promise<string | undefined>) => {
     const epoch = generation;
@@ -92,11 +89,11 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     void action.run(
       async () => {
         try {
-          const nextNotice = await execute(isCurrent);
+          const msg = await execute(isCurrent);
           if (isCurrent()) await releases.reload();
-          return nextNotice;
+          return msg;
         } catch (cause) {
-          throw cause instanceof APIRequestError ? cause : new Error(UNCONFIRMED_ERROR);
+          throw cause instanceof APIRequestError ? cause : new Error(UNCONFIRMED);
         }
       },
       { isCurrent, notice: (msg) => msg },
@@ -119,29 +116,26 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     },
   );
 
+  const view = releases.data;
   const activePublication = () =>
-    Boolean(
-      view()?.releases.some(
-        (item) => !item.endedAt && !["published", "failed"].includes(item.state),
-      ),
-    );
+    Boolean(view()?.releases.some((r) => !r.endedAt && !["published", "failed"].includes(r.state)));
   const versionError = () =>
     version() && !releaseVersion.safeParse(version()).success
       ? "Use a stable version such as 1.4.0, without a v prefix."
-      : view()?.releases.some((item) => item.version === version())
+      : view()?.releases.some((r) => r.version === version())
         ? "This version is already reserved. Choose a new version."
         : "";
-  const publishReady = () =>
-    Boolean(
-      view()?.canPublish &&
-        view()?.candidateSHA &&
-        !loadError() &&
-        !view()?.configurationError &&
-        (!view()?.contract || view()?.configured) &&
+  const publishReady = () => {
+    const v = view();
+    return Boolean(
+      v?.canPublish &&
+        v.candidateSHA &&
+        !releases.error() &&
+        !v.configurationError &&
+        (!v.contract || v.configured) &&
         !activePublication(),
     );
-  const versionHint = () => Boolean(!version() && publishReady());
-  const canReview = () => Boolean(publishReady() && version() && !versionError());
+  };
   const showCredential = (result: { username: string; token: string | null }) =>
     setDialog({ kind: "show-credential", ...result, revealed: false });
 
@@ -155,7 +149,7 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     setName,
     scope,
     setScope,
-    loadError,
+    loadError: releases.error,
     dialog,
     setDialog,
     busy: action.busy,
@@ -163,11 +157,11 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     notice: action.notice,
     activePublication,
     versionError,
-    versionHint,
-    canReview,
+    versionHint: () => Boolean(!version() && publishReady()),
+    canReview: () => Boolean(publishReady() && version() && !versionError()),
     refresh: () => runAction(async () => undefined),
     reviewPublication: (commitSHA: string) => {
-      if (!untrack(canReview)) return;
+      if (!untrack(() => Boolean(publishReady() && version() && !versionError()))) return;
       setDialog({
         kind: "confirm-publish",
         version: version(),
@@ -176,59 +170,54 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
         commandID: crypto.randomUUID(),
       });
     },
-    confirmPublish: (pending: Extract<ReleaseDialog, { kind: "confirm-publish" }>) =>
-      runAction(async (current) => {
+    confirmPublish: (p: Extract<ReleaseDialog, { kind: "confirm-publish" }>) =>
+      runAction(async (cur) => {
         await publishProjectRelease({
           data: [
             props.projectID,
-            {
-              version: pending.version,
-              commitSHA: pending.commitSHA,
-              notes: pending.notes,
-              commandID: pending.commandID,
-            },
+            { version: p.version, commitSHA: p.commitSHA, notes: p.notes, commandID: p.commandID },
           ],
         });
-        if (!current()) return undefined;
+        if (!cur()) return undefined;
         setDialog({ kind: "none" });
         setVersion("");
         setNotes("");
         return "Publication requested. Check Release history for its outcome.";
       }),
     reconcileRelease: (releaseID: string) =>
-      runAction(async (current) => {
+      runAction(async (cur) => {
         await reconcileProjectRelease({ data: [props.projectID, releaseID] });
-        return current() ? "Outcome checked. No new run was started." : undefined;
+        return cur() ? "Outcome checked. No new run was started." : undefined;
       }),
     confirmEndAttempt: (releaseID: string) =>
-      runAction(async (current) => {
+      runAction(async (cur) => {
         await endProjectPublication({ data: [props.projectID, releaseID] });
-        if (current()) setDialog({ kind: "none" });
+        if (cur()) setDialog({ kind: "none" });
         return undefined;
       }),
     submitAccess: () =>
-      runAction(async (current) => {
+      runAction(async (cur) => {
         setDialog({ kind: "none" });
         if (accessCommand?.name !== name() || accessCommand?.scope !== scope())
           accessCommand = { commandID: crypto.randomUUID(), name: name(), scope: scope() };
         const result = await createReleaseAccess({ data: [props.projectID, accessCommand] });
-        if (!current()) return undefined;
+        if (!cur()) return undefined;
         accessCommand = undefined;
         showCredential(result);
         setName("");
         return undefined;
       }),
     confirmRotation: (grantID: string, commandID: string) =>
-      runAction(async (current) => {
+      runAction(async (cur) => {
         const result = await rotateReleaseAccess({ data: [props.projectID, grantID, commandID] });
-        if (!current()) return undefined;
+        if (!cur()) return undefined;
         showCredential(result);
         return "Old access revoked. Install the replacement credential in the consumer.";
       }),
     confirmRevocation: (grantID: string) =>
-      runAction(async (current) => {
+      runAction(async (cur) => {
         await revokeReleaseAccess({ data: [props.projectID, grantID] });
-        if (!current()) return undefined;
+        if (!cur()) return undefined;
         setDialog({ kind: "none" });
         return "Read access revoked. Already downloaded content cannot be recalled.";
       }),

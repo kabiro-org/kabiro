@@ -496,13 +496,13 @@ test("PostgreSQL refuses new shared conversations while unversioned Coding turns
   await withDatabase(
     async ({ database, userID, projectID, ticketID, changeID, revisionID, conversationID }) => {
       await database.client`DELETE FROM kabiro.ticket_conversation WHERE id=${conversationID}`;
-      for (const state of ["pending", "dispatching", "running", "uncertain"] as const) {
+      for (const state of ["pending", "dispatching", "running"] as const) {
         await expect(
           database.client.begin(async (tx) => {
             await tx`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state,owner_token,owner_expires_at,meta)
             VALUES(${crypto.randomUUID()},${crypto.randomUUID()},${projectID},${ticketID},${changeID},${userID},'{"kind":"change-prompt"}',
               ${JSON.stringify({ mode: "build", requirementRevisionId: revisionID })}::jsonb,${state},
-              ${state === "uncertain" ? null : crypto.randomUUID()},${state === "uncertain" ? null : new Date(Date.now() + 60_000).toISOString()},${JSON.stringify({ inputDigest: "a".repeat(64) })}::jsonb)`;
+              ${crypto.randomUUID()},${new Date(Date.now() + 60_000).toISOString()},${JSON.stringify({ inputDigest: "a".repeat(64) })}::jsonb)`;
             await expect(
               ensureConversationIn(tx, projectID, ticketID, userID),
             ).rejects.toMatchObject({ code: "conflict" });

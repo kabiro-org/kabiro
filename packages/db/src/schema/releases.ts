@@ -27,14 +27,7 @@ export const projectRelease = kabiroSchema.table(
     notes: text("notes").notNull(),
     state: text("state")
       .$type<
-        | "pending"
-        | "dispatching"
-        | "running"
-        | "checking"
-        | "publishing"
-        | "published"
-        | "failed"
-        | "uncertain"
+        "pending" | "dispatching" | "running" | "checking" | "publishing" | "published" | "failed"
       >()
       .default("pending")
       .notNull(),
@@ -53,7 +46,7 @@ export const projectRelease = kabiroSchema.table(
     uniqueIndex("project_release_one_active")
       .using("btree", table.projectId.asc().nullsLast())
       .where(
-        sql`((${table.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'checking'::text, 'publishing'::text, 'uncertain'::text])) AND (${table.endedAt} IS NULL))`,
+        sql`((${table.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'checking'::text, 'publishing'::text])) AND (${table.endedAt} IS NULL))`,
       ),
     index("project_release_active_attempt_idx")
       .on(table.id)

@@ -47,12 +47,14 @@ function mkStream(coalesceMS = 0) {
   };
 }
 
-test("initial snapshot, event replacement, cancellation, and post-read auth recheck", async () => {
+test("initial snapshot, event replacement, heartbeat, cancellation, and open-time authorization", async () => {
   const s = mkStream(0);
   s.setVersion(1);
   expect((await s.reader.read()).value).toEqual({ type: "snapshot", view: { version: 1 } });
   await Bun.sleep(50);
   expect(s.reads()).toBe(1);
+  s.notify();
+  expect((await s.reader.read()).value).toEqual({ type: "heartbeat" });
   s.setVersion(2);
   s.notify();
   expect((await s.reader.read()).value).toEqual({ type: "snapshot", view: { version: 2 } });
@@ -60,26 +62,59 @@ test("initial snapshot, event replacement, cancellation, and post-read auth rech
   for (let i = 0; i < 20 && !s.detached(); i++) await Bun.sleep(5);
   expect(s.detached()).toBe(true);
 
-  let authorized = true;
-  const blocked = Promise.withResolvers<void>();
-  const reading = Promise.withResolvers<void>();
-  const reader = agentActivityStream({
+  let authCalls = 0;
+  let subscribed = false;
+  let readCalled = false;
+  const rejected = agentActivityStream({
     signal: new AbortController().signal,
     authorize: async () => {
-      if (!authorized) throw new Error("revoked");
+      authCalls++;
+      throw new CommandError("forbidden", "Revoked");
     },
     read: async () => {
-      reading.resolve();
-      await blocked.promise;
+      readCalled = true;
       return { source: "must-not-leak" };
     },
-    subscribe: async () => () => {},
+    subscribe: async () => {
+      subscribed = true;
+      return () => {};
+    },
   }).getReader();
-  const res = reader.read();
-  await reading.promise;
-  authorized = false;
-  blocked.resolve();
-  await expect(res).rejects.toThrow("Build activity disconnected");
+  await expect(rejected.read()).rejects.toThrow("Revoked");
+  expect([authCalls, subscribed, readCalled]).toEqual([1, false, false]);
+
+  let notify = () => {};
+  let singleAuthCalls = 0;
+  let version = 1;
+  const onceReader = agentActivityStream({
+    signal: new AbortController().signal,
+    authorize: async () => {
+      singleAuthCalls++;
+      return "token-1";
+    },
+    read: async (auth) => ({ auth, version }),
+    subscribe: async (fn) => {
+      notify = fn;
+      return () => {};
+    },
+    reconcileMS: 60_000,
+    coalesceMS: 0,
+  }).getReader();
+  try {
+    expect((await onceReader.read()).value).toEqual({
+      type: "snapshot",
+      view: { auth: "token-1", version: 1 },
+    });
+    version = 2;
+    notify();
+    expect((await onceReader.read()).value).toEqual({
+      type: "snapshot",
+      view: { auth: "token-1", version: 2 },
+    });
+    expect(singleAuthCalls).toBe(1);
+  } finally {
+    await onceReader.cancel().catch(() => {});
+  }
 });
 
 test.each([0, 20])("slow reader keeps only newest snapshot (%dms coalescing)", async (ms) => {
@@ -95,66 +130,6 @@ test.each([0, 20])("slow reader keeps only newest snapshot (%dms coalescing)", a
     expect((await s.reader.read()).value).toEqual({ type: "snapshot", view: { version: 5 } });
   } finally {
     await s.reader.cancel();
-  }
-});
-
-test.each([
-  { label: "fast unchanged skips recheck", change: false, delayMS: 0, revokeMidRead: false },
-  { label: "changed runs recheck", change: true, delayMS: 0, revokeMidRead: false },
-  {
-    label: "slow unchanged rechecks and blocks revocation",
-    change: false,
-    delayMS: 25,
-    revokeMidRead: true,
-  },
-])("agentActivityStream post-read recheck: $label", async ({ change, delayMS, revokeMidRead }) => {
-  let notify = () => {};
-  let version = 1;
-  let preChecks = 0;
-  let postChecks = 0;
-  let revoked = false;
-  let reads = 0;
-  const reader = agentActivityStream({
-    signal: new AbortController().signal,
-    authorize: async () => {
-      preChecks++;
-      if (revoked) throw new CommandError("forbidden", "Revoked");
-    },
-    reauthorize: async () => {
-      postChecks++;
-      if (revoked) throw new CommandError("forbidden", "Revoked");
-    },
-    read: async () => {
-      reads++;
-      if (reads === 2 && delayMS > 0) await Bun.sleep(delayMS);
-      if (reads === 2 && revokeMidRead) revoked = true;
-      return { version };
-    },
-    subscribe: async (fn) => {
-      notify = fn;
-      return () => {};
-    },
-    reconcileMS: 60_000,
-    coalesceMS: 0,
-    recheckAfterMS: 10,
-  }).getReader();
-  try {
-    expect((await reader.read()).value).toEqual({ type: "snapshot", view: { version: 1 } });
-    expect([preChecks, postChecks]).toEqual([1, 1]);
-    if (change) version = 2;
-    notify();
-    if (revokeMidRead) {
-      await expect(reader.read()).rejects.toThrow("Revoked");
-      expect([preChecks, postChecks]).toEqual([2, 2]);
-    } else if (change) {
-      expect((await reader.read()).value).toEqual({ type: "snapshot", view: { version: 2 } });
-      expect([preChecks, postChecks]).toEqual([2, 2]);
-    } else {
-      expect((await reader.read()).value).toEqual({ type: "heartbeat" });
-      expect([preChecks, postChecks]).toEqual([2, 1]);
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
   }
 });
 
@@ -242,18 +217,26 @@ test.each([true, false])(
           developer ? "src/secret.ts" : undefined,
         );
       }
-      // Initial connect check reused for tick 1 + post-read verifyAccess for new snapshot (no extra canDevelop).
-      expect(counts).toEqual({ session: 2, requireChange: 2, canDevelop: 1, reads: 1 });
+      // Authorizes once when opening the stream; zero per-frame auth queries.
+      expect(counts).toEqual({ session: 1, requireChange: 1, canDevelop: 1, reads: 1 });
 
-      // Unchanged fast wake: single pre-read pass, zero post-read recheck.
+      // Subsequent wake reads snapshot without re-running DB auth queries.
       notify();
       expect((await reader.read()).value).toEqual({ type: "heartbeat" });
-      expect(counts).toEqual({ session: 3, requireChange: 3, canDevelop: 2, reads: 2 });
+      expect(counts).toEqual({ session: 1, requireChange: 1, canDevelop: 1, reads: 2 });
 
-      // Mid-stream revocation fails immediately on pre-read check without calling controller.get.
+      // Aborting the signal closes the stream cleanly.
+      abort.abort();
+      expect((await reader.read()).done).toBe(true);
+
+      // Opening with a revoked session fails immediately before reading or subscribing.
       authenticated = false;
-      notify();
-      await expect(reader.read()).rejects.toThrow("Session revoked");
+      await expect(
+        service.activity("user-1", "change-1", new AbortController().signal, async () => {
+          counts.session++;
+          if (!authenticated) throw new CommandError("forbidden", "Session revoked");
+        }),
+      ).rejects.toThrow("Session revoked");
       expect(counts.reads).toBe(2);
     } finally {
       abort.abort();

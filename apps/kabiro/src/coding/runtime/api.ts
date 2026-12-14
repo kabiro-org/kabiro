@@ -1,5 +1,5 @@
 export { type createRuntimeController, createRuntimeService } from "./controller";
-export { waitForRuntimeCondition } from "./demand";
+export { ensureAttemptReady, waitForRuntimeCondition } from "./demand";
 export {
   createDesktopVncHandler,
   type DesktopVncSocketData,
@@ -16,14 +16,14 @@ export {
   scopeTheiaConnectionCookie,
   theiaConnectionToken,
 } from "./hub";
-export { createExponentialBackoffMap } from "./idle";
 export {
   authorizeRuntimeSourceIn,
   latestWorkspaceAttemptWhere,
   liveNativeActorWhere,
-} from "./substrate-authority";
+} from "./substrate";
 export {
   createRuntimeBootstrapEndpoint,
+  parseActorAuthHeaders,
   resolveActorEnvironmentEntryIn,
 } from "./substrate-bootstrap";
-export { type BrowserExecutionAuthority, createSubstrateBrowsers } from "./substrate-browser";
+export { createSubstrateBrowsers } from "./substrate-browser";

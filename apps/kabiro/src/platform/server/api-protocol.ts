@@ -152,24 +152,32 @@ async function handleAuthenticatedApiRoute(
   const session = await services.requireSession(request);
   if (!session) return json({ error: "Authentication required" }, 401);
 
-  const routeHandlers = [
-    services.readInvalidationRoutes,
-    services.forgeIdentityRoutes,
-    services.reviewMediaRoutes,
-    services.mcpOAuthCallback,
-    services.sourceProtocol,
-    services.voiceRoutes,
-    services.projectAgentRoutes,
-  ];
-  for (const handler of routeHandlers) {
-    const response = await handler?.(request, session.user.id);
-    if (response) return response;
+  const { pathname } = url;
+  if (pathname === "/api/events/invalidation") {
+    return services.readInvalidationRoutes?.(request, session.user.id);
   }
-
-  if (request.method === "GET" && url.pathname === "/api/developer-ide/access") {
+  if (pathname.startsWith("/api/workspaces/")) {
+    return services.sourceProtocol(request, session.user.id);
+  }
+  if (pathname.startsWith("/api/changes/")) {
+    return services.reviewMediaRoutes(request, session.user.id);
+  }
+  if (pathname.startsWith("/api/project-agents/")) {
+    return services.projectAgentRoutes?.(request, session.user.id);
+  }
+  if (pathname.startsWith("/api/voice/")) {
+    return services.voiceRoutes?.(request, session.user.id);
+  }
+  if (pathname === "/api/mcp/oauth/callback") {
+    return services.mcpOAuthCallback(request, session.user.id);
+  }
+  if (pathname.startsWith("/api/admin/forge/")) {
+    return services.forgeIdentityRoutes(request, session.user.id);
+  }
+  if (request.method === "GET" && pathname === "/api/developer-ide/access") {
     return handleDeveloperIdeAccess(services.developerIDEEdge, session, url);
   }
-  if (request.method === "GET" && url.pathname === "/api/runtime-access") {
+  if (request.method === "GET" && pathname === "/api/runtime-access") {
     return handleRuntimeAccess(services, session, url);
   }
   return undefined;

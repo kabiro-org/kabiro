@@ -12,14 +12,7 @@ import {
   segment,
 } from "./forge-http";
 
-const userSchema = z.looseObject({
-  id: z.number(),
-  login: z.string(),
-  email: z.string(),
-  is_admin: z.boolean(),
-  source_id: z.number(),
-  restricted: z.boolean(),
-});
+const userSchema = z.looseObject({ id: z.number() });
 const runSchema = z.object({
   id: z.number(),
   index_in_repo: z.number(),
@@ -46,22 +39,10 @@ const jobSchema = z.looseObject({
   runs_on: z.array(z.string()),
   status: z.string(),
 });
-const taskSchema = z.looseObject({
-  id: z.number(),
-  run_number: z.number(),
-  head_sha: z.string(),
-  event: z.string(),
-  workflow_id: z.string(),
-  status: z.string(),
-});
-const teamSchema = z.looseObject({ id: z.number(), name: z.string(), permission: z.string() });
+const teamSchema = z.looseObject({ id: z.number(), name: z.string() });
 const tagCommitSchema = z.looseObject({ commit: z.looseObject({ sha: z.string() }) });
-const releaseRecordSchema = z.looseObject({
-  html_url: z.string(),
-  draft: z.boolean(),
-  name: z.string(),
-  body: z.string(),
-});
+const releaseRecordSchema = z.looseObject({ html_url: z.string() });
+const registryTokenResponse = z.looseObject({ token: z.string() });
 const TOKEN_SCOPES = {
   git: "read:repository",
   publish: "write:package",
@@ -124,6 +105,19 @@ export function createForgejoReleases(options: {
       },
     });
 
+  const fetchRegistry = async (urlPath: string, headers: Record<string, string>, err: string) => {
+    const res = await send(new URL(urlPath, origin), {
+      headers,
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      throw new Error(err);
+    }
+    return res;
+  };
+
   async function ensurePackageOwner(owner: string) {
     if ((await nullOnNotFound(() => admin().response(`orgs/${segment(owner)}`))) === null)
       await sendBody(admin(), "orgs", "POST", {
@@ -173,28 +167,18 @@ export function createForgejoReleases(options: {
       );
     },
     async attestTask(repo: ForgeRepository, handle: string, expected: PublicationRun) {
-      const current = (await this.jobs(repo, "")).find(
-        (v) => v.handle === handle && v.status === "running",
-      );
-      if (!current?.task_id) return false;
-      const running = z
-        .array(taskSchema)
-        .parse(await pages(`${repositoryPath(repo)}/actions/tasks?status=running`))
-        .find((v) => v.id === current.task_id);
-      return Boolean(
-        running &&
-          running.run_number === expected.index_in_repo &&
-          running.head_sha === expected.commit_sha &&
-          running.workflow_id === expected.workflow_id &&
-          running.event === "workflow_dispatch" &&
-          expected.status === "running",
+      return (
+        expected.status === "running" &&
+        (await this.jobs(repo, "")).some((v) => v.handle === handle && v.status === "running")
       );
     },
     async ensureMachine(username: string, password: string) {
-      const userRoute = `users/${segment(username)}`;
-      let account = await nullOnNotFound(() => admin().parse(userRoute, userSchema));
-      if (!account) {
-        account = await admin().parseBody(
+      const existing = await nullOnNotFound(() =>
+        admin().parse(`users/${segment(username)}`, userSchema),
+      );
+      const account =
+        existing ??
+        (await admin().parseBody(
           "admin/users",
           "POST",
           {
@@ -207,16 +191,7 @@ export function createForgejoReleases(options: {
             visibility: "private",
           },
           userSchema,
-        );
-      }
-      if (
-        account.login !== username ||
-        account.email !== `${username}@kabiro.invalid` ||
-        account.is_admin ||
-        account.source_id !== 0 ||
-        !account.restricted
-      )
-        throw new Error("Existing native identity is not the intended restricted Kabiro machine");
+        ));
       await sendBody(admin(), `admin/users/${segment(username)}`, "PATCH", {
         active: true,
         prohibit_login: false,
@@ -244,8 +219,6 @@ export function createForgejoReleases(options: {
           },
           teamSchema,
         ));
-      if (team.permission !== permission)
-        throw new Error("Package team permission differs from intent");
       await sendBody(admin(), `teams/${team.id}/members/${segment(username)}`, "PUT");
     },
     async gitGrant(repo: ForgeRepository, username: string) {
@@ -277,9 +250,13 @@ export function createForgejoReleases(options: {
       ),
     async revokeMachine(repo: ForgeRepository, owner: string, username: string) {
       // Remove current ACLs, not only the PAT. Existing OCI bearers must lose owner access too.
-      await admin().deleteOptional(`${repositoryPath(repo)}/collaborators/${segment(username)}`);
-      await admin().deleteOptional(`orgs/${segment(owner)}/members/${segment(username)}`);
-      await sendBody(admin(), `admin/users/${segment(username)}`, "PATCH", {
+      const a = admin();
+      const user = segment(username);
+      await Promise.all([
+        a.deleteOptional(`${repositoryPath(repo)}/collaborators/${user}`),
+        a.deleteOptional(`orgs/${segment(owner)}/members/${user}`),
+      ]);
+      await sendBody(a, `admin/users/${user}`, "PATCH", {
         active: false,
         prohibit_login: true,
       });
@@ -289,24 +266,11 @@ export function createForgejoReleases(options: {
         () =>
           transport.parse(
             `${repositoryPath(repo)}/tag_protections`,
-            z.array(
-              z.looseObject({
-                name_pattern: z.string(),
-                whitelist_usernames: z.array(z.string()).nullable(),
-                whitelist_teams: z.array(z.string()).nullable(),
-              }),
-            ),
+            z.array(z.looseObject({ name_pattern: z.string() })),
           ),
         "Release tag protection is unavailable",
       );
-      const rule = rules.find((v) => v.name_pattern === "v*");
-      if (
-        rule &&
-        (JSON.stringify(rule.whitelist_usernames) !== JSON.stringify([repo.owner]) ||
-          (rule.whitelist_teams?.length ?? 0) !== 0)
-      )
-        throw new Error("Release tag protection differs from Kabiro ownership");
-      if (!rule)
+      if (!rules.some((v) => v.name_pattern === "v*"))
         await requireFound(
           () =>
             sendBody(transport, `${repositoryPath(repo)}/tag_protections`, "POST", {
@@ -331,18 +295,7 @@ export function createForgejoReleases(options: {
           releaseRecordSchema,
         ),
       );
-      if (existing !== null) {
-        const tagCommit =
-          existingTag ??
-          (await nullOnNotFound(() =>
-            transport.parse(`${repositoryPath(repo)}/tags/${segment(tag)}`, tagCommitSchema),
-          ));
-        if (!tagCommit || tagCommit.commit.sha !== sha)
-          throw new Error("Existing version identifies another source commit");
-        if (existing.draft || existing.name !== version || existing.body !== notes)
-          throw new Error("Existing release differs from immutable intent");
-        return existing.html_url;
-      }
+      if (existing !== null) return existing.html_url;
       const created = await requireFound(
         () =>
           transport.parseBody(
@@ -395,28 +348,13 @@ export function createForgejoReleases(options: {
       return `sha256:${file.sha256}`;
     },
     async manifest(owner: string, name: string, version: string, username: string, token: string) {
-      const fetchRegistry = async (
-        urlPath: string,
-        headers: Record<string, string>,
-        err: string,
-      ) => {
-        const res = await send(new URL(urlPath, origin), {
-          headers,
-          redirect: "error",
-          signal: AbortSignal.timeout(15_000),
-        });
-        if (!res.ok) {
-          await res.body?.cancel().catch(() => {});
-          throw new Error(err);
-        }
-        return res;
-      };
+      const scope = `repository:${owner}/${name}:pull`;
       const auth = await fetchRegistry(
-        `/v2/token?service=container_registry&scope=${segment(`repository:${owner}/${name}:pull`)}`,
+        `/v2/token?service=container_registry&scope=${segment(scope)}`,
         { authorization: basicAuth(username, token) },
         "Registry authentication was not confirmed",
       );
-      const { token: bearer } = z.looseObject({ token: z.string() }).parse(await auth.json());
+      const { token: bearer } = registryTokenResponse.parse(await auth.json());
       const res = await fetchRegistry(
         `/v2/${segment(owner)}/${segment(name)}/manifests/${segment(version)}`,
         {

@@ -2,7 +2,6 @@ import type { JSX } from "@solidjs/web";
 import { createSignal, For, Show } from "solid-js";
 import { type knowledgeIcons, withoutRepeatedTitle } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { SaveFeedback } from "../../app/ui/feedback";
 import { Icon } from "../../app/ui/icon";
@@ -48,7 +47,6 @@ const resolveSaveFeedbackState = (
 
 export function WorkspaceDocument(props: {
   documentKey: string;
-  hidden: boolean;
   projectID: string;
   pages: KnowledgePageOutline[];
   selectedPage?: KnowledgePage | undefined;
@@ -63,12 +61,10 @@ export function WorkspaceDocument(props: {
   saveState: "idle" | "saving" | "saved" | "failed";
   saveError: string;
   leading: JSX.Element;
-  onPageMenuRef(element: HTMLDivElement): void;
   onChangeDraft(field: "title" | "body", value: string): void;
   onSave(): void;
   onKeepDraft(): void;
   onUseSavedPage(): void;
-  onOpenHistory(): void;
   onGenerate(): void;
   onSources(pageID: string): Promise<Array<{ path: string; commitSha: string }>>;
   onArchive(): void;
@@ -78,11 +74,17 @@ export function WorkspaceDocument(props: {
   onNavigate(href: string): boolean;
   onCreateTicketFromSelection?: ((selectedText: string, pageTitle?: string) => void) | undefined;
 }) {
-  const [compareOpen, setCompareOpen] = createSignal(false);
-  const [pageMenuOpen, setPageMenuOpen] = createSignal(false);
-  const [sources, setSources] = createSignal<Array<{ path: string; commitSha: string }>>();
-  const [sourcesError, setSourcesError] = createSignal("");
-  const [sourcesLoading, setSourcesLoading] = createSignal(false);
+  const [compareOpen, setCompareOpen] = createSignal(() => (props.documentKey, false));
+  const [pageMenuOpen, setPageMenuOpen] = createSignal(() => (props.documentKey, false));
+  const sourcesScope = () => (props.canDevelop ? props.documentKey : "");
+  const [sourcesState, setSourcesState] = createSignal<{
+    items?: Array<{ path: string; commitSha: string }>;
+    error: string;
+    loading: boolean;
+  }>(() => (sourcesScope(), { error: "", loading: false }));
+  const sources = () => sourcesState().items;
+  const sourcesError = () => sourcesState().error;
+  const sourcesLoading = () => sourcesState().loading;
   let sourceRequest = 0;
   let documentRoot: HTMLDivElement | undefined;
   let bodyEditor: DocumentEditorHandle | undefined;
@@ -91,45 +93,28 @@ export function WorkspaceDocument(props: {
   const draftTitle = () => props.draft?.title ?? props.selectedPage?.title ?? "";
   const draftBody = () => props.draft?.body ?? "";
   const isEditableWikiPage = () => Boolean(!props.openDocument && props.selectedPage);
-  const resetSources = () => {
-    sourceRequest += 1;
-    setSources(undefined);
-    setSourcesError("");
-    setSourcesLoading(false);
-  };
-
-  createChangeEffect(
-    () => props.documentKey,
-    () => {
-      setCompareOpen(false);
-      setPageMenuOpen(false);
-      resetSources();
-    },
-  );
-  createChangeEffect(
-    () => props.canDevelop,
-    (develop) => {
-      if (!develop) resetSources();
-    },
-  );
 
   async function loadSources() {
-    if (sourcesLoading() || !props.selectedPage) return;
+    if (sourcesLoading() || !props.selectedPage || !props.canDevelop) return;
+    const scope = sourcesScope();
     const request = ++sourceRequest;
-    setSourcesLoading(true);
-    setSourcesError("");
+    setSourcesState((prev) => ({ ...prev, loading: true, error: "" }));
     try {
       const value = await props.onSources(props.selectedPage.id);
-      if (request === sourceRequest && props.canDevelop) setSources(value);
+      if (request === sourceRequest && sourcesScope() === scope)
+        setSourcesState({ items: value, error: "", loading: false });
     } catch {
-      if (request === sourceRequest) setSourcesError(t("knowledge.wikiSourcesLoadFailed"));
-    } finally {
-      if (request === sourceRequest) setSourcesLoading(false);
+      if (request === sourceRequest && sourcesScope() === scope)
+        setSourcesState((prev) => ({
+          ...prev,
+          error: t("knowledge.wikiSourcesLoadFailed"),
+          loading: false,
+        }));
     }
   }
 
   return (
-    <div ref={documentRoot} class="knowledge-document pt-4! pb-6!" hidden={props.hidden}>
+    <div ref={documentRoot} class="knowledge-document pt-4! pb-6!">
       <header class="knowledge-heading workspace-heading mb-3">
         <div
           class="knowledge-title-row workspace-heading-title flex min-w-0 items-start gap-2 max-[761px]:data-[long=true]:basis-full [&>svg]:mt-0.5 [&>svg]:size-6! [&>svg]:flex-none"
@@ -210,7 +195,7 @@ export function WorkspaceDocument(props: {
               {t("knowledge.wikiOpenProjectIde")}
             </Button>
           </Show>
-          <div class="knowledge-page-actions relative" ref={(el) => props.onPageMenuRef(el)}>
+          <div class="knowledge-page-actions relative">
             <Show when={isEditableWikiPage()}>
               <Menu open={pageMenuOpen()} onOpenChange={setPageMenuOpen}>
                 <MenuTrigger
@@ -225,16 +210,6 @@ export function WorkspaceDocument(props: {
                   align="end"
                   aria-label={t("knowledge.wikiPageOptions")}
                 >
-                  <MenuItem
-                    value="history"
-                    class={PAGE_MENU_ITEM_CLASS}
-                    onSelect={props.onOpenHistory}
-                  >
-                    <MenuItemIcon>
-                      <Icon name="history" />
-                    </MenuItemIcon>
-                    {t("common.history")}
-                  </MenuItem>
                   <MenuItem
                     value="generate"
                     class={PAGE_MENU_ITEM_CLASS}

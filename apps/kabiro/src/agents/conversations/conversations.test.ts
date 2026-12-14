@@ -24,12 +24,7 @@ import {
   technicalDesignProblem,
 } from "./conversation-proposal-diff";
 import { observeConversationStream, streamConversation } from "./conversation-stream";
-import {
-  capArchivedContexts,
-  MAX_ARCHIVED_CONVERSATION_CONTEXTS,
-  prepareContextArchive,
-  readArchivedSession,
-} from "./store";
+import { insertContextIn, prepareContextArchive, readArchivedSession } from "./store";
 
 describe("conversation stream and observation", () => {
   const conversation: ConversationView = {
@@ -786,10 +781,7 @@ describe("proposal problems, proposal diff, and interview options", () => {
 });
 
 describe("conversation context archiving and capping", () => {
-  const mkContext = (
-    ordinal: number,
-    overrides: Partial<Parameters<typeof capArchivedContexts>[0][number]> = {},
-  ) => ({
+  const mkContext = (ordinal: number, overrides: Record<string, unknown> = {}) => ({
     id: `ctx-${ordinal}`,
     commandId: `cmd-${ordinal}`,
     kind: "coding" as const,
@@ -810,35 +802,65 @@ describe("conversation context archiving and capping", () => {
   test.each([
     {
       label: "retains all contexts when archived count is at the cap (10)",
-      contexts: Array.from({ length: 10 }, (_, i) => mkContext(i + 1)),
+      existing: Array.from({ length: 9 }, (_, i) => mkContext(i + 1)),
       activeId: null,
-      expectedIds: Array.from({ length: 10 }, (_, i) => `ctx-${i + 1}`),
+      newArchive: { session: { opencode_session_id: "ses-10" }, transcript: { messages: [] } },
+      expectedIds: [...Array.from({ length: 9 }, (_, i) => `ctx-${i + 1}`), "ctx-new"],
     },
     {
       label: "evicts oldest archived contexts beyond 10 while keeping active and research contexts",
-      contexts: [
+      existing: [
         mkContext(1, { kind: "research", mode: "plan", archivedSession: undefined }),
         ...Array.from({ length: 12 }, (_, i) => mkContext(i + 2)),
-        mkContext(14, { archivedSession: undefined }),
       ],
-      activeId: "ctx-14",
-      expectedIds: ["ctx-1", ...Array.from({ length: 10 }, (_, i) => `ctx-${i + 4}`), "ctx-14"],
+      activeId: "ctx-new",
+      newArchive: undefined,
+      expectedIds: ["ctx-1", ...Array.from({ length: 10 }, (_, i) => `ctx-${i + 4}`), "ctx-new"],
     },
     {
       label: "never drops activeCodingContextId even when it has an archivedSession field",
-      contexts: Array.from({ length: 12 }, (_, i) => mkContext(i + 1)),
+      existing: Array.from({ length: 11 }, (_, i) => mkContext(i + 1)),
       activeId: "ctx-1",
-      expectedIds: ["ctx-1", ...Array.from({ length: 10 }, (_, i) => `ctx-${i + 3}`)],
+      newArchive: { session: { opencode_session_id: "ses-new" }, transcript: { messages: [] } },
+      expectedIds: ["ctx-1", ...Array.from({ length: 9 }, (_, i) => `ctx-${i + 3}`), "ctx-new"],
     },
     {
       label: "counts explicit JSON-null archivedSession entries toward the cap of 10",
-      contexts: Array.from({ length: 12 }, (_, i) => mkContext(i + 1, { archivedSession: null })),
+      existing: Array.from({ length: 11 }, (_, i) => mkContext(i + 1, { archivedSession: null })),
       activeId: null,
-      expectedIds: Array.from({ length: 10 }, (_, i) => `ctx-${i + 3}`),
+      newArchive: { session: null, transcript: { messages: [] } },
+      expectedIds: [...Array.from({ length: 9 }, (_, i) => `ctx-${i + 3}`), "ctx-new"],
     },
-  ])("$label", ({ contexts, activeId, expectedIds }) => {
-    expect(MAX_ARCHIVED_CONVERSATION_CONTEXTS).toBe(10);
-    expect(capArchivedContexts(contexts, activeId).map((c) => c.id)).toEqual([...expectedIds]);
+  ])("$label", async ({ existing, activeId, newArchive, expectedIds }) => {
+    let written: Array<{ id: string }> = [];
+    const tx = Object.assign(() => Promise.resolve([]), {
+      unsafe(query: string, params: unknown[] = []) {
+        const lower = query.toLowerCase();
+        let rows: unknown[] = [];
+        if (lower.startsWith("select ")) {
+          rows = [["proj-1", "tkt-1", "user-1", existing, activeId]];
+        } else if (lower.startsWith("update ")) {
+          const raw = params[0];
+          written = (typeof raw === "string" ? JSON.parse(raw) : raw) as Array<{ id: string }>;
+        }
+        return Object.assign(Promise.resolve(rows), { values: () => Promise.resolve(rows) });
+      },
+    });
+    await insertContextIn(tx as never, {
+      id: "ctx-new",
+      conversationID: "conv-1",
+      commandID: "cmd-new",
+      kind: "coding",
+      mode: "build",
+      title: "New Context",
+      createdBy: "user-1",
+      changeID: "change-1",
+      nativeSessionID: "ses-new",
+      previousContextID: null,
+      original: false,
+      ...(newArchive ? { archive: newArchive } : {}),
+    });
+    expect(written.map((c) => c.id)).toEqual([...expectedIds]);
   });
 
   test("prepareContextArchive and readArchivedSession preserve null/undefined and inline fallback", async () => {
@@ -853,7 +875,7 @@ describe("conversation context archiving and capping", () => {
     });
   });
 
-  test("isGroupedActivityHidden collapses errored exploratory search/read tools but keeps command/edit errors visible", async () => {
+  test("ChangeAgentActivityGroup collapses errored exploratory search/read tools but keeps command/edit errors visible", async () => {
     const cases = [
       ["collapsed errored glob stays hidden", "glob", "error", 3, false, false, true],
       ["collapsed errored grep stays hidden", "grep", "error", 3, false, false, true],
@@ -875,15 +897,61 @@ describe("conversation context archiving and capping", () => {
         "-e",
         `
         import { mock } from "bun:test";
+        import { createRoot, flush } from "solid-js";
         const solidWeb = await import("@solidjs/web");
-        mock.module("@solidjs/web/jsx-dev-runtime", () => ({ ...solidWeb, jsxDEV: () => null, Fragment: () => null }));
+        mock.module("@solidjs/web/jsx-dev-runtime", () => ({
+          ...solidWeb,
+          jsxDEV: (type, props) => ({ type, props: props ?? {} }),
+          Fragment: (p) => p.children,
+        }));
         const mod = await import(${JSON.stringify(moduleURL)});
+        const findNode = (node, pred) => {
+          if (!node || typeof node !== "object") return null;
+          if (pred(node)) return node;
+          const children = node.props?.children;
+          if (Array.isArray(children)) {
+            for (const c of children) {
+              const hit = findNode(c, pred);
+              if (hit) return hit;
+            }
+          } else if (children && typeof children === "object") {
+            return findNode(children, pred);
+          }
+          return null;
+        };
         const input = JSON.parse(process.env.CASES);
-        const results = input.map(([, name, status, total, expanded, isOpened]) => {
-          const message = { id: "m-1", role: "tool", text: name + " call", at: 1, activity: { name, status } };
-          const opened = isOpened ? new Set([message.id]) : new Set();
-          return mod.isGroupedActivityHidden(message, total, expanded, false, opened);
-        });
+        const results = input.map(([, name, status, total, expanded, isOpened]) =>
+          createRoot((dispose) => {
+            try {
+              const primary = { id: "m-1", role: "tool", text: name + " call", at: 1, activity: { name, status } };
+              const extras = Array.from({ length: total - 1 }, (_, i) => ({
+                id: "m-extra-" + i,
+                role: "tool",
+                text: "read call",
+                at: 2 + i,
+                activity: { name: "read", status: "done" },
+              }));
+              const messages = [primary, ...extras];
+              const tree = mod.ChangeAgentActivityGroup({ messages });
+              if (expanded) {
+                const show = findNode(tree, (n) => n.props?.when === true);
+                const btn = findNode(show?.props?.children, (n) => n.type === "button");
+                btn?.props?.onClick?.();
+                flush();
+              }
+              const forNode = findNode(tree, (n) => typeof n.props?.children === "function" && Array.isArray(n.props?.each));
+              const renderItem = () => forNode.props.children(() => primary);
+              if (isOpened) {
+                const initialDiv = renderItem();
+                initialDiv.props.children.props.onActivityToggle(true);
+                flush();
+              }
+              return Boolean(renderItem().props.hidden);
+            } finally {
+              dispose();
+            }
+          }),
+        );
         process.stdout.write(JSON.stringify(results));
         `,
       ],

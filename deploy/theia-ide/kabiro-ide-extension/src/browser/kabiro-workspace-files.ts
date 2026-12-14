@@ -94,16 +94,30 @@ function sourceFile(value: unknown): { readonly content: Uint8Array; readonly ve
   ) {
     throw fsError("Invalid source content", FileSystemProviderErrorCode.Unavailable);
   }
-  const decoded = atob(value.content);
-  if (decoded.length > 2 << 20)
-    throw fsError("Source file is too large", FileSystemProviderErrorCode.FileTooLarge);
+  const ByteArray = Uint8Array as Uint8ArrayConstructor & {
+    fromBase64?: (input: string) => Uint8Array;
+  };
+  let content: Uint8Array;
+  if (typeof ByteArray.fromBase64 === "function") {
+    content = ByteArray.fromBase64(value.content);
+    if (content.length > 2 << 20)
+      throw fsError("Source file is too large", FileSystemProviderErrorCode.FileTooLarge);
+  } else {
+    const decoded = atob(value.content);
+    if (decoded.length > 2 << 20)
+      throw fsError("Source file is too large", FileSystemProviderErrorCode.FileTooLarge);
+    content = new Uint8Array(decoded.length);
+    for (let i = 0; i < decoded.length; i++) content[i] = decoded.charCodeAt(i);
+  }
   return {
-    content: Uint8Array.from(decoded, (character) => character.charCodeAt(0)),
+    content,
     version: value.version,
   };
 }
 
 function base64(content: Uint8Array): string {
+  const withToBase64 = content as Uint8Array & { toBase64?: () => string };
+  if (typeof withToBase64.toBase64 === "function") return withToBase64.toBase64();
   const chunks: string[] = [];
   for (let index = 0; index < content.length; index += 32768) {
     chunks.push(String.fromCharCode(...content.subarray(index, index + 32768)));

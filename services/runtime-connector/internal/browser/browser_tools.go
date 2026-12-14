@@ -2,22 +2,54 @@ package browser
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"image/jpeg"
 	"io"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
-var browserUIDPattern = regexp.MustCompile(`^[0-9]{1,12}_[0-9]{1,12}$`)
+var (
+	CommitPattern       = regexp.MustCompile(`^[a-f0-9]{40}$`)
+	browserUIDPattern   = regexp.MustCompile(`^[0-9]{1,12}_[0-9]{1,12}$`)
+	browserOwnerPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+)
 
 type ToolCall struct {
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments"`
+}
+
+type RuntimeRequest struct {
+	SessionID      string    `json:"sessionId"`
+	TurnID         string    `json:"turnId"`
+	AgentSessionID string    `json:"agentSessionId"`
+	OwnerID        string    `json:"ownerId"`
+	ExpiresAt      time.Time `json:"expiresAt"`
+	Call           ToolCall  `json:"call"`
+}
+
+type InspectionContext struct {
+	SessionID           string `json:"sessionId"`
+	TurnID              string `json:"turnId"`
+	AttemptID           string `json:"runtimeAttemptId"`
+	Generation          uint64 `json:"generation"`
+	App                 string `json:"app"`
+	HeadCommit          string `json:"headCommit"`
+	WorkingTreeModified bool   `json:"workingTreeModified"`
+	ObservedAt          string `json:"observedAt"`
+	RecordingTimeMS     *int64 `json:"recordingTimeMs,omitempty"`
+	Page                string `json:"page,omitempty"`
 }
 
 type browserMCPReply struct {
@@ -31,6 +63,94 @@ type browserToolDispatch struct {
 	Arguments map[string]any
 	App       string
 	After     uint64
+}
+
+func NewBoundedOutput() *procutil.BoundedWriter {
+	return procutil.NewStrictBoundedBuffer(128<<10, errors.New("browser observation exceeds its bound"))
+}
+
+func decodeBrowserRuntimeRequest(message protocol.Message, assignment protocol.Assignment, checkLease bool) (RuntimeRequest, error) {
+	invalid := errors.New("browser operation does not match its admitted execution scope")
+	if len(message.Data) > 16384 {
+		return RuntimeRequest{}, invalid
+	}
+	request, err := protocol.DecodeStrictJSON[RuntimeRequest](strings.NewReader(message.Data))
+	if err != nil ||
+		message.OperationID == "" || message.AttemptID != assignment.RuntimeAttemptID || message.Generation != assignment.Generation ||
+		!protocol.IdentityPattern.MatchString(request.SessionID) || !protocol.IdentityPattern.MatchString(request.TurnID) ||
+		!browserOwnerPattern.MatchString(request.OwnerID) || !strings.HasPrefix(request.AgentSessionID, "ses") ||
+		len(request.AgentSessionID) > 200 {
+		return request, invalid
+	}
+	if checkLease && (time.Until(request.ExpiresAt) <= 0 || time.Until(request.ExpiresAt) > 30*time.Second) {
+		return request, errors.New("browser execution lease is expired or exceeds its bound")
+	}
+	return request, nil
+}
+
+// DecodeInspectionRequest decodes the private Parent operation carrying only the declared App.
+func DecodeInspectionRequest(message protocol.Message, assignment protocol.Assignment) (RuntimeRequest, string, error) {
+	if message.Type != "operation-request" || message.Action != "browser-inspection" ||
+		assignment.RuntimeAttemptID == "" || assignment.Generation == 0 {
+		return RuntimeRequest{}, "", errors.New("browser inspection requires its exact Parent operation")
+	}
+	scope, err := decodeBrowserRuntimeRequest(message, assignment, true)
+	if err != nil {
+		return scope, "", err
+	}
+	arguments, err := protocol.DecodeStrictJSON[struct {
+		App string `json:"app"`
+	}](bytes.NewReader(scope.Call.Arguments))
+	if scope.Call.Name != "browser-inspection" || err != nil || !protocol.ChannelPattern.MatchString(arguments.App) {
+		return scope, "", errors.New("browser inspection requires only its declared App")
+	}
+	for _, ch := range assignment.Channels {
+		if ch.Kind == "app" && ch.Name == arguments.App {
+			return scope, arguments.App, nil
+		}
+	}
+	return scope, "", errors.New("browser App is not declared in this Workspace")
+}
+
+func browserObservedPage(raw json.RawMessage, app string, pageID int) string {
+	var result struct {
+		Structured struct {
+			Snapshot struct {
+				Role string `json:"role"`
+				URL  string `json:"url"`
+			} `json:"snapshot"`
+			Pages []struct {
+				ID       int    `json:"id"`
+				URL      string `json:"url"`
+				Selected bool   `json:"selected"`
+			} `json:"pages"`
+			NavigatedToURL string `json:"navigatedToUrl"`
+		} `json:"structuredContent"`
+	}
+	if json.Unmarshal(raw, &result) != nil {
+		return ""
+	}
+	address := result.Structured.NavigatedToURL
+	for _, page := range result.Structured.Pages {
+		if page.ID == pageID && page.Selected {
+			address = page.URL
+		}
+	}
+	if result.Structured.Snapshot.Role == "RootWebArea" {
+		address = result.Structured.Snapshot.URL
+	}
+	parsed, err := url.Parse(address)
+	if err != nil || parsed.Scheme != "http" || parsed.Host != app+".kabiro.invalid" || parsed.User != nil {
+		return ""
+	}
+	path := parsed.EscapedPath()
+	if path == "" {
+		path = "/"
+	}
+	if len(path) > 2048 {
+		return ""
+	}
+	return path
 }
 
 func resolveBrowserTool(channels []protocol.Channel, pageID int, call ToolCall) (browserToolDispatch, error) {
@@ -87,11 +207,8 @@ func resolveBrowserTool(channels []protocol.Channel, pageID int, call ToolCall) 
 		var a struct {
 			After json.RawMessage `json:"after"`
 		}
-		if decode(&a) != nil {
-			return browserToolDispatch{}, denied
-		}
-		if len(a.After) > 0 && (bytes.Equal(bytes.TrimSpace(a.After), []byte("null")) ||
-			json.Unmarshal(a.After, &d.After) != nil || d.After > maxBrowserObservationCursor) {
+		if decode(&a) != nil || (len(a.After) > 0 && (bytes.Equal(bytes.TrimSpace(a.After), []byte("null")) ||
+			json.Unmarshal(a.After, &d.After) != nil || d.After > maxBrowserObservationCursor)) {
 			return browserToolDispatch{}, denied
 		}
 		d.Name = "kabiro_http_observations"
@@ -122,8 +239,7 @@ func resolveBrowserTool(channels []protocol.Channel, pageID int, call ToolCall) 
 			UID   string `json:"uid"`
 			Value string `json:"value"`
 		}
-		if decode(&a) != nil || !browserUIDPattern.MatchString(a.UID) ||
-			len(a.Value) > 4096 || strings.ContainsRune(a.Value, 0) {
+		if decode(&a) != nil || !browserUIDPattern.MatchString(a.UID) || len(a.Value) > 4096 || strings.ContainsRune(a.Value, 0) {
 			return browserToolDispatch{}, denied
 		}
 		d.Name, d.Arguments["uid"], d.Arguments["value"], d.Arguments["includeSnapshot"] = "fill", a.UID, a.Value, false
@@ -165,13 +281,15 @@ func resolveBrowserTool(channels []protocol.Channel, pageID int, call ToolCall) 
 
 type browserMCPContent struct {
 	IsError           bool               `json:"isError,omitempty"`
+	Content           []browserMCPItem   `json:"content"`
 	StructuredContent *InspectionContext `json:"structuredContent,omitempty"`
-	Content           []struct {
-		Type     string `json:"type"`
-		Text     string `json:"text,omitempty"`
-		Data     string `json:"data,omitempty"`
-		MimeType string `json:"mimeType,omitempty"`
-	} `json:"content"`
+}
+
+type browserMCPItem struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
+	Data     string `json:"data,omitempty"`
 }
 
 func (result browserMCPContent) MarshalJSON() ([]byte, error) {
@@ -188,6 +306,21 @@ func (result browserMCPContent) MarshalJSON() ([]byte, error) {
 		Content           []map[string]string `json:"content"`
 		StructuredContent *InspectionContext  `json:"structuredContent,omitempty"`
 	}{result.IsError, content, result.StructuredContent})
+}
+
+func decodeBoundedJPEG(encoded string, maxBytes int) ([]byte, error) {
+	if len(encoded) > base64.StdEncoding.EncodedLen(maxBytes) {
+		return nil, errors.New("browser screenshot exceeds its image bound")
+	}
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(decoded) > maxBytes {
+		return nil, errors.New("browser screenshot encoding is invalid")
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(decoded))
+	if err != nil || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 1280 || cfg.Height > 720 {
+		return nil, errors.New("browser screenshot dimensions are invalid")
+	}
+	return decoded, nil
 }
 
 func boundBrowserResult(name string, raw []byte) (browserMCPContent, error) {
@@ -237,4 +370,144 @@ func boundBrowserResult(name string, raw []byte) (browserMCPContent, error) {
 		}
 	}
 	return result, nil
+}
+
+func validDesktopArg(value string, maxLen int) bool {
+	return value != "" && len(value) <= maxLen && !strings.HasPrefix(value, "-") && !strings.ContainsAny(value, "\x00\r\n")
+}
+
+func (d *agentDesktopDriver) commandArgsFor(state desktopSessionState, tool string, raw json.RawMessage) ([]string, error) {
+	base := []string{"--headed"}
+	if state.AgentSessionID != "" {
+		if !desktopAgentSessionIDPattern.MatchString(state.AgentSessionID) {
+			return nil, errors.New("invalid desktop agent session identity")
+		}
+		base = append(base, "--session", state.AgentSessionID)
+	}
+	switch tool {
+	case "desktop_snapshot":
+		var a struct {
+			App, WindowID   string
+			InteractiveOnly *bool
+		}
+		if len(raw) > 0 && json.Unmarshal(raw, &a) != nil {
+			return nil, errors.New("invalid desktop_snapshot arguments")
+		}
+		args := append(base, "snapshot")
+		if a.App != "" {
+			if !validDesktopArg(a.App, 256) {
+				return nil, errors.New("invalid desktop_snapshot app argument")
+			}
+			args = append(args, "--app", a.App)
+		}
+		if a.WindowID != "" {
+			if !validDesktopArg(a.WindowID, 256) {
+				return nil, errors.New("invalid desktop_snapshot windowId argument")
+			}
+			args = append(args, "--window-id", a.WindowID)
+		}
+		if a.InteractiveOnly == nil || *a.InteractiveOnly {
+			args = append(args, "-i", "--compact")
+		}
+		return args, nil
+	case "desktop_click":
+		var a struct {
+			Ref, Button string
+			X, Y        *int
+			Double      bool
+		}
+		if json.Unmarshal(raw, &a) != nil || (a.Button != "" && a.Button != "left" && a.Button != "right" && a.Button != "middle") {
+			return nil, errors.New("invalid desktop_click arguments")
+		}
+		if a.Ref != "" {
+			if !validDesktopArg(a.Ref, 256) {
+				return nil, errors.New("invalid desktop_click ref argument")
+			}
+			cmd := "click"
+			if a.Double {
+				cmd = "double-click"
+			} else if a.Button == "right" {
+				cmd = "right-click"
+			}
+			return append(base, cmd, a.Ref), nil
+		}
+		if a.X == nil || a.Y == nil || *a.X < 0 || *a.Y < 0 {
+			return nil, errors.New("desktop_click requires ref or non-negative x/y coordinates")
+		}
+		args := append(base, "mouse-click", "--xy", fmt.Sprintf("%d,%d", *a.X, *a.Y))
+		if a.Button == "right" || a.Button == "middle" {
+			args = append(args, "--button", a.Button)
+		}
+		return args, nil
+	case "desktop_type":
+		var a struct{ Text, Ref string }
+		if json.Unmarshal(raw, &a) != nil || a.Text == "" || strings.ContainsRune(a.Text, 0) || (a.Ref != "" && !validDesktopArg(a.Ref, 256)) {
+			return nil, errors.New("invalid desktop_type arguments")
+		}
+		args := append(base, "type")
+		if strings.HasPrefix(a.Text, "-") {
+			args = append(args, "--")
+		}
+		if a.Ref != "" {
+			args = append(args, a.Ref)
+		}
+		return append(args, a.Text), nil
+	case "desktop_press_key":
+		var a struct{ Key string }
+		if json.Unmarshal(raw, &a) != nil || !validDesktopArg(a.Key, 64) || strings.ContainsAny(a.Key, " \t") {
+			return nil, errors.New("invalid desktop_press_key arguments")
+		}
+		return append(base, "press", a.Key), nil
+	case "desktop_scroll":
+		var a struct {
+			Direction, Ref string
+			Amount         int
+		}
+		if json.Unmarshal(raw, &a) != nil || (a.Direction != "up" && a.Direction != "down" && a.Direction != "left" && a.Direction != "right") {
+			return nil, errors.New("invalid desktop_scroll arguments")
+		}
+		if a.Amount <= 0 {
+			a.Amount = 3
+		} else if a.Amount > 100 {
+			a.Amount = 100
+		}
+		args := append(base, "scroll")
+		if a.Ref != "" {
+			if !validDesktopArg(a.Ref, 256) {
+				return nil, errors.New("invalid desktop_scroll ref argument")
+			}
+			args = append(args, a.Ref)
+		}
+		return append(args, "--direction", a.Direction, "--amount", strconv.Itoa(a.Amount)), nil
+	case "desktop_screenshot":
+		var a struct{ WindowID string }
+		if len(raw) > 0 && json.Unmarshal(raw, &a) != nil {
+			return nil, errors.New("invalid desktop_screenshot arguments")
+		}
+		if a.WindowID == "" {
+			return append(base, "screenshot", "--screen", "0"), nil
+		}
+		if !validDesktopArg(a.WindowID, 256) {
+			return nil, errors.New("invalid desktop_screenshot windowId argument")
+		}
+		return append(base, "screenshot", "--window-id", a.WindowID), nil
+	case "desktop_launch":
+		var a struct {
+			App  string
+			Args []string
+		}
+		if json.Unmarshal(raw, &a) != nil || !validDesktopArg(a.App, 256) {
+			return nil, errors.New("invalid desktop_launch arguments")
+		}
+		args := append(base, "launch", a.App)
+		for _, extra := range a.Args {
+			if strings.ContainsRune(extra, 0) {
+				return nil, errors.New("invalid desktop_launch extra argument")
+			}
+			args = append(args, "--arg="+extra)
+		}
+		return args, nil
+	default:
+		return nil, errors.New("unsupported desktop computer-use tool")
+	}
 }

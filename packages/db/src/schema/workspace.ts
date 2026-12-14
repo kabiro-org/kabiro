@@ -41,6 +41,9 @@ export const developmentWorkspace = kabiroSchema.table(
     uniqueIndex("development_workspace_one_personal_per_user_project")
       .using("btree", table.projectId.asc().nullsLast(), table.ownerUserId.asc().nullsLast())
       .where(sql`(${table.kind} = 'personal'::text)`),
+    index("development_workspace_personal_owner_idx")
+      .on(table.ownerUserId)
+      .where(sql`${table.kind} = 'personal'::text`),
     foreignKey({
       columns: [table.changeId, table.projectId],
       foreignColumns: [change.id, change.projectId],

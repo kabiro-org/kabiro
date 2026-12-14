@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import {
   createPendingRpcMap,
@@ -7,12 +8,10 @@ import {
   validateLocalAppPath,
 } from "./frame-transport";
 
-const maximumFrameBytes = 4 << 20;
-const protocol = "kabiro-native-browser-v1";
-const maxConnectAttempts = 5;
-const connectRetryDelayMS = 500;
-const browserCallTimeoutMS = 60_000;
-const FORWARDABLE_FRAME_TYPES = new Set(["app-request", "inspection-request", "app-socket-open"]);
+const MAX_FRAME = 4 << 20;
+const PROTOCOL = "kabiro-native-browser-v1";
+const FORWARDABLE = new Set(["app-request", "inspection-request", "app-socket-open"]);
+const CONNECT_RETRY_DELAYS_MS = [50, 100, 200, 500] as const;
 
 export class SubstrateBrowserOperationError extends Error {
   constructor(
@@ -36,19 +35,6 @@ const scopeInput = z.object({
   ownerId: z.string().regex(/^[a-f0-9]{64}$/),
 });
 
-const headersInput = z
-  .record(z.string(), z.array(z.string().max(16 << 10)).max(128))
-  .refine(
-    (headers) =>
-      Object.keys(headers).length <= 128 &&
-      Buffer.byteLength(JSON.stringify(headers)) <= 64 << 10 &&
-      Object.entries(headers).every(
-        ([name, values]) =>
-          /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) &&
-          values.every((value) => !/[\r\n\0]/.test(value)),
-      ),
-  );
-
 const frameInput = z.object({
   type: z.string(),
   id: z.uuid().optional(),
@@ -63,14 +49,13 @@ const frameInput = z.object({
       error: z.string().max(1024).optional(),
     })
     .optional(),
-  scope: scopeInput.optional(),
   app: z.string().optional(),
   method: z.string().optional(),
   path: z
     .string()
     .max(16 << 10)
     .optional(),
-  headers: headersInput.optional(),
+  headers: z.record(z.string(), z.array(z.string())).optional(),
   data: z.string().optional(),
   messageType: z.union([z.literal(1), z.literal(2)]).optional(),
   protocol: z.string().max(128).optional(),
@@ -79,8 +64,8 @@ const frameInput = z.object({
 type BrowserFrame = z.infer<typeof frameInput>;
 
 const configurationInput = z.strictObject({
-  routerURL: z.url().refine((value) => {
-    const u = new URL(value);
+  routerURL: z.url().refine((v) => {
+    const u = new URL(v);
     return (
       u.protocol === "wss:" &&
       !u.username &&
@@ -113,7 +98,7 @@ export type SubstrateBrowserOperation = {
   generation: number;
   data: string;
 };
-export type SubstrateBrowserAppSocket = {
+type SubstrateBrowserAppSocket = {
   protocol: string;
   messages: ReadableStream<{ messageType: 1 | 2; data: Uint8Array }>;
   send(messageType: 1 | 2, data: Uint8Array): Promise<void>;
@@ -125,30 +110,19 @@ export type SubstrateBrowserRelay = {
   inspect(app: string, signal: AbortSignal): Promise<unknown>;
 };
 
-const sameScope = (
-  expected: SubstrateBrowserConfiguration["scope"],
-  value: z.infer<typeof scopeInput> | undefined,
-) =>
-  Boolean(
-    value && Object.entries(expected).every(([k, v]) => value[k as keyof typeof value] === v),
-  );
-
-function buildRequestHeaders(raw: Record<string, string[]> | undefined): Headers {
+const toHeaders = (raw?: Record<string, string[]>) => {
   const headers = new Headers();
-  for (const [name, values] of Object.entries(raw ?? {}))
-    for (const value of values) headers.append(name, value);
+  for (const [k, vals] of Object.entries(raw ?? {})) for (const v of vals) headers.append(k, v);
   return headers;
-}
+};
 
-function extractValidatedResponseHeaders(response: Response): Record<string, string[]> {
-  const returned: Record<string, string[]> = {};
-  for (const [name, value] of response.headers) if (name !== "set-cookie") returned[name] = [value];
-  const cookies = response.headers.getSetCookie();
-  if (cookies.length) returned["set-cookie"] = cookies;
-  if (!headersInput.safeParse(returned).success)
-    throw new Error("Native Browser App headers exceed their bound");
-  return returned;
-}
+const responseHeaders = (res: Response) => {
+  const out: Record<string, string[]> = {};
+  for (const [k, v] of res.headers) if (k !== "set-cookie") out[k] = [v];
+  const cookies = res.headers.getSetCookie();
+  if (cookies.length) out["set-cookie"] = cookies;
+  return out;
+};
 
 async function readBoundedStream<T>(
   stream: ReadableStream<T>,
@@ -177,83 +151,37 @@ async function readBoundedStream<T>(
   }
 }
 
-function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
-  const cancelErr = () =>
-    new Error("Native Browser request was cancelled; do not replay unknown operations");
-  if (signal.aborted) return Promise.reject(cancelErr());
-  return new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(cancelErr());
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
-// Standard native Router ingress targets Actor port 80. Bun owns mTLS and
-// WebSocket I/O with bounded initial connect retry across router propagation.
 export async function connectSubstrateBrowser(
   input: SubstrateBrowserConfiguration,
   relay: SubstrateBrowserRelay,
   signal?: AbortSignal,
-  beforeConnect: (connect: () => void) => Promise<void> = async (connect) => connect(),
 ) {
   const config = configurationInput.parse(input);
   const sessionHex = config.scope.sessionId.replaceAll("-", "");
   if (
     config.actorName !== `browser-${sessionHex}` &&
     !/^preview-browser-[a-f0-9]{32}$/.test(config.actorName)
-  )
+  ) {
     throw new Error("Native Browser name does not match its immutable Session");
+  }
   signal?.throwIfAborted();
   const [ca, credential] = await Promise.all([
     readFile(config.caFile),
     readFile(config.credentialFile),
   ]);
-  const admission = new AbortController();
-  const live = signal ? AbortSignal.any([signal, admission.signal]) : admission.signal;
-  let pending: ReturnType<typeof openNativeBrowserSocketWithRetry> | undefined;
-  try {
-    await beforeConnect(() => {
-      live.throwIfAborted();
-      if (pending) throw new Error("Native Browser connection was already dispatched");
-      pending = openNativeBrowserSocketWithRetry(config, relay, ca, credential, live);
-      void pending.catch(() => {});
-    });
-    if (!pending) throw new Error("Native Browser connection was not admitted");
-    return await pending;
-  } catch (cause) {
-    admission.abort(cause);
-    await pending?.catch(() => {});
-    throw cause;
-  }
-}
-
-async function openNativeBrowserSocketWithRetry(
-  config: SubstrateBrowserConfiguration,
-  relay: SubstrateBrowserRelay,
-  ca: Buffer,
-  credential: Buffer,
-  signal: AbortSignal,
-) {
-  let lastError: unknown;
-  for (let attempt = 1; attempt <= maxConnectAttempts; attempt++) {
+  for (let attempt = 1; ; attempt++) {
     try {
       return await openNativeBrowserSocket(config, relay, ca, credential, signal);
     } catch (cause) {
-      if (!(cause instanceof RetryableBrowserConnectError) || signal.aborted) throw cause;
-      lastError = new Error(cause.message);
-      if (attempt >= maxConnectAttempts) throw lastError;
-      await sleepAbortable(connectRetryDelayMS, signal);
+      if (!(cause instanceof RetryableBrowserConnectError) || signal?.aborted) throw cause;
+      if (attempt >= 5) throw new Error(cause.message);
+      const retryMS =
+        CONNECT_RETRY_DELAYS_MS[Math.min(attempt - 1, CONNECT_RETRY_DELAYS_MS.length - 1)] ?? 500;
+      await delay(retryMS, undefined, { signal }).catch(() => {
+        throw new Error("Native Browser request was cancelled; do not replay unknown operations");
+      });
     }
   }
-  throw lastError instanceof Error
-    ? lastError
-    : new Error("Native Browser TLS connection was not confirmed");
 }
 
 async function openNativeBrowserSocket(
@@ -261,10 +189,10 @@ async function openNativeBrowserSocket(
   relay: SubstrateBrowserRelay,
   ca: Buffer,
   credential: Buffer,
-  signal: AbortSignal,
+  signal?: AbortSignal,
 ) {
   const socket = new NativeWebSocket(new URL("/internal/kabiro-browser", config.routerURL), {
-    protocols: [protocol],
+    protocols: [PROTOCOL],
     perMessageDeflate: false,
     headers: {
       "ate-target-actor": `${config.atespace}/${config.actorName}`,
@@ -280,31 +208,24 @@ async function openNativeBrowserSocket(
       serverName: "atenet-router.ate-system.svc",
     },
   });
-  let confirmed = false,
-    closed = false,
-    sawMessage = false,
-    protocolMismatch = false,
-    timedOut = false;
+  let confirmed = false;
+  let closed = false;
+  let sawMessage = false;
+  let protocolMismatch = false;
+  let timedOut = false;
   const ready = Promise.withResolvers<void>();
   const pending = createPendingRpcMap<{ data?: string }, { action: string }>();
   const active = new Map<string, AbortController>();
   const appSockets = new Map<
     string,
-    {
-      controller: AbortController;
-      socket: SubstrateBrowserAppSocket;
-      queued: number;
-      bytes: number;
-      sending: Promise<void>;
-    }
+    { controller: AbortController; socket: SubstrateBrowserAppSocket; sending: Promise<void> }
   >();
-  const seen = new Set<string>();
   const vncStreams = new Map<
     string,
     {
       ready: ReturnType<typeof Promise.withResolvers<void>>;
-      onData: (chunk: Uint8Array) => void;
-      onClose: (reason?: string) => void;
+      onData: (c: Uint8Array) => void;
+      onClose: (r?: string) => void;
     }
   >();
 
@@ -312,24 +233,24 @@ async function openNativeBrowserSocket(
     if (closed) return;
     closed = true;
     clearTimeout(connectTimer);
-    signal.removeEventListener("abort", aborted);
+    signal?.removeEventListener("abort", aborted);
     socket.terminate();
     const retryable =
-      !confirmed && !sawMessage && !protocolMismatch && !timedOut && !signal.aborted;
+      !confirmed && !sawMessage && !protocolMismatch && !timedOut && !signal?.aborted;
     ready.reject(retryable ? new RetryableBrowserConnectError(reason) : new Error(reason));
-    for (const controller of active.values()) controller.abort(reason);
+    for (const c of active.values()) c.abort(reason);
     active.clear();
     appSockets.clear();
-    for (const stream of vncStreams.values()) {
-      stream.ready.reject(new Error(reason));
-      stream.onClose(reason);
+    for (const s of vncStreams.values()) {
+      s.ready.reject(new Error(reason));
+      s.onClose(reason);
     }
     vncStreams.clear();
     pending.failAll(new Error(reason));
   };
   const aborted = () =>
     end("Native Browser request was cancelled; do not replay unknown operations");
-  signal.addEventListener("abort", aborted, { once: true });
+  signal?.addEventListener("abort", aborted, { once: true });
   const connectTimer = setTimeout(() => {
     timedOut = true;
     end("Native Browser identity was not confirmed");
@@ -342,40 +263,32 @@ async function openNativeBrowserSocket(
       closed ||
       !confirmed ||
       socket.readyState !== WebSocket.OPEN ||
-      bytes > maximumFrameBytes ||
-      socket.bufferedAmount + bytes > maximumFrameBytes
-    )
+      bytes > MAX_FRAME ||
+      socket.bufferedAmount + bytes > MAX_FRAME
+    ) {
       throw new Error("Native Browser frame could not be sent");
+    }
     socket.send(encoded);
   };
 
   async function forwardAppSocket(
     frame: BrowserFrame,
-    frameId: string,
+    id: string,
     app: string,
     controller: AbortController,
   ) {
     const target = validateLocalAppPath(frame.path, "Native Browser App path is invalid");
     const upstream = await relay.openAppSocket(
       app,
-      new Request(target, {
-        headers: buildRequestHeaders(frame.headers),
-        signal: controller.signal,
-      }),
+      new Request(target, { headers: toHeaders(frame.headers), signal: controller.signal }),
       frame.path ?? "/",
     );
     const close = () => upstream.close();
     controller.signal.addEventListener("abort", close, { once: true });
     try {
       controller.signal.throwIfAborted();
-      appSockets.set(frameId, {
-        controller,
-        socket: upstream,
-        queued: 0,
-        bytes: 0,
-        sending: Promise.resolve(),
-      });
-      send({ type: "app-socket-ready", id: frameId, protocol: upstream.protocol });
+      appSockets.set(id, { controller, socket: upstream, sending: Promise.resolve() });
+      send({ type: "app-socket-ready", id, protocol: upstream.protocol });
       await readBoundedStream(
         upstream.messages,
         controller,
@@ -386,16 +299,16 @@ async function openNativeBrowserSocket(
             throw new Error("Native Browser App WebSocket output exceeds its bound");
           send({
             type: "app-socket-message",
-            id: frameId,
+            id,
             messageType: v.messageType,
             data: Buffer.from(v.data).toString("base64"),
           });
         },
       );
       controller.signal.throwIfAborted();
-      send({ type: "app-socket-close", id: frameId });
+      send({ type: "app-socket-close", id });
     } finally {
-      appSockets.delete(frameId);
+      appSockets.delete(id);
       controller.signal.removeEventListener("abort", close);
       upstream.close();
     }
@@ -403,18 +316,21 @@ async function openNativeBrowserSocket(
 
   async function forwardAppRequest(
     frame: BrowserFrame,
-    frameId: string,
+    id: string,
     app: string,
     controller: AbortController,
   ) {
-    const invalidMethod =
+    if (
       !frame.method ||
       !/^[A-Z]{1,32}$/.test(frame.method) ||
       frame.method === "CONNECT" ||
-      frame.method === "TRACE";
-    const hasUpgrade = Boolean(frame.headers?.["Upgrade"] || frame.headers?.["upgrade"]);
-    if (invalidMethod || hasUpgrade || !frame.method || !frame.path)
+      frame.method === "TRACE" ||
+      frame.headers?.["Upgrade"] ||
+      frame.headers?.["upgrade"] ||
+      !frame.path
+    ) {
       throw new Error("Native Browser App request is invalid");
+    }
     const target = validateLocalAppPath(frame.path, "Native Browser App path is invalid");
     const bytes = decodeStrictBase64(
       frame.data,
@@ -425,75 +341,55 @@ async function openNativeBrowserSocket(
       app,
       new Request(target, {
         method: frame.method,
-        headers: buildRequestHeaders(frame.headers),
+        headers: toHeaders(frame.headers),
         signal: controller.signal,
         ...(frame.method === "GET" || frame.method === "HEAD" ? {} : { body: bytes }),
       }),
       frame.path,
     );
     controller.signal.throwIfAborted();
-    send({
-      type: "app-head",
-      id: frameId,
-      status: response.status,
-      headers: extractValidatedResponseHeaders(response),
-    });
+    send({ type: "app-head", id, status: response.status, headers: responseHeaders(response) });
     if (response.body) {
       await readBoundedStream(
         response.body,
         controller,
         (v) => v.byteLength,
         "Native Browser App response exceeds its bound",
-        (v) =>
-          forEachBase64Chunk(v, 32 << 10, (data) => send({ type: "app-data", id: frameId, data })),
+        (v) => forEachBase64Chunk(v, 32 << 10, (data) => send({ type: "app-data", id, data })),
       );
     }
     controller.signal.throwIfAborted();
-    send({ type: "app-end", id: frameId });
+    send({ type: "app-end", id });
   }
 
   async function forwardRelayFrame(frame: BrowserFrame) {
-    if (
-      !frame.id ||
-      !frame.app ||
-      !sameScope(config.scope, frame.scope) ||
-      !config.apps.includes(frame.app) ||
-      active.size >= 32 ||
-      seen.has(frame.id) ||
-      seen.size >= 16384
-    )
+    if (!frame.id || !frame.app || !config.apps.includes(frame.app) || active.size >= 32) {
       throw new Error("Native Browser relay scope is invalid");
-    const { id: frameId, app } = frame;
-    seen.add(frameId);
+    }
+    const { id, app } = frame;
     const controller = new AbortController();
-    active.set(frameId, controller);
+    active.set(id, controller);
     try {
       if (frame.type === "inspection-request") {
         const context = await relay.inspect(app, controller.signal);
         controller.signal.throwIfAborted();
-        send({ type: "inspection-context", id: frameId, context });
+        send({ type: "inspection-context", id, context });
       } else if (frame.type === "app-socket-open") {
-        await forwardAppSocket(frame, frameId, app, controller);
+        await forwardAppSocket(frame, id, app, controller);
       } else {
-        await forwardAppRequest(frame, frameId, app, controller);
+        await forwardAppRequest(frame, id, app, controller);
       }
     } catch {
-      if (!closed && !controller.signal.aborted) send({ type: "relay-error", id: frameId });
+      if (!closed && !controller.signal.aborted) send({ type: "relay-error", id });
     } finally {
       controller.abort("Native Browser relay ended");
-      active.delete(frameId);
+      active.delete(id);
     }
   }
 
-  function handleAppSocketMessage(frame: BrowserFrame, frameId: string) {
-    const current = appSockets.get(frameId);
-    // A cancelled stream may still have frames in flight. Never revive it.
-    if (!current) {
-      if (!seen.has(frameId)) throw new Error("Unknown Native Browser App WebSocket");
-      return;
-    }
-    if (!sameScope(config.scope, frame.scope))
-      throw new Error("Native Browser relay scope changed");
+  function handleAppSocketMessage(frame: BrowserFrame, id: string) {
+    const cur = appSockets.get(id);
+    if (!cur) return;
     if (!frame.messageType) throw new Error("Native Browser App WebSocket frame is invalid");
     const data = decodeStrictBase64(
       frame.data,
@@ -501,61 +397,44 @@ async function openNativeBrowserSocket(
       "Native Browser App WebSocket frame is invalid",
     );
     const messageType = frame.messageType;
-    current.queued++;
-    current.bytes += data.length;
-    if (current.queued > 16 || current.bytes > 1 << 20) {
-      current.controller.abort("Native Browser App WebSocket input exceeds its bound");
-      send({ type: "relay-error", id: frameId });
-      return;
-    }
-    current.sending = current.sending
+    cur.sending = cur.sending
       .then(async () => {
-        current.controller.signal.throwIfAborted();
-        await current.socket.send(messageType, data);
+        cur.controller.signal.throwIfAborted();
+        await cur.socket.send(messageType, data);
       })
       .catch(() => {
-        if (current.controller.signal.aborted || closed) return;
-        current.controller.abort("Native Browser App WebSocket send was not admitted");
+        if (cur.controller.signal.aborted || closed) return;
+        cur.controller.abort("Native Browser App WebSocket send failed");
         try {
-          send({ type: "relay-error", id: frameId });
+          send({ type: "relay-error", id });
         } catch {
           end();
         }
-      })
-      .finally(() => {
-        current.queued--;
-        current.bytes -= data.length;
       });
   }
 
-  function handleVncFrame(frame: BrowserFrame, frameId: string): boolean {
-    const stream = vncStreams.get(frameId);
-    if (frame.type === "vnc-ready") {
-      stream?.ready.resolve();
-      return true;
+  function handleOperationResponse(op: NonNullable<BrowserFrame["operation"]>) {
+    const entry = pending.take(op.operationId, (e) => e.meta.action === op.action);
+    if (!entry) return;
+    if (op.error) entry.reject(new SubstrateBrowserOperationError(op.action, op.error));
+    else entry.resolve(op.data === undefined ? {} : { data: op.data });
+  }
+
+  function handleVncFrame(frame: BrowserFrame, id: string) {
+    const stream = vncStreams.get(id);
+    if (frame.type === "vnc-ready") stream?.ready.resolve();
+    else if (frame.type === "vnc-data" && stream && frame.data)
+      stream.onData(Buffer.from(frame.data, "base64"));
+    else if (frame.type === "vnc-close" && stream) {
+      vncStreams.delete(id);
+      stream.ready.reject(new Error(frame.error ?? "VNC session closed"));
+      stream.onClose(frame.error);
     }
-    if (frame.type === "vnc-data") {
-      if (stream && frame.data) stream.onData(Buffer.from(frame.data, "base64"));
-      return true;
-    }
-    if (frame.type === "vnc-close") {
-      if (stream) {
-        vncStreams.delete(frameId);
-        stream.ready.reject(new Error(frame.error ?? "VNC session closed"));
-        stream.onClose(frame.error);
-      }
-      return true;
-    }
-    return false;
   }
 
   function dispatchConfirmedFrame(frame: BrowserFrame) {
     if (frame.type === "operation-response" && frame.operation) {
-      const op = frame.operation;
-      const entry = pending.take(op.operationId, (e) => e.meta.action === op.action);
-      if (!entry) return;
-      if (op.error) entry.reject(new SubstrateBrowserOperationError(op.action, op.error));
-      else entry.resolve(op.data === undefined ? {} : { data: op.data });
+      handleOperationResponse(frame.operation);
       return;
     }
     if (frame.type === "relay-cancel" && frame.id) {
@@ -566,8 +445,11 @@ async function openNativeBrowserSocket(
       handleAppSocketMessage(frame, frame.id);
       return;
     }
-    if (frame.id && handleVncFrame(frame, frame.id)) return;
-    if (FORWARDABLE_FRAME_TYPES.has(frame.type)) {
+    if (frame.id && frame.type.startsWith("vnc-")) {
+      handleVncFrame(frame, frame.id);
+      return;
+    }
+    if (FORWARDABLE.has(frame.type)) {
       void forwardRelayFrame(frame).catch(() =>
         end("Native Browser relay scope was not confirmed"),
       );
@@ -577,7 +459,7 @@ async function openNativeBrowserSocket(
   }
 
   socket.addEventListener("open", () => {
-    if (socket.protocol !== protocol) {
+    if (socket.protocol !== PROTOCOL) {
       protocolMismatch = true;
       end("Native Browser protocol was not confirmed");
     }
@@ -585,17 +467,26 @@ async function openNativeBrowserSocket(
   socket.addEventListener("message", (event) => {
     sawMessage = true;
     try {
-      if (typeof event.data !== "string" || Buffer.byteLength(event.data) > maximumFrameBytes)
+      if (typeof event.data !== "string" || Buffer.byteLength(event.data) > MAX_FRAME) {
         throw new Error("Native Browser frame is invalid");
-      const frame = frameInput.parse(JSON.parse(event.data));
+      }
+      const raw = JSON.parse(event.data) as Record<string, unknown>;
+      if (confirmed && raw?.["type"] === "vnc-data" && typeof raw["id"] === "string") {
+        const stream = vncStreams.get(raw["id"]);
+        if (stream && typeof raw["data"] === "string")
+          stream.onData(Buffer.from(raw["data"], "base64"));
+        return;
+      }
+      const frame = frameInput.parse(raw);
       if (!confirmed) {
         if (
           frame.type !== "browser-connected" ||
           frame.actorUID !== config.actorUID ||
           frame.sessionID !== config.scope.sessionId ||
-          socket.protocol !== protocol
-        )
+          socket.protocol !== PROTOCOL
+        ) {
           throw new Error("Native Browser identity changed");
+        }
         confirmed = true;
         clearTimeout(connectTimer);
         ready.resolve();
@@ -608,40 +499,30 @@ async function openNativeBrowserSocket(
   });
   socket.addEventListener("close", () => end());
   socket.addEventListener("error", () => end("Native Browser TLS connection was not confirmed"));
-  if (signal.aborted) aborted();
+  if (signal?.aborted) aborted();
   await ready.promise;
 
   return {
-    async operation(
-      operation: SubstrateBrowserOperation,
-      beforeSend: (send: () => void) => Promise<void>,
-    ) {
+    async operation(operation: SubstrateBrowserOperation) {
       if (
         operation.runtimeAttemptId !== config.runtimeAttemptId ||
         operation.generation !== config.generation ||
         !z.uuid().safeParse(operation.operationId).success ||
         pending.has(operation.operationId)
-      )
+      ) {
         throw new Error("Native Browser operation does not match its execution");
+      }
       const entry = pending.add(
         operation.operationId,
         { action: operation.action },
-        operation.action === "browser-call" ? browserCallTimeoutMS : 25_000,
+        operation.action === "browser-call" ? 60_000 : 25_000,
         "Native Browser operation timed out; do not replay it",
       );
-      let dispatched = false;
-      void entry.promise.catch(() => {});
       try {
-        await beforeSend(() => {
-          if (pending.get(operation.operationId) !== entry || closed || dispatched)
-            throw new Error("Native Browser operation is no longer pending");
-          dispatched = true;
-          send({
-            type: "operation-request",
-            operation: { type: "operation-request", ...operation },
-          });
+        send({
+          type: "operation-request",
+          operation: { type: "operation-request", ...operation },
         });
-        if (!dispatched) throw new Error("Native Browser dispatch was not admitted");
       } catch (cause) {
         pending.cancel(
           operation.operationId,

@@ -5,6 +5,7 @@ import {
   type ProjectAgentProgress,
 } from "#domain/conversation";
 import { CommandError } from "../../shared/command-error";
+import { waitAbortable } from "../../shared/event-stream";
 
 const DEFAULT_IDLE_TIMEOUT_MS = 45_000;
 const DEFAULT_RECONNECT_DELAY_MS = 500;
@@ -157,25 +158,6 @@ export interface ConversationObservation {
   onError?(message: string): void;
 }
 
-function waitForReconnect(signal: AbortSignal, delayMs: number): Promise<void> {
-  if (signal.aborted) return Promise.resolve();
-  return new Promise<void>((resolve) => {
-    const onlineTarget =
-      typeof window !== "undefined" && typeof window.addEventListener === "function"
-        ? window
-        : undefined;
-    const finish = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", finish);
-      onlineTarget?.removeEventListener("online", finish);
-      resolve();
-    };
-    const timer = setTimeout(finish, delayMs);
-    signal.addEventListener("abort", finish, { once: true });
-    onlineTarget?.addEventListener("online", finish, { once: true });
-  });
-}
-
 export function observeReconnectingStream(
   options: {
     signal: AbortSignal;
@@ -208,7 +190,7 @@ export function observeReconnectingStream(
                 (jitterFloor + Math.min(1, Math.max(0, random())) * (1 - jitterFloor)),
             );
       attempt++;
-      await waitForReconnect(signal, delayMs);
+      await waitAbortable(signal, delayMs, { wakeOnOnline: true });
     }
   })();
   return close;

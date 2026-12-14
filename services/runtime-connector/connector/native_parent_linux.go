@@ -29,18 +29,18 @@ type nativeControllerOptions struct {
 	recordUID    func(uid string) error
 }
 
-func selectNativeBootstrapTrust(workspaceFolder, connectorStateDir, kabiroCA string) (string, error) {
+func selectNativeBootstrapTrust(workspaceFolder, connectorStateDir, kabiroCA string) (string, []byte, error) {
 	if workspaceFolder != "/var/lib/kabiro/source/project" ||
 		connectorStateDir != trust.BootstrapStateDirectory {
-		return "", errors.New("native bootstrap trust requires its fixed private paths")
+		return "", nil, errors.New("native bootstrap trust requires its fixed private paths")
 	}
 	// Always read the native projection, never ambient SSL_CERT_FILE or a
 	// retained combined bundle. A cold boot must not accumulate old Kabiro CAs.
 	bundle, err := os.ReadFile(trust.BootstrapTrustProjection)
 	if err != nil {
-		return "", errors.New("native trust projection is unavailable")
+		return "", nil, errors.New("native trust projection is unavailable")
 	}
-	return trust.PrepareBootstrapTrust(trust.BootstrapStateDirectory, bundle, kabiroCA)
+	return trust.PrepareBootstrapTrustBundle(trust.BootstrapStateDirectory, bundle, kabiroCA)
 }
 
 func RunSubstrateParent(ctx context.Context) error {
@@ -82,7 +82,7 @@ func RunSubstrateParent(ctx context.Context) error {
 			return err
 		}
 	}
-	ca, err := selectNativeBootstrapTrust(cfg.WorkspaceFolder, cfg.ConnectorStateDir, cfg.KabiroCA)
+	ca, caBytes, err := selectNativeBootstrapTrust(cfg.WorkspaceFolder, cfg.ConnectorStateDir, cfg.KabiroCA)
 	if err != nil {
 		return err
 	}
@@ -91,7 +91,7 @@ func RunSubstrateParent(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := publishNativeProjectTrust(ca); err != nil {
+	if err := publishNativeProjectTrust(caBytes); err != nil {
 		return err
 	}
 
@@ -171,15 +171,14 @@ func RunSubstrateParent(ctx context.Context) error {
 	return err
 }
 
-func publishNativeProjectTrust(private string) error {
+func publishNativeProjectTrust(content []byte) error {
 	var directory unix.Stat_t
 	if unix.Lstat(trust.ProjectTrustDirectory, &directory) != nil ||
 		directory.Mode&unix.S_IFMT != unix.S_IFDIR || directory.Uid != 0 ||
 		directory.Gid != 0 || directory.Mode&0022 != 0 {
 		return errors.New("native public trust volume owner is invalid")
 	}
-	content, err := os.ReadFile(private)
-	if err != nil || !trust.ValidCertificates(content) {
+	if len(content) == 0 {
 		return errors.New("native public trust bytes are invalid")
 	}
 	return procutil.WriteFileAtomic(trust.ProjectTrustFile, content, 0644)
@@ -227,8 +226,6 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 	handle := func(ctx context.Context, message protocol.Message) protocol.Message {
 		cur := getAssignment()
 		switch message.Action {
-		case "browser-inspection":
-			return handleNativeBrowserInspection(ctx, cur, source, message)
 		case "source-update":
 			return handleSourceUpdate(ctx, cur, message)
 		case "skills-install", "workspace-git", "git-prepare-commit", "git-prepare-integration", "git-push":
@@ -238,7 +235,14 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 				Error: "operation requires its native Work or isolated browser owner"}
 		}
 	}
-	operations := startParentOperations(ctx, handle)
+	opCtx, cancelOps := context.WithCancel(ctx)
+	var inspectionWG sync.WaitGroup
+	inspectionSlots := make(chan struct{}, procutil.ParentOperationQueueLimit)
+	defer func() {
+		cancelOps()
+		inspectionWG.Wait()
+	}()
+	operations := startParentOperations(opCtx, handle)
 	defer operations.stop()
 
 	activeUID := assignment.NativeActorUID()
@@ -333,6 +337,26 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 					sourceStreams.Close(message.StreamID)
 				}
 			case "operation-request":
+				if message.Action == "browser-inspection" {
+					select {
+					case inspectionSlots <- struct{}{}:
+						inspectionWG.Add(1)
+						go func(conn *control.Connection, msg protocol.Message) {
+							defer func() {
+								<-inspectionSlots
+								inspectionWG.Done()
+							}()
+							response := handleNativeBrowserInspection(opCtx, getAssignment(), source, msg)
+							if err := conn.Write(response); err != nil {
+								conn.Close()
+							}
+						}(controlConn, message)
+					default:
+						_ = controlConn.Write(protocol.Message{Type: "operation-response", OperationID: message.OperationID,
+							Action: message.Action, Error: "native controller operation queue is full"})
+					}
+					break
+				}
 				if !operations.submit(controlConn, message) {
 					_ = controlConn.Write(protocol.Message{Type: "operation-response", OperationID: message.OperationID,
 						Action: message.Action, Error: "native controller operation queue is full"})

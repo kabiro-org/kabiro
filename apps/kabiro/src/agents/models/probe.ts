@@ -1,4 +1,3 @@
-import { createTool } from "@mastra/core/tools";
 import { ai, ToolChoice, tool } from "@opencode/ai";
 import { model as anthropicModel } from "@opencode/ai/providers/anthropic";
 import { model as deepseekModel } from "@opencode/ai/providers/deepseek";
@@ -9,9 +8,9 @@ import { codingReasoningInput, type ModelProbeResult } from "#domain/models";
 import { unknownCounters, usageCounters } from "#domain/usage";
 import { openCodeModelConfiguration } from "#runtime-kubernetes/agent-process";
 import { createMastraUsage } from "../../platform/usage/api";
-import { createNativeAgent, nativeStepGuard } from "./execution-policy";
+import { ModelExecutionBoundError, nativeInputSize, runAiSdkLoop } from "./execution-policy";
 import type { ModelProbeInput } from "./inference-contracts";
-import { modelProviderOptions, nativeModel } from "./native";
+import { createAiSdkModel, modelProviderOptions } from "./native";
 import { modelProbeFailure, reportedModelLimits } from "./probe-result";
 
 const probeOutput = z
@@ -62,9 +61,7 @@ async function runProbe(
   }
 }
 
-export async function probeBuildModel(
-  input: Omit<ModelProbeInput, "role">,
-): Promise<ModelProbeResult> {
+async function probeBuildModel(input: Omit<ModelProbeInput, "role">): Promise<ModelProbeResult> {
   let admitted = false;
   return runProbe(
     input.modelId,
@@ -155,40 +152,46 @@ export async function probeModel(input: ModelProbeInput): Promise<ModelProbeResu
     15_000,
     async (signal, state) => {
       usage = createMastraUsage(input.usageSink, input.connection.provider ?? "openai", signal);
-      const probeTool = createTool({
-        id: "kabiro-connection-probe",
-        description: "Read the test value required to confirm this model connection.",
-        inputSchema: z.object({}).strict(),
-        outputSchema: z.object({ value: z.literal("kabiro-connection-ok") }).strict(),
-        execute: async () => {
-          signal.throwIfAborted();
-          state.toolCall = true;
-          return { value: "kabiro-connection-ok" as const };
-        },
-      });
-      const agent = createNativeAgent({
-        id: "kabiro-model-probe",
-        name: "Kabiro model connection check",
-        model: await nativeModel(input.connection, input.modelId),
-        tools: { probe: probeTool },
-        instructions:
-          "Call probe exactly once. Then return verified:true and its exact value using the output schema. Do nothing else.",
-      });
+      const model = await createAiSdkModel(input.connection, input.modelId);
       const options = modelProviderOptions(input.connection, input.modelId);
       await usage.begin();
-      const result = await agent.generate("Check this connection.", {
-        abortSignal: signal,
+      const result = await runAiSdkLoop({
+        model,
+        system:
+          "Call probe exactly once. Then return verified:true and its exact value using the output schema. Do nothing else.",
+        prompt: "Check this connection.",
+        tools: {
+          probe: {
+            description: "Read the test value required to confirm this model connection.",
+            inputSchema: z.object({}).strict(),
+            execute: async () => {
+              signal.throwIfAborted();
+              state.toolCall = true;
+              return { value: "kabiro-connection-ok" as const };
+            },
+          },
+        },
+        outputSchema: probeOutput,
         maxSteps: 2,
-        prepareStep: nativeStepGuard({ signal, maxInputBytes: 32 * 1024 }),
-        modelSettings: { maxOutputTokens: 128, maxRetries: 0 },
-        structuredOutput: { schema: probeOutput, jsonPromptInjection: "auto" },
-        onStepFinish: (step) => usage?.onStepFinish(step),
+        maxOutputTokens: 128,
+        abortSignal: signal,
         ...(options ? { providerOptions: options } : {}),
+        preparePrompt: (messages) => {
+          const size = nativeInputSize({ messages, systemMessages: [] });
+          if (size.textBytes > 32 * 1024) throw new ModelExecutionBoundError("input");
+          return messages;
+        },
+        prepareStep: async ({ stepNumber }) =>
+          stepNumber >= 1 ? { toolChoice: "none" as const } : undefined,
+        onStepFinish: (step) =>
+          usage?.onStepFinish({
+            usage: step.usage as never,
+            finishReason: step.finishReason as never,
+          }),
       });
       signal.throwIfAborted();
-      if (result.error) throw result.error;
       for (const step of result.steps) {
-        const reported = reportedModelLimits(step.response.headers);
+        const reported = reportedModelLimits(step.headers);
         if (Object.values(reported).some((value) => value !== null)) state.limits = reported;
       }
       await usage.finish();

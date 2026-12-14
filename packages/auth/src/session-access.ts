@@ -1,6 +1,4 @@
 import { APIError } from "better-auth";
-import { parseCookies } from "better-auth/cookies";
-import { constantTimeEqual, makeSignature } from "better-auth/crypto";
 import { and, DrizzleQueryError, eq, sql as expression, gt, isNull, ne, or } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { notifyUserInboxInvalidation } from "#db/invalidation";
@@ -12,6 +10,7 @@ import {
   developmentAdministratorPassword,
   emergencyAdministratorID,
   type IdentityPolicy,
+  isSessionPolicyDisallowed,
   PasswordChangeError,
   passwordChangeMessage,
 } from "./policy";
@@ -78,34 +77,6 @@ export async function hasActivePolicySession(
   return Boolean(row);
 }
 
-// Failed current-password checks per account. Five failures lock changes for fifteen minutes,
-// in the same process that answers sign-in, and a success clears them.
-const passwordChangeWindow = 15 * 60_000;
-const maxTrackedPasswordFailureAccounts = 4_096;
-const passwordChangeFailures = new Map<string, number[]>();
-
-function recentPasswordFailures(userID: string) {
-  const now = Date.now();
-  if (passwordChangeFailures.size > maxTrackedPasswordFailureAccounts) {
-    for (const [key, timestamps] of passwordChangeFailures) {
-      if (!timestamps.some((at) => now - at < passwordChangeWindow)) {
-        passwordChangeFailures.delete(key);
-      }
-    }
-    while (passwordChangeFailures.size > maxTrackedPasswordFailureAccounts) {
-      const oldestKey = passwordChangeFailures.keys().next().value;
-      if (oldestKey === undefined) break;
-      passwordChangeFailures.delete(oldestKey);
-    }
-  }
-  const recent = (passwordChangeFailures.get(userID) ?? []).filter(
-    (at) => now - at < passwordChangeWindow,
-  );
-  if (recent.length) passwordChangeFailures.set(userID, recent);
-  else passwordChangeFailures.delete(userID);
-  return recent;
-}
-
 function authWriteFailure(cause: unknown): never {
   // Preserve SQLSTATE for callers without Drizzle's password-bearing query parameters.
   if (cause instanceof DrizzleQueryError && cause.cause) throw cause.cause;
@@ -123,21 +94,28 @@ export function createSessionAccessHelpers(deps: {
   const { database, auth, policy, adminEmail, adminName, adminPassword } = deps;
   const { client, db } = database;
 
-  return {
-    async matchesOAuthState(request: Request) {
-      const state = new URL(request.url).searchParams.get("state");
-      if (!state || state.length > 256) return false;
-      const context = await auth.$context;
-      const value = parseCookies(request.headers.get("cookie") ?? "").get(
-        context.createAuthCookie("state").name,
-      );
-      if (!value) return false;
-      const expected = `${state}.${await makeSignature(state, context.secret)}`;
-      return constantTimeEqual(value, expected);
-    },
+  async function readSession(request: Request) {
+    const resolved = await deferSessionAccessCheck.run(true, () =>
+      auth.api.getSession({ headers: request.headers }),
+    );
+    if (!resolved) return null;
+    const [access] = await db
+      .select({
+        disabledAt: accountAccess.disabledAt,
+        directoryDisabledAt: accountAccess.directoryDisabledAt,
+        administratorSince: accountAccess.administratorSince,
+      })
+      .from(accountAccess)
+      .where(eq(accountAccess.userId, resolved.user.id))
+      .limit(1);
+    if (!access || access.disabledAt || access.directoryDisabledAt) return null;
+    if (isSessionPolicyDisallowed(resolved.session, resolved.user.id, policy)) return null;
+    return { ...resolved, systemManager: Boolean(access.administratorSince) };
+  }
 
+  return {
     async requireFresh(request: Request) {
-      const session = await auth.api.getSession({ headers: request.headers });
+      const session = await readSession(request);
       if (!session || Date.now() - new Date(session.session.authenticatedAt).getTime() > 5 * 60_000)
         throw new Error("Sign in again before changing security settings");
       return session;
@@ -279,27 +257,14 @@ export function createSessionAccessHelpers(deps: {
           "refused",
           "This account signs in through company sign-in and has no Kabiro password.",
         );
-      const failures = recentPasswordFailures(userID);
-      if (failures.length >= 5) {
-        const minutes = Math.max(
-          1,
-          Math.ceil(((failures[0] ?? Date.now()) + passwordChangeWindow - Date.now()) / 60_000),
-        );
-        throw new PasswordChangeError(
-          "locked",
-          `Too many incorrect current passwords. Try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`,
-        );
-      }
       const context = await auth.$context;
       if (
         !(await context.password.verify({
           hash: credential.password,
           password: input.currentPassword,
         }))
-      ) {
-        passwordChangeFailures.set(userID, [...failures, Date.now()]);
+      )
         throw new PasswordChangeError("wrong-password", "The current password is incorrect.");
-      }
       const hash = await context.password.hash(input.newPassword);
       await client
         .begin(async (sql) => {
@@ -313,24 +278,8 @@ export function createSessionAccessHelpers(deps: {
             .where(and(eq(authSession.userId, userID), ne(authSession.id, sessionID)));
         })
         .catch(authWriteFailure);
-      passwordChangeFailures.delete(userID);
     },
 
-    async session(request: Request) {
-      const session = await deferSessionAccessCheck.run(true, () =>
-        auth.api.getSession({ headers: request.headers }),
-      );
-      if (!session) return null;
-      const [access] = await db
-        .select({
-          disabledAt: accountAccess.disabledAt,
-          directoryDisabledAt: accountAccess.directoryDisabledAt,
-          administratorSince: accountAccess.administratorSince,
-        })
-        .from(accountAccess)
-        .where(eq(accountAccess.userId, session.user.id));
-      if (!access || access.disabledAt || access.directoryDisabledAt) return null;
-      return { ...session, systemManager: Boolean(access.administratorSince) };
-    },
+    session: readSession,
   };
 }

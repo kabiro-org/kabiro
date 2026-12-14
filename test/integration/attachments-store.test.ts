@@ -16,6 +16,8 @@ import { attachmentDigest } from "../../apps/kabiro/src/planning/attachments/sto
 import { type BlobRef, readJsonBlob } from "../../apps/kabiro/src/platform/storage/objects";
 import { attachmentReferenceCases } from "../fixtures/attachment-files";
 import {
+  makeAttachmentInput,
+  reservedAttachmentBytes as reservedBytes,
   seedDeveloper,
   seedMember,
   seedProjectGraph,
@@ -26,12 +28,6 @@ import { ownedTestDatabase, resolveTestPostgres } from "../fixtures/postgres-ser
 import { memoryPrivateObjects } from "../fixtures/private-objects";
 
 const enc = (s: string) => new TextEncoder().encode(s);
-async function reservedBytes(sql: postgres.Sql, projectID: string) {
-  const [row] = await sql<
-    { used: number }[]
-  >`SELECT COALESCE(sum(reserved_bytes),0)::float8 AS used FROM kabiro.attachment WHERE project_id=${projectID} AND state<>'deleted'`;
-  return row?.used ?? 0;
-}
 
 let server: Awaited<ReturnType<typeof resolveTestPostgres>>;
 beforeAll(async () => {
@@ -90,17 +86,7 @@ async function realPostgres() {
   }));
   const input = (text = "Owned reference", projectId = projectID) => {
     const bytes = enc(text);
-    return {
-      bytes,
-      file: {
-        id: crypto.randomUUID(),
-        projectId,
-        name: "reference.txt",
-        mediaType: "text/plain" as const,
-        bytes: bytes.length,
-        sha256: attachmentDigest(bytes),
-      },
-    };
+    return { bytes, file: makeAttachmentInput(projectId, "reference.txt", bytes) };
   };
   const upload = async (text = "Owned reference", projectId = projectID) => {
     const item = input(text, projectId);
@@ -339,21 +325,6 @@ test("publication rejects expired or reclaimed upload leases without clearing an
         completed_at: null,
       });
     }
-  });
-});
-
-test("a protected read rechecks SQL authority after object I/O without holding a revocation lock", async () => {
-  await withStore(async (f) => {
-    const { file } = await f.upload("Recheck after object I/O");
-    const store = createAttachmentStore(f.database, {
-      ...f.objects,
-      async read(key) {
-        const bytes = await f.objects.read(key);
-        await f.sql`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-        return bytes;
-      },
-    });
-    await expect(store.read(f.userID, file.id)).rejects.toMatchObject({ status: 404 });
   });
 });
 

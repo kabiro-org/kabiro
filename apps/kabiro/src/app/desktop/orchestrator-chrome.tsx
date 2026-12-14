@@ -1,10 +1,14 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import type { Ticket } from "../../coding/change/contracts";
-import type { PersonalCodingSpace } from "../../coding/workspace/contracts";
+import { ticketBoardStatus } from "#domain/interface";
+import type { Change, Ticket } from "../../coding/change/contracts";
+import type {
+  PersonalCodingSessionSummary,
+  PersonalCodingSpace,
+} from "../../coding/workspace/contracts";
 import type { InboxItem } from "../../planning/inbox/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
-import { type TranslationKey, t } from "../i18n/client";
+import { formatPlural, type TranslationKey, t } from "../i18n/client";
 import { Button } from "../ui/button";
 import { Icon } from "../ui/icon";
 import { Input } from "../ui/input";
@@ -12,7 +16,6 @@ import { HEADER_SWITCHER_TRIGGER_CLASS } from "../ui/menu";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import type { ChatTarget } from "./desktop-space-state";
 import { type DesktopContext, isRunningProjectChange } from "./kabiro-view-models";
-import { buildStatusSummary, RunningTasksFooter } from "./orchestrator-objects";
 import {
   type CodingSwitcherSessions,
   type FlatCodingThreadEntry,
@@ -20,22 +23,228 @@ import {
   resolveFlatCodingThreads,
   SpaceRowButton,
   spaceIconFor,
+  spaceLabelFor,
   THREAD_META_CLASS,
   THREAD_ROW_CLASS,
 } from "./window-header";
 
-export { RunningTasksFooter };
+export const STAGE_DOT_CLASS =
+  "orchestrator-stage-dot size-[7px] flex-none rounded-full bg-moss data-[stage=review]:bg-warning data-[stage=review]:shadow-[0_0_0_3px_var(--color-warning-soft)] data-[stage=building]:bg-river-deep data-[stage=building]:shadow-[var(--shadow-accent-ring)] data-[stage=spec]:bg-river data-[stage=ideas]:bg-moss data-[stage=done]:bg-success data-[stage=done]:shadow-[var(--shadow-success-ring)] data-[stage=cancelled]:bg-ink-faint";
+const RUNNING_DOT_CLASS =
+  "chat-thread-dot is-running flex-none size-[7px] rounded-full bg-river-deep shadow-[0_0_0_3px_var(--color-river-soft)]";
+export const TICKET_REF_CLASS =
+  "orchestrator-ticket-ref flex-none text-river-deep font-mono text-[11px] font-semibold leading-[1.2] tracking-[0.01em]";
+
+export type OrchestratorTicketStage =
+  | "review"
+  | "building"
+  | "spec"
+  | "ideas"
+  | "done"
+  | "cancelled";
+export interface OrchestratorTicketStageInfo {
+  readonly stage: OrchestratorTicketStage;
+  readonly label: string;
+  readonly status: string;
+}
+export interface RunningTaskEntry {
+  readonly id: string;
+  readonly kind: "ticket" | "coding";
+  readonly ticketId?: string | undefined;
+  readonly codingSpace?: PersonalCodingSpace | undefined;
+  readonly codingSessionId?: string | undefined;
+  readonly ref: string;
+  readonly title: string;
+  readonly summary: string;
+}
+
+export function resolveOrchestratorTicketStage(
+  ticket: Ticket,
+  reviewTicketID?: string,
+): OrchestratorTicketStageInfo {
+  if (ticket.state === "done")
+    return { stage: "done", label: t("common.published"), status: t("common.published") };
+  if (ticket.state === "cancelled")
+    return { stage: "cancelled", label: t("common.cancelled"), status: t("common.cancelled") };
+  if (reviewTicketID && ticket.id === reviewTicketID)
+    return {
+      stage: "review",
+      label: t("common.review"),
+      status: t("desktop.statusReadyForReview"),
+    };
+  if (ticket.state === "in-progress")
+    return { stage: "building", label: t("common.building"), status: t("common.building") };
+  if (ticket.state === "ready")
+    return { stage: "spec", label: t("common.specs"), status: t("desktop.stageReadyForBuild") };
+  return {
+    stage: "ideas",
+    label: t("common.ideas"),
+    status: ticketBoardStatus({ ticketState: ticket.state }),
+  };
+}
+
+const buildStatusSummary = (change: Change): string =>
+  t(
+    change.state === "verifying"
+      ? "desktop.verifyingBranch"
+      : change.state === "delivering"
+        ? "desktop.deliveringChanges"
+        : change.buildTurnState === "queued"
+          ? "desktop.queuedForCodingAgent"
+          : "desktop.codingAgentWorking",
+  );
+
+export function RunningTasksFooter(props: {
+  projectID: string | undefined;
+  changes: readonly Change[];
+  tickets: readonly Ticket[];
+  codingSessions?: readonly PersonalCodingSessionSummary[] | undefined;
+  excludeTicketID?: string | undefined;
+  excludeCodingSessionId?: string | undefined;
+  variant?: "chat" | "home";
+  onOpenThread: (ticketID: string) => void;
+  onOpenCodingSession?: ((space: PersonalCodingSpace, sessionId: string) => void) | undefined;
+}) {
+  const runningTasks = createMemo<RunningTaskEntry[]>(() => {
+    const projectID = props.projectID;
+    if (!projectID) return [];
+    const ticketsByID = new Map(props.tickets.map((ticket) => [ticket.id, ticket]));
+    return [
+      ...props.changes
+        .filter((c) => isRunningProjectChange(c, projectID) && c.ticketId !== props.excludeTicketID)
+        .map(
+          (change): RunningTaskEntry => ({
+            id: `change:${change.id}`,
+            kind: "ticket",
+            ticketId: change.ticketId,
+            ref: ticketReference(change.ticketId),
+            title: ticketsByID.get(change.ticketId)?.title ?? t("desktop.ticketImplementation"),
+            summary: buildStatusSummary(change),
+          }),
+        ),
+      ...(props.codingSessions ?? [])
+        .filter((s) => s.state === "working" && s.id !== props.excludeCodingSessionId)
+        .map(
+          (s): RunningTaskEntry => ({
+            id: `coding:${s.id}`,
+            kind: "coding",
+            codingSpace: s.space,
+            codingSessionId: s.id,
+            ref: spaceLabelFor(s.space),
+            title: s.title,
+            summary: t("desktop.sessionStateWorking"),
+          }),
+        ),
+    ];
+  });
+
+  const [expanded, setExpanded] = createSignal<boolean>((prev) =>
+    runningTasks().length === 0 ? false : (prev ?? false),
+  );
+  const openEntry = (task: RunningTaskEntry) =>
+    task.kind === "coding" && task.codingSpace && task.codingSessionId
+      ? props.onOpenCodingSession?.(task.codingSpace, task.codingSessionId)
+      : task.ticketId && props.onOpenThread(task.ticketId);
+  const label = () => {
+    const tasks = runningTasks();
+    if (!tasks.length) return "";
+    if (tasks.length === 1 && tasks[0]) return `${tasks[0].ref} · ${tasks[0].summary}`;
+    return formatPlural(
+      tasks.length,
+      props.excludeTicketID || props.excludeCodingSessionId
+        ? { one: "desktop.otherTasksRunningOne", other: "desktop.otherTasksRunningOther" }
+        : { one: "desktop.tasksRunningOne", other: "desktop.tasksRunningOther" },
+    );
+  };
+  const isHome = () => props.variant === "home";
+
+  return (
+    <Show when={runningTasks().length > 0}>
+      <div
+        class={`running-tasks-footer group/tasks relative flex items-center ${
+          isHome()
+            ? "is-home justify-center mt-1.5 p-0 border-t-0"
+            : "pt-1 px-2 pb-1.5 border-t border-[color-mix(in_srgb,var(--line-subtle)_65%,transparent)]"
+        }`}
+        data-open={expanded() ? "true" : "false"}
+      >
+        <Popover
+          open={expanded()}
+          onOpenChange={(next) => {
+            const tasks = runningTasks();
+            if (next && tasks.length === 1 && tasks[0]) return void openEntry(tasks[0]);
+            setExpanded(next);
+          }}
+        >
+          <PopoverTrigger
+            class={`running-tasks-trigger inline-flex items-center gap-1.5 max-w-full min-h-6 pointer-coarse:min-h-11 py-0.5 px-2 border rounded-pill text-ink-muted font-sans text-xs font-medium leading-[1.2] cursor-pointer transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-standard hover:border-line-subtle hover:bg-glass-subtle hover:text-ink ${
+              isHome()
+                ? "border-glass-border bg-[color-mix(in_srgb,var(--material-chrome)_86%,transparent)] [backdrop-filter:var(--backdrop-chrome)] shadow-control"
+                : "border-transparent bg-transparent"
+            }`}
+          >
+            <span class={RUNNING_DOT_CLASS} aria-hidden="true" />
+            <span class="running-tasks-label text-shimmer overflow-hidden text-ellipsis whitespace-nowrap">
+              {label()}
+            </span>
+            <Show when={runningTasks().length > 1}>
+              <span
+                class="running-tasks-chevron inline-grid place-items-center transition-transform duration-[var(--duration-fast)] ease-standard group-data-[open=true]/tasks:rotate-180 [&_svg]:size-3"
+                aria-hidden="true"
+              >
+                <Icon name="chevron" />
+              </span>
+            </Show>
+          </PopoverTrigger>
+          <PopoverContent
+            side="top"
+            align={isHome() ? "center" : "start"}
+            sideOffset={6}
+            class="running-tasks-popover glass-menu grid w-[min(380px,90vw)] gap-1"
+            aria-label={t("desktop.runningBackgroundTasksAria")}
+          >
+            <For each={runningTasks()} keyed={(task) => task.id}>
+              {(task) => (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  class="running-tasks-row flex w-full items-center gap-1.5 rounded-menu-item px-2 py-1.5 text-left text-ink"
+                  onClick={() => {
+                    setExpanded(false);
+                    openEntry(task());
+                  }}
+                >
+                  <span class={RUNNING_DOT_CLASS} aria-hidden="true" />
+                  <span class="running-tasks-ref flex-none text-river-deep font-mono text-[11px] font-semibold leading-none">
+                    {task().ref}
+                  </span>
+                  <span class="running-tasks-title flex-auto min-w-0 truncate text-xs font-medium text-ink">
+                    {task().title}
+                  </span>
+                  <span class="running-tasks-status text-shimmer flex-none text-[11px]">
+                    {task().summary}
+                  </span>
+                </Button>
+              )}
+            </For>
+          </PopoverContent>
+        </Popover>
+      </div>
+    </Show>
+  );
+}
 
 function formatRelativeStamp(iso: string | undefined): string | undefined {
   const parsed = iso ? Date.parse(iso) : Number.NaN;
   if (Number.isNaN(parsed)) return undefined;
-  const diffSec = Math.max(0, Math.floor((Date.now() - parsed) / 1_000));
-  if (diffSec < 60) return t("desktop.relativeNow");
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return t("desktop.relativeMinutes", { count: diffMin });
-  const diffHours = Math.floor(diffMin / 60);
-  if (diffHours < 24) return t("desktop.relativeHours", { count: diffHours });
-  return t("desktop.relativeDays", { count: Math.floor(diffHours / 24) });
+  const sec = Math.max(0, Math.floor((Date.now() - parsed) / 1_000));
+  if (sec < 60) return t("desktop.relativeNow");
+  const min = Math.floor(sec / 60);
+  if (min < 60) return t("desktop.relativeMinutes", { count: min });
+  const hrs = Math.floor(min / 60);
+  return hrs < 24
+    ? t("desktop.relativeHours", { count: hrs })
+    : t("desktop.relativeDays", { count: Math.floor(hrs / 24) });
 }
 
 const cleanPreviewSnippet = (raw: string | undefined): string | undefined =>
@@ -76,40 +285,37 @@ function useThreadListModel(
     const tickets = board.ticketList();
     return signals
       .changes()
-      .filter((change) => isRunningProjectChange(change, projectID))
+      .filter((c) => isRunningProjectChange(c, projectID))
       .map((change) => ({ change, ticket: tickets.find((c) => c.id === change.ticketId) }));
   });
-
   const needsTicketIDs = createMemo(
     () =>
       new Set(
         getDesktop()
           .derived.needsYouItems()
-          .map((item) => item.ticketId)
+          .map((i) => i.ticketId)
           .filter((id): id is string => Boolean(id)),
       ),
   );
-
   const allTicketThreads = createMemo<Ticket[]>(() => {
-    const runningIDs = new Set(runningBuilds().map((entry) => entry.change.ticketId));
+    const runningIDs = new Set(runningBuilds().map((e) => e.change.ticketId));
     const needsIDs = needsTicketIDs();
     const list = getDesktop()
       .core.board.ticketList()
       .filter(
-        (ticket) =>
-          !ticket.trashedAt &&
-          !ticket.convertedToEpicId &&
-          ticket.state !== "done" &&
-          ticket.state !== "cancelled" &&
-          !runningIDs.has(ticket.id) &&
-          !needsIDs.has(ticket.id),
+        (tk) =>
+          !tk.trashedAt &&
+          !tk.convertedToEpicId &&
+          tk.state !== "done" &&
+          tk.state !== "cancelled" &&
+          !runningIDs.has(tk.id) &&
+          !needsIDs.has(tk.id),
       );
     const order = getFrozenOrder();
     if (!order.length) return list;
     const rank = new Map(order.map((id, idx) => [id, idx]));
     return [...list].sort((a, b) => (rank.get(a.id) ?? 999) - (rank.get(b.id) ?? 999));
   });
-
   const flatCodingThreads = createMemo<FlatCodingThreadEntry[]>(() => {
     const { signals, permissions } = getDesktop().core;
     if (!permissions.canDevelopProject()) return [];
@@ -127,20 +333,19 @@ function useThreadListModel(
       query: normalizedFilter(),
     });
   });
-
   const filterInbox = (
     items: readonly InboxItem[],
-    predicate: (item: InboxItem) => boolean,
+    pred: (i: InboxItem) => boolean,
     includeProject = false,
   ) =>
     items
       .filter(
-        (item) =>
-          predicate(item) &&
+        (i) =>
+          pred(i) &&
           matchesFilter(
-            item.ticketTitle || item.title,
-            item.ticketId,
-            includeProject ? item.projectName : undefined,
+            i.ticketTitle || i.title,
+            i.ticketId,
+            includeProject ? i.projectName : undefined,
           ),
       )
       .slice(0, 6);
@@ -153,10 +358,10 @@ function useThreadListModel(
     activeCodingThreads: createMemo(() => flatCodingThreads().filter((e) => e.state === "working")),
     idleCodingThreads: createMemo(() => flatCodingThreads().filter((e) => e.state !== "working")),
     filteredReadyToReview: createMemo(() =>
-      filterInbox(getDesktop().derived.needsYouItems(), (item) => item.target === "review"),
+      filterInbox(getDesktop().derived.needsYouItems(), (i) => i.target === "review"),
     ),
     filteredNeedsYou: createMemo(() =>
-      filterInbox(getDesktop().derived.needsYouItems(), (item) => item.target !== "review"),
+      filterInbox(getDesktop().derived.needsYouItems(), (i) => i.target !== "review"),
     ),
     filteredOtherProjects: createMemo(() =>
       filterInbox(getDesktop().derived.otherProjectsNeedsYouItems(), () => true, true),
@@ -164,14 +369,14 @@ function useThreadListModel(
     filteredRunning: createMemo(() => {
       const shownNeeds = needsTicketIDs();
       return runningBuilds().filter(
-        (entry) =>
-          !shownNeeds.has(entry.change.ticketId) &&
-          matchesFilter(entry.ticket?.title ?? t("desktop.activeBuild"), entry.change.ticketId),
+        (e) =>
+          !shownNeeds.has(e.change.ticketId) &&
+          matchesFilter(e.ticket?.title ?? t("desktop.activeBuild"), e.change.ticketId),
       );
     }),
     ticketThreads: createMemo<Ticket[]>(() =>
       allTicketThreads()
-        .filter((ticket) => matchesFilter(ticket.title, ticket.id))
+        .filter((tk) => matchesFilter(tk.title, tk.id))
         .slice(0, normalizedFilter() ? 12 : 8),
     ),
     showFilter: createMemo(
@@ -193,11 +398,11 @@ function ThreadFilterInput(props: {
   variant: "menu" | "sidebar";
   ref?: ((element: HTMLInputElement) => void) | undefined;
 }) {
-  const input = (className: string) => (
+  const input = (cls: string) => (
     <Input
       ref={props.ref}
       type="search"
-      class={className}
+      class={cls}
       aria-label={t("desktop.filterThreadsAria")}
       placeholder={t("desktop.filterThreadsPlaceholder")}
       value={props.value}
@@ -241,7 +446,6 @@ export function OrchestratorThreadSwitcher(props: {
     () => props.codingSessions,
     frozenTicketOrder,
   );
-
   const handleOpenChange = (isOpen: boolean) => {
     if (isOpen) setFrozenTicketOrder(model.allTicketThreads().map((ticket) => ticket.id));
     else {
@@ -250,7 +454,6 @@ export function OrchestratorThreadSwitcher(props: {
     }
     props.onOpenChange(isOpen);
   };
-  const handleClose = () => handleOpenChange(false);
 
   return (
     <Popover open={props.open} onOpenChange={handleOpenChange}>
@@ -267,8 +470,8 @@ export function OrchestratorThreadSwitcher(props: {
         initialFocus={model.showFilter() ? "input" : ".chat-thread-row"}
         class="chat-thread-switcher glass-menu flex w-[min(340px,calc(100vw-24px))] max-h-[min(65vh,460px)] flex-col gap-0.5 overflow-y-auto shadow-float normal-case tracking-normal [&_.chat-thread-meta>small:empty]:hidden"
         aria-label={t("desktop.threadsAndNotificationsAria")}
-        onKeyDown={(event) =>
-          navigatePopoverList(event.currentTarget as HTMLElement, ".chat-thread-row", event, {
+        onKeyDown={(e) =>
+          navigatePopoverList(e.currentTarget as HTMLElement, ".chat-thread-row", e, {
             allowFromInput: true,
             searchInput: filterRef,
             selectFirstOnEnter: true,
@@ -290,7 +493,7 @@ export function OrchestratorThreadSwitcher(props: {
           codingSessions={props.codingSessions}
           model={model}
           stayInFullChat={false}
-          onClose={handleClose}
+          onClose={() => handleOpenChange(false)}
         />
       </PopoverContent>
     </Popover>
@@ -341,9 +544,6 @@ function inboxKindTag(item: InboxItem): string {
   return t(item.target === "conversation" ? "desktop.statusNeedsYourReply" : "common.actionNeeded");
 }
 
-const THREAD_REF_CLASS =
-  "chat-thread-ref flex-none font-mono text-[10.5px] font-semibold leading-none text-river-deep";
-
 function ThreadGroup(props: { label: string; children: JSX.Element }) {
   return (
     <div class="chat-thread-group mt-1 flex flex-col gap-0.5 border-t border-line-subtle/75 pt-1.5 first:mt-0 first:border-t-0 first:pt-0">
@@ -379,7 +579,13 @@ function ThreadRowButton(props: {
       </span>
       <span class={THREAD_META_CLASS}>
         <strong>
-          <Show when={props.refCode}>{(ref) => <span class={THREAD_REF_CLASS}>{ref()}</span>}</Show>
+          <Show when={props.refCode}>
+            {(ref) => (
+              <span class="chat-thread-ref flex-none font-mono text-[10.5px] font-semibold leading-none text-river-deep">
+                {ref()}
+              </span>
+            )}
+          </Show>
           <span class="min-w-0 flex-1 truncate">{props.title}</span>
         </strong>
         <Show when={props.subtitle}>
@@ -449,6 +655,55 @@ function CodingSessionRow(props: { entry: FlatCodingThreadEntry; onSelect: () =>
   );
 }
 
+function InboxThreadRow(props: {
+  item: InboxItem;
+  kind: "ready" | "needs" | "other";
+  active: boolean;
+  onSelect: () => void;
+  onArchive?: (() => void) | undefined;
+}) {
+  const isReview = () => props.kind === "ready" || props.item.target === "review";
+  const title = () => props.item.ticketTitle || props.item.title;
+  const subtitle = () => {
+    const preview = cleanPreviewSnippet(props.item.preview);
+    if (props.kind === "ready") {
+      return preview ? `${t("desktop.readyToReview")} · ${preview}` : t("desktop.readyToReview");
+    }
+    const detail = preview ?? inboxKindTag(props.item);
+    return props.kind === "other" ? `${props.item.projectName} · ${detail}` : detail;
+  };
+  return (
+    <div class="chat-thread-item-wrap flex items-center gap-1">
+      <ThreadRowButton
+        rowClass={isReview() ? "is-ready" : "is-attention"}
+        dotClass={isReview() ? "is-ready bg-success" : "is-amber bg-warning"}
+        active={props.active}
+        refCode={props.item.ticketId ? ticketReference(props.item.ticketId) : undefined}
+        title={title()}
+        subtitle={subtitle()}
+        stamp={formatRelativeStamp(props.item.createdAt)}
+        onClick={props.onSelect}
+      />
+      <Show when={props.onArchive && !props.item.needsAction}>
+        <Button
+          variant="icon"
+          size="xs"
+          class="chat-thread-archive text-ink-faint hover:text-success"
+          aria-label={t("desktop.archiveItemAria", { title: title() })}
+          data-tip={t("common.dismiss")}
+          data-tip-speed="quick"
+          onClick={(e) => {
+            e.stopPropagation();
+            props.onArchive?.();
+          }}
+        >
+          <Icon name="check" />
+        </Button>
+      </Show>
+    </div>
+  );
+}
+
 function OrchestratorThreadSections(props: {
   desktop: DesktopContext;
   codingSessions?: CodingSwitcherSessions | undefined;
@@ -469,11 +724,8 @@ function OrchestratorThreadSections(props: {
     if (entry.sessionId && props.codingSessions) {
       props.codingSessions.onSelectSession(entry.space, entry.sessionId);
       props.onClose();
-    } else {
-      selectTarget({ kind: "coding", space: entry.space });
-    }
+    } else selectTarget({ kind: "coding", space: entry.space });
   };
-
   const showOrchestrator = () =>
     matchesSwitcherText(
       props.model.normalizedFilter(),
@@ -492,7 +744,7 @@ function OrchestratorThreadSections(props: {
     new Set(
       props.model
         .filteredReadyToReview()
-        .map((item) => item.ticketId)
+        .map((i) => i.ticketId)
         .filter((id): id is string => Boolean(id)),
     );
   const hasAnyRows = () =>
@@ -518,88 +770,49 @@ function OrchestratorThreadSections(props: {
       <Show when={activeCount() > 0}>
         <ThreadGroup label={t("desktop.groupActiveAndAttention", { count: activeCount() })}>
           <For each={props.model.filteredReadyToReview()} keyed={(item) => item.id}>
-            {(item) => {
-              const preview = () => cleanPreviewSnippet(item().preview);
-              return (
-                <div class="chat-thread-item-wrap flex items-center gap-1">
-                  <ThreadRowButton
-                    rowClass="is-ready"
-                    dotClass="is-ready bg-success"
-                    active={Boolean(
-                      item().ticketId && signals.assistantTicketID() === item().ticketId,
-                    )}
-                    refCode={item().ticketId ? ticketReference(item().ticketId ?? "") : undefined}
-                    title={item().ticketTitle || item().title}
-                    subtitle={
-                      preview()
-                        ? `${t("desktop.readyToReview")} · ${preview()}`
-                        : t("desktop.readyToReview")
-                    }
-                    stamp={formatRelativeStamp(item().createdAt)}
-                    onClick={() => {
-                      if (props.stayInFullChat && item().ticketId) {
-                        selectTarget({ kind: "ticket", ticketID: item().ticketId ?? "" });
-                      } else {
-                        props.onClose();
-                        void derived.openInboxFromHome(item(), false);
-                      }
-                    }}
-                  />
-                </div>
-              );
-            }}
+            {(item) => (
+              <InboxThreadRow
+                item={item()}
+                kind="ready"
+                active={Boolean(item().ticketId && signals.assistantTicketID() === item().ticketId)}
+                onSelect={() => {
+                  if (props.stayInFullChat && item().ticketId)
+                    selectTarget({ kind: "ticket", ticketID: item().ticketId ?? "" });
+                  else {
+                    props.onClose();
+                    void derived.openInboxFromHome(item(), false);
+                  }
+                }}
+              />
+            )}
           </For>
 
           <For each={props.model.filteredNeedsYou()} keyed={(item) => item.id}>
-            {(item) => {
-              const title = () => item().ticketTitle || item().title;
-              return (
-                <div class="chat-thread-item-wrap flex items-center gap-1">
-                  <ThreadRowButton
-                    rowClass="is-attention"
-                    dotClass="is-amber bg-warning"
-                    active={Boolean(
-                      item().ticketId &&
-                        signals.assistantTicketID() === item().ticketId &&
-                        !readyTicketIDs().has(item().ticketId ?? ""),
-                    )}
-                    refCode={item().ticketId ? ticketReference(item().ticketId ?? "") : undefined}
-                    title={title()}
-                    subtitle={cleanPreviewSnippet(item().preview) ?? inboxKindTag(item())}
-                    stamp={formatRelativeStamp(item().createdAt)}
-                    onClick={() => {
-                      if (
-                        item().ticketId &&
-                        (props.stayInFullChat ||
-                          item().target === "conversation" ||
-                          item().target === "coding")
-                      ) {
-                        selectTarget({ kind: "ticket", ticketID: item().ticketId ?? "" });
-                      } else {
-                        props.onClose();
-                        void derived.openInboxFromHome(item(), false);
-                      }
-                    }}
-                  />
-                  <Show when={!item().needsAction}>
-                    <Button
-                      variant="icon"
-                      size="xs"
-                      class="chat-thread-archive text-ink-faint hover:text-success"
-                      aria-label={t("desktop.archiveItemAria", { title: title() })}
-                      data-tip={t("common.dismiss")}
-                      data-tip-speed="quick"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        void inboxState.inbox.mark(item(), "archive");
-                      }}
-                    >
-                      <Icon name="check" />
-                    </Button>
-                  </Show>
-                </div>
-              );
-            }}
+            {(item) => (
+              <InboxThreadRow
+                item={item()}
+                kind="needs"
+                active={Boolean(
+                  item().ticketId &&
+                    signals.assistantTicketID() === item().ticketId &&
+                    !readyTicketIDs().has(item().ticketId ?? ""),
+                )}
+                onSelect={() => {
+                  if (
+                    item().ticketId &&
+                    (props.stayInFullChat ||
+                      item().target === "conversation" ||
+                      item().target === "coding")
+                  )
+                    selectTarget({ kind: "ticket", ticketID: item().ticketId ?? "" });
+                  else {
+                    props.onClose();
+                    void derived.openInboxFromHome(item(), false);
+                  }
+                }}
+                onArchive={() => void inboxState.inbox.mark(item(), "archive")}
+              />
+            )}
           </For>
 
           <For each={props.model.filteredRunning()} keyed={(entry) => entry.change.id}>
@@ -653,25 +866,17 @@ function OrchestratorThreadSections(props: {
           })}
         >
           <For each={props.model.filteredOtherProjects()} keyed={(item) => item.id}>
-            {(item) => {
-              const preview = () => cleanPreviewSnippet(item().preview);
-              const isReview = () => item().target === "review";
-              return (
-                <ThreadRowButton
-                  rowClass={isReview() ? "is-ready" : "is-attention"}
-                  dotClass={isReview() ? "is-ready bg-success" : "is-amber bg-warning"}
-                  active={false}
-                  refCode={item().ticketId ? ticketReference(item().ticketId ?? "") : undefined}
-                  title={item().ticketTitle || item().title}
-                  subtitle={`${item().projectName} · ${preview() ?? inboxKindTag(item())}`}
-                  stamp={formatRelativeStamp(item().createdAt)}
-                  onClick={() => {
-                    props.onClose();
-                    void derived.openCrossProjectInboxItem(item(), false);
-                  }}
-                />
-              );
-            }}
+            {(item) => (
+              <InboxThreadRow
+                item={item()}
+                kind="other"
+                active={false}
+                onSelect={() => {
+                  props.onClose();
+                  void derived.openCrossProjectInboxItem(item(), false);
+                }}
+              />
+            )}
           </For>
         </ThreadGroup>
       </Show>

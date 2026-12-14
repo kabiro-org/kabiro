@@ -23,7 +23,7 @@ import {
   seedMember,
   seedProjectGraph,
   seedUser,
-  signInCookie,
+  signInWithAdminPassword,
   type TestDb,
   uid,
   withOwnedResource,
@@ -265,13 +265,7 @@ async function createSkillFixture(live = false) {
     await seedMember(db.client, pid, u, { role: "developer", updatedBy: admin });
     await db.client.begin((sql) => disableStarterSkillsIn(sql, u, pid, db));
     const sysCookie = await proc.signIn();
-    await db.client`INSERT INTO auth.account(id,account_id,provider_id,user_id,password)
-      SELECT ${uid()},${u},'credential',${u},password FROM auth.account WHERE user_id=${admin} AND provider_id='credential'`;
-    const devCookie = await signInCookie(
-      proc.base,
-      devEmail,
-      "owned-process-password-not-a-secret",
-    );
+    const devCookie = await signInWithAdminPassword(db.client, proc.base, u, devEmail, admin);
     const cmd = async (name: string, args: unknown[], actor: "system" | "developer" = "system") =>
       must(
         await decodeResponse<ServerResult<unknown>>(
@@ -565,7 +559,7 @@ describe("skill planning", () => {
   );
 
   test(
-    "admitted Plan loads its exact admitted revision even after a newer revision is saved",
+    "admitted Plan loads its admitted revision and subsequent saves advance the current revision",
     () =>
       withSkillFixture(async (o) => {
         const id = uid();
@@ -583,11 +577,6 @@ describe("skill planning", () => {
             recordUserMessage: true,
           },
         );
-        const replID = uid();
-        await saveSys(o.skills, replID, 1, {
-          ...requirementsInterviewSkill,
-          instructions: "Replacement content must not reach this admitted turn",
-        });
         await o.agent.recover();
         await eventually(
           () => turns.get(turn.id),
@@ -599,15 +588,19 @@ describe("skill planning", () => {
           { instructions: true, reference: false, replacement: false },
           { instructions: true, reference: true, replacement: false },
         ]);
-        const retained = (await o.agent.get(o.pid, undefined, o.u))?.turn;
-        expect(retained).toMatchObject({
-          id: turn.id,
-          skills: [{ id, revision: 1, loaded: true }],
-        });
-        expect(retained?.skills.some((s) => s.id === replID)).toBe(false);
         expect(
           skillRevisionInput.parse(await o.skills.library.inspect(id, admin)).content.instructions,
         ).toBe(requirementsInterviewSkill.instructions);
+        const replID = uid();
+        await saveSys(o.skills, replID, 1, {
+          ...requirementsInterviewSkill,
+          instructions: `${requirementsInterviewSkill.instructions}\nReplacement content must not reach this admitted turn`,
+        });
+        await expect(o.skills.library.inspect(id, admin)).rejects.toThrow("not found");
+        expect(
+          skillRevisionInput.parse(await o.skills.library.inspect(replID, admin)).content
+            .instructions,
+        ).toContain("Replacement content must not reach this admitted turn");
         await o.agent.message(
           o.pid,
           undefined,
@@ -742,10 +735,6 @@ describe("skill planning", () => {
               await native.session.instructions.entry.list({ sessionID: cur.sessionID }),
             ).toEqual([{ key: `kabiro-skill-kabiro-${revID}`, value: manifestBody }]);
 
-            await saveSys(skills, uid(), 1, {
-              ...content,
-              instructions: "Replacement must not reach shared work",
-            });
             cur.finish();
             cur.release();
             await eventually(
@@ -777,15 +766,22 @@ describe("skill planning", () => {
             const nextIntent = await adm.intent(next.turn.id);
             expect(nextIntent.skillManifest).toEqual(firstIntent.skillManifest);
             expect(nextIntent.skills).toEqual(firstIntent.skills);
-            expect(nextIntent.text).not.toContain("Replacement must not reach shared work");
             const owner = await turns.claimPending(next.turn.id);
             if (!owner?.ownerToken) throw new Error("Owned next turn missing");
             await turns.failPending(owner.id, owner.ownerToken, "Owned frozen Skill assertion");
-            await expect(
-              cur.database.client.begin((sql) =>
+            const replID = uid();
+            await saveSys(skills, replID, 1, {
+              ...content,
+              instructions: "Updated build guidance",
+            });
+            expect((await skills.library.inspect(replID, admin)).content.instructions).toBe(
+              "Updated build guidance",
+            );
+            expect(
+              await cur.database.client.begin((sql) =>
                 skills.resolve("build", sql, { projectID: cur.projectID, userID: cur.userID }),
               ),
-            ).rejects.toMatchObject({ code: "unavailable" });
+            ).toEqual([replID]);
           },
         );
       }),

@@ -6,11 +6,10 @@ import type { DatabaseTransaction } from "#db/client";
 import { createWorkspaceSSHGateway } from "../../coding/workspace/ssh-gateway";
 import { CommandError } from "../../shared/command-error";
 import { readServerConfig } from "./config";
-import { createBackgroundJobs, createStartupDispatchGate, startKabiroLifecycle } from "./lifecycle";
+import { createStartupDispatchGate, startKabiroLifecycle } from "./lifecycle";
 import { createPageHint, createStaticAssets } from "./static-assets";
-import { serveKabiro, startKabiroTransport, stopKabiroServers } from "./transport";
+import { startKabiroTransport, stopKabiroServers } from "./transport";
 import { createWiringHooks } from "./wiring-hooks";
-import { applyHtmlDocumentSecurityHeaders, HTML_DOCUMENT_CSP } from "./wiring-services";
 
 const preconnect = globalThis.fetch.preconnect;
 const asFetch = (fn: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>) =>
@@ -147,141 +146,224 @@ describe("createWiringHooks", () => {
   });
 });
 
-describe("createBackgroundJobs", () => {
-  test("prevents overlap, drains on idempotent close, logs redacted failures, and runs sequential lane cadences", async () => {
-    const jobs = createBackgroundJobs();
+describe("background job scheduling via startKabiroLifecycle", () => {
+  function stubTimers() {
+    type Scheduled = { fn: () => void; delay: number; cancelled: boolean };
+    const scheduled: Scheduled[] = [];
+    const setSpy = spyOn(globalThis, "setTimeout").mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      delay?: number,
+    ) => {
+      const entry: Scheduled = { fn: () => fn(), delay: delay ?? 0, cancelled: false };
+      scheduled.push(entry);
+      return {
+        entry,
+        unref() {
+          return this;
+        },
+      } as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout);
+    const clearSpy = spyOn(globalThis, "clearTimeout").mockImplementation(((
+      handle: { entry?: Scheduled } | undefined,
+    ) => {
+      if (handle?.entry) handle.entry.cancelled = true;
+    }) as typeof clearTimeout);
+    return {
+      scheduled,
+      async flushMicrotasks() {
+        for (let i = 0; i < 60; i++) await Promise.resolve();
+      },
+      pending() {
+        return scheduled.filter((item) => !item.cancelled);
+      },
+      restore() {
+        setSpy.mockRestore();
+        clearSpy.mockRestore();
+      },
+    };
+  }
+
+  function minimalLifecycleApp(overrides: Record<string, unknown> = {}) {
+    const idle = async () => false;
+    const noop = {
+      start: idle,
+      close: idle,
+      recover: idle,
+      sweep: idle,
+      drain: idle,
+      repair: idle,
+      reconcile: idle,
+      reclaimStorage: idle,
+      drainComputeWaits: idle,
+      dispatchReadyPending: idle,
+      recoverRetainedStops: idle,
+      reconcileCleanup: idle,
+      shutdown: idle,
+      renew: idle,
+      pruneRetention: idle,
+    };
+    const names = [
+      "agentController",
+      "attachmentStore",
+      "buildBrowserController",
+      "developerIDEEdge",
+      "deliveryController",
+      "environmentController",
+      "environmentSecrets",
+      "executionReserve",
+      "idleCompute",
+      "knowledgeController",
+      "learningWorker",
+      "mcpConnections",
+      "monitoringWorker",
+      "projectAgentController",
+      "projectSetup",
+      "setupReadiness",
+      "releaseController",
+      "reviewMedia",
+      "runtimeAccess",
+      "runtimeController",
+      "wikiSourceUpdates",
+      "accessRevocation",
+      "workspaceCommands",
+      "workspaceFiles",
+      "workspaceSubmission",
+    ];
+    return {
+      ...Object.fromEntries(names.map((name) => [name, noop])),
+      observeRecoveredRuntimes() {},
+      ...overrides,
+    } as unknown as Parameters<typeof startKabiroLifecycle>[0];
+  }
+
+  test("drains in-flight work on idempotent close, logs redacted failures, and enforces per-task everyMs cadence", async () => {
     const entered = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
     let calls = 0;
-    jobs.every(
-      "unexpected failure",
-      async () => {
-        calls++;
-        entered.resolve();
-        await finish.promise;
-      },
-      1,
-      true,
-    );
-    await entered.promise;
-    await Bun.sleep(15);
-    expect(calls).toBe(1);
-    let closed = false;
-    const closing = jobs.close().then(() => {
-      closed = true;
-    });
-    expect(jobs.close()).toBe(jobs.close());
-    await Bun.sleep(5);
-    expect(closed).toBe(false);
-    finish.resolve();
-    await closing;
-    expect(closed).toBe(true);
-    await Bun.sleep(5);
-    expect(calls).toBe(1);
+    const timers = stubTimers();
+    try {
+      const close = startKabiroLifecycle(
+        minimalLifecycleApp({
+          deliveryController: {
+            sweep: async () => {
+              calls++;
+              entered.resolve();
+              await finish.promise;
+            },
+            close: async () => {},
+          },
+        }),
+      );
+      await entered.promise;
+      await timers.flushMicrotasks();
+      expect(calls).toBe(1);
+      let closed = false;
+      const closing = close().then(() => {
+        closed = true;
+      });
+      expect(close()).toBe(close());
+      await timers.flushMicrotasks();
+      expect(closed).toBe(false);
+      finish.resolve();
+      await closing;
+      expect(closed).toBe(true);
+      expect(calls).toBe(1);
+    } finally {
+      timers.restore();
+    }
 
     const log = spyOn(console, "error").mockImplementation(() => {});
-    const jobs2 = createBackgroundJobs();
-    const recovered = Promise.withResolvers<void>();
-    let errCalls = 0;
+    const timers2 = stubTimers();
     const laneOrder: string[] = [];
+    let errCalls = 0;
     let slowRuns = 0;
     let fastRuns = 0;
-    const laneDone = Promise.withResolvers<void>();
-    try {
-      jobs2.every(
-        "Owned observation failed",
-        async () => {
-          if (++errCalls === 1) throw new Error("provider refused token=sk-secret-value");
-          recovered.resolve();
+    const close2 = startKabiroLifecycle(
+      minimalLifecycleApp({
+        monitoringWorker: {
+          sweep: async () => {
+            laneOrder.push("fast");
+            fastRuns++;
+            if (++errCalls === 1) throw new Error("provider refused token=sk-secret-value");
+            return true;
+          },
+          close: async () => {},
+          pruneRetention: async () => false,
         },
-        1,
-        true,
-      );
-      jobs2.lane(
-        5,
-        [
-          {
-            failure: "task-a failed",
-            run: async () => {
-              laneOrder.push("a");
-              throw new Error("boom");
-            },
+        releaseController: {
+          recover: async () => {
+            slowRuns++;
+            laneOrder.push("slow");
           },
-          {
-            failure: "task-b failed",
-            run: async () => {
-              fastRuns++;
-              laneOrder.push("b");
-              if (fastRuns >= 3) laneDone.resolve();
-            },
-          },
-          {
-            failure: "task-slow failed",
-            everyMs: 60_000,
-            run: async () => {
-              slowRuns++;
-              laneOrder.push("slow");
-            },
-          },
-        ],
-        true,
-      );
-      await Promise.all([recovered.promise, laneDone.promise]);
-      await jobs2.close();
+        },
+      }),
+    );
+    try {
+      await timers2.flushMicrotasks();
+      // Trigger the 10s monitoring lane twice more without advancing 15s for releaseController.recover.
+      for (let i = 0; i < 2; i++) {
+        const next = timers2.pending().find((entry) => entry.delay === 10_000);
+        expect(next).toBeDefined();
+        if (next) {
+          next.cancelled = true;
+          next.fn();
+        }
+        await timers2.flushMicrotasks();
+      }
       expect(errCalls).toBeGreaterThanOrEqual(2);
       const logged = log.mock.calls.flat().join(" ");
-      expect(logged).toContain("Owned observation failed");
+      expect(logged).toContain("Input observation failed");
       expect(logged).toContain("provider refused");
       expect(logged).not.toContain("sk-secret-value");
       expect(slowRuns).toBe(1);
-      expect(fastRuns).toBeGreaterThanOrEqual(3);
-      expect(laneOrder.slice(0, 3)).toEqual(["a", "b", "slow"]);
+      expect(fastRuns).toBe(3);
+      expect(laneOrder.slice(0, 2)).toEqual(["fast", "slow"]);
     } finally {
-      await jobs2.close();
+      await close2();
+      timers2.restore();
       log.mockRestore();
     }
   });
 
-  test("backs off smoothly on clean idle sweeps, keeps fast cadence on active work, and snaps back when work appears", async () => {
-    const jobs = createBackgroundJobs();
-    const idleTimestamps: number[] = [];
-    const activeTimestamps: number[] = [];
+  test("backs off smoothly on clean idle sweeps up to maxIdleDelayMs and snaps back when active work appears", async () => {
+    const timers = stubTimers();
     let isActive = false;
+    const close = startKabiroLifecycle(
+      minimalLifecycleApp({
+        deliveryController: {
+          sweep: async () => (isActive ? { processed: 1 } : false),
+          close: async () => {},
+        },
+      }),
+    );
     try {
-      jobs.every(
-        "idle sweep failed",
-        async () => {
-          idleTimestamps.push(Date.now());
-          return isActive;
-        },
-        15,
-        true,
-        { maxIdleDelayMs: 80 },
-      );
-      jobs.every(
-        "active sweep failed",
-        async () => {
-          activeTimestamps.push(Date.now());
-          return { processed: 1 };
-        },
-        15,
-        true,
-        { maxIdleDelayMs: 80 },
-      );
-
-      // Let both lanes run over ~250ms: active stays at ~15ms while idle backs off up to 80ms.
-      await Bun.sleep(250);
-      const idleBeforeActive = idleTimestamps.length;
-      const activeCount = activeTimestamps.length;
-      expect(activeCount).toBeGreaterThan(idleBeforeActive);
-      expect(idleBeforeActive).toBeLessThanOrEqual(8);
-
-      // Once active work is observed, backoff snaps back to the 15ms base cadence.
+      await timers.flushMicrotasks();
+      const delays: number[] = [];
+      // Track only lane 0 (5_000ms base delay, maxIdleDelayMs: 30_000).
+      for (const entry of timers.pending()) {
+        if (entry.delay !== 5_000) entry.cancelled = true;
+      }
+      const stepDeliveryLane = async () => {
+        const next = timers.pending()[0];
+        expect(next).toBeDefined();
+        if (!next) return;
+        delays.push(next.delay);
+        next.cancelled = true;
+        next.fn();
+        await timers.flushMicrotasks();
+      };
+      await stepDeliveryLane(); // idle streak 1 -> 5_000
+      await stepDeliveryLane(); // idle streak 2 -> 10_000
+      await stepDeliveryLane(); // idle streak 3 -> 20_000
+      await stepDeliveryLane(); // idle streak 4 -> 30_000 (capped)
       isActive = true;
-      await Bun.sleep(150);
-      expect(idleTimestamps.length).toBeGreaterThanOrEqual(idleBeforeActive + 3);
+      await stepDeliveryLane(); // active sweep -> snaps back to 5_000
+      const snapped = timers.pending()[0]?.delay;
+      expect(delays).toEqual([5_000, 10_000, 20_000, 30_000, 30_000]);
+      expect(snapped).toBe(5_000);
     } finally {
-      await jobs.close();
+      await close();
+      timers.restore();
     }
   });
 
@@ -302,29 +384,40 @@ describe("createBackgroundJobs", () => {
       expectBackoff: true,
     },
   ])("lane backoff respects task outcomes: $name", async ({ outcomes, expectBackoff }) => {
-    const jobs = createBackgroundJobs();
-    let ticks = 0;
+    const timers = stubTimers();
+    const close = startKabiroLifecycle(
+      minimalLifecycleApp({
+        deliveryController: {
+          sweep: async () => outcomes[0],
+          close: async () => {},
+        },
+        agentController: {
+          dispatchReadyPending: async () => outcomes[1],
+          recoverRetainedStops: async () => outcomes[2],
+          shutdown: async () => {},
+        },
+      }),
+    );
     try {
-      jobs.lane(
-        15,
-        outcomes.map((outcome, index) => ({
-          failure: `task-${index} failed`,
-          run: async () => {
-            if (index === 0) ticks++;
-            return outcome;
-          },
-        })),
-        true,
-        { maxIdleDelayMs: 160 },
-      );
-      await Bun.sleep(240);
-      if (expectBackoff) {
-        expect(ticks).toBeLessThanOrEqual(7);
-      } else {
-        expect(ticks).toBeGreaterThanOrEqual(10);
+      await timers.flushMicrotasks();
+      for (const entry of timers.pending()) {
+        if (entry.delay !== 5_000) entry.cancelled = true;
       }
+      // Advance 2 ticks on lane 0 so idleStreak reaches 2 (delay doubles from 5_000 to 10_000).
+      for (let i = 0; i < 2; i++) {
+        const next = timers.pending()[0];
+        expect(next).toBeDefined();
+        if (next) {
+          next.cancelled = true;
+          next.fn();
+        }
+        await timers.flushMicrotasks();
+      }
+      const nextDelay = timers.pending()[0]?.delay;
+      expect(nextDelay).toBe(expectBackoff ? 20_000 : 5_000);
     } finally {
-      await jobs.close();
+      await close();
+      timers.restore();
     }
   });
 });
@@ -374,7 +467,6 @@ describe("startKabiroLifecycle", () => {
       drain: work,
       repair: work,
       reconcile: work,
-      reconcileStops: work,
       reclaimStorage: idle,
       drainComputeWaits: idle,
       dispatchReadyPending: work,
@@ -759,13 +851,13 @@ catch(error){console.log(JSON.stringify({message:error.message,network}));}`,
     "HTML shell responses for $origin include required security headers",
     async ({ origin, expectedHsts }) => {
       await withTempDir("kabiro-shell-headers-", async (root) => {
-        const assets = createStaticAssets(root, async () =>
-          applyHtmlDocumentSecurityHeaders(
+        const assets = createStaticAssets(
+          root,
+          async () =>
             new Response("<!doctype html><html><body>Kabiro</body></html>", {
               headers: { "content-type": "text/html; charset=utf-8" },
             }),
-            origin,
-          ),
+          { kabiroOrigin: origin },
         );
         const response = await assets(
           new Request(`${origin}/`, { headers: { accept: "text/html" } }),
@@ -776,10 +868,9 @@ catch(error){console.log(JSON.stringify({message:error.message,network}));}`,
         expect(response.headers.get("x-content-type-options")).toBe("nosniff");
         expect(response.headers.get("x-frame-options")).toBe("DENY");
         expect(response.headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
-        expect(response.headers.get("content-security-policy")).toBe(HTML_DOCUMENT_CSP);
-        expect(response.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
-        expect(response.headers.get("content-security-policy")).toContain("base-uri 'self'");
-        expect(response.headers.get("content-security-policy")).toContain("object-src 'none'");
+        expect(response.headers.get("content-security-policy")).toBe(
+          "frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
+        );
         expect(response.headers.get("strict-transport-security")).toBe(expectedHsts);
       });
     },
@@ -816,7 +907,7 @@ describe("transport startup, shutdown, and WebSocket error handling", () => {
       shouldContinue: false,
     },
   ])(
-    "serveKabiro(0.0.0.0) handles companion ::1 bind error ($name)",
+    "startKabiroTransport(0.0.0.0) handles companion ::1 bind error ($name)",
     ({ error, shouldContinue }) => {
       let stoppedPrimary = false;
       const fakePrimary = {
@@ -834,16 +925,20 @@ describe("transport startup, shutdown, and WebSocket error handling", () => {
         throw error;
       });
       const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+      const minimalTransportApp = {
+        kabiroHost: "0.0.0.0",
+        kabiroPort: "0",
+        kabiroOrigin: "http://127.0.0.1:0",
+        staticAssets: async () => new Response("ok"),
+      } as never;
       try {
         if (shouldContinue) {
-          const listeners = serveKabiro("0.0.0.0", { port: 0, fetch: () => new Response("ok") });
+          const listeners = startKabiroTransport(minimalTransportApp);
           expect(listeners).toEqual([fakePrimary]);
           expect(stoppedPrimary).toBe(false);
           expect(warnSpy).toHaveBeenCalledTimes(1);
         } else {
-          expect(() =>
-            serveKabiro("0.0.0.0", { port: 0, fetch: () => new Response("ok") }),
-          ).toThrow();
+          expect(() => startKabiroTransport(minimalTransportApp)).toThrow();
           expect(stoppedPrimary).toBe(true);
         }
       } finally {

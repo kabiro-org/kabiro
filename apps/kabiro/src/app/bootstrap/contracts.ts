@@ -1,5 +1,9 @@
 import { z } from "zod";
 import { attachmentLimits } from "#domain/conversation";
+import type {
+  PlanningProjectBoardSnapshot,
+  PlanningProjectsSnapshot,
+} from "../../planning/board/contracts";
 import { sessionSchema } from "../../platform/access/contracts";
 
 const bootstrapAttachmentLimitsSchema = z.object({
@@ -9,6 +13,11 @@ const bootstrapAttachmentLimitsSchema = z.object({
 });
 
 export type BootstrapAttachmentLimits = z.infer<typeof bootstrapAttachmentLimitsSchema>;
+
+export interface BootstrapInitialBoard {
+  readonly projectId: string;
+  readonly board: PlanningProjectBoardSnapshot;
+}
 
 export const bootstrapSchema = z.object({
   session: sessionSchema.nullable(),
@@ -23,4 +32,7 @@ export const bootstrapSchema = z.object({
     .default({ companySignIn: false, sessionDays: 7 }),
 });
 
-export type Bootstrap = z.infer<typeof bootstrapSchema>;
+export type Bootstrap = z.infer<typeof bootstrapSchema> & {
+  initialProjects?: PlanningProjectsSnapshot | undefined;
+  initialBoard?: BootstrapInitialBoard | undefined;
+};

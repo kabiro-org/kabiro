@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"net"
@@ -34,6 +35,12 @@ type controlFrame struct {
 	err     error
 }
 
+const (
+	wallClockWatchInterval     = 250 * time.Millisecond
+	wallClockSkewJumpThreshold = 500 * time.Millisecond
+	wallClockJumpThreshold     = 2 * time.Second
+)
+
 func Dial(ctx context.Context, assignment protocol.Assignment, role string, token string) (*Connection, error) {
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+token)
@@ -59,7 +66,7 @@ func Dial(ctx context.Context, assignment protocol.Assignment, role string, toke
 	}
 	dialCtx, cancelDial := context.WithCancel(ctx)
 	defer cancelDial()
-	stopDialWatch := watchWallClockJump(dialCtx, nil, 100*time.Millisecond, 2*time.Second, cancelDial)
+	stopDialWatch := watchWallClockJump(dialCtx, nil, wallClockWatchInterval, wallClockJumpThreshold, cancelDial)
 	connection, response, err := dialer.DialContext(dialCtx, assignment.ControlURL, headers)
 	stopDialWatch()
 	if response != nil && response.Body != nil {
@@ -76,20 +83,39 @@ func Dial(ctx context.Context, assignment protocol.Assignment, role string, toke
 	conn := &Connection{connection: connection, done: make(chan struct{})}
 	conn.ArmReadDeadline(procutil.ControlReadTimeout)
 	go conn.KeepAlive(ctx, procutil.ControlPingInterval)
-	watchWallClockJump(ctx, conn.done, time.Second, 2*time.Second, func() { _ = conn.Close() })
+	watchWallClockJump(ctx, conn.done, wallClockWatchInterval, wallClockJumpThreshold, func() { _ = conn.Close() })
 	return conn, nil
 }
 
-// watchWallClockJump invokes onJump when the wall clock leaps forward by more
-// than threshold between ticks (e.g. after gVisor / Substrate Memory-Restore),
-// aborting stale pre-suspend TCP handshakes or half-open sockets immediately.
+// wallClockJumped reports whether the elapsed wall-clock delta indicates a
+// genuine clock leap / VM memory-restore pause rather than an ordinary CPU,
+// GC, or CFS scheduling stall. During scheduling stalls, wall and monotonic
+// clocks advance together (wallDelta - monoDelta ≈ 0), whereas during VM
+// suspend/restore, wallDelta jumps ahead of monoDelta or exceeds threshold.
+func wallClockJumped(wallDelta, monoDelta, skewThreshold, wallThreshold time.Duration) bool {
+	if skewThreshold > 0 && wallDelta-monoDelta > skewThreshold {
+		return true
+	}
+	return wallDelta > wallThreshold
+}
+
+// watchWallClockJump invokes onJump when the wall clock leaps forward relative
+// to the monotonic clock or beyond threshold between ticks (e.g. after gVisor
+// / Substrate Memory-Restore), aborting stale pre-suspend TCP handshakes or
+// half-open sockets immediately without killing healthy sockets on brief CPU
+// scheduling stalls.
 func watchWallClockJump(ctx context.Context, done <-chan struct{}, interval, threshold time.Duration, onJump func()) func() {
+	return watchWallClockJumpClock(ctx, done, interval, min(threshold, wallClockSkewJumpThreshold), threshold, time.Now, onJump)
+}
+
+func watchWallClockJumpClock(ctx context.Context, done <-chan struct{}, interval, skewThreshold, wallThreshold time.Duration, nowFn func() time.Time, onJump func()) func() {
 	stop := make(chan struct{})
 	var once sync.Once
 	go func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
-		prev := time.Now().Round(0)
+		prevMono := nowFn()
+		prevWall := prevMono.Round(0)
 		for {
 			select {
 			case <-ctx.Done():
@@ -99,33 +125,37 @@ func watchWallClockJump(ctx context.Context, done <-chan struct{}, interval, thr
 			case <-stop:
 				return
 			case <-ticker.C:
-				now := time.Now().Round(0)
-				if now.Sub(prev) > threshold {
+				now := nowFn()
+				nowWall := now.Round(0)
+				wallDelta := nowWall.Sub(prevWall)
+				monoDelta := now.Sub(prevMono)
+				if wallClockJumped(wallDelta, monoDelta, skewThreshold, wallThreshold) {
 					onJump()
 					return
 				}
-				prev = now
+				prevMono = now
+				prevWall = nowWall
 			}
 		}
 	}()
 	return func() { once.Do(func() { close(stop) }) }
 }
 
-// Both Parent and Child use Dial, including reconnects. Reopen the
-// projected trust bundle for each handshake, rather than caching the first
-// CA for the process lifetime. Keep public roots and hostname verification.
+// TLSConfig builds a fresh TLS client config from SSL_CERT_FILE (or system roots)
+// plus optional KABIRO_CONNECTOR_CA_FILE so CA rotations and anchor removals take
+// effect immediately on reconnect.
 func TLSConfig() (*tls.Config, error) {
+	sslPath := os.Getenv("SSL_CERT_FILE")
+	kabiroPath := os.Getenv("KABIRO_CONNECTOR_CA_FILE")
+
 	var roots *x509.CertPool
-	// The native profile explicitly supplies the combined public + MITM bundle
-	// in SSL_CERT_FILE. Go caches SystemCertPool, including that file's old CA,
-	// so reopen the authoritative bundle rather than retaining removed anchors.
-	if path := os.Getenv("SSL_CERT_FILE"); path != "" {
-		pem, err := os.ReadFile(path)
+	if sslPath != "" {
+		pemBytes, err := os.ReadFile(sslPath)
 		if err != nil {
 			return nil, fmt.Errorf("read configured trust bundle: %w", err)
 		}
 		roots = x509.NewCertPool()
-		if !roots.AppendCertsFromPEM(pem) {
+		if !roots.AppendCertsFromPEM(pemBytes) {
 			return nil, fmt.Errorf("invalid configured trust bundle")
 		}
 	} else {
@@ -135,12 +165,12 @@ func TLSConfig() (*tls.Config, error) {
 			return nil, fmt.Errorf("read system trust: %w", err)
 		}
 	}
-	if path := os.Getenv("KABIRO_CONNECTOR_CA_FILE"); path != "" {
-		pem, err := os.ReadFile(path)
+	if kabiroPath != "" && kabiroPath != sslPath {
+		pemBytes, err := os.ReadFile(kabiroPath)
 		if err != nil {
 			return nil, fmt.Errorf("read Kabiro trust bundle: %w", err)
 		}
-		if !roots.AppendCertsFromPEM(pem) {
+		if !roots.AppendCertsFromPEM(pemBytes) {
 			return nil, fmt.Errorf("invalid Kabiro trust bundle")
 		}
 	}
@@ -167,6 +197,25 @@ func (control *Connection) ArmReadDeadline(timeout time.Duration) {
 	})
 }
 
+// ReadMessage reads either a Binary WebSocket data frame (0x01 stream-data /
+// 0x02 websocket-message) or a JSON Text WebSocket frame.
+func ReadMessage(conn *websocket.Conn, message *protocol.Message) error {
+	msgType, raw, err := conn.ReadMessage()
+	if err != nil {
+		return err
+	}
+	if msgType == websocket.BinaryMessage {
+		decoded, err := protocol.DecodeBinaryFrame(raw)
+		if err != nil {
+			return err
+		}
+		*message = decoded
+		return nil
+	}
+	*message = protocol.Message{}
+	return json.Unmarshal(raw, message)
+}
+
 // StartReader runs one transport reader so Ping/Pong frames are processed even
 // before the caller enters its application Read loop (for example while Child
 // waits for declared channels to pass health probes). Application messages stay
@@ -188,7 +237,7 @@ func (control *Connection) StartReader() {
 					_ = control.connection.SetReadDeadline(time.Now().Add(control.readTimeout))
 				}
 				var frame controlFrame
-				frame.err = control.connection.ReadJSON(&frame.message)
+				frame.err = ReadMessage(control.connection, &frame.message)
 				select {
 				case control.incoming <- frame:
 				case <-control.done:
@@ -248,9 +297,7 @@ func (backoff *Backoff) Next() time.Duration {
 
 func (backoff *Backoff) Reset() { backoff.attempt = 0 }
 
-func (control *Connection) Write(message protocol.Message) error {
-	control.writeLock.Lock()
-	defer control.writeLock.Unlock()
+func (control *Connection) prepareWriteLocked() error {
 	// Close announces the lost transport before TCP Close finishes. A producer
 	// waiting on done must not mistake a write in that gap for a terminal report.
 	select {
@@ -259,10 +306,29 @@ func (control *Connection) Write(message protocol.Message) error {
 	default:
 	}
 	control.StartReader()
-	if err := control.connection.SetWriteDeadline(time.Now().Add(procutil.ControlWriteTimeout)); err != nil {
+	return control.connection.SetWriteDeadline(time.Now().Add(procutil.ControlWriteTimeout))
+}
+
+func (control *Connection) Write(message protocol.Message) error {
+	control.writeLock.Lock()
+	defer control.writeLock.Unlock()
+	if err := control.prepareWriteLocked(); err != nil {
 		return err
 	}
 	return control.connection.WriteJSON(message)
+}
+
+func (control *Connection) WriteBinary(opcode, flags byte, id string, payload []byte) error {
+	frame, err := protocol.EncodeBinaryFrame(opcode, flags, id, payload)
+	if err != nil {
+		return err
+	}
+	control.writeLock.Lock()
+	defer control.writeLock.Unlock()
+	if err := control.prepareWriteLocked(); err != nil {
+		return err
+	}
+	return control.connection.WriteMessage(websocket.BinaryMessage, frame)
 }
 
 func (control *Connection) Close() error {

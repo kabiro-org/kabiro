@@ -2,6 +2,8 @@ package connector
 
 import (
 	"context"
+	"encoding/json"
+	"sync"
 
 	"kabiro.dev/services/runtime-connector/internal/control"
 	"kabiro.dev/services/runtime-connector/internal/gitops"
@@ -10,12 +12,16 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/skills"
 )
 
-// parentOperations runs Parent operations one at a time, in order,
-// off the control read loop. Cancelling its context kills an in-flight Git run.
+const parentReadConcurrency = 4
+
+// parentOperations serializes mutating Parent operations one at a time in FIFO
+// order while allowing read-only workspace-git queries to run concurrently with
+// bounded parallelism so slow pushes/installs never block IDE git inspection.
 type parentOperations struct {
-	queue  chan parentOperation
-	cancel context.CancelFunc
-	done   chan struct{}
+	queue     chan parentOperation
+	readQueue chan parentOperation
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
 }
 
 type parentOperation struct {
@@ -23,20 +29,38 @@ type parentOperation struct {
 	message protocol.Message
 }
 
+func isReadOnlyParentOperation(message protocol.Message) bool {
+	if message.Action != "workspace-git" || len(message.Data) == 0 {
+		return false
+	}
+	var probe struct {
+		Action string `json:"action"`
+	}
+	if err := json.Unmarshal([]byte(message.Data), &probe); err != nil {
+		return false
+	}
+	switch probe.Action {
+	case "status", "diff", "show", "log":
+		return true
+	default:
+		return false
+	}
+}
+
 func startParentOperations(ctx context.Context, handle func(context.Context, protocol.Message) protocol.Message) *parentOperations {
 	ctx, cancel := context.WithCancel(ctx)
 	operations := &parentOperations{
-		queue:  make(chan parentOperation, procutil.ParentOperationQueueLimit),
-		cancel: cancel,
-		done:   make(chan struct{}),
+		queue:     make(chan parentOperation, procutil.ParentOperationQueueLimit),
+		readQueue: make(chan parentOperation, procutil.ParentOperationQueueLimit),
+		cancel:    cancel,
 	}
-	go func() {
-		defer close(operations.done)
+	runWorker := func(source <-chan parentOperation) {
+		defer operations.wg.Done()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case operation := <-operations.queue:
+			case operation := <-source:
 				response := handle(ctx, operation.message)
 				if err := operation.control.Write(response); err != nil {
 					// The operation may have completed. Recover the control connection,
@@ -45,13 +69,22 @@ func startParentOperations(ctx context.Context, handle func(context.Context, pro
 				}
 			}
 		}
-	}()
+	}
+	operations.wg.Add(1 + parentReadConcurrency)
+	go runWorker(operations.queue)
+	for range parentReadConcurrency {
+		go runWorker(operations.readQueue)
+	}
 	return operations
 }
 
 func (operations *parentOperations) submit(ctrl *control.Connection, message protocol.Message) bool {
+	target := operations.queue
+	if isReadOnlyParentOperation(message) {
+		target = operations.readQueue
+	}
 	select {
-	case operations.queue <- parentOperation{control: ctrl, message: message}:
+	case target <- parentOperation{control: ctrl, message: message}:
 		return true
 	default:
 		return false
@@ -60,7 +93,7 @@ func (operations *parentOperations) submit(ctrl *control.Connection, message pro
 
 func (operations *parentOperations) stop() {
 	operations.cancel()
-	<-operations.done
+	operations.wg.Wait()
 }
 
 func handleParentOperation(ctx context.Context, assignment protocol.Assignment, message protocol.Message) protocol.Message {

@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -17,22 +18,46 @@ import (
 
 const (
 	maxSSHSessions      = 8
-	sshWriteChunkBytes  = 32 << 10
+	sshWriteChunkBytes  = 64 << 10
 	sshReadQueueEntries = 256
 	sshDialTimeout      = 10 * time.Second
 )
 
-// Manager runs an embedded pure-Go SSH2 server over Kabiro runtime streams.
-// It never opens a listening TCP socket inside the sandbox; every connection
-// arrives through Kabiro's OAuth- and writer-authorized WebSocket hub.
+// Manager serves workspace SSH channels over authenticated Kabiro runtime streams
+// using standard golang.org/x/crypto/ssh (outer client auth happens at sshgateway).
+// It never opens a listening TCP socket inside the sandbox.
 type Manager struct {
-	ctx        context.Context
-	assignment protocol.Assignment
-	send       func(protocol.Message) error
-	hostSigner ssh.Signer
+	ctx          context.Context
+	assignment   protocol.Assignment
+	send         func(protocol.Message) error
+	sendBinary   atomic.Pointer[func(opcode, flags byte, streamID string, payload []byte) error]
+	serverConfig *ssh.ServerConfig
 
 	mutex    sync.Mutex
 	sessions map[string]*sshSession
+}
+
+func (manager *Manager) SetBinarySender(fn func(opcode, flags byte, streamID string, payload []byte) error) {
+	if fn == nil {
+		manager.sendBinary.Store(nil)
+		return
+	}
+	manager.sendBinary.Store(&fn)
+}
+
+func (manager *Manager) sendBinaryChunk(streamID string, chunk []byte) error {
+	if manager.ctx.Err() != nil {
+		return manager.ctx.Err()
+	}
+	if fn := manager.sendBinary.Load(); fn != nil && *fn != nil {
+		return (*fn)(protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSBinary, streamID, chunk)
+	}
+	return manager.send(protocol.Message{
+		Type:        "websocket-message",
+		StreamID:    streamID,
+		MessageType: websocket.BinaryMessage,
+		Data:        base64.StdEncoding.EncodeToString(chunk),
+	})
 }
 
 type sshSession struct {
@@ -43,20 +68,25 @@ type sshSession struct {
 }
 
 func NewManager(ctx context.Context, assignment protocol.Assignment, send func(protocol.Message) error) (*Manager, error) {
-	_, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, err
 	}
-	signer, err := ssh.NewSignerFromKey(privateKey)
+	signer, err := ssh.NewSignerFromKey(priv)
 	if err != nil {
 		return nil, err
 	}
+	cfg := &ssh.ServerConfig{
+		NoClientAuth:  true,
+		ServerVersion: "SSH-2.0-KabiroInternal",
+	}
+	cfg.AddHostKey(signer)
 	return &Manager{
-		ctx:        ctx,
-		assignment: assignment,
-		send:       send,
-		hostSigner: signer,
-		sessions:   make(map[string]*sshSession),
+		ctx:          ctx,
+		assignment:   assignment,
+		send:         send,
+		serverConfig: cfg,
+		sessions:     make(map[string]*sshSession),
 	}, nil
 }
 
@@ -81,7 +111,9 @@ func (manager *Manager) Attach(message protocol.Message) {
 		return
 	}
 	sessionCtx, cancel := context.WithCancel(manager.ctx)
-	conn := newStreamConn(message.StreamID, manager.send)
+	conn := newStreamConn(message.StreamID, func(chunk []byte) error {
+		return manager.sendBinaryChunk(message.StreamID, chunk)
+	})
 	session := &sshSession{
 		streamID: message.StreamID,
 		conn:     conn,
@@ -107,7 +139,7 @@ func (manager *Manager) Write(message protocol.Message) (bool, error) {
 	if message.MessageType != websocket.BinaryMessage {
 		return true, errors.New("SSH stream requires binary frames")
 	}
-	data, err := base64.StdEncoding.DecodeString(message.Data)
+	data, err := message.PayloadBytes()
 	if err != nil || len(data) > protocol.MaxMessageBytes {
 		return true, errors.New("invalid SSH stream frame")
 	}
@@ -158,22 +190,21 @@ func (manager *Manager) serve(ctx context.Context, session *sshSession) {
 		manager.Detach(session.streamID)
 	}()
 
-	config := &ssh.ServerConfig{
-		NoClientAuth:  true,
-		ServerVersion: "SSH-2.0-Kabiro",
-	}
-	config.AddHostKey(manager.hostSigner)
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = session.conn.Close()
+		case <-done:
+		}
+	}()
 
-	serverConn, channels, requests, err := ssh.NewServerConn(session.conn, config)
+	serverConn, channels, requests, err := ssh.NewServerConn(session.conn, manager.serverConfig)
 	if err != nil {
 		return
 	}
 	defer func() { _ = serverConn.Close() }()
-
-	go func() {
-		<-ctx.Done()
-		_ = serverConn.Close()
-	}()
 
 	go handleGlobalRequests(requests)
 

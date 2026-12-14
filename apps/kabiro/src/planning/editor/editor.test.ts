@@ -20,7 +20,7 @@ import {
   supportsDocumentMarkdown,
   voiceSlashCommand,
 } from "./document-model";
-import { codeBlockHighlighter, codeHighlighter, highlightedCode, markdownHTML } from "./markdown";
+import { codeBlockHighlighter, highlightedCode, markdownHTML } from "./markdown";
 
 function withEditor<T>(
   content: string,
@@ -60,23 +60,14 @@ function codeDecorations(state: EditorState) {
 describe("document editor, selection, and slash commands", () => {
   test("code block bounds, auto-detect, rich markdown round-trip, tables, attachments, and selection preservation", () => {
     const oversized = 'const ready = "<script>&";\n'.padEnd(80_001, " ");
-    const hlSpy = spyOn(codeHighlighter, "highlight");
-    const autoSpy = spyOn(codeHighlighter, "highlightAuto");
-    try {
-      for (const lang of ["ts", "kabiro-unknown"]) {
-        withEditor(`\`\`\`${lang}\n${oversized}\n\`\`\``, (editor) => {
-          const state = editorState(editor);
-          expect(codeDecorations(state)).toEqual([]);
-          expect(state.doc.firstChild?.textContent).toBe(oversized);
-          expect(state.doc.firstChild?.attrs["language"]).toBe(lang);
-          expect(editor.getMarkdown()).toBe(`\`\`\`${lang}\n${oversized}\n\`\`\``);
-        });
-      }
-      expect(hlSpy).not.toHaveBeenCalled();
-      expect(autoSpy).not.toHaveBeenCalled();
-    } finally {
-      hlSpy.mockRestore();
-      autoSpy.mockRestore();
+    for (const lang of ["ts", "kabiro-unknown"]) {
+      withEditor(`\`\`\`${lang}\n${oversized}\n\`\`\``, (editor) => {
+        const state = editorState(editor);
+        expect(codeDecorations(state)).toEqual([]);
+        expect(state.doc.firstChild?.textContent).toBe(oversized);
+        expect(state.doc.firstChild?.attrs["language"]).toBe(lang);
+        expect(editor.getMarkdown()).toBe(`\`\`\`${lang}\n${oversized}\n\`\`\``);
+      });
     }
 
     const limitText = "const ready = true;\n".padEnd(80_000, " ");
@@ -93,7 +84,7 @@ describe("document editor, selection, and slash commands", () => {
       expect(codeDecorations(state).length).toBeGreaterThan(0);
     });
 
-    const autoSpy2 = spyOn(codeHighlighter, "highlightAuto");
+    const autoSpy2 = spyOn(codeBlockHighlighter, "highlightAuto");
     try {
       withEditor("```kabiro-unknown\nconst ready: boolean = true;\n```", (editor) => {
         const state = editorState(editor);
@@ -874,20 +865,26 @@ describe("markdown rendering and code highlighting", () => {
       ["plaintext", "<script>const ready = true;</script>"],
     ] as const) {
       expect(codeBlockHighlighter.registered(lang)).toBe(true);
-      expect(codeBlockHighlighter.highlight(lang, text)).toEqual(
-        codeHighlighter.highlight(lang, text),
-      );
+      const html = toHtml(codeBlockHighlighter.highlight(lang, text));
+      if (lang === "plaintext") expect(html).not.toContain("hljs-");
+      else expect(html).toContain("hljs-");
     }
     expect(toHtml(codeBlockHighlighter.highlight("plaintext", "<script>"))).toBe("&#x3C;script>");
-    expect(codeBlockHighlighter.listLanguages()).toEqual(codeHighlighter.listLanguages());
+    expect(codeBlockHighlighter.listLanguages()).toContain("typescript");
+    expect(codeBlockHighlighter.listLanguages()).toContain("plaintext");
 
     const sample = "const ready: boolean = true;";
-    expect(codeBlockHighlighter.highlight("ts", sample, { prefix: "syntax-" })).toEqual(
-      codeHighlighter.highlight("ts", sample, { prefix: "syntax-" }),
+    expect(toHtml(codeBlockHighlighter.highlight("ts", sample, { prefix: "syntax-" }))).toContain(
+      "syntax-keyword",
     );
     expect(
-      codeBlockHighlighter.highlightAuto(sample, { subset: ["typescript"], prefix: "syntax-" }),
-    ).toEqual(codeHighlighter.highlightAuto(sample, { subset: ["typescript"], prefix: "syntax-" }));
+      toHtml(
+        codeBlockHighlighter.highlightAuto(sample, {
+          subset: ["typescript"],
+          prefix: "syntax-",
+        }),
+      ),
+    ).toContain("syntax-keyword");
     expect(() => codeBlockHighlighter.highlight("kabiro-unknown", sample)).toThrow(
       "Unknown language",
     );
@@ -895,41 +892,28 @@ describe("markdown rendering and code highlighting", () => {
 
     const exact = "const ready = true;\n".padEnd(80_000, " ");
     const over = '  const ready = "<script>&";\n'.padEnd(80_001, " ");
-    const hlSpy = spyOn(codeHighlighter, "highlight");
-    const autoSpy = spyOn(codeHighlighter, "highlightAuto");
-    try {
-      expect(toHtml(codeBlockHighlighter.highlight("ts", exact))).toContain("hljs-keyword");
-      expect(hlSpy).toHaveBeenCalledWith("ts", exact);
-      expect(
-        toHtml(codeBlockHighlighter.highlightAuto(exact, { subset: ["typescript"] })),
-      ).toContain("hljs-keyword");
-      expect(autoSpy).toHaveBeenCalledWith(exact, { subset: ["typescript"] });
-      expect(highlightedCode(exact, "ts")).toContain("hljs-keyword");
+    expect(toHtml(codeBlockHighlighter.highlight("ts", exact))).toContain("hljs-keyword");
+    expect(toHtml(codeBlockHighlighter.highlightAuto(exact, { subset: ["typescript"] }))).toContain(
+      "hljs-keyword",
+    );
+    expect(highlightedCode(exact, "ts")).toContain("hljs-keyword");
 
-      hlSpy.mockClear();
-      autoSpy.mockClear();
-      for (const tree of [
-        codeBlockHighlighter.highlight("ts", over),
-        codeBlockHighlighter.highlightAuto(over),
-      ]) {
-        expect(tree.children).toEqual([{ type: "text", value: over }]);
-        const html = toHtml(tree);
-        expect(html.slice(0, 100)).toContain("&#x3C;script>&#x26;");
-        expect(html).not.toContain("<script>");
-        expect(html).not.toContain("hljs-");
-        expect(html).toEndWith(" ");
-      }
-      expect(highlightedCode(over, "ts")).toBeUndefined();
-      const rendered = markdownHTML(`\`\`\`ts\n${over}\n\`\`\``, true);
-      expect(rendered).toContain('class="language-ts"');
-      expect(rendered).toContain('aria-label="Copy code"');
-      expect(rendered).toContain("&lt;script&gt;&amp;");
-      expect(rendered).not.toContain("hljs-");
-      expect(hlSpy).not.toHaveBeenCalled();
-      expect(autoSpy).not.toHaveBeenCalled();
-    } finally {
-      hlSpy.mockRestore();
-      autoSpy.mockRestore();
+    for (const tree of [
+      codeBlockHighlighter.highlight("ts", over),
+      codeBlockHighlighter.highlightAuto(over),
+    ]) {
+      expect(tree.children).toEqual([{ type: "text", value: over }]);
+      const html = toHtml(tree);
+      expect(html.slice(0, 100)).toContain("&#x3C;script>&#x26;");
+      expect(html).not.toContain("<script>");
+      expect(html).not.toContain("hljs-");
+      expect(html).toEndWith(" ");
     }
+    expect(highlightedCode(over, "ts")).toBeUndefined();
+    const rendered = markdownHTML(`\`\`\`ts\n${over}\n\`\`\``, true);
+    expect(rendered).toContain('class="language-ts"');
+    expect(rendered).toContain('aria-label="Copy code"');
+    expect(rendered).toContain("&lt;script&gt;&amp;");
+    expect(rendered).not.toContain("hljs-");
   });
 });

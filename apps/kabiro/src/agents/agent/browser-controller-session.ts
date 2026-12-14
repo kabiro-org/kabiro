@@ -1,6 +1,6 @@
 import { createHash, createHmac } from "node:crypto";
 import { and, desc, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { agentTurn, browserSession, change, runtimeAttempt } from "#db/schema";
 import type { BuildBrowserCall, DesktopCall } from "#domain/agent-execution";
@@ -11,16 +11,15 @@ import {
 } from "#domain/runtime";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import type { createSubstrateBrowsers } from "../../coding/runtime/api";
+import { projectAuthorityIn } from "../../platform/access/authority";
 import { ComputeCapacityError } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import {
-  activeBuildTurnPredicate,
-  assertActiveBuildTurnIn,
+  type createAgentTurnStore,
   DISPATCHED_TURN_STATES,
   deterministicUuidV5,
   timingSafeEqualString,
 } from "../turn-authority/api";
-import type { createAgentTurnStore } from "./turn-store";
 
 export type BrowserControllerDatabase = ReturnType<typeof createDatabase>;
 export type BrowserNativeClient = Pick<
@@ -52,29 +51,9 @@ export type BrowserAction =
 export type BrowserOperationCall =
   | BuildBrowserCall
   | DesktopCall
-  | { name: "recording_chunk"; arguments: { offset: number } };
-
-export type BrowserSessionContext = {
-  database: BrowserControllerDatabase;
-  secret: string;
-  turns: BrowserTurnStore;
-  native: BrowserNativeClient;
-};
-
-type BrowserSessionRow = typeof browserSession.$inferSelect;
+  | { name: "recording_chunk"; arguments: { offset: number; length?: number } };
 
 export const LIVE_RECORDING_STATES: Array<"intended" | "recording"> = ["intended", "recording"];
-export const READ_ONLY_OBSERVATION_CALLS = new Set<BuildBrowserCall["name"]>([
-  "browser_snapshot",
-  "browser_console",
-  "browser_screenshot",
-  "browser_wait",
-  "browser_http_observations",
-]);
-export const ACTIVE_BROWSER_ROW = and(
-  eq(browserSession.state, "active"),
-  query`(${browserSession.meta}->>'cleanupIntendedAt') IS NULL`,
-);
 export const browserSessionColumns = {
   id: browserSession.id,
   ordinal: browserSession.ordinal,
@@ -88,56 +67,51 @@ export const browserSessionColumns = {
 } as const;
 
 export const ownerIdentity = (token: string) => createHash("sha256").update(token).digest("hex");
-const browserIdentity = (turnID: string, ownerID: string) =>
-  deterministicUuidV5(`kabiro-browser-v1:${turnID}:${ownerID}`);
 const sessionCapability = (secret: string, id: string) =>
   createHmac("sha256", secret).update(`kabiro-build-browser-v1:${id}`).digest("hex");
-const matchesBearer = (authorization: string | null, token: string): boolean =>
-  timingSafeEqualString(authorization, `Bearer ${token}`);
 
-export function buildBrowserOperationPayload(
+export const buildBrowserOperationPayload = (
   session: BrowserSession,
   action: string,
   expiresAt: string,
   call?: BrowserOperationCall,
-) {
-  return {
-    operationId: crypto.randomUUID(),
-    action,
-    runtimeAttemptId: session.attemptID,
-    generation: session.generation,
-    data: JSON.stringify({
-      sessionId: session.id,
-      turnId: session.turnID,
-      agentSessionId: session.agentSessionID,
-      ownerId: session.ownerID,
-      expiresAt,
-      call: call ?? { name: "", arguments: {} },
-    }),
-  };
-}
+) => ({
+  operationId: crypto.randomUUID(),
+  action,
+  runtimeAttemptId: session.attemptID,
+  generation: session.generation,
+  data: JSON.stringify({
+    sessionId: session.id,
+    turnId: session.turnID,
+    agentSessionId: session.agentSessionID,
+    ownerId: session.ownerID,
+    expiresAt,
+    call: call ?? { name: "", arguments: {} },
+  }),
+});
 
-const NATIVE_BROWSER_TRANSIENT_PATTERN =
+const TRANSIENT_NATIVE =
   /^Native Browser (?:Resume is unconfirmed|identity was not confirmed|TLS connection was not confirmed|operation timed out|connection ended|frame could not be sent)\b/;
-const RUNTIME_PARENT_REOPENABLE_PATTERN =
+const REOPENABLE_PARENT =
   /^browser (?:session|execution authority ended|control connection ended|tool exceeded)/;
 
 export function classifyBrowserFailure(cause: unknown): {
   category: "transient" | "reopenable" | "terminal";
   message: string | null;
 } {
-  if (cause instanceof ComputeCapacityError) {
+  if (cause instanceof ComputeCapacityError)
     return { category: "transient", message: cause.message };
-  }
   if (cause instanceof SubstrateRPCError) {
-    const transient = cause.code === "Unavailable" || cause.code === "DeadlineExceeded";
     return {
-      category: transient ? "transient" : "reopenable",
+      category:
+        cause.code === "Unavailable" || cause.code === "DeadlineExceeded"
+          ? "transient"
+          : "reopenable",
       message: "Native Browser compute operation was not confirmed",
     };
   }
   if (cause instanceof RuntimeParentOperationError) {
-    return RUNTIME_PARENT_REOPENABLE_PATTERN.test(cause.message)
+    return REOPENABLE_PARENT.test(cause.message)
       ? { category: "reopenable", message: "Browser session ended; open a fresh browser session." }
       : { category: "terminal", message: null };
   }
@@ -145,7 +119,7 @@ export function classifyBrowserFailure(cause: unknown): {
   if (cause instanceof Error) {
     if (cause.message.startsWith("Native Browser")) {
       return {
-        category: NATIVE_BROWSER_TRANSIENT_PATTERN.test(cause.message) ? "transient" : "reopenable",
+        category: TRANSIENT_NATIVE.test(cause.message) ? "transient" : "reopenable",
         message: cause.message,
       };
     }
@@ -159,179 +133,64 @@ export function classifyBrowserFailure(cause: unknown): {
   return { category: "terminal", message: null };
 }
 
-export function toBrowserSession(
-  record: Pick<BrowserSessionRow, keyof typeof browserSessionColumns>,
-): BrowserSession {
-  return {
-    id: record.id,
-    ordinal: record.ordinal,
-    turnID: record.turnId,
-    changeID: record.changeId,
-    attemptID: record.runtimeAttemptId,
-    generation: Number(record.generation),
-    agentSessionID: record.agentSessionId,
-    ownerID: record.ownerId,
-    state: record.state === "closed" ? "closed" : "active",
-  };
-}
+export const toBrowserSession = (
+  r: Pick<typeof browserSession.$inferSelect, keyof typeof browserSessionColumns>,
+): BrowserSession => ({
+  id: r.id,
+  ordinal: r.ordinal,
+  turnID: r.turnId,
+  changeID: r.changeId,
+  attemptID: r.runtimeAttemptId,
+  generation: Number(r.generation),
+  agentSessionID: r.agentSessionId,
+  ownerID: r.ownerId,
+  state: r.state === "closed" ? "closed" : "active",
+});
 
-export async function mutateBrowserSessionById(
-  database: BrowserControllerDatabase,
-  sessionID: string,
-  mutate: (
-    session: BrowserSessionRow,
-    now: string,
-  ) => Pick<BrowserSessionRow, "state" | "meta"> | undefined,
-): Promise<BrowserSessionRow | undefined> {
-  return database.client.begin(async (sql) => {
-    const db = drizzleTransaction(sql);
-    const [row] = await db
-      .select({ session: browserSession, now: query<Date>`clock_timestamp()` })
-      .from(browserSession)
-      .where(eq(browserSession.id, sessionID))
-      .for("no key update");
-    if (!row) return undefined;
-    const updated = mutate(row.session, new Date(row.now).toISOString());
-    if (!updated) return row.session;
-    const [saved] = await db
-      .update(browserSession)
-      .set({ state: updated.state, meta: updated.meta, updatedAt: query`clock_timestamp()` })
-      .where(eq(browserSession.id, row.session.id))
-      .returning();
-    await notifyRuntimeAttemptById(db, row.session.runtimeAttemptId);
-    return saved ?? { ...row.session, state: updated.state, meta: updated.meta };
-  });
-}
-
-function browserLeaseExpiryFromRemaining(remainingMS: number): string {
-  const remaining = Math.min(25_000, remainingMS - 250);
-  if (remaining < 1_000) {
-    throw new CommandError("conflict", "Browser execution authority is expiring");
-  }
-  return new Date(Date.now() + remaining).toISOString();
-}
-
-export async function readBrowserLeaseExpiry(
+export async function authorizeBrowserLease(
   database: BrowserControllerDatabase,
   session: BrowserSession,
   ownerToken: string,
-): Promise<string> {
-  const [current] = await database.db
-    .select({
-      remainingMS: query<number>`EXTRACT(EPOCH FROM (${agentTurn.ownerExpiresAt} - clock_timestamp()))::float8 * 1000`,
-    })
+  allowClosed = false,
+): Promise<string | null> {
+  if (ownerIdentity(ownerToken) !== session.ownerID) return null;
+  const [active] = await database.db
+    .select({ projectId: agentTurn.projectId, userId: agentTurn.createdBy })
     .from(agentTurn)
     .innerJoin(change, eq(change.id, agentTurn.changeId))
-    .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, agentTurn.codingRuntimeAttemptId))
-    .where(
-      activeBuildTurnPredicate({
-        turnID: session.turnID,
-        changeID: session.changeID,
-        attemptID: session.attemptID,
-        sessionID: session.agentSessionID,
-        ownerToken,
-        turnStates: DISPATCHED_TURN_STATES,
-        sessionStates: ["starting", "working"],
-      }),
-    );
-  if (!current || ownerIdentity(ownerToken) !== session.ownerID) {
-    throw new CommandError("conflict", "Browser requires live Build authority");
-  }
-  return browserLeaseExpiryFromRemaining(current.remainingMS);
-}
-
-/** Validates active build turn + browser session binding inside an already-authorized validateExecution tx. */
-async function validateBrowserAuthorityIn(
-  sql: DatabaseTransaction,
-  session: BrowserSession,
-  ownerToken: string,
-  allowClosed = false,
-): Promise<string> {
-  const current = await assertActiveBuildTurnIn(sql, {
-    turnID: session.turnID,
-    changeID: session.changeID,
-    attemptID: session.attemptID,
-    sessionID: session.agentSessionID,
-    ownerToken,
-    turnStates: DISPATCHED_TURN_STATES,
-    sessionStates: ["starting", "working"],
-    lock: "no-key-update-attempt",
-    errorMessage: "Browser no longer owns this Build execution",
-  });
-  const [browser] = await drizzleTransaction(sql)
-    .select({ id: browserSession.id })
-    .from(browserSession)
+    .innerJoin(browserSession, eq(browserSession.turnId, agentTurn.id))
     .where(
       and(
+        eq(agentTurn.id, session.turnID),
+        inArray(agentTurn.state, DISPATCHED_TURN_STATES),
+        eq(change.sessionActiveTurnId, agentTurn.id),
+        eq(change.sessionStopPending, false),
         eq(browserSession.id, session.id),
-        eq(browserSession.runtimeAttemptId, session.attemptID),
-        eq(browserSession.turnId, session.turnID),
-        eq(browserSession.changeId, session.changeID),
-        eq(browserSession.agentSessionId, session.agentSessionID),
-        eq(browserSession.generation, current.attemptGeneration),
-        allowClosed ? undefined : ACTIVE_BROWSER_ROW,
+        allowClosed ? undefined : eq(browserSession.state, "active"),
       ),
     )
-    .for("share");
-  if (!browser || ownerIdentity(ownerToken) !== session.ownerID) {
-    throw new CommandError("conflict", "Browser no longer owns this Build execution");
-  }
-  return browserLeaseExpiryFromRemaining(current.leaseRemainingMS);
-}
-
-export async function withBrowserExecution<T>(
-  turns: BrowserTurnStore,
-  session: BrowserSession,
-  ownerToken: string,
-  run: (sql: DatabaseTransaction, expiresAt: string) => Promise<T>,
-  allowClosed = false,
-): Promise<{ allowed: true; value: T } | { allowed: false }> {
-  let value!: T;
-  const allowed = await turns.validateExecution(session.turnID, ownerToken, async (sql) => {
-    const expiresAt = await validateBrowserAuthorityIn(sql, session, ownerToken, allowClosed);
-    value = await run(sql, expiresAt);
-  });
-  return allowed ? { allowed: true, value } : { allowed: false };
-}
-
-const liveDispatchedTurn = () =>
-  and(
-    isNotNull(agentTurn.ownerToken),
-    query`${agentTurn.ownerExpiresAt}>clock_timestamp()`,
-    inArray(agentTurn.state, DISPATCHED_TURN_STATES),
-  );
-
-async function verifyAuthorizedBrowserSession(
-  ctx: BrowserSessionContext,
-  session: BrowserSession,
-  ownerToken: string,
-  allowClosed: boolean,
-) {
-  if (!allowClosed && session.state === "closed") return null;
+    .limit(1);
+  if (!active) return null;
   try {
-    const res = await withBrowserExecution(
-      ctx.turns,
-      session,
-      ownerToken,
-      async () => true,
-      allowClosed,
-    );
-    return res.allowed ? { session, ownerToken } : null;
-  } catch {
-    return null;
+    await database.client.begin((sql) => projectAuthorityIn(sql, active.userId, active.projectId));
+  } catch (cause) {
+    if (cause instanceof CommandError) return null;
+    throw cause;
   }
+  return new Date(Date.now() + 25_000).toISOString();
 }
 
 export async function prepareBrowserSession(
-  ctx: BrowserSessionContext,
+  secret: string,
+  turns: BrowserTurnStore,
   turnID: string,
   ownerToken: string,
 ) {
   const ownerID = ownerIdentity(ownerToken);
-  const id = browserIdentity(turnID, ownerID);
+  const id = deterministicUuidV5(`kabiro-browser-v1:${turnID}:${ownerID}`);
   let session: BrowserSession | undefined;
   let bindingIntent: unknown;
-  const allowed = await ctx.turns.validateExecution(turnID, ownerToken, async (sql) => {
+  const allowed = await turns.validateExecution(turnID, ownerToken, async (sql) => {
     const db = drizzleTransaction(sql);
     const [turn] = await db
       .select({
@@ -353,8 +212,7 @@ export async function prepareBrowserSession(
         bindingIntent: query<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
       })
       .from(runtimeAttempt)
-      .where(eq(runtimeAttempt.id, turn.attemptID))
-      .for("share");
+      .where(eq(runtimeAttempt.id, turn.attemptID));
     if (!attempt) return;
     const [inserted] = await db
       .insert(browserSession)
@@ -374,17 +232,17 @@ export async function prepareBrowserSession(
       })
       .onConflictDoNothing()
       .returning(browserSessionColumns);
-    if (inserted) {
-      await notifyRuntimeAttemptById(sql, attempt.id);
-      session = toBrowserSession(inserted);
-    } else {
-      const [existing] = await db
-        .select(browserSessionColumns)
-        .from(browserSession)
-        .where(eq(browserSession.id, id))
-        .limit(1);
-      session = existing ? toBrowserSession(existing) : undefined;
-    }
+    const row =
+      inserted ??
+      (
+        await db
+          .select(browserSessionColumns)
+          .from(browserSession)
+          .where(eq(browserSession.id, id))
+          .limit(1)
+      )[0];
+    if (inserted) await notifyRuntimeAttemptById(sql, attempt.id);
+    session = row ? toBrowserSession(row) : undefined;
     if (attempt.atespace !== null) bindingIntent = attempt.bindingIntent;
   });
   if (!allowed || session?.state !== "active") {
@@ -392,80 +250,85 @@ export async function prepareBrowserSession(
   }
   return {
     sessionID: session.id,
-    bearer: sessionCapability(ctx.secret, session.id),
+    bearer: sessionCapability(secret, session.id),
     runtimeEndpoint: substrateKabiroURL(
       `/internal/build-browser/${session.attemptID}/${turnID}`,
       bindingIntent,
     ),
-    runtimeBearer: runtimeBuildBrowserToken(ctx.secret, session.attemptID, session.generation),
+    runtimeBearer: runtimeBuildBrowserToken(secret, session.attemptID, session.generation),
   };
 }
 
-export async function authorizeBrowserSession(
-  ctx: BrowserSessionContext,
-  id: string,
+export async function authorizeBrowserTarget(
+  database: BrowserControllerDatabase,
+  secret: string,
+  _turns: BrowserTurnStore,
+  target: { kind: "session"; id: string } | { kind: "runtime"; attemptID: string; turnID: string },
   authorization: string | null,
-  allowClosed = false,
+  allowClosed: boolean,
 ) {
-  if (!matchesBearer(authorization, sessionCapability(ctx.secret, id))) return null;
-  const [row] = await ctx.database.db
-    .select({ session: browserSessionColumns, ownerToken: query<string>`${agentTurn.ownerToken}` })
-    .from(browserSession)
-    .innerJoin(agentTurn, eq(agentTurn.id, browserSession.turnId))
-    .where(and(eq(browserSession.id, id), liveDispatchedTurn()))
-    .limit(1);
-  if (!row || ownerIdentity(row.ownerToken) !== row.session.ownerId) return null;
-  return verifyAuthorizedBrowserSession(
-    ctx,
-    toBrowserSession(row.session),
-    row.ownerToken,
-    allowClosed,
+  const liveTurn = and(
+    isNotNull(agentTurn.ownerToken),
+    query`${agentTurn.ownerExpiresAt}>clock_timestamp()`,
+    inArray(agentTurn.state, DISPATCHED_TURN_STATES),
   );
-}
-
-export async function authorizeRuntimeBrowser(
-  ctx: BrowserSessionContext,
-  attemptID: string,
-  turnID: string,
-  authorization: string | null,
-  allowClosed = false,
-) {
-  const rows = await ctx.database.db
-    .select({
-      generation: runtimeAttempt.generation,
-      ownerToken: query<string>`${agentTurn.ownerToken}`,
-      session: browserSessionColumns,
-    })
-    .from(runtimeAttempt)
-    .innerJoin(agentTurn, eq(agentTurn.id, turnID))
-    .innerJoin(
-      browserSession,
-      and(
-        eq(browserSession.runtimeAttemptId, runtimeAttempt.id),
-        eq(browserSession.turnId, agentTurn.id),
-        eq(browserSession.generation, runtimeAttempt.generation),
-      ),
-    )
-    .where(
-      and(
-        eq(runtimeAttempt.id, attemptID),
-        eq(runtimeAttempt.state, "ready"),
-        eq(runtimeAttempt.changeId, agentTurn.changeId),
-        liveDispatchedTurn(),
-      ),
-    )
-    .orderBy(desc(browserSession.ordinal));
-  const match = rows.find((row) => ownerIdentity(row.ownerToken) === row.session.ownerId);
-  if (
-    !match ||
-    !matchesBearer(authorization, runtimeBuildBrowserToken(ctx.secret, attemptID, match.generation))
-  ) {
-    return null;
+  let matched: { session: BrowserSession; ownerToken: string } | null = null;
+  if (target.kind === "session") {
+    if (!timingSafeEqualString(authorization, `Bearer ${sessionCapability(secret, target.id)}`))
+      return null;
+    const [row] = await database.db
+      .select({
+        session: browserSessionColumns,
+        ownerToken: query<string>`${agentTurn.ownerToken}`,
+      })
+      .from(browserSession)
+      .innerJoin(agentTurn, eq(agentTurn.id, browserSession.turnId))
+      .where(and(eq(browserSession.id, target.id), liveTurn))
+      .limit(1);
+    if (row) matched = { session: toBrowserSession(row.session), ownerToken: row.ownerToken };
+  } else {
+    const rows = await database.db
+      .select({
+        generation: runtimeAttempt.generation,
+        ownerToken: query<string>`${agentTurn.ownerToken}`,
+        session: browserSessionColumns,
+      })
+      .from(runtimeAttempt)
+      .innerJoin(agentTurn, eq(agentTurn.id, target.turnID))
+      .innerJoin(
+        browserSession,
+        and(
+          eq(browserSession.runtimeAttemptId, runtimeAttempt.id),
+          eq(browserSession.turnId, agentTurn.id),
+          eq(browserSession.generation, runtimeAttempt.generation),
+        ),
+      )
+      .where(
+        and(
+          eq(runtimeAttempt.id, target.attemptID),
+          eq(runtimeAttempt.state, "ready"),
+          eq(runtimeAttempt.changeId, agentTurn.changeId),
+          liveTurn,
+        ),
+      )
+      .orderBy(desc(browserSession.ordinal));
+    const hit = rows.find((r) => ownerIdentity(r.ownerToken) === r.session.ownerId);
+    if (
+      hit &&
+      timingSafeEqualString(
+        authorization,
+        `Bearer ${runtimeBuildBrowserToken(secret, target.attemptID, hit.generation)}`,
+      )
+    ) {
+      matched = { session: toBrowserSession(hit.session), ownerToken: hit.ownerToken };
+    }
   }
-  return verifyAuthorizedBrowserSession(
-    ctx,
-    toBrowserSession(match.session),
-    match.ownerToken,
+  if (!matched || (!allowClosed && matched.session.state === "closed")) return null;
+  const exp = await authorizeBrowserLease(
+    database,
+    matched.session,
+    matched.ownerToken,
     allowClosed,
-  );
+  ).catch(() => null);
+  return exp ? matched : null;
 }

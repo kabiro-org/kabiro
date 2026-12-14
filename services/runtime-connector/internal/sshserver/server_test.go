@@ -23,6 +23,17 @@ import (
 
 var must = testutil.Must
 
+func newInternalSSHClient(t *testing.T, conn net.Conn) *ssh.Client {
+	t.Helper()
+	c, chans, reqs, err := ssh.NewClientConn(conn, "kabiro-actor", &ssh.ClientConfig{
+		User:            "developer",
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         5 * time.Second,
+	})
+	must(t, err)
+	return ssh.NewClient(c, chans, reqs)
+}
+
 func dialTestSSH(t *testing.T, ctx context.Context, workspace string) (*Manager, *ssh.Client, string) {
 	t.Helper()
 	clientSide, bridgeSide := net.Pipe()
@@ -65,9 +76,7 @@ func dialTestSSH(t *testing.T, ctx context.Context, workspace string) (*Manager,
 			}
 		}
 	}()
-	sshConn, chans, reqs, err := ssh.NewClientConn(clientSide, "kabiro-test", &ssh.ClientConfig{User: "developer", HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
-	must(t, err)
-	client := ssh.NewClient(sshConn, chans, reqs)
+	client := newInternalSSHClient(t, clientSide)
 	t.Cleanup(func() { _ = client.Close(); _ = bridgeSide.Close(); mgr.CloseAll() })
 	return mgr, client, streamID
 }
@@ -233,5 +242,121 @@ func TestSSHLivePTYWindowResizeAndMultiplexing(t *testing.T) {
 	must(t, shell.Wait())
 	if !strings.Contains(out.String(), "42 132") {
 		t.Fatalf("expected live resized PTY dimensions '42 132', got: %q", out.String())
+	}
+}
+
+func TestSSHBinaryFrameRoundTrip(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	clientSide, bridgeSide := net.Pipe()
+	streamID := "ssh-bin-1"
+	ready := make(chan struct{})
+	var readyOnce sync.Once
+	var binaryFrames int
+	var binMu sync.Mutex
+	send := func(msg protocol.Message) error {
+		switch msg.Type {
+		case "websocket-ready":
+			readyOnce.Do(func() { close(ready) })
+		case "websocket-message":
+			t.Error("unexpected JSON fallback websocket-message when binary sender is set")
+		case "stream-close", "stream-error":
+			_ = bridgeSide.Close()
+		}
+		return nil
+	}
+	mgr, err := NewManager(ctx, protocol.Assignment{WorkspaceFolder: t.TempDir()}, send)
+	must(t, err)
+	mgr.SetBinarySender(func(opcode, flags byte, id string, payload []byte) error {
+		if opcode != protocol.BinaryOpWebSocketMessage || flags != protocol.BinaryFlagWSBinary || id != streamID {
+			t.Errorf("unexpected binary frame: op=0x%02x flags=0x%02x id=%q", opcode, flags, id)
+		}
+		binMu.Lock()
+		binaryFrames++
+		binMu.Unlock()
+		_, err := bridgeSide.Write(payload)
+		return err
+	})
+	mgr.Attach(protocol.Message{Type: "websocket-open", StreamID: streamID, Channel: "ssh"})
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for SSH websocket-ready")
+	}
+	go func() {
+		for buf := make([]byte, 32<<10); ; {
+			n, rErr := bridgeSide.Read(buf)
+			if n > 0 {
+				_, _ = mgr.Write(protocol.Message{Type: "websocket-message", StreamID: streamID, MessageType: websocket.BinaryMessage, RawData: append([]byte(nil), buf[:n]...)})
+			}
+			if rErr != nil {
+				mgr.Detach(streamID)
+				return
+			}
+		}
+	}()
+	client := newInternalSSHClient(t, clientSide)
+	defer func() { _ = client.Close(); _ = bridgeSide.Close(); mgr.CloseAll() }()
+	sess, err := client.NewSession()
+	must(t, err)
+	defer sess.Close()
+	out, err := sess.CombinedOutput("printf binary-ssh-ok")
+	must(t, err)
+	if string(out) != "binary-ssh-ok" {
+		t.Fatalf("unexpected binary SSH output: %q", string(out))
+	}
+	binMu.Lock()
+	count := binaryFrames
+	binMu.Unlock()
+	if count == 0 {
+		t.Fatal("expected outbound binary SSH frames")
+	}
+}
+
+func TestSSHMuxWindowFlowControlAndGlobalRequests(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, client, _ := dialTestSSH(t, ctx, t.TempDir())
+
+	ok, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+	must(t, err)
+	if !ok {
+		t.Fatal("expected keepalive@openssh.com to succeed")
+	}
+	ok, _, err = client.SendRequest("unsupported@example.com", true, nil)
+	must(t, err)
+	if ok {
+		t.Fatal("expected unknown global request to be rejected")
+	}
+
+	// Stream > 4 MiB through a direct-tcpip loopback echo server to exercise
+	// multiple credit-based WindowAdjust refill cycles in both directions.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	defer ln.Close()
+	go func() {
+		if c, acceptErr := ln.Accept(); acceptErr == nil {
+			defer c.Close()
+			_, _ = io.Copy(c, c)
+		}
+	}()
+	fwd, err := client.Dial("tcp", ln.Addr().String())
+	must(t, err)
+	defer fwd.Close()
+
+	payload := bytes.Repeat([]byte("0123456789abcdef"), (4<<20)/16+13)
+	writeDone := make(chan error, 1)
+	go func() {
+		_, wErr := fwd.Write(payload)
+		if cw, ok := fwd.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+		writeDone <- wErr
+	}()
+	got, err := io.ReadAll(fwd)
+	must(t, err)
+	must(t, <-writeDone)
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("large mux stream mismatch: got %d bytes want %d bytes", len(got), len(payload))
 	}
 }

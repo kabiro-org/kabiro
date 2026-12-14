@@ -131,7 +131,7 @@ async function admitPrompt(owned: OwnedChange, text: string) {
 async function claimAndSettle(
   owned: OwnedChange,
   turnID: string,
-  state: "completed" | "failed" | "uncertain",
+  state: "completed" | "failed",
   summary: string,
   beforeSettle?: () => Promise<void>,
 ) {
@@ -442,14 +442,14 @@ describe("Agent turn store", () => {
       expect(await owned.store().claimPending(turn.id)).toBeNull();
       expect(await owned.store().claimExternalRecovery(turn.id)).toBeNull();
       expect(await owned.store().get(turn.id)).toMatchObject({
-        state: "uncertain",
+        state: "failed",
         ownerToken: null,
         ownerExpiresAt: null,
         outcomeSummary: expect.stringContaining("new explicit attempt"),
       });
       expect(await owned.store().admit(owned.command, owned.authority)).toMatchObject({
         replayed: true,
-        turn: { id: turn.id, state: "uncertain" },
+        turn: { id: turn.id, state: "failed" },
       });
       expect(
         (
@@ -510,7 +510,7 @@ describe("Agent read projections", () => {
         await sql`UPDATE kabiro.runtime_attempt SET state = 'failed' WHERE id = ${owned.attemptID}`;
         await sql.begin(async (tx) => {
           await tx`INSERT INTO kabiro.runtime_attempt(id, project_id, change_id, workspace_id, generation, revision, state, created_by, atespace, meta)
-          SELECT ${replacementID}, project_id, change_id, workspace_id, generation + 1, revision, 'create-intended', created_by,
+          SELECT ${replacementID}, project_id, change_id, workspace_id, generation + 1, revision, 'starting', created_by,
             ${`fa-${replacementID.replaceAll("-", "")}`},
             jsonb_build_object(
               'parentConnectorTokenHash', meta->>'parentConnectorTokenHash',
@@ -614,25 +614,22 @@ describe("Agent read projections", () => {
     },
   );
 
-  test.each(["uncertain", "failed"] as const)(
-    "a saved $state Turn cannot appear working while Session projection lags",
-    (state) =>
-      withOwnedChange(async (owned) => {
-        const { turn } = await admitPrompt(owned, "Owned terminal projection");
-        await claimAndSettle(owned, turn.id, state, "Owned lost outcome", async () => {
-          await owned.database
-            .client`UPDATE kabiro.change SET session_state = 'working', session_active_turn_id = ${turn.id} WHERE id = ${owned.changeID}`;
-        });
-        expect(await owned.controller().get(owned.changeID)).toMatchObject({
-          state: "failed",
-          lastError: expect.stringContaining("Owned lost outcome"),
-          turn: { id: turn.id, state },
-        });
+  test("a saved failed Turn cannot appear working while Session projection lags", () =>
+    withOwnedChange(async (owned) => {
+      const { turn } = await admitPrompt(owned, "Owned terminal projection");
+      await claimAndSettle(owned, turn.id, "failed", "Owned lost outcome", async () => {
         await owned.database
-          .client`UPDATE kabiro.change SET session_state = 'stopped' WHERE id = ${owned.changeID}`;
-        expect((await owned.controller().get(owned.changeID)).state).toBe("stopped");
-      }),
-  );
+          .client`UPDATE kabiro.change SET session_state = 'working', session_active_turn_id = ${turn.id} WHERE id = ${owned.changeID}`;
+      });
+      expect(await owned.controller().get(owned.changeID)).toMatchObject({
+        state: "failed",
+        lastError: expect.stringContaining("Owned lost outcome"),
+        turn: { id: turn.id, state: "failed" },
+      });
+      await owned.database
+        .client`UPDATE kabiro.change SET session_state = 'stopped' WHERE id = ${owned.changeID}`;
+      expect((await owned.controller().get(owned.changeID)).state).toBe("stopped");
+    }));
 
   test.each(readCases)(
     "persisted $state remains readable when OpenCode history is $stall",

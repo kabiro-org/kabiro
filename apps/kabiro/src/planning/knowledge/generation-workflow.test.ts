@@ -6,8 +6,12 @@ import {
   type WikiPageSnapshot,
 } from "#domain/knowledge";
 import { knownModelRejection } from "../../agents/models/execution-policy";
-import { overviewHardLimit, type WikiGenerationInput } from "./generation-prompts";
-import { generateWiki, maximumTopicConcurrency } from "./generation-workflow";
+import {
+  generateWiki,
+  maximumTopicConcurrency,
+  overviewHardLimit,
+  type WikiGenerationInput,
+} from "./generation-workflow";
 import { prepareWikiPublication, WikiPublicationConflict } from "./publication";
 
 type Role = "planner" | "writer";
@@ -79,7 +83,6 @@ type ScenarioOpts = Partial<
   reply?(seen: Seen): Reply | undefined | Promise<Reply | undefined>;
   beforeRespond?(n: number): Reply | undefined | Promise<Reply | undefined>;
   budget?: { remaining: number } | null;
-  authorize?: (reqs: number) => Promise<void>;
   onPublish?(output: WikiGenerationOutput, pages: readonly WikiPageSnapshot[]): void;
   publishError?: Error;
   delayMs?: number;
@@ -202,7 +205,6 @@ async function runRaw(opts: ScenarioOpts) {
       ...(opts.actorTemplatePath ? { actorTemplatePath: opts.actorTemplatePath } : {}),
       ...(opts.completedPageIDs ? { completedPageIDs: opts.completedPageIDs } : {}),
       ...(requests ? { providerRequests: requests } : {}),
-      ...(opts.authorize ? { authorize: () => opts.authorize?.(reqs) ?? Promise.resolve() } : {}),
       ...(opts.preparePublication ? { preparePublication: opts.preparePublication } : {}),
       progress: async (v) => {
         progress.push(v);
@@ -332,7 +334,6 @@ const MATRIX_CASES = [
   "bare-wiki-reference",
   "large-repository",
   "many-topics",
-  "authority-change",
   "rate-limited-once",
   "shared-budget-exhausted",
   "one-sibling-fails",
@@ -354,7 +355,7 @@ test.each(MATRIX_CASES)(
         `Flow ${i}`,
       ),
     );
-    const limit = kind === "shared-budget-exhausted" ? 2 : 32;
+    const limit = kind === "shared-budget-exhausted" ? 1 : 32;
     const budget = kind === "many-topics" ? null : { remaining: limit };
     const [pubSlugs, largeRead] = [new Set<string>(), new Set<string>()];
     const lookups = new Map<string, number>();
@@ -372,10 +373,6 @@ test.each(MATRIX_CASES)(
       ...(kind === "publication-conflict"
         ? { publishError: new WikiPublicationConflict("Conflict") }
         : {}),
-      authorize: async (n) => {
-        if (kind === "authority-change" && n > 0)
-          throw new Error("Wiki execution authority changed");
-      },
       beforeRespond: (n) =>
         kind === "rate-limited-once" && n === 3
           ? {
@@ -393,6 +390,7 @@ test.each(MATRIX_CASES)(
       },
       onPublish: (o) => {
         for (const p of o.pages) {
+          if (p.parentSlug) expect(pubSlugs.has(p.parentSlug)).toBe(true);
           pubSlugs.add(p.slug);
           expect(p.body).not.toContain("## Sources");
           if (kind === "wrong-parent")
@@ -425,7 +423,6 @@ test.each(MATRIX_CASES)(
         }
         writes++;
         const slug = inp.topic.slug;
-        if (inp.topic.parentSlug) expect(pubSlugs.has(inp.topic.parentSlug)).toBe(true);
         expect(inp.currentPages).toEqual([]);
         const r = lookups.get(slug) ?? 0;
         if (kind === "many-topics" && r < 3) {
@@ -455,8 +452,7 @@ test.each(MATRIX_CASES)(
     const failures: Partial<
       Record<(typeof MATRIX_CASES)[number], [string | null, number, boolean?]>
     > = {
-      "authority-change": ["Wiki execution authority changed", 0],
-      "shared-budget-exhausted": [null, 1, true],
+      "shared-budget-exhausted": [null, 0, true],
       "publication-conflict": ["Conflict", 0],
       "one-sibling-fails": ["Wiki topic failed bounded quality checks", 3],
     };
@@ -465,8 +461,7 @@ test.each(MATRIX_CASES)(
       if (fail[2]) expect(knownModelRejection(res.error)).toBe(true);
       else expect(errMsg(res.error)).toContain(fail[0] ?? "");
       expect(res.pubs).toBe(fail[1]);
-      if (kind === "authority-change") expect(res.reqs).toBe(1);
-      if (kind === "shared-budget-exhausted") expect([res.reqs, budget?.remaining]).toEqual([2, 0]);
+      if (kind === "shared-budget-exhausted") expect([res.reqs, budget?.remaining]).toEqual([1, 0]);
       return;
     }
 

@@ -1,7 +1,29 @@
 import { z } from "zod";
 
+const inboxItemKindSchema = z.enum([
+  "conversation",
+  "conversation-mention",
+  "coding",
+  "coding-mention",
+  "feedback",
+  "feedback-mention",
+  "responsibility",
+  "input",
+  "question",
+  "requirement",
+  "design",
+  "turn",
+  "change",
+  "recheck",
+  "delivery",
+  "review",
+  "verification",
+]);
+export type InboxItemKind = z.infer<typeof inboxItemKindSchema>;
+
 const inboxItemSchema = z.object({
   id: z.string(),
+  kind: inboxItemKindSchema.optional(),
   eventId: z.string(),
   projectId: z.uuid(),
   projectName: z.string(),

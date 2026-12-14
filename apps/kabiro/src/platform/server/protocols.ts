@@ -6,11 +6,11 @@ import { json, kabiroRequestURL, protocolFailure } from "./http";
 import { createInternalProtocol } from "./internal-protocol";
 import { createRuntimeProtocol } from "./runtime-protocol";
 
-export { createApiProtocol, createInternalProtocol, createRuntimeProtocol };
+export { createInternalProtocol };
 
 type HealthServices = Pick<KabiroApplication, "startupID" | "kabiroOrigin">;
 
-export function createHealthProtocol(
+function createHealthProtocol(
   services: HealthServices,
   installationStateDirectory = process.env["KABIRO_STATE_DIRECTORY"] ?? "/var/lib/kabiro",
 ) {

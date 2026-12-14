@@ -72,6 +72,14 @@ func copyRequestHeaders(destination http.Header, source map[string]string) {
 	}
 }
 
+func (runtime *childRuntime) sendBinary(opcode, flags byte, streamID string, payload []byte) error {
+	_, ctrl, _ := runtime.snapshot()
+	if ctrl == nil {
+		return errors.New("Kabiro control connection is unavailable")
+	}
+	return ctrl.WriteBinary(opcode, flags, streamID, payload)
+}
+
 func allowedRequestHeader(name string) bool {
 	switch strings.ToLower(name) {
 	case "authorization", "cookie", "connection", "host", "proxy-authorization", "sec-websocket-key", "sec-websocket-version", "sec-websocket-protocol", "sec-websocket-extensions", "upgrade":

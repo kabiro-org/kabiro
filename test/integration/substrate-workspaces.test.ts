@@ -26,11 +26,11 @@ import { createEnvironmentController } from "../../apps/kabiro/src/coding/enviro
 import type { StoredEnvironment } from "../../apps/kabiro/src/coding/environments/openbao";
 import { createRuntimeEnvironmentByActorEndpoint } from "../../apps/kabiro/src/coding/environments/runtime";
 import { removeRuntimeRepository } from "../../apps/kabiro/src/coding/runtime/git-http";
-import { substrateTemplateSHA256 } from "../../apps/kabiro/src/coding/runtime/substrate";
 import {
   authorizeRuntimeSourceIn,
+  substrateTemplateSHA256,
   substrateWorkspaceGrantIn,
-} from "../../apps/kabiro/src/coding/runtime/substrate-authority";
+} from "../../apps/kabiro/src/coding/runtime/substrate";
 import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
 import { baseTagName } from "../../apps/kabiro/src/coding/runtime/substrate-configuration";
 import {
@@ -110,9 +110,8 @@ async function seedNativeTicketAttempt(
   },
 ) {
   await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_uid,meta,provision_intent)
-    VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'create-intended',${f.userID},${f.atespace},${opts.actorUID},
-      jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${f.attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${JSON.stringify(opts.bindingIntent ?? {})}::jsonb),'{}'::jsonb)`;
-  await tx`UPDATE kabiro.runtime_attempt SET state=${opts.attemptState} WHERE id=${f.attemptID}`;
+    VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},${opts.attemptState},${f.userID},${f.atespace},${opts.actorUID},
+      jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'actorName',${`runtime-${f.attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${JSON.stringify(opts.bindingIntent ?? {})}::jsonb),'{}'::jsonb)`;
   await tx`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID},session_runtime_attempt_id=${f.attemptID},opencode_session_id=${opts.sessionID},session_state=${opts.sessionState},session_created_by=${f.userID},session_updated_at=now(),session_active_turn_id=${opts.turnID},meta=meta || jsonb_build_object('sessionCreatedAt',now()::text,'sessionNativeSessionConfirmedAt',CASE WHEN ${opts.confirmed ?? true} THEN now()::text ELSE NULL::text END) WHERE id=${f.changeID}`;
   const turnMeta = tx`jsonb_build_object('codingPromptText',${opts.promptText}::text,'codingBootstrap',${opts.bootstrap ?? true}::boolean,'codingSessionTitle',${opts.promptText}::text,'codingIntentCreatedAt',now()::text)`;
   if (opts.completeTurn) {
@@ -407,7 +406,9 @@ test("Ticket Workspace startPersisted enforces admitted turn lease, Delivery que
               sql.begin((tx) => authorizeRuntimeSourceIn(f.database, tx, f.attemptID));
             expect(await readSource()).toBe(`file://${repo}`);
             await sql`UPDATE kabiro.agent_turn SET owner_expires_at=clock_timestamp()-interval '1 second' WHERE id=${turn.id}`;
-            await expect(readSource()).rejects.toThrow("current admitted turn");
+            await expect(runtime.startPersisted(f.changeID, f.userID)).rejects.toThrow(
+              "current admitted turn",
+            );
             const completed = await turns.claimPending(turn.id, 60_000);
             if (!completed?.ownerToken) throw new Error("Lease missing");
             await turns.beginDispatch(turn.id, completed.ownerToken);
@@ -494,8 +495,8 @@ test(
         const sql = f.database.client;
         const repository = "http://forgejo.cluster.svc:3000/team/project.git";
         const frames: unknown[] = [];
-        f.hub.parentOperation = async (_id, op, beforeSend) => {
-          await beforeSend?.(() => frames.push(op));
+        f.hub.parentOperation = async (_id, op) => {
+          frames.push(op);
           return { remoteSHA: "d".repeat(40) };
         };
         await withEnv(
@@ -553,8 +554,8 @@ test(
             expect(
               await createDeliveryCoordination(f.database).claim(f.projectID, f.changeID),
             ).toBe(true);
-            f.hub.parentOperation = async (_id, op, beforeSend) => {
-              await beforeSend?.(() => frames.push(op));
+            f.hub.parentOperation = async (_id, op) => {
+              frames.push(op);
               return { commitSHA: "f".repeat(40), remoteSHA: "f".repeat(40) };
             };
             const integration = createChangeIntegration(
@@ -872,7 +873,6 @@ test(
               type: "hello",
               role: "parent",
               channels: [{ name: "source", kind: "source" }],
-              sourceEpoch: 1,
             }),
           );
         }, 50);
@@ -1142,10 +1142,10 @@ test.each<
     0,
   ],
   [
-    "ticket-base-tag-sync",
+    "ticket-base-tag-async",
     "ticket",
     undefined,
-    "DURABILITY_MODE_SYNCHRONOUS",
+    "DURABILITY_MODE_ASYNCHRONOUS",
     "SNAPSHOT_STORAGE_STATE_COMPLETED",
     undefined,
     1,
@@ -1157,7 +1157,7 @@ test.each<
     "DURABILITY_MODE_ASYNCHRONOUS",
     "SNAPSHOT_STORAGE_STATE_PENDING",
     undefined,
-    0,
+    1,
   ],
 ])(
   "SuspendActor durability mode, zero redundant post-suspend GetActor, shallow source & secondary autoStart (%s)",

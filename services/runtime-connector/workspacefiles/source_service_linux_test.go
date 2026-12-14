@@ -23,7 +23,6 @@ import (
 )
 
 var (
-	must   = testutil.Must
 	check  = testutil.Check
 	checkf = testutil.Checkf
 )
@@ -415,4 +414,86 @@ func TestSourceSearchCannotReadProtectedLinks(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(checkout, ".git", "config"), []byte("PRIVATE_SEARCH_MATCH"), 0600))
 	res, err := source.Search(context.Background(), Search{Query: "PRIVATE_SEARCH_MATCH", Include: []string{"**"}})
 	check(t, err == nil && len(res.Results) == 0, "search read protected source", res, err)
+}
+
+func TestSourceSearchLiteralFastPathAndDeterministicOrder(t *testing.T) {
+	source, checkout := testSource(t)
+	for _, dir := range []string{"a", "b", "b/nested"} {
+		must(t, os.MkdirAll(filepath.Join(checkout, dir), 0755))
+	}
+	files := map[string][]byte{
+		"z.ts":            []byte("alpha Needle alpha\n"),
+		"a/one.ts":        []byte("Needle first\nneedle lower\n"),
+		"a/two.ts":        []byte("no match here\n"),
+		"b/file.ts":       []byte("NeedleX Needle\n"),
+		"b/nested/end.ts": []byte("café Needle\n"),
+		"b/binary.ts":     {'N', 'e', 'e', 'd', 'l', 'e', 0x00, 'x'},
+	}
+	for rel, content := range files {
+		must(t, os.WriteFile(filepath.Join(checkout, rel), content, 0644))
+	}
+	res, err := source.Search(context.Background(), Search{Query: "Needle", MatchCase: true, WholeWord: true})
+	must(t, err)
+	wantPaths := []string{"a/one.ts", "b/file.ts", "b/nested/end.ts", "z.ts"}
+	checkf(t, !res.Truncated && len(res.Results) == len(wantPaths), "unexpected results: %#v", res)
+	for i, want := range wantPaths {
+		checkf(t, res.Results[i].Path == want && len(res.Results[i].Matches) == 1, "index %d: got %#v want %s", i, res.Results[i], want)
+	}
+	checkf(t, res.Results[2].Matches[0].Character == 6 && res.Results[2].Matches[0].Length == 6, "unicode char offset: %#v", res.Results[2].Matches[0])
+	limited, err := source.Search(context.Background(), Search{Query: "Needle", MatchCase: true, WholeWord: true, MaxResults: 2})
+	must(t, err)
+	checkf(t, limited.Truncated && len(limited.Results) == 2 && limited.Results[0].Path == "a/one.ts" && limited.Results[1].Path == "b/file.ts", "limited mismatch: %#v", limited)
+}
+
+func TestSourceWatchIncrementalDirAddAndDeleteAvoidsResync(t *testing.T) {
+	source, checkout := testSource(t)
+	must(t, os.Mkdir(filepath.Join(checkout, "keep"), 0755))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stream, err := source.Watch(ctx)
+	must(t, err)
+	awaitNoResync := func(target string) {
+		t.Helper()
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		for {
+			select {
+			case c, open := <-stream:
+				check(t, open, "watch ended early")
+				checkf(t, c.Kind != "resync", "unexpected resync while waiting for %s", target)
+				if c.Path == target {
+					return
+				}
+			case <-timer.C:
+				t.Fatalf("did not observe %q", target)
+			}
+		}
+	}
+	must(t, os.Mkdir(filepath.Join(checkout, "added"), 0755))
+	awaitNoResync("added")
+	must(t, os.WriteFile(filepath.Join(checkout, "added", "child.ts"), []byte("ok"), 0644))
+	awaitNoResync("added/child.ts")
+	must(t, os.Remove(filepath.Join(checkout, "added", "child.ts")))
+	awaitNoResync("added/child.ts")
+	must(t, os.Remove(filepath.Join(checkout, "added")))
+	awaitNoResync("added")
+	must(t, os.WriteFile(filepath.Join(checkout, "keep", "live.ts"), []byte("ok"), 0644))
+	awaitNoResync("keep/live.ts")
+}
+
+func TestSourceNestedListAndRecursiveDeleteTree(t *testing.T) {
+	source, _ := testSource(t)
+	for _, dir := range []string{"tree", "tree/a", "tree/b", "tree/b/deep"} {
+		must(t, source.Mkdir(dir))
+	}
+	for _, file := range []string{"tree/root.txt", "tree/a/1.txt", "tree/a/2.txt", "tree/b/deep/3.txt"} {
+		_, err := source.Write(file, []byte(file), "")
+		must(t, err)
+	}
+	entries, err := source.List("tree/a")
+	must(t, err)
+	checkf(t, len(entries) == 2, "nested list count=%d", len(entries))
+	must(t, source.Delete("tree", true))
+	_, err = source.Stat("tree")
+	check(t, errors.Is(err, unix.ENOENT), "tree still exists", err)
 }

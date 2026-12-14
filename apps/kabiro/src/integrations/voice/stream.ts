@@ -1,16 +1,13 @@
 import type { ServerWebSocket } from "bun";
-import type { VoiceTranscriptionConfig } from "./routes";
 import { tryIgnore } from "./voice-audio-worklet";
 
-const DEFAULT_MAX_CONCURRENT_STREAMS = 4;
-const DEFAULT_MAX_STREAM_SECONDS = 180;
-const DEFAULT_IDLE_TIMEOUT_MS = 30_000;
-const DEFAULT_COMMIT_TIMEOUT_MS = 15_000;
-export const VOICE_STREAM_MAX_FRAME_BYTES = 64 * 1024;
-const MAX_PROMPT_CHARS = 500;
-const LANGUAGE_PATTERN = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/;
-const EMPTY_BUFFER_ERROR_PATTERN = /buffer too small|empty|no audio|buffer is empty/i;
-const UNSUPPORTED_SESSION_FIELD_PATTERN = /specifying `session\.[^`]+` is not supported/i;
+export type VoiceTranscriptionConfig = {
+  readonly url: string;
+  readonly realtimeURL?: string;
+  readonly model: string;
+  readonly apiKey?: string;
+  readonly mode: "cluster" | "external";
+};
 
 export type VoiceStreamSocketData = {
   readonly kind: "voice-stream";
@@ -20,87 +17,56 @@ export type VoiceStreamSocketData = {
   readonly prompt?: string;
 };
 
-interface VoiceStreamUpstreamSocket {
-  readonly readyState: number;
-  send(data: string | ArrayBuffer | Uint8Array): void;
-  close(code?: number, reason?: string): void;
-  addEventListener(type: "open", listener: () => void): void;
+type StreamSocket = ServerWebSocket<VoiceStreamSocketData>;
+type UpstreamSocket = Pick<WebSocket, "readyState" | "send" | "close"> & {
+  addEventListener(type: "open" | "error", listener: (event: unknown) => void): void;
   addEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
-  addEventListener(type: "error", listener: (event: unknown) => void): void;
   addEventListener(
     type: "close",
     listener: (event: { code?: number; reason?: string }) => void,
   ): void;
-}
-
-export interface VoiceStreamHandlerOptions {
-  readonly config: VoiceTranscriptionConfig | undefined;
-  readonly maxConcurrent?: number;
-  readonly maxSeconds?: number;
-  readonly idleTimeoutMS?: number;
-  readonly commitTimeoutMS?: number;
-  readonly createWebSocket?: (
-    url: string,
-    options: { headers: Record<string, string> },
-  ) => VoiceStreamUpstreamSocket;
-}
+};
 
 export interface VoiceStreamHandler {
   readonly enabled: boolean;
-  open(socket: ServerWebSocket<VoiceStreamSocketData>): void;
-  message(
-    socket: ServerWebSocket<VoiceStreamSocketData>,
-    data: string | Uint8Array | ArrayBuffer | Buffer,
-  ): void;
-  close(socket: ServerWebSocket<VoiceStreamSocketData>): void;
+  open(socket: StreamSocket): void;
+  message(socket: StreamSocket, data: string | Uint8Array | ArrayBuffer | Buffer): void;
+  close(socket: StreamSocket): void;
   revokeUser(userID: string): void;
   sweep(isAuthorized: (data: VoiceStreamSocketData) => Promise<boolean>): Promise<void>;
 }
 
-type BunWebSocketConstructor = typeof WebSocket & {
+export const VOICE_STREAM_MAX_FRAME_BYTES = 64 * 1024;
+const LANGUAGE_RE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/;
+const EMPTY_BUFFER_ERR = /buffer too small|empty|no audio|buffer is empty/i;
+const UNSUPPORTED_SESSION_FIELD = /specifying `session\.[^`]+` is not supported/i;
+
+type BunWsCtor = typeof WebSocket & {
   new (url: string, options?: { headers?: Record<string, string> }): WebSocket;
 };
 
-function defaultCreateWebSocket(
-  url: string,
-  options: { headers: Record<string, string> },
-): VoiceStreamUpstreamSocket {
-  const Ctor = WebSocket as BunWebSocketConstructor;
-  return new Ctor(url, { headers: options.headers }) as unknown as VoiceStreamUpstreamSocket;
+export const wsSendJson = (socket: { send(data: string): unknown }, payload: unknown) =>
+  tryIgnore(() => socket.send(JSON.stringify(payload)));
+
+export const wsSafeClose = (
+  target: { close(code?: number, reason?: string): void } | undefined,
+  code?: number,
+  reason?: string,
+) => tryIgnore(() => target?.close(code, reason));
+
+export function openUpstreamWebSocket(url: string, headers?: Record<string, string>): WebSocket {
+  const Ctor = WebSocket as BunWsCtor;
+  return headers && Object.keys(headers).length > 0 ? new Ctor(url, { headers }) : new Ctor(url);
 }
 
-export function normalizeVoiceLanguage(raw: string | null | undefined): string | undefined {
-  const trimmed = raw?.trim();
-  return trimmed && LANGUAGE_PATTERN.test(trimmed) ? trimmed.split("-")[0] : undefined;
-}
+export const decodeWsText = (data: unknown): Promise<string> =>
+  typeof data === "string"
+    ? Promise.resolve(data)
+    : data instanceof Blob
+      ? data.text()
+      : Promise.resolve(Buffer.from(data as ArrayBuffer).toString("utf8"));
 
-export function normalizeVoicePrompt(raw: string | null | undefined): string | undefined {
-  const trimmed = raw?.trim();
-  return trimmed ? trimmed.slice(0, MAX_PROMPT_CHARS) : undefined;
-}
-
-/**
- * Resolves the OpenAI-Realtime-compatible WebSocket transcription URL from
- * VoiceTranscriptionConfig (explicit realtimeURL or derived from HTTP url).
- */
-export function deriveVoiceRealtimeURL(
-  config: VoiceTranscriptionConfig,
-  params?: { readonly language?: string },
-): string {
-  const url = new URL(config.realtimeURL ?? config.url);
-  if (!config.realtimeURL) {
-    if (url.protocol === "http:") url.protocol = "ws:";
-    else if (url.protocol === "https:") url.protocol = "wss:";
-    url.pathname = url.pathname.replace(/\/(?:v1\/)?audio\/transcriptions\/?$/, "/v1/realtime");
-  }
-  url.searchParams.set("intent", "transcription");
-  url.searchParams.set("model", config.model);
-  const language = normalizeVoiceLanguage(params?.language);
-  if (language) url.searchParams.set("language", language);
-  return url.toString();
-}
-
-function parseJSONRecord(raw: unknown): Record<string, unknown> | undefined {
+function parseJsonRecord(raw: unknown): Record<string, unknown> | undefined {
   const text =
     typeof raw === "string"
       ? raw
@@ -120,420 +86,406 @@ function parseJSONRecord(raw: unknown): Record<string, unknown> | undefined {
   }
 }
 
-type StreamPhase =
-  | { readonly kind: "connecting" }
-  | { readonly kind: "streaming"; hasUncommittedAudio: boolean }
-  | { readonly kind: "committing"; explicitCommitPending: boolean }
-  | { readonly kind: "closed" };
+export type ManagedVoiceSession = {
+  closed: boolean;
+  createdAt: number;
+  lastActivityAt: number;
+  upstream?: { close(code?: number, reason?: string): void } | undefined;
+  setTimer: (slot: string, ms: number, fn: () => void) => void;
+  clearTimers: () => void;
+};
 
-type TimerSlot = "maxDuration" | "idle" | "commit";
+export function createVoiceSessionRegistry<
+  TData extends { readonly userID: string },
+  TSession extends ManagedVoiceSession,
+>() {
+  const sockets = new Set<ServerWebSocket<TData>>();
+  const sessions = new WeakMap<ServerWebSocket<TData>, TSession>();
 
-interface StreamSession {
-  phase: StreamPhase;
-  inFlightTranscriptions: number;
-  upstream: VoiceStreamUpstreamSocket | undefined;
-  setTimer: (slot: TimerSlot, fn: () => void, ms: number) => void;
-  resetIdleTimer: () => void;
-  cleanup: (closeUpstream?: boolean, closeBrowser?: { code: number; reason: string }) => void;
+  function attach(
+    socket: ServerWebSocket<TData>,
+    extra: Omit<TSession, keyof ManagedVoiceSession>,
+  ) {
+    const timers: Record<string, ReturnType<typeof setTimeout>> = {};
+    const now = Date.now();
+    const session = {
+      ...extra,
+      closed: false,
+      createdAt: now,
+      lastActivityAt: now,
+      setTimer(slot: string, ms: number, fn: () => void) {
+        if (timers[slot] !== undefined) clearTimeout(timers[slot]);
+        timers[slot] = setTimeout(fn, ms);
+      },
+      clearTimers() {
+        for (const k of Object.keys(timers)) {
+          clearTimeout(timers[k]);
+          delete timers[k];
+        }
+      },
+    } as TSession;
+    sockets.add(socket);
+    sessions.set(socket, session);
+    return session;
+  }
+
+  function close(
+    socket: ServerWebSocket<TData>,
+    opts?: { closeUpstream?: boolean; code?: number; reason?: string },
+  ) {
+    const session = sessions.get(socket);
+    sockets.delete(socket);
+    sessions.delete(socket);
+    if (session) {
+      if (session.closed) return;
+      session.closed = true;
+      session.clearTimers();
+      const up = session.upstream;
+      session.upstream = undefined;
+      if (opts?.closeUpstream !== false) wsSafeClose(up, 1000, "closed");
+    }
+    if (opts?.code !== undefined) wsSafeClose(socket, opts.code, opts.reason);
+  }
+
+  return {
+    get size() {
+      return sockets.size;
+    },
+    countByUser(userID: string) {
+      let n = 0;
+      for (const s of sockets) if (s.data.userID === userID) n += 1;
+      return n;
+    },
+    attach,
+    get: (socket: ServerWebSocket<TData>) => sessions.get(socket),
+    close,
+    revokeUser(userID: string) {
+      for (const s of [...sockets]) {
+        if (s.data.userID === userID) close(s, { code: 1008, reason: "Session access revoked" });
+      }
+    },
+    async sweep(
+      isAuthorized?: (data: TData) => Promise<boolean> | boolean,
+      isStale?: (session: TSession | undefined) => boolean,
+    ) {
+      for (const s of [...sockets]) {
+        if (!sockets.has(s)) continue;
+        if (isStale?.(sessions.get(s))) close(s, { code: 1000, reason: "stale_session" });
+        else if (isAuthorized && !(await isAuthorized(s.data)) && sockets.has(s))
+          close(s, { code: 1008, reason: "Session access revoked" });
+      }
+    },
+  };
 }
 
-export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): VoiceStreamHandler {
-  const config = options.config;
-  const maxConcurrent = options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT_STREAMS;
-  const maxSeconds = options.maxSeconds ?? DEFAULT_MAX_STREAM_SECONDS;
-  const idleTimeoutMS = options.idleTimeoutMS ?? DEFAULT_IDLE_TIMEOUT_MS;
-  const commitTimeoutMS = options.commitTimeoutMS ?? DEFAULT_COMMIT_TIMEOUT_MS;
-  const createWebSocket = options.createWebSocket ?? defaultCreateWebSocket;
+export const normalizeVoiceLanguage = (raw: string | null | undefined): string | undefined => {
+  const trimmed = raw?.trim();
+  return trimmed && LANGUAGE_RE.test(trimmed) ? trimmed.split("-")[0] : undefined;
+};
 
-  let activeStreams = 0;
-  const activeSockets = new Set<ServerWebSocket<VoiceStreamSocketData>>();
-  const sessions = new WeakMap<ServerWebSocket<VoiceStreamSocketData>, StreamSession>();
+export const normalizeVoicePrompt = (raw: string | null | undefined): string | undefined =>
+  raw?.trim().slice(0, 500) || undefined;
 
-  const safeSend = (
-    socket: ServerWebSocket<VoiceStreamSocketData>,
-    payload: Record<string, unknown>,
-  ) => tryIgnore(() => socket.send(JSON.stringify(payload)));
+export function deriveVoiceRealtimeURL(
+  config: VoiceTranscriptionConfig,
+  params?: { readonly language?: string },
+): string {
+  const url = new URL(config.realtimeURL ?? config.url);
+  if (!config.realtimeURL) {
+    url.protocol =
+      url.protocol === "https:" ? "wss:" : url.protocol === "http:" ? "ws:" : url.protocol;
+    url.pathname = url.pathname.replace(/\/(?:v1\/)?audio\/transcriptions\/?$/, "/v1/realtime");
+  }
+  url.searchParams.set("intent", "transcription");
+  url.searchParams.set("model", config.model);
+  const language = normalizeVoiceLanguage(params?.language);
+  if (language) url.searchParams.set("language", language);
+  return url.toString();
+}
 
-  const safeClose = (
-    socket: ServerWebSocket<VoiceStreamSocketData>,
-    code: number,
-    reason: string,
-  ) => tryIgnore(() => socket.close(code, reason));
+type StreamSession = ManagedVoiceSession & {
+  phase: "connecting" | "streaming" | "committing";
+  hasUncommittedAudio: boolean;
+  explicitCommitPending: boolean;
+  inFlight: number;
+  upstream?: UpstreamSocket | undefined;
+};
 
-  const sendError = (
-    socket: ServerWebSocket<VoiceStreamSocketData>,
-    code: string,
-    message: string,
-  ) => safeSend(socket, { type: "error", code, message });
+function buildSessionUpdate(cfg: VoiceTranscriptionConfig, language?: string, prompt?: string) {
+  const transcription: Record<string, string> = { model: cfg.model };
+  if (language) transcription["language"] = language;
+  else if (cfg.mode === "cluster") transcription["language"] = "";
+  if (prompt) transcription["prompt"] = prompt;
+  return JSON.stringify({
+    type: "session.update",
+    session: {
+      input_audio_transcription: transcription,
+      turn_detection: {
+        type: "server_vad",
+        threshold: 0.5,
+        prefix_padding_ms: cfg.mode === "external" ? 300 : 0,
+        silence_duration_ms: 550,
+        create_response: false,
+      },
+      ...(cfg.mode === "external" ? { input_audio_format: "pcm16" } : {}),
+    },
+  });
+}
 
-  const finishWithDone = (
-    socket: ServerWebSocket<VoiceStreamSocketData>,
-    session: StreamSession,
-    reason = "Done",
-    closeUpstream = true,
-  ) => {
-    safeSend(socket, { type: "done" });
-    session.cleanup(closeUpstream, { code: 1000, reason });
+export function createVoiceStreamHandler(options: {
+  readonly config: VoiceTranscriptionConfig | undefined;
+  readonly maxConcurrent?: number;
+  readonly maxSeconds?: number;
+  readonly idleTimeoutMS?: number;
+  readonly commitTimeoutMS?: number;
+  readonly createWebSocket?: (
+    url: string,
+    opts: { headers: Record<string, string> },
+  ) => UpstreamSocket;
+}): VoiceStreamHandler {
+  const { config } = options;
+  const maxConcurrent = options.maxConcurrent ?? 4;
+  const maxSeconds = options.maxSeconds ?? 180;
+  const idleTimeoutMS = options.idleTimeoutMS ?? 30_000;
+  const commitTimeoutMS = options.commitTimeoutMS ?? 15_000;
+  const createWs =
+    options.createWebSocket ??
+    ((url, opts) => openUpstreamWebSocket(url, opts.headers) as unknown as UpstreamSocket);
+  const reg = createVoiceSessionRegistry<VoiceStreamSocketData, StreamSession>();
+
+  const sendErr = (s: StreamSocket, code: string, message: string) =>
+    wsSendJson(s, { type: "error", code, message });
+  const finishDone = (s: StreamSocket, reason = "Done", closeUpstream = true) => {
+    wsSendJson(s, { type: "done" });
+    reg.close(s, { closeUpstream, code: 1000, reason });
+  };
+  const failUp = (s: StreamSocket, sess: StreamSession, reason: string, closeUpstream = false) => {
+    const conn = sess.phase === "connecting";
+    sendErr(
+      s,
+      conn ? "voice.service_unreachable" : "voice.stream_disconnected",
+      conn ? "Could not reach the voice transcription service." : "Live voice stream disconnected.",
+    );
+    reg.close(s, { closeUpstream, code: 1011, reason });
+  };
+  const resetIdle = (s: StreamSocket, sess: StreamSession) => {
+    if (sess.closed) return;
+    sess.setTimer("idle", idleTimeoutMS, () => {
+      if (sess.closed) return;
+      sendErr(s, "voice.stream_disconnected", "Live voice stream disconnected.");
+      reg.close(s, { code: 1000, reason: "Idle timeout" });
+    });
   };
 
-  function failUpstream(
-    socket: ServerWebSocket<VoiceStreamSocketData>,
-    session: StreamSession,
-    reason: string,
-    closeUpstream = false,
-  ) {
-    if (session.phase.kind === "connecting") {
-      sendError(
-        socket,
-        "voice.service_unreachable",
-        "Could not reach the voice transcription service.",
-      );
-    } else {
-      sendError(socket, "voice.stream_disconnected", "Live voice stream disconnected.");
-    }
-    session.cleanup(closeUpstream, { code: 1011, reason });
-  }
-
-  function finishIfCommitDrained(
-    socket: ServerWebSocket<VoiceStreamSocketData>,
-    session: StreamSession,
-  ) {
-    if (session.phase.kind === "committing" && session.inFlightTranscriptions === 0) {
-      finishWithDone(socket, session);
-    }
-  }
-
-  function handleUpstreamError(
-    socket: ServerWebSocket<VoiceStreamSocketData>,
-    session: StreamSession,
-    msg: Record<string, unknown>,
-  ) {
-    const errorObj =
+  function handleUpstreamError(s: StreamSocket, sess: StreamSession, msg: Record<string, unknown>) {
+    const err =
       typeof msg["error"] === "object" && msg["error"] !== null
         ? (msg["error"] as Record<string, unknown>)
         : undefined;
-    const errorMessage =
-      typeof errorObj?.["message"] === "string"
-        ? errorObj["message"]
+    const message =
+      typeof err?.["message"] === "string"
+        ? err["message"]
         : typeof msg["message"] === "string"
           ? msg["message"]
           : "Voice transcription service could not process the audio clip.";
-    const errorCode = typeof errorObj?.["code"] === "string" ? errorObj["code"] : "";
-
-    if (UNSUPPORTED_SESSION_FIELD_PATTERN.test(errorMessage)) return;
-    if (EMPTY_BUFFER_ERROR_PATTERN.test(`${errorCode} ${errorMessage}`)) {
-      if (session.phase.kind === "committing") session.phase.explicitCommitPending = false;
-      session.inFlightTranscriptions = Math.max(0, session.inFlightTranscriptions - 1);
-      finishIfCommitDrained(socket, session);
+    const code = typeof err?.["code"] === "string" ? err["code"] : "";
+    if (UNSUPPORTED_SESSION_FIELD.test(message)) return;
+    if (EMPTY_BUFFER_ERR.test(`${code} ${message}`)) {
+      sess.explicitCommitPending = false;
+      sess.inFlight = Math.max(0, sess.inFlight - 1);
+      if (sess.phase === "committing" && sess.inFlight === 0) finishDone(s);
       return;
     }
-    sendError(socket, "voice.invalid_audio", errorMessage);
-    if (session.phase.kind === "committing") {
-      session.cleanup(true, { code: 1011, reason: "Upstream error" });
+    sendErr(s, "voice.invalid_audio", message);
+    if (sess.phase === "committing") reg.close(s, { code: 1011, reason: "Upstream error" });
+  }
+
+  function handleTranscriptEvent(
+    s: StreamSocket,
+    sess: StreamSession,
+    type: string,
+    msg: Record<string, unknown>,
+  ) {
+    const itemId = typeof msg["item_id"] === "string" ? msg["item_id"] : "";
+    if (type.endsWith(".delta")) {
+      const text = typeof msg["delta"] === "string" ? msg["delta"] : "";
+      if (text) wsSendJson(s, { type: "delta", itemId, text });
+      return;
     }
+    const text = typeof msg["transcript"] === "string" ? msg["transcript"].trim() : "";
+    sess.inFlight = Math.max(0, sess.inFlight - 1);
+    if (text) wsSendJson(s, { type: "final", itemId, text });
+    if (sess.phase === "committing" && sess.inFlight === 0) finishDone(s);
   }
 
   function handleUpstreamMessage(
-    socket: ServerWebSocket<VoiceStreamSocketData>,
-    session: StreamSession,
+    s: StreamSocket,
+    sess: StreamSession,
     msg: Record<string, unknown>,
   ) {
-    switch (msg["type"]) {
-      case "input_audio_buffer.speech_started":
-        safeSend(socket, { type: "speech_started" });
-        return;
-      case "input_audio_buffer.speech_stopped":
-        safeSend(socket, { type: "speech_stopped" });
-        return;
-      case "input_audio_buffer.committed":
-        if (session.phase.kind === "streaming") {
-          session.phase.hasUncommittedAudio = false;
-          session.inFlightTranscriptions += 1;
-        } else if (session.phase.kind === "committing") {
-          if (session.phase.explicitCommitPending) session.phase.explicitCommitPending = false;
-          else session.inFlightTranscriptions += 1;
-        }
-        return;
-      case "conversation.item.input_audio_transcription.delta": {
-        const itemId = typeof msg["item_id"] === "string" ? msg["item_id"] : "";
-        const text = typeof msg["delta"] === "string" ? msg["delta"] : "";
-        if (text) safeSend(socket, { type: "delta", itemId, text });
-        return;
-      }
-      case "conversation.item.input_audio_transcription.completed": {
-        const itemId = typeof msg["item_id"] === "string" ? msg["item_id"] : "";
-        const transcript = typeof msg["transcript"] === "string" ? msg["transcript"].trim() : "";
-        session.inFlightTranscriptions = Math.max(0, session.inFlightTranscriptions - 1);
-        if (transcript) safeSend(socket, { type: "final", itemId, text: transcript });
-        finishIfCommitDrained(socket, session);
-        return;
-      }
-      case "error":
-        handleUpstreamError(socket, session, msg);
-        return;
-      default:
-        return;
-    }
-  }
-
-  function armCommitTimer(socket: ServerWebSocket<VoiceStreamSocketData>, session: StreamSession) {
-    session.setTimer(
-      "commit",
-      () => {
-        if (session.phase.kind !== "closed") finishWithDone(socket, session, "Commit timeout");
-      },
-      commitTimeoutMS,
-    );
-  }
-
-  function handleCommitRequest(
-    socket: ServerWebSocket<VoiceStreamSocketData>,
-    session: StreamSession,
-  ) {
-    if (session.phase.kind !== "streaming" || !session.upstream) {
-      if (session.phase.kind === "connecting") {
-        session.phase = { kind: "committing", explicitCommitPending: false };
-        finishWithDone(socket, session);
+    const type = String(msg["type"]);
+    if (type === "input_audio_buffer.speech_started")
+      return wsSendJson(s, { type: "speech_started" });
+    if (type === "input_audio_buffer.speech_stopped")
+      return wsSendJson(s, { type: "speech_stopped" });
+    if (type === "error") return handleUpstreamError(s, sess, msg);
+    if (type === "input_audio_buffer.committed") {
+      if (sess.phase === "streaming") {
+        sess.hasUncommittedAudio = false;
+        sess.inFlight += 1;
+      } else if (sess.phase === "committing") {
+        if (sess.explicitCommitPending) sess.explicitCommitPending = false;
+        else sess.inFlight += 1;
       }
       return;
     }
+    if (
+      type === "conversation.item.input_audio_transcription.delta" ||
+      type === "conversation.item.input_audio_transcription.completed"
+    ) {
+      handleTranscriptEvent(s, sess, type, msg);
+    }
+  }
 
-    if (session.phase.hasUncommittedAudio) {
-      session.phase = { kind: "committing", explicitCommitPending: true };
-      session.inFlightTranscriptions += 1;
+  function handleCommit(s: StreamSocket, sess: StreamSession) {
+    const arm = () =>
+      sess.setTimer("commit", commitTimeoutMS, () => {
+        if (!sess.closed) finishDone(s, "Commit timeout");
+      });
+    if (sess.phase !== "streaming" || !sess.upstream) {
+      if (sess.phase === "connecting") {
+        sess.phase = "committing";
+        finishDone(s);
+      }
+      return;
+    }
+    sess.phase = "committing";
+    if (sess.hasUncommittedAudio) {
+      sess.explicitCommitPending = true;
+      sess.inFlight += 1;
       try {
-        session.upstream.send(JSON.stringify({ type: "input_audio_buffer.commit" }));
+        sess.upstream.send(JSON.stringify({ type: "input_audio_buffer.commit" }));
       } catch {
-        finishWithDone(socket, session);
-        return;
+        return finishDone(s);
       }
-      armCommitTimer(socket, session);
-      return;
+      return arm();
     }
-
-    session.phase = { kind: "committing", explicitCommitPending: false };
-    if (session.inFlightTranscriptions > 0) armCommitTimer(socket, session);
-    else finishWithDone(socket, session);
+    if (sess.inFlight > 0) arm();
+    else finishDone(s);
   }
 
-  function handleAudioFrame(
-    socket: ServerWebSocket<VoiceStreamSocketData>,
-    session: StreamSession,
-    data: Uint8Array | ArrayBuffer | Buffer,
-  ) {
-    if (session.phase.kind === "committing" || session.phase.kind === "closed") return;
-    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-    if (bytes.byteLength === 0) return;
-    if (bytes.byteLength > VOICE_STREAM_MAX_FRAME_BYTES) {
-      sendError(socket, "voice.clip_too_large", "Audio frame exceeds maximum size.");
-      session.cleanup(true, { code: 1009, reason: "Frame too large" });
-      return;
-    }
-    if (session.phase.kind !== "streaming" || !session.upstream) return;
-    const audio = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
-    try {
-      session.upstream.send(JSON.stringify({ type: "input_audio_buffer.append", audio }));
-      session.phase.hasUncommittedAudio = true;
-    } catch {
-      sendError(socket, "voice.stream_disconnected", "Live voice stream disconnected.");
-      session.cleanup(true, { code: 1011, reason: "Upstream send failed" });
-    }
-  }
-
-  function open(socket: ServerWebSocket<VoiceStreamSocketData>) {
+  function open(socket: StreamSocket) {
     if (!config) {
-      sendError(
+      sendErr(
         socket,
         "voice.not_configured",
         "Cluster voice transcription is not enabled on this installation. Configure voice in Helm or use browser dictation.",
       );
-      safeClose(socket, 1011, "Voice not configured");
-      return;
+      return wsSafeClose(socket, 1011, "Voice not configured");
     }
-    if (activeStreams >= maxConcurrent) {
-      sendError(
+    if (reg.size >= maxConcurrent) {
+      sendErr(
         socket,
         "voice.stream_busy",
         "Too many active voice streams. Wait a moment and try again.",
       );
-      safeClose(socket, 1013, "Voice stream busy");
-      return;
+      return wsSafeClose(socket, 1013, "Voice stream busy");
     }
 
-    activeStreams += 1;
-    const timers: Partial<Record<TimerSlot, ReturnType<typeof setTimeout>>> = {};
-    const setTimer = (slot: TimerSlot, fn: () => void, ms: number) => {
-      if (timers[slot] !== undefined) clearTimeout(timers[slot]);
-      timers[slot] = setTimeout(fn, ms);
-    };
-
-    const cleanup = (closeUpstream = true, closeBrowser?: { code: number; reason: string }) => {
-      if (session.phase.kind === "closed") return;
-      session.phase = { kind: "closed" };
-      for (const slot of Object.keys(timers) as TimerSlot[]) {
-        clearTimeout(timers[slot]);
-        delete timers[slot];
-      }
-      activeStreams = Math.max(0, activeStreams - 1);
-      activeSockets.delete(socket);
-      sessions.delete(socket);
-      const upstream = session.upstream;
-      session.upstream = undefined;
-      if (closeUpstream && upstream) tryIgnore(() => upstream.close(1000, "closed"));
-      if (closeBrowser) safeClose(socket, closeBrowser.code, closeBrowser.reason);
-    };
-
-    const resetIdleTimer = () => {
-      if (session.phase.kind === "closed") return;
-      setTimer(
-        "idle",
-        () => {
-          if (session.phase.kind === "closed") return;
-          sendError(socket, "voice.stream_disconnected", "Live voice stream disconnected.");
-          cleanup(true, { code: 1000, reason: "Idle timeout" });
-        },
-        idleTimeoutMS,
-      );
-    };
-
-    const session: StreamSession = {
-      phase: { kind: "connecting" },
-      inFlightTranscriptions: 0,
-      upstream: undefined,
-      setTimer,
-      resetIdleTimer,
-      cleanup,
-    };
-    activeSockets.add(socket);
-    sessions.set(socket, session);
-
-    setTimer(
-      "maxDuration",
-      () => {
-        if (session.phase.kind === "closed") return;
-        sendError(socket, "voice.stream_timeout", "Voice stream reached the maximum duration.");
-        cleanup(true, { code: 1000, reason: "Max duration reached" });
-      },
-      maxSeconds * 1000,
-    );
-    resetIdleTimer();
+    const sess = reg.attach(socket, {
+      phase: "connecting",
+      hasUncommittedAudio: false,
+      explicitCommitPending: false,
+      inFlight: 0,
+    });
+    sess.setTimer("maxDuration", maxSeconds * 1000, () => {
+      if (sess.closed) return;
+      sendErr(socket, "voice.stream_timeout", "Voice stream reached the maximum duration.");
+      reg.close(socket, { code: 1000, reason: "Max duration reached" });
+    });
+    resetIdle(socket, sess);
 
     const language = normalizeVoiceLanguage(socket.data.language);
     const prompt = normalizeVoicePrompt(socket.data.prompt);
-    const upstreamURL = deriveVoiceRealtimeURL(config, language ? { language } : undefined);
     const headers: Record<string, string> = {};
     if (config.apiKey) headers["Authorization"] = `Bearer ${config.apiKey}`;
     if (config.mode === "external") headers["OpenAI-Beta"] = "realtime=v1";
 
-    let upstream: VoiceStreamUpstreamSocket;
+    let up: UpstreamSocket;
     try {
-      upstream = createWebSocket(upstreamURL, { headers });
+      up = createWs(deriveVoiceRealtimeURL(config, language ? { language } : undefined), {
+        headers,
+      });
     } catch {
-      failUpstream(socket, session, "Upstream error");
-      return;
+      return failUp(socket, sess, "Upstream error");
     }
-    session.upstream = upstream;
-
-    upstream.addEventListener("open", () => {
-      if (session.phase.kind === "closed") {
-        tryIgnore(() => upstream.close(1000, "closed"));
-        return;
-      }
-      const inputAudioTranscription: Record<string, string> = { model: config.model };
-      if (language) inputAudioTranscription["language"] = language;
-      else if (config.mode === "cluster") inputAudioTranscription["language"] = "";
-      if (prompt) inputAudioTranscription["prompt"] = prompt;
-
-      const sessionConfig: Record<string, unknown> = {
-        input_audio_transcription: inputAudioTranscription,
-        turn_detection: {
-          type: "server_vad",
-          threshold: 0.5,
-          prefix_padding_ms: config.mode === "external" ? 300 : 0,
-          silence_duration_ms: 550,
-          create_response: false,
-        },
-        ...(config.mode === "external" ? { input_audio_format: "pcm16" } : {}),
-      };
+    sess.upstream = up;
+    up.addEventListener("open", () => {
+      if (sess.closed) return wsSafeClose(up, 1000, "closed");
       try {
-        upstream.send(JSON.stringify({ type: "session.update", session: sessionConfig }));
+        up.send(buildSessionUpdate(config, language, prompt));
       } catch {
-        failUpstream(socket, session, "Upstream send failed", true);
-        return;
+        return failUp(socket, sess, "Upstream send failed", true);
       }
-      session.phase = { kind: "streaming", hasUncommittedAudio: false };
-      resetIdleTimer();
-      safeSend(socket, { type: "ready" });
+      sess.phase = "streaming";
+      resetIdle(socket, sess);
+      wsSendJson(socket, { type: "ready" });
     });
-
-    upstream.addEventListener("message", (event) => {
-      if (session.phase.kind === "closed") return;
-      const msg = parseJSONRecord(event.data);
+    up.addEventListener("message", (event) => {
+      if (sess.closed) return;
+      const msg = parseJsonRecord(event.data);
       if (!msg || typeof msg["type"] !== "string") return;
-      resetIdleTimer();
-      handleUpstreamMessage(socket, session, msg);
+      resetIdle(socket, sess);
+      handleUpstreamMessage(socket, sess, msg);
     });
-
-    upstream.addEventListener("error", () => {
-      if (session.phase.kind !== "closed") failUpstream(socket, session, "Upstream error");
+    up.addEventListener("error", () => {
+      if (!sess.closed) failUp(socket, sess, "Upstream error");
     });
-
-    upstream.addEventListener("close", () => {
-      if (session.phase.kind === "closed") return;
-      if (session.phase.kind === "committing") finishWithDone(socket, session, "Done", false);
-      else failUpstream(socket, session, "Upstream closed");
+    up.addEventListener("close", () => {
+      if (sess.closed) return;
+      if (sess.phase === "committing") finishDone(socket, "Done", false);
+      else failUp(socket, sess, "Upstream closed");
     });
   }
 
-  function message(
-    socket: ServerWebSocket<VoiceStreamSocketData>,
-    data: string | Uint8Array | ArrayBuffer | Buffer,
-  ) {
-    const session = sessions.get(socket);
-    if (!session || session.phase.kind === "closed") return;
-    session.resetIdleTimer();
-
+  function message(socket: StreamSocket, data: string | Uint8Array | ArrayBuffer | Buffer) {
+    const sess = reg.get(socket);
+    if (!sess || sess.closed) return;
+    resetIdle(socket, sess);
     if (typeof data === "string") {
-      const msg = parseJSONRecord(data);
-      if (!msg || typeof msg["type"] !== "string") return;
-      if (msg["type"] === "cancel") session.cleanup(true, { code: 1000, reason: "Cancelled" });
-      else if (msg["type"] === "commit") handleCommitRequest(socket, session);
+      const type = parseJsonRecord(data)?.["type"];
+      if (type === "cancel") reg.close(socket, { code: 1000, reason: "Cancelled" });
+      else if (type === "commit") handleCommit(socket, sess);
       return;
     }
-    handleAudioFrame(socket, session, data);
-  }
-
-  function close(socket: ServerWebSocket<VoiceStreamSocketData>) {
-    const session = sessions.get(socket);
-    if (session) session.cleanup(true);
-    else activeSockets.delete(socket);
-  }
-
-  function revokeSocket(socket: ServerWebSocket<VoiceStreamSocketData>) {
-    const session = sessions.get(socket);
-    if (session) {
-      session.cleanup(true, { code: 1008, reason: "Session access revoked" });
-    } else {
-      activeSockets.delete(socket);
-      safeClose(socket, 1008, "Session access revoked");
+    if (sess.phase === "committing") return;
+    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+    if (bytes.byteLength === 0) return;
+    if (bytes.byteLength > VOICE_STREAM_MAX_FRAME_BYTES) {
+      sendErr(socket, "voice.clip_too_large", "Audio frame exceeds maximum size.");
+      return reg.close(socket, { code: 1009, reason: "Frame too large" });
+    }
+    if (sess.phase !== "streaming" || !sess.upstream) return;
+    try {
+      sess.upstream.send(
+        JSON.stringify({
+          type: "input_audio_buffer.append",
+          audio: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"),
+        }),
+      );
+      sess.hasUncommittedAudio = true;
+    } catch {
+      sendErr(socket, "voice.stream_disconnected", "Live voice stream disconnected.");
+      reg.close(socket, { code: 1011, reason: "Upstream send failed" });
     }
   }
 
-  function revokeUser(userID: string) {
-    for (const socket of [...activeSockets]) {
-      if (socket.data.userID === userID) revokeSocket(socket);
-    }
-  }
-
-  async function sweep(
-    isAuthorized: (data: VoiceStreamSocketData) => Promise<boolean>,
-  ): Promise<void> {
-    for (const socket of [...activeSockets]) {
-      if (activeSockets.has(socket) && !(await isAuthorized(socket.data))) {
-        if (activeSockets.has(socket)) revokeSocket(socket);
-      }
-    }
-  }
-
-  return { enabled: Boolean(config), open, message, close, revokeUser, sweep };
+  return {
+    enabled: Boolean(config),
+    open,
+    message,
+    close: (socket) => reg.close(socket),
+    revokeUser: (userID) => reg.revokeUser(userID),
+    sweep: (isAuthorized) => reg.sweep(isAuthorized),
+  };
 }

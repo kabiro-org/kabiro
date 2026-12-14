@@ -223,6 +223,19 @@ export const ticket = kabiroSchema.table(
       table.updatedAt.desc().nullsFirst(),
       table.id.desc().nullsFirst(),
     ),
+    index("ticket_active_board_idx")
+      .using(
+        "btree",
+        table.projectId.asc().nullsLast(),
+        table.updatedAt.desc().nullsFirst(),
+        table.id.desc().nullsFirst(),
+      )
+      .where(
+        sql`${table.trashedAt} IS NULL AND ${table.convertedToEpicId} IS NULL AND ${table.state} NOT IN ('done'::text, 'cancelled'::text)`,
+      ),
+    index("ticket_responsibility_user_idx")
+      .using("btree", sql`((${table.responsibilityEvent} ->> 'userId'::text)) text_ops`)
+      .where(sql`${table.responsibilityEvent} IS NOT NULL`),
     index("ticket_research_idx").using(
       "gin",
       sql`research_vector(title, description) tsvector_ops`,

@@ -1,27 +1,58 @@
 package browser
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
+
+	"kabiro.dev/services/runtime-connector/internal/procutil"
 )
 
 const (
 	browserRecordingFile        = "kabiro-review.webm"
 	browserRecordingPath        = "/tmp/" + browserRecordingFile
 	browserRecordingIndexedFile = "kabiro-review-indexed.webm"
-	browserRecordingPosFile     = "kabiro-recording-position.txt"
 	browserRecordingLimit       = 96 << 20
 	browserRecordingChunk       = 48 << 10
+	browserRecordingMaxChunk    = 512 << 10
+	recordingFPS                = 15
+	recordingMaxStillFrames     = 3
+	recordingFrameBytes         = 1280 * 720 * 3 / 2
+	recordingMaxRawFrameBytes   = 8 << 20
 )
+
+type desktopRecorder interface {
+	Start(context.Context) error
+	Stop(context.Context) error
+	PositionMS() (int64, bool)
+}
+
+type desktopX11Recorder struct {
+	mu               sync.Mutex
+	display, output  string
+	grabber, encoder *exec.Cmd
+	done             chan error
+	position         atomic.Int64
+}
+
+// prepareDesktopProcess drops from UID 0 to UID/GID 1000 with Setpgid/Pdeathsig.
+var prepareDesktopProcess = prepareNativeBrowserProcess
 
 func defaultDesktopRecorder(display, outputPath string) (desktopRecorder, error) {
 	state, err := activeDesktopDisplay()
@@ -34,11 +65,265 @@ func defaultDesktopRecorder(display, outputPath string) (desktopRecorder, error)
 	return newDesktopX11Recorder(display, outputPath), nil
 }
 
-func (worker *nativeBrowserWorker) recordingDirectory() string {
-	if worker.recordingDir != "" {
-		return worker.recordingDir
+func newDesktopX11Recorder(display, outputPath string) *desktopX11Recorder {
+	if display == "" {
+		display = desktopDisplay
 	}
-	return "/tmp"
+	if outputPath == "" {
+		outputPath = browserRecordingPath
+	}
+	r := &desktopX11Recorder{display: display, output: outputPath}
+	r.position.Store(-1)
+	return r
+}
+
+func (r *desktopX11Recorder) PositionMS() (int64, bool) {
+	v := r.position.Load()
+	return v, v >= 0
+}
+
+func compactRawRecording(input io.Reader, output io.Writer, frameBytes int, onPosition func(int64)) error {
+	if frameBytes <= 0 || frameBytes > recordingMaxRawFrameBytes {
+		return errors.New("recording raw frame size exceeds its bound")
+	}
+	reader := bufio.NewReaderSize(input, 256<<10)
+	previous, current := make([]byte, frameBytes), make([]byte, frameBytes)
+	hasPrevious, repeated := false, 0
+	var frames int64
+	for {
+		if _, err := io.ReadFull(reader, current); err != nil {
+			if err == io.EOF || (errors.Is(err, io.ErrUnexpectedEOF) && frames > 0) {
+				return nil
+			}
+			return err
+		}
+		if !hasPrevious || !bytes.Equal(current, previous) {
+			previous, current, hasPrevious, repeated = current, previous, true, 0
+		}
+		repeated++
+		if repeated > recordingMaxStillFrames {
+			continue
+		}
+		if _, err := output.Write(previous); err != nil {
+			return err
+		}
+		frames++
+		if onPosition != nil {
+			onPosition(frames * 1000 / recordingFPS)
+		}
+	}
+}
+
+func desktopX11CaptureArgs(display string, cpus int) ([]string, []string) {
+	threads := strconv.Itoa(min(max(cpus, 1), 4))
+	return []string{
+			"-nostdin", "-hide_banner", "-loglevel", "error", "-f", "x11grab", "-framerate", "15",
+			"-video_size", desktopGeometry, "-draw_mouse", "1", "-i", display + ".0", "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1",
+		}, []string{
+			"-threads", threads, "-filter_threads", threads,
+			"-hide_banner", "-loglevel", "error", "-y", "-framerate", "15", "-f", "rawvideo", "-pix_fmt", "yuv420p",
+			"-video_size", desktopGeometry, "-i", "pipe:0", "-an", "-vcodec", "libvpx", "-deadline", "realtime",
+			"-cpu-used", "8", "-lag-in-frames", "0", "-crf", "30", "-b:v", "1200k", "-pix_fmt", "yuv420p", "-f", "webm", "-threads", threads, browserRecordingPath,
+		}
+}
+
+func (r *desktopX11Recorder) Start(ctx context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.grabber != nil {
+		return nil
+	}
+	grabArgs, encodeArgs := desktopX11CaptureArgs(r.display, runtime.NumCPU())
+	encodeArgs[len(encodeArgs)-1] = r.output
+	grab := exec.CommandContext(ctx, "/usr/bin/ffmpeg", grabArgs...)
+	if err := prepareDesktopProcess(grab); err != nil {
+		return err
+	}
+	encode := exec.CommandContext(ctx, "/usr/bin/ffmpeg", encodeArgs...)
+	if err := prepareDesktopProcess(encode); err != nil {
+		return err
+	}
+	grab.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "DISPLAY=" + r.display}
+	encode.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp"}
+	grabR, grabW, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	encR, encW, err := os.Pipe()
+	if err != nil {
+		_ = errors.Join(grabR.Close(), grabW.Close())
+		return err
+	}
+	grabStderr, encodeStderr := procutil.NewBoundedBuffer(4<<10), procutil.NewBoundedBuffer(4<<10)
+	grab.Stdout, grab.Stderr, grab.WaitDelay = grabW, grabStderr, 3*time.Second
+	encode.Stdin, encode.Stdout, encode.Stderr, encode.WaitDelay = encR, io.Discard, encodeStderr, 3*time.Second
+	if err := encode.Start(); err != nil {
+		_ = errors.Join(grabR.Close(), grabW.Close(), encR.Close(), encW.Close())
+		return err
+	}
+	_ = encR.Close()
+	if err := grab.Start(); err != nil {
+		_ = errors.Join(grabR.Close(), grabW.Close(), encW.Close())
+		procutil.StopAssignedProcess(encode)
+		_ = encode.Wait()
+		return err
+	}
+	_ = grabW.Close()
+	r.position.Store(0)
+	r.grabber, r.encoder, r.done = grab, encode, make(chan error, 1)
+	compactDone := make(chan error, 1)
+	go func() {
+		defer func() { _ = grabR.Close(); _ = encW.Close() }()
+		compactErr := compactRawRecording(grabR, encW, recordingFrameBytes, r.position.Store)
+		if compactErr != nil && encode.Process != nil {
+			_ = encode.Process.Kill()
+		}
+		compactDone <- compactErr
+	}()
+	go func() {
+		compactErr := <-compactDone
+		_ = grab.Wait()
+		encodeErr := encode.Wait()
+		if encodeErr == nil {
+			encodeErr = compactErr
+		}
+		if encodeErr != nil {
+			var parts []string
+			for _, p := range [2][2]string{{"grab", string(grabStderr.Bytes())}, {"encode", string(encodeStderr.Bytes())}} {
+				if t := strings.TrimSpace(p[1]); t != "" {
+					parts = append(parts, p[0]+": "+t)
+				}
+			}
+			if len(parts) > 0 {
+				encodeErr = fmt.Errorf("%w (%s)", encodeErr, strings.Join(parts, "; "))
+			}
+		}
+		r.done <- encodeErr
+	}()
+	return nil
+}
+
+func forceStopRecorder(grab, encode *exec.Cmd, done <-chan error, timeout time.Duration) (error, bool) {
+	for _, cmd := range []*exec.Cmd{grab, encode} {
+		if cmd != nil && cmd.Process != nil {
+			procutil.StopAssignedProcess(cmd)
+			_ = cmd.Process.Kill()
+		}
+	}
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	select {
+	case err := <-done:
+		return err, true
+	case <-t.C:
+		return nil, false
+	}
+}
+
+func (r *desktopX11Recorder) Stop(ctx context.Context) error {
+	r.mu.Lock()
+	grab, encode, done := r.grabber, r.encoder, r.done
+	r.grabber, r.encoder, r.done = nil, nil, nil
+	r.mu.Unlock()
+	if grab == nil {
+		return nil
+	}
+	wait := func(d time.Duration) (bool, error) {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case err := <-done:
+			return true, err
+		case <-ctx.Done():
+			if err, ok := forceStopRecorder(grab, encode, done, 3*time.Second); ok && err != nil && ctx.Err() == nil {
+				return true, err
+			}
+			return true, ctx.Err()
+		case <-t.C:
+			return false, nil
+		}
+	}
+	if grab.Process != nil {
+		_ = grab.Process.Signal(syscall.SIGINT)
+	}
+	if finished, err := wait(2 * time.Second); finished {
+		return err
+	}
+	if grab.Process != nil {
+		procutil.TerminateAssignedProcess(grab)
+		_ = grab.Process.Signal(syscall.SIGTERM)
+	}
+	if finished, err := wait(18 * time.Second); finished {
+		return err
+	}
+	if err, ok := forceStopRecorder(grab, encode, done, 4*time.Second); !ok {
+		return errors.New("recording encoder did not exit after kill")
+	} else if err != nil {
+		return fmt.Errorf("recording stop timed out: %w", err)
+	}
+	return errors.New("recording stop timed out")
+}
+
+func createDisposableSandboxDir() (string, error) {
+	dir, err := os.MkdirTemp("", "kabiro-qa-sandbox-")
+	if err != nil || os.Chmod(dir, 0700) != nil || (os.Geteuid() == 0 && os.Chown(dir, 1000, 1000) != nil) {
+		if dir != "" {
+			_ = os.RemoveAll(dir)
+		}
+		return "", errors.New("disposable sandbox directory setup failed")
+	}
+	return dir, nil
+}
+
+func runDisposableShellInDir(ctx context.Context, sandboxDir string, raw json.RawMessage) (string, error) {
+	var args struct {
+		Command, Cwd string
+		TimeoutMs    int
+	}
+	if json.Unmarshal(raw, &args) != nil || strings.TrimSpace(args.Command) == "" {
+		return "", errors.New("invalid desktop_shell arguments")
+	}
+	timeout := 30 * time.Second
+	if args.TimeoutMs >= 1000 && args.TimeoutMs <= 120000 {
+		timeout = time.Duration(args.TimeoutMs) * time.Millisecond
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if sandboxDir == "" {
+		var err error
+		if sandboxDir, err = createDisposableSandboxDir(); err != nil {
+			return "", err
+		}
+		defer os.RemoveAll(sandboxDir)
+	} else if info, err := os.Lstat(sandboxDir); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("disposable sandbox directory is invalid")
+	}
+	cmd := exec.CommandContext(runCtx, "/bin/sh", "-c", args.Command)
+	if err := prepareDesktopProcess(cmd); err != nil {
+		return "", err
+	}
+	cmd.Cancel = func() error { procutil.StopAssignedProcess(cmd); return nil }
+	cmd.WaitDelay, cmd.Dir = 2*time.Second, sandboxDir
+	cmd.Env = []string{
+		"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + sandboxDir, "TMPDIR=" + sandboxDir,
+		"HTTP_PROXY=http://127.0.0.1:3128", "NO_PROXY=127.0.0.1,localhost", "CI=1",
+	}
+	out := procutil.NewBoundedBuffer(desktopShellMaxBytes)
+	cmd.Stdout, cmd.Stderr = out, out
+	runErr := cmd.Run()
+	output := out.Bytes()
+	if out.Truncated() {
+		output = append(output, []byte("\n[output truncated]\n")...)
+	}
+	exitCode := 0
+	var exitErr *exec.ExitError
+	if errors.As(runErr, &exitErr) {
+		exitCode = exitErr.ExitCode()
+	} else if runErr != nil {
+		exitCode = 1
+	}
+	payload, _ := json.Marshal(map[string]any{"exitCode": exitCode, "output": string(output)})
+	return string(payload), nil
 }
 
 type browserRecordingFinalization struct {
@@ -49,30 +334,23 @@ type browserRecordingFinalization struct {
 
 type browserRecordingCommand func(context.Context, string, ...string) ([]byte, error)
 
-func readBrowserRecordingPosition(dir string) *int64 {
-	file, err := os.Open(filepath.Join(dir, browserRecordingPosFile))
-	if err != nil {
-		return nil
+func (worker *nativeBrowserWorker) recordingDirectory() string {
+	if worker.recordingDir != "" {
+		return worker.recordingDir
 	}
-	defer file.Close()
-	var buf [32]byte
-	n, err := file.Read(buf[:])
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil
+	return "/tmp"
+}
+
+func statRecording(path string) (int64, error) {
+	if info, err := os.Stat(path); err == nil && info.Size() > 0 && info.Size() <= browserRecordingLimit {
+		return info.Size(), nil
 	}
-	value, err := strconv.ParseInt(strings.TrimSpace(string(buf[:n])), 10, 64)
-	if err != nil || value < 0 {
-		return nil
-	}
-	return &value
+	return 0, errors.New("recording file exceeds its bound or is unavailable")
 }
 
 func (worker *nativeBrowserWorker) recordBrowser(scope RuntimeRequest, action string) (string, error) {
-	if !sameBrowserScope(worker.scope, scope) {
-		return "", errors.New("recording browser is unavailable")
-	}
-	if err := worker.renewAuthority(scope, false); err != nil {
-		return "", err
+	if worker.ctx.Err() != nil {
+		return "", errors.New("recording browser authority ended")
 	}
 	if action == "browser-recording-finish" {
 		worker.stateMu.Lock()
@@ -96,14 +374,6 @@ func (worker *nativeBrowserWorker) recordBrowser(scope RuntimeRequest, action st
 	return worker.runRecordingOperation(scope, action)
 }
 
-func statRecording(path string) (int64, error) {
-	info, err := os.Stat(path)
-	if err != nil || info.Size() <= 0 || info.Size() > browserRecordingLimit {
-		return 0, errors.New("recording file exceeds its bound or is unavailable")
-	}
-	return info.Size(), nil
-}
-
 func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, action string) (string, error) {
 	worker.mu.Lock()
 	defer worker.mu.Unlock()
@@ -119,10 +389,10 @@ func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, a
 				return "", errors.New("virtual desktop recorder is unavailable")
 			}
 			recorder, err := worker.newRecorder("", recordingPath)
-			if err != nil {
-				return "", err
+			if err == nil {
+				err = recorder.Start(worker.ctx)
 			}
-			if err := recorder.Start(worker.ctx); err != nil {
+			if err != nil {
 				return "", err
 			}
 			worker.desktopRecorder, worker.recordingStarted = recorder, time.Now()
@@ -134,11 +404,11 @@ func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, a
 			return "", errors.New("recording was not started")
 		}
 		if worker.recordingEnded.IsZero() {
-			if worker.desktopRecorder == nil {
-				return "", errors.New("recording was not started")
+			if worker.desktopRecorder == nil || worker.desktopRecorder.Stop(worker.ctx) != nil {
+				return "", errors.New("recording stop failed")
 			}
-			if err := worker.desktopRecorder.Stop(worker.ctx); err != nil {
-				return "", err
+			if pos, ok := worker.desktopRecorder.PositionMS(); ok {
+				worker.recordingPosMS = &pos
 			}
 			worker.desktopRecorder, worker.recordingEnded = nil, time.Now()
 		}
@@ -167,27 +437,30 @@ func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, a
 			seconds > worker.recordingEnded.Sub(worker.recordingStarted).Seconds()*2+2 {
 			return "", errors.New("recording duration/index unavailable")
 		}
-		if pos := readBrowserRecordingPosition(dir); pos == nil || math.Abs(seconds*1000-float64(*pos)) > 250 {
+		if worker.recordingPosMS == nil || math.Abs(seconds*1000-float64(*worker.recordingPosMS)) > 250 {
 			return "", errors.New("recording presentation timeline unavailable")
 		}
 		data, _ := json.Marshal(map[string]any{"bytes": size, "durationMs": int64(seconds * 1000), "note": "Unchanged frames shortened."})
 		return string(data), nil
 	case "browser-recording-chunk":
-		var args struct {
-			Offset int64 `json:"offset"`
-		}
-		if json.Unmarshal(scope.Call.Arguments, &args) != nil || args.Offset < 0 ||
-			args.Offset%browserRecordingChunk != 0 || args.Offset >= worker.recordingBytes ||
-			worker.recordingEnded.IsZero() || worker.recordingBytes == 0 {
+		var args struct{ Offset, Length int64 }
+		if json.Unmarshal(scope.Call.Arguments, &args) != nil || args.Length < 0 || args.Length > browserRecordingMaxChunk ||
+			worker.recordingEnded.IsZero() || worker.recordingBytes == 0 || args.Offset < 0 || args.Offset >= worker.recordingBytes {
 			return "", errors.New("invalid recording chunk")
 		}
-		file, err := os.Open(indexedPath)
-		if err != nil {
-			return "", err
+		chunkSize := int64(browserRecordingChunk)
+		if args.Length > 0 {
+			chunkSize = args.Length
 		}
-		defer file.Close()
-		buf := make([]byte, browserRecordingChunk)
-		n, err := file.ReadAt(buf, args.Offset)
+		if worker.recordingFile == nil {
+			file, err := os.Open(indexedPath)
+			if err != nil {
+				return "", err
+			}
+			worker.recordingFile = file
+		}
+		buf := make([]byte, min(chunkSize, worker.recordingBytes-args.Offset))
+		n, err := worker.recordingFile.ReadAt(buf, args.Offset)
 		if err != nil && !errors.Is(err, io.EOF) {
 			return "", err
 		}

@@ -2,7 +2,6 @@ export { conversationTimeline, groupConversationActivities } from "./conversatio
 export {
   epicProposalProblem,
   type SpecProposalSnapshot,
-  splitInlineCode,
   technicalDesignProblem,
 } from "./conversation-proposal-diff";
 export {

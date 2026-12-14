@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   BOARD_STATUS_LABELS,
   type BoardStage,
@@ -18,9 +18,9 @@ import type { Epic } from "../projects/contracts";
 import type { EpicEdit } from "./epic-controls";
 
 const TICKET_CARD_BASE_CLASS =
-  "ticket-card glass-card m-0 mb-2 grid w-full gap-1.5 px-3 py-2.5 text-left text-ink transition-[translate,scale,color,border-color,background,box-shadow,opacity] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-card-hover hover:shadow-card-hover focus-within:border-line-accent focus-within:bg-card-hover focus-within:shadow-card-hover data-[dragging=true]:scale-[0.985] data-[dragging=true]:opacity-55 data-[needs-you=true]:border-[color-mix(in_srgb,var(--color-warning)_44%,var(--glass-border))] data-[needs-you=true]:[box-shadow:var(--shadow-card),0_0_0_1px_color-mix(in_srgb,var(--color-warning)_18%,transparent)] data-[needs-you=true]:hover:border-[color-mix(in_srgb,var(--color-warning)_56%,var(--line-accent))] data-[needs-you=true]:hover:[box-shadow:var(--shadow-card-hover),0_0_0_2px_color-mix(in_srgb,var(--color-warning)_22%,transparent)] data-[needs-you=true]:focus-within:border-[color-mix(in_srgb,var(--color-warning)_56%,var(--line-accent))] data-[needs-you=true]:focus-within:[box-shadow:var(--shadow-card-hover),0_0_0_2px_color-mix(in_srgb,var(--color-warning)_22%,transparent)] has-[.ticket-card-body:focus-visible]:border-focus has-[.ticket-card-body:focus-visible]:[box-shadow:0_0_0_2px_color-mix(in_srgb,var(--color-focus)_36%,transparent),0_6px_18px_rgb(20_26_22/14%)]";
+  "ticket-card glass-card m-0 mb-2 grid w-full gap-1.5 px-3 py-2.5 text-left text-ink transition-[translate,scale,color,border-color,background,box-shadow,opacity] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-[var(--material-board-card-hover)] hover:shadow-card-hover focus-within:border-line-accent focus-within:bg-[var(--material-board-card-hover)] focus-within:shadow-card-hover data-[dragging=true]:scale-[0.985] data-[dragging=true]:opacity-55 data-[needs-you=true]:border-[color-mix(in_srgb,var(--color-warning)_44%,var(--glass-border))] data-[needs-you=true]:[box-shadow:var(--shadow-card),0_0_0_1px_color-mix(in_srgb,var(--color-warning)_18%,transparent)] data-[needs-you=true]:hover:border-[color-mix(in_srgb,var(--color-warning)_56%,var(--line-accent))] data-[needs-you=true]:hover:[box-shadow:var(--shadow-card-hover),0_0_0_2px_color-mix(in_srgb,var(--color-warning)_22%,transparent)] data-[needs-you=true]:focus-within:border-[color-mix(in_srgb,var(--color-warning)_56%,var(--line-accent))] data-[needs-you=true]:focus-within:[box-shadow:var(--shadow-card-hover),0_0_0_2px_color-mix(in_srgb,var(--color-warning)_22%,transparent)] has-[.ticket-card-body:focus-visible]:border-focus has-[.ticket-card-body:focus-visible]:[box-shadow:0_0_0_2px_color-mix(in_srgb,var(--color-focus)_36%,transparent),0_6px_18px_rgb(20_26_22/14%)]";
 const TICKET_CARD_SELECTED_CLASS =
-  " selected border-line-accent bg-card-hover shadow-card-hover data-[needs-you=true]:border-[color-mix(in_srgb,var(--color-warning)_56%,var(--line-accent))] data-[needs-you=true]:[box-shadow:var(--shadow-card-hover),0_0_0_2px_color-mix(in_srgb,var(--color-warning)_22%,transparent)]";
+  " selected border-line-accent bg-[var(--material-board-card-hover)] shadow-card-hover data-[needs-you=true]:border-[color-mix(in_srgb,var(--color-warning)_56%,var(--line-accent))] data-[needs-you=true]:[box-shadow:var(--shadow-card-hover),0_0_0_2px_color-mix(in_srgb,var(--color-warning)_22%,transparent)]";
 const DEFAULT_HIDDEN_STATUSES = new Set(["Idea", "Requirements", "Implementation"]);
 const EDITABLE_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
 
@@ -44,6 +44,9 @@ export function TicketBoardCard(props: {
   onDragEndState: () => void;
   onCardContextMenu?: ((event: MouseEvent, ticket: Ticket) => void) | undefined;
 }) {
+  const status = createMemo(() => props.status(props.ticket));
+  const blockers = createMemo(() => props.blockers(props.ticket.id));
+
   return (
     <article
       class={`${TICKET_CARD_BASE_CLASS}${props.selected ? TICKET_CARD_SELECTED_CLASS : ""}`}
@@ -92,18 +95,18 @@ export function TicketBoardCard(props: {
         <strong class="text-md font-medium leading-[var(--leading-label)]">
           {props.ticket.title}
         </strong>
-        <Show when={props.showStatus || !DEFAULT_HIDDEN_STATUSES.has(props.status(props.ticket))}>
+        <Show when={props.showStatus || !DEFAULT_HIDDEN_STATUSES.has(status())}>
           <span class="font-mono text-xs font-normal text-ink-muted">
-            {formatLocalizedBoardStatus(props.status(props.ticket))}
+            {formatLocalizedBoardStatus(status())}
           </span>
         </Show>
       </button>
-      <Show when={props.blockers(props.ticket.id).length}>
+      <Show when={blockers().length}>
         <div class="ticket-card-blockers grid gap-1 border-t border-line-subtle pt-1.5 text-xs">
           <small class="font-mono text-xs font-normal text-ink-muted">
             {t("tickets.blockedBy")}
           </small>
-          <For each={props.blockers(props.ticket.id)}>
+          <For each={blockers()}>
             {(prerequisite) => (
               <button
                 type="button"
@@ -136,7 +139,7 @@ export function EpicFolderCard(props: {
       : String(props.tickets.length);
 
   return (
-    <article class="epic-stack relative m-0 mb-2 rounded-md border border-[color-mix(in_srgb,var(--line-subtle)_90%,rgb(255_255_255/40%))] bg-card [background-image:var(--glass-sheen)] [backdrop-filter:var(--backdrop-card)] [box-shadow:0_4px_16px_rgb(20_26_22/10%),0_var(--space-1)_0_calc(-1*var(--space-0-5))_var(--material-chrome),inset_0_1px_rgb(255_255_255/72%)] focus-within:border-line-accent focus-within:bg-card-hover focus-within:shadow-card-hover has-[.epic-stack-open:hover]:border-line-accent has-[.epic-stack-open:hover]:bg-window has-[.epic-stack-open:hover]:[box-shadow:0_8px_22px_rgb(25_32_27/9%),0_var(--space-1)_0_calc(-1*var(--space-0-5))_var(--material-chrome),inset_0_1px_rgb(255_255_255/74%)]">
+    <article class="epic-stack relative m-0 mb-2 rounded-md border border-[color-mix(in_srgb,var(--line-subtle)_90%,rgb(255_255_255/40%))] bg-[var(--material-board-card)] [background-image:var(--glass-sheen)] [box-shadow:0_4px_16px_rgb(20_26_22/10%),0_var(--space-1)_0_calc(-1*var(--space-0-5))_var(--material-chrome),inset_0_1px_rgb(255_255_255/72%)] focus-within:border-line-accent focus-within:bg-[var(--material-board-card-hover)] focus-within:shadow-card-hover has-[.epic-stack-open:hover]:border-line-accent has-[.epic-stack-open:hover]:bg-[var(--material-board-card-hover)] has-[.epic-stack-open:hover]:[box-shadow:0_8px_22px_rgb(25_32_27/9%),0_var(--space-1)_0_calc(-1*var(--space-0-5))_var(--material-chrome),inset_0_1px_rgb(255_255_255/74%)]">
       <button
         type="button"
         class="epic-stack-open flex w-full items-start justify-between gap-2 rounded-[inherit] border-0 bg-transparent px-3 py-2 text-left text-sm text-inherit focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus [&>span]:flex-1 [&>svg]:size-4 [&>svg]:flex-none"
@@ -404,16 +407,20 @@ export function EpicFolderDialog(props: {
               </Show>
               <div class="epic-folder-content epic-folder-grid mt-4 flex flex-wrap justify-center gap-3 [&>.epic-stack]:m-0 [&>.epic-stack]:min-w-0 [&>.epic-stack]:flex-[0_1_17rem] [&>.epic-stack]:content-start [&>.ticket-card]:m-0 [&>.ticket-card]:min-w-0 [&>.ticket-card]:flex-[0_1_17rem] [&>.ticket-card]:content-start [&_.epic-stack-open]:[overflow-wrap:anywhere] [&_.ticket-card-body]:[overflow-wrap:anywhere]">
                 <For each={props.epics.filter((c) => c.parentId === epic().id)} keyed={(c) => c.id}>
-                  {(child) => (
-                    <EpicFolderCard
-                      epic={child()}
-                      tickets={props.members.filter(
-                        (tk) => tk.epicId && epicFamilyIds(props.epics, child().id).has(tk.epicId),
-                      )}
-                      ticketsIncomplete={props.ticketsIncomplete}
-                      onOpen={props.onOpenEpic}
-                    />
-                  )}
+                  {(child) => {
+                    const childTickets = createMemo(() => {
+                      const ids = epicFamilyIds(props.epics, child().id);
+                      return props.members.filter((tk) => tk.epicId && ids.has(tk.epicId));
+                    });
+                    return (
+                      <EpicFolderCard
+                        epic={child()}
+                        tickets={childTickets()}
+                        ticketsIncomplete={props.ticketsIncomplete}
+                        onOpen={props.onOpenEpic}
+                      />
+                    );
+                  }}
                 </For>
                 <For
                   each={[...boardStages.map((s) => s.id), "history"].flatMap((stage) =>
@@ -527,23 +534,43 @@ export function indexNeedsYouByTicketID(
   return map;
 }
 
-export const emptyRootEpics = (epics: readonly Epic[], tickets: readonly Ticket[]): Epic[] =>
-  epics.filter((epic) => {
-    if (epic.parentId && epics.some((parent) => parent.id === epic.parentId)) return false;
-    const ids = epicFamilyIds(epics, epic.id);
-    return !tickets.some((tk) => tk.epicId && ids.has(tk.epicId));
-  });
+export function emptyRootEpics(epics: readonly Epic[], tickets: readonly Ticket[]): Epic[] {
+  const parentById = new Map<string, string | null>();
+  for (const epic of epics) parentById.set(epic.id, epic.parentId);
+  const nonEmpty = new Set<string>();
+  for (const ticket of tickets) {
+    let current = ticket.epicId;
+    while (current && !nonEmpty.has(current) && parentById.has(current)) {
+      nonEmpty.add(current);
+      current = parentById.get(current) ?? null;
+    }
+  }
+  return epics.filter(
+    (epic) => !(epic.parentId && parentById.has(epic.parentId)) && !nonEmpty.has(epic.id),
+  );
+}
 
-export function sortStageTickets(
+export function groupStageTickets(
   tickets: readonly Ticket[],
-  stageId: BoardStage,
   stageOf: (ticket: Ticket) => BoardStage | "history",
   attention: ReadonlyMap<string, InboxItem>,
-): Ticket[] {
-  const stageTickets = tickets.filter((tk) => stageOf(tk) === stageId);
-  return attention.size === 0
-    ? stageTickets
-    : [...stageTickets].sort((a, b) => Number(attention.has(b.id)) - Number(attention.has(a.id)));
+): Record<BoardStage, Ticket[]> {
+  const buckets: Record<BoardStage, Ticket[]> = {
+    ideas: [],
+    requirements: [],
+    implementation: [],
+    review: [],
+  };
+  for (const tk of tickets) {
+    const stage = stageOf(tk);
+    if (stage !== "history") buckets[stage].push(tk);
+  }
+  if (attention.size > 0) {
+    for (const stage of boardStages) {
+      buckets[stage.id].sort((a, b) => Number(attention.has(b.id)) - Number(attention.has(a.id)));
+    }
+  }
+  return buckets;
 }
 
 export function createStageImpactTracker(options: {
@@ -585,12 +612,21 @@ export function createStageImpactTracker(options: {
   }
 
   createChangeEffect(
-    () =>
-      ({
-        entries: options.tickets().map((tk) => [tk.id, options.stage(tk)] as const),
-        incomplete: options.incomplete(),
-      }) as const,
-    ({ entries, incomplete }) => {
+    () => {
+      const incomplete = options.incomplete() ? "1" : "0";
+      const parts = options.tickets().map((tk) => `${tk.id}\0${options.stage(tk)}`);
+      return `${incomplete}\n${parts.join("\n")}`;
+    },
+    (signature) => {
+      const nl = signature.indexOf("\n");
+      const incomplete = signature.slice(0, nl) === "1";
+      const rest = signature.slice(nl + 1);
+      const entries: Array<readonly [string, BoardStage | "history"]> = rest
+        ? rest.split("\n").map((line) => {
+            const sep = line.indexOf("\0");
+            return [line.slice(0, sep), line.slice(sep + 1) as BoardStage | "history"] as const;
+          })
+        : [];
       if (!hydrated) {
         if (entries.length === 0 && incomplete) return;
         seed(entries);

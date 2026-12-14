@@ -2,17 +2,9 @@ import { APIError, type DBTransactionAdapter } from "better-auth";
 import { eq, sql as expression } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { notifyUserInboxInvalidation } from "#db/invalidation";
-import {
-  type AccountAccessRevocationRecord,
-  type AccountExternalIdentityRecord,
-  accountAccess,
-  authSession,
-  installationSetting,
-} from "#db/schema";
+import { type AccountExternalIdentityRecord, accountAccess, authSession } from "#db/schema";
 
 export type AuthDatabase = ReturnType<typeof createDatabase>;
-
-const IDENTITY_CANDIDATES_KEY = "identity_configuration_candidates";
 
 export type ExternalIdentityRecord = {
   id: string;
@@ -117,47 +109,25 @@ export function createExternalIdentityStore(db: AuthDatabase["db"]): ExternalIde
   return { findExternalIdentity, createExternalIdentity };
 }
 
-export async function recordIdentitySetupTest(
-  db: AuthDatabase["db"],
-  setupCommandID: string,
-  userId: string,
-): Promise<void> {
-  await db.transaction(async (tx) => {
-    const [row] = await tx
-      .select({ payload: installationSetting.payload })
-      .from(installationSetting)
-      .where(eq(installationSetting.key, IDENTITY_CANDIDATES_KEY))
-      .for("no key update");
-    const candidates = Array.isArray(row?.payload?.["candidates"])
-      ? (row.payload["candidates"] as Array<Record<string, unknown>>)
-      : [];
-    const index = candidates.findIndex(
-      (item) => item["id"] === setupCommandID && item["state"] === "saved",
-    );
-    if (index === -1) throw new APIError("CONFLICT", { message: "Sign-in setup changed" });
-    const testedAt = new Date().toISOString();
-    const updatedCandidates = candidates.map((item, i) =>
-      i === index ? { ...item, tested: true, testedAt, testedUserId: userId } : item,
-    );
-    await tx
-      .update(installationSetting)
-      .set({
-        payload: { ...row?.payload, candidates: updatedCandidates },
-        updatedAt: expression`now()`,
-      })
-      .where(eq(installationSetting.key, IDENTITY_CANDIDATES_KEY));
-  });
-}
+type DirectoryAccessOps = {
+  find(): Promise<{ disabledAt: Date | null; directoryDisabledAt: Date | null } | null>;
+  updateDirectoryDisabled(directoryDisabledAt: Date | null, updatedAt: Date): Promise<void>;
+  deleteSessions(): Promise<void>;
+  notify(): Promise<void>;
+};
 
-const nextRevocation = (
-  prev: AccountAccessRevocationRecord | null | undefined,
-  now: Date,
-): AccountAccessRevocationRecord => ({
-  state: "pending",
-  version: (prev?.version ?? 0) + 1,
-  processedVersion: prev?.processedVersion ?? 0,
-  updatedAt: now.toISOString(),
-});
+async function applyDirectoryAccess(active: boolean, ops: DirectoryAccessOps): Promise<void> {
+  const current = await ops.find();
+  if (!current) return;
+  if (!active || current.directoryDisabledAt !== null) {
+    const now = new Date();
+    await ops.updateDirectoryDisabled(active ? null : now, now);
+    if (!active || current.disabledAt !== null) await ops.deleteSessions();
+    await ops.notify();
+  } else if (current.disabledAt !== null) {
+    await ops.deleteSessions();
+  }
+}
 
 export async function reconcileDirectoryAccess(
   db: AuthDatabase["db"],
@@ -166,65 +136,55 @@ export async function reconcileDirectoryAccess(
   txAdapter?: DBTransactionAdapter,
 ): Promise<void> {
   if (txAdapter) {
-    const current = await txAdapter.findOne<{
-      userId: string;
-      disabledAt: Date | null;
-      directoryDisabledAt: Date | null;
-      revocation?: AccountAccessRevocationRecord | null;
-    }>({
-      model: "accountAccess",
-      where: [{ field: "userId", value: userId }],
-    });
-    if (!current) return;
-    if (!active || current.directoryDisabledAt !== null) {
-      const now = new Date();
-      await txAdapter.update({
-        model: "accountAccess",
-        where: [{ field: "userId", value: userId }],
-        update: {
-          directoryDisabledAt: active ? null : now,
-          updatedAt: now,
-          revocation: nextRevocation(current.revocation, now),
-        },
-      });
-      if (!active || current.disabledAt !== null)
+    await applyDirectoryAccess(active, {
+      find: () =>
+        txAdapter.findOne<{ disabledAt: Date | null; directoryDisabledAt: Date | null }>({
+          model: "accountAccess",
+          where: [{ field: "userId", value: userId }],
+        }),
+      updateDirectoryDisabled: async (directoryDisabledAt, updatedAt) => {
+        await txAdapter.update({
+          model: "accountAccess",
+          where: [{ field: "userId", value: userId }],
+          update: { directoryDisabledAt, updatedAt },
+        });
+      },
+      deleteSessions: async () => {
         await txAdapter.deleteMany({
           model: "session",
           where: [{ field: "userId", value: userId }],
         });
-      await notifyUserInboxInvalidation(db, userId, { includeAuth: true, includeShared: true });
-    } else if (current.disabledAt !== null) {
-      await txAdapter.deleteMany({ model: "session", where: [{ field: "userId", value: userId }] });
-    }
+      },
+      notify: () =>
+        notifyUserInboxInvalidation(db, userId, { includeAuth: true, includeShared: true }),
+    });
     return;
   }
 
   await db.transaction(async (tx) => {
-    const [current] = await tx
-      .select({
-        disabledAt: accountAccess.disabledAt,
-        directoryDisabledAt: accountAccess.directoryDisabledAt,
-        revocation: accountAccess.revocation,
-      })
-      .from(accountAccess)
-      .where(eq(accountAccess.userId, userId))
-      .for("no key update");
-    if (!current) return;
-    if (!active || current.directoryDisabledAt !== null) {
-      const now = new Date();
-      await tx
-        .update(accountAccess)
-        .set({
-          directoryDisabledAt: active ? null : now,
-          updatedAt: now,
-          revocation: nextRevocation(current.revocation, now),
-        })
-        .where(eq(accountAccess.userId, userId));
-      if (!active || current.disabledAt !== null)
+    await applyDirectoryAccess(active, {
+      find: async () =>
+        (
+          await tx
+            .select({
+              disabledAt: accountAccess.disabledAt,
+              directoryDisabledAt: accountAccess.directoryDisabledAt,
+            })
+            .from(accountAccess)
+            .where(eq(accountAccess.userId, userId))
+            .for("no key update")
+        )[0] ?? null,
+      updateDirectoryDisabled: async (directoryDisabledAt, updatedAt) => {
+        await tx
+          .update(accountAccess)
+          .set({ directoryDisabledAt, updatedAt })
+          .where(eq(accountAccess.userId, userId));
+      },
+      deleteSessions: async () => {
         await tx.delete(authSession).where(eq(authSession.userId, userId));
-      await notifyUserInboxInvalidation(tx, userId, { includeAuth: true, includeShared: true });
-    } else if (current.disabledAt !== null) {
-      await tx.delete(authSession).where(eq(authSession.userId, userId));
-    }
+      },
+      notify: () =>
+        notifyUserInboxInvalidation(tx, userId, { includeAuth: true, includeShared: true }),
+    });
   });
 }

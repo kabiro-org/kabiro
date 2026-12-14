@@ -2,7 +2,6 @@ package connector
 
 import (
 	"context"
-	"encoding/base64"
 	"net/http"
 	"strings"
 	"sync"
@@ -104,6 +103,7 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message protocol
 			runtime.sendError(message.StreamID, "terminal is unavailable")
 			return
 		}
+		mgrs.terminals.SetBinarySender(runtime.sendBinary)
 		mgrs.terminals.Attach(message)
 		return
 	}
@@ -112,6 +112,7 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message protocol
 			runtime.sendError(message.StreamID, "SSH is only available in development Workspaces")
 			return
 		}
+		mgrs.ssh.SetBinarySender(runtime.sendBinary)
 		mgrs.ssh.Attach(message)
 		return
 	}
@@ -192,12 +193,13 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message protocol
 		if len(data) > protocol.MaxMessageBytes {
 			break
 		}
-		if err := runtime.send(protocol.Message{
-			Type:        "websocket-message",
-			StreamID:    message.StreamID,
-			MessageType: messageType,
-			Data:        base64.StdEncoding.EncodeToString(data),
-		}); err != nil {
+		flags := protocol.BinaryFlagWSText
+		if messageType == websocket.BinaryMessage {
+			flags = protocol.BinaryFlagWSBinary
+		} else if messageType != websocket.TextMessage {
+			break
+		}
+		if err := runtime.sendBinary(protocol.BinaryOpWebSocketMessage, flags, message.StreamID, data); err != nil {
 			break
 		}
 	}
@@ -207,8 +209,29 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message protocol
 }
 
 func (runtime *childRuntime) writeWebSocket(message protocol.Message) {
+	runtime.streamLock.Lock()
+	stream := runtime.streams[message.StreamID]
+	runtime.streamLock.Unlock()
+	if stream != nil {
+		data, err := message.PayloadBytes()
+		if err != nil || len(data) > protocol.MaxMessageBytes || (message.MessageType != websocket.TextMessage && message.MessageType != websocket.BinaryMessage) {
+			runtime.sendError(message.StreamID, "invalid WebSocket message")
+			return
+		}
+		if !stream.enqueue(wsFrame{messageType: message.MessageType, data: data}) {
+			runtime.closeWebSocketStream(message.StreamID, stream)
+		}
+		return
+	}
+	if message.RawData != nil {
+		if len(message.RawData) > protocol.MaxMessageBytes || (message.MessageType != websocket.TextMessage && message.MessageType != websocket.BinaryMessage) {
+			runtime.sendError(message.StreamID, "invalid WebSocket message")
+			return
+		}
+	}
 	_, _, mgrs := runtime.snapshot()
 	if mgrs.languages != nil {
+		mgrs.languages.SetBinarySender(runtime.sendBinary)
 		if language, err := mgrs.languages.Write(message); language {
 			if err != nil {
 				runtime.sendError(message.StreamID, err.Error())
@@ -234,21 +257,12 @@ func (runtime *childRuntime) writeWebSocket(message protocol.Message) {
 			return
 		}
 	}
-	data, err := base64.StdEncoding.DecodeString(message.Data)
+	data, err := message.PayloadBytes()
 	if err != nil || len(data) > protocol.MaxMessageBytes || (message.MessageType != websocket.TextMessage && message.MessageType != websocket.BinaryMessage) {
 		runtime.sendError(message.StreamID, "invalid WebSocket message")
 		return
 	}
-	runtime.streamLock.Lock()
-	stream := runtime.streams[message.StreamID]
-	runtime.streamLock.Unlock()
-	if stream == nil {
-		runtime.sendError(message.StreamID, "unknown stream")
-		return
-	}
-	if !stream.enqueue(wsFrame{messageType: message.MessageType, data: data}) {
-		runtime.closeWebSocketStream(message.StreamID, stream)
-	}
+	runtime.sendError(message.StreamID, "unknown stream")
 }
 
 func (runtime *childRuntime) closeWebSocketStream(streamID string, stream *wsStream) {

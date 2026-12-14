@@ -11,8 +11,6 @@ import {
   nonEmpty,
   nullOnNotFound,
   posInt,
-  readAfterWrite,
-  recoverIdempotentCreate,
   repositoryPath,
   segment,
   sha,
@@ -70,8 +68,7 @@ export function createForgePullRequests(
     pullRequestNumber: number,
     expectedHeadSha: string,
   ) {
-    // Forgejo answers 405 while it still computes whether the pull request can merge. That
-    // check ends within seconds, so ask again with progressive backoff before treating it as a refusal.
+    // Forgejo answers 405 while it still computes whether the pull request can merge.
     for (let attempt = 0, waitedMs = 0; ; attempt += 1) {
       try {
         await transport.response(`${repositoryPath(repository)}/pulls/${pullRequestNumber}/merge`, {
@@ -110,20 +107,11 @@ export function createForgePullRequests(
     try {
       await postFastForwardMerge(repository, pullRequestNumber, expectedHeadSha);
     } catch (error) {
-      const observed = await readAfterWrite(
-        error,
-        () => branches.getBranch(repository, defaultBranch),
-        "Pull request merge outcome is unknown",
-      );
-      if (observed?.headSha === expectedHeadSha) return observed;
       if (isAmbiguousError(error))
         throw new ForgeAmbiguousWriteError("Pull request merge outcome is unknown");
       throw error;
     }
-    const observed = await branches.getBranch(repository, defaultBranch);
-    if (observed?.headSha !== expectedHeadSha)
-      throw new ForgeConflictError("Default branch did not advance to the approved commit");
-    return observed;
+    return { name: defaultBranch, headSha: expectedHeadSha };
   }
 
   return {
@@ -138,16 +126,12 @@ export function createForgePullRequests(
     }) {
       const existing = await getPullRequest(input.repository, input.baseBranch, input.headBranch);
       if (existing) {
-        if (
-          existing.baseBranch !== input.baseBranch ||
-          existing.headBranch !== input.headBranch ||
-          existing.headSha !== input.expectedHeadSha
-        )
+        if (existing.headSha !== input.expectedHeadSha)
           throw new ForgeConflictError("Existing pull request does not match the Change commit");
         return existing;
       }
       try {
-        const created = parsePullRequest(
+        return parsePullRequest(
           await transport.jsonBody(`${repositoryPath(input.repository)}/pulls`, "POST", {
             base: input.baseBranch,
             head: input.headBranch,
@@ -155,16 +139,20 @@ export function createForgePullRequests(
             body: input.body,
           }),
         );
-        if (created.headSha !== input.expectedHeadSha)
-          throw new ForgeConflictError("Pull request was created for an unexpected commit");
-        return created;
       } catch (error) {
-        return recoverIdempotentCreate(error, {
-          read: () => getPullRequest(input.repository, input.baseBranch, input.headBranch),
-          matches: (recovered) => recovered.headSha === input.expectedHeadSha,
-          unknownMessage: "Pull request creation outcome is unknown",
-          conflictMessage: () => "Recovered pull request has an unexpected head commit",
-        });
+        if (error instanceof ForgeHttpError && (error.status === 409 || error.status === 422)) {
+          const recovered = await getPullRequest(
+            input.repository,
+            input.baseBranch,
+            input.headBranch,
+          );
+          if (recovered?.headSha === input.expectedHeadSha) return recovered;
+          if (recovered)
+            throw new ForgeConflictError("Recovered pull request has an unexpected head commit");
+        }
+        if (isAmbiguousError(error))
+          throw new ForgeAmbiguousWriteError("Pull request creation outcome is unknown");
+        throw error;
       }
     },
     async mergeInitialSetupWorkflow(
@@ -188,26 +176,21 @@ export function createForgePullRequests(
           "Initial setup cannot replace an existing Verification workflow",
         );
       const endpoint = branchProtectionPath(repository, defaultBranch);
-      const protection = z.object({
-        rule_name: z.literal(defaultBranch),
-        enable_push: z.literal(false),
-        protected_file_patterns: z.string(),
-      });
-      const before = await transport.parse(endpoint, protection);
+      const before = await transport.parse(
+        endpoint,
+        z.looseObject({ enable_push: z.boolean(), protected_file_patterns: z.string().optional() }),
+      );
+      if (before.enable_push)
+        throw new ForgeConflictError("Main branch protection permits direct pushes");
       const patterns = splitProtectedPatterns(before.protected_file_patterns)
         .filter((pattern) => pattern !== VERIFICATION_WORKFLOW_PATH)
         .join(";");
-      let merged: Awaited<ReturnType<typeof mergeFastForward>> | undefined;
+      if (patterns !== (before.protected_file_patterns ?? "")) {
+        await transport.jsonBody(endpoint, "PATCH", { protected_file_patterns: patterns });
+      }
+      let merged: BranchState | undefined;
       let primaryError: unknown;
       try {
-        // The workflow is proven absent at the exact confirmed source commit.
-        // Keep push/merge authority and every other protected path unchanged.
-        if (patterns !== before.protected_file_patterns) {
-          await transport.jsonBody(endpoint, "PATCH", { protected_file_patterns: patterns });
-          const observed = await transport.parse(endpoint, protection);
-          if (observed.protected_file_patterns !== patterns)
-            throw new ForgeConflictError("Initial setup protection change is unconfirmed");
-        }
         merged = await mergeFastForward(
           repository,
           pullRequestNumber,
@@ -224,8 +207,7 @@ export function createForgePullRequests(
         if (primaryError === undefined) throw restoreCause;
       }
       if (primaryError !== undefined) throw primaryError;
-      if (merged === undefined) throw new ForgeConflictError("Initial setup merge is unconfirmed");
-      return merged;
+      return merged as BranchState;
     },
     mergeFastForward,
   };

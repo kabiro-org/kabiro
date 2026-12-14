@@ -9,13 +9,14 @@ import {
   workspaceCommandRead,
 } from "#domain/workspace";
 import { CommandError } from "../../shared/command-error";
-import type { createRuntimeController, RuntimeHub } from "../runtime/api";
-import {
-  authorizeWorkspace,
-  createWorkspaceComputeAccess,
-  pruneMap,
-  sendChildJSON,
-} from "./compute-access";
+import type { RuntimeHub } from "../runtime/api";
+import { createWorkspaceChildSession, pruneMap, type WorkspaceRuntime } from "./compute-access";
+
+const MAX_ACTIVE_COMMANDS = 500;
+const SEND_MESSAGES = {
+  unconfirmed: "Native command outcome is unconfirmed",
+  invalid: "Native command returned an invalid response",
+};
 
 const nativeView = z.object({
   id: z.uuid(),
@@ -60,17 +61,10 @@ type CommandRecord = {
   summary: string | null;
 };
 
-const MAX_ACTIVE_COMMANDS = 500;
-const isTerminal = (s: string) =>
-  s === "exited" || s === "cancelled" || s === "failed" || s === "interrupted";
+const TERMINAL_STATES = new Set(["exited", "cancelled", "failed", "interrupted"]);
+const PTY_ACTIONS = { start: "pty-open", read: "pty-read", cancel: "pty-close" } as const;
 const actionFor = (kind: CommandKind, op: "start" | "read" | "cancel") =>
-  kind === "terminal"
-    ? op === "start"
-      ? "pty-open"
-      : op === "read"
-        ? "pty-read"
-        : "pty-close"
-    : `command-${op}`;
+  kind === "terminal" ? PTY_ACTIONS[op] : `command-${op}`;
 
 const outcomeOf = (v: NativeView) => ({
   pid: v.pid ?? null,
@@ -90,14 +84,10 @@ const view = ({ id, createdAt: _, ...rest }: CommandRecord) => ({ commandID: id,
 export function createWorkspaceCommands(
   database: ReturnType<typeof createDatabase>,
   hub: RuntimeHub,
-  runtime: Pick<
-    ReturnType<typeof createRuntimeController>,
-    "start" | "startPersisted" | "resumeForSource" | "get"
-  >,
+  runtime: WorkspaceRuntime,
 ) {
   const activeCommands = new Map<string, CommandRecord>();
-  let closing = false;
-  const ready = createWorkspaceComputeAccess(database, hub, runtime, () => closing);
+  const session = createWorkspaceChildSession(database, hub, runtime);
 
   function getRecord(id: string, expectedKind?: CommandKind) {
     const r = activeCommands.get(id);
@@ -112,7 +102,7 @@ export function createWorkspaceCommands(
 
   function observe(attemptID: string, value: NativeView) {
     const r = activeCommands.get(value.id);
-    if (!r || r.attemptID !== attemptID || isTerminal(r.state)) return;
+    if (!r || r.attemptID !== attemptID || TERMINAL_STATES.has(r.state)) return;
     r.state = value.state;
     Object.assign(r, outcomeOf(value));
   }
@@ -127,11 +117,14 @@ export function createWorkspaceCommands(
   });
 
   async function sendToHub(record: CommandRecord, action: string, data: unknown, write: boolean) {
-    if (write && closing) throw new CommandError("unavailable", "Kabiro is stopping");
-    const result = await sendChildJSON(hub, record.attemptID, action, data, nativeView, {
-      unconfirmed: "Native command outcome is unconfirmed",
-      invalid: "Native command returned an invalid response",
-    });
+    const result = await session.send(
+      record.attemptID,
+      action,
+      data,
+      nativeView,
+      SEND_MESSAGES,
+      write,
+    );
     observe(record.attemptID, result);
     return result;
   }
@@ -141,7 +134,7 @@ export function createWorkspaceCommands(
       z.uuid().parse(workspaceID);
       z.number().int().nonnegative().max(100000).parse(offset);
       z.number().int().positive().max(100).parse(limit);
-      await authorizeWorkspace(database, userID, workspaceID, false);
+      await session.authorize(userID, workspaceID, false);
       const matching = [...activeCommands.values()]
         .filter((r) => r.workspaceID === workspaceID)
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
@@ -168,9 +161,9 @@ export function createWorkspaceCommands(
     },
 
     async start(userID: string, value: WorkspaceCommandInput, kind: CommandKind = "shell") {
-      if (closing) throw new CommandError("unavailable", "Kabiro is stopping");
+      if (session.isClosing()) throw new CommandError("unavailable", "Kabiro is stopping");
       const input = workspaceCommandInput.parse(value);
-      const attemptID = await ready(input.workspaceID, userID, true);
+      const attemptID = await session.ready(input.workspaceID, userID, true);
       if (activeCommands.has(input.requestID))
         throw new CommandError("conflict", "Command request ID is already in use");
       const record: CommandRecord = {
@@ -188,7 +181,7 @@ export function createWorkspaceCommands(
         summary: null,
       };
       activeCommands.set(record.id, record);
-      pruneMap(activeCommands, MAX_ACTIVE_COMMANDS, (r) => isTerminal(r.state));
+      pruneMap(activeCommands, MAX_ACTIVE_COMMANDS, (r) => TERMINAL_STATES.has(r.state));
       try {
         await sendToHub(
           record,
@@ -211,9 +204,9 @@ export function createWorkspaceCommands(
 
     async status(userID: string, commandID: string) {
       const record = getRecord(z.uuid().parse(commandID));
-      await authorizeWorkspace(database, userID, record.workspaceID, false);
+      await session.authorize(userID, record.workspaceID, false);
       let observed = false;
-      if (!isTerminal(record.state) && hub.connected(record.attemptID)) {
+      if (!TERMINAL_STATES.has(record.state) && hub.connected(record.attemptID)) {
         try {
           await sendToHub(record, actionFor(record.kind, "read"), { id: record.id }, false);
           observed = true;
@@ -221,9 +214,11 @@ export function createWorkspaceCommands(
           if (cause instanceof CommandError && ["forbidden", "not-found"].includes(cause.code))
             throw cause;
         }
-      } else if (!isTerminal(record.state)) {
-        if ((await runtime.get(record.attemptID))?.state === "stopped")
-          record.state = "interrupted";
+      } else if (
+        !TERMINAL_STATES.has(record.state) &&
+        (await runtime.get(record.attemptID))?.state === "stopped"
+      ) {
+        record.state = "interrupted";
       }
       return { ...view(record), observation: observed ? "current" : "retained" };
     },
@@ -231,11 +226,11 @@ export function createWorkspaceCommands(
     async read(userID: string, value: WorkspaceCommandRead, expectedKind?: CommandKind) {
       const input = workspaceCommandRead.parse(value);
       const record = getRecord(input.commandID, expectedKind);
-      await authorizeWorkspace(database, userID, record.workspaceID, false);
+      await session.authorize(userID, record.workspaceID, false);
       if (!hub.connected(record.attemptID)) {
         const attempt = await runtime.get(record.attemptID);
-        if (attempt && ["paused", "resuming", "starting"].includes(attempt.state))
-          await ready(record.workspaceID, userID, false, record.attemptID);
+        if (attempt && ["paused", "starting"].includes(attempt.state))
+          await session.ready(record.workspaceID, userID, false, record.attemptID);
       }
       if (!hub.connected(record.attemptID))
         return { ...view(record), stdout: "", stderr: "", outputAvailable: false };
@@ -260,8 +255,8 @@ export function createWorkspaceCommands(
 
     async cancel(userID: string, commandID: string, expectedKind?: CommandKind) {
       const record = getRecord(z.uuid().parse(commandID), expectedKind);
-      await authorizeWorkspace(database, userID, record.workspaceID, true);
-      if (!isTerminal(record.state))
+      await session.authorize(userID, record.workspaceID, true);
+      if (!TERMINAL_STATES.has(record.state))
         await sendToHub(record, actionFor(record.kind, "cancel"), { id: record.id }, true);
       return view(record);
     },
@@ -276,7 +271,7 @@ export function createWorkspaceCommands(
       if (input.input && Buffer.byteLength(input.input) > 8192)
         throw new CommandError("invalid", "Terminal input is too large");
       const record = getRecord(input.terminalID, "terminal");
-      await authorizeWorkspace(database, userID, record.workspaceID, true);
+      await session.authorize(userID, record.workspaceID, true);
       await sendToHub(
         record,
         input.action === "input" ? "pty-input" : "pty-resize",
@@ -289,7 +284,7 @@ export function createWorkspaceCommands(
     },
 
     async close() {
-      closing = true;
+      session.close();
       unsubscribe();
     },
   };

@@ -45,13 +45,6 @@ func TestResolveModeDispatchesByArgv0OrSubcommand(t *testing.T) {
 			wantOK:   true,
 		},
 		{
-			name:     "symlink recording-encoder",
-			argv:     []string{"/usr/local/bin/kabiro-recording-encoder", "-version"},
-			wantMode: modeRecordingEncoder,
-			wantArgs: []string{"-version"},
-			wantOK:   true,
-		},
-		{
 			name:     "subcommand native-browser",
 			argv:     []string{"/usr/local/bin/kabiro-browser-tools", "native-browser"},
 			wantMode: modeNativeBrowser,
@@ -63,13 +56,6 @@ func TestResolveModeDispatchesByArgv0OrSubcommand(t *testing.T) {
 			argv:     []string{"kabiro-browser-tools", "browser-worker", "--preview"},
 			wantMode: modeBrowserWorker,
 			wantArgs: []string{"--preview"},
-			wantOK:   true,
-		},
-		{
-			name:     "subcommand recording-encoder",
-			argv:     []string{"kabiro-browser-tools", "recording-encoder", "-f", "image2pipe", "pipe:1"},
-			wantMode: modeRecordingEncoder,
-			wantArgs: []string{"-f", "image2pipe", "pipe:1"},
 			wantOK:   true,
 		},
 		{
@@ -129,7 +115,7 @@ func TestBrowserToolsArgumentRejection(t *testing.T) {
 		{
 			name:     "unknown subcommand",
 			argv:     []string{"/usr/local/bin/kabiro-browser-tools", "unknown"},
-			wantText: "usage: kabiro-browser-tools <native-browser|browser-worker|recording-encoder> [args...]",
+			wantText: "usage: kabiro-browser-tools <native-browser|browser-worker> [args...]",
 		},
 	}
 

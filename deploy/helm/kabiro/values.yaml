@@ -148,7 +148,7 @@ edge:
     limits: {cpu: "1", memory: 256Mi}
 
 # TLS termination on the built-in edge proxy:
-#   - "local":  installation-owned CA + auto-renewing leaf cert (zero external tooling; default).
+#   - "local":  installation-owned CA + leaf cert (zero external tooling; default).
 #   - "acme":   public Let's Encrypt wildcard TLS via DNS-01 directly in Traefik (no cert-manager).
 #   - "secret": operator-supplied Kubernetes TLS Secret (e.g. local mkcert or enterprise PKI).
 tls:

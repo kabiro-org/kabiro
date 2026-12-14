@@ -65,6 +65,7 @@ export type KabiroServices = {
 export type KabiroFunctionContext = KabiroServices & {
   actorID: string;
   sessionID: string;
+  systemManager?: boolean;
   signal: AbortSignal;
   freshUntilMs?: number | null;
   assertSession(): Promise<void>;

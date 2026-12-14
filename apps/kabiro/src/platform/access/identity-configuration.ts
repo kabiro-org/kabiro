@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, ne, or, sql as typedSQL } from "drizzle-orm";
+import { and, eq, ne, or, sql as typedSQL } from "drizzle-orm";
 import { z } from "zod";
 import {
   emergencyAdministratorID,
@@ -6,8 +6,9 @@ import {
   type IdentityPolicyStatus,
 } from "#auth/policy";
 import { createKabiroAuth } from "#auth/server";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { accountAccess, authSession, installationSetting } from "#db/schema";
+import { type createDatabase, drizzleTransaction } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
+import { authSession, installationSetting } from "#db/schema";
 import {
   type IdentityConfiguration,
   type IdentityConfigurationView,
@@ -18,10 +19,9 @@ import {
 import { CommandError } from "../../shared/command-error";
 import { createOpenBaoKV } from "../secrets/openbao";
 import { logFailure } from "../server/failure-log";
-import { requireActiveAccountIn, requireSystemManagerIn } from "./authority";
+import { requireSystemManagerIn } from "./authority";
 
 const IDENTITY_CONFIGURATION_KEY = "identity_configuration";
-const IDENTITY_CANDIDATES_KEY = "identity_configuration_candidates";
 
 const storedIdentity = z
   .object({
@@ -40,23 +40,57 @@ type SecretStore = {
     schema: typeof storedIdentity,
   ): Promise<void>;
 };
-type Setup = {
-  id: string;
-  baseVersion: number;
-  metadata: ReturnType<typeof identityMetadata>;
-  secretKey: string;
-  createdBy: string;
-  state: "saved" | "active";
-  tested: boolean;
-  createdAt: string;
-};
-type IdentityDB = ReturnType<typeof createDatabase>["db"] | ReturnType<typeof drizzleTransaction>;
 
-function parseCandidatesPayload(payload: unknown): Setup[] {
-  if (!payload || typeof payload !== "object" || !("candidates" in payload)) return [];
-  const raw = (payload as { candidates?: unknown }).candidates;
-  if (!Array.isArray(raw)) return [];
-  return raw.filter((item): item is Setup => Boolean(item) && typeof item === "object");
+type ActiveSettingPayload = {
+  version: number;
+  setupId: string;
+  secretKey: string;
+  metadata: ReturnType<typeof identityMetadata>;
+  activatedBy: string;
+  activatedAt: string;
+};
+
+const discoverySchema = z.object({
+  issuer: z.string().min(1),
+  authorization_endpoint: z.url(),
+  token_endpoint: z.url(),
+});
+
+async function verifyOIDCDiscovery(issuer: string): Promise<void> {
+  const discoveryURL = `${issuer.replace(/\/$/, "")}/.well-known/openid-configuration`;
+  let response: Response;
+  try {
+    response = await fetch(discoveryURL, {
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    throw new CommandError(
+      "unavailable",
+      "Could not reach the identity provider discovery endpoint",
+    );
+  }
+  if (!response.ok) {
+    throw new CommandError("invalid", "Identity provider discovery endpoint returned an error");
+  }
+  const parsed = discoverySchema.safeParse(await response.json().catch(() => null));
+  if (!parsed.success || parsed.data.issuer.replace(/\/$/, "") !== issuer.replace(/\/$/, "")) {
+    throw new CommandError("invalid", "Identity provider discovery metadata is invalid");
+  }
+}
+
+function parseActivePayload(payload: unknown): ActiveSettingPayload | undefined {
+  if (!payload || typeof payload !== "object") return undefined;
+  const record = payload as Partial<ActiveSettingPayload>;
+  if (
+    typeof record.version !== "number" ||
+    typeof record.setupId !== "string" ||
+    typeof record.secretKey !== "string" ||
+    !record.metadata ||
+    typeof record.metadata !== "object"
+  )
+    return undefined;
+  return record as ActiveSettingPayload;
 }
 
 function policy(configuration: IdentityConfiguration): IdentityPolicy {
@@ -103,8 +137,6 @@ export function createIdentityConfiguration(
   let active = createKabiroAuth(database);
   let activeVersion = 0;
   let recoveringActive = false;
-  let inflightRefresh: Promise<void> | undefined;
-  let draftCandidate: { id: string; kabiroAuth: ReturnType<typeof createKabiroAuth> } | undefined;
 
   async function notifySessionsInvalidated() {
     if (!options.onSessionsInvalidated) return;
@@ -115,176 +147,42 @@ export function createIdentityConfiguration(
     }
   }
 
-  async function readEntries(db: IdentityDB): Promise<Setup[]> {
-    const [row] = await db
+  async function readCurrentSetting() {
+    const [row] = await database.db
       .select({ payload: installationSetting.payload })
       .from(installationSetting)
-      .where(eq(installationSetting.key, IDENTITY_CANDIDATES_KEY));
-    return parseCandidatesPayload(row?.payload);
+      .where(eq(installationSetting.key, IDENTITY_CONFIGURATION_KEY));
+    return parseActivePayload(row?.payload);
   }
 
-  async function lockEntriesIn(db: IdentityDB): Promise<Setup[]> {
-    await db
-      .insert(installationSetting)
-      .values({
-        key: IDENTITY_CANDIDATES_KEY,
-        state: "active",
-        payload: { candidates: [] },
-        updatedBy: null,
-      })
-      .onConflictDoNothing({ target: installationSetting.key });
-    const [row] = await db
-      .select({ payload: installationSetting.payload })
-      .from(installationSetting)
-      .where(eq(installationSetting.key, IDENTITY_CANDIDATES_KEY))
-      .for("update");
-    return parseCandidatesPayload(row?.payload);
-  }
-
-  async function writeEntriesIn(db: IdentityDB, entries: readonly Setup[], updatedBy: string) {
-    await db
-      .update(installationSetting)
-      .set({
-        state: "active",
-        payload: { candidates: [...entries] },
-        updatedBy,
-        updatedAt: typedSQL`now()`,
-      })
-      .where(eq(installationSetting.key, IDENTITY_CANDIDATES_KEY));
-  }
-
-  async function manager(sql: DatabaseTransaction, userID: string) {
-    await requireActiveAccountIn(sql, userID);
-    const [row] = await drizzleTransaction(sql)
-      .select({ userId: accountAccess.userId })
-      .from(accountAccess)
-      .where(and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)))
-      .for("share");
-    if (!row) throw new CommandError("forbidden", "System Manager access required");
-  }
-
-  async function findSetup(id: string) {
-    const row = (await readEntries(database.db)).find((item) => item.id === id);
-    if (!row) throw new CommandError("not-found", "Sign-in setup not found");
-    return row;
-  }
-
-  async function stored(row: Setup) {
-    const value = await secrets.read(row.secretKey, storedIdentity);
-    if (!value || value.commandID !== row.id)
-      throw new CommandError(
-        "unavailable",
-        "Protected sign-in configuration does not match its save",
-      );
-    return value.configuration;
-  }
-
-  async function refresh(force = false) {
-    if (!force && inflightRefresh) return inflightRefresh;
-    const run = (async () => {
-      const [current] = await database.db
-        .select({
-          version: typedSQL<number>`(${installationSetting.payload}->>'version')::bigint::float8`,
-          setupID: typedSQL<string>`${installationSetting.payload}->>'setupId'`,
-        })
-        .from(installationSetting)
-        .where(eq(installationSetting.key, IDENTITY_CONFIGURATION_KEY));
-      if (!current || (current.version === activeVersion && !recoveringActive)) return;
-      const row = await findSetup(current.setupID);
-      try {
-        const next = createKabiroAuth(database, policy(await stored(row)));
-        if (current.version >= activeVersion) {
-          active = next;
-          activeVersion = current.version;
-          recoveringActive = false;
-        }
-      } catch {
-        // A protected-store outage must not become local password fallback or
-        // remove the emergency administrator's recovery access.
-        if (current.version >= activeVersion) {
-          active = createKabiroAuth(database, {
-            sessionDays: row.metadata.sessionDays,
-            emergencyOnly: true,
-          });
-          activeVersion = current.version;
-          recoveringActive = true;
-        }
-      }
-    })();
-    const tracked = run.finally(() => {
-      if (inflightRefresh === tracked) inflightRefresh = undefined;
-    });
-    inflightRefresh = tracked;
-    return tracked;
-  }
-
-  function setDraftCandidate(id: string, configuration: IdentityConfiguration) {
-    draftCandidate = {
-      id,
-      kabiroAuth: createKabiroAuth(
-        database,
-        { ...policy(configuration), setupCommandID: id },
-        { cookiePrefix: `kabiro-test-${id}` },
-      ),
-    };
-    return draftCandidate;
-  }
-
-  async function hydrateDraftCandidate() {
-    const row = (await readEntries(database.db)).find((entry) => entry.state === "saved");
-    if (!row) {
-      draftCandidate = undefined;
-      return undefined;
-    }
-    if (draftCandidate?.id === row.id) return draftCandidate;
+  async function refresh() {
+    const current = await readCurrentSetting();
+    if (!current || (current.version === activeVersion && !recoveringActive)) return;
     try {
-      return setDraftCandidate(row.id, await stored(row));
+      const value = await secrets.read(current.secretKey, storedIdentity);
+      if (!value || value.commandID !== current.setupId) {
+        throw new CommandError(
+          "unavailable",
+          "Protected sign-in configuration does not match its save",
+        );
+      }
+      const next = createKabiroAuth(database, policy(value.configuration));
+      if (current.version >= activeVersion) {
+        active = next;
+        activeVersion = current.version;
+        recoveringActive = false;
+      }
     } catch {
-      // Ignore unavailable candidate secrets; active login does not depend on them.
-      return undefined;
+      // Protected-store outage must not become local password fallback or block emergency admin.
+      if (current.version >= activeVersion) {
+        active = createKabiroAuth(database, {
+          sessionDays: current.metadata.sessionDays,
+          emergencyOnly: true,
+        });
+        activeVersion = current.version;
+        recoveringActive = true;
+      }
     }
-  }
-
-  async function extractSetupCommandID(request: Request) {
-    const body: unknown = await request
-      .clone()
-      .json()
-      .catch(() => null);
-    if (
-      body &&
-      typeof body === "object" &&
-      "setupCommandID" in body &&
-      typeof body.setupCommandID === "string"
-    )
-      return body.setupCommandID;
-    return null;
-  }
-
-  async function handleCandidateSSOSignIn(request: Request, setupCommandID: string) {
-    const session = await active.session(request);
-    if (!session?.systemManager)
-      return Response.json({ error: "System Manager access required" }, { status: 403 });
-    await active.requireFresh(request);
-    const row = await findSetup(z.uuid().parse(setupCommandID));
-    if (row.state !== "saved" || row.createdBy !== session.user.id)
-      throw new CommandError("conflict", "This sign-in check is no longer available");
-    const candidate = setDraftCandidate(row.id, await stored(row));
-    return candidate.kabiroAuth.auth.handler(request);
-  }
-
-  async function handleSSOCallback(request: Request) {
-    // Native state is bound to the candidate cookie. Never choose a candidate from callback body/query.
-    if (await active.matchesOAuthState(request)) return active.auth.handler(request);
-    let candidate = draftCandidate;
-    if (!candidate || !(await candidate.kabiroAuth.matchesOAuthState(request))) {
-      candidate = await hydrateDraftCandidate();
-    }
-    if (candidate && (await candidate.kabiroAuth.matchesOAuthState(request))) {
-      const row = await findSetup(candidate.id);
-      if (row.state !== "saved") throw new CommandError("conflict", "Sign-in setup changed");
-      return candidate.kabiroAuth.auth.handler(request);
-    }
-    return active.auth.handler(request);
   }
 
   type ActiveAuth = ReturnType<typeof createKabiroAuth>;
@@ -307,21 +205,17 @@ export function createIdentityConfiguration(
       );
   }
 
-  async function buildView(userID: string): Promise<IdentityConfigurationView> {
-    await refresh(true);
-    const [current] = await database.db
-      .select({ setupID: typedSQL<string>`${installationSetting.payload}->>'setupId'` })
-      .from(installationSetting)
-      .where(eq(installationSetting.key, IDENTITY_CONFIGURATION_KEY));
-    const entries = await readEntries(database.db);
-    const activeSetup = current ? entries.find((item) => item.id === current.setupID) : undefined;
-    if (current && !activeSetup) throw new CommandError("not-found", "Sign-in setup not found");
-    const metadata: ReturnType<typeof identityMetadata> = activeSetup
-      ? activeSetup.metadata
-      : { mode: "local", sessionDays: 7, directoryEnabled: false, directorySubjectClaim: "oid" };
-    const draft = entries.find((row) => row.createdBy === userID && row.state === "saved");
+  async function buildView(): Promise<IdentityConfigurationView> {
+    await refresh();
+    const current = await readCurrentSetting();
+    const metadata: ReturnType<typeof identityMetadata> = current?.metadata ?? {
+      mode: "local",
+      sessionDays: 7,
+      directoryEnabled: false,
+      directorySubjectClaim: "oid",
+    };
     return {
-      version: activeVersion,
+      version: current?.version ?? 0,
       mode: metadata.mode,
       sessionDays: metadata.sessionDays,
       issuer: metadata.issuer ?? null,
@@ -329,36 +223,20 @@ export function createIdentityConfiguration(
       domain: metadata.domain ?? null,
       directoryEnabled: metadata.directoryEnabled,
       storeConfigured: secrets.configured,
-      candidates: draft
-        ? [
-            {
-              commandID: draft.id,
-              mode: draft.metadata.mode,
-              issuer: draft.metadata.issuer ?? null,
-              state: draft.state,
-              tested: draft.tested,
-            },
-          ]
-        : [],
+      candidates: [],
     } satisfies IdentityConfigurationView;
   }
 
   return {
     async bootstrap() {
       await active.bootstrap();
-      await refresh(true);
+      await refresh();
     },
     async handler(request: Request) {
       await refresh();
-      const path = new URL(request.url).pathname;
-      if (path === "/api/auth/sign-in/sso" && request.method === "POST") {
-        const setupCommandID = await extractSetupCommandID(request);
-        if (setupCommandID) return handleCandidateSSOSignIn(request, setupCommandID);
-      }
-      if (path.startsWith("/api/auth/sso/callback/")) return handleSSOCallback(request);
       const response = await active.auth.handler(request);
       if (
-        path === "/api/auth/sign-out" &&
+        new URL(request.url).pathname === "/api/auth/sign-out" &&
         request.method === "POST" &&
         response.status >= 200 &&
         response.status < 300
@@ -383,8 +261,8 @@ export function createIdentityConfiguration(
     },
     currentPolicy: () => withActive((auth) => auth.policy),
     async view(userID: string) {
-      await database.client.begin((sql) => manager(sql, userID));
-      return buildView(userID);
+      await requireSystemManagerIn(database.client, userID, undefined, false);
+      return buildView();
     },
     async save(userID: string, value: z.output<typeof identityConfigurationWrite>) {
       await requireSystemManagerIn(database.client, userID, undefined, false);
@@ -406,84 +284,38 @@ export function createIdentityConfiguration(
       }
       if (!secrets.configured)
         throw new CommandError("unavailable", "Connect OpenBao before setting up company sign-in");
+      if (input.configuration.mode === "oidc" && input.configuration.issuer) {
+        await verifyOIDCDiscovery(input.configuration.issuer);
+      }
+      const existing = await readCurrentSetting();
+      if (existing?.setupId === input.commandID)
+        throw new CommandError("conflict", "Sign-in save identity was reused");
+      if ((existing?.version ?? 0) !== input.version)
+        throw new CommandError("conflict", "Sign-in settings changed. Reload before saving");
+
+      // Validate the Better Auth policy before publishing.
+      createKabiroAuth(database, policy(input.configuration));
+
       const metadata = identityMetadata(input.configuration);
       const secretKey = `identity/${input.commandID}`;
-      async function assertSavePreconditionsIn(db: IdentityDB, entries: readonly Setup[]) {
-        if (entries.some((item) => item.id === input.commandID))
-          throw new CommandError("conflict", "Sign-in save identity was reused");
-        const [current] = await db
-          .select({
-            version: typedSQL<number>`(${installationSetting.payload}->>'version')::bigint::float8`,
-          })
-          .from(installationSetting)
-          .where(eq(installationSetting.key, IDENTITY_CONFIGURATION_KEY));
-        if ((current?.version ?? 0) !== input.version)
-          throw new CommandError("conflict", "Sign-in settings changed. Reload before saving");
-      }
-      await assertSavePreconditionsIn(database.db, await readEntries(database.db));
       await secrets.create(
         secretKey,
         { commandID: input.commandID, fingerprint: "", configuration: input.configuration },
         storedIdentity,
       );
+
+      const activatedPayload: ActiveSettingPayload = {
+        version: input.version + 1,
+        setupId: input.commandID,
+        secretKey,
+        metadata,
+        activatedBy: userID,
+        activatedAt: new Date().toISOString(),
+      };
       await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
-        const entries = await lockEntriesIn(db);
-        await assertSavePreconditionsIn(db, entries);
-        const created: Setup = {
-          id: input.commandID,
-          baseVersion: input.version,
-          metadata,
-          secretKey,
-          createdBy: userID,
-          state: "saved",
-          tested: false,
-          createdAt: new Date().toISOString(),
-        };
-        const activeEntry = entries.find((item) => item.state === "active");
-        await writeEntriesIn(db, activeEntry ? [activeEntry, created] : [created], userID);
-      });
-      setDraftCandidate(input.commandID, input.configuration);
-      return buildView(userID);
-    },
-    async activate(userID: string, commandID: string) {
-      await requireSystemManagerIn(database.client, userID, undefined, false);
-      const row = await findSetup(commandID);
-      const configuration = await stored(row);
-      // Build the native configuration before publishing its exact identity.
-      createKabiroAuth(database, policy(configuration));
-      let activated = false;
-      await database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
-        const entries = await lockEntriesIn(db);
-        const [current] = await db
-          .select({
-            version: typedSQL<number>`(${installationSetting.payload}->>'version')::bigint::float8`,
-            setupID: typedSQL<string>`${installationSetting.payload}->>'setupId'`,
-          })
-          .from(installationSetting)
-          .where(eq(installationSetting.key, IDENTITY_CONFIGURATION_KEY))
-          .for("update");
-        if (current?.setupID === commandID) return;
-        const target = entries.find((item) => item.id === commandID && item.createdBy === userID);
-        if (
-          target?.state !== "saved" ||
-          (current?.version ?? 0) !== target.baseVersion ||
-          (configuration.mode === "oidc" && !target.tested)
-        )
-          throw new CommandError(
-            "conflict",
-            "Complete the sign-in check before activating this configuration",
-          );
-        await writeEntriesIn(db, [{ ...target, state: "active" }], userID);
-        const activatedPayload = {
-          version: target.baseVersion + 1,
-          setupId: commandID,
-          activatedBy: userID,
-          activatedAt: new Date().toISOString(),
-        };
         const [published] =
-          target.baseVersion === 0
+          input.version === 0
             ? await db
                 .insert(installationSetting)
                 .values({
@@ -505,12 +337,12 @@ export function createIdentityConfiguration(
                 .where(
                   and(
                     eq(installationSetting.key, IDENTITY_CONFIGURATION_KEY),
-                    typedSQL`(${installationSetting.payload}->>'version')::bigint = ${target.baseVersion}`,
+                    typedSQL`(${installationSetting.payload}->>'version')::bigint = ${input.version}`,
                   ),
                 )
                 .returning({ key: installationSetting.key });
         if (!published)
-          throw new CommandError("conflict", "Sign-in settings changed. Reload before activating");
+          throw new CommandError("conflict", "Sign-in settings changed. Reload before saving");
         // Existing password sessions cannot become a bypass for newly enabled company SSO.
         await db
           .delete(authSession)
@@ -520,12 +352,18 @@ export function createIdentityConfiguration(
               eq(authSession.loginMethod, "identity-test"),
             ),
           );
-        activated = true;
+        await notifyInvalidation(db, { kind: "setting", key: "identity_configuration" });
       });
-      draftCandidate = undefined;
-      await refresh(true);
-      if (activated) await notifySessionsInvalidated();
-      return buildView(userID);
+
+      await refresh();
+      await notifySessionsInvalidated();
+      return buildView();
+    },
+    async activate(userID: string, commandID: string) {
+      await requireSystemManagerIn(database.client, userID, undefined, false);
+      const current = await readCurrentSetting();
+      if (current?.setupId === commandID) return buildView();
+      throw new CommandError("not-found", "Sign-in setup not found");
     },
   };
 }

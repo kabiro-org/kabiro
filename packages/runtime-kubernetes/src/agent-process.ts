@@ -23,7 +23,7 @@ fi`;
 // Reviewed Azure model/version: gpt-6.1-sol-2026-09-29. Keep the selected
 // deployment's native context independent of a retained models.dev cache.
 // https://learn.microsoft.com/azure/foundry/openai/how-to/reasoning
-export function openCodeModelMetadata(provider: ModelProvider | undefined, modelID: string) {
+function openCodeModelMetadata(provider: ModelProvider | undefined, modelID: string) {
   if (
     (provider ?? "openai") === "openai" &&
     ["gpt-6.1-sol", "gpt-6.1-sol-2026-09-29"].includes(modelID)

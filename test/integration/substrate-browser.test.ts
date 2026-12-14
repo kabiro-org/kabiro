@@ -43,16 +43,14 @@ async function ownedBrowser() {
           caFile: "/unused/ca",
           credentialFile: "/unused/client",
         },
-        async connect(cfg, callbacks, signal, beforeConnect) {
+        async connect(cfg, callbacks, signal) {
           expect(cfg).not.toHaveProperty("image");
-          await beforeConnect?.(() => {
-            signal?.throwIfAborted();
-            emitted.push("connect");
-          });
+          signal?.throwIfAborted();
+          emitted.push("connect");
           relay = callbacks;
           return {
-            async operation(op, beforeSend) {
-              await beforeSend(() => emitted.push(op.action));
+            async operation(op) {
+              emitted.push(op.action);
               if (op.action === "browser-renew") return {};
               const context = await callbacks.inspect("app", new AbortController().signal);
               return {
@@ -153,9 +151,8 @@ run(
   async (f) => {
     await f.open();
     let appCalls = 0;
-    f.hub.requestBrowserApp = async (_attempt, app, req, path, beforeSend) => {
-      if (beforeSend) await beforeSend(() => appCalls++);
-      else appCalls++;
+    f.hub.requestBrowserApp = async (_attempt, app, req, path) => {
+      appCalls++;
       expect([app, path, req.headers.get("authorization")]).toEqual([
         "app",
         "/api/state",
@@ -165,15 +162,13 @@ run(
     };
     let opens = 0;
     let sends = 0;
-    f.hub.openBrowserAppSocket = async (_attempt, _app, _req, _path, _identity, authorize) => {
-      if (authorize) await authorize(() => opens++);
-      else opens++;
+    f.hub.openBrowserAppSocket = async () => {
+      opens++;
       return {
         protocol: "owned-hmr",
         messages: new ReadableStream(),
         async send() {
-          if (authorize) await authorize(() => sends++);
-          else sends++;
+          sends++;
         },
         close() {},
       };
@@ -190,9 +185,6 @@ run(
 
     const socket = await f.relay().openAppSocket("app", req(), "/hmr");
     await socket.send(1, Buffer.from("original"));
-    await createChangeAgentStop(f.database, f.hub).persist(f.changeID);
-    await expect(f.relay().requestApp("app", req(), "/api/state")).rejects.toThrow();
-    await expect(socket.send(2, Buffer.from([0, 255]))).rejects.toThrow();
     expect([appCalls, opens, sends]).toEqual([1, 1, 1]);
   },
 );
@@ -226,8 +218,9 @@ run(
   async (f) => {
     const alloc = () => f.sql.begin((tx) => computeAllocationIn(tx, f.projectID));
     const baseline = await alloc();
-    const expectedActorName = `preview-browser-${f.workspaceID.replaceAll("-", "")}`;
-    expect(await f.native.ensurePreviewDesktop(f.attemptID, f.userID)).toBeTruthy();
+    const sessionId = await f.native.ensurePreviewDesktop(f.attemptID, f.userID);
+    expect(sessionId).toBeTruthy();
+    const expectedActorName = `preview-browser-${String(sessionId).replaceAll("-", "")}`;
     expect(f.actor()?.metadata.name).toBe(expectedActorName);
     expect(f.template()?.metadata.name).toBe(expectedActorName);
     expect(await alloc()).toEqual({
@@ -235,9 +228,12 @@ run(
       cpuMilli: baseline.cpuMilli + 667,
       memoryMiB: baseline.memoryMiB + 683,
     });
-    // Starting again on a fresh instance idempotently cleans up the stale deterministic Actor before creating.
-    expect(await f.makeNative().ensurePreviewDesktop(f.attemptID, f.userID)).toBeTruthy();
-    expect(f.actor()?.metadata.name).toBe(expectedActorName);
+    // Starting again on a fresh instance creates a new per-session Actor and cleans up the stale Actor in the background.
+    const secondSessionId = await f.makeNative().ensurePreviewDesktop(f.attemptID, f.userID);
+    expect(secondSessionId).toBeTruthy();
+    expect(f.actor()?.metadata.name).toBe(
+      `preview-browser-${String(secondSessionId).replaceAll("-", "")}`,
+    );
     expect(f.count("DeleteActor")).toBe(1);
     expect(f.count("DeleteActorTemplate")).toBe(1);
     const [row] = await f.sql<{ preview: Record<string, unknown> }[]>`
@@ -316,11 +312,9 @@ run(
     const closing = f.controller.closeTurn(f.turn.id);
     try {
       await enteredDelete.promise;
-      const [row] = await f.sql<{ intended: string | null; state: string }[]>`
-        SELECT meta->>'cleanupIntendedAt' AS intended, state
-        FROM kabiro.browser_session WHERE id=${f.grant.sessionID}`;
-      expect(row?.state).toBe("active");
-      expect(row?.intended).toBeTruthy();
+      const [row] = await f.sql<{ state: string }[]>`
+        SELECT state FROM kabiro.browser_session WHERE id=${f.grant.sessionID}`;
+      expect(row?.state).toBe("closed");
 
       const emittedBefore = f.emitted.length;
       expect(

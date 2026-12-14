@@ -11,22 +11,22 @@ import {
 } from "#domain/workspace";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
-import type { createRuntimeController, RuntimeHub } from "../runtime/api";
-import {
-  authorizeWorkspace,
-  createWorkspaceComputeAccess,
-  pruneMap,
-  sendChildJSON,
-} from "./compute-access";
+import type { RuntimeHub } from "../runtime/api";
+import { createWorkspaceChildSession, pruneMap, type WorkspaceRuntime } from "./compute-access";
 
-const CHUNK_BYTES = 256 << 10;
+export const CHUNK_BYTES = 1 << 20;
+const READ_CHUNK_BYTES = 256 << 10;
 const MAX_TRANSFERS = 256;
 const TRANSFER_TTL_MS = 30 * 60 * 1_000;
-const offsetSchema = z
+const SEND_MESSAGES = { unconfirmed: "Container file outcome is unconfirmed" };
+
+export const offsetSchema = z
   .number()
   .int()
   .nonnegative()
   .max(128 << 20);
+export const chunkLimitSchema = z.number().int().positive().max(CHUNK_BYTES);
+const readLimitSchema = z.number().int().positive().max(READ_CHUNK_BYTES);
 
 const nativeFileSchema = z.object({
   id: z.uuid().optional(),
@@ -34,7 +34,7 @@ const nativeFileSchema = z.object({
   version: z.string().optional(),
   bytes: offsetSchema,
   directory: z.boolean().default(false),
-  content: z.string().max(350_000).default(""),
+  content: z.string().max(1_400_000).default(""),
   offset: z.number().int().nonnegative().default(0),
   nextOffset: offsetSchema.default(0),
   complete: z.boolean().default(false),
@@ -54,7 +54,7 @@ const readSchema = z.object({
   workspaceID: z.uuid(),
   path: containerFilePath,
   offset: offsetSchema.default(0),
-  limit: z.number().int().positive().max(16384).default(8192),
+  limit: readLimitSchema.default(65_536),
   version: z.string().optional(),
 });
 const listSchema = z.object({
@@ -92,25 +92,30 @@ const formatView = (row: TransferRecord, now = Date.now()) => ({
   expired: row.expiresAt <= now,
 });
 
+function recordProgress(row: TransferRecord, { content: _, ...compact }: NativeFile) {
+  if (compact.nextOffset >= row.nextOffset) {
+    row.nextOffset = compact.nextOffset;
+    row.result = compact;
+  } else if (!row.result) row.result = compact;
+}
+
 export function createWorkspaceContainerFiles(
   database: ReturnType<typeof createDatabase>,
   hub: RuntimeHub,
-  runtime: Pick<
-    ReturnType<typeof createRuntimeController>,
-    "start" | "startPersisted" | "resumeForSource" | "get"
-  >,
+  runtime: WorkspaceRuntime,
 ) {
-  let closing = false;
   const transfers = new Map<string, TransferRecord>();
   const queue = createKeyedQueue();
-  const ready = createWorkspaceComputeAccess(database, hub, runtime, () => closing);
+  const session = createWorkspaceChildSession(database, hub, runtime);
+  const send = <T>(attemptID: string, action: string, data: unknown, schema: z.ZodType<T>) =>
+    session.send(attemptID, action, data, schema, SEND_MESSAGES);
 
-  function send<T>(attemptID: string, action: string, data: unknown, schema: z.ZodType<T>) {
-    if (closing) throw new CommandError("unavailable", "Kabiro is stopping");
-    return sendChildJSON(hub, attemptID, action, data, schema, {
-      unconfirmed: "Container file outcome is unconfirmed",
-    });
-  }
+  const ensureReady = (row: TransferRecord, userID: string) =>
+    hub.ready(row.attemptID)
+      ? Promise.resolve()
+      : session
+          .ready(row.workspaceID, userID, row.direction === "upload", row.attemptID)
+          .then(() => {});
 
   async function withTransfer<T>(
     userID: string,
@@ -123,29 +128,22 @@ export function createWorkspaceContainerFiles(
       const row = transfers.get(parsedID);
       if (!row || row.actorID !== userID)
         throw new CommandError("not-found", "File transfer not found");
-      await authorizeWorkspace(database, userID, row.workspaceID, row.direction === "upload");
+      await session.authorize(userID, row.workspaceID, row.direction === "upload");
       if (active && (row.expiresAt <= Date.now() || row.state === "released"))
         throw new CommandError("conflict", "File transfer expired or was released");
       return fn(row);
     });
   }
 
-  function recordProgress(row: TransferRecord, { content: _, ...compact }: NativeFile) {
-    if (compact.nextOffset >= row.nextOffset) {
-      row.nextOffset = compact.nextOffset;
-      row.result = compact;
-    } else if (!row.result) row.result = compact;
-  }
-
   return {
     async context(userID: string, workspaceID: string) {
-      const attemptID = await ready(z.uuid().parse(workspaceID), userID, false);
+      const attemptID = await session.ready(z.uuid().parse(workspaceID), userID, false);
       return send(attemptID, "file-context", {}, contextSchema);
     },
 
     async read(userID: string, input: z.input<typeof readSchema>) {
       const parsed = readSchema.parse(input);
-      const attemptID = await ready(parsed.workspaceID, userID, false);
+      const attemptID = await session.ready(parsed.workspaceID, userID, false);
       try {
         const result = await send(attemptID, "file-read", parsed, nativeFileSchema);
         if (parsed.version && result.version !== parsed.version)
@@ -171,19 +169,23 @@ export function createWorkspaceContainerFiles(
 
     async list(userID: string, input: z.input<typeof listSchema>) {
       const parsed = listSchema.parse(input);
-      const attemptID = await ready(parsed.workspaceID, userID, false);
+      const attemptID = await session.ready(parsed.workspaceID, userID, false);
       return send(attemptID, "file-list", parsed, listResultSchema);
     },
 
     async mutate(userID: string, value: ContainerFileMutation) {
       const input = containerFileMutation.parse(value);
-      const attemptID = await ready(input.workspaceID, userID, true);
+      const attemptID = await session.ready(input.workspaceID, userID, true);
       return send(attemptID, `file-${input.action}`, input, nativeFileSchema);
     },
 
     async begin(userID: string, value: WorkspaceTransferInput) {
       const input = workspaceTransferInput.parse(value);
-      const attemptID = await ready(input.workspaceID, userID, input.direction === "upload");
+      const attemptID = await session.ready(
+        input.workspaceID,
+        userID,
+        input.direction === "upload",
+      );
       return queue.run(input.requestID, async () => {
         const now = Date.now();
         for (const [id, r] of transfers) if (r.expiresAt <= now) transfers.delete(id);
@@ -237,11 +239,11 @@ export function createWorkspaceContainerFiles(
     async upload(userID: string, id: string, offset: number, content: Uint8Array) {
       offsetSchema.parse(offset);
       if (content.byteLength > CHUNK_BYTES)
-        throw new CommandError("invalid", "Upload chunk exceeds 256 KiB");
+        throw new CommandError("invalid", "Upload chunk exceeds 1 MiB");
       return withTransfer(userID, id, true, async (row) => {
         if (row.direction !== "upload" || row.state !== "active")
           throw new CommandError("conflict", "Upload is not active");
-        await ready(row.workspaceID, userID, true, row.attemptID);
+        await ensureReady(row, userID);
         recordProgress(
           row,
           await send(
@@ -257,11 +259,11 @@ export function createWorkspaceContainerFiles(
 
     async download(userID: string, id: string, offset: number, limit = CHUNK_BYTES) {
       offsetSchema.parse(offset);
-      z.number().int().positive().max(CHUNK_BYTES).parse(limit);
+      chunkLimitSchema.parse(limit);
       return withTransfer(userID, id, true, async (row) => {
         if (row.direction !== "download" || row.state !== "active")
           throw new CommandError("conflict", "Download is not active");
-        await ready(row.workspaceID, userID, false, row.attemptID);
+        await ensureReady(row, userID);
         const result = await send(
           row.attemptID,
           "file-download-chunk",
@@ -283,7 +285,7 @@ export function createWorkspaceContainerFiles(
       withTransfer(userID, id, true, async (row) => {
         if (row.direction !== "upload") throw new CommandError("conflict", "Only uploads commit");
         if (row.state === "committed") return formatView(row);
-        await ready(row.workspaceID, userID, true, row.attemptID);
+        await ensureReady(row, userID);
         recordProgress(
           row,
           await send(row.attemptID, "file-upload-commit", { id: row.id }, nativeFileSchema),
@@ -301,7 +303,7 @@ export function createWorkspaceContainerFiles(
       }),
 
     async close() {
-      closing = true;
+      session.close();
     },
   };
 }

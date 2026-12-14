@@ -1,6 +1,6 @@
-import { and, asc, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import type { DatabaseTransaction } from "#db/client";
-import { agentTurn } from "#db/schema";
+import { agentTurn, project } from "#db/schema";
 import type {
   InterviewAnswer,
   NonTicketConversationSpace,
@@ -9,6 +9,8 @@ import type {
   ResponseLocale,
   StudioFocus,
 } from "#domain/conversation";
+import type { createForgejoClient } from "#forge/forge";
+import { boundForgeRepositoryFromURL } from "#forge/repository";
 import type { createMCPConnections } from "../../integrations/mcp/api";
 import { createAccessController } from "../../platform/access/api";
 import { reportFailure } from "../../platform/server/failure-log";
@@ -75,6 +77,8 @@ export function createProjectAgentController(
     modelConnections?: ReturnType<typeof createModelConnections>;
     modelAllowedOrigins?: readonly string[];
     coordinator?: WorkerCoordinator;
+    forge?: Pick<ReturnType<typeof createForgejoClient>, "getDefaultBranchCached">;
+    forgeOrigin?: { apiURL: string; owner: string; publicURL?: string };
   },
 ) {
   const access = deps?.access ?? createAccessController(database);
@@ -95,9 +99,8 @@ export function createProjectAgentController(
     string,
     { done: Promise<void>; abort: AbortController; isDeveloperRestricted: () => boolean }
   >();
-  const recoveryDeadlines = new Map<string, number>();
-  let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
-  let recoverySweep: Promise<void> | undefined;
+  const recoveryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const recoveringTurns = new Set<string>();
   let closed = false;
   let closing: Promise<void> | undefined;
 
@@ -107,63 +110,42 @@ export function createProjectAgentController(
     return work;
   };
 
-  async function pollRecoverableTurnOnce(id: string): Promise<number | null> {
-    const record = await turns.get(id);
-    if (!record || record.authority.mode === "build" || "changeId" in record.command) return null;
-    if (record.state === "pending") {
-      void respond(record).catch(reportFailure("Project agent dispatch"));
-    } else if (record.state === "dispatching" || record.state === "running") {
-      if (await turns.quarantineExpiredProject(id)) {
-        await createUsageJournal(database).abandon(`turn:${id}`);
-        return null;
+  async function recoverTurn(id: string) {
+    if (closed || recoveringTurns.has(id) || activeTurns.has(id)) return;
+    recoveringTurns.add(id);
+    try {
+      const record = await turns.get(id);
+      if (closed || !record || record.authority.mode === "build" || "changeId" in record.command)
+        return;
+      if (record.state === "pending") {
+        void respond(record).catch(reportFailure("Project agent dispatch"));
+        return;
       }
-    } else {
-      return null;
-    }
-    const expiry = record.ownerExpiresAt ? Date.parse(record.ownerExpiresAt) : Date.now();
-    return Math.max(25, Math.min(30_000, expiry - Date.now() + 25));
-  }
-
-  function scheduleRecovery() {
-    clearTimeout(recoveryTimer);
-    recoveryTimer = undefined;
-    if (closed || recoverySweep || !recoveryDeadlines.size) return;
-    const delay = Math.max(0, Math.min(...recoveryDeadlines.values()) - Date.now());
-    if (delay > 0) {
-      recoveryTimer = setTimeout(() => {
-        recoveryTimer = undefined;
-        scheduleRecovery();
-      }, delay);
-      recoveryTimer.unref();
-      return;
-    }
-    recoverySweep = track(
-      (async () => {
-        try {
-          while (!closed) {
-            const now = Date.now();
-            const due = [...recoveryDeadlines].filter(([, at]) => at <= now).map(([id]) => id);
-            if (!due.length) break;
-            await Promise.all(
-              due.map(async (id) => {
-                const delayMs = await pollRecoverableTurnOnce(id).catch(() => 30_000);
-                if (delayMs === null) recoveryDeadlines.delete(id);
-                else recoveryDeadlines.set(id, Date.now() + delayMs);
-              }),
-            );
-          }
-        } finally {
-          recoverySweep = undefined;
-          scheduleRecovery();
+      if (record.state === "dispatching" || record.state === "running") {
+        if (await turns.quarantineExpiredProject(id)) {
+          await createUsageJournal(database).abandon(`turn:${id}`);
+          return;
         }
-      })().catch(reportFailure("Project agent turn recovery")),
-    );
+        if (closed || recoveryTimers.has(id)) return;
+        const delay = record.ownerExpiresAt
+          ? Math.max(25, Math.min(30_000, Date.parse(record.ownerExpiresAt) - Date.now() + 25))
+          : 25;
+        const timer = setTimeout(() => {
+          recoveryTimers.delete(id);
+          if (!closed)
+            void track(recoverTurn(id).catch(reportFailure("Project agent turn recovery")));
+        }, delay);
+        timer.unref();
+        recoveryTimers.set(id, timer);
+      }
+    } finally {
+      recoveringTurns.delete(id);
+    }
   }
 
   const observeTurnRecovery = (id: string) => {
-    if (closed || recoveryDeadlines.has(id)) return;
-    recoveryDeadlines.set(id, Date.now());
-    scheduleRecovery();
+    if (!closed && !recoveryTimers.has(id) && !recoveringTurns.has(id) && !activeTurns.has(id))
+      void track(recoverTurn(id).catch(reportFailure("Project agent turn recovery")));
   };
 
   const admissionDeps = { database, turns, modelSettings, modelConnections, skills };
@@ -296,6 +278,52 @@ export function createProjectAgentController(
     return { root, resolvedContextID, record };
   }
 
+  function resolveForgeBinding(repositoryUrl: string) {
+    const forge = deps?.forge;
+    const apiURL = deps?.forgeOrigin?.apiURL ?? process.env["KABIRO_FORGEJO_API_URL"];
+    const owner = deps?.forgeOrigin?.owner ?? process.env["KABIRO_FORGEJO_OWNER"];
+    const publicURL = deps?.forgeOrigin?.publicURL ?? process.env["KABIRO_FORGEJO_PUBLIC_URL"];
+    if (!forge || !apiURL || !owner) return undefined;
+    try {
+      const repository = boundForgeRepositoryFromURL(
+        repositoryUrl,
+        { apiURL, publicURL, owner },
+        () =>
+          new CommandError(
+            "forbidden",
+            "Project source must belong to the configured Kabiro Forgejo.",
+          ),
+      );
+      return { forge, repository };
+    } catch (cause) {
+      if (!knowledge || "documents" in knowledge) throw cause;
+      return undefined;
+    }
+  }
+
+  async function resolveProjectHeadCommit(projectID: string, userID: string): Promise<string> {
+    if (knowledge?.headCommit) return knowledge.headCommit(projectID, userID);
+    if (deps?.forge) {
+      const [row] = await database.db
+        .select({ repositoryUrl: project.repositoryUrl, defaultBranch: project.defaultBranch })
+        .from(project)
+        .where(eq(project.id, projectID));
+      if (!row) throw new CommandError("not-found", "Project not found");
+      const binding = resolveForgeBinding(row.repositoryUrl);
+      if (binding) {
+        const branch = await binding.forge.getDefaultBranchCached(binding.repository);
+        if (branch.name !== row.defaultBranch) {
+          throw new Error("Project default branch does not match Forge");
+        }
+        return branch.headSha;
+      }
+    }
+    if (!knowledge) {
+      throw new CommandError("unavailable", "Project code research is unavailable.");
+    }
+    return (await knowledge.codePaths(projectID, "", userID)).commitSha;
+  }
+
   async function resolveMessageSourceCommit(
     projectID: string,
     ticketID: string | undefined,
@@ -312,7 +340,7 @@ export function createProjectAgentController(
       }
       if (!knowledge)
         throw new CommandError("unavailable", "Project code research is unavailable.");
-      return (await knowledge.codePaths(projectID, "", userID)).commitSha;
+      return resolveProjectHeadCommit(projectID, userID);
     }
     if (
       intent !== undefined ||
@@ -326,7 +354,7 @@ export function createProjectAgentController(
     const prev = await turns.getByCommand(commandID);
     if (prev?.command.kind === "project-message") return prev.command.sourceCommit;
     return (await hasCurrentTechnicalDesign(database, ticketID))
-      ? (await knowledge.codePaths(projectID, "", userID)).commitSha
+      ? resolveProjectHeadCommit(projectID, userID)
       : undefined;
   }
 
@@ -378,9 +406,8 @@ export function createProjectAgentController(
   return {
     shutdown() {
       closed = true;
-      clearTimeout(recoveryTimer);
-      recoveryTimer = undefined;
-      recoveryDeadlines.clear();
+      for (const timer of recoveryTimers.values()) clearTimeout(timer);
+      recoveryTimers.clear();
       for (const response of responses) response.abort();
       closing ??= (async () => {
         while (pending.size) await Promise.allSettled([...pending]);

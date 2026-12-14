@@ -57,6 +57,7 @@ export function MentionSupport(props: {
   let popup: HTMLElement | undefined;
   const listID = `mention-options-${createUniqueId()}`;
   function close() {
+    if (!open() && !input) return;
     generation++;
     setOpen(false);
     setOptions([]);
@@ -67,6 +68,7 @@ export function MentionSupport(props: {
     input = undefined;
   }
   function positionPopup() {
+    if (!open() && !input) return;
     if (!input?.isConnected) return close();
     const bounds = input.getBoundingClientRect();
     const width = Math.min(320, innerWidth - 16);
@@ -171,15 +173,8 @@ export function MentionSupport(props: {
     };
     document.addEventListener("input", onInput);
     document.addEventListener("keydown", onKey, true);
-    const stopPositioning = observeFloatingPosition({
-      targets: [],
-      scrollTargets: [window],
-      captureScroll: true,
-      place: positionPopup,
-    });
     return () => {
       close();
-      stopPositioning();
       document.removeEventListener("input", onInput);
       document.removeEventListener("keydown", onKey, true);
     };
@@ -188,6 +183,12 @@ export function MentionSupport(props: {
     () => open(),
     (isOpen) => {
       if (!isOpen) return;
+      const stopPositioning = observeFloatingPosition({
+        targets: [],
+        scrollTargets: [window],
+        captureScroll: true,
+        place: positionPopup,
+      });
       let unbind: (() => void) | undefined;
       queueMicrotask(() => {
         if (!open() || !popup?.isConnected) return;
@@ -196,7 +197,10 @@ export function MentionSupport(props: {
           onDismiss: close,
         });
       });
-      return () => unbind?.();
+      return () => {
+        stopPositioning();
+        unbind?.();
+      };
     },
   );
   return (

@@ -8,13 +8,9 @@ import { hasActiveCodingTurnIn, lockChangeIn } from "../../platform/access/works
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError, plainErrorMessage } from "../../shared/command-error";
 import { type RuntimeHub, RuntimeParentOperationError } from "../runtime/api";
-import { isChangeBlockedForDelivery } from "./controller-projection";
+import { isBlockedForDelivery, loadDeliveryState } from "./state";
 
-function deterministicIntegrationOperationId(
-  changeID: string,
-  headSHA: string,
-  base: string,
-): string {
+function deterministicIntegrationOperationId(changeID: string, headSHA: string, base: string) {
   const bytes = createHash("sha256")
     .update(`kabiro:integration:${changeID}:${headSHA}:${base}`)
     .digest()
@@ -38,14 +34,10 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
           SELECT id AS "changeID" FROM kabiro.change
           WHERE project_id=${projectID} AND ${sql.unsafe(UNSETTLED_PROMOTION_SQL)} ORDER BY id LIMIT 1`;
         if (promotion && promotion.changeID !== changeID) return false;
-        if (
-          slot.changeID &&
-          slot.changeID !== changeID &&
-          !(await isChangeBlockedForDelivery(drizzleTransaction(sql), slot.changeID, {
-            includeSlotState: true,
-          }))
-        )
-          return false;
+        if (slot.changeID && slot.changeID !== changeID) {
+          const holder = await loadDeliveryState(drizzleTransaction(sql), slot.changeID);
+          if (holder && !isBlockedForDelivery(holder, { includeSlotState: true })) return false;
+        }
         const claimed = await sql<{ id: string }[]>`
           UPDATE kabiro.project SET delivery_queue_change_id=${changeID}, updated_at=now()
           WHERE id=${projectID} AND delivery_queue_change_id IS DISTINCT FROM ${changeID} RETURNING id`;
@@ -55,18 +47,13 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
       });
     },
     async release(changeID: string) {
-      await database.client.begin(async (sql) => {
-        const [slot] = await sql<{ projectID: string }[]>`
-          SELECT id AS "projectID" FROM kabiro.project WHERE delivery_queue_change_id=${changeID} FOR UPDATE`;
-        if (!slot) return;
-        const released = await sql<{ id: string }[]>`
-          UPDATE kabiro.project SET delivery_queue_change_id=NULL, updated_at=now()
-          WHERE id=${slot.projectID} AND delivery_queue_change_id=${changeID}
-            AND NOT EXISTS(SELECT 1 FROM kabiro.change WHERE id=${changeID} AND ${sql.unsafe(UNSETTLED_PROMOTION_SQL)})
-          RETURNING id`;
-        if (released.length > 0)
-          await notifyInvalidation(sql, { projectId: slot.projectID, scope: "lifecycle" });
-      });
+      const [released] = await database.client<{ id: string }[]>`
+        UPDATE kabiro.project SET delivery_queue_change_id=NULL, updated_at=now()
+        WHERE delivery_queue_change_id=${changeID}
+          AND NOT EXISTS(SELECT 1 FROM kabiro.change WHERE id=${changeID} AND ${database.client.unsafe(UNSETTLED_PROMOTION_SQL)})
+        RETURNING id`;
+      if (released)
+        await notifyInvalidation(database.db, { projectId: released.id, scope: "lifecycle" });
     },
   };
 }
@@ -82,20 +69,19 @@ export function createChangeIntegration(
   },
   runtime: { startPersisted(id: string, userID: string): Promise<unknown> },
 ) {
-  async function updateActiveChangeIn(
+  const updateActiveChange = (
     changeID: string,
     update: (sql: DatabaseTransaction) => PromiseLike<{ id: string }[]>,
-  ) {
-    return database.client.begin(async (sql) => {
+  ) =>
+    database.client.begin(async (sql) => {
       const locked = await lockChangeIn(sql, changeID);
       if (!locked.available || (await hasActiveCodingTurnIn(sql, changeID))) return false;
       const rows = await update(sql);
       if (rows.length === 1) await notifyChangeById(sql, changeID);
       return rows.length === 1;
     });
-  }
 
-  async function authorizeIntegrationSend(input: {
+  async function authorizeIntegration(input: {
     changeID: string;
     userID: string;
     attemptID: string;
@@ -136,7 +122,7 @@ export function createChangeIntegration(
             0,
             2000,
           );
-        await updateActiveChangeIn(
+        await updateActiveChange(
           changeID,
           (sql) =>
             sql<
@@ -153,50 +139,11 @@ export function createChangeIntegration(
     return ready ?? null;
   }
 
-  async function recordIntegrationFailure(
-    input: { changeID: string; userID: string; headSHA: string; base: string; operationId: string },
-    cause: unknown,
-  ) {
-    const conflict =
-      cause instanceof RuntimeParentOperationError && cause.message === "integration has conflicts";
-    const message = (cause instanceof Error ? cause.message : "Integration outcome unknown").slice(
-      0,
-      2000,
-    );
-    const recorded = await updateActiveChangeIn(
-      input.changeID,
-      (sql) =>
-        sql<{ id: string }[]>`
-        UPDATE kabiro.change
-        SET failure=${message} ${conflict ? sql`, meta = meta || jsonb_build_object('integrationConflictBaseSha', ${input.base}::text)` : sql``}
-        WHERE id=${input.changeID} AND state='active' AND head_sha=${input.headSHA} RETURNING id`,
-    );
-    if (!recorded || !conflict) return;
-    await agent
-      .prompt(
-        input.changeID,
-        [
-          `Kabiro started integration of exact main commit ${input.base} into candidate ${input.headSHA}. Git reported conflicts.`,
-          "The existing Ticket checkout retains this exact merge. Resolve only where both approved intentions are clear.",
-          "If resolution needs a product or architecture decision, ask the human and stop. Do not silently change approved scope.",
-          "Do not start another merge, abort this merge, rebase, commit or push. Preserve MERGE_HEAD. Resolve the files and run relevant checks.",
-          "Kabiro will create the two-parent commit, fresh Verification and independent review.",
-        ].join("\n\n"),
-        input.userID,
-        input.operationId,
-        true,
-      )
-      .catch(
-        reportFailure("Integration conflict repair prompt failed", { changeId: input.changeID }),
-      );
-  }
-
   return {
     async reconcile(changeID: string, base: string) {
       const [row] = await database.client<
         {
           id: string;
-          projectID: string;
           userID: string;
           branch: string;
           headSHA: string | null;
@@ -206,13 +153,13 @@ export function createChangeIntegration(
           repository: string;
         }[]
       >`
-        SELECT c.id, c.project_id AS "projectID", c.created_by AS "userID", c.branch_name AS branch,
+        SELECT c.id, c.created_by AS "userID", c.branch_name AS branch,
           c.head_sha AS "headSHA", c.integration_base_sha AS "integrationBaseSHA", c.failure,
           c.meta->>'integrationConflictBaseSha' AS "conflictBaseSHA", p.repository_url AS repository
         FROM kabiro.change c JOIN kabiro.project p ON p.id=c.project_id AND p.delivery_queue_change_id=c.id
         WHERE c.id=${changeID} AND c.state='active' AND c.cancel_requested_at IS NULL
           AND c.session_state='committed' AND NOT c.session_stop_pending AND c.head_sha IS NOT NULL
-          AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=c.id AND t.state IN ('pending','dispatching','running','uncertain'))`;
+          AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=c.id AND t.state IN ('pending','dispatching','running'))`;
       if (!row?.headSHA) return false;
       const headSHA = row.headSHA;
       if (row.integrationBaseSHA === base) return true;
@@ -224,6 +171,13 @@ export function createChangeIntegration(
       const operationId = deterministicIntegrationOperationId(changeID, headSHA, base);
       try {
         const repositoryURL = substrateRepositoryCloneURL(row.repository, ready.nativeIntent);
+        await authorizeIntegration({
+          changeID,
+          userID: row.userID,
+          attemptID: ready.id,
+          parentSHA: headSHA,
+          repositoryURL,
+        });
         const basePayload = {
           operationId,
           expectedSha: headSHA,
@@ -236,36 +190,61 @@ export function createChangeIntegration(
           username: process.env["KABIRO_FORGEJO_OWNER"] ?? "kabiro",
           password: process.env["KABIRO_FORGEJO_TOKEN"] ?? "",
         };
-        const send = async (action: "git-prepare-integration" | "git-push", commitSha = "") => {
-          await authorizeIntegrationSend({
-            changeID,
-            userID: row.userID,
-            attemptID: ready.id,
-            parentSHA: headSHA,
-            repositoryURL,
-          });
-          return hub.parentOperation(ready.id, { ...basePayload, action, commitSha });
-        };
-        const prepared = await send("git-prepare-integration");
+        const prepared = await hub.parentOperation(ready.id, {
+          ...basePayload,
+          action: "git-prepare-integration",
+          commitSha: "",
+        });
         const integratedSHA = prepared.commitSHA;
         if (!integratedSHA) throw new Error("Integrated commit was not confirmed.");
-        const pushed = await send("git-push", integratedSHA);
+        const pushed = await hub.parentOperation(ready.id, {
+          ...basePayload,
+          action: "git-push",
+          commitSha: integratedSHA,
+        });
         if (pushed.remoteSHA !== integratedSHA)
           throw new Error("Integrated remote commit was not confirmed.");
-        return await updateActiveChangeIn(
+        return await updateActiveChange(
           changeID,
-          (sql) =>
-            sql<{ id: string }[]>`
+          (sql) => sql<{ id: string }[]>`
             UPDATE kabiro.change
             SET head_sha=${integratedSHA}, integration_base_sha=${base}, failure=NULL,
                 meta=meta || jsonb_build_object('committedAt', now()::text, 'commitSource', 'integration', 'integrationConflictBaseSha', NULL::text)
             WHERE id=${changeID} AND state='active' AND head_sha=${headSHA} RETURNING id`,
         );
       } catch (cause) {
-        await recordIntegrationFailure(
-          { changeID, userID: row.userID, headSHA, base, operationId },
-          cause,
+        const conflict =
+          cause instanceof RuntimeParentOperationError &&
+          cause.message === "integration has conflicts";
+        const message = (
+          cause instanceof Error ? cause.message : "Integration outcome unknown"
+        ).slice(0, 2000);
+        const recorded = await updateActiveChange(
+          changeID,
+          (sql) => sql<{ id: string }[]>`
+            UPDATE kabiro.change
+            SET failure=${message} ${conflict ? sql`, meta = meta || jsonb_build_object('integrationConflictBaseSha', ${base}::text)` : sql``}
+            WHERE id=${changeID} AND state='active' AND head_sha=${headSHA} RETURNING id`,
         );
+        if (recorded && conflict) {
+          await agent
+            .prompt(
+              changeID,
+              [
+                `Kabiro started integration of exact main commit ${base} into candidate ${headSHA}. Git reported conflicts.`,
+                "The existing Ticket checkout retains this exact merge. Resolve only where both approved intentions are clear.",
+                "If resolution needs a product or architecture decision, ask the human and stop. Do not silently change approved scope.",
+                "Do not start another merge, abort this merge, rebase, commit or push. Preserve MERGE_HEAD. Resolve the files and run relevant checks.",
+                "Kabiro will create the two-parent commit, fresh Verification and independent review.",
+              ].join("\n\n"),
+              row.userID,
+              operationId,
+              true,
+            )
+            .catch(
+              reportFailure("Integration conflict repair prompt failed", { changeId: changeID }),
+            );
+        }
         return false;
       }
     },

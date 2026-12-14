@@ -148,23 +148,10 @@ export const archiveKnowledgePage = createServerFn({ method: "POST" })
     kabiro.knowledge.archive(kabiro.actorID, pageID, version),
   );
 
-export const restoreKnowledgePage = createServerFn({ method: "POST" })
-  .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), z.uuid(), expectedVersion))
-  .handler(({ data: [pageID, revisionID, version], context: { kabiro } }) =>
-    kabiro.knowledge.restore(kabiro.actorID, pageID, revisionID, version),
-  );
-
 export const getKnowledgeSources = createServerFn({ method: "POST" })
   .validator(idArg)
   .handler(({ data: [pageID], context: { kabiro } }) =>
     kabiro.knowledge.sources(kabiro.actorID, pageID),
-  );
-
-export const getKnowledgeHistory = createServerFn({ method: "POST" })
-  .validator(idArg)
-  .handler(({ data: [pageID], context: { kabiro } }) =>
-    kabiro.knowledge.history(kabiro.actorID, pageID),
   );
 
 export const searchKnowledge = createServerFn({ method: "POST" })
@@ -315,7 +302,6 @@ registerSharedReads(
   getPlanningKnowledgePage,
   getKnowledgeGeneration,
   getKnowledgeSources,
-  getKnowledgeHistory,
   searchKnowledge,
   getRepositoryDocuments,
   getRepositoryDocument,

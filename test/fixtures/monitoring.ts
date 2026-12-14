@@ -55,19 +55,13 @@ export async function seedMonitoringDelegation(
     required: true,
   };
   await sql`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${context.projectID} AND user_id=${context.userID}`;
-  const rev = {
-    id: revisionID,
-    revision: 1,
-    content,
-    contentDigest: mcpDigest(content),
-    createdBy: context.userID,
-    createdAt: new Date().toISOString(),
-  };
   await sql`INSERT INTO kabiro.library_item(
-      id,kind,scope,project_id,latest_revision,revisions,
+      id,kind,scope,project_id,latest_revision,current_revision_id,current_content,
+      current_content_digest,current_created_by,current_created_at,
       connection_revision_id,connection_state,connection_version,
       credential_epoch,tools,allowed_tools,authorized_by)
-    VALUES(${connectionID},'mcp','project',${context.projectID},1,${JSON.stringify([rev])}::jsonb,
+    VALUES(${connectionID},'mcp','project',${context.projectID},1,${revisionID},
+      ${JSON.stringify(content)}::jsonb,${mcpDigest(content)},${context.userID},now(),
       ${revisionID},'ready',1,${epoch},${JSON.stringify([tool])}::jsonb,
       ${JSON.stringify([{ name: tool.name, digest: tool.digest }])}::jsonb,${context.userID})`;
   const policySnapshot = {
@@ -299,20 +293,19 @@ export async function ownedMonitoringForge(
     "--format",
     "{{.Names}}",
   );
-  const savedPublic = await readFile(publicFile, "utf8").catch((cause: unknown) => {
-    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw cause;
-  });
+  const readOptional = (file: string) =>
+    readFile(file, "utf8").catch((cause: unknown) => {
+      if ((cause as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw cause;
+    });
+  const savedPublic = await readOptional(publicFile);
   if (savedPublic !== undefined && savedPublic !== publicURL)
     throw new Error("Owned Forge public origin differs from retained configuration");
   if (publicURL && savedPublic === undefined) {
     if (existing) throw new Error("Retained Forge has no recorded public HTTPS origin");
     await writeFile(publicFile, publicURL, { mode: 0o600, flag: "wx" });
   }
-  let origin = await readFile(originFile, "utf8").catch((cause: unknown) => {
-    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw cause;
-  });
+  let origin = await readOptional(originFile);
   if (!origin) {
     if (existing) throw new Error("Retained monitoring Forge has no recorded origin");
     origin = await withMockHttpServer(
@@ -395,16 +388,15 @@ export async function ownedMonitoringForge(
   }
   const port = (await docker("port", container, "3000/tcp")).split(":").at(-1);
   if (!port || !/^\d+$/.test(port)) throw new Error("Owned monitoring Forge port is missing");
-  await eventually(
-    () => fetch(`${origin}/api/healthz`, { signal: AbortSignal.timeout(1000) }).catch(() => null),
-    (response) => response?.ok === true,
-    "Owned monitoring Forge did not become healthy",
-    30_000,
-  );
-  let token = await readFile(tokenFile, "utf8").catch((cause: unknown) => {
-    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw cause;
-  });
+  const waitHealthy = (label: string) =>
+    eventually(
+      () => fetch(`${origin}/api/healthz`, { signal: AbortSignal.timeout(1000) }).catch(() => null),
+      (response) => response?.ok === true,
+      label,
+      30_000,
+    );
+  await waitHealthy("Owned monitoring Forge did not become healthy");
+  let token = await readOptional(tokenFile);
   if (!token) {
     if (existing)
       throw new Error(
@@ -454,13 +446,7 @@ export async function ownedMonitoringForge(
     async reload() {
       await requireOwnership();
       await docker("restart", container);
-      await eventually(
-        () =>
-          fetch(`${origin}/api/healthz`, { signal: AbortSignal.timeout(1000) }).catch(() => null),
-        (response) => response?.ok === true,
-        "Owned monitoring Forge did not restart",
-        30_000,
-      );
+      await waitHealthy("Owned monitoring Forge did not restart");
     },
     async api(path: string, method = "GET", body?: unknown) {
       const response = await fetch(`${origin}/api/v1/${path}`, {

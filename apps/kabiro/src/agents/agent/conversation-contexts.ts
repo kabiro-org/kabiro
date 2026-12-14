@@ -69,7 +69,7 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
           COALESCE(session.meta->>'sessionImplementationSessionId', session.opencode_session_id) AS "nativeID"
         FROM kabiro.change session
         WHERE session.id=${changeID} AND session.session_state IN ('committed','stopped') AND NOT session.session_stop_pending
-          AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE change_id=${changeID} AND state IN ('pending','dispatching','running','uncertain'))
+          AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE change_id=${changeID} AND state IN ('pending','dispatching','running'))
           AND NOT EXISTS(SELECT 1 FROM kabiro.candidate_review WHERE change_id=${changeID} AND state IN ('pending','running'))
           AND (SELECT turn.id::text FROM kabiro.agent_turn turn WHERE turn.change_id=${changeID}
             AND turn.input->>'contextId' IS NOT DISTINCT FROM ${expectedContextID}

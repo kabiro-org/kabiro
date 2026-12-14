@@ -24,17 +24,10 @@ import {
   runtimeAppOriginRoute,
 } from "../../shared/runtime-origins";
 import { kabiroBuildDirectory } from "./build-directory";
-import {
-  describeFailure,
-  type LogContext,
-  logEvent,
-  logFailure,
-  redactSecrets,
-  reportFailure,
-} from "./failure-log";
-import { kabiroRequestURL, readBoundedJSON, sameKabiroOrigin } from "./http";
+import { type LogContext, logFailure, reportFailure } from "./failure-log";
+import { kabiroRequestURL, readBoundedJSON, requireKabiroOrigin } from "./http";
 import { createStaticAssets } from "./static-assets";
-import { serveKabiro } from "./transport";
+import { startKabiroTransport } from "./transport";
 
 const ID = "01994a7d-0000-7000-8000-000000000001";
 const KABIRO_ORIGIN = "https://kabiro.example.com";
@@ -240,72 +233,80 @@ describe("failure-log", () => {
     }
   }
 
-  test("describeFailure and redactSecrets preserve causes/SQLSTATE while stripping credentials and headers", () => {
-    const cause = new Error("upstream said no", {
-      cause: new Error("GET https://u:hunter2@forge/x?kabiro-grant=abc123&ok=1"),
-    });
-    const text = describeFailure(cause);
-    expect(text).toContain("upstream said no");
-    expect(text).toContain("caused by Error");
-    expect(text).not.toContain("hunter2");
-    expect(text).not.toContain("abc123");
-    expect(text).toContain("ok=1");
-    expect(describeFailure("Authorization: Bearer abcdefghijklmnopqrstuvwxyz")).not.toContain(
-      "abcdefghij",
-    );
-    expect(describeFailure("x".repeat(5000)).length).toBeLessThan(2100);
+  test("logFailure preserves causes/SQLSTATE while stripping credentials and sensitive headers", () => {
+    const errorLog = spyOn(console, "error").mockImplementation(() => {});
+    const capture = (cause: unknown) => {
+      errorLog.mockClear();
+      logFailure("ctx", cause);
+      return String(errorLog.mock.calls[0]?.[0]);
+    };
+    try {
+      const cause = new Error("upstream said no", {
+        cause: new Error("GET https://u:hunter2@forge/x?kabiro-grant=abc123&ok=1"),
+      });
+      const text = capture(cause);
+      expect(text).toContain("upstream said no");
+      expect(text).toContain("caused by Error");
+      expect(text).not.toContain("hunter2");
+      expect(text).not.toContain("abc123");
+      expect(text).toContain("ok=1");
+      expect(capture("Authorization: Bearer abcdefghijklmnopqrstuvwxyz")).not.toContain(
+        "abcdefghij",
+      );
+      expect(capture("x".repeat(5000)).length).toBeLessThan(2100);
 
-    const dbErr = new DrizzleQueryError(
-      'select "owner_token" from "kabiro"."agent_turn" where "owner_token" = $1',
-      ["private-lease", "private-provider-key"],
-      Object.assign(new Error("private-error-detail"), { code: "40P01" }),
-    );
-    const dbText = describeFailure(dbErr);
-    expect(dbText).toContain("40P01");
-    expect(dbText).toContain("at ");
-    expect(dbText).not.toContain("private-");
-    expect(dbText).not.toContain("owner_token");
+      const dbErr = new DrizzleQueryError(
+        'select "owner_token" from "kabiro"."agent_turn" where "owner_token" = $1',
+        ["private-lease", "private-provider-key"],
+        Object.assign(new Error("private-error-detail"), { code: "40P01" }),
+      );
+      const dbText = capture(dbErr);
+      expect(dbText).toContain("40P01");
+      expect(dbText).toContain("at ");
+      expect(dbText).not.toContain("private-");
+      expect(dbText).not.toContain("owner_token");
 
-    const plain = [
-      "X-API-Key: sk-live-secret-999",
-      "Cookie: __Host-session=sess-secret-123; theme=dark",
-      "Set-Cookie: __Host-session=new-secret-456; Path=/; HttpOnly; Secure",
-      "X-Request-Id: req-visible",
-    ].join("\n");
-    const redactedPlain = redactSecrets(plain);
-    for (const secret of ["sk-live-secret-999", "sess-secret-123", "new-secret-456"])
-      expect(redactedPlain).not.toContain(secret);
-    for (const expected of [
-      "X-API-Key: [redacted]",
-      "Cookie: [redacted]",
-      "Set-Cookie: [redacted]",
-      "X-Request-Id: req-visible",
-    ])
-      expect(redactedPlain).toContain(expected);
+      const plain = [
+        "X-API-Key: sk-live-secret-999",
+        "Cookie: __Host-session=sess-secret-123; theme=dark",
+        "Set-Cookie: __Host-session=new-secret-456; Path=/; HttpOnly; Secure",
+        "X-Request-Id: req-visible",
+      ].join("\n");
+      const redactedPlain = capture(plain);
+      for (const secret of ["sk-live-secret-999", "sess-secret-123", "new-secret-456"])
+        expect(redactedPlain).not.toContain(secret);
+      for (const expected of [
+        "X-API-Key: [redacted]",
+        "Cookie: [redacted]",
+        "Set-Cookie: [redacted]",
+        "X-Request-Id: req-visible",
+      ])
+        expect(redactedPlain).toContain(expected);
 
-    const redactedJson = redactSecrets(
-      JSON.stringify({
-        "x-api-key": "sk-json-secret",
-        cookie: "sid=json-cookie-secret; note=it's",
-        "set-cookie": ["sid=array-secret; HttpOnly", "csrf=array-csrf"],
-        authorization: "Basic dXNlcjpwYXNz",
-        requestId: "req-json-visible",
-      }),
-    );
-    for (const secret of [
-      "sk-json-secret",
-      "json-cookie-secret",
-      "array-secret",
-      "array-csrf",
-      "dXNlcjpwYXNz",
-    ])
-      expect(redactedJson).not.toContain(secret);
-    expect(redactedJson).toContain('"requestId":"req-json-visible"');
+      const redactedJson = capture(
+        JSON.stringify({
+          "x-api-key": "sk-json-secret",
+          cookie: "sid=json-cookie-secret; note=it's",
+          "set-cookie": ["sid=array-secret; HttpOnly", "csrf=array-csrf"],
+          authorization: "Basic dXNlcjpwYXNz",
+          requestId: "req-json-visible",
+        }),
+      );
+      for (const secret of [
+        "sk-json-secret",
+        "json-cookie-secret",
+        "array-secret",
+        "array-csrf",
+        "dXNlcjpwYXNz",
+      ])
+        expect(redactedJson).not.toContain(secret);
+      expect(redactedJson).toContain('"requestId":"req-json-visible"');
+    } finally {
+      errorLog.mockRestore();
+    }
   });
 
-  test("logFailure, reportFailure, and logEvent format human-readable and redacted JSON logs", () => {
-    const infoLog = spyOn(console, "info").mockImplementation(() => {});
-    const warnLog = spyOn(console, "warn").mockImplementation(() => {});
+  test("logFailure and reportFailure format human-readable and redacted JSON logs", () => {
     const errorLog = spyOn(console, "error").mockImplementation(() => {});
     try {
       withLogFormat(undefined, () => {
@@ -325,12 +326,7 @@ describe("failure-log", () => {
         reportFailure("release sync", { projectId: "proj-9", requestId: "req-9" })(
           new Error("sync timeout"),
         );
-        logEvent("info", "workspace.resumed", { workspaceId: "ws-1", durationMs: 42 });
-        logEvent("warn", "runtime.slow", { component: "runtime", attemptId: "att-7" });
-        logEvent("error", "verification.failed", {
-          changeId: "chg-8",
-          cause: new Error("exit code 1"),
-        });
+        logFailure("verification.failed", new Error("exit code 1"), { changeId: "chg-8" });
       });
 
       expect(String(errorLog.mock.calls[0]?.[0])).toContain("release reconcile: Error: boom");
@@ -352,20 +348,13 @@ describe("failure-log", () => {
       expect(String(errorLog.mock.calls[2]?.[0])).toContain(
         "[kabiro] release sync projectId=proj-9 requestId=req-9: Error: sync timeout",
       );
-      expect(String(infoLog.mock.calls[0]?.[0])).toBe(
-        "[kabiro] workspace.resumed workspaceId=ws-1 durationMs=42",
-      );
-      expect(String(warnLog.mock.calls[0]?.[0])).toBe(
-        "[kabiro] runtime.slow component=runtime attemptId=att-7",
-      );
       expect(String(errorLog.mock.calls[3]?.[0])).toContain(
         "[kabiro] verification.failed changeId=chg-8: Error: exit code 1",
       );
 
-      infoLog.mockClear();
       errorLog.mockClear();
       withLogFormat("json", () => {
-        logEvent("info", "http.request GET /hook?token=event-secret-1", {
+        logFailure("http.request GET /hook?token=event-secret-1", undefined, {
           requestId: "req-json-1",
           projectId: "proj-json-2",
           component: "gateway",
@@ -395,8 +384,8 @@ describe("failure-log", () => {
         })(nested);
       });
 
-      const infoLine = String(infoLog.mock.calls[0]?.[0]);
-      expect(infoLine).not.toContain("\n");
+      const firstJsonLine = String(errorLog.mock.calls[0]?.[0]);
+      expect(firstJsonLine).not.toContain("\n");
       for (const secret of [
         "event-secret-1",
         "path-secret-2",
@@ -404,11 +393,11 @@ describe("failure-log", () => {
         "cookie-secret-4",
         "direct-cookie-secret-5",
       ])
-        expect(infoLine).not.toContain(secret);
-      const parsedInfo = JSON.parse(infoLine) as Record<string, unknown>;
-      expect(typeof parsedInfo["timestamp"]).toBe("string");
-      expect(parsedInfo).toMatchObject({
-        level: "info",
+        expect(firstJsonLine).not.toContain(secret);
+      const parsedFirst = JSON.parse(firstJsonLine) as Record<string, unknown>;
+      expect(typeof parsedFirst["timestamp"]).toBe("string");
+      expect(parsedFirst).toMatchObject({
+        level: "error",
         event: "http.request GET /hook?token=[redacted]",
         requestId: "req-json-1",
         projectId: "proj-json-2",
@@ -418,10 +407,10 @@ describe("failure-log", () => {
         headerPreview: "X-Api-Key: [redacted] Cookie: [redacted] Host: kabiro.local",
         cookie: "[redacted]",
       });
-      expect(String(parsedInfo["longField"]).length).toBeLessThanOrEqual(257);
-      expect(parsedInfo["cause"]).toBeUndefined();
+      expect(String(parsedFirst["longField"]).length).toBeLessThanOrEqual(257);
+      expect(parsedFirst["cause"]).toBeUndefined();
 
-      const errorLine = String(errorLog.mock.calls[0]?.[0]);
+      const errorLine = String(errorLog.mock.calls[1]?.[0]);
       expect(errorLine).not.toContain("\n");
       for (const secret of [
         "nested-cookie-secret-6",
@@ -446,8 +435,6 @@ describe("failure-log", () => {
       ])
         expect(String(parsedError["cause"])).toContain(fragment);
     } finally {
-      infoLog.mockRestore();
-      warnLog.mockRestore();
       errorLog.mockRestore();
     }
   });
@@ -839,18 +826,20 @@ describe("request-origin, runtime-origins, http, and http-listener", () => {
     expect(() => appRuntimeOrigin(kabiro, "not-an-attempt", "app")).toThrow();
   });
 
-  test("sameKabiroOrigin accepts only exact origin and rejects malformed values without throwing", () => {
+  test("requireKabiroOrigin accepts only exact origin and rejects malformed values without throwing", () => {
     process.env["KABIRO_BASE_URL"] = "https://kabiro.example.com/";
     const req = (origin?: string) =>
       new Request("https://kabiro.example.com/x", origin ? { headers: { origin } } : {});
-    expect(sameKabiroOrigin(req(KABIRO_ORIGIN))).toBe(true);
-    expect(sameKabiroOrigin(req("https://evil.example.com"))).toBe(false);
-    expect(sameKabiroOrigin(req("null"))).toBe(false);
-    expect(sameKabiroOrigin(req())).toBe(false);
+    expect(requireKabiroOrigin(req(KABIRO_ORIGIN))).toBeUndefined();
+    expect(requireKabiroOrigin(req("https://evil.example.com"))?.status).toBe(403);
+    expect(requireKabiroOrigin(req("null"))?.status).toBe(403);
+    expect(requireKabiroOrigin(req())?.status).toBe(403);
     expect(
-      sameKabiroOrigin(req("https://injected.example.com"), "https://injected.example.com"),
-    ).toBe(true);
-    expect(sameKabiroOrigin(req(KABIRO_ORIGIN), "https://injected.example.com")).toBe(false);
+      requireKabiroOrigin(req("https://injected.example.com"), "https://injected.example.com"),
+    ).toBeUndefined();
+    expect(requireKabiroOrigin(req(KABIRO_ORIGIN), "https://injected.example.com")?.status).toBe(
+      403,
+    );
   });
 
   test.each([
@@ -887,17 +876,19 @@ describe("request-origin, runtime-origins, http, and http-listener", () => {
   });
 
   test.each(["127.0.0.1", "0.0.0.0"])(
-    "serveKabiro(%s) serves local runtime origins over IPv4 and IPv6 loopback",
+    "startKabiroTransport(%s) serves local runtime origins over IPv4 and IPv6 loopback",
     async (hostname) => {
-      const listeners = serveKabiro(hostname, {
-        port: 0,
-        fetch: (request) => new Response(new URL(request.url).pathname),
-      });
+      const listeners = startKabiroTransport({
+        kabiroHost: hostname,
+        kabiroPort: "0",
+        kabiroOrigin: "http://127.0.0.1:0",
+        staticAssets: async (request: Request) => new Response(new URL(request.url).pathname),
+      } as never);
       try {
         const port = listeners[0]?.port;
         if (port === undefined) throw new Error("Missing Kabiro TCP listener");
-        expect(await (await fetch(`http://127.0.0.1:${port}/runtime`)).text()).toBe("/runtime");
-        expect(await (await fetch(`http://[::1]:${port}/runtime`)).text()).toBe("/runtime");
+        expect(await (await fetch(`http://127.0.0.1:${port}/probe`)).text()).toBe("/probe");
+        expect(await (await fetch(`http://[::1]:${port}/probe`)).text()).toBe("/probe");
         expect(listeners.map((listener) => listener.hostname)).toEqual([hostname, "::1"]);
       } finally {
         await Promise.all(listeners.map((listener) => listener.stop(true)));

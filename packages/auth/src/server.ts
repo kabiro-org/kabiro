@@ -6,7 +6,6 @@ import {
   type AuthDatabase,
   createExternalIdentityStore,
   reconcileDirectoryAccess,
-  recordIdentitySetupTest,
 } from "./adapter-bridge";
 import { forgeBackchannelOrigin, kabiroForgeIssuer, requireLocalForgeIssuer } from "./forge-issuer";
 import { createOidcMcpHelpers } from "./oidc-mcp";
@@ -24,10 +23,7 @@ import {
 import { createSessionAccessHelpers } from "./session-access";
 import { isDevelopmentOrigin, kabiroSigningSecret } from "./signing-secret";
 
-function createAuthDatabaseHooks(
-  policy: IdentityPolicy,
-  recordIdentitySetupTest: (setupCommandID: string, userId: string) => Promise<void>,
-) {
+function createAuthDatabaseHooks(policy: IdentityPolicy) {
   const stripProviderTokens = async <T extends Record<string, unknown>>(account: T) => ({
     data: { ...account, accessToken: null, refreshToken: null, idToken: null },
   });
@@ -54,19 +50,10 @@ function createAuthDatabaseHooks(
             session.userId !== emergencyAdministratorID
           )
             throw new APIError("FORBIDDEN", { message: "Use company sign-in" });
-          if (ssoLogin && policy.setupCommandID) {
-            await recordIdentitySetupTest(policy.setupCommandID, session.userId);
-          }
           return {
             data: {
               authenticatedAt: new Date(),
-              loginMethod: policy.setupCommandID
-                ? "identity-test"
-                : ssoLogin
-                  ? "sso"
-                  : policy.provider
-                    ? "emergency"
-                    : "password",
+              loginMethod: ssoLogin ? "sso" : policy.provider ? "emergency" : "password",
             },
           };
         },
@@ -123,9 +110,7 @@ function createBetterAuthInstance(params: {
       storeStateStrategy: "database",
       accountLinking: { enabled: false, disableImplicitLinking: true },
     },
-    databaseHooks: createAuthDatabaseHooks(policy, (setupCommandID, userId) =>
-      recordIdentitySetupTest(database.db, setupCommandID, userId),
-    ),
+    databaseHooks: createAuthDatabaseHooks(policy),
     emailAndPassword: {
       enabled: true,
       disableSignUp: true,

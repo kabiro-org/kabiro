@@ -1,67 +1,106 @@
+import { createMemo, createSignal, For, Show, snapshot } from "solid-js";
 import {
-  createMemo,
-  createSignal,
-  createStore,
-  For,
-  onSettled,
-  Show,
-  snapshot,
-  untrack,
-} from "solid-js";
-import {
+  type ComputeTier,
   type ExecutionPolicy,
   executionPolicy,
-  type SpendingCapOverride,
-  type UsageRate,
+  isAllowedEgressHostname,
   type UsageSettingsView,
-  usageRate,
 } from "#domain/usage";
-import { type TranslationKey, t } from "../../app/i18n/client";
 import {
-  createChangeEffect,
-  createLiveQuery,
-  SYSTEM_SCOPE_PROJECT_ID,
-} from "../../app/realtime/reads";
+  formatCurrency,
+  formatDate,
+  formatNumber,
+  type TranslationKey,
+  t,
+} from "../../app/i18n/client";
+import { createLiveQuery, SYSTEM_SCOPE_PROJECT_ID } from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import {
+  createSettingsDraftStore,
   SettingsAuthorityBadge,
+  SettingsCard,
   SettingsCardSkeleton,
+  SettingsErrorBanner,
   type SettingsScopeOption,
   SettingsScopeTabs,
 } from "../../app/ui/settings-controls";
-import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { createSettingsAction } from "../../shared/settings-action";
-import {
-  getContractPrices,
-  getUsage,
-  saveContractPrices,
-  saveMemberSpendingCap,
-  saveUsage,
-} from "../server-functions/platform";
-import { UsageDevelopersCard, UsageExportDialog, UsageProjectsCard } from "./settings-breakdowns";
-import { UsageComputeCard, UsageLedgerCard, UsageSpendingCard } from "./settings-cards";
+import { getUsage, saveUsage } from "../server-functions/platform";
 
-const POLICY_SCALAR_KEYS = [
+const SPENDING_PRESETS = [null, 50, 200, 500] as const;
+const SANDBOX_PRESETS = [null, 2, 5, 10] as const;
+
+const COMPUTE_TIERS: ReadonlyArray<
+  readonly [ComputeTier, TranslationKey, TranslationKey, TranslationKey]
+> = [
+  [
+    "small",
+    "settingsCore.usageComputeTierSmall",
+    "settingsCore.usageComputeTierSmallSpec",
+    "settingsCore.usageComputeTierSmallDesc",
+  ],
+  [
+    "medium",
+    "settingsCore.usageComputeTierMedium",
+    "settingsCore.usageComputeTierMediumSpec",
+    "settingsCore.usageComputeTierMediumDesc",
+  ],
+  [
+    "large",
+    "settingsCore.usageComputeTierLarge",
+    "settingsCore.usageComputeTierLargeSpec",
+    "settingsCore.usageComputeTierLargeDesc",
+  ],
+];
+
+const PURPOSE_KEYS: Readonly<Record<string, TranslationKey>> = {
+  coding: "settingsCore.usagePurposeCoding",
+  research: "common.research",
+  requirements: "common.requirements",
+  wiki: "common.wiki",
+  setup: "settingsCore.navSetup",
+  probe: "settingsCore.usagePurposeProbe",
+  learning: "settingsCore.usagePurposeLearning",
+};
+
+const POLICY_KEYS = [
   "spendingUSD",
-  "defaultUserUSD",
   "sandboxes",
   "cpuMilli",
   "memoryMiB",
   "computeTier",
   "overcommitPercent",
 ] as const;
-
 const samePolicy = (a: ExecutionPolicy, b: ExecutionPolicy) =>
-  POLICY_SCALAR_KEYS.every((k) => a[k] === b[k]) &&
+  POLICY_KEYS.every((k) => a[k] === b[k]) &&
   a.egressHosts.length === b.egressHosts.length &&
   a.egressHosts.every((host, i) => host === b.egressHosts[i]);
 
-const initialUsagePolicyFor = (
+const usd = (nano: string, maximumFractionDigits = 4) =>
+  formatCurrency(Number(nano) / 1_000_000_000, "USD", { maximumFractionDigits });
+const usdCap = (amount: number) =>
+  formatCurrency(amount, "USD", { maximumFractionDigits: Number.isInteger(amount) ? 0 : 2 });
+
+const pillClass = (active: boolean) =>
+  `inline-flex h-8 px-3 min-h-0 items-center rounded-pill border text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${
+    active
+      ? "border-line-accent bg-accent text-river-deep"
+      : "border-line-subtle bg-transparent text-ink-muted hover:text-ink hover:border-line-strong"
+  }`;
+
+const tierCardClass = (active: boolean) =>
+  `flex flex-col items-start gap-1 p-3.5 rounded-md border text-left transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${
+    active
+      ? "border-line-accent bg-[color-mix(in_srgb,var(--material-accent)_55%,var(--material-card))] shadow-card"
+      : "border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)] hover:border-line-strong"
+  }`;
+
+const initialPolicyFor = (
   value: UsageSettingsView,
-  activeProjectID: string | undefined,
+  projectID: string | undefined,
 ): ExecutionPolicy =>
-  activeProjectID
+  projectID
     ? (value.project ??
       executionPolicy.parse({
         computeTier: value.kabiro.computeTier,
@@ -69,11 +108,8 @@ const initialUsagePolicyFor = (
       }))
     : value.kabiro;
 
-function resolveUsageAuthority(
-  activeProjectID: string | undefined,
-  current: UsageSettingsView | undefined,
-) {
-  if (!activeProjectID)
+function resolveAuthority(projectID: string | undefined, current: UsageSettingsView | undefined) {
+  if (!projectID)
     return {
       label: t("settingsCore.authorityKabiroAdmin"),
       tone: "system" as const,
@@ -105,66 +141,34 @@ export function UsageSettings(props: {
   systemManager?: boolean | undefined;
   onSelectProject?: ((project: { id: string; name: string }) => void) | undefined;
 }) {
-  const [drilledProject, setDrilledProject] = createSignal<
-    { id: string; name: string } | undefined
-  >(undefined);
-  const effectiveProject = () => drilledProject() ?? props.project;
-  const effectiveProjectID = () => effectiveProject()?.id ?? props.projectID;
-  const [selectedScope, setSelectedScope] = createSignal<"project" | "system">(
-    untrack(() => (effectiveProjectID() ? "project" : "system")),
+  const effectiveProjectID = () => props.project?.id ?? props.projectID;
+  const [rawScope, setRawScope] = createSignal<"project" | "system">(() =>
+    effectiveProjectID() ? "project" : "system",
   );
+  const selectedScope = createMemo<"project" | "system">(() => {
+    const cur = rawScope();
+    if (cur === "system" && effectiveProjectID() && !props.systemManager) return "project";
+    if (cur === "project" && !effectiveProjectID()) return "system";
+    return cur;
+  });
   const [selectedMonth, setSelectedMonth] = createSignal<string | null>(null);
-
-  createChangeEffect(
-    () => [props.project?.id ?? props.projectID, props.systemManager] as const,
-    ([projectID, systemManager]) => {
-      setDrilledProject(undefined);
-      if (!projectID && systemManager) setSelectedScope("system");
-      else if (projectID && !systemManager) setSelectedScope("project");
-    },
-  );
+  const [customSpending, setCustomSpending] = createSignal(false);
+  const [egressInput, setEgressInput] = createSignal("");
+  const [egressError, setEgressError] = createSignal("");
 
   const activeProjectID = () => (selectedScope() === "project" ? effectiveProjectID() : undefined);
-  const scope = () => activeProjectID() ?? null;
-  const queryKey = () =>
-    props.active !== false ? ({ projectID: scope(), month: selectedMonth() } as const) : undefined;
-
-  const [draft, setDraft] = createStore({
-    policy: executionPolicy.parse({}),
-    savedPolicy: executionPolicy.parse({}),
-    timezone: "UTC",
-    syncKey: 0,
-    pricesOpen: false,
-    exportOpen: false,
-  });
+  const scope = createMemo(() => activeProjectID() ?? null);
   const saveState = createSettingsAction();
   let epoch = 0;
-  let syncedScope: string | null | undefined;
-  const [failedCommand, setFailedCommand] = createSignal<
-    | {
-        target: string | null;
-        command: { commandID: string; version: number; policy: ExecutionPolicy; timezone?: string };
-      }
-    | undefined
-  >(undefined);
-
-  function syncDraft(value: UsageSettingsView, target: string | null = scope()) {
-    const baseline = initialUsagePolicyFor(value, target ?? undefined);
-    syncedScope = target;
-    setFailedCommand(undefined);
-    setDraft((s) => {
-      s.savedPolicy = structuredClone(baseline);
-      s.policy = structuredClone(baseline);
-      s.timezone = value.timezone;
-      s.syncKey += 1;
-    });
-  }
 
   const usage = createLiveQuery<
     UsageSettingsView,
     { readonly projectID: string | null; readonly month: string | null }
   >({
-    scope: queryKey,
+    scope: () =>
+      props.active !== false
+        ? ({ projectID: scope(), month: selectedMonth() } as const)
+        : undefined,
     readSource: (target) => {
       const id = target.projectID ?? SYSTEM_SCOPE_PROJECT_ID;
       return { projectId: id, scope: "usage" as const, resourceId: id };
@@ -176,63 +180,57 @@ export function UsageSettings(props: {
   });
 
   const view = usage.data;
-  const error = () => saveState.error() || usage.error();
-  const isDirty = createMemo(() => {
-    const current = view();
-    return Boolean(
-      current?.canEdit &&
-        (!samePolicy(draft.policy, draft.savedPolicy) ||
-          (!activeProjectID() && draft.timezone !== current.timezone)),
-    );
-  });
-
-  const initialUsage = untrack(view);
-  if (initialUsage) syncDraft(initialUsage, untrack(scope));
-
-  createChangeEffect(
-    () => [scope(), view()] as const,
-    ([currentScope, value]) => {
-      if (!value || (syncedScope === currentScope && untrack(isDirty))) return;
-      syncDraft(value, currentScope);
+  const form = createSettingsDraftStore({
+    scope,
+    source: view,
+    toDraft: (value) => {
+      const baseline = value
+        ? initialPolicyFor(value, scope() ?? undefined)
+        : executionPolicy.parse({});
+      return {
+        policy: structuredClone(baseline),
+        savedPolicy: structuredClone(baseline),
+        timezone: value?.timezone ?? "UTC",
+      };
     },
-  );
-
-  createChangeEffect(scope, () => {
-    epoch++;
-    setFailedCommand(undefined);
-    setDraft((s) => {
-      s.pricesOpen = false;
-      s.exportOpen = false;
-    });
-    saveState.reset();
+    isDirty: (draft, current) =>
+      Boolean(
+        current?.canEdit &&
+          (!samePolicy(draft.policy, draft.savedPolicy) ||
+            (!activeProjectID() && draft.timezone !== current.timezone)),
+      ),
+    onScopeChange: () => {
+      epoch++;
+      setCustomSpending(false);
+      setEgressInput("");
+      setEgressError("");
+      saveState.reset();
+    },
   });
 
-  const applySavedView = (next: UsageSettingsView) =>
-    selectedMonth() !== null ? void usage.reload() : usage.mutate(next);
+  const patchPolicy = (patch: Partial<ExecutionPolicy>) =>
+    form.update((s) => {
+      s.policy = { ...snapshot(s.policy), ...patch };
+    });
 
-  async function save(retryExact = false) {
+  async function save() {
     const current = view();
     if (!current?.canEdit || saveState.busy()) return;
     const target = scope();
     const generation = epoch;
-    const prior = failedCommand();
-    const command =
-      retryExact && prior && prior.target === target
-        ? prior.command
-        : {
-            commandID: crypto.randomUUID(),
-            version: current.version,
-            policy: snapshot(draft.policy),
-            ...(!activeProjectID() ? { timezone: draft.timezone } : {}),
-          };
-    setFailedCommand({ target, command });
+    const command = {
+      commandID: crypto.randomUUID(),
+      version: current.version,
+      policy: snapshot(form.draft.policy),
+      ...(!activeProjectID() ? { timezone: form.draft.timezone } : {}),
+    };
     await saveState.run(
       async () => {
         const next = await saveUsage({ data: [target, command] });
         if (generation !== epoch) return;
-        setFailedCommand(undefined);
-        syncDraft(next, target);
-        applySavedView(next);
+        form.sync(next, target);
+        if (selectedMonth() !== null) void usage.reload();
+        else usage.mutate(next);
       },
       {
         isCurrent: () => generation === epoch,
@@ -242,30 +240,17 @@ export function UsageSettings(props: {
     );
   }
 
-  async function saveMemberCap(
-    userID: string,
-    version: number,
-    cap: SpendingCapOverride,
-  ): Promise<boolean> {
-    const target = scope();
-    const generation = epoch;
-    let succeeded = false;
-    await saveState.run(
-      async () => {
-        const next = await saveMemberSpendingCap({
-          data: [target, { commandID: crypto.randomUUID(), version, userID, cap }],
-        });
-        if (generation !== epoch) return;
-        succeeded = true;
-        applySavedView(next);
-      },
-      {
-        isCurrent: () => generation === epoch,
-        notice: t("settingsCore.usageMemberCapSaved"),
-        fallbackError: t("settingsCore.usageMemberCapSaveFailed"),
-      },
-    );
-    return succeeded;
+  function addEgressHost() {
+    const host = egressInput().trim().toLowerCase();
+    if (!host) return;
+    if (!isAllowedEgressHostname(host)) {
+      setEgressError(t("settingsCore.usageEgressHostsInvalid"));
+      return;
+    }
+    setEgressError("");
+    setEgressInput("");
+    if (!form.draft.policy.egressHosts.includes(host))
+      patchPolicy({ egressHosts: [...form.draft.policy.egressHosts, host] });
   }
 
   const primaryScope = () =>
@@ -276,7 +261,7 @@ export function UsageSettings(props: {
           {
             id: "project" as const,
             label: t("common.projectNamed", {
-              name: effectiveProject()?.name ?? t("settingsCore.usageActiveProjectFallback"),
+              name: props.project?.name ?? t("settingsCore.usageActiveProjectFallback"),
             }),
           },
         ]
@@ -288,29 +273,13 @@ export function UsageSettings(props: {
   const monthOptions = createMemo(() =>
     (view()?.availableMonths ?? []).map((month) => ({ value: month, label: month })),
   );
-  const authority = () => resolveUsageAuthority(activeProjectID(), view());
+  const authority = () => resolveAuthority(activeProjectID(), view());
   const disabled = () => !view()?.canEdit || saveState.busy();
-  const setDialog = (key: "pricesOpen" | "exportOpen", open: boolean) =>
-    setDraft((s) => {
-      s[key] = open;
-    });
-  const patchPolicy = (patch: Partial<ExecutionPolicy>) => {
-    setFailedCommand(undefined);
-    setDraft((s) => {
-      s.policy = { ...snapshot(s.policy), ...patch };
-    });
-  };
-  const saveControls = () => ({
-    visible: Boolean(view()?.canEdit && isDirty()),
-    busy: saveState.busy(),
-    onDiscard: () => {
-      const current = view();
-      if (!current || saveState.busy()) return;
-      syncDraft(current);
-      saveState.reset();
-    },
-    onSave: () => void save(false),
-  });
+  const error = () => saveState.error() || usage.error();
+  const showCustomSpending = () =>
+    customSpending() ||
+    (form.draft.policy.spendingUSD !== null &&
+      !SPENDING_PRESETS.includes(form.draft.policy.spendingUSD as 50 | 200 | 500));
 
   return (
     <section
@@ -323,7 +292,7 @@ export function UsageSettings(props: {
             label={t("settingsCore.usageScopeLabel")}
             options={scopeOptions()}
             value={selectedScope()}
-            onChange={setSelectedScope}
+            onChange={setRawScope}
           />
         </Show>
         <div class="settings-scope-bar-controls flex flex-wrap items-center gap-2">
@@ -336,15 +305,6 @@ export function UsageSettings(props: {
               onChange={(value) => setSelectedMonth(value === view()?.currentMonth ? null : value)}
             />
           </Show>
-          <Show when={view()?.canExport}>
-            <button
-              type="button"
-              class="quiet-button h-8! min-h-0! text-xs!"
-              onClick={() => setDialog("exportOpen", true)}
-            >
-              {t("settingsCore.usageExportButton")}
-            </button>
-          </Show>
           <SettingsAuthorityBadge
             label={authority().label}
             tone={authority().tone}
@@ -353,43 +313,22 @@ export function UsageSettings(props: {
         </div>
       </div>
 
-      <Show when={error() && !view()}>
-        <div class="usage-load-error grid gap-2 justify-items-start [&_p]:m-0">
-          <p role="alert">{error()}</p>
-          <button
-            type="button"
-            class="quiet-button justify-self-start"
-            onClick={() => {
-              if (saveState.error()) saveState.reset();
-              void usage.reload();
-            }}
-          >
-            {t("settingsCore.usageReloadButton")}
-          </button>
-        </div>
-      </Show>
+      <SettingsErrorBanner
+        error={error() && !view() ? error() : ""}
+        retryLabel={t("settingsCore.usageReloadButton")}
+        class="usage-load-error mt-0! grid gap-2 justify-items-start"
+        onRetry={() => {
+          if (saveState.error()) saveState.reset();
+          void usage.reload();
+        }}
+      />
       <Show when={error() && view()}>
-        <div class="flex flex-wrap items-center gap-2">
-          <p role="alert" class="m-0 text-sm text-danger">
-            {error()}
-          </p>
-          <Show when={failedCommand()?.target === scope()}>
-            <button
-              type="button"
-              class="quiet-button h-7! min-h-0! text-xs!"
-              disabled={saveState.busy()}
-              onClick={() => void save(true)}
-            >
-              {t("settingsCore.usageRetryExactSave")}
-            </button>
-          </Show>
-        </div>
+        <p role="alert" class="m-0 text-sm text-danger">
+          {error()}
+        </p>
       </Show>
       <Show when={saveState.notice()}>
-        <p
-          role="status"
-          class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0"
-        >
+        <p role="status" class="m-0 text-sm text-river-deep">
           {saveState.notice()}
         </p>
       </Show>
@@ -397,318 +336,316 @@ export function UsageSettings(props: {
       <Show
         when={view()}
         fallback={
-          <Show when={!error()}>
-            <SettingsCardSkeleton rows={3} hasFooter label={t("settingsCore.usageLoading")} />
+          <Show when={usage.loading() && !error()}>
+            <SettingsCardSkeleton />
+            <SettingsCardSkeleton />
           </Show>
         }
       >
-        {(value) => (
+        {(current) => (
           <>
-            <UsageSpendingCard
-              value={value()}
-              primaryScope={primaryScope()}
-              activeProjectID={activeProjectID()}
-              policy={draft.policy}
-              syncKey={draft.syncKey}
-              disabled={disabled()}
-              saveControls={saveControls()}
-              onOpenPrices={() => setDialog("pricesOpen", true)}
-              onPatchPolicy={patchPolicy}
-            />
-            <Show when={!activeProjectID() && value().projects.length > 0}>
-              <UsageProjectsCard
-                rows={value().projects}
-                onSelectProject={(project) => {
-                  props.onSelectProject?.(project);
-                  setDrilledProject(project);
-                  setSelectedScope("project");
-                }}
-              />
-            </Show>
-            <UsageDevelopersCard
-              value={value()}
-              activeProjectID={activeProjectID()}
-              busy={saveState.busy()}
-              onSaveMemberCap={saveMemberCap}
-            />
-            <UsageComputeCard
-              value={value()}
-              policy={draft.policy}
-              timezone={draft.timezone}
-              activeProjectID={activeProjectID()}
-              syncKey={draft.syncKey}
-              disabled={disabled()}
-              saveControls={saveControls()}
-              onPatchPolicy={patchPolicy}
-              onTimezoneChange={(next) =>
-                setDraft((s) => {
-                  s.timezone = next;
-                })
-              }
-            />
-            <UsageLedgerCard value={value()} />
-            <UsageExportDialog
-              open={draft.exportOpen}
-              projectID={scope()}
-              selectedMonth={value().selectedMonth}
-              canAnonymize={value().detailScope !== "own"}
-              onClose={() => setDialog("exportOpen", false)}
-            />
-            <SettingsDialog
-              open={draft.pricesOpen && !activeProjectID()}
-              title={t("settingsCore.usageContractPrices")}
-              subtitle={t("settingsCore.usageContractPricesSubtitle")}
-              wide
-              onClose={() => setDialog("pricesOpen", false)}
+            <SettingsCard
+              title={t("settingsCore.usageMonthlyTitle")}
+              description={t("settingsCore.usageMonthlyDescription", {
+                month: current().selectedMonth,
+                timezone: current().timezone,
+              })}
             >
-              <ContractPrices />
-            </SettingsDialog>
+              <div class="grid gap-4">
+                <div class="flex flex-wrap items-baseline justify-between gap-2">
+                  <div class="flex items-baseline gap-2">
+                    <strong class="text-xl font-semibold text-ink">
+                      {usd(current().totalSpend.knownNanoUSD, 2)}
+                    </strong>
+                    <Show
+                      when={primaryScope()?.capUSD !== null && primaryScope()?.capUSD !== undefined}
+                    >
+                      <span class="text-xs text-ink-muted">
+                        / {usdCap(primaryScope()?.capUSD ?? 0)}
+                      </span>
+                    </Show>
+                  </div>
+                  <Show when={primaryScope()?.reset}>
+                    {(reset) => (
+                      <span class="text-xs text-ink-muted">
+                        {t("settingsCore.usageResets", {
+                          when: formatDate(reset(), { dateStyle: "medium" }),
+                        })}
+                      </span>
+                    )}
+                  </Show>
+                  <Show when={!current().allowed}>
+                    <span class="text-xs font-medium text-danger">
+                      {t(
+                        current().blockingKind === "installation"
+                          ? "settingsCore.usageBlockedInstallation"
+                          : "settingsCore.usageBlockedProject",
+                      )}
+                    </span>
+                  </Show>
+                </div>
+
+                <Show when={current().canEdit}>
+                  <div class="grid gap-2">
+                    <span class="text-xs font-medium text-ink">
+                      {t("settingsCore.usageFieldSpendingUsd")}
+                    </span>
+                    <div class="flex flex-wrap gap-1.5">
+                      <For each={SPENDING_PRESETS}>
+                        {(preset) => (
+                          <button
+                            type="button"
+                            class={pillClass(
+                              !showCustomSpending() && form.draft.policy.spendingUSD === preset,
+                            )}
+                            aria-pressed={
+                              !showCustomSpending() && form.draft.policy.spendingUSD === preset
+                                ? "true"
+                                : "false"
+                            }
+                            disabled={disabled()}
+                            onClick={() => {
+                              setCustomSpending(false);
+                              patchPolicy({ spendingUSD: preset });
+                            }}
+                          >
+                            {preset === null ? t("settingsCore.usageCapUnlimited") : usdCap(preset)}
+                          </button>
+                        )}
+                      </For>
+                      <button
+                        type="button"
+                        class={pillClass(showCustomSpending())}
+                        aria-pressed={showCustomSpending() ? "true" : "false"}
+                        disabled={disabled()}
+                        onClick={() => setCustomSpending(true)}
+                      >
+                        {t("settingsCore.usageCapCustom")}
+                      </button>
+                    </div>
+                    <Show when={showCustomSpending()}>
+                      <label class="grid gap-1 text-xs text-ink-muted max-w-56">
+                        {t("settingsCore.usageFieldSpendingUsd")}
+                        <Input
+                          type="number"
+                          min="0"
+                          step="1"
+                          disabled={disabled()}
+                          value={
+                            form.draft.policy.spendingUSD === null
+                              ? ""
+                              : String(form.draft.policy.spendingUSD)
+                          }
+                          onValueChange={(raw) => {
+                            const trimmed = raw.trim();
+                            if (!trimmed) return patchPolicy({ spendingUSD: null });
+                            const n = Number(trimmed);
+                            if (Number.isFinite(n) && n >= 0) patchPolicy({ spendingUSD: n });
+                          }}
+                        />
+                      </label>
+                    </Show>
+                  </div>
+                </Show>
+
+                <Show when={!activeProjectID() && current().canEdit}>
+                  <label class="grid gap-1 text-xs text-ink-muted max-w-64">
+                    {t("settingsCore.usageInstallationTimezone")}
+                    <Input
+                      disabled={disabled()}
+                      value={form.draft.timezone}
+                      onValueChange={(timezone) =>
+                        form.update((s) => {
+                          s.timezone = timezone;
+                        })
+                      }
+                    />
+                  </label>
+                </Show>
+              </div>
+            </SettingsCard>
+
+            <SettingsCard title={t("settingsCore.usageComputeTitle")}>
+              <div class="grid gap-4">
+                <fieldset
+                  aria-label={t("settingsCore.usageComputeTier")}
+                  class="grid grid-cols-1 sm:grid-cols-3 gap-2 border-0 p-0 m-0"
+                >
+                  <For each={COMPUTE_TIERS}>
+                    {([tier, labelKey, specKey, descKey]) => (
+                      <button
+                        type="button"
+                        class={tierCardClass(form.draft.policy.computeTier === tier)}
+                        aria-pressed={form.draft.policy.computeTier === tier ? "true" : "false"}
+                        disabled={disabled()}
+                        onClick={() => patchPolicy({ computeTier: tier })}
+                      >
+                        <strong class="text-sm text-ink">{t(labelKey)}</strong>
+                        <span class="text-xs font-medium text-river-deep">{t(specKey)}</span>
+                        <span class="text-xs text-ink-muted">{t(descKey)}</span>
+                      </button>
+                    )}
+                  </For>
+                </fieldset>
+
+                <Show when={current().canEdit}>
+                  <div class="grid gap-2">
+                    <span class="text-xs font-medium text-ink">
+                      {t("settingsCore.usageFieldSandboxes")}
+                    </span>
+                    <div class="flex flex-wrap gap-1.5">
+                      <For each={SANDBOX_PRESETS}>
+                        {(preset) => (
+                          <button
+                            type="button"
+                            class={pillClass(form.draft.policy.sandboxes === preset)}
+                            aria-pressed={form.draft.policy.sandboxes === preset ? "true" : "false"}
+                            disabled={disabled()}
+                            onClick={() => patchPolicy({ sandboxes: preset })}
+                          >
+                            {preset === null ? t("settingsCore.usageCapUnlimited") : String(preset)}
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </div>
+
+                  <div class="grid gap-2">
+                    <span class="text-xs font-medium text-ink">
+                      {t("settingsCore.usageEgressHostsLabel")}
+                    </span>
+                    <div class="flex gap-2 max-w-md">
+                      <Input
+                        placeholder={t("settingsCore.usageEgressHostsPlaceholder")}
+                        disabled={disabled()}
+                        value={egressInput()}
+                        onValueChange={setEgressInput}
+                      />
+                      <button
+                        type="button"
+                        class="quiet-button"
+                        disabled={disabled()}
+                        onClick={addEgressHost}
+                      >
+                        {t("settingsCore.usageEgressHostsAdd")}
+                      </button>
+                    </div>
+                    <Show when={egressError()}>
+                      <p role="alert" class="m-0 text-xs text-danger">
+                        {egressError()}
+                      </p>
+                    </Show>
+                    <Show when={form.draft.policy.egressHosts.length > 0}>
+                      <div class="flex flex-wrap gap-1.5">
+                        <For each={form.draft.policy.egressHosts}>
+                          {(host) => (
+                            <span class="inline-flex items-center gap-1.5 rounded-pill border border-line-subtle px-2.5 py-1 text-xs">
+                              {host}
+                              <button
+                                type="button"
+                                aria-label={t("settingsCore.usageEgressHostsRemoveAria", { host })}
+                                class="border-0 bg-transparent p-0 text-ink-muted cursor-pointer"
+                                disabled={disabled()}
+                                onClick={() =>
+                                  patchPolicy({
+                                    egressHosts: form.draft.policy.egressHosts.filter(
+                                      (h) => h !== host,
+                                    ),
+                                  })
+                                }
+                              >
+                                ×
+                              </button>
+                            </span>
+                          )}
+                        </For>
+                      </div>
+                    </Show>
+                  </div>
+                </Show>
+
+                <Show when={current().canEdit && form.dirty()}>
+                  <div class="flex justify-end gap-2 pt-2 border-t border-line-subtle">
+                    <button
+                      type="button"
+                      class="quiet-button"
+                      disabled={saveState.busy()}
+                      onClick={() => {
+                        form.sync(current());
+                        saveState.reset();
+                      }}
+                    >
+                      {t("common.discard")}
+                    </button>
+                    <button
+                      type="button"
+                      class="primary-button"
+                      disabled={saveState.busy()}
+                      onClick={() => void save()}
+                    >
+                      {t("settingsCore.usageSaveChanges")}
+                    </button>
+                  </div>
+                </Show>
+              </div>
+            </SettingsCard>
+
+            <SettingsCard
+              title={t("settingsCore.usageModelUsage")}
+              description={t("settingsCore.usageModelUsageDescription")}
+            >
+              <Show
+                when={current().summary.length > 0}
+                fallback={
+                  <p class="m-0 text-sm text-ink-muted">
+                    {t("settingsCore.usageMonthlyFooterHint")}
+                  </p>
+                }
+              >
+                <div class="overflow-x-auto">
+                  <table
+                    aria-label={t("settingsCore.usageModelTableAria")}
+                    class="w-full border-collapse text-left text-xs"
+                  >
+                    <thead>
+                      <tr class="border-b border-line-subtle text-ink-muted">
+                        <th class="py-2 pr-3">{t("settingsCore.usageColWork")}</th>
+                        <th class="py-2 pr-3">{t("common.model")}</th>
+                        <th class="py-2 pr-3 text-right">
+                          {t("settingsCore.usageColInputOutput")}
+                        </th>
+                        <th class="py-2 text-right">{t("settingsCore.usageColEstimate")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <For each={current().summary}>
+                        {(row) => {
+                          const purposeKey = PURPOSE_KEYS[row.purpose];
+                          return (
+                            <tr class="border-b border-line-subtle/60">
+                              <td class="py-2 pr-3">{purposeKey ? t(purposeKey) : row.purpose}</td>
+                              <td class="py-2 pr-3 font-mono">
+                                {row.provider}/{row.model}
+                              </td>
+                              <td class="py-2 pr-3 text-right">
+                                {formatNumber(Number(row.input))} /{" "}
+                                {formatNumber(Number(row.output))}
+                              </td>
+                              <td class="py-2 text-right font-medium">
+                                {usd(row.knownNanoUSD, 4)}
+                              </td>
+                            </tr>
+                          );
+                        }}
+                      </For>
+                    </tbody>
+                  </table>
+                </div>
+              </Show>
+            </SettingsCard>
           </>
         )}
       </Show>
     </section>
-  );
-}
-
-type ContractPriceRows = Awaited<ReturnType<typeof getContractPrices>>["rates"];
-type Tier = UsageRate["tiers"][number];
-
-const compareKey = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-const emptyTier = (above = 0): Tier => ({
-  above,
-  input: null,
-  output: null,
-  cacheRead: null,
-  cacheWrite: null,
-});
-
-const BUCKETS: readonly (readonly [
-  "input" | "output" | "cacheRead" | "cacheWrite",
-  TranslationKey,
-])[] = [
-  ["input", "settingsCore.usageBucketInput"],
-  ["output", "settingsCore.usageBucketOutput"],
-  ["cacheRead", "settingsCore.usageBucketCacheRead"],
-  ["cacheWrite", "settingsCore.usageBucketCacheWrite"],
-];
-
-const FIELD_GRID =
-  "usage-fields grid grid-cols-[repeat(2,minmax(0,1fr))] gap-3 mt-3 max-[760px]:grid-cols-[minmax(0,1fr)]";
-const FIELD_LABEL = "grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]";
-
-function ContractPrices() {
-  const [draft, setDraft] = createStore<{
-    rates: ContractPriceRows;
-    provider: string;
-    model: string;
-    tiers: Tier[];
-  }>({ rates: [], provider: "openai", model: "", tiers: [emptyTier()] });
-  const saveState = createSettingsAction();
-
-  onSettled(() => {
-    void getContractPrices({ data: [] })
-      .then((value) => {
-        if (!saveState.disposed())
-          setDraft((s) => {
-            s.rates = value.rates;
-          });
-      })
-      .catch(() => saveState.setError(t("settingsCore.usagePricesUnavailable")));
-  });
-
-  const current = () =>
-    draft.rates.find((r) => r.provider === draft.provider.trim() && r.model === draft.model.trim());
-
-  function choose(providerID: string, modelID: string) {
-    if (saveState.busy()) return;
-    setDraft((s) => {
-      s.provider = providerID;
-      s.model = modelID;
-      s.tiers = s.rates
-        .find((r) => r.provider === providerID && r.model === modelID)
-        ?.rate?.tiers.map((tier) => ({ ...tier })) ?? [emptyTier()];
-    });
-    saveState.reset();
-  }
-
-  async function save(restore = false) {
-    if (saveState.busy() || !draft.model.trim()) return;
-    const identity = { provider: draft.provider.trim(), model: draft.model.trim() };
-    await saveState.run(
-      async () => {
-        const tiers = snapshot(draft.tiers);
-        if (!restore) {
-          usageRate.parse({
-            ...identity,
-            source: "contract",
-            fetchedAt: new Date().toISOString(),
-            tiers,
-          });
-        }
-        const saved = await saveContractPrices({
-          data: [
-            {
-              commandID: crypto.randomUUID(),
-              version: current()?.version ?? 0,
-              ...identity,
-              tiers: restore ? null : tiers.map((tier) => ({ ...tier })),
-            },
-          ],
-        });
-        if (saveState.disposed()) return;
-        setDraft((s) => {
-          s.rates = [
-            ...s.rates.filter((r) => !(r.provider === saved.provider && r.model === saved.model)),
-            saved,
-          ].sort((a, b) => compareKey(a.provider, b.provider) || compareKey(a.model, b.model));
-        });
-      },
-      {
-        notice: t("settingsCore.usagePricesSaved"),
-        fallbackError: t("settingsCore.usagePricesSaveFailed"),
-      },
-    );
-  }
-
-  return (
-    <div class="usage-contract-prices">
-      <p class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0">
-        {t("settingsCore.usagePricesNote")}
-      </p>
-      <Show when={draft.rates.length}>
-        <div class="usage-price-models flex flex-wrap gap-2 my-3">
-          <For each={draft.rates}>
-            {(row) => (
-              <button
-                type="button"
-                class="quiet-button"
-                disabled={saveState.busy()}
-                onClick={() => choose(row.provider, row.model)}
-              >
-                {row.provider} / {row.model}
-                {row.rate ? "" : t("settingsCore.usageCatalogueSuffix")}
-              </button>
-            )}
-          </For>
-        </div>
-      </Show>
-      <form
-        class="grid grid-cols-[minmax(0,1fr)] min-w-0 gap-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void save();
-        }}
-      >
-        <fieldset class="m-0 p-0 border-0 min-w-0" disabled={saveState.busy()}>
-          <legend class="text-sm font-medium mb-2">
-            {t("settingsCore.usageExactProviderModel")}
-          </legend>
-          <div class={FIELD_GRID}>
-            <label class={FIELD_LABEL}>
-              {t("settingsCore.modelsProviderLabel")}
-              <Input value={draft.provider} onValueChange={(next) => choose(next, draft.model)} />
-            </label>
-            <label class={FIELD_LABEL}>
-              {t("common.model")}
-              <Input value={draft.model} onValueChange={(next) => choose(draft.provider, next)} />
-            </label>
-          </div>
-          <For each={draft.tiers}>
-            {(tier, index) => (
-              <div class={FIELD_GRID}>
-                <label class={FIELD_LABEL}>
-                  {index() === 0
-                    ? t("settingsCore.usageBaseContext")
-                    : t("settingsCore.usageAboveContextTokens")}
-                  <Input
-                    type="number"
-                    min="0"
-                    step="1"
-                    value={String(tier.above)}
-                    disabled={index() === 0}
-                    onValueChange={(next) =>
-                      setDraft((s) => {
-                        const item = s.tiers[index()];
-                        if (item) item.above = Number(next);
-                      })
-                    }
-                  />
-                </label>
-                <For each={BUCKETS}>
-                  {([key, labelKey]) => (
-                    <label class={FIELD_LABEL}>
-                      {t(labelKey)}
-                      <Input
-                        type="number"
-                        min="0"
-                        step="any"
-                        placeholder={t("common.unknown")}
-                        value={tier[key] == null ? "" : String(tier[key])}
-                        onValueChange={(value) =>
-                          setDraft((s) => {
-                            const item = s.tiers[index()];
-                            if (item) item[key] = value === "" ? null : Number(value);
-                          })
-                        }
-                      />
-                    </label>
-                  )}
-                </For>
-                <Show when={index() > 0}>
-                  <button
-                    type="button"
-                    class="quiet-button justify-self-start"
-                    onClick={() =>
-                      setDraft((s) => {
-                        s.tiers = s.tiers.filter((_, i) => i !== index());
-                      })
-                    }
-                  >
-                    {t("settingsCore.usageRemoveContextTier")}
-                  </button>
-                </Show>
-              </div>
-            )}
-          </For>
-          <button
-            type="button"
-            class="quiet-button justify-self-start"
-            disabled={draft.tiers.length >= 8}
-            onClick={() =>
-              setDraft((s) => {
-                s.tiers.push(emptyTier((s.tiers.at(-1)?.above ?? 0) + 200000));
-              })
-            }
-          >
-            {t("settingsCore.usageAddContextTier")}
-          </button>
-        </fieldset>
-        <div class="usage-price-actions flex flex-wrap gap-2 my-3">
-          <Show when={current()?.rate}>
-            <button
-              type="button"
-              class="quiet-button"
-              disabled={saveState.busy()}
-              onClick={() => void save(true)}
-            >
-              {t("settingsCore.usageUseCataloguePrices")}
-            </button>
-          </Show>
-          <button
-            type="submit"
-            class="primary-button"
-            disabled={saveState.busy() || !draft.model.trim()}
-          >
-            {saveState.busy() ? t("common.saving") : t("settingsCore.usageSaveContractPrices")}
-          </button>
-        </div>
-        <Show when={saveState.error()}>
-          <p role="alert">{saveState.error()}</p>
-        </Show>
-        <Show when={saveState.notice()}>
-          <p role="status">{saveState.notice()}</p>
-        </Show>
-      </form>
-    </div>
   );
 }

@@ -250,15 +250,10 @@ export function TicketSecondaryActions(props: {
   compactActions?: readonly TicketHeaderAction[];
 }) {
   const [view, setView] = createSignal<ActionView | undefined>();
-  const [query, setQuery] = createSignal("");
+  const [query, setQuery] = createSignal(() => (view(), ""));
   const [addingDependency, setAddingDependency] = createSignal(false);
-  const [dependencyError, setDependencyError] = createSignal("");
+  const [dependencyError, setDependencyError] = createSignal(() => (view(), query(), ""));
   let contentElement: HTMLElement | undefined;
-
-  createChangeEffect(
-    () => [view(), query()] as const,
-    () => setDependencyError(""),
-  );
 
   const viewLabel = () => t(ACTION_VIEW_KEYS[view() ?? "diagnostics"]);
   const epics = () => props.epics.filter((c) => matchesSearchTerms(c.title, query()));

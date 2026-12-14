@@ -1,6 +1,6 @@
 import { CommandError } from "../../shared/command-error";
 import { logFailure } from "../server/failure-log";
-import { classifyCommandFailure, json } from "../server/http";
+import { classifyCommandFailure, compressResponse, json } from "../server/http";
 import type { KabiroFunctionContext, KabiroServices } from "./context";
 import type { ServerResult } from "./result";
 
@@ -32,6 +32,7 @@ const FRESH_SESSION_WINDOW_MS = 5 * 60_000;
 export type KabiroSession = {
   user: { id: string };
   session?: { id: string; authenticatedAt?: Date | string | null };
+  systemManager?: boolean;
 } | null;
 
 export type KabiroContextBuilderDependencies = {
@@ -74,6 +75,7 @@ export function createKabiroContextBuilder(dependencies: KabiroContextBuilderDep
         if (!session?.session) throw new CommandError("forbidden", "Authentication required");
         return session.session.id;
       },
+      ...(session?.systemManager !== undefined ? { systemManager: session.systemManager } : {}),
       readBootstrap: () => dependencies.services.bootstrap.get(session),
       signal: request.signal,
       async assertSession() {
@@ -132,8 +134,8 @@ export function createServerFunctionEndpoint(
     );
     canonicalRequest.headers.set("sec-fetch-site", "same-origin");
     const response = await dependencies.handle(canonicalRequest, { context: { kabiro } });
-    response.headers.set("cache-control", "no-store, no-transform");
+    response.headers.set("cache-control", "no-store");
     response.headers.set("x-accel-buffering", "no");
-    return response;
+    return compressResponse(request, response);
   };
 }

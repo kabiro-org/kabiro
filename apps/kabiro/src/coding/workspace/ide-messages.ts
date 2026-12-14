@@ -134,8 +134,7 @@ export function classifyWorkspaceSource(source: WorkspaceSourceView | undefined)
 export function sourceWaitDetailMessage(state: WorkspaceSourceState | undefined): string {
   if (state === "paused") return t("workspace.ideSourceWaitPaused");
   if (state === "ready") return t("workspace.ideSourceWaitReady");
-  if (state === "preparing" || state === "create-intended")
-    return t("workspace.ideSourceWaitPreparing");
+  if (state === "preparing") return t("workspace.ideSourceWaitPreparing");
   return t("workspace.ideSourceWaitChecking");
 }
 

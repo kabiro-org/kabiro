@@ -46,9 +46,6 @@ function flattenSections(
   return out;
 }
 
-// Vite client builds statically replace `import.meta.env.SSR` with `false` to tree-shake `enDictionary`.
-const EAGER_ALL_EN = import.meta.env.SSR !== false;
-
 const NAMESPACE_LOADERS: Readonly<
   Record<SupportedLocale, Readonly<Record<I18nNamespace, () => Promise<NamespaceSection>>>>
 > = {
@@ -74,18 +71,21 @@ const NAMESPACE_LOADERS: Readonly<
   },
 };
 
-const buildEnState = (full: boolean) =>
-  full
-    ? {
-        flat: flattenSections(enDictionary as unknown as Record<I18nNamespace, NamespaceSection>),
-        namespaces: new Set<I18nNamespace>(ALL_NAMESPACES),
-      }
-    : {
-        flat: flattenSections({ common: commonEn, desktop: desktopEn, voice: voiceEn }),
-        namespaces: new Set<I18nNamespace>(EAGER_NAMESPACES),
-      };
+const createCoreEnState = () => ({
+  flat: flattenSections({ common: commonEn, desktop: desktopEn, voice: voiceEn }),
+  namespaces: new Set<I18nNamespace>(EAGER_NAMESPACES),
+});
 
-const initialEn = buildEnState(EAGER_ALL_EN);
+// Guard `enDictionary` directly with `import.meta.env.SSR !== false` (no boolean helper
+// indirection) so Vite client builds replace `import.meta.env.SSR` with `false` and Rolldown
+// dead-code-eliminates all 5 lazy English namespaces from `__root__`.
+let initialEn = createCoreEnState();
+if (import.meta.env.SSR !== false) {
+  initialEn = {
+    flat: flattenSections(enDictionary as unknown as Record<I18nNamespace, NamespaceSection>),
+    namespaces: new Set<I18nNamespace>(ALL_NAMESPACES),
+  };
+}
 const loadedDictionaries: Record<SupportedLocale, FlatStringDict> = { en: initialEn.flat, de: {} };
 const loadedNamespaces: Record<SupportedLocale, Set<I18nNamespace>> = {
   en: initialEn.namespaces,
@@ -207,7 +207,13 @@ export const isI18nNamespaceLoaded = (locale: SupportedLocale, namespace: I18nNa
   loadedNamespaces[locale].has(namespace);
 
 export function resetI18nCacheForTest(mode: "core" | "full" = "core"): void {
-  const nextEn = buildEnState(mode === "full" && EAGER_ALL_EN);
+  let nextEn = createCoreEnState();
+  if (import.meta.env.SSR !== false && mode === "full") {
+    nextEn = {
+      flat: flattenSections(enDictionary as unknown as Record<I18nNamespace, NamespaceSection>),
+      namespaces: new Set<I18nNamespace>(ALL_NAMESPACES),
+    };
+  }
   loadedDictionaries.en = nextEn.flat;
   loadedDictionaries.de = {};
   loadedNamespaces.en = nextEn.namespaces;
@@ -312,6 +318,53 @@ export function tRich(key: TranslationKey, params: RichTranslationParams): strin
   return rawRichTranslator(key, params) ?? loadedDictionaries.en[key] ?? key;
 }
 
+const MAX_INTL_CACHE = 64;
+const pluralRulesCache = new Map<string, Intl.PluralRules>();
+const dateTimeFormatCache = new Map<string, Intl.DateTimeFormat>();
+const numberFormatCache = new Map<string, Intl.NumberFormat>();
+const DEFAULT_TIME_OPTIONS: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit" };
+const DEFAULT_DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = {
+  dateStyle: "medium",
+  timeStyle: "short",
+};
+
+function intlOptionsKey(options?: object): string {
+  if (!options) return "";
+  const entries = Object.entries(options)
+    .filter(([, value]) => value !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return entries.length ? JSON.stringify(entries) : "";
+}
+
+function cachedIntl<T>(cache: Map<string, T>, key: string, create: () => T): T {
+  const existing = cache.get(key);
+  if (existing !== undefined) return existing;
+  const created = create();
+  if (cache.size >= MAX_INTL_CACHE) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, created);
+  return created;
+}
+
+const getPluralRules = (locale: SupportedLocale) =>
+  cachedIntl(pluralRulesCache, locale, () => new Intl.PluralRules(locale));
+
+const getDateTimeFormat = (locale: SupportedLocale, options?: Intl.DateTimeFormatOptions) =>
+  cachedIntl(
+    dateTimeFormatCache,
+    `${locale}:${intlOptionsKey(options)}`,
+    () => new Intl.DateTimeFormat(locale, options),
+  );
+
+const getNumberFormat = (locale: SupportedLocale, options?: Intl.NumberFormatOptions) =>
+  cachedIntl(
+    numberFormatCache,
+    `${locale}:${intlOptionsKey(options)}`,
+    () => new Intl.NumberFormat(locale, options),
+  );
+
 export function formatPlural(
   count: number,
   forms: {
@@ -324,7 +377,7 @@ export function formatPlural(
   const key =
     count === 0 && forms.zero
       ? forms.zero
-      : new Intl.PluralRules(resolvedLocale()).select(count) === "one"
+      : getPluralRules(resolvedLocale()).select(count) === "one"
         ? forms.one
         : forms.other;
   return t(key, { count, ...params });
@@ -337,30 +390,27 @@ export function formatDate(
   const date = value instanceof Date ? value : new Date(value);
   return Number.isNaN(date.getTime())
     ? ""
-    : new Intl.DateTimeFormat(resolvedLocale(), options).format(date);
+    : getDateTimeFormat(resolvedLocale(), options).format(date);
 }
 
 export const formatTime = (
   value: string | number | Date,
-  options: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit" },
+  options: Intl.DateTimeFormatOptions = DEFAULT_TIME_OPTIONS,
 ) => formatDate(value, options);
 
 export const formatDateTime = (
   value: string | number | Date,
-  options: Intl.DateTimeFormatOptions = { dateStyle: "medium", timeStyle: "short" },
+  options: Intl.DateTimeFormatOptions = DEFAULT_DATE_TIME_OPTIONS,
 ) => formatDate(value, options);
 
 export const formatNumber = (value: number, options?: Intl.NumberFormatOptions) =>
-  new Intl.NumberFormat(resolvedLocale(), options).format(value);
+  getNumberFormat(resolvedLocale(), options).format(value);
 
 export const formatCurrency = (
   value: number,
   currency = "USD",
   options?: Intl.NumberFormatOptions,
-) =>
-  new Intl.NumberFormat(resolvedLocale(), { style: "currency", currency, ...options }).format(
-    value,
-  );
+) => getNumberFormat(resolvedLocale(), { style: "currency", currency, ...options }).format(value);
 
 const VOICE_ERROR_CODE_TO_KEY: Readonly<Record<string, TranslationKey>> = {
   "voice.not_configured": "voice.errNotConfigured",

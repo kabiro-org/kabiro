@@ -1,6 +1,5 @@
 import { z } from "zod";
 import {
-  type AgentTurnState,
   interviewAnswerInput,
   nonTicketConversationSpaceInput,
   planningIntentInput,
@@ -121,17 +120,6 @@ export const agentTurnAuthorityInput = z.discriminatedUnion("mode", [
 ]);
 
 export type AgentTurnAuthority = z.infer<typeof agentTurnAuthorityInput>;
-
-export type AgentTurnRecord = {
-  id: string;
-  commandId: string;
-  command: AgentTurnCommand;
-  authority: AgentTurnAuthority;
-  state: AgentTurnState;
-  ownerToken: string | null;
-  ownerExpiresAt: string | null;
-  outcomeSummary: string | null;
-};
 
 export function assertAgentTurnAuthority(
   command: AgentTurnCommand,

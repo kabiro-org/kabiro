@@ -11,6 +11,7 @@ import {
   seedDeveloper,
   seedMember,
   seedProjectGraph,
+  seedSetupReadinessTask,
   seedTicket,
   seedUser,
   type TestDb,
@@ -234,6 +235,12 @@ test.each([
         expect(request.headers.get("authorization")).toBe("Bearer owned-preview-fixture");
         const url = new URL(request.url);
         calls.push(url.pathname + url.search);
+        if (url.pathname === "/api/v1/repos/owned/acme")
+          return Response.json({
+            name: "acme",
+            default_branch: "main",
+            owner: { login: "owned" },
+          });
         if (url.pathname === "/api/v1/repos/owned/acme/branches/main")
           return Response.json({ name: "main", commit: { id: revision } });
         if (url.pathname === "/api/v1/repos/owned/acme/contents/.kabiro/system.json") {
@@ -266,19 +273,13 @@ test.each([
           const stranger = await seedUser(database.client, { name: "Owned preview reader" });
 
           if (state !== "unconfigured") {
-            const now = new Date().toISOString();
-            await database.client`UPDATE kabiro.project
-              SET setup_readiness = jsonb_set(setup_readiness, '{configuration}', ${JSON.stringify({
-                id: crypto.randomUUID(),
-                state: state === "configuring" ? "pending" : "ready",
-                payload: { task: "configuration", commandId: crypto.randomUUID() },
-                result: null,
-                error: null,
-                createdBy: owner,
-                createdAt: now,
-                updatedAt: now,
-                completedAt: state === "configuring" ? null : now,
-              })}::jsonb) WHERE id=${project}`;
+            await seedSetupReadinessTask(
+              database.client,
+              project,
+              owner,
+              "configuration",
+              state === "configuring" ? "pending" : "ready",
+            );
           }
           const hasAttempt = !["unconfigured", "configuring", "first-open", "not-started"].includes(
             state,
@@ -598,22 +599,14 @@ test.each(["Build", "Staging"] as const)(
               ...(await database.client`
               SELECT attempt.id,attempt.generation,attempt.revision,attempt.workspace_id,
                 attempt.atespace,attempt.meta->>'actorName' AS actor,attempt.actor_uid,attempt.meta->'bindingIntent' AS intent,
-                attempt.meta->>'parentConnectorTokenHash' AS parent_hash,
-                attempt.provision_resources#>>'{atespace,value,metadata,uid}' AS atespace_uid,
-                attempt.provision_resources#>>'{template,value,metadata,uid}' AS template_uid
+                attempt.meta->>'parentConnectorTokenHash' AS parent_hash
               FROM kabiro.runtime_attempt attempt
               WHERE attempt.project_id=${owned.projectID} AND attempt.atespace IS NOT NULL ORDER BY attempt.id`),
             ];
 
             const before = await identity();
             expect(
-              before.every(
-                (row) =>
-                  row["actor_uid"] &&
-                  row["atespace_uid"] &&
-                  row["template_uid"] &&
-                  row["parent_hash"],
-              ),
+              before.every((row) => row["actor_uid"] && row["atespace"] && row["parent_hash"]),
             ).toBe(true);
             const lifecycleBefore = peer.calls.filter((call) => !call.method.startsWith("Get"));
             const beforeConnection = await state();

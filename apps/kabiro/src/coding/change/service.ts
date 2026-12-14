@@ -1,7 +1,7 @@
 import { and, desc, eq, exists, gt, notExists, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import type { createDatabase } from "#db/client";
+import type { createDatabase, DatabaseTransaction } from "#db/client";
 import {
   authUser,
   conversationEntry,
@@ -93,9 +93,7 @@ export function createTicketService(options: {
         .where(eq(ticket.id, ticketID));
       if (!savedTicket) throw new CommandError("not-found", "Ticket not found");
 
-      const projectAccess = await database.client.begin((tx) =>
-        projectAccessIn(tx, userID, savedTicket.projectId),
-      );
+      const projectAccess = await projectAccessIn(db, userID, savedTicket.projectId);
       const developer = projectAccess.develop;
       const newer = alias(conversationEntry, "newer");
       const reqRev = alias(ticketRevision, "req_rev");
@@ -126,8 +124,10 @@ export function createTicketService(options: {
           .orderBy(desc(ticketRevision.ordinal))
           .then(async (rows) => ({
             revisions: rows,
-            technicalPlanningPending: await database.client.begin((tx) =>
-              technicalPlanningOutstandingIn(tx, ticketID, rows[0]?.id ?? null),
+            technicalPlanningPending: await technicalPlanningOutstandingIn(
+              database.client as unknown as DatabaseTransaction,
+              ticketID,
+              rows[0]?.id ?? null,
             ),
           })),
         db

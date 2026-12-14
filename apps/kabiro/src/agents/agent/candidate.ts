@@ -33,7 +33,7 @@ export async function publishWorkspaceCandidate(
             AND workspace.change_id = session.id
         )
         AND NOT EXISTS (SELECT 1 FROM kabiro.agent_turn WHERE change_id=session.id
-          AND state IN ('pending','dispatching','running','uncertain'))
+          AND state IN ('pending','dispatching','running'))
       RETURNING session.id`;
     if (updated.length > 0) await notifyChangeById(sql, changeID);
   });
@@ -48,7 +48,7 @@ export function submittedCandidate(
     change.head_sha IS NOT NULL
     AND change.failure IS NULL
     AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE change_id=change.id
-      AND state IN ('pending','dispatching','running','uncertain'))
+      AND state IN ('pending','dispatching','running'))
     AND (
       (change.meta->'submission'->>'state' = 'succeeded'
         AND (change.meta->'submission'->>'commitSha' = change.head_sha

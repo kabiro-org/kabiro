@@ -34,13 +34,12 @@ func NewUUID() (string, error) {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", value[:4], value[4:6], value[6:8], value[8:10], value[10:]), nil
 }
 
-// WriteBase64Chunks splits data into bounded base64-encoded chunks and passes
-// each to emit. Used by HTTP-over-WS and Source control stream writers.
-func WriteBase64Chunks(data []byte, chunkSize int, emit func(string) error) (int, error) {
+// WriteChunks splits data into bounded chunks and passes each to emit.
+func WriteChunks(data []byte, chunkSize int, emit func([]byte) error) (int, error) {
 	written := 0
 	for len(data) > 0 {
 		size := min(len(data), chunkSize)
-		if err := emit(base64.StdEncoding.EncodeToString(data[:size])); err != nil {
+		if err := emit(data[:size]); err != nil {
 			return written, err
 		}
 		written += size
@@ -49,9 +48,17 @@ func WriteBase64Chunks(data []byte, chunkSize int, emit func(string) error) (int
 	return written, nil
 }
 
-// StreamBase64Chunks reads r in chunkSize pieces and emits each chunk as
-// base64. When maxBytes > 0, returns ErrResponseTooLarge if exceeded.
-func StreamBase64Chunks(r io.Reader, chunkSize int, maxBytes int64, emit func(string) error) error {
+// WriteBase64Chunks splits data into bounded base64-encoded chunks and passes
+// each to emit. Used by HTTP-over-WS and Source control stream writers.
+func WriteBase64Chunks(data []byte, chunkSize int, emit func(string) error) (int, error) {
+	return WriteChunks(data, chunkSize, func(chunk []byte) error {
+		return emit(base64.StdEncoding.EncodeToString(chunk))
+	})
+}
+
+// StreamChunks reads r in chunkSize pieces and passes each raw chunk to emit.
+// When maxBytes > 0, returns ErrResponseTooLarge if exceeded.
+func StreamChunks(r io.Reader, chunkSize int, maxBytes int64, emit func([]byte) error) error {
 	if maxBytes > 0 {
 		r = io.LimitReader(r, maxBytes+1)
 	}
@@ -66,7 +73,7 @@ func StreamBase64Chunks(r io.Reader, chunkSize int, maxBytes int64, emit func(st
 					return ErrResponseTooLarge
 				}
 			}
-			if err := emit(base64.StdEncoding.EncodeToString(buffer[:count])); err != nil {
+			if err := emit(buffer[:count]); err != nil {
 				return err
 			}
 		}
@@ -76,6 +83,82 @@ func StreamBase64Chunks(r io.Reader, chunkSize int, maxBytes int64, emit func(st
 		if readErr != nil {
 			return readErr
 		}
+	}
+}
+
+// StreamBase64Chunks reads r in chunkSize pieces and emits each chunk as
+// base64. When maxBytes > 0, returns ErrResponseTooLarge if exceeded.
+func StreamBase64Chunks(r io.Reader, chunkSize int, maxBytes int64, emit func(string) error) error {
+	return StreamChunks(r, chunkSize, maxBytes, func(chunk []byte) error {
+		return emit(base64.StdEncoding.EncodeToString(chunk))
+	})
+}
+
+const (
+	BinaryOpStreamData       byte = 0x01
+	BinaryOpWebSocketMessage byte = 0x02
+	BinaryFlagWSText         byte = 0x00
+	BinaryFlagWSBinary       byte = 0x01
+)
+
+// EncodeBinaryFrame encodes hot data frames as raw binary WebSocket payloads:
+//   - 0x01 stream-data:       [0x01][1B idLen][idBytes][payload]
+//   - 0x02 websocket-message: [0x02][1B flags: 0x00=text, 0x01=binary][1B idLen][idBytes][payload]
+func EncodeBinaryFrame(opcode, flags byte, id string, payload []byte) ([]byte, error) {
+	if len(id) == 0 || len(id) > 255 {
+		return nil, errors.New("invalid binary frame stream id")
+	}
+	switch opcode {
+	case BinaryOpStreamData:
+		buf := make([]byte, 2+len(id)+len(payload))
+		buf[0] = opcode
+		buf[1] = byte(len(id))
+		copy(buf[2:], id)
+		copy(buf[2+len(id):], payload)
+		return buf, nil
+	case BinaryOpWebSocketMessage:
+		if flags != BinaryFlagWSText && flags != BinaryFlagWSBinary {
+			return nil, errors.New("invalid binary websocket flags")
+		}
+		buf := make([]byte, 3+len(id)+len(payload))
+		buf[0] = opcode
+		buf[1] = flags
+		buf[2] = byte(len(id))
+		copy(buf[3:], id)
+		copy(buf[3+len(id):], payload)
+		return buf, nil
+	default:
+		return nil, fmt.Errorf("unknown binary frame opcode: 0x%02x", opcode)
+	}
+}
+
+// DecodeBinaryFrame decodes a binary WebSocket data frame into a Message with RawData populated.
+func DecodeBinaryFrame(raw []byte) (Message, error) {
+	if len(raw) < 2 {
+		return Message{}, errors.New("binary frame too short")
+	}
+	switch raw[0] {
+	case BinaryOpStreamData:
+		idLen := int(raw[1])
+		if idLen == 0 || 2+idLen > len(raw) {
+			return Message{}, errors.New("invalid binary stream-data frame")
+		}
+		return Message{Type: "stream-data", StreamID: string(raw[2 : 2+idLen]), RawData: raw[2+idLen:]}, nil
+	case BinaryOpWebSocketMessage:
+		if len(raw) < 3 {
+			return Message{}, errors.New("binary websocket-message frame too short")
+		}
+		flags, idLen := raw[1], int(raw[2])
+		if (flags != BinaryFlagWSText && flags != BinaryFlagWSBinary) || idLen == 0 || 3+idLen > len(raw) {
+			return Message{}, errors.New("invalid binary websocket-message frame")
+		}
+		mt := 1
+		if flags == BinaryFlagWSBinary {
+			mt = 2
+		}
+		return Message{Type: "websocket-message", StreamID: string(raw[3 : 3+idLen]), MessageType: mt, RawData: raw[3+idLen:]}, nil
+	default:
+		return Message{}, fmt.Errorf("unknown binary frame opcode: 0x%02x", raw[0])
 	}
 }
 
@@ -117,6 +200,7 @@ type Message struct {
 	AppAuthorization     string            `json:"appAuthorization,omitempty"`
 	Status               int               `json:"status,omitempty"`
 	Data                 string            `json:"data,omitempty"`
+	RawData              []byte            `json:"-"`
 	MessageType          int               `json:"messageType,omitempty"`
 	Protocol             string            `json:"protocol,omitempty"`
 	Error                string            `json:"error,omitempty"`
@@ -133,6 +217,15 @@ type Message struct {
 	AuthorEmail          string            `json:"authorEmail,omitempty"`
 	Username             string            `json:"username,omitempty"`
 	Password             string            `json:"password,omitempty"`
+}
+
+// PayloadBytes returns RawData when populated from a binary frame, otherwise
+// base64-decodes Data from a legacy JSON frame.
+func (message Message) PayloadBytes() ([]byte, error) {
+	if message.RawData != nil {
+		return message.RawData, nil
+	}
+	return base64.StdEncoding.DecodeString(message.Data)
 }
 
 type CommandRequest struct {

@@ -310,6 +310,7 @@ function attachInvalidationStream(options: {
     if (!isStreamOpen()) {
       reconnectDelayMs = SSE_RECONNECT_BASE_MS;
       connect();
+      if (everConnected) return;
     }
     options.resyncAll("online");
   };
@@ -322,6 +323,7 @@ function attachInvalidationStream(options: {
     if (typeof EventSource !== "undefined") {
       reconnectDelayMs = SSE_RECONNECT_BASE_MS;
       connect();
+      if (everConnected) return;
     }
     options.resyncAll(event);
   };
@@ -363,7 +365,7 @@ let activeAuthIdentity: string | undefined;
 function syncAuthIdentity(userId: string | undefined): void {
   if (!userId) return;
   if (activeAuthIdentity !== undefined && activeAuthIdentity !== userId) {
-    LIVE_QUERY_STALE_CACHE.clear();
+    clearLiveQueryCache();
   }
   activeAuthIdentity = userId;
 }
@@ -387,7 +389,7 @@ export function KabiroReadProvider(props: ParentProps & { userId?: string }) {
   const markNeedsAuth = () => {
     needsAuth = true;
     activeAuthIdentity = undefined;
-    LIVE_QUERY_STALE_CACHE.clear();
+    clearLiveQueryCache();
     streamControls?.stopForNeedsAuth();
     setConnection({ name: "needs-auth" });
   };
@@ -538,6 +540,7 @@ const sameScope = <Scope,>(left: Scope, right: Scope): boolean =>
     JSON.stringify(left) === JSON.stringify(right));
 
 const LIVE_QUERY_STALE_CACHE = new Map<string, unknown>();
+const LIVE_QUERY_FRESH_UNTIL = new Map<string, number>();
 const LIVE_QUERY_STALE_CACHE_MAX = 48;
 
 function setStaleCache(key: string, value: unknown): void {
@@ -545,7 +548,10 @@ function setStaleCache(key: string, value: unknown): void {
   LIVE_QUERY_STALE_CACHE.set(key, value);
   if (LIVE_QUERY_STALE_CACHE.size > LIVE_QUERY_STALE_CACHE_MAX) {
     const oldest = LIVE_QUERY_STALE_CACHE.keys().next().value;
-    if (oldest !== undefined) LIVE_QUERY_STALE_CACHE.delete(oldest);
+    if (oldest !== undefined) {
+      LIVE_QUERY_STALE_CACHE.delete(oldest);
+      LIVE_QUERY_FRESH_UNTIL.delete(oldest);
+    }
   }
 }
 
@@ -556,11 +562,37 @@ export function getLiveQueryCache<T>(key: string): T | undefined {
   return value;
 }
 
-export const seedLiveQueryCache = (key: string, value: unknown): void => setStaleCache(key, value);
+export function seedLiveQueryCache(
+  key: string,
+  value: unknown,
+  options?: { readonly freshMs?: number },
+): void {
+  setStaleCache(key, value);
+  if (options?.freshMs && options.freshMs > 0) {
+    LIVE_QUERY_FRESH_UNTIL.set(key, Date.now() + options.freshMs);
+  } else {
+    LIVE_QUERY_FRESH_UNTIL.delete(key);
+  }
+}
 export const deleteLiveQueryCache = (key: string): void => {
   LIVE_QUERY_STALE_CACHE.delete(key);
+  LIVE_QUERY_FRESH_UNTIL.delete(key);
 };
-export const clearLiveQueryCache = (): void => LIVE_QUERY_STALE_CACHE.clear();
+export const clearLiveQueryCache = (): void => {
+  LIVE_QUERY_STALE_CACHE.clear();
+  LIVE_QUERY_FRESH_UNTIL.clear();
+};
+
+function consumeFreshCache<T>(key: string | undefined, allowFreshCache: boolean): T | undefined {
+  if (!key) return undefined;
+  const freshUntil = LIVE_QUERY_FRESH_UNTIL.get(key);
+  if (freshUntil === undefined) return undefined;
+  LIVE_QUERY_FRESH_UNTIL.delete(key);
+  if (!allowFreshCache || Date.now() > freshUntil || !LIVE_QUERY_STALE_CACHE.has(key)) {
+    return undefined;
+  }
+  return LIVE_QUERY_STALE_CACHE.get(key) as T;
+}
 
 export function createLiveQuery<T, Scope = string>(
   options: LiveQueryOptions<T, Scope>,
@@ -610,10 +642,24 @@ export function createLiveQuery<T, Scope = string>(
         ? plainErrorMessage(cause.message)
         : options.fallbackError;
 
-  async function run(targetScope: Scope, externalSignal?: AbortSignal): Promise<void> {
+  async function run(
+    targetScope: Scope,
+    externalSignal?: AbortSignal,
+    allowFreshCache = false,
+  ): Promise<void> {
     if (disposed || externalSignal?.aborted) return;
     abortInFlight();
     const requestGeneration = ++generation;
+    const cacheKey = options.staleCacheKey?.(targetScope);
+    const freshValue = consumeFreshCache<T>(cacheKey, allowFreshCache);
+    if (freshValue !== undefined) {
+      setEntry({ scope: targetScope, value: freshValue });
+      setError("");
+      setLoading(false);
+      options.onSuccess?.(freshValue, targetScope);
+      return;
+    }
+
     const localController = new AbortController();
     controller = localController;
     const onExternalAbort = () => localController.abort();
@@ -625,7 +671,6 @@ export function createLiveQuery<T, Scope = string>(
       !localController.signal.aborted &&
       sameScope(untrack(options.scope), targetScope);
 
-    const cacheKey = options.staleCacheKey?.(targetScope);
     if (!warmFromCache(targetScope, cacheKey)) setLoading(true);
     try {
       const value = await options.fetch(targetScope, localController.signal);
@@ -658,6 +703,7 @@ export function createLiveQuery<T, Scope = string>(
     setError("");
     const currentScope = untrack(options.scope);
     const cacheKey = currentScope !== undefined ? options.staleCacheKey?.(currentScope) : undefined;
+    if (cacheKey) LIVE_QUERY_FRESH_UNTIL.delete(cacheKey);
     if (next === undefined) {
       if (cacheKey) LIVE_QUERY_STALE_CACHE.delete(cacheKey);
       setEntry(undefined);
@@ -681,11 +727,13 @@ export function createLiveQuery<T, Scope = string>(
       lastReadSourceKey = undefined;
       return;
     }
+    warmFromCache(currentScope, options.staleCacheKey?.(currentScope));
     const source = untrack(() => options.readSource(currentScope));
     const sourceKey = JSON.stringify(source);
     const sameReadSource = lastReadSourceKey !== undefined && sourceKey === lastReadSourceKey;
     lastReadSourceKey = sourceKey;
-    if (!hasReadProvider || source === null || sameReadSource) void run(currentScope);
+    if (!hasReadProvider || source === null || sameReadSource)
+      void run(currentScope, undefined, true);
   });
 
   observeKabiroRead(
@@ -698,17 +746,17 @@ export function createLiveQuery<T, Scope = string>(
       const currentScope = untrack(options.scope);
       if (currentScope === undefined) return Promise.resolve();
       lastReadSourceKey = JSON.stringify(untrack(() => options.readSource(currentScope)));
-      return run(currentScope, signal);
+      return run(currentScope, signal, true);
     },
   );
 
-  const data: Accessor<T | undefined> = () => {
+  const data: Accessor<T | undefined> = createMemo(() => {
     const currentScope = options.scope();
     const stored = entry();
     return currentScope !== undefined && stored && sameScope(stored.scope, currentScope)
       ? stored.value
       : undefined;
-  };
+  });
 
   return { data, loading, error, reload, reset, mutate };
 }

@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { type EnvironmentSettingsView, environmentBundle } from "#domain/project";
+import { runtimeProjectEntryTokenV2 } from "#domain/runtime";
 import { createOpenBaoEnvironmentSecrets } from "./openbao";
-import { selectRuntimeEnvironment } from "./runtime";
+import { createRuntimeEnvironmentByActorEndpoint } from "./runtime";
 import {
   activeFilterCount,
   defaultVariableFilters,
@@ -107,14 +108,61 @@ describe("environments settings, OpenBao validation, and runtime selection", () 
         { name: "DISABLED", runtime: false, verification: false },
       ].map((v) => ({ ...v, value: `owned-${v.name}` })),
     });
-    expect(selectRuntimeEnvironment(bundle, false)).toEqual({
+    const resolveSelected = async (storedBundle: typeof bundle | null, verification: boolean) => {
+      const projectID = crypto.randomUUID();
+      const actorUID = crypto.randomUUID();
+      const commandID = crypto.randomUUID();
+      const secret = "s".repeat(40);
+      const container = "postgres";
+      const secretKey = storedBundle ? `projects/${projectID}/development/${commandID}` : null;
+      const endpoint = createRuntimeEnvironmentByActorEndpoint(
+        {
+          client: {
+            begin: async () => ({
+              ok: true as const,
+              attemptID: crypto.randomUUID(),
+              projectID,
+              generation: 1,
+              verification,
+              environmentPayload: { version: 1, environment: "development", secretKey },
+              assignment: {},
+            }),
+          },
+        } as never,
+        {
+          configured: true,
+          read: async () =>
+            storedBundle
+              ? { commandID, bundle: storedBundle, updatedAt: new Date().toISOString() }
+              : undefined,
+          create: async () => {},
+          renew: async () => {},
+        },
+        secret,
+      );
+      const res = await endpoint(
+        new Request("https://kabiro.test/internal/runtime/environment", {
+          headers: {
+            authorization: `Bearer ${runtimeProjectEntryTokenV2(secret, projectID, container)}`,
+            "X-Kabiro-Project-ID": projectID,
+            "X-Kabiro-Runtime-Actor-UID": actorUID,
+            "X-Kabiro-Runtime-Container": container,
+          },
+        }),
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { environment: { bundle: typeof bundle } };
+      return body.environment.bundle;
+    };
+
+    expect(await resolveSelected(bundle, false)).toEqual({
       variables: bundle.variables.slice(0, 2),
     });
-    const verification = selectRuntimeEnvironment(bundle, true);
+    const verification = await resolveSelected(bundle, true);
     expect(verification).toEqual({ variables: bundle.variables.slice(1, 2) });
     expect(verification.variables[0]?.value).toBe("owned-VERIFIED_RUNTIME");
     expect(bundle.variables).toHaveLength(4);
     for (const v of [false, true])
-      expect(selectRuntimeEnvironment({ variables: [] }, v)).toEqual({ variables: [] });
+      expect(await resolveSelected(null, v)).toEqual({ variables: [] });
   });
 });

@@ -17,20 +17,6 @@ import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
 type KnowledgePageState = "active" | "archived";
-type KnowledgeRevisionKind = "generated" | "human";
-
-export type KnowledgeRevisionRecord = {
-  id: string;
-  ordinal: number;
-  kind: KnowledgeRevisionKind;
-  title: string;
-  body: string;
-  sourceCommitSha: string;
-  citations: Array<{ path: string; commitSha: string }>;
-  generationId: string | null;
-  createdBy: string;
-  createdAt: string;
-};
 
 export const knowledgePage = kabiroSchema.table(
   "knowledge_page",
@@ -49,8 +35,8 @@ export const knowledgePage = kabiroSchema.table(
       .$type<Array<{ path: string; commitSha: string }>>()
       .default([])
       .notNull(),
-    revisions: jsonb("revisions").$type<KnowledgeRevisionRecord[]>().default([]).notNull(),
     createdBy: uuid("created_by").notNull(),
+    updatedBy: uuid("updated_by"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
     parentId: uuid("parent_id"),
@@ -77,6 +63,11 @@ export const knowledgePage = kabiroSchema.table(
       columns: [table.createdBy],
       foreignColumns: [authUser.id],
       name: "knowledge_page_created_by_fkey",
+    }),
+    foreignKey({
+      columns: [table.updatedBy],
+      foreignColumns: [authUser.id],
+      name: "knowledge_page_updated_by_fkey",
     }),
     foreignKey({
       columns: [table.projectId, table.parentId],

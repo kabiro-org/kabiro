@@ -35,7 +35,11 @@ import {
   sampleLearningCase,
 } from "#domain/learning";
 import { createAccessController } from "../../platform/access/api";
-import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
+import {
+  projectAccessIn,
+  projectAuthorityIn,
+  projectDevelopmentAuthorityIn,
+} from "../../platform/access/authority";
 import {
   type BlobRef,
   isBlobRef,
@@ -56,12 +60,10 @@ export type LearningAccess = Pick<
   "requireSystemManager" | "canDevelop"
 >;
 export type LearningSourceArtifact = { reference: string; body: string; truncated: boolean };
-export type ReviewRequest = {
+export type LearningScope = { projectId: string; ownerId: string | null; developerOnly: boolean };
+export type ReviewRequest = LearningScope & {
   id: string;
   actorId: string;
-  projectId: string;
-  ownerId: string | null;
-  developerOnly: boolean;
   cases: number;
   requestedAt: Date;
 };
@@ -81,7 +83,7 @@ export const learningRejectionReason = (cause: unknown, genericReason: string) =
     ? `${genericReason} Diagnostic: ${cause.message}.`
     : genericReason;
 
-export function makeApplicationRecord(input: {
+export const makeApplicationRecord = (input: {
   id: string;
   proposalId: string;
   target: LearningTarget;
@@ -91,17 +93,15 @@ export function makeApplicationRecord(input: {
   appliedBy: string;
   previousPolicyId?: string | null;
   previousInstructions?: string | null;
-}) {
-  return {
-    ...input,
-    createdAt: new Date().toISOString(),
-    state: "applied" as const,
-    revertedRevisionId: null,
-    revertedVersion: null,
-    revertedBy: null,
-    revertedAt: null,
-  };
-}
+}) => ({
+  ...input,
+  createdAt: new Date().toISOString(),
+  state: "applied" as const,
+  revertedRevisionId: null,
+  revertedVersion: null,
+  revertedBy: null,
+  revertedAt: null,
+});
 
 export const ownerPredicate = (column: AnyPgColumn, ownerId: string | null) =>
   ownerId ? eq(column, ownerId) : isNull(column);
@@ -113,16 +113,16 @@ export async function resolveLearningRights(
   personal: boolean,
   providedAccess?: LearningAccess,
 ): Promise<LearningRights> {
-  const access = providedAccess ?? createAccessController(database);
   if (!projectId) {
+    const access = providedAccess ?? createAccessController(database);
     await access.requireSystemManager(userId);
     return { manager: true, developer: true, ownUsage: false };
   }
-  const manager = await database.client.begin((sql) => projectAuthorityIn(sql, userId, projectId));
+  const capabilities = await projectAccessIn(database.db, userId, projectId);
   return {
-    manager,
-    developer: await access.canDevelop(userId, projectId),
-    ownUsage: personal || !manager,
+    manager: capabilities.manage,
+    developer: capabilities.develop,
+    ownUsage: personal || !capabilities.manage,
   };
 }
 
@@ -154,7 +154,7 @@ export const caseVisibility = (
 
 export const eligiblePendingCasePredicate = (
   db: ReturnType<typeof drizzleTransaction>,
-  scope: { projectId: string; ownerId: string | null; developerOnly: boolean },
+  scope: LearningScope,
 ) =>
   and(
     eq(caseRecord.projectId, scope.projectId),
@@ -192,11 +192,11 @@ export const eligiblePendingCasePredicate = (
 
 const lockedProposal = alias(proposalRecord, "proposal");
 
-function proposalWithReviewQuery(
+const proposalWithReviewQuery = (
   db: ReturnType<typeof drizzleTransaction>,
   where: (proposal: typeof lockedProposal) => SQL | undefined,
-) {
-  return db
+) =>
+  db
     .select({
       proposalId: lockedProposal.id,
       content: lockedProposal.content,
@@ -211,7 +211,6 @@ function proposalWithReviewQuery(
     .from(lockedProposal)
     .innerJoin(learningReview, eq(learningReview.id, lockedProposal.reviewId))
     .where(where(lockedProposal));
-}
 
 export const readProposalWithReview = async (
   db: ReturnType<typeof drizzleTransaction>,
@@ -223,26 +222,21 @@ export const lockProposalWithReview = async (
   where: (proposal: typeof lockedProposal) => SQL | undefined,
 ) => (await proposalWithReviewQuery(db, where).for("update", { of: lockedProposal }))[0];
 
-export async function tryAuthorizeTargets(
+export const tryAuthorizeTargets = (
   database: LearningDatabase,
   targets: LearningTargets,
   targetList: readonly LearningTarget[],
   userId: string,
   projectId: string | null,
-) {
-  if (!projectId || !targetList.length) return new Map();
-  return database.client.begin((sql) => targets.authorizeMany(sql, targetList, userId, projectId));
-}
+) =>
+  !projectId || !targetList.length
+    ? Promise.resolve(new Map())
+    : database.client.begin((sql) => targets.authorizeMany(sql, targetList, userId, projectId));
 
 export async function learningAuthorityIn(
   sql: DatabaseTransaction,
   actorId: string,
-  scope: {
-    projectId: string;
-    ownerId: string | null;
-    developerOnly: boolean;
-    managerOnly?: boolean;
-  },
+  scope: LearningScope & { managerOnly?: boolean },
 ) {
   if (scope.ownerId && scope.ownerId !== actorId)
     throw new CommandError("not-found", "Work review not found");
@@ -252,19 +246,15 @@ export async function learningAuthorityIn(
 
 const learningGroupQueues = createKeyedQueue();
 
-export function serializeLearningGroup<T>(
-  scope: { projectId: string; ownerId: string | null; developerOnly: boolean },
-  run: () => Promise<T>,
-): Promise<T> {
-  return learningGroupQueues.run(
+export const serializeLearningGroup = <T>(scope: LearningScope, run: () => Promise<T>) =>
+  learningGroupQueues.run(
     `${scope.projectId}:${scope.ownerId ?? "project"}:${scope.developerOnly}`,
     run,
   );
-}
 
 export async function hasRunningReview(
   db: ReturnType<typeof drizzleTransaction>,
-  scope: { projectId: string; ownerId: string | null; developerOnly: boolean },
+  scope: LearningScope,
 ) {
   const [busy] = await db
     .select({ id: learningReview.id })
@@ -315,16 +305,15 @@ export async function retainLearningArtifactsIn(
     .from(agentTurn)
     .where(eq(agentTurn.id, turn.id));
   const loadedIds = turnRow?.loadedIds ?? [];
-  const skillRevId = typedSQL<string>`${libraryItem.revisions}->0->>'id'`;
   const [personal] = loadedIds.length
     ? await db
-        .select({ id: skillRevId })
+        .select({ id: libraryItem.currentRevisionId })
         .from(libraryItem)
         .where(
           and(
             eq(libraryItem.kind, "skill"),
             eq(libraryItem.scope, "personal"),
-            inArray(skillRevId, loadedIds),
+            inArray(libraryItem.currentRevisionId, loadedIds),
           ),
         )
         .limit(1)
@@ -365,9 +354,7 @@ export function pendingReviewRequests(
       ownerId,
       developerOnly,
       cases: typedSQL<number>`(req.value->>'cases')::int`,
-      requestedAt: requestedAt.mapWith((value) =>
-        value instanceof Date ? value : new Date(String(value)),
-      ),
+      requestedAt: requestedAt.mapWith((v) => (v instanceof Date ? v : new Date(String(v)))),
     })
     .from(project)
     .innerJoin(
@@ -409,6 +396,15 @@ const extractStoredBlobRef = (stored: unknown): BlobRef | null =>
         ? stored["data"]
         : null;
 
+async function readStoredBlob<T extends z.ZodType>(
+  stored: unknown,
+  schema: T,
+  options?: { objects?: PrivateObjects },
+): Promise<z.output<T>> {
+  const ref = extractStoredBlobRef(stored);
+  return schema.parse(ref ? await readJsonBlob(ref, options) : stored);
+}
+
 export async function storeLearningCaseSnapshot(snapshot: LearningCase, options?: BlobOptions) {
   const stored = await storeJsonBlob("learning-cases", snapshot, options);
   return isBlobRef(stored)
@@ -416,33 +412,26 @@ export async function storeLearningCaseSnapshot(snapshot: LearningCase, options?
     : snapshot;
 }
 
-export async function readLearningCaseSnapshot(
+export const readLearningCaseSnapshot = (
   stored: unknown,
   options?: { objects?: PrivateObjects },
-): Promise<LearningCase> {
-  const ref = extractStoredBlobRef(stored);
-  return learningCase.parse(ref ? await readJsonBlob<LearningCase>(ref, options) : stored);
-}
+): Promise<LearningCase> => readStoredBlob(stored, learningCase, options);
 
 export async function storeLearningReviewInput(
   admittedCases: LearningCase[],
   options?: BlobOptions,
 ) {
   const stored = await storeJsonBlob("learning-review-inputs", admittedCases, options);
-  if (!isBlobRef(stored)) return admittedCases;
-  return admittedCases.map((item, i): { id: string; activity: string; $cases?: BlobRef } =>
-    i === 0
-      ? { id: item.id, activity: item.activity, $cases: stored }
-      : { id: item.id, activity: item.activity },
-  );
+  return isBlobRef(stored)
+    ? admittedCases.map((item, i) => ({
+        id: item.id,
+        activity: item.activity,
+        ...(i === 0 ? { $cases: stored } : {}),
+      }))
+    : admittedCases;
 }
 
-export async function readLearningReviewInput(
+export const readLearningReviewInput = (
   stored: unknown,
   options?: { objects?: PrivateObjects },
-): Promise<LearningCase[]> {
-  const ref = extractStoredBlobRef(stored);
-  return z
-    .array(learningCase)
-    .parse(ref ? await readJsonBlob<LearningCase[]>(ref, options) : stored);
-}
+): Promise<LearningCase[]> => readStoredBlob(stored, z.array(learningCase), options);

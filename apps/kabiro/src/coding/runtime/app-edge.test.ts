@@ -16,7 +16,7 @@ import {
   runtimeStateLabel,
   runtimeWorkspaceURL,
 } from "./runtime-workspace-state";
-import { runtimeAppOrigins, runtimePublicKabiroOrigin } from "./substrate-configuration";
+import { runtimeAppOrigins, runtimePublicKabiroOrigin } from "./substrate-template";
 
 const R = (url: string, init?: RequestInit) => new Request(url, init);
 
@@ -50,7 +50,7 @@ describe("runtime workspace state, demand, and origins", () => {
       retryableMainPreview({ ...st, state: "failed" }, pid),
       retryableMainPreview({ ...st, state: "stopped" }, pid),
     ]).toEqual([true, true]);
-    for (const s of "starting create-intended stopping ready".split(" "))
+    for (const s of "starting paused ready".split(" "))
       expect(retryableMainPreview({ ...st, state: s }, pid)).toBe(false);
     expect([
       retryableMainPreview({ ...st, state: "failed" }, "other-project"),
@@ -146,7 +146,7 @@ describe("runtime workspace state, demand, and origins", () => {
       [preview, pid, [{ ...ready, state: "starting" }], pURL],
       [preview, "other-project", [reconn], pURL],
       [preview, pid, [{ ...reconn, id: "replacement" }], pURL],
-      [preview, pid, [{ ...reconn, state: "stopping" }], pURL],
+      [preview, pid, [{ ...reconn, state: "stopped" }], pURL],
       [stTab, pid, [ready]],
       [{ ...ide, view: "ticket" }, pid, [ready]],
       [preview, pid, [{ ...ready, workspaceId: undefined }]],
@@ -164,7 +164,7 @@ describe("runtime workspace state, demand, and origins", () => {
 
     for (const [state, label] of [
       ["ready", "Running"],
-      ["create-intended", "Starting"],
+      ["starting", "Starting"],
       ["paused", "Paused"],
       [undefined, "Preparing"],
       ["quarantined", "Quarantined"],
@@ -257,7 +257,7 @@ describe("runtime workspace state, demand, and origins", () => {
         resumeForApp: async () => {
           fbReady = false;
           idleClaimed = false;
-          fbState = "resuming";
+          fbState = "starting";
         },
       },
       {
@@ -590,8 +590,8 @@ describe("runtimeReconnecting", () => {
       false,
     ],
     [
-      "stopping with child connector reconnecting",
-      { ...baseAttempt, state: "stopping", failure: "child connector reconnecting" },
+      "stopped with child connector reconnecting",
+      { ...baseAttempt, state: "stopped", failure: "child connector reconnecting" },
       false,
     ],
     [

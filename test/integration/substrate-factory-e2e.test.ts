@@ -89,13 +89,10 @@ async function factoryHarness(
           caFile: "/unused/ca",
           credentialFile: "/unused/client",
         },
-        async connect(_cfg, callbacks, signal, beforeConnect) {
-          await beforeConnect?.(() => {
-            signal?.throwIfAborted();
-          });
+        async connect(_cfg, callbacks, signal) {
+          signal?.throwIfAborted();
           return {
-            async operation(op, beforeSend) {
-              await beforeSend(() => {});
+            async operation(op) {
               if (op.action === "browser-renew") return {};
               const context = await callbacks.inspect("app", new AbortController().signal);
               return {
@@ -224,7 +221,7 @@ run(
     await h.browserController.closeTurn(qa.turn.id);
     const previewId = await h.native.ensurePreviewDesktop(h.attemptID, h.userID);
     if (!previewId) throw new Error("Preview desktop ID missing");
-    expect(h.templateLimits(h.workspaceID, "preview-browser")).toEqual({
+    expect(h.templateLimits(previewId, "preview-browser")).toEqual({
       cpuMillicores: "1500",
       memoryBytes: mib(1536),
     });
@@ -267,7 +264,6 @@ run(
   "Pattern 2 E2E: OOM auto-step-up recovers Preview Desktop inline and escalates retried QA Browser Actors",
   async (h) => {
     const baseline = await h.allocation();
-    const previewName = `preview-browser-${h.workspaceID.replaceAll("-", "")}`;
     let previewResumes = 0;
     h.tweaks.before = async (method, input) => {
       const name = (input["actor"] as { name?: string } | undefined)?.name ?? "";
@@ -279,7 +275,9 @@ run(
     expect(previewResumes).toBe(2);
     expect(h.calls.filter((c) => c.method === "DeleteActor")).toHaveLength(1);
     expect(h.calls.filter((c) => c.method === "DeleteActorTemplate")).toHaveLength(1);
-    expect(h.templates.get(previewName)?.resources?.limits).toEqual({
+    expect(
+      h.templates.get(`preview-browser-${previewId.replaceAll("-", "")}`)?.resources?.limits,
+    ).toEqual({
       cpuMillicores: "1500",
       memoryBytes: mib(1536),
     });
@@ -294,7 +292,10 @@ run(
       h.userID,
     );
     if (!restartedPreviewId) throw new Error("Restarted preview desktop ID missing");
-    expect(h.templates.get(previewName)?.resources?.limits).toEqual({
+    expect(
+      h.templates.get(`preview-browser-${restartedPreviewId.replaceAll("-", "")}`)?.resources
+        ?.limits,
+    ).toEqual({
       cpuMillicores: "1500",
       memoryBytes: mib(1536),
     });

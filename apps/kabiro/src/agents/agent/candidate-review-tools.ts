@@ -5,6 +5,7 @@ import type { candidateReviewCallInput } from "#domain/review";
 import { createForgejoClient } from "#forge/forge";
 import { boundForgeRepositoryFromURL, forgeRepositoryFromURL } from "#forge/repository";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 
 export { boundForgeRepositoryFromURL, forgeRepositoryFromURL };
 
@@ -82,8 +83,12 @@ export function createBoundedReviewCache() {
   };
   return async function cached<T>(key: string, load: () => Promise<T>): Promise<T> {
     const old = cache.get(key);
-    if (old) return old.promise as Promise<T>;
-    if (cache.size >= 256) forgetOldest();
+    if (old) {
+      cache.delete(key);
+      cache.set(key, old);
+      return old.promise as Promise<T>;
+    }
+    if (cache.size >= 1024) forgetOldest();
     const entry = { promise: Promise.resolve<unknown>(undefined), bytes: 0 };
     entry.promise = load()
       .then((value) => {
@@ -92,7 +97,7 @@ export function createBoundedReviewCache() {
             typeof value === "string" ? value : JSON.stringify(value),
           );
           cacheBytes += entry.bytes;
-          while (cacheBytes > 8 * 1_048_576 && forgetOldest()) {}
+          while (cacheBytes > 16 * 1_048_576 && forgetOldest()) {}
         }
         return value;
       })
@@ -103,6 +108,17 @@ export function createBoundedReviewCache() {
     cache.set(key, entry);
     return entry.promise as Promise<T>;
   };
+}
+
+const inventoryByPath = new WeakMap<Inventory, ReadonlyMap<string, Inventory[number]>>();
+
+function indexInventory(files: Inventory): ReadonlyMap<string, Inventory[number]> {
+  let map = inventoryByPath.get(files);
+  if (!map) {
+    map = new Map(files.map((item) => [item.path, item]));
+    inventoryByPath.set(files, map);
+  }
+  return map;
 }
 
 export function createReviewSourceReader(
@@ -133,18 +149,21 @@ export function createReviewSourceReader(
     },
     async revisionFiles(scope: ReviewScope, inventory: ReviewInventories, revision: string) {
       if (revision === "candidate" || revision === "base") {
+        const files = inventory[revision];
         return {
-          files: inventory[revision],
+          files,
+          byPath: indexInventory(files),
           sha: revision === "base" ? scope.baseSHA : scope.commitSHA,
         };
       }
       const sha = revision === "previous" ? scope.previousSHA : revision;
       if (!sha) throw new CommandError("conflict", "This review has no previous candidate");
-      return { sha, files: await listRef(scope, sha) };
+      const files = await listRef(scope, sha);
+      return { sha, files, byPath: indexInventory(files) };
     },
     readRawFile,
     async readSource(scope: ReviewScope, files: Inventory, path: string, ref: string) {
-      const file = files.find((item) => item.path === path);
+      const file = indexInventory(files).get(path);
       if (!file) throw new CommandError("not-found", "File is absent from this exact revision");
       if (file.size > 1_048_576) {
         throw new CommandError("conflict", "Review file exceeds the 1 MiB text limit");
@@ -167,8 +186,8 @@ async function executeReviewFilesTool(
   reader: ReviewSourceReader,
 ): Promise<ReviewSourceOutput> {
   const comparison = await reader.revisionFiles(scope, inventory, call.arguments.comparison);
-  const before = new Map(comparison.files.map((f) => [f.path, f]));
-  const after = new Map(inventory.candidate.map((f) => [f.path, f]));
+  const before = comparison.byPath;
+  const after = indexInventory(inventory.candidate);
   const files = [...new Set([...before.keys(), ...after.keys()])]
     .sort()
     .map((path) => ({
@@ -257,6 +276,49 @@ function skipSearchPath(state: SearchState, path: string): boolean {
   return true;
 }
 
+async function prefetchSearchFiles(
+  scope: ReviewScope,
+  files: Inventory,
+  sha: string,
+  offset: number,
+  limit: number,
+  reader: ReviewSourceReader,
+): Promise<Map<number, string>> {
+  const toFetch: Array<{ index: number; file: Inventory[number] }> = [];
+  let plannedBytes = 0;
+  for (let i = offset; i < limit; i++) {
+    const file = files[i];
+    if (!file) break;
+    if (file.size > 1_048_576) continue;
+    if (plannedBytes + file.size > 1_048_576 && i > offset) break;
+    plannedBytes += file.size;
+    toFetch.push({ index: i, file });
+  }
+  const contents = new Map<number, string>();
+  await runBounded(toFetch, 16, async ({ index: fileIndex, file }) => {
+    contents.set(fileIndex, await reader.readRawFile(scope, file.path, sha));
+  });
+  return contents;
+}
+
+function scanSearchFile(
+  state: SearchState,
+  filePath: string,
+  content: string,
+  query: string,
+  firstLine: number,
+  index: number,
+): { bytes: number; continueScan: boolean } {
+  const bytes = Buffer.byteLength(content);
+  if (content.includes("\0") || bytes > 1_048_576) {
+    return { bytes, continueScan: skipSearchPath(state, filePath) };
+  }
+  return {
+    bytes,
+    continueScan: appendSearchMatches(state, filePath, content, query, firstLine, index),
+  };
+}
+
 async function executeReviewSearchTool(
   scope: ReviewScope,
   call: Extract<ReviewSourceCall, { name: "review_search" }>,
@@ -268,10 +330,12 @@ async function executeReviewSearchTool(
   const files = selected.files
     .filter((f) => f.path.startsWith(pathPrefix))
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const limit = Math.min(files.length, offset + 200);
+  const contents = await prefetchSearchFiles(scope, files, selected.sha, offset, limit, reader);
   const state: SearchState = { matches: [], skipped: [], bytes: 0, nextOffset: null, nextLine: 1 };
   let readBytes = 0;
   let index = offset;
-  for (; index < Math.min(files.length, offset + 200); index++) {
+  for (; index < limit; index++) {
     const file = files[index];
     if (!file) break;
     if (file.size > 1_048_576) {
@@ -279,16 +343,18 @@ async function executeReviewSearchTool(
       continue;
     }
     if (readBytes + file.size > 1_048_576 && index > offset) break;
-    const content = await reader.readRawFile(scope, file.path, selected.sha);
-    const contentBytes = Buffer.byteLength(content);
-    readBytes += contentBytes;
-    const oversizeOrBinary = content.includes("\0") || contentBytes > 1_048_576;
-    if (oversizeOrBinary) {
-      if (!skipSearchPath(state, file.path)) break;
-      continue;
-    }
-    const firstLine = index === offset ? startLine - 1 : 0;
-    if (!appendSearchMatches(state, file.path, content, query, firstLine, index)) break;
+    const content =
+      contents.get(index) ?? (await reader.readRawFile(scope, file.path, selected.sha));
+    const scanned = scanSearchFile(
+      state,
+      file.path,
+      content,
+      query,
+      index === offset ? startLine - 1 : 0,
+      index,
+    );
+    readBytes += scanned.bytes;
+    if (!scanned.continueScan) break;
   }
   if (state.nextOffset === null && index < files.length) state.nextOffset = index;
   return {
@@ -348,8 +414,8 @@ export async function executeReviewSourceTool(
   }
   const { path, comparison } = call.arguments;
   const beforeRev = await reader.revisionFiles(scope, inventory, comparison);
-  const beforeFile = beforeRev.files.find((f) => f.path === path);
-  const candidateFile = inventory.candidate.find((f) => f.path === path);
+  const beforeFile = beforeRev.byPath.get(path);
+  const candidateFile = indexInventory(inventory.candidate).get(path);
   if (!beforeFile && !candidateFile)
     throw new CommandError("not-found", "File is absent from the review");
   const [before, after] = await Promise.all([

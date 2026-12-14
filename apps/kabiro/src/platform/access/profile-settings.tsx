@@ -1,8 +1,7 @@
-import { createSignal, Show, untrack } from "solid-js";
+import { Show } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
-import { SettingsCard } from "../../app/ui/settings-controls";
+import { createSettingsDraftStore, SettingsCard } from "../../app/ui/settings-controls";
 import { createSettingsAction } from "../../shared/settings-action";
 import { updateOwnProfile } from "../server-functions/platform";
 
@@ -45,8 +44,7 @@ async function encodeAvatarDataURL(file: File): Promise<string> {
     const webp = canvas.toDataURL("image/webp", 0.86);
     if (webp.startsWith("data:image/webp;base64,") && webp.length <= 160_000) return webp;
     const png = canvas.toDataURL("image/png");
-    if (png.length <= 160_000) return png;
-    return canvas.toDataURL("image/jpeg", 0.82);
+    return png.length <= 160_000 ? png : canvas.toDataURL("image/jpeg", 0.82);
   } finally {
     URL.revokeObjectURL(objectURL);
   }
@@ -56,23 +54,19 @@ export function ProfileSettings(props: {
   profile: UserProfileSnapshot;
   onProfileSaved?: ((profile: UserProfileSnapshot) => void) | undefined;
 }) {
-  const [name, setName] = createSignal(untrack(() => props.profile.name));
-  const [image, setImage] = createSignal<string | null>(untrack(() => props.profile.image ?? null));
+  const form = createSettingsDraftStore({
+    source: () => props.profile,
+    toDraft: (profile) => ({ name: profile?.name ?? "", image: profile?.image ?? null }),
+    isDirty: (draft, baseline) =>
+      Boolean(
+        baseline &&
+          (draft.name.trim() !== baseline.name ||
+            (draft.image ?? null) !== (baseline.image ?? null)),
+      ),
+  });
   const saveAction = createSettingsAction({ fallbackError: t("settingsCore.profileSaveFailed") });
   const saving = saveAction.busy;
   let fileInput: HTMLInputElement | undefined;
-
-  createChangeEffect(
-    () => [props.profile.name, props.profile.image ?? null] as const,
-    ([nextName, nextImage]) => {
-      setName(nextName);
-      setImage(nextImage);
-    },
-    { defer: true },
-  );
-
-  const dirty = () =>
-    name().trim() !== props.profile.name || (image() ?? null) !== (props.profile.image ?? null);
 
   async function handleFileChange(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
@@ -82,7 +76,7 @@ export function ProfileSettings(props: {
     saveAction.reset();
     try {
       const encoded = await encodeAvatarDataURL(file);
-      if (!saveAction.disposed()) setImage(encoded);
+      if (!saveAction.disposed()) form.patch({ image: encoded });
     } catch (cause) {
       saveAction.setError(
         cause instanceof Error ? cause.message : t("settingsCore.profileProcessPhotoFailed"),
@@ -92,17 +86,17 @@ export function ProfileSettings(props: {
 
   async function handleSubmit(event: SubmitEvent) {
     event.preventDefault();
-    const trimmed = name().trim();
-    if (!trimmed) {
-      saveAction.setError(t("settingsCore.profileNameRequired"));
-      return;
-    }
+    const trimmed = form.draft.name.trim();
+    if (!trimmed) return saveAction.setError(t("settingsCore.profileNameRequired"));
     await saveAction.run(
       async () => {
         const updated = await updateOwnProfile({
-          data: [{ name: trimmed, image: image() }],
+          data: [{ name: trimmed, image: form.draft.image }],
         });
-        if (!saveAction.disposed()) props.onProfileSaved?.(updated);
+        if (!saveAction.disposed()) {
+          form.sync(updated);
+          props.onProfileSaved?.(updated);
+        }
       },
       { notice: t("settingsCore.profileSaved") },
     );
@@ -133,9 +127,9 @@ export function ProfileSettings(props: {
           <button
             type="submit"
             class="primary-button"
-            disabled={saving() || !dirty() || !name().trim()}
+            disabled={saving() || !form.dirty() || !form.draft.name.trim()}
           >
-            {saving() ? t("common.saving") : t("settingsCore.profileSaveButton")}
+            {t(saving() ? "common.saving" : "settingsCore.profileSaveButton")}
           </button>
         }
       >
@@ -145,8 +139,8 @@ export function ProfileSettings(props: {
             aria-hidden="true"
           >
             <Show
-              when={image()}
-              fallback={<span>{initialsFor(name() || props.profile.name)}</span>}
+              when={form.draft.image}
+              fallback={<span>{initialsFor(form.draft.name || props.profile.name)}</span>}
             >
               {(src) => <img src={src()} alt="" class="size-full object-cover block" />}
             </Show>
@@ -166,17 +160,19 @@ export function ProfileSettings(props: {
               disabled={saving()}
               onClick={() => fileInput?.click()}
             >
-              {image()
-                ? t("settingsCore.profileChangePhoto")
-                : t("settingsCore.profileUploadPhoto")}
+              {t(
+                form.draft.image
+                  ? "settingsCore.profileChangePhoto"
+                  : "settingsCore.profileUploadPhoto",
+              )}
             </button>
-            <Show when={image()}>
+            <Show when={form.draft.image}>
               <button
                 type="button"
                 class="quiet-button"
                 disabled={saving()}
                 onClick={() => {
-                  setImage(null);
+                  form.patch({ image: null });
                   saveAction.reset();
                 }}
               >
@@ -195,10 +191,10 @@ export function ProfileSettings(props: {
             name="displayName"
             maxlength={120}
             required
-            value={name()}
+            value={form.draft.name}
             disabled={saving()}
             onValueChange={(next) => {
-              setName(next);
+              form.patch({ name: next });
               saveAction.reset();
             }}
           />

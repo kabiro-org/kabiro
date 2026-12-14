@@ -1,23 +1,25 @@
 import {
   type Accessor,
   createContext,
-  createEffect,
   createSignal,
-  createStore,
   onCleanup,
   type ParentProps,
-  reconcile,
   untrack,
   useContext,
 } from "solid-js";
 import type { z } from "zod";
-import type {
+import { knowledgePageIconInput, moveKnowledgePageInput, movePageOrder } from "#domain/knowledge";
+import {
   assignTicketEpicInput,
   createEpicInput,
   createTicketInput,
-  knowledgePageIconInput,
-  moveKnowledgePageInput,
+  dependencyWouldCycle,
   moveTicketInput,
+  projectBackgroundInput,
+  ticketDependencyInput,
+  updateEpicInput,
+} from "#domain/ticket";
+import type {
   PlanningDependency,
   PlanningEpic,
   PlanningKnowledgeOutlineSnapshot,
@@ -29,9 +31,6 @@ import type {
   PlanningProjectsSnapshot,
   PlanningTicket,
   PlanningTrashSnapshot,
-  projectBackgroundInput,
-  ticketDependencyInput,
-  updateEpicInput,
 } from "../../planning/board/contracts";
 import {
   addPlanningTicketDependency,
@@ -51,11 +50,7 @@ import {
   updatePlanningEpic,
 } from "../../platform/server-functions/planning";
 import { plainErrorFor } from "../../shared/command-error";
-import {
-  createMutationGate,
-  createPlanningMutators,
-  type PlanningMutators,
-} from "./planning-mutators";
+import type { BootstrapInitialBoard } from "../bootstrap/contracts";
 import {
   clearLiveQueryCache,
   createChangeEffect,
@@ -67,7 +62,7 @@ import {
   useKabiroReadConnection,
 } from "./reads";
 
-const PRELOAD_FRESH_MS = 30_000;
+const BOOTSTRAP_SEED_FRESH_MS = 10_000;
 
 export type PlanningQueryError = { readonly message: string; readonly retry?: () => void };
 export interface PlanningQueryResult<T> {
@@ -123,6 +118,27 @@ export const defaultPlanningTransport = {
 
 export type PlanningTransport = typeof defaultPlanningTransport;
 
+export interface PlanningMutators {
+  readonly projects: { readonly setBackground: PlanningTransport["setProjectBackground"] };
+  readonly tickets: {
+    readonly create: PlanningTransport["createTicket"];
+    readonly move: PlanningTransport["moveTicket"];
+    readonly assignEpic: PlanningTransport["assignTicketEpic"];
+  };
+  readonly epics: {
+    readonly create: PlanningTransport["createEpic"];
+    readonly update: PlanningTransport["updateEpic"];
+  };
+  readonly dependencies: {
+    readonly add: PlanningTransport["addTicketDependency"];
+    readonly remove: PlanningTransport["removeTicketDependency"];
+  };
+  readonly knowledge: {
+    readonly move: PlanningTransport["moveKnowledgePage"];
+    readonly setIcon: PlanningTransport["setKnowledgePageIcon"];
+  };
+}
+
 export interface PlanningClient {
   useProjects(): {
     readonly projects: PlanningQueryResult<PlanningProject[] | undefined>;
@@ -149,36 +165,13 @@ export interface PlanningClient {
   readonly mutate: PlanningMutators;
 }
 
-const emptyProjects = (): PlanningProjectsSnapshot => ({ projects: [], memberships: [] });
-const emptyBoard = (): PlanningProjectBoardSnapshot => ({
-  activeTickets: [],
-  historyTickets: [],
-  prerequisiteTickets: [],
-  epics: [],
-  dependencies: [],
-});
-const emptyOutline = (): PlanningKnowledgeOutlineSnapshot => ({ pages: [] });
-
-function planningRowKey(item: unknown): unknown {
-  if (!item || typeof item !== "object") return undefined;
-  if ("id" in item && typeof item.id === "string") return item.id;
-  if ("ticketId" in item && "prerequisiteId" in item) {
-    return `${String(item.ticketId)}:${String(item.prerequisiteId)}`;
-  }
-  if ("projectId" in item && "userId" in item) {
-    return `${String(item.projectId)}:${String(item.userId)}`;
-  }
-  return undefined;
-}
-
-function createBoundLiveSlice<TParams, TData>(options: {
+function createPlanningSlice<TParams, TData>(options: {
   readonly initialParams?: Accessor<TParams | null>;
   readonly authFailed: Accessor<boolean>;
   readonly onUnauthorized: () => void;
   readonly readSource: (params: TParams) => ReadScope;
   readonly fetch: (params: TParams, signal?: AbortSignal) => Promise<TData>;
   readonly staleCacheKey: (params: TParams) => string | undefined;
-  readonly shouldRefresh?: (params: TParams) => boolean;
 }) {
   const [paramsRef, setParamsRef] = createSignal<
     { readonly read: Accessor<TParams | null> } | undefined
@@ -191,14 +184,6 @@ function createBoundLiveSlice<TParams, TData>(options: {
     readSource: options.readSource,
     fetch: options.fetch,
     staleCacheKey: options.staleCacheKey,
-    ...(options.shouldRefresh
-      ? {
-          shouldRefresh: () => {
-            const current = untrack(scope);
-            return current === undefined ? true : (options.shouldRefresh?.(current) ?? true);
-          },
-        }
-      : {}),
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
     onError: (cause) => {
@@ -206,9 +191,7 @@ function createBoundLiveSlice<TParams, TData>(options: {
     },
   });
 
-  const retry = () => {
-    void query.reload();
-  };
+  const retry = () => void query.reload();
 
   return {
     scope,
@@ -245,60 +228,74 @@ function createBoundLiveSlice<TParams, TData>(options: {
   };
 }
 
-function createStoreBackedSlice<TParams, TData extends object>(
-  options: Parameters<typeof createBoundLiveSlice<TParams, TData>>[0] & {
-    readonly empty: () => TData;
-  },
-) {
-  const slice = createBoundLiveSlice<TParams, TData>(options);
-  const [store, setStore] = createStore<TData>(options.empty() as never);
-  createEffect(slice.query.data, (next) => {
-    setStore(reconcile(next ?? options.empty(), planningRowKey));
-  });
+function upsertTicket(
+  board: PlanningProjectBoardSnapshot,
+  ticket: PlanningTicket,
+): PlanningProjectBoardSnapshot {
+  const inHistory = ticket.state === "done" || ticket.state === "cancelled";
+  const without = (list: readonly PlanningTicket[]) => list.filter((t) => t.id !== ticket.id);
+  const put = (list: readonly PlanningTicket[]) => {
+    const idx = list.findIndex((t) => t.id === ticket.id);
+    return idx >= 0 ? list.map((t, i) => (i === idx ? ticket : t)) : [ticket, ...list];
+  };
   return {
-    ...slice,
-    store,
-    mutate(next: TData) {
-      slice.query.mutate(next);
-      setStore(reconcile(next, planningRowKey));
-    },
-    reset() {
-      slice.reset();
-      setStore(reconcile(options.empty(), planningRowKey));
-    },
-    result: <TResult,>(readStore: (s: TData) => TResult) => slice.result(() => readStore(store)),
+    ...board,
+    activeTickets: inHistory ? without(board.activeTickets) : put(board.activeTickets),
+    historyTickets: inHistory ? put(board.historyTickets) : without(board.historyTickets),
+    prerequisiteTickets: board.prerequisiteTickets.map((t) => (t.id === ticket.id ? ticket : t)),
+  };
+}
+
+function setTicketVersion(
+  board: PlanningProjectBoardSnapshot,
+  ticketId: string,
+  version: number,
+): PlanningProjectBoardSnapshot {
+  const now = Date.now();
+  const bump = (list: readonly PlanningTicket[]) =>
+    list.map((t) => (t.id === ticketId ? { ...t, version, updatedAt: now } : t));
+  return {
+    ...board,
+    activeTickets: bump(board.activeTickets),
+    historyTickets: bump(board.historyTickets),
+    prerequisiteTickets: bump(board.prerequisiteTickets),
   };
 }
 
 const PlanningContext = createContext<PlanningClient>();
 
 export function PlanningProvider(
-  props: ParentProps & { readonly userId: string; readonly transport?: PlanningTransport },
+  props: ParentProps & {
+    readonly userId: string;
+    readonly transport?: PlanningTransport;
+    readonly initialProjects?: PlanningProjectsSnapshot | undefined;
+    readonly initialBoard?: BootstrapInitialBoard | undefined;
+  },
 ) {
   const readConnection = useKabiroReadConnection();
   const transport = () => props.transport ?? defaultPlanningTransport;
   const [authFailed, setAuthFailed] = createSignal(false);
 
-  let disposed = false;
-  let identityEpoch = 0;
-  onCleanup(() => {
-    disposed = true;
-  });
-
-  const projectsGate = createMutationGate(() => projectsSlice.refreshIfActive());
-  const boardGate = createMutationGate((projectId) => {
-    if (untrack(boardSlice.scope)?.projectId === projectId) boardSlice.refreshIfActive();
-  });
-  const knowledgeGate = createMutationGate((projectId) => {
-    if (untrack(outlineSlice.scope) === projectId) outlineSlice.refreshIfActive();
-    if (untrack(pageSlice.scope)?.projectId === projectId) pageSlice.refreshIfActive();
-  });
+  const initialUserId = untrack(() => props.userId);
+  const initialProjects = untrack(() => props.initialProjects);
+  const initialBoard = untrack(() => props.initialBoard);
+  if (initialProjects) {
+    seedLiveQueryCache(`planning:projects:${initialUserId}`, initialProjects, {
+      freshMs: BOOTSTRAP_SEED_FRESH_MS,
+    });
+  }
+  if (initialBoard) {
+    seedLiveQueryCache(
+      `planning:board:${initialUserId}:${initialBoard.projectId}`,
+      initialBoard.board,
+      { freshMs: BOOTSTRAP_SEED_FRESH_MS },
+    );
+  }
 
   const authOpts = { authFailed, onUnauthorized: handleUnauthorized };
-  const projectsSlice = createStoreBackedSlice<string, PlanningProjectsSnapshot>({
+  const projectsSlice = createPlanningSlice<string, PlanningProjectsSnapshot>({
     ...authOpts,
     initialParams: () => SYSTEM_SCOPE_PROJECT_ID,
-    empty: emptyProjects,
     readSource: () => ({
       projectId: SYSTEM_SCOPE_PROJECT_ID,
       scope: "projects",
@@ -306,33 +303,26 @@ export function PlanningProvider(
     }),
     fetch: (_id, signal) => transport().listProjects(signal),
     staleCacheKey: () => `planning:projects:${props.userId}`,
-    shouldRefresh: () => projectsGate.shouldRefresh("*"),
   });
-  const boardSlice = createStoreBackedSlice<PlanningBoardQueryParams, PlanningProjectBoardSnapshot>(
-    {
-      ...authOpts,
-      empty: emptyBoard,
-      readSource: (t) => ({ projectId: t.projectId, scope: "planning", resourceId: t.projectId }),
-      fetch: (t, signal) => transport().getProjectBoard(t, signal),
-      staleCacheKey: (t) => `planning:board:${props.userId}:${t.projectId}`,
-      shouldRefresh: (t) => boardGate.shouldRefresh(t.projectId),
-    },
-  );
-  const trashSlice = createBoundLiveSlice<PlanningTrashQueryParams, PlanningTrashSnapshot>({
+  const boardSlice = createPlanningSlice<PlanningBoardQueryParams, PlanningProjectBoardSnapshot>({
+    ...authOpts,
+    readSource: (t) => ({ projectId: t.projectId, scope: "planning", resourceId: t.projectId }),
+    fetch: (t, signal) => transport().getProjectBoard(t, signal),
+    staleCacheKey: (t) => `planning:board:${props.userId}:${t.projectId}`,
+  });
+  const trashSlice = createPlanningSlice<PlanningTrashQueryParams, PlanningTrashSnapshot>({
     ...authOpts,
     readSource: (t) => ({ projectId: t.projectId, scope: "planning", resourceId: t.projectId }),
     fetch: (t, signal) => transport().listTrashTickets(t, signal),
     staleCacheKey: () => undefined,
   });
-  const outlineSlice = createStoreBackedSlice<string, PlanningKnowledgeOutlineSnapshot>({
+  const outlineSlice = createPlanningSlice<string, PlanningKnowledgeOutlineSnapshot>({
     ...authOpts,
-    empty: emptyOutline,
     readSource: (projectId) => ({ projectId, scope: "knowledge", resourceId: projectId }),
     fetch: (projectId, signal) => transport().listKnowledgeOutline(projectId, signal),
     staleCacheKey: (projectId) => `planning:outline:${props.userId}:${projectId}`,
-    shouldRefresh: (projectId) => knowledgeGate.shouldRefresh(projectId),
   });
-  const pageSlice = createBoundLiveSlice<
+  const pageSlice = createPlanningSlice<
     PlanningKnowledgePageQueryParams,
     PlanningKnowledgePage | null
   >({
@@ -340,38 +330,11 @@ export function PlanningProvider(
     readSource: (t) => ({ projectId: t.projectId, scope: "knowledge", resourceId: t.projectId }),
     fetch: (t, signal) => transport().getKnowledgePage(t.projectId, t.pageId, signal),
     staleCacheKey: (t) => `planning:page:${props.userId}:${t.projectId}:${t.pageId}`,
-    shouldRefresh: (t) => knowledgeGate.shouldRefresh(t.projectId),
   });
 
-  const preloadedAt = new Map<string, number>();
-  const preloading = new Set<string>();
-
-  function preloadToCache<T>(cacheKey: string, load: () => Promise<T>) {
-    if (disposed || untrack(authFailed) || preloading.has(cacheKey)) return;
-    const cachedAt = preloadedAt.get(cacheKey);
-    if (cachedAt !== undefined && Date.now() - cachedAt < PRELOAD_FRESH_MS) return;
-    const epoch = identityEpoch;
-    preloading.add(cacheKey);
-    void load()
-      .then((data) => {
-        if (disposed || epoch !== identityEpoch || untrack(authFailed)) return;
-        seedLiveQueryCache(cacheKey, data);
-        preloadedAt.set(cacheKey, Date.now());
-      })
-      .catch(() => {
-        // Preloads are speculative and stay silent on failure.
-      })
-      .finally(() => preloading.delete(cacheKey));
-  }
-
-  const allGates = [projectsGate, boardGate, knowledgeGate];
   const allSlices = [projectsSlice, boardSlice, trashSlice, outlineSlice, pageSlice];
 
   function clearAllState() {
-    identityEpoch += 1;
-    preloadedAt.clear();
-    preloading.clear();
-    for (const gate of allGates) gate.clear();
     clearLiveQueryCache();
     for (const slice of allSlices) slice.reset();
   }
@@ -393,30 +356,270 @@ export function PlanningProvider(
     { defer: true },
   );
 
-  const mutate = createPlanningMutators({
-    transport,
-    onUnauthorized: handleUnauthorized,
-    projects: { read: projectsSlice.query.data, mutate: projectsSlice.mutate, gate: projectsGate },
-    board: {
-      read: boardSlice.query.data,
-      mutate: boardSlice.mutate,
-      activeProjectId: () => boardSlice.scope()?.projectId,
-      gate: boardGate,
+  async function runMutation<T>(execute: () => Promise<T>, rollback?: () => void): Promise<T> {
+    try {
+      return await execute();
+    } catch (cause) {
+      if (isUnauthorizedError(cause)) handleUnauthorized();
+      else rollback?.();
+      throw cause;
+    }
+  }
+
+  const patchBoard = (
+    projectId: string,
+    update: (board: PlanningProjectBoardSnapshot) => PlanningProjectBoardSnapshot,
+  ) => {
+    if (untrack(boardSlice.scope)?.projectId !== projectId) return;
+    const cur = untrack(boardSlice.query.data);
+    if (cur) boardSlice.query.mutate(update(cur));
+  };
+
+  const patchKnowledge = (
+    projectId: string,
+    pageId: string,
+    fields: Partial<Pick<PlanningKnowledgePage, "parentId" | "icon" | "version">>,
+  ) => {
+    if (untrack(outlineSlice.scope) === projectId) {
+      const cur = untrack(outlineSlice.query.data);
+      if (cur) {
+        outlineSlice.query.mutate({
+          pages: cur.pages.map((p) => (p.id === pageId ? { ...p, ...fields } : p)),
+        });
+      }
+    }
+    if (untrack(pageSlice.scope)?.projectId === projectId) {
+      const cur = untrack(pageSlice.query.data);
+      if (cur?.id === pageId) pageSlice.query.mutate({ ...cur, ...fields });
+    }
+  };
+
+  const mutate: PlanningMutators = {
+    projects: {
+      setBackground: (raw) => {
+        const args = projectBackgroundInput.parse(raw);
+        const prev = untrack(projectsSlice.query.data);
+        if (prev) {
+          projectsSlice.query.mutate({
+            ...prev,
+            projects: prev.projects.map((p) =>
+              p.id === args.projectId
+                ? { ...p, desktopBackgroundKey: args.desktopBackgroundKey }
+                : p,
+            ),
+          });
+        }
+        return runMutation(
+          async () => {
+            const updated = await transport().setProjectBackground(args);
+            const cur = untrack(projectsSlice.query.data);
+            if (cur) {
+              projectsSlice.query.mutate({
+                ...cur,
+                projects: cur.projects.map((p) => (p.id === updated.id ? updated : p)),
+              });
+            }
+            return updated;
+          },
+          () => prev && projectsSlice.query.mutate(prev),
+        );
+      },
+    },
+    tickets: {
+      create: (raw) => {
+        const args = createTicketInput.parse(raw);
+        return runMutation(async () => {
+          const created = await transport().createTicket(args);
+          patchBoard(args.projectId, (b) => upsertTicket(b, created));
+          return created;
+        });
+      },
+      move: (raw) => {
+        const args = moveTicketInput.parse(raw);
+        const before =
+          untrack(boardSlice.scope)?.projectId === args.projectId
+            ? untrack(boardSlice.query.data)
+            : undefined;
+        const found =
+          before?.activeTickets.find((t) => t.id === args.ticketId) ??
+          before?.historyTickets.find((t) => t.id === args.ticketId);
+        if (before && found) {
+          boardSlice.query.mutate(
+            upsertTicket(before, {
+              ...found,
+              state: args.state,
+              version: args.expectedVersion + 1,
+              updatedAt: Date.now(),
+            }),
+          );
+        }
+        return runMutation(
+          async () => {
+            const updated = await transport().moveTicket(args);
+            patchBoard(args.projectId, (b) => upsertTicket(b, updated));
+            return updated;
+          },
+          () =>
+            before &&
+            untrack(boardSlice.scope)?.projectId === args.projectId &&
+            boardSlice.query.mutate(before),
+        );
+      },
+      assignEpic: (raw) => {
+        const args = assignTicketEpicInput.parse(raw);
+        return runMutation(async () => {
+          const updated = await transport().assignTicketEpic(args);
+          patchBoard(args.projectId, (b) => upsertTicket(b, updated));
+          return updated;
+        });
+      },
+    },
+    epics: {
+      create: (raw) => {
+        const args = createEpicInput.parse(raw);
+        return runMutation(async () => {
+          const created = await transport().createEpic(args);
+          patchBoard(args.projectId, (b) => ({
+            ...b,
+            epics: [...b.epics.filter((e) => e.id !== created.id), created].sort((a, b) =>
+              a.title.localeCompare(b.title),
+            ),
+          }));
+          return created;
+        });
+      },
+      update: (raw) => {
+        const args = updateEpicInput.parse(raw);
+        return runMutation(async () => {
+          const updated = await transport().updateEpic(args);
+          patchBoard(args.projectId, (b) => ({
+            ...b,
+            epics: b.epics
+              .map((e) => (e.id === updated.id ? updated : e))
+              .sort((a, b) => a.title.localeCompare(b.title)),
+          }));
+          return updated;
+        });
+      },
+    },
+    dependencies: {
+      add: (raw) => {
+        const args = ticketDependencyInput.parse(raw);
+        return runMutation(async () => {
+          if (untrack(boardSlice.scope)?.projectId === args.projectId) {
+            const edges = untrack(boardSlice.query.data)?.dependencies ?? [];
+            if (
+              edges.some(
+                (e) => e.ticketId === args.ticketId && e.prerequisiteId === args.prerequisiteId,
+              )
+            )
+              throw new Error("This prerequisite is already linked");
+            if (dependencyWouldCycle(edges, args.ticketId, args.prerequisiteId))
+              throw new Error("Ticket dependencies cannot contain a cycle");
+          }
+          const result = await transport().addTicketDependency(args);
+          patchBoard(args.projectId, (b) => {
+            const known =
+              b.activeTickets.find((t) => t.id === args.prerequisiteId) ??
+              b.historyTickets.find((t) => t.id === args.prerequisiteId);
+            const next = setTicketVersion(b, args.ticketId, result.version);
+            return {
+              ...next,
+              dependencies: [
+                ...next.dependencies.filter(
+                  (e) =>
+                    !(
+                      e.ticketId === result.dependency.ticketId &&
+                      e.prerequisiteId === result.dependency.prerequisiteId
+                    ),
+                ),
+                result.dependency,
+              ],
+              prerequisiteTickets:
+                known && !next.prerequisiteTickets.some((t) => t.id === args.prerequisiteId)
+                  ? [...next.prerequisiteTickets, known]
+                  : next.prerequisiteTickets,
+            };
+          });
+          return result;
+        });
+      },
+      remove: (raw) => {
+        const args = ticketDependencyInput.parse(raw);
+        return runMutation(async () => {
+          const result = await transport().removeTicketDependency(args);
+          patchBoard(args.projectId, (b) => ({
+            ...setTicketVersion(b, args.ticketId, result.version),
+            dependencies: b.dependencies.filter(
+              (e) =>
+                !(e.ticketId === result.ticketId && e.prerequisiteId === result.prerequisiteId),
+            ),
+          }));
+          return result;
+        });
+      },
     },
     knowledge: {
-      outline: {
-        read: outlineSlice.query.data,
-        mutate: outlineSlice.mutate,
-        activeProjectId: outlineSlice.scope,
+      move: (raw) => {
+        const args = moveKnowledgePageInput.parse(raw);
+        const prevOutline =
+          untrack(outlineSlice.scope) === args.projectId
+            ? untrack(outlineSlice.query.data)
+            : undefined;
+        const prevPage =
+          untrack(pageSlice.scope)?.projectId === args.projectId
+            ? untrack(pageSlice.query.data)
+            : undefined;
+        if (prevOutline) {
+          const order = new Map(
+            movePageOrder(prevOutline.pages, args.pageId, args.parentId, args.beforeId).map(
+              (id, i) => [id, i],
+            ),
+          );
+          outlineSlice.query.mutate({
+            pages: prevOutline.pages.map((p) => {
+              const sortOrder = order.get(p.id);
+              return sortOrder !== undefined ? { ...p, parentId: args.parentId, sortOrder } : p;
+            }),
+          });
+          const nextOrder = prevPage ? order.get(prevPage.id) : undefined;
+          if (prevPage && nextOrder !== undefined) {
+            pageSlice.query.mutate({ ...prevPage, parentId: args.parentId, sortOrder: nextOrder });
+          }
+        }
+        return runMutation(
+          async () => {
+            const result = await transport().moveKnowledgePage(args);
+            patchKnowledge(args.projectId, result.pageId, {
+              parentId: result.parentId,
+              version: result.version,
+            });
+            outlineSlice.refreshIfActive();
+            return result;
+          },
+          () => {
+            if (prevOutline && untrack(outlineSlice.scope) === args.projectId) {
+              outlineSlice.query.mutate(prevOutline);
+            }
+            if (prevPage !== undefined && untrack(pageSlice.scope)?.projectId === args.projectId) {
+              pageSlice.query.mutate(prevPage);
+            }
+          },
+        );
       },
-      page: {
-        read: pageSlice.query.data,
-        mutate: pageSlice.query.mutate,
-        activeProjectId: () => pageSlice.scope()?.projectId,
+      setIcon: (raw) => {
+        const args = knowledgePageIconInput.parse(raw);
+        return runMutation(async () => {
+          const result = await transport().setKnowledgePageIcon(args);
+          patchKnowledge(args.projectId, result.pageId, {
+            icon: result.icon,
+            version: result.version,
+          });
+          return result;
+        });
       },
-      gate: knowledgeGate,
     },
-  });
+  };
 
   const client: PlanningClient = {
     useProjects: () => ({
@@ -445,18 +648,9 @@ export function PlanningProvider(
       pageSlice.bindParams(params);
       return pageSlice.result((data) => data ?? undefined);
     },
-    preloadProject(projectId) {
-      if (!projectId) return;
-      preloadToCache(`planning:board:${props.userId}:${projectId}`, () =>
-        transport().getProjectBoard({ projectId, activeLimit: 201, historyLimit: 51 }),
-      );
-    },
-    preloadKnowledgeOutline(projectId) {
-      if (!projectId) return;
-      preloadToCache(`planning:outline:${props.userId}:${projectId}`, () =>
-        transport().listKnowledgeOutline(projectId),
-      );
-    },
+    // Stage 2 compatibility no-ops (planning/** still references these).
+    preloadProject() {},
+    preloadKnowledgeOutline() {},
     mutate,
   };
 

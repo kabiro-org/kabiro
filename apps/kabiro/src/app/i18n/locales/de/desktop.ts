@@ -70,11 +70,6 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   signOutFailed: "Abmeldung fehlgeschlagen.",
 
   // Wallpaper picker popover
-  backgroundSharedWith: "Geteilt mit allen in {{ project }}.",
-  backgroundManagersOnly: "Nur Projektmanager können das ändern.",
-  showFewerBackgrounds: "Weniger Hintergründe anzeigen",
-  showAllBackgrounds: "Alle {{ count }} Hintergründe anzeigen",
-  savingProjectBackground: "Projekthintergrund wird gespeichert…",
   backgroundSaveFailed:
     "Hintergrund für {{ project }} konnte nicht gespeichert werden. {{ reason }}",
   tryAgain: "Versuche es erneut.",
@@ -342,7 +337,6 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   startImplementation: "Build starten",
   sendMessage: "Nachricht senden",
   connectModelBeforeImplement: "Verbinde zuerst ein KI-Modell in den Einstellungen",
-  stopUnresolvedTurn: "Laufenden Schritt stoppen",
   stopCoding: "Build stoppen",
   stopResponse: "Antwort stoppen",
   modelConnectionRequired: "Bitte verbinde zuerst ein KI-Modell, bevor du einen Build startest.",
@@ -628,8 +622,6 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
     "Deine Nachricht wurde gespeichert, aber der Projekt-Agent konnte seine Antwort nicht abschließen.",
   errSavedAgentStopped:
     "Deine Nachricht wurde gespeichert. Der Projekt-Agent wurde gestoppt, bevor die Antwort fertig war.",
-  errSavedAgentUncertain:
-    "Deine Nachricht wurde gespeichert. Der Status der Antwort ist unbestätigt; keine Anfrage wurde erneut ausgeführt.",
   errSavedAgentWorking:
     "Deine Nachricht wurde gespeichert. Der Projekt-Agent arbeitet noch; keine Anfrage wurde erneut ausgeführt.",
   errSavedAgentUnconfirmed:
@@ -697,15 +689,9 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   provisionalMessageAria: "Nachricht wird gesendet",
 
   // Guided Studio & Personal Coding
-  spendingBlockedPersonal: "Persönliches Monatslimit erreicht ({{ used }} / {{ cap }}).",
-  spendingBlockedProjectMember:
-    "Dein Monatslimit in diesem Projekt ist erreicht ({{ used }} / {{ cap }}).",
   spendingBlockedProject: "Das Monatslimit dieses Projekts ist erreicht.",
   spendingBlockedInstallation:
     "Das Monatslimit der Installation ist erreicht. Wende dich an einen System-Manager.",
-  spendingWarningPersonal: "Persönliches Monatslimit fast erreicht ({{ used }} / {{ cap }}).",
-  spendingWarningProjectMember:
-    "Dein Projekt-Monatslimit ist fast erreicht ({{ used }} / {{ cap }}).",
   spendingWarningProject: "Das Monatslimit dieses Projekts ist fast erreicht.",
   spendingWarningInstallation: "Das Monatslimit der Installation ist fast erreicht.",
   spendingViewLimits: "Nutzung & Limits",

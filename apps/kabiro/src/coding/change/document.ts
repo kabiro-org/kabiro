@@ -26,7 +26,6 @@ import {
   ticket as ticketTable,
 } from "#db/schema";
 import { appendTicketAuthoringIn, insertInitialTicketIn } from "#db/ticket-authoring";
-import { requirementDigest } from "#domain/digests";
 import {
   canonicalRequirementContent,
   requirementContentInput,
@@ -149,39 +148,6 @@ async function findFollowUpReplayIn(
   return { ticketId: input.commandId };
 }
 
-async function findDocumentReplayIn(
-  db: TransactionDB,
-  ticketID: string,
-  userID: string,
-  input: TicketDocumentInput,
-  inputDigest: string,
-) {
-  const [replay] = await db
-    .select({
-      id: ticketRevision.id,
-      kind: ticketRevision.kind,
-      inputDigest: query<string | null>`${ticketRevision.meta}->>'inputDigest'`,
-      ticketID: ticketRevision.ticketId,
-      userID: ticketRevision.createdBy,
-      requirementRevisionId: ticketRevision.requirementRevisionId,
-    })
-    .from(ticketRevision)
-    .where(eq(ticketRevision.id, input.commandId));
-  if (!replay) return null;
-  if (
-    replay.kind !== "document" ||
-    replay.inputDigest !== inputDigest ||
-    replay.ticketID !== ticketID ||
-    replay.userID !== userID
-  )
-    throw new CommandError("conflict", "This save command belongs to another document");
-  return {
-    id: replay.id,
-    ticketVersion: input.expectedVersion + 1,
-    requirementRevisionId: replay.requirementRevisionId ?? input.requirementRevisionId,
-  };
-}
-
 async function writeDocumentSaveIn(
   db: TransactionDB,
   ticketID: string,
@@ -189,7 +155,6 @@ async function writeDocumentSaveIn(
   ticket: LockedTicket,
   input: TicketDocumentInput,
   canonical: string,
-  inputDigest: string,
   completeSuccess: boolean,
 ) {
   const [[latest], [current]] = await Promise.all([
@@ -239,7 +204,7 @@ async function writeDocumentSaveIn(
       id: input.commandId,
       ordinal: Math.max(current?.ordinal ?? 0, latest?.ordinal ?? 0) + 1,
       requirementRevisionId: revisionID,
-      inputDigest,
+      inputDigest: "", // Stage 2: remove inputDigest from DocumentAuthor in packages/db/src/ticket-authoring.ts
       authorKind: input.proposalEntryId ? "ai" : "human",
       ...(input.proposalEntryId ? { proposalEntryId: input.proposalEntryId } : {}),
     },
@@ -376,7 +341,6 @@ export function createTicketDocumentController(
       const canonical = complete.success
         ? canonicalRequirementContent(complete.data)
         : JSON.stringify(input.requirement);
-      const inputDigest = requirementDigest(JSON.stringify(input));
       try {
         return await database.client.begin(async (sql) => {
           const db = drizzleTransaction(sql);
@@ -398,8 +362,6 @@ export function createTicketDocumentController(
             .for("update");
           if (!ticket) throw new CommandError("not-found", "Ticket not found");
           await projectAuthorityIn(sql, userID, ticket.projectID);
-          const replay = await findDocumentReplayIn(db, ticketID, userID, input, inputDigest);
-          if (replay) return replay;
           if (ticket.version !== input.expectedVersion)
             throw new CommandError(
               "conflict",
@@ -427,7 +389,6 @@ export function createTicketDocumentController(
             ticket,
             input,
             canonical,
-            inputDigest,
             complete.success,
           );
           if (planning.fullPlanningSource && revisionID) {

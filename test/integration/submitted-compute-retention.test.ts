@@ -28,7 +28,7 @@ async function createIdleFixture(reviewMS = 0) {
     const readRuntimeState = async (id = f.attemptID) =>
       (
         await database.client<{ state: string; stopping: boolean }[]>`
-          SELECT state,state IN ('stopping','stopped') AS stopping FROM kabiro.runtime_attempt WHERE id=${id}`
+          SELECT state,state = 'stopped' AS stopping FROM kabiro.runtime_attempt WHERE id=${id}`
       )[0];
     const idle = createIdleCompute(
       database,
@@ -41,13 +41,9 @@ async function createIdleFixture(reviewMS = 0) {
       },
       {
         async pause(id) {
-          expect(await readRuntimeState(id)).toEqual({ state: "pausing", stopping: false });
+          expect(await readRuntimeState(id)).toEqual({ state: "ready", stopping: false });
           paused.push(id);
           if (rejectPause) {
-            await database.client`UPDATE kabiro.runtime_attempt
-              SET meta = jsonb_set(meta, '{actorRpcs}', COALESCE(meta->'actorRpcs', '{}'::jsonb) || jsonb_build_object(
-                'suspend:initial', jsonb_build_object('action', 'suspend', 'originKey', 'initial', 'state', 'attempted', 'attemptedAt', now()::text, 'outcome', NULL)
-              ), true) WHERE id=${id}`;
             throw new Error("Owned Pause dispatch response unavailable");
           }
         },
@@ -133,34 +129,20 @@ test.each(["Coding", "completed Review"])(
     }),
 );
 
-test("failed submitted-compute Pause intent rolls back without dispatching native work", () =>
-  withIdleSetup(async (f) => {
-    await f.database.client.unsafe(
-      "CREATE FUNCTION kabiro.owned_pause_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned Pause intent failure'; END $$; CREATE TRIGGER owned_pause_failure BEFORE UPDATE OF state ON kabiro.runtime_attempt FOR EACH ROW EXECUTE FUNCTION kabiro.owned_pause_failure()",
-    );
-    const before = await f.retained();
-    await expect(f.idle.sweep()).rejects.toMatchObject({
-      cause: { message: "Owned Pause intent failure" },
-    });
-    expect(f.paused).toEqual([]);
-    expect(f.releases()).toBe(1);
-    expect(await f.retained()).toEqual(before);
-    expect(await f.readRuntimeState()).toEqual({ state: "ready", stopping: false });
-  }));
-
-test("a lost idle Pause response retains intent without repeating native dispatch", () =>
+test("a failed idle Pause releases the idle claim, retains state and session, and retries cleanly on the next sweep", () =>
   withIdleSetup(async (f) => {
     const before = await f.retained();
     f.setRejectPause(true);
     await expect(f.idle.sweep()).rejects.toThrow("Owned Pause dispatch response unavailable");
-    expect(await f.readRuntimeState()).toEqual({ state: "pausing", stopping: false });
+    expect(await f.readRuntimeState()).toEqual({ state: "ready", stopping: false });
+    expect(f.releases()).toBe(1);
+    f.setRejectPause(false);
     await f.idle.sweep();
-    expect(f.paused).toEqual([f.attemptID]);
-    expect(f.releases()).toBe(0);
+    expect(f.paused).toEqual([f.attemptID, f.attemptID]);
     expect(await f.retained()).toEqual(before);
   }));
 
-test.each(["settled", "unknown-session", "active-use", "pending", "uncertain"] as const)(
+test.each(["settled", "unknown-session", "active-use", "pending"] as const)(
   "known failed Coding pauses idle execution without discarding its Session: %s",
   (condition) =>
     withIdleSetup(async (f) => {
@@ -172,12 +154,7 @@ test.each(["settled", "unknown-session", "active-use", "pending", "uncertain"] a
       await f.database
         .client`UPDATE kabiro.change SET session_active_turn_id=${turn.id}, session_state='working' WHERE id=${f.changeID}`;
       await f.turns.beginDispatch(turn.id, turn.ownerToken);
-      await f.turns.settle(
-        turn.id,
-        turn.ownerToken,
-        condition === "uncertain" ? "uncertain" : "failed",
-        "Owned request outcome",
-      );
+      await f.turns.settle(turn.id, turn.ownerToken, "failed", "Owned request outcome");
       await f.database
         .client`UPDATE kabiro.change SET session_state='failed' WHERE id=${f.changeID}`;
       if (condition === "unknown-session")
@@ -194,14 +171,7 @@ test.each(["settled", "unknown-session", "active-use", "pending", "uncertain"] a
     }),
 );
 
-test.each([
-  "unsubmitted",
-  "unknown-source-runtime",
-  "waiting",
-  "active-use",
-  "new-work",
-  "uncertain",
-] as const)(
+test.each(["unsubmitted", "unknown-source-runtime", "waiting", "active-use", "new-work"] as const)(
   "idle submission sweep pauses idle states and skips active or unfinished work: %s",
   (condition) =>
     withIdleSetup(async (f) => {
@@ -215,7 +185,7 @@ test.each([
           .client`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${f.attemptID}`;
         await f.database.client`INSERT INTO kabiro.runtime_attempt(
           id,project_id,change_id,workspace_id,generation,revision,state,created_by,atespace,meta)
-          SELECT ${expectedAttemptID},project_id,change_id,workspace_id,generation+1,${f.commit},'create-intended',
+          SELECT ${expectedAttemptID},project_id,change_id,workspace_id,generation+1,${f.commit},'starting',
             created_by,${`fa-${expectedAttemptID.replaceAll("-", "")}`},
             jsonb_build_object('parentConnectorTokenHash',meta->>'parentConnectorTokenHash','createIntendedAt',now()::text,'actorName',${`runtime-${expectedAttemptID.replaceAll("-", "")}`}::text,'bindingIntent','{}'::jsonb)
           FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
@@ -234,14 +204,8 @@ test.each([
         await f.database
           .client`UPDATE kabiro.change SET session_state='waiting' WHERE id=${f.changeID}`;
       if (condition === "active-use") f.setActiveUse(true);
-      if (condition === "new-work" || condition === "uncertain") {
-        const admitted = await f.admitPrompt("Owned unfinished work");
-        if (condition === "uncertain") {
-          const turn = await f.turns.claimPending(admitted.turn.id);
-          if (!turn?.ownerToken) throw new Error("Owned work was not claimed");
-          await f.turns.beginDispatch(turn.id, turn.ownerToken);
-          await f.turns.settle(turn.id, turn.ownerToken, "uncertain", "Owned lost outcome");
-        }
+      if (condition === "new-work") {
+        await f.admitPrompt("Owned unfinished work");
       }
       const before = await f.retained();
       await f.idle.sweep();

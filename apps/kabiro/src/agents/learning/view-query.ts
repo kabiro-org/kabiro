@@ -75,14 +75,14 @@ const verdictJoin = (resultCol: unknown) =>
     typedSQL`verdict.value->>'caseId'=${caseRecord.id}`,
   ] as const;
 
-function selectReviews(db: ViewDrizzle, where: SQL | undefined, limit?: number) {
-  const query = db
+const selectReviews = (db: ViewDrizzle, where: SQL | undefined, limit?: number) => {
+  const q = db
     .select(reviewFields)
     .from(learningReview)
     .where(where)
     .orderBy(desc(learningReview.createdAt));
-  return limit ? query.limit(limit) : query;
-}
+  return limit ? q.limit(limit) : q;
+};
 
 async function loadQueueStatus(
   db: ViewDrizzle,
@@ -434,13 +434,6 @@ export async function loadLearningView(
               cases: Array<{ source: unknown; reviewId: string | null; verdict: unknown }>;
             }
           | undefined;
-        const cases = await Promise.all(
-          (sub?.cases ?? []).slice(0, 3).map(async (i) => ({
-            reviewId: i.reviewId,
-            source: await readLearningCaseSnapshot(i.source),
-            verdict: i.verdict ? learningVerdictCase.parse(i.verdict) : null,
-          })),
-        );
         return {
           ...row,
           target,
@@ -449,7 +442,13 @@ export async function loadLearningView(
             sampled: sub?.sampled ?? 0,
             reviewed: sub?.reviewed ?? 0,
             problems: sub?.problems ?? 0,
-            cases,
+            cases: await Promise.all(
+              (sub?.cases ?? []).slice(0, 3).map(async (i) => ({
+                reviewId: i.reviewId,
+                source: await readLearningCaseSnapshot(i.source),
+                verdict: i.verdict ? learningVerdictCase.parse(i.verdict) : null,
+              })),
+            ),
           },
           canRevert: Boolean(auth?.ok && row.state === "applied"),
           targetLabel: auth?.ok ? auth.label : null,

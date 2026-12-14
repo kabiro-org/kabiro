@@ -271,7 +271,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       : undefined;
 
   const requireMember = (userID: string, projectID: string) =>
-    database.client.begin(async (sql) => projectAccessIn(sql, userID, projectID));
+    projectAccessIn(database.db, userID, projectID);
 
   const requireDeveloperOrManager = (userID: string, projectID: string, message?: string) =>
     requireDeveloperOrManagerAuthority(requireMember, userID, projectID, message);

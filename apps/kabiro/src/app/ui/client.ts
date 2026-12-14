@@ -38,18 +38,17 @@ export function mergePartClass<State>(
 
 // Clipboard requests cannot be cancelled. Scope and request identity fence their UI results.
 export function createClipboardFeedback(scope: () => unknown) {
-  const [state, setState] = createSignal<FeedbackState>("idle");
   let request = 0;
   let busy = false;
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  function reset() {
+  const [state, setState] = createSignal<FeedbackState>(() => {
+    scope();
     request += 1;
     busy = false;
     clearTimeout(timer);
-    setState("idle");
-  }
-  createChangeEffect(scope, reset);
+    return "idle" as const;
+  });
   onCleanup(() => {
     disposed = true;
     request += 1;
@@ -58,10 +57,11 @@ export function createClipboardFeedback(scope: () => unknown) {
   return {
     state,
     async copy(text: string) {
+      untrack(state);
       if (busy || disposed) return;
-      const identity = scope();
+      const identity = untrack(scope);
       const current = ++request;
-      const active = () => !disposed && request === current && scope() === identity;
+      const active = () => !disposed && request === current && untrack(scope) === identity;
       busy = true;
       clearTimeout(timer);
       setState("pending");

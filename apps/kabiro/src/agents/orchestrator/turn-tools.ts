@@ -11,12 +11,7 @@ import {
 } from "#db/schema";
 import { type attachmentToolCallInput, attachmentURL } from "#domain/conversation";
 import type { technicalPlanningBaseInput } from "#domain/requirement";
-import {
-  connectKabiroMCP,
-  mcpDigest,
-  mcpSourceTools,
-  recordMcpObservationIn,
-} from "../../integrations/mcp/api";
+import { connectKabiroMCP, mcpSourceTools } from "../../integrations/mcp/api";
 import type { MCPSourceTool } from "../../integrations/mcp/source-tool-contract";
 import { attachmentContextIn, createAttachmentTools } from "../../planning/attachments/api";
 import { codeReadInput } from "../../planning/knowledge/contracts";
@@ -216,7 +211,7 @@ export async function assembleTurnTools(
   canDevelop?: boolean,
 ) {
   const { database, access, turns, knowledge } = deps;
-  const attachmentTools = createAttachmentTools(database);
+  const attachmentTools = createAttachmentTools(database, turns);
   const observedSearch = (query: string, source?: "knowledge" | "ticket" | "epic") =>
     searchResearch(database, command.projectId, command.createdBy, query, source, access);
   const observedRead = async (
@@ -286,23 +281,6 @@ export async function assembleTurnTools(
               }
             },
             signal,
-            async (connectionId, toolName, toolDigest, result) => {
-              const ok = await turns.validateExecution(owner.id, token, (tx) =>
-                recordMcpObservationIn(tx, owner.id, {
-                  connectionId,
-                  toolName,
-                  toolDigest,
-                  resultDigest: mcpDigest(result.content),
-                  isError: result.isError,
-                }),
-              );
-              if (!ok) {
-                throw new CommandError(
-                  "forbidden",
-                  "MCP observation no longer owns this conversation",
-                );
-              }
-            },
           )
         : Promise.resolve([]),
     ]);

@@ -76,7 +76,7 @@ export type TicketBoardInput = {
   implementationState?: string | undefined;
 };
 
-const REVIEW_ATTENTION_STATES = new Set(["failed", "stopped", "uncertain"]);
+const REVIEW_ATTENTION_STATES = new Set(["failed", "stopped"]);
 
 const ACTIVE_REVIEW_CHANGE_STATES = new Set(["active", "starting", "failed"]);
 
@@ -168,7 +168,7 @@ function hasCurrentImplementation(input: TicketBoardInput) {
     return false;
   return (
     ["starting", "failed", "cancelling"].includes(input.changeState ?? "") ||
-    ["pending", "dispatching", "running", "uncertain", "failed", "stopped"].includes(
+    ["pending", "dispatching", "running", "failed", "stopped"].includes(
       input.buildTurnState ?? "",
     ) ||
     ["starting", "working", "waiting", "failed", "stopped"].includes(
@@ -196,7 +196,6 @@ function reviewTurnStatusCode(
 }
 
 function implementationStatusCode(input: TicketBoardInput): TicketBoardStatusCode {
-  if (input.buildTurnState === "uncertain") return "needs-attention";
   if (ACTIVE_TURN_STATES.has(input.buildTurnState ?? "")) return "implementation";
   if (input.buildTurnState === "failed" || input.implementationState === "failed")
     return "implementation-paused";
@@ -305,11 +304,8 @@ const CHANGE_PREFIX_LABELS: Record<string, string> = {
 };
 
 const RUNTIME_LABELS: Record<string, string> = {
-  stopping: "Workspace stopping",
   stopped: "Workspace stopped",
-  pausing: "Workspace pausing",
   paused: "Workspace paused",
-  resuming: "Workspace resuming",
   failed: "Workspace failed",
 };
 
@@ -323,8 +319,7 @@ export function workspacePresence(input: WorkspacePresenceInput): string {
     (input.runtimeState === "starting" || input.runtimeState === "ready")
   )
     return "Workspace reconnecting";
-  if (input.runtimeState === "create-intended" || input.runtimeState === "starting")
-    return "Workspace starting";
+  if (input.runtimeState === "starting") return "Workspace starting";
   if (input.runtimeState === "ready")
     return input.implementationState === "working" ? "Implementation running" : "Workspace ready";
   if (input.changeState === "starting") return "Workspace starting";

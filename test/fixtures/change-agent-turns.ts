@@ -134,7 +134,7 @@ export async function fixture(
       if (deferredRuntime) return;
       // Controlled ready state only. No native Create has been dispatched.
       await sql`INSERT INTO kabiro.runtime_attempt(id, project_id, change_id, workspace_id, generation, revision, state, created_by, atespace, meta)
-        VALUES (${attemptID}, ${projectID}, ${changeID}, ${workspaceID}, 1, ${baseSHA}, 'create-intended', ${userID}, ${`proj-${projectID.replaceAll("-", "")}`},
+        VALUES (${attemptID}, ${projectID}, ${changeID}, ${workspaceID}, 1, ${baseSHA}, 'starting', ${userID}, ${`proj-${projectID.replaceAll("-", "")}`},
           jsonb_build_object(
             'parentConnectorTokenHash', ${connectorHash ?? "b".repeat(64)}::text,
             'createIntendedAt', now()::text,
@@ -423,12 +423,7 @@ export async function fixture(
       });
     return Response.json({ data: [] });
   };
-  hub.parentOperation = async (_attempt, operation, beforeSend) => {
-    let sent = !beforeSend;
-    await beforeSend?.(() => {
-      sent = true;
-    });
-    if (!sent) throw new Error("Owned parent frame was not admitted");
+  hub.parentOperation = async (_attempt, operation) => {
     const { operationId: operationID, action } = operation;
     if (!operationID || !action) throw new Error("Owned commit operation identity required");
     if (action === "skills-install") {
@@ -492,7 +487,7 @@ export async function fixture(
     async nextInput() {
       const active =
         await database.client`SELECT id FROM kabiro.agent_turn WHERE change_id=${changeID}
-        AND state IN ('pending','dispatching','running','uncertain') LIMIT 1`;
+        AND state IN ('pending','dispatching','running') LIMIT 1`;
       if (active.length) throw Error("Controlled peer cannot reset an unsettled input");
       requested = Promise.withResolvers<void>();
       release = Promise.withResolvers<void>();
@@ -543,11 +538,7 @@ export async function fixture(
           >`SELECT project.id FROM kabiro.project project
             WHERE project.id = ${projectID} AND project.created_by = ${userID} AND project.slug = ${`build-turn-${suffix}`}
               AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt attempt
-                WHERE attempt.project_id=project.id
-                  AND (attempt.actor_uid IS NOT NULL
-                    OR NULLIF(attempt.provision_resources#>'{atespace,value}','null'::jsonb) IS NOT NULL
-                    OR NULLIF(attempt.provision_resources#>'{policy,value}','null'::jsonb) IS NOT NULL
-                    OR NULLIF(attempt.provision_resources#>'{template,value}','null'::jsonb) IS NOT NULL)) FOR UPDATE`;
+                WHERE attempt.project_id=project.id AND attempt.actor_uid IS NOT NULL) FOR UPDATE`;
           if (!safe[0]) throw new Error("Owned non-created Build fixture cleanup refused");
           await sql`DELETE FROM kabiro.usage_operation WHERE project_id=${projectID} AND user_id=${userID}`;
           await sql`SET LOCAL session_replication_role = replica`;
@@ -603,10 +594,7 @@ export async function fixture(
             AND NOT EXISTS(
               SELECT 1 FROM kabiro.library_item l
               WHERE l.owner_id=${userID}
-                 OR (l.kind='skill' AND EXISTS(
-                   SELECT 1 FROM jsonb_array_elements(l.revisions) AS rev
-                   WHERE rev->>'createdBy'=${userID} OR rev->>'publishedUpdatedBy'=${userID}
-                 ))
+                 OR (l.kind='skill' AND l.current_created_by=${userID})
             )`;
         });
         if (stopFailure) throw stopFailure;

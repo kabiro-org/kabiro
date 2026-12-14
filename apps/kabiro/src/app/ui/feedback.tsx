@@ -205,24 +205,19 @@ export function PaneBoundary(props: {
 }
 
 /**
- * Shared lazy-panel factory that pairs dynamic component imports with their
- * required i18n namespaces and exposes a unified `.preload()` helper.
+ * Shared lazy-panel factory that pairs a dynamic component import with its required i18n namespaces.
  */
 export function definePanel<P extends object>(
   namespaces: readonly LazyI18nNamespace[],
   load: () => Promise<Component<P>>,
 ) {
-  const loadWithI18n = async () => {
+  return lazy(async () => {
     const [, component] = await Promise.all([
       namespaces.length > 0 ? ensureI18nNamespaces(...namespaces) : Promise.resolve(),
       load(),
     ]);
-    return component;
-  };
-  return {
-    View: lazy(async () => ({ default: await loadWithI18n() })),
-    preload: () => void loadWithI18n().catch(() => {}),
-  };
+    return { default: component };
+  });
 }
 
 export function NotificationBadge(props: {

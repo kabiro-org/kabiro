@@ -1,14 +1,15 @@
 import { json, readBoundedRequestBody } from "../../platform/server/http";
-import { normalizeVoiceLanguage, normalizeVoicePrompt } from "./stream";
+import {
+  normalizeVoiceLanguage,
+  normalizeVoicePrompt,
+  type VoiceTranscriptionConfig,
+} from "./stream";
 
 export const MAX_VOICE_BYTES = 10 * 1024 * 1024;
 const MAX_VOICE_SECONDS = 180;
-const MAX_CONCURRENT_TRANSCRIPTIONS = 2;
-const MAX_QUEUED_TRANSCRIPTIONS = 16;
-const TRANSCRIPTION_TIMEOUT_MS = 30_000;
 const MAX_VOICE_MULTIPART_BYTES = MAX_VOICE_BYTES + 64 * 1024;
 
-const EXTENSION_BY_TYPE: Readonly<Record<string, string>> = {
+const EXT_BY_MIME: Readonly<Record<string, string>> = {
   "audio/webm": "webm",
   "video/webm": "webm",
   "audio/mp4": "m4a",
@@ -24,7 +25,7 @@ const EXTENSION_BY_TYPE: Readonly<Record<string, string>> = {
   "audio/aac": "aac",
 };
 
-const TYPE_BY_EXTENSION: Readonly<Record<string, string>> = {
+const MIME_BY_EXT: Readonly<Record<string, string>> = {
   webm: "audio/webm",
   m4a: "audio/mp4",
   mp4: "audio/mp4",
@@ -35,150 +36,124 @@ const TYPE_BY_EXTENSION: Readonly<Record<string, string>> = {
   aac: "audio/aac",
 };
 
-export interface VoiceTranscriptionConfig {
-  readonly url: string;
-  readonly realtimeURL?: string;
-  readonly model: string;
-  readonly apiKey?: string;
-  readonly mode: "cluster" | "external";
-}
+type Fetcher = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+type ParsedUpload = { file: Blob; mediaType: string; language?: string; prompt?: string };
 
-export interface VoiceRoutesOptions {
-  readonly config: VoiceTranscriptionConfig | undefined;
-  readonly fetcher?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
-  readonly maxConcurrent?: number;
-  readonly maxQueued?: number;
-  readonly timeoutMS?: number;
-}
-
-type ParsedVoiceUpload = {
-  readonly file: Blob;
-  readonly mediaType: string;
-  readonly language?: string | undefined;
-  readonly prompt?: string | undefined;
-};
-
-function voiceError(
+const voiceError = (
   code: string,
   error: string,
   status: number,
   headers?: Record<string, string>,
-): Response {
-  return json({ code, error }, status, headers);
+) => json({ code, error }, status, headers);
+
+function createSlotQueue(maxConcurrent: number, maxQueued: number) {
+  let active = 0;
+  const waiters: Array<() => void> = [];
+  return {
+    acquire(signal: AbortSignal): Promise<boolean> {
+      if (active < maxConcurrent) {
+        active += 1;
+        return Promise.resolve(true);
+      }
+      if (waiters.length >= maxQueued) return Promise.resolve(false);
+      return new Promise<boolean>((resolve) => {
+        const wake = () => {
+          signal.removeEventListener("abort", onAbort);
+          active += 1;
+          resolve(true);
+        };
+        const onAbort = () => {
+          const i = waiters.indexOf(wake);
+          if (i !== -1) waiters.splice(i, 1);
+          resolve(false);
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        waiters.push(wake);
+      });
+    },
+    release() {
+      active = Math.max(0, active - 1);
+      waiters.shift()?.();
+    },
+  };
 }
 
-function normalizeAudioType(raw: string): string {
-  return (raw.split(";")[0] ?? "").trim().toLowerCase();
-}
-
-async function parseVoiceUploadRequest(
-  request: Request,
-): Promise<{ ok: true; upload: ParsedVoiceUpload } | { ok: false; response: Response }> {
-  const bodyResult = await readBoundedRequestBody(request, {
-    maxBytes: MAX_VOICE_MULTIPART_BYTES,
-  });
-  if (!bodyResult.ok) {
-    return {
-      ok: false,
-      response:
-        bodyResult.reason === "too-large"
-          ? voiceError("voice.clip_too_large", "Audio clip exceeds the 10 MiB limit.", 413)
-          : voiceError("voice.invalid_audio", "Invalid audio upload.", 400),
-    };
+async function parseVoiceUpload(request: Request): Promise<ParsedUpload | Response> {
+  const body = await readBoundedRequestBody(request, { maxBytes: MAX_VOICE_MULTIPART_BYTES });
+  if (!body.ok) {
+    return body.reason === "too-large"
+      ? voiceError("voice.clip_too_large", "Audio clip exceeds the 10 MiB limit.", 413)
+      : voiceError("voice.invalid_audio", "Invalid audio upload.", 400);
   }
-  const contentType = request.headers.get("content-type");
-  const boundedRequest = new Request(request.url, {
+  const ct = request.headers.get("content-type");
+  const bounded = new Request(request.url, {
     method: "POST",
-    headers: contentType ? { "content-type": contentType } : {},
-    body: bodyResult.bytes,
+    headers: ct ? { "content-type": ct } : {},
+    body: body.bytes,
   });
-
   let form: FormData;
   try {
-    form = await boundedRequest.formData();
+    form = await bounded.formData();
   } catch {
-    return { ok: false, response: voiceError("voice.invalid_audio", "Invalid audio upload.", 400) };
+    return voiceError("voice.invalid_audio", "Invalid audio upload.", 400);
   }
-
   const file = form.get("file");
-  if (!(file instanceof Blob)) {
-    return {
-      ok: false,
-      response: voiceError("voice.invalid_audio", "Audio file is required.", 400),
-    };
-  }
-  if (file.size < 1) {
-    return {
-      ok: false,
-      response: voiceError("voice.invalid_audio", "Audio clip is empty.", 400),
-    };
-  }
-  if (file.size > MAX_VOICE_BYTES) {
-    return {
-      ok: false,
-      response: voiceError("voice.clip_too_large", "Audio clip exceeds the 10 MiB limit.", 413),
-    };
-  }
+  if (!(file instanceof Blob))
+    return voiceError("voice.invalid_audio", "Audio file is required.", 400);
+  if (file.size < 1) return voiceError("voice.invalid_audio", "Audio clip is empty.", 400);
+  if (file.size > MAX_VOICE_BYTES)
+    return voiceError("voice.clip_too_large", "Audio clip exceeds the 10 MiB limit.", 413);
 
-  const rawType = normalizeAudioType(file.type || "");
-  const fileExtension =
-    file instanceof File ? (file.name.split(".").pop() ?? "").toLowerCase() : "";
+  const rawType = (file.type.split(";")[0] ?? "").trim().toLowerCase();
+  const ext = file instanceof File ? (file.name.split(".").pop() ?? "").toLowerCase() : "";
   const mediaType =
-    rawType && rawType !== "application/octet-stream"
-      ? rawType
-      : (TYPE_BY_EXTENSION[fileExtension] ?? "");
-  if (!Object.hasOwn(EXTENSION_BY_TYPE, mediaType)) {
-    return {
-      ok: false,
-      response: voiceError("voice.invalid_audio", "Unsupported audio format.", 415),
-    };
-  }
+    rawType && rawType !== "application/octet-stream" ? rawType : (MIME_BY_EXT[ext] ?? "");
+  if (!Object.hasOwn(EXT_BY_MIME, mediaType))
+    return voiceError("voice.invalid_audio", "Unsupported audio format.", 415);
 
-  const rawLanguage = form.get("language");
-  const language =
-    typeof rawLanguage === "string" ? normalizeVoiceLanguage(rawLanguage) : undefined;
+  const rawLang = form.get("language");
   const rawPrompt = form.get("prompt");
+  const language = typeof rawLang === "string" ? normalizeVoiceLanguage(rawLang) : undefined;
   const prompt = typeof rawPrompt === "string" ? normalizeVoicePrompt(rawPrompt) : undefined;
-
-  return { ok: true, upload: { file, mediaType, language, prompt } };
+  return {
+    file,
+    mediaType,
+    ...(language ? { language } : {}),
+    ...(prompt ? { prompt } : {}),
+  };
 }
 
-async function sendUpstreamTranscription(
-  config: VoiceTranscriptionConfig,
-  fetcher: (input: string | URL | Request, init?: RequestInit) => Promise<Response>,
-  upload: ParsedVoiceUpload,
-  deadline: AbortSignal,
+async function forwardTranscription(
+  cfg: VoiceTranscriptionConfig,
+  fetcher: Fetcher,
+  upload: ParsedUpload,
+  signal: AbortSignal,
 ): Promise<Response> {
-  const extension = EXTENSION_BY_TYPE[upload.mediaType] ?? "webm";
-  const upstreamForm = new FormData();
-  upstreamForm.append(
+  const form = new FormData();
+  form.append(
     "file",
     new Blob([await upload.file.arrayBuffer()], { type: upload.mediaType }),
-    `dictation.${extension}`,
+    `dictation.${EXT_BY_MIME[upload.mediaType] ?? "webm"}`,
   );
-  upstreamForm.append("model", config.model);
-  upstreamForm.append("response_format", "json");
-  if (upload.language) upstreamForm.append("language", upload.language);
-  if (upload.prompt) upstreamForm.append("prompt", upload.prompt);
-
-  const headers: Record<string, string> = {};
-  if (config.apiKey) headers["authorization"] = `Bearer ${config.apiKey}`;
-
+  form.append("model", cfg.model);
+  form.append("response_format", "json");
+  if (upload.language) form.append("language", upload.language);
+  if (upload.prompt) form.append("prompt", upload.prompt);
   try {
-    const response = await fetcher(config.url, {
+    const res = await fetcher(cfg.url, {
       method: "POST",
-      headers,
-      body: upstreamForm,
-      signal: deadline,
+      headers: cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {},
+      body: form,
+      signal,
     });
-    if (!response.ok) {
+    if (!res.ok) {
       return voiceError(
         "voice.invalid_audio",
         "Voice transcription service could not process the audio clip.",
         502,
       );
     }
-    const payload = (await response.json().catch(() => null)) as { text?: unknown } | null;
+    const payload = (await res.json().catch(() => null)) as { text?: unknown } | null;
     if (!payload || typeof payload.text !== "string") {
       return voiceError(
         "voice.invalid_audio",
@@ -196,45 +171,19 @@ async function sendUpstreamTranscription(
   }
 }
 
-export function createVoiceRoutes(options: VoiceRoutesOptions) {
+export function createVoiceRoutes(options: {
+  readonly config: VoiceTranscriptionConfig | undefined;
+  readonly fetcher?: Fetcher;
+  readonly maxConcurrent?: number;
+  readonly maxQueued?: number;
+  readonly timeoutMS?: number;
+}) {
   const fetcher = options.fetcher ?? globalThis.fetch.bind(globalThis);
-  const maxConcurrent = options.maxConcurrent ?? MAX_CONCURRENT_TRANSCRIPTIONS;
-  const maxQueued = options.maxQueued ?? MAX_QUEUED_TRANSCRIPTIONS;
-  const timeoutMS = options.timeoutMS ?? TRANSCRIPTION_TIMEOUT_MS;
-  let active = 0;
-  const waiters: Array<() => void> = [];
-
-  async function acquireSlot(signal: AbortSignal): Promise<boolean> {
-    if (active < maxConcurrent) {
-      active += 1;
-      return true;
-    }
-    if (waiters.length >= maxQueued) return false;
-    return new Promise<boolean>((resolve) => {
-      const wake = () => {
-        signal.removeEventListener("abort", onAbort);
-        active += 1;
-        resolve(true);
-      };
-      const onAbort = () => {
-        const index = waiters.indexOf(wake);
-        if (index !== -1) waiters.splice(index, 1);
-        resolve(false);
-      };
-      signal.addEventListener("abort", onAbort, { once: true });
-      waiters.push(wake);
-    });
-  }
-
-  function releaseSlot() {
-    active = Math.max(0, active - 1);
-    const next = waiters.shift();
-    if (next) next();
-  }
+  const timeoutMS = options.timeoutMS ?? 30_000;
+  const slots = createSlotQueue(options.maxConcurrent ?? 2, options.maxQueued ?? 16);
 
   return async (request: Request, _userID: string): Promise<Response | undefined> => {
-    const pathname = new URL(request.url).pathname;
-
+    const { pathname } = new URL(request.url);
     if (pathname === "/api/voice/status" && request.method === "GET") {
       return json({
         available: Boolean(options.config),
@@ -244,44 +193,38 @@ export function createVoiceRoutes(options: VoiceRoutesOptions) {
         maxSeconds: MAX_VOICE_SECONDS,
       });
     }
-
     if (pathname !== "/api/voice/transcribe") return undefined;
     if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
-
-    const config = options.config;
-    if (!config) {
+    const cfg = options.config;
+    if (!cfg) {
       return voiceError(
         "voice.not_configured",
         "Cluster voice transcription is not enabled on this installation. Configure voice in Helm or use browser dictation.",
         503,
       );
     }
-
-    const parsed = await parseVoiceUploadRequest(request);
-    if (!parsed.ok) return parsed.response;
+    const upload = await parseVoiceUpload(request);
+    if (upload instanceof Response) return upload;
 
     const deadline = AbortSignal.any([request.signal, AbortSignal.timeout(timeoutMS)]);
-    const acquired = await acquireSlot(deadline);
-    if (!acquired) {
-      if (deadline.aborted) {
-        return voiceError(
-          "voice.queue_timeout",
-          "Voice transcription timed out while waiting in queue.",
-          504,
-        );
-      }
-      return voiceError(
-        "voice.queue_full",
-        "Voice transcription queue is full. Wait a moment and try again.",
-        429,
-        { "retry-after": "2" },
-      );
+    if (!(await slots.acquire(deadline))) {
+      return deadline.aborted
+        ? voiceError(
+            "voice.queue_timeout",
+            "Voice transcription timed out while waiting in queue.",
+            504,
+          )
+        : voiceError(
+            "voice.queue_full",
+            "Voice transcription queue is full. Wait a moment and try again.",
+            429,
+            { "retry-after": "2" },
+          );
     }
-
     try {
-      return await sendUpstreamTranscription(config, fetcher, parsed.upload, deadline);
+      return await forwardTranscription(cfg, fetcher, upload, deadline);
     } finally {
-      releaseSlot();
+      slots.release();
     }
   };
 }

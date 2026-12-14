@@ -10,22 +10,19 @@ import {
 import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
 import {
-  type ServerResult,
-  serverCall,
-} from "../../apps/kabiro/src/platform/server-functions/result";
-import {
   candidateReviewFixture,
   createBuildBrowserFixture as createBuildBrowserController,
 } from "../fixtures/candidate-review";
 import { buildModelID } from "../fixtures/change-agent-turns";
 import {
+  claimAndDispatchTurn,
+  createNativeServerCaller,
   uid,
   waitBlockedBy as waitPgBlockedBy,
   withOwnedResource,
 } from "../fixtures/integration-helpers";
 import { observe } from "../fixtures/pinned-opencode";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
-import { createCompiledCaller } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 
 type ReviewFixture = Awaited<ReturnType<typeof candidateReviewFixture>>;
@@ -55,16 +52,15 @@ const admitPrompt = (f: ReviewFixture) => async (sql: AdmitSql, text: string, co
     })
   ).turn.id;
 
-async function startRevisionTurn(f: ReviewFixture, turnId: string | null | undefined) {
-  const owner = await f.turns.claimPending(fixtureValue(turnId, "turnId"));
-  if (!owner?.ownerToken) throw new Error("Missing revision owner");
-  await f.database
-    .client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${owner.id}`;
-  await f.database
-    .client`UPDATE kabiro.change SET session_active_turn_id=${owner.id},session_state='starting' WHERE id=${f.changeID}`;
-  await f.turns.beginDispatch(owner.id, owner.ownerToken);
-  return { id: owner.id, ownerToken: owner.ownerToken };
-}
+const startRevisionTurn = (f: ReviewFixture, turnId: string | null | undefined) =>
+  claimAndDispatchTurn(f.database, fixtureValue(turnId, "turnId"), {
+    onPrep: async (id) => {
+      await f.database
+        .client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${id}`;
+      await f.database
+        .client`UPDATE kabiro.change SET session_active_turn_id=${id},session_state='starting' WHERE id=${f.changeID}`;
+    },
+  });
 
 function wireRecordingHub(
   f: ReviewFixture,
@@ -79,10 +75,8 @@ function wireRecordingHub(
 ) {
   const actions: string[] = [];
   const parent = f.hub.parentOperation.bind(f.hub);
-  f.hub.parentOperation = async (attempt, op, authorize) => {
-    if (opts.preserveNonBrowser && !op.action.startsWith("browser-"))
-      return parent(attempt, op, authorize);
-    await authorize?.(() => {});
+  f.hub.parentOperation = async (attempt, op) => {
+    if (opts.preserveNonBrowser && !op.action.startsWith("browser-")) return parent(attempt, op);
     actions.push(op.action);
     const scope = JSON.parse(String(op["data"]));
     if (op.action === "browser-call")
@@ -212,33 +206,31 @@ describe("Visual review feedback and media", () => {
   runReview(
     "review feedback enforces access, optimistic versioning and explicit revision dispatch",
     async (f) => {
-      const invoke = await createCompiledCaller({
-        origin: "https://review.test",
-        services: {
-          review: createReviewService({
-            controller: createVisualReviewController(f.database),
-            admit: async (changeID, userID, sql, text, commandId) =>
-              (
-                await createChangeAdmission(f.database, buildModelID).admitIn(
-                  sql,
-                  changeID,
-                  userID,
-                  { kind: "change-prompt", commandId, text },
-                )
-              ).turn.id,
-            dispatchPending: async () => {},
-          }),
-        } as KabiroServices,
-        session: async () => ({ user: { id: f.userID } }),
-        maintenance: async () => false,
-        requireFresh: async () => {},
-      });
-      const native = async (name: string, args: unknown[]) =>
-        serverCall(
-          Promise.resolve(
-            fixtureValue(await invoke<ServerResult<unknown>>(name, args), "Review command result"),
-          ),
-        );
+      const native = await createNativeServerCaller(
+        {
+          origin: "https://review.test",
+          services: {
+            review: createReviewService({
+              controller: createVisualReviewController(f.database),
+              admit: async (changeID, userID, sql, text, commandId) =>
+                (
+                  await createChangeAdmission(f.database, buildModelID).admitIn(
+                    sql,
+                    changeID,
+                    userID,
+                    { kind: "change-prompt", commandId, text },
+                  )
+                ).turn.id,
+              dispatchPending: async () => {},
+            }),
+          } as KabiroServices,
+          session: async () => ({ user: { id: f.userID } }),
+          maintenance: async () => false,
+          requireFresh: async () => {},
+        },
+        undefined,
+        "Review command result",
+      );
       const outcome = z.object({
         feedbackId: z.string().nullish(),
         turnId: z.string().nullish(),

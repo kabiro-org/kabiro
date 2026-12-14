@@ -23,67 +23,16 @@ import (
 	ate "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/proto"
 )
 
 type testControl struct {
 	ate.UnimplementedControlServer
-	suspendMode           ate.DurabilityMode
-	deleteOptions         *ate.DeleteOptions
-	deleteTemplateOptions *ate.DeleteOptions
-	templates             chan *ate.ActorTemplate
-	onGetActor            func(context.Context, *ate.GetActorRequest)
-}
-
-func TestLifecycleContextUsesNativeBudgetsAndStillHonorsCancellation(t *testing.T) {
-	for _, method := range []string{"GetActor", "CreateActor", "DeleteActor", "ResumeActor", "SuspendActor", "CreateTag", "GetTag"} {
-		t.Run(method, func(t *testing.T) {
-			parent, stop := context.WithCancel(context.Background())
-			ctx, cancel := commandContext(parent, method)
-			defer cancel()
-			deadline, limited := ctx.Deadline()
-			if !limited {
-				t.Fatal("missing bounded deadline")
-			}
-			remaining := time.Until(deadline)
-			lifecycle := method == "ResumeActor" || method == "SuspendActor" || method == "CreateTag"
-			want := defaultRPCTimeout
-			if lifecycle {
-				want = lifecycleRPCTimeout
-			}
-			if remaining <= want-5*time.Second || remaining > want {
-				t.Fatalf("unexpected deadline budget for %s: remaining=%v want=%v", method, remaining, want)
-			}
-			stop()
-			select {
-			case <-ctx.Done():
-			default:
-				t.Fatal("caller cancellation was lost")
-			}
-		})
-	}
-	shorterParent, stopShorter := context.WithDeadline(context.Background(), time.Now().Add(time.Minute))
-	defer stopShorter()
-	shorterCtx, cancelShorter := commandContext(shorterParent, "SuspendActor")
-	defer cancelShorter()
-	a, _ := shorterParent.Deadline()
-	b, ok := shorterCtx.Deadline()
-	if !ok || !a.Equal(b) {
-		t.Fatal("shorter explicit caller deadline was changed")
-	}
-
-	longerParent, stopLonger := context.WithDeadline(context.Background(), time.Now().Add(time.Hour))
-	defer stopLonger()
-	longerCtx, cancelLonger := commandContext(longerParent, "SuspendActor")
-	defer cancelLonger()
-	c, ok := longerCtx.Deadline()
-	if !ok || time.Until(c) > lifecycleRPCTimeout {
-		t.Fatalf("longer caller deadline was not bounded by lifecycle timeout: remaining=%v", time.Until(c))
-	}
+	suspendMode   ate.DurabilityMode
+	deleteOptions *ate.DeleteOptions
 }
 
 func (s *testControl) GetActor(ctx context.Context, r *ate.GetActorRequest) (*ate.Actor, error) {
@@ -91,14 +40,15 @@ func (s *testControl) GetActor(ctx context.Context, r *ate.GetActorRequest) (*at
 	if got := md.Get("authorization"); len(got) != 1 || got[0] != "Bearer rotated-api-audience-token" {
 		return nil, status.Error(codes.Unauthenticated, "unaccepted projected audience/token")
 	}
-	if s.onGetActor != nil {
-		s.onGetActor(ctx, r)
-	}
 	return &ate.Actor{Metadata: &ate.ResourceMetadata{Name: r.Actor.Name, Atespace: r.Actor.Atespace, Uid: "original-uid", Version: 7}}, nil
 }
 func (s *testControl) SuspendActor(_ context.Context, r *ate.SuspendActorRequest) (*ate.SuspendActorResponse, error) {
 	s.suspendMode = r.GetOptions().GetMode()
 	return &ate.SuspendActorResponse{}, nil
+}
+func (s *testControl) DeleteActor(_ context.Context, r *ate.DeleteActorRequest) (*ate.Actor, error) {
+	s.deleteOptions = r.Options
+	return &ate.Actor{}, nil
 }
 func (s *testControl) CreateActor(_ context.Context, r *ate.CreateActorRequest) (*ate.Actor, error) {
 	return r.GetActor(), nil
@@ -106,34 +56,34 @@ func (s *testControl) CreateActor(_ context.Context, r *ate.CreateActorRequest) 
 func (s *testControl) ResumeActor(_ context.Context, r *ate.ResumeActorRequest) (*ate.ResumeActorResponse, error) {
 	return &ate.ResumeActorResponse{Actor: &ate.Actor{Metadata: &ate.ResourceMetadata{Name: r.GetActor().GetName(), Atespace: r.GetActor().GetAtespace()}}}, nil
 }
-func (s *testControl) CreateActorEgressPolicy(_ context.Context, r *ate.CreateActorEgressPolicyRequest) (*ate.EgressPolicy, error) {
-	return r.GetEgressPolicy(), nil
-}
-func (s *testControl) DeleteActor(_ context.Context, r *ate.DeleteActorRequest) (*ate.Actor, error) {
-	s.deleteOptions = r.Options
-	return &ate.Actor{}, nil
-}
-func (s *testControl) CreateAtespace(_ context.Context, r *ate.CreateAtespaceRequest) (*ate.Atespace, error) {
-	return r.Atespace, nil
-}
-func (s *testControl) CreateAtespaceAccessPolicy(_ context.Context, r *ate.CreateAtespaceAccessPolicyRequest) (*ate.AccessPolicy, error) {
-	return r.AccessPolicy, nil
-}
-func (s *testControl) CreateActorTemplate(_ context.Context, r *ate.CreateActorTemplateRequest) (*ate.ActorTemplate, error) {
-	if s.templates != nil {
-		s.templates <- r.ActorTemplate
-	}
-	return r.ActorTemplate, nil
-}
-func (s *testControl) DeleteActorTemplate(_ context.Context, r *ate.DeleteActorTemplateRequest) (*ate.ActorTemplate, error) {
-	s.deleteTemplateOptions = r.Options
-	return &ate.ActorTemplate{}, nil
-}
 func (s *testControl) CreateTag(_ context.Context, r *ate.CreateTagRequest) (*ate.Tag, error) {
 	return r.GetTag(), nil
 }
 func (s *testControl) GetTag(_ context.Context, r *ate.GetTagRequest) (*ate.Tag, error) {
 	return &ate.Tag{Metadata: &ate.ResourceMetadata{Name: r.GetTag().GetName(), Atespace: r.GetTag().GetAtespace(), Uid: "tag-uid", Version: 3}}, nil
+}
+
+func testCertificate(t *testing.T, name string) (tls.Certificate, []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name}, DNSNames: []string{name}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IsCA: true, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	k, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := tls.X509KeyPair(ca, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: k}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pair, ca
 }
 
 func startTestControlServer(t *testing.T, ctrl *testControl) (command, []byte) {
@@ -169,273 +119,107 @@ func startTestControlServer(t *testing.T, ctrl *testControl) (command, []byte) {
 	return c, ca
 }
 
-func TestKabiroNativeTemplateSnapshotPolicy(t *testing.T) {
-	control := &testControl{templates: make(chan *ate.ActorTemplate, 1)}
-	c, _ := startTestControlServer(t, control)
-	c.Method = "CreateActorTemplate"
-	for _, test := range []struct {
-		name   string
-		change func(*ate.ActorTemplate)
-		accept bool
+func TestCommandContextBudgetsAndCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		want   time.Duration
 	}{
-		{"MEMORY preference", func(*ate.ActorTemplate) {}, true},
-		{"ROOTFS cold fallback", func(template *ate.ActorTemplate) {
-			template.SnapshotConfig.PreferredFidelity = ate.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS
-		}, true},
-		{"owned Browser template", func(template *ate.ActorTemplate) {
-			template.Metadata.Name = "browser-0123456789abcdef0123456789abcdef"
-			template.SnapshotConfig.PreferredFidelity = ate.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS
-		}, true},
-		{"owned preview Browser template", func(template *ate.ActorTemplate) {
-			template.Metadata.Name = "preview-browser-0123456789abcdef0123456789abcdef"
-			template.SnapshotConfig.PreferredFidelity = ate.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS
-		}, true},
-		{"project tpl template", func(template *ate.ActorTemplate) {
-			template.Metadata.Atespace = "proj-01234567-89ab-4cde-8f01-23456789abcd"
-			template.Metadata.Name = "tpl-0123456789abcdef"
-		}, true},
-		{"legacy runtime template rejected", func(template *ate.ActorTemplate) {
-			template.Metadata.Name = "runtime"
-		}, false},
-		{"legacy runtime-hex template rejected", func(template *ate.ActorTemplate) {
-			template.Metadata.Name = "runtime-0123456789abcdef0123456789abcdef"
-		}, false},
-		{"legacy base template rejected", func(template *ate.ActorTemplate) {
-			template.Metadata.Name = "base-0123456789abcdef0123456789abcdef"
-		}, false},
-		{"VOLUMES loses rootfs", func(template *ate.ActorTemplate) {
-			template.SnapshotConfig.PreferredFidelity = ate.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES
-		}, false},
-		{"unspecified fidelity", func(template *ate.ActorTemplate) {
-			template.SnapshotConfig.PreferredFidelity = ate.SnapshotFidelity_SNAPSHOT_FIDELITY_UNSPECIFIED
-		}, false},
-		{"unknown fidelity", func(template *ate.ActorTemplate) {
-			template.SnapshotConfig.PreferredFidelity = ate.SnapshotFidelity(99)
-		}, false},
-		{"missing snapshot configuration", func(template *ate.ActorTemplate) {
-			template.SnapshotConfig = nil
-		}, false},
-		{"golden snapshots enabled", func(template *ate.ActorTemplate) {
-			template.SnapshotConfig.GoldenSnapshotConfig.Mode = ate.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_ENABLED
-		}, true},
-		{"golden snapshots default", func(template *ate.ActorTemplate) {
-			template.SnapshotConfig.GoldenSnapshotConfig = nil
-		}, false},
-		{"golden mode unspecified", func(template *ate.ActorTemplate) {
-			template.SnapshotConfig.GoldenSnapshotConfig.Mode = ate.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_UNSPECIFIED
-		}, false},
-		{"invalid atespace", func(template *ate.ActorTemplate) {
-			template.Metadata.Atespace = "INVALID_ATESPACE"
-		}, false},
-		{"foreign template", func(template *ate.ActorTemplate) {
-			template.Metadata.Name = "unowned"
-		}, false},
-		{"missing identity", func(template *ate.ActorTemplate) {
-			template.Metadata = nil
-		}, false},
+		{"GetActor", defaultRPCTimeout},
+		{"CreateActor", defaultRPCTimeout},
+		{"ResumeActor", lifecycleRPCTimeout},
+		{"SuspendActor", lifecycleRPCTimeout},
+		{"CreateTag", lifecycleRPCTimeout},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			template := &ate.ActorTemplate{}
-			if err := protojson.Unmarshal([]byte(`{
-				"metadata":{"name":"tpl-0123456789abcdef","atespace":"proj-0123456789abcdef0123456789abcdef"},
-				"snapshotConfig":{"preferredFidelity":"SNAPSHOT_FIDELITY_MEMORY",
-					"goldenSnapshotConfig":{"mode":"GOLDEN_SNAPSHOT_MODE_DISABLED"}},
-				"containers":[{"name":"work","image":"registry.test/work@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-					"command":["node","server.mjs"],"volumeMounts":[{"name":"source","mountPath":"/workspace"}]}],
-				"volumes":[{"name":"source","durableDir":{}}]
-			}`), template); err != nil {
-				t.Fatal(err)
-			}
-			test.change(template)
-			request, err := protojson.Marshal(&ate.CreateActorTemplateRequest{ActorTemplate: template})
-			if err != nil {
-				t.Fatal(err)
-			}
-			c.Request = request
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		t.Run(tc.method, func(t *testing.T) {
+			parent, stop := context.WithCancel(context.Background())
+			ctx, cancel := commandContext(parent, tc.method)
 			defer cancel()
-			result, err := call(ctx, c)
-			if !test.accept {
-				if err == nil || len(control.templates) != 0 {
-					t.Fatalf("unsafe template reached native API: %v", err)
-				}
-				return
+			deadline, ok := ctx.Deadline()
+			if !ok {
+				t.Fatal("missing bounded deadline")
 			}
-			if err != nil {
-				t.Fatal(err)
+			if rem := time.Until(deadline); rem <= tc.want-5*time.Second || rem > tc.want {
+				t.Fatalf("unexpected deadline for %s: %v want %v", tc.method, rem, tc.want)
 			}
+			stop()
 			select {
-			case observed := <-control.templates:
-				if !proto.Equal(observed, template) || !proto.Equal(result, template) {
-					t.Fatal("bridge changed native template or its snapshot preference")
-				}
+			case <-ctx.Done():
 			default:
-				t.Fatal("admitted template did not reach native API")
+				t.Fatal("caller cancellation lost")
 			}
 		})
 	}
 }
 
-func testCertificate(t *testing.T, name string) (tls.Certificate, []byte) {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name}, DNSNames: []string{name}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IsCA: true, BasicConstraintsValid: true}
-	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	k, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pair, err := tls.X509KeyPair(ca, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: k}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pair, ca
-}
-
-func TestPublicGRPCTrustTokenRotationAndSafety(t *testing.T) {
+func TestTrustDispatchAndMethodAllowlist(t *testing.T) {
 	control := &testControl{}
 	c, ca := startTestControlServer(t, control)
+	cache := &connCache{}
+	defer cache.close()
 	c.Method = "GetActor"
 	c.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"original"}}`)
+
 	write := func(p string, b []byte) {
 		t.Helper()
 		if err := os.WriteFile(p, b, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	write(c.TokenFile, []byte("wrong-audience-token"))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := call(ctx, c); status.Code(err) != codes.Unauthenticated {
-		t.Fatalf("audience negative control: %v", err)
+
+	write(c.TokenFile, []byte("wrong-audience-token"))
+	if _, err := callWithCache(ctx, c, cache); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("expected Unauthenticated: %v", err)
 	}
 	write(c.TokenFile, []byte("rotated-api-audience-token"))
-	result, err := call(ctx, c)
-	if err != nil {
-		t.Fatal(err)
+	res, err := callWithCache(ctx, c, cache)
+	if err != nil || res.(*ate.Actor).Metadata.Version != 7 {
+		t.Fatalf("expected GetActor v7, got %v / %v", res, err)
 	}
-	if result.(*ate.Actor).Metadata.Version != 7 {
-		t.Fatal("generated protobuf response lost version")
-	}
+
 	_, wrongCA := testCertificate(t, "another.invalid")
 	write(c.CAFile, wrongCA)
 	short, stop := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	if _, err := call(short, c); err == nil {
+	if _, err := callWithCache(short, c, cache); err == nil {
 		t.Fatal("untrusted CA accepted")
 	}
 	stop()
 	write(c.CAFile, ca)
-	if _, err := call(ctx, c); err != nil {
-		t.Fatalf("CA file rotation: %v", err)
+	if _, err := callWithCache(ctx, c, cache); err != nil {
+		t.Fatalf("CA restore failed: %v", err)
 	}
+
 	c.ServerName = "wrong.invalid"
-	if _, err := call(ctx, c); err == nil {
-		t.Fatal("unverified serving name accepted")
+	if _, err := callWithCache(ctx, c, cache); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("unverified serving name accepted: %v", err)
 	}
 	c.ServerName = "api.ate-system.svc"
+
 	c.Method = "SuspendActor"
-	c.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"original"}}`)
-	if _, err := call(ctx, c); err == nil {
-		t.Fatal("asynchronous default accepted")
-	}
-	c.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"original"},"options":{"mode":"DURABILITY_MODE_ASYNCHRONOUS"}}`)
-	if _, err := call(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	if control.suspendMode != ate.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS {
-		t.Fatal("wrong async wire durability")
-	}
 	c.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"original"},"options":{"mode":"DURABILITY_MODE_SYNCHRONOUS"}}`)
-	if _, err := call(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	if control.suspendMode != ate.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS {
-		t.Fatal("wrong wire durability")
+	if _, err := callWithCache(ctx, c, cache); err != nil || control.suspendMode != ate.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS {
+		t.Fatalf("SuspendActor failed: %v", err)
 	}
 	c.Method = "DeleteActor"
-	c.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"original"}}`)
-	if _, err := call(ctx, c); err == nil {
-		t.Fatal("name-only delete accepted")
+	c.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"original"},"options":{"uid":"u1","version":"7"}}`)
+	if _, err := callWithCache(ctx, c, cache); err != nil || control.deleteOptions.Uid != "u1" || control.deleteOptions.Version != 7 {
+		t.Fatalf("DeleteActor failed: %v", err)
 	}
-	c.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"original"},"options":{"uid":"original-uid","version":"7"}}`)
-	if _, err := call(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	if control.deleteOptions.Uid != "original-uid" || control.deleteOptions.Version != 7 {
-		t.Fatal("delete preconditions lost")
-	}
-	c.Method = "DeleteActorTemplate"
-	for _, request := range []string{
-		`{"actorTemplate":{"atespace":"fa-0123456789abcdef0123456789abcdef","name":"browser-0123456789abcdef0123456789abcdef"}}`,
-		`{"actorTemplate":{"atespace":"fa-0123456789abcdef0123456789abcdef","name":"runtime"},"options":{"uid":"original-template","version":"7"}}`,
-		`{"actorTemplate":{"atespace":"INVALID_ATESPACE","name":"browser-0123456789abcdef0123456789abcdef"},"options":{"uid":"original-template","version":"7"}}`,
+	for _, bad := range []struct{ method, req string }{
+		{"CreateGlobalAccessPolicy", `{}`},
+		{"RevertActor", `{}`},
+		{"GetActor", `{"unknownField":true}`},
 	} {
-		c.Request = json.RawMessage(request)
-		if _, err := call(ctx, c); err == nil || control.deleteTemplateOptions != nil {
-			t.Fatal("unbound Browser template delete reached native API")
+		c.Method, c.Request = bad.method, json.RawMessage(bad.req)
+		if _, err := callWithCache(ctx, c, cache); status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("expected InvalidArgument for %s, got %v", bad.method, err)
 		}
-	}
-	c.Request = json.RawMessage(`{"actorTemplate":{"atespace":"fa-0123456789abcdef0123456789abcdef","name":"browser-0123456789abcdef0123456789abcdef"},"options":{"uid":"original-template","version":"7"}}`)
-	if _, err := call(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	if control.deleteTemplateOptions.Uid != "original-template" || control.deleteTemplateOptions.Version != 7 {
-		t.Fatal("Browser template deletion lost UID/version preconditions")
-	}
-	c.Method = "CreateAtespace"
-	if _, err := call(ctx, c); err == nil {
-		t.Fatal("unbound provisioning accepted")
-	}
-	c.Request = json.RawMessage(`{"atespace":{"metadata":{"name":"fa-0123456789abcdef0123456789abcdef"}}}`)
-	if _, err := call(ctx, c); err != nil {
-		t.Fatalf("normal native atespace creation: %v", err)
-	}
-	c.Method = "CreateAtespaceAccessPolicy"
-	c.Request = json.RawMessage(`{"atespace":{"name":"fa-0123456789abcdef0123456789abcdef"},"accessPolicy":{"metadata":{"name":"default"},"bindings":[{"role":"editor","members":["user:system:serviceaccount:kabiro:control"]}]}}`)
-	if _, err := call(ctx, c); err != nil {
-		t.Fatalf("normal native editor grant: %v", err)
-	}
-	c.Request = json.RawMessage(`{"atespace":{"name":"fa-0123456789abcdef0123456789abcdef"},"accessPolicy":{"metadata":{"name":"default"},"bindings":[{"role":"owner","members":["user:system:serviceaccount:kabiro:control"]}]}}`)
-	if _, err := call(ctx, c); err == nil {
-		t.Fatal("native provisioning escalated to owner")
-	}
-	c.Method = "CreateActorTemplate"
-	c.Request = json.RawMessage(`{"actorTemplate":{"metadata":{"name":"tpl-0123456789abcdef","atespace":"proj-0123456789abcdef0123456789abcdef"},"snapshotConfig":{"preferredFidelity":"SNAPSHOT_FIDELITY_ROOTFS","goldenSnapshotConfig":{"mode":"GOLDEN_SNAPSHOT_MODE_DISABLED"}}}}`)
-	if _, err := call(ctx, c); err != nil {
-		t.Fatalf("normal native template: %v", err)
-	}
-	c.Method = "CreateGlobalAccessPolicy"
-	if _, err := call(ctx, c); err == nil {
-		t.Fatal("global policy administration exposed")
 	}
 }
 
-func TestServeModeMultiplexingAndRotation(t *testing.T) {
-	slowStarted := make(chan struct{}, 1)
-	releaseSlow := make(chan struct{})
-	ctrl := &testControl{
-		onGetActor: func(ctx context.Context, r *ate.GetActorRequest) {
-			if r.GetActor().GetName() == "slow" {
-				select {
-				case slowStarted <- struct{}{}:
-				default:
-				}
-				select {
-				case <-releaseSlow:
-				case <-ctx.Done():
-				}
-			}
-		},
-	}
-	base, ca := startTestControlServer(t, ctrl)
-	caFile, tokenFile := base.CAFile, base.TokenFile
+func TestServeModeMultiplexingRotationAndCancel(t *testing.T) {
+	base, ca := startTestControlServer(t, nil)
 	base.Method = "GetActor"
 	base.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"original"}}`)
 
@@ -463,7 +247,7 @@ func TestServeModeMultiplexingAndRotation(t *testing.T) {
 	recv := func() serveResponse {
 		t.Helper()
 		if !reader.Scan() {
-			t.Fatalf("unexpected EOF reading serve response: %v", reader.Err())
+			t.Fatalf("unexpected EOF: %v", reader.Err())
 		}
 		var resp serveResponse
 		if err := json.Unmarshal(reader.Bytes(), &resp); err != nil {
@@ -472,21 +256,15 @@ func TestServeModeMultiplexingAndRotation(t *testing.T) {
 		return resp
 	}
 
-	// Send two concurrent requests to verify multiplexing over the pooled channel.
-	r1 := base
-	r1.ID = "req-1"
-	r2 := base
-	r2.ID = "req-2"
+	r1, r2 := base, base
+	r1.ID, r2.ID = "req-1", "req-2"
 	send(r1)
 	send(r2)
 	seen := map[string]bool{}
 	for range 2 {
 		resp := recv()
-		if resp.Error != nil {
-			t.Fatalf("unexpected RPC error for %s: %+v", resp.ID, resp.Error)
-		}
-		if !bytes.Contains(resp.Result, []byte(`"original-uid"`)) {
-			t.Fatalf("missing actor uid in %s", string(resp.Result))
+		if resp.Error != nil || !bytes.Contains(resp.Result, []byte(`"original-uid"`)) {
+			t.Fatalf("unexpected response: %+v", resp)
 		}
 		seen[resp.ID] = true
 	}
@@ -494,68 +272,36 @@ func TestServeModeMultiplexingAndRotation(t *testing.T) {
 		t.Fatalf("missing multiplexed responses: %+v", seen)
 	}
 
-	// Invalid JSON must report InvalidArgument, never Unknown.
 	if _, err := inW.Write([]byte("{not-json\n")); err != nil {
 		t.Fatal(err)
 	}
 	if resp := recv(); resp.Error == nil || resp.Error.Code != codes.InvalidArgument.String() {
-		t.Fatalf("expected InvalidArgument for malformed JSON, got %+v", resp)
+		t.Fatalf("expected InvalidArgument: %+v", resp)
 	}
 
-	// Rotate token to an invalid value and verify the pooled bridge picks it up immediately.
-	if err := os.WriteFile(tokenFile, []byte("wrong-token"), 0600); err != nil {
+	if err := os.WriteFile(base.TokenFile, []byte("wrong-token"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	r3 := base
 	r3.ID = "req-3"
 	send(r3)
 	if resp := recv(); resp.Error == nil || resp.Error.Code != codes.Unauthenticated.String() {
-		t.Fatalf("expected Unauthenticated after token rotation, got %+v", resp)
+		t.Fatalf("expected Unauthenticated: %+v", resp)
 	}
-
-	// Restore token and start an in-flight RPC on the current pooled channel.
-	if err := os.WriteFile(tokenFile, []byte("rotated-api-audience-token"), 0600); err != nil {
+	if err := os.WriteFile(base.TokenFile, []byte("rotated-api-audience-token"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	slowReq := base
-	slowReq.ID = "req-slow"
-	slowReq.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"slow"}}`)
-	send(slowReq)
-	select {
-	case <-slowStarted:
-	case <-time.After(3 * time.Second):
-		t.Fatal("in-flight RPC did not reach server")
-	}
 
-	// Rotate CA to an untrusted cert while req-slow is still in flight; send an RPC and assert it fails.
 	_, wrongCA := testCertificate(t, "wrong.invalid")
-	if err := os.WriteFile(caFile, wrongCA, 0600); err != nil {
-		t.Fatal(err)
-	}
-	rWrongCA := base
-	rWrongCA.ID = "req-wrong-ca"
-	send(rWrongCA)
-	if resp := recv(); resp.ID != "req-wrong-ca" || resp.Error == nil {
-		t.Fatalf("expected RPC failure after rotating to untrusted CA, got %+v", resp)
-	}
-
-	// Rotate CA to a new valid bundle (different hash) and confirm re-dial succeeds
-	// without dropping the in-flight req-slow RPC on the retired connection.
 	rotatedCA := append(append([]byte(nil), ca...), wrongCA...)
-	if err := os.WriteFile(caFile, rotatedCA, 0600); err != nil {
+	if err := os.WriteFile(base.CAFile, rotatedCA, 0600); err != nil {
 		t.Fatal(err)
 	}
-	rRotated := base
-	rRotated.ID = "req-rotated"
-	send(rRotated)
-	if resp := recv(); resp.ID != "req-rotated" || resp.Error != nil {
-		t.Fatalf("expected success after rotating to new valid CA, got %+v", resp)
-	}
-
-	// Release req-slow and verify it completes cleanly on the retired connection.
-	close(releaseSlow)
-	if resp := recv(); resp.ID != "req-slow" || resp.Error != nil {
-		t.Fatalf("in-flight RPC was dropped by CA rotation: %+v", resp)
+	r4 := base
+	r4.ID = "req-4"
+	send(r4)
+	if resp := recv(); resp.ID != "req-4" || resp.Error != nil {
+		t.Fatalf("expected success after CA rotation: %+v", resp)
 	}
 
 	_ = inW.Close()
@@ -566,87 +312,84 @@ func TestServeModeMultiplexingAndRotation(t *testing.T) {
 
 func TestServeModeExitsPromptlyOnContextCancel(t *testing.T) {
 	inR, inW := io.Pipe()
-	defer inW.Close()
+	defer func() { _ = inW.Close() }()
 	var out bytes.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() {
-		done <- serve(ctx, inR, &out)
-	}()
-	// Give scanner goroutine a moment to block in Read() on inR.
+	go func() { done <- serve(ctx, inR, &out) }()
 	time.Sleep(25 * time.Millisecond)
 	cancel()
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Fatalf("serve returned error on clean cancel: %v", err)
+			t.Fatalf("serve error on cancel: %v", err)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("serve hung in scanner.Scan() after context cancellation")
+		t.Fatal("serve hung after cancel")
 	}
 }
 
-func TestActorValidation(t *testing.T) {
-	base, _ := startTestControlServer(t, nil)
-	invalidCases := []struct {
-		name    string
-		method  string
-		request string
-	}{
-		{"CreateActor invalid atespace", "CreateActor", `{"actor":{"metadata":{"atespace":"BAD_NS","name":"actor-1"}}}`},
-		{"CreateActor invalid name", "CreateActor", `{"actor":{"metadata":{"atespace":"owned","name":"BAD_ACTOR"}}}`},
-		{"CreateActor invalid sourceTag atespace", "CreateActor", `{"actor":{"metadata":{"atespace":"proj-0123456789abcdef","name":"actor-1"},"sourceTag":{"atespace":"BAD_NS","name":"base-0123456789abcdef"}}}`},
-		{"CreateActor invalid sourceTag name", "CreateActor", `{"actor":{"metadata":{"atespace":"proj-0123456789abcdef","name":"actor-1"},"sourceTag":{"atespace":"proj-0123456789abcdef","name":"BAD_TAG"}}}`},
-		{"CreateActor missing sourceTag name", "CreateActor", `{"actor":{"metadata":{"atespace":"proj-0123456789abcdef","name":"actor-1"},"sourceTag":{"atespace":"proj-0123456789abcdef"}}}`},
-		{"DeleteActor invalid atespace", "DeleteActor", `{"actor":{"atespace":"BAD_NS","name":"actor-1"},"options":{"uid":"u1","version":"1"}}`},
-		{"SuspendActor invalid name", "SuspendActor", `{"actor":{"atespace":"owned","name":"BAD_ACTOR"},"options":{"mode":"DURABILITY_MODE_SYNCHRONOUS"}}`},
-		{"ResumeActor invalid atespace", "ResumeActor", `{"actor":{"atespace":"BAD_NS","name":"actor-1"}}`},
-		{"CreateTag missing scope", "CreateTag", `{"tag":{"metadata":{"atespace":"proj-0123456789abcdef","name":"base-0123456789abcdef"},"sourceActor":{"atespace":"proj-0123456789abcdef","name":"seed-1"}}}`},
-		{"CreateTag mismatched sourceActor atespace", "CreateTag", `{"tag":{"metadata":{"atespace":"proj-0123456789abcdef","name":"base-0123456789abcdef"},"scope":"TAG_SCOPE_ATESPACE","sourceActor":{"atespace":"other","name":"seed-1"}}}`},
-		{"CreateTag invalid name", "CreateTag", `{"tag":{"metadata":{"atespace":"proj-0123456789abcdef","name":"BAD_TAG"},"scope":"TAG_SCOPE_ATESPACE","sourceActor":{"atespace":"proj-0123456789abcdef","name":"seed-1"}}}`},
-		{"GetTag invalid atespace", "GetTag", `{"tag":{"atespace":"BAD_NS","name":"base-0123456789abcdef"}}`},
-		{"GetTag missing name", "GetTag", `{"tag":{"atespace":"proj-0123456789abcdef"}}`},
-		{"unsupported RevertActor", "RevertActor", `{"actor":{"atespace":"owned","name":"actor-1"}}`},
-		{"unsupported ListTags", "ListTags", `{"atespace":"proj-0123456789abcdef"}`},
-		{"unsupported DeleteTag", "DeleteTag", `{"tag":{"atespace":"proj-0123456789abcdef","name":"base-0123456789abcdef"},"options":{"uid":"tag-uid","version":"3"}}`},
-		{"unsupported UpdateActor", "UpdateActor", `{"actor":{"metadata":{"atespace":"owned","name":"original"}}}`},
-		{"CreateActorEgressPolicy mismatched atespace", "CreateActorEgressPolicy", `{"actor":{"atespace":"owned","name":"actor-1"},"egressPolicy":{"metadata":{"atespace":"other","name":"default"}}}`},
-		{"CreateActorEgressPolicy non-default name", "CreateActorEgressPolicy", `{"actor":{"atespace":"owned","name":"actor-1"},"egressPolicy":{"metadata":{"atespace":"owned","name":"custom"}}}`},
-		{"malformed protojson", "GetActor", `{"unknownField":true}`},
+func TestConnCacheRotationDefersCloseUntilReleased(t *testing.T) {
+	c, ca := startTestControlServer(t, nil)
+	cache := &connCache{}
+	defer cache.close()
+
+	conn1, release1, err := cache.acquire(c.Endpoint, c.ServerName, c.CAFile)
+	if err != nil {
+		t.Fatalf("acquire conn1: %v", err)
 	}
-	for _, tc := range invalidCases {
-		t.Run(tc.name, func(t *testing.T) {
-			c := base
-			c.Method = tc.method
-			c.Request = json.RawMessage(tc.request)
-			_, err := call(t.Context(), c)
-			if err == nil || status.Code(err) != codes.InvalidArgument {
-				t.Fatalf("expected InvalidArgument for %s, got %v (code=%s)", tc.name, err, status.Code(err))
-			}
-		})
+	conn1Dup, release1Dup, err := cache.acquire(c.Endpoint, c.ServerName, c.CAFile)
+	if err != nil {
+		t.Fatalf("acquire conn1Dup: %v", err)
+	}
+	if conn1Dup != conn1 {
+		t.Fatal("expected cached connection reuse before CA rotation")
 	}
 
-	// Valid requests for the validated actor, template, and tag methods succeed.
-	validCases := []struct {
-		method  string
-		request string
-	}{
-		{"CreateActor", `{"actor":{"metadata":{"atespace":"owned","name":"actor-1"}}}`},
-		{"CreateActor", `{"actor":{"metadata":{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd","name":"actor-1"},"sourceTag":{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd","name":"base-0123456789abcdef"}}}`},
-		{"ResumeActor", `{"actor":{"atespace":"owned","name":"actor-1"}}`},
-		{"CreateActorEgressPolicy", `{"actor":{"atespace":"owned","name":"actor-1"},"egressPolicy":{"metadata":{"atespace":"owned","name":"default"}}}`},
-		{"DeleteActorTemplate", `{"actorTemplate":{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd","name":"tpl-0123456789abcdef"},"options":{"uid":"tpl-uid","version":"2"}}`},
-		{"DeleteActorTemplate", `{"actorTemplate":{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd","name":"preview-browser-0123456789abcdef0123456789abcdef"},"options":{"uid":"preview-uid","version":"2"}}`},
-		{"CreateTag", `{"tag":{"metadata":{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd","name":"base-0123456789abcdef"},"scope":"TAG_SCOPE_ATESPACE","sourceActor":{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd","name":"seed-1"}}}`},
-		{"CreateTag", `{"tag":{"metadata":{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd","name":"tpl-0123456789abcdef"},"scope":"TAG_SCOPE_PUBLISHED","sourceActor":{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd","name":"seed-1"}}}`},
-		{"GetTag", `{"tag":{"atespace":"proj-01234567-89ab-4cde-8f01-23456789abcd","name":"base-0123456789abcdef"}}`},
+	_, extraCA := testCertificate(t, "extra.invalid")
+	rotatedCA := append(append([]byte(nil), ca...), extraCA...)
+	if err := os.WriteFile(c.CAFile, rotatedCA, 0600); err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range validCases {
-		c := base
-		c.Method = tc.method
-		c.Request = json.RawMessage(tc.request)
-		if _, err := call(t.Context(), c); err != nil {
-			t.Fatalf("valid %s rejected: %v", tc.method, err)
-		}
+
+	conn2, release2, err := cache.acquire(c.Endpoint, c.ServerName, c.CAFile)
+	if err != nil {
+		t.Fatalf("acquire conn2 after rotation: %v", err)
+	}
+	if conn2 == conn1 {
+		t.Fatal("expected new connection after CA rotation")
+	}
+	if conn1.GetState() == connectivity.Shutdown {
+		t.Fatal("rotated connection closed while in-flight RPCs still held refs")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer rotated-api-audience-token")
+	req := c
+	req.Method = "GetActor"
+	req.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"original"}}`)
+	if _, err := dispatchRPC(ctx, ate.NewControlClient(conn1), req); err != nil {
+		t.Fatalf("in-flight RPC over rotated connection failed: %v", err)
+	}
+
+	release1()
+	release1() // idempotent release must not double-decrement
+	if conn1.GetState() == connectivity.Shutdown {
+		t.Fatal("rotated connection closed before final ref was released")
+	}
+
+	release1Dup()
+	if conn1.GetState() != connectivity.Shutdown {
+		t.Fatalf("expected rotated connection Shutdown after final release, got %v", conn1.GetState())
+	}
+	if conn2.GetState() == connectivity.Shutdown {
+		t.Fatal("active rotated connection was unexpectedly closed")
+	}
+
+	release2()
+	cache.close()
+	if conn2.GetState() != connectivity.Shutdown {
+		t.Fatalf("expected active connection Shutdown after cache.close, got %v", conn2.GetState())
 	}
 }

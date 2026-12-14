@@ -2,50 +2,64 @@ import { z } from "zod";
 import type { createIdentityConfiguration } from "../../platform/access/api";
 import { json, readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
-import type { createWorkspaceContainerFiles } from "./container-files";
+import {
+  CHUNK_BYTES,
+  chunkLimitSchema,
+  type createWorkspaceContainerFiles,
+  offsetSchema,
+} from "./container-files";
 
 const TRANSFER_HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
+const queryOffset = z.coerce.number().pipe(offsetSchema);
+const queryLimit = z.coerce.number().pipe(chunkLimitSchema);
 
-async function readBoundedTransferChunk(request: Request) {
-  const result = await readBoundedRequestBody(request, { maxBytes: 256 << 10 });
-  if (!result.ok) {
-    if (result.reason === "too-large")
-      throw new CommandError("invalid", "Upload chunk exceeds 256 KiB");
-    throw new CommandError("invalid", "Upload chunk body is required");
-  }
-  return Buffer.from(result.bytes);
-}
-
-async function handleTransferDownload(
+async function handleTransferMethod(
   files: ReturnType<typeof createWorkspaceContainerFiles>,
+  request: Request,
   userID: string,
   id: string,
-  offset: number,
   url: URL,
 ) {
-  const limit = z.coerce
-    .number()
-    .int()
-    .positive()
-    .max(256 << 10)
-    .parse(url.searchParams.get("limit") ?? 256 << 10);
-  const result = await files.download(userID, id, offset, limit);
-  return new Response(result.content, {
-    headers: {
-      ...TRANSFER_HEADERS,
-      "content-type": "application/octet-stream",
-      "content-length": String(result.content.length),
-      "content-disposition": "attachment",
-      "x-kabiro-offset": String(result.offset),
-      "x-kabiro-next-offset": String(result.nextOffset),
-      "x-kabiro-complete": String(result.complete),
-      "x-kabiro-file-bytes": String(result.bytes),
-      "x-kabiro-sha256": result.sha256 ?? "",
-    },
+  const offset = queryOffset.parse(url.searchParams.get("offset") ?? 0);
+  if (request.method === "PUT") {
+    const body = await readBoundedRequestBody(request, { maxBytes: CHUNK_BYTES });
+    if (!body.ok)
+      throw new CommandError(
+        "invalid",
+        body.reason === "too-large"
+          ? "Upload chunk exceeds 1 MiB"
+          : "Upload chunk body is required",
+      );
+    return json(
+      await files.upload(userID, id, offset, Buffer.from(body.bytes)),
+      200,
+      TRANSFER_HEADERS,
+    );
+  }
+  if (request.method === "GET") {
+    const limit = queryLimit.parse(url.searchParams.get("limit") ?? CHUNK_BYTES);
+    const result = await files.download(userID, id, offset, limit);
+    return new Response(result.content, {
+      headers: {
+        ...TRANSFER_HEADERS,
+        "content-type": "application/octet-stream",
+        "content-length": String(result.content.length),
+        "content-disposition": "attachment",
+        "x-kabiro-offset": String(result.offset),
+        "x-kabiro-next-offset": String(result.nextOffset),
+        "x-kabiro-complete": String(result.complete),
+        "x-kabiro-file-bytes": String(result.bytes),
+        "x-kabiro-sha256": result.sha256 ?? "",
+      },
+    });
+  }
+  return json({ error: "Use GET for download chunks or PUT for upload chunks" }, 405, {
+    ...TRANSFER_HEADERS,
+    allow: "GET, PUT",
   });
 }
 
-function mapTransferErrorResponse(cause: unknown) {
+function transferErrorResponse(cause: unknown) {
   if (cause instanceof z.ZodError)
     return json({ error: "File transfer arguments are invalid" }, 400, TRANSFER_HEADERS);
   return json(
@@ -83,29 +97,9 @@ export function createWorkspaceTransferRoutes(options: {
     if (!actor.scopes.includes("kabiro:work"))
       return json({ error: "Kabiro development scope required" }, 403, TRANSFER_HEADERS);
     try {
-      const offset = z.coerce
-        .number()
-        .int()
-        .nonnegative()
-        .max(128 << 20)
-        .parse(url.searchParams.get("offset") ?? 0);
-      if (request.method === "PUT") {
-        const chunk = await readBoundedTransferChunk(request);
-        return json(
-          await options.files.upload(actor.userID, id, offset, chunk),
-          200,
-          TRANSFER_HEADERS,
-        );
-      }
-      if (request.method === "GET") {
-        return await handleTransferDownload(options.files, actor.userID, id, offset, url);
-      }
-      return json({ error: "Use GET for download chunks or PUT for upload chunks" }, 405, {
-        ...TRANSFER_HEADERS,
-        allow: "GET, PUT",
-      });
+      return await handleTransferMethod(options.files, request, actor.userID, id, url);
     } catch (cause) {
-      return mapTransferErrorResponse(cause);
+      return transferErrorResponse(cause);
     }
   };
 }

@@ -3,7 +3,6 @@ import * as timers from "node:timers/promises";
 import type { ProjectAgentOutput } from "#domain/conversation";
 import { createOrchestratorTriggerRouter } from "../../apps/kabiro/src/agents/agent/triggers";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
-import { createWorkerWatchdog } from "../../apps/kabiro/src/agents/agent/watchdog";
 import {
   observeConversationStream,
   streamConversation,
@@ -19,6 +18,7 @@ import {
   approveTicketRequirement,
   chatCompletionResponse,
   createMockOpenAIServer,
+  seedKnowledgePage,
   seedProjectGraph,
   seedRequirement,
   seedTicket,
@@ -267,13 +267,8 @@ async function createFixture(output: ProjectAgentOutput, opts: FixtureOpts = {})
     },
     addTicket: (title: string, description = "") =>
       seedTicket(db.client, pid, u, { title, description }),
-    addWiki(slug: string, title: string, body: string) {
-      const id = uid();
-      return db.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,citations,created_by)
-        VALUES(${id},${pid},${slug},${title},${body},${body},${"a".repeat(40)},'[]'::jsonb,${u})`.then(
-        () => id,
-      );
-    },
+    addWiki: (slug: string, title: string, body: string) =>
+      seedKnowledgePage(db.client, pid, u, slug, title, body),
     turns,
     firstTurnState: async () => (await turns())[0]?.state,
     expireTurn: () =>
@@ -746,16 +741,16 @@ describe("Project Agent turns and recovery", () => {
         await o.requested;
         await o.expireTurn();
         await o.ctrl().recover();
-        await until(async () => (await o.firstTurnState()) === "uncertain");
+        await until(async () => (await o.firstTurnState()) === "failed");
         expect(o.requests()).toBe(1);
         o.release();
         await expect(orig).rejects.toMatchObject({ code: "conflict" });
         expect(await o.count("agent-message")).toBe(0);
         await o.ctrl().recover();
-        expect([o.requests(), await o.firstTurnState()]).toEqual([1, "uncertain"]);
+        expect([o.requests(), await o.firstTurnState()]).toEqual([1, "failed"]);
         await o.send("Explicit new attempt");
         expect(o.requests()).toBe(2);
-        expect((await o.turns()).map((t) => t.state)).toEqual(["uncertain", "completed"]);
+        expect((await o.turns()).map((t) => t.state)).toEqual(["failed", "completed"]);
       },
     ],
     [
@@ -975,9 +970,7 @@ describe("Project Agent turns and recovery", () => {
         const commandID = uid();
         o.release();
         await expect(o.send("One request", { commandID })).rejects.toThrow();
-        expect([...(await o.turns())]).toMatchObject([
-          { commandId: commandID, state: "uncertain" },
-        ]);
+        expect([...(await o.turns())]).toMatchObject([{ commandId: commandID, state: "failed" }]);
         await o.send("One request", { commandID });
         expect(o.requests()).toBe(1);
         await expect(o.send("One request")).rejects.toThrow();
@@ -1165,12 +1158,12 @@ describe("Project Agent turns and recovery", () => {
           }
           await o.requested;
           await o.expireTurn();
-          await until(async () => (await o.firstTurnState()) === "uncertain");
+          await until(async () => (await o.firstTurnState()) === "failed");
           expect(o.requests()).toBe(1);
           o.release();
           if (orig) await expect(orig).rejects.toMatchObject({ code: "conflict" });
           expect(await o.count("agent-message")).toBe(0);
-          expect(await o.firstTurnState()).toBe("uncertain");
+          expect(await o.firstTurnState()).toBe("failed");
         } finally {
           waiting.mockRestore();
         }
@@ -1398,7 +1391,7 @@ describe("Project Agent process SIGKILL recovery", () => {
                 expect(requests).toHaveLength(2);
                 await eventually(
                   () => store.get(dispatched.id),
-                  (t) => t?.state === "uncertain",
+                  (t) => t?.state === "failed",
                   "Owned Kabiro-process recovery timed out",
                   45_000,
                 );
@@ -1433,7 +1426,7 @@ describe("Project Agent process SIGKILL recovery", () => {
                   "changed-process-default",
                   "changed-process-default",
                 ]);
-                expect((await store.get(dispatched.id))?.state).toBe("uncertain");
+                expect((await store.get(dispatched.id))?.state).toBe("failed");
                 console.log("Owned real Kabiro Project recovery passed", {
                   generations: processes.length,
                   providerRequests: requests.length,
@@ -1735,7 +1728,7 @@ describe("Project Agent streaming and orchestration", () => {
   }, 60_000);
 
   test(
-    "Worker Watchdog skips idle projects with zero LLM calls and escalates stalled workers once",
+    "Orchestrator trigger router filters bot comments and routes human PR feedback",
     () =>
       withTestDb(async (database) => {
         const {
@@ -1743,9 +1736,9 @@ describe("Project Agent streaming and orchestration", () => {
           projectId: projectID,
           ticketId,
         } = await seedProjectGraph(database.client, {
-          userName: "Watchdog User",
+          userName: "Trigger User",
           email: "watch@example.invalid",
-          projectName: "Watchdog Project",
+          projectName: "Trigger Project",
           membership: false,
           ticket: {
             title: "Export Timeout",
@@ -1754,10 +1747,7 @@ describe("Project Agent streaming and orchestration", () => {
           },
         });
         const ticketID = ticketId ?? "";
-        const [revisionID, changeID, orchConvID, turnID, ownerToken] = Array.from(
-          { length: 5 },
-          () => uid(),
-        ) as [string, string, string, string, string];
+        const [revisionID, changeID, orchConvID] = [uid(), uid(), uid()];
         await approveTicketRequirement(
           database.client,
           ticketID,
@@ -1770,53 +1760,6 @@ describe("Project Agent streaming and orchestration", () => {
           VALUES (${changeID},${projectID},${ticketID},${revisionID},'kabiro/change-0123456789ab',${"a".repeat(40)},'active',${userID})`;
         await database.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by,mode)
           VALUES (${orchConvID},${projectID},NULL,${userID},'plan')`;
-
-        let evaluations = 0;
-        const watchdog = createWorkerWatchdog({
-          database,
-          retainedMessages: async () => ({
-            messages: [
-              { role: "assistant", text: "Retrying export.test.ts: timeout on port 4173" },
-            ],
-            messagesAvailable: true,
-          }),
-          isClosed: () => false,
-          signal: AbortSignal.timeout(10_000),
-          stallThresholdMs: 60_000,
-          cooldownMs: 600_000,
-          evaluate: async () => {
-            evaluations++;
-            return {
-              verdict: "looping",
-              reason: "Repeating the same port 4173 timeout in export.test.ts.",
-            };
-          },
-        });
-
-        expect(await watchdog.sweep()).toEqual({ checked: 0, escalated: 0 });
-        expect(evaluations).toBe(0);
-
-        await database.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,conversation_id,change_id,created_by,input,authority,state,owner_token,owner_expires_at,meta,created_at,updated_at)
-          VALUES (${turnID},${uid()},${projectID},${ticketID},NULL,${changeID},${userID},
-            ${JSON.stringify({ kind: "change-start", commandId: uid() })}::jsonb,
-            ${JSON.stringify({ mode: "build", modelId: "build-model", skillRevisionIds: [], requirementRevisionId: revisionID })}::jsonb,
-            'running',${ownerToken},now()+interval '5 minutes',${JSON.stringify({ inputDigest: "c".repeat(64) })}::jsonb,now()-interval '12 minutes',now()-interval '12 minutes')`;
-
-        expect(await watchdog.sweep()).toEqual({ checked: 1, escalated: 1 });
-        expect(evaluations).toBe(1);
-        expect(await watchdog.sweep()).toEqual({ checked: 0, escalated: 0 });
-        expect(evaluations).toBe(1);
-
-        const broadcasts = await database.client<
-          { payload: Record<string, unknown>; body: string }[]
-        >`
-          SELECT payload, body FROM kabiro.conversation_entry WHERE conversation_id = ${orchConvID}`;
-        expect(broadcasts).toHaveLength(1);
-        expect(broadcasts[0]?.payload["workerBroadcast"]).toMatchObject({
-          ticketId: ticketID,
-          gate: "blocked",
-          gateKey: `watchdog:${turnID}:looping`,
-        });
 
         const routedCalls: { changeID: string; text: string; commandID: string }[] = [];
         const triggers = createOrchestratorTriggerRouter({
@@ -1876,7 +1819,7 @@ describe("Project Agent streaming and orchestration", () => {
           SELECT payload FROM kabiro.conversation_entry WHERE conversation_id = ${orchConvID} ORDER BY ordinal ASC`;
         expect(
           allBroadcasts.map((row) => (row.payload["workerBroadcast"] as { gate: string }).gate),
-        ).toEqual(["blocked", "ready-for-review", "delivered"]);
+        ).toEqual(["ready-for-review", "delivered"]);
       }),
     60_000,
   );

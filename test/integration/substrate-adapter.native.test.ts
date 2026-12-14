@@ -130,16 +130,6 @@ async function runNativeAdapterProof(
   const connections: Array<{ role: string; id: string }> = [];
   const phases: unknown[] = [];
 
-  const recordProvision = (doneKey: string | null, doneValue: unknown, nextKey: string | null) => {
-    const donePatch = doneKey
-      ? sql`jsonb_set(provision_resources, ARRAY[${doneKey}], COALESCE(provision_resources->${doneKey},'{}'::jsonb) || jsonb_build_object('value', ${JSON.stringify(doneValue)}::text::jsonb), true)`
-      : sql`provision_resources`;
-    const expr = nextKey
-      ? sql`jsonb_set(${donePatch}, ARRAY[${nextKey}], COALESCE(provision_resources->${nextKey},'{}'::jsonb) || jsonb_build_object('attemptedAt', to_jsonb(now())), true)`
-      : donePatch;
-    return sql`UPDATE kabiro.runtime_attempt SET provision_resources=${expr} WHERE id=${f.attemptID}`;
-  };
-
   try {
     await sql`UPDATE kabiro.project SET repository_url=${repository} WHERE id=${f.projectID}`;
     await prepareRuntimeRepository(f.attemptID, repository, live.sourceRevision);
@@ -161,7 +151,7 @@ async function runNativeAdapterProof(
     });
     const templateSHA256 = substrateTemplateSHA256(template);
     await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,provision_intent)
-      VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.kind === "ticket" ? f.changeID : null},1,${live.sourceRevision},'provisioning',${f.userID},${JSON.stringify(
+      VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.kind === "ticket" ? f.changeID : null},1,${live.sourceRevision},'starting',${f.userID},${JSON.stringify(
         {
           revision: live.sourceRevision,
           repositoryURL: repository,
@@ -183,7 +173,6 @@ async function runNativeAdapterProof(
       secret,
       {
         sourceConnected: (id) => f.hub.sourceConnected(id),
-        sourceEpoch: (id) => f.hub.sourceEpoch(id),
       },
     );
     const internal = createInternalProtocol({
@@ -259,26 +248,20 @@ async function runNativeAdapterProof(
       `--resource-version=${pool.metadata.resourceVersion}`,
       ...Object.entries(labels).map(([key, val]) => `${key}=${val}`),
     ]);
-    await recordProvision(null, null, "atespace");
     const space = JSON.parse(await runCmd([...cli, "create", "atespace", f.atespace]));
     spaceCreated = true;
-    await recordProvision("atespace", space, "template");
     const actualTemplate = JSON.parse(
       await runCmd([...cli, "create", "actor-template", "-f", "-"], template),
     );
     expect(substrateTemplateSHA256(actualTemplate)).toBe(templateSHA256);
-    await recordProvision("template", { metadata: actualTemplate.metadata }, "policy");
-    const policy = JSON.parse(
-      await runCmd([...cli, "create", "access-policy", "-a", f.atespace, "-f", "-"], {
-        bindings: [
-          {
-            role: "editor",
-            members: [`user:system:serviceaccount:${live.owner}:kabiro-substrate-control`],
-          },
-        ],
-      }),
-    );
-    await recordProvision("policy", policy, null);
+    await runCmd([...cli, "create", "access-policy", "-a", f.atespace, "-f", "-"], {
+      bindings: [
+        {
+          role: "editor",
+          members: [`user:system:serviceaccount:${live.owner}:kabiro-substrate-control`],
+        },
+      ],
+    });
     Object.assign(f.config, {
       connection: {
         bridge: live.bridge,
@@ -400,7 +383,6 @@ async function runNativeAdapterProof(
     await exec.suspend();
     expect(await exec.get()).toMatchObject({
       state: "ACTOR_STATE_SUSPENDED",
-      portable: false,
     });
     const [checkpoint] =
       await sql`SELECT NULLIF(meta->'checkpoint', 'null'::jsonb) AS checkpoint FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;

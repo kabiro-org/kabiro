@@ -22,17 +22,7 @@ import { developmentWorkspace } from "./workspace";
 
 type IsolatedRuntimeKind = "staging" | "verification" | "publication";
 
-export type RuntimeAttemptState =
-  | "provisioning"
-  | "create-intended"
-  | "starting"
-  | "ready"
-  | "stopping"
-  | "stopped"
-  | "failed"
-  | "pausing"
-  | "paused"
-  | "resuming";
+export type RuntimeAttemptState = "starting" | "ready" | "paused" | "stopped" | "failed";
 
 type RuntimeComputeWaitReason =
   | "compute-capacity"
@@ -89,16 +79,6 @@ type RuntimeAttemptMeta = {
   computeWaitReason?: RuntimeComputeWaitReason | null;
 };
 
-type SubstrateProvisionResourceState = {
-  value?: Record<string, unknown> | null;
-};
-
-export type SubstrateProvisionResources = {
-  atespace?: SubstrateProvisionResourceState;
-  policy?: SubstrateProvisionResourceState;
-  template?: SubstrateProvisionResourceState;
-};
-
 export const runtimeAttempt = kabiroSchema.table(
   "runtime_attempt",
   {
@@ -125,10 +105,6 @@ export const runtimeAttempt = kabiroSchema.table(
     observation: jsonb("observation").$type<RuntimeActorObservation | null>(),
     meta: jsonb("meta").$type<RuntimeAttemptMeta>().default({}).notNull(),
     provisionIntent: jsonb("provision_intent"),
-    provisionResources: jsonb("provision_resources")
-      .$type<SubstrateProvisionResources>()
-      .default({})
-      .notNull(),
     previewDesktop: jsonb("preview_desktop").$type<Record<string, unknown> | null>(),
   },
   (table): PgTableExtraConfigValue[] => [
@@ -140,7 +116,7 @@ export const runtimeAttempt = kabiroSchema.table(
         table.state.asc().nullsLast(),
       )
       .where(
-        sql`((${table.isolatedKind} IS NOT NULL) AND (${table.state} = ANY (ARRAY['create-intended'::text, 'starting'::text, 'ready'::text, 'stopping'::text])))`,
+        sql`((${table.isolatedKind} IS NOT NULL) AND (${table.state} = ANY (ARRAY['starting'::text, 'ready'::text])))`,
       ),
     uniqueIndex("runtime_attempt_change_generation_uidx")
       .using("btree", table.changeId.asc().nullsLast(), table.generation.asc().nullsLast())
@@ -166,6 +142,12 @@ export const runtimeAttempt = kabiroSchema.table(
       .where(sql`${table.isolatedOwnerId} IS NOT NULL`),
     index("runtime_attempt_state_updated_at_idx").on(table.state, table.updatedAt),
     index("runtime_attempt_project_created_at_idx").on(table.projectId, table.createdAt),
+    index("runtime_attempt_project_state_created_at_idx").using(
+      "btree",
+      table.projectId.asc().nullsLast(),
+      table.state.asc().nullsLast(),
+      table.createdAt.desc().nullsLast(),
+    ),
     index("runtime_attempt_active_alloc_idx")
       .on(table.projectId)
       .where(

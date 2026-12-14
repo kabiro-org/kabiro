@@ -576,6 +576,7 @@ function installPreviewBridge(
   );
 
   new MutationObserver((records) => {
+    if (!session.isActive()) return;
     if (
       records.some(
         (record) =>

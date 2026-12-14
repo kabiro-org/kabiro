@@ -14,7 +14,7 @@ import {
 } from "drizzle-orm/pg-core";
 import type { DesktopBackgroundKey } from "#domain/interface";
 import type { SetupInspectionOutput } from "#domain/project";
-import type { ExecutionPolicy, MemberSpendingCapRecord } from "#domain/usage";
+import type { ExecutionPolicy } from "#domain/usage";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 
@@ -110,7 +110,7 @@ export type ProjectSetupReadinessEntry = {
 export type ReleaseAccessGrantRecord = {
   id: string;
   activeKey: string | null;
-  state: "pending" | "active" | "revoking" | "revoked" | "uncertain";
+  state: "pending" | "active" | "revoking" | "revoked";
   name: string;
   scope: "git" | "packages" | "publish";
   username: string;
@@ -186,7 +186,6 @@ export const projectMembership = kabiroSchema.table(
     updatedBy: uuid("updated_by").notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
     manageProject: boolean("manage_project").default(false).notNull(),
-    spendingCap: jsonb("spending_cap").$type<MemberSpendingCapRecord | null>(),
   },
   (table): PgTableExtraConfigValue[] => [
     index("project_membership_user_idx").using(

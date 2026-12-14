@@ -3,13 +3,9 @@ package trust
 import (
 	"bytes"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
-
-	"golang.org/x/sys/unix"
 
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 )
@@ -22,89 +18,49 @@ const (
 	BootstrapTrustLimit      = 2 << 20
 )
 
-func ValidCertificates(trust []byte) bool {
-	if len(trust) == 0 || len(trust) > BootstrapTrustLimit {
+func ValidCertificates(data []byte) bool {
+	if len(data) == 0 || len(data) > BootstrapTrustLimit || bytes.Contains(data, []byte("PRIVATE KEY")) {
 		return false
 	}
-	for len(trust) != 0 {
-		trust = bytes.TrimSpace(trust)
-		if !bytes.HasPrefix(trust, []byte("-----BEGIN CERTIFICATE-----")) {
-			return false
-		}
-		block, remaining := pem.Decode(trust)
-		if block == nil || block.Type != "CERTIFICATE" || len(block.Headers) != 0 ||
-			bytes.Count(trust[:len(trust)-len(remaining)], []byte("-----BEGIN ")) != 1 {
-			return false
-		}
-		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
-			return false
-		}
-		trust = bytes.TrimSpace(remaining)
-	}
-	return true
-}
-
-func nativeBootstrapTrustOwner(file *os.File, mode os.FileMode) bool {
-	info, err := file.Stat()
-	var stat unix.Stat_t
-	return err == nil && info.Mode() == mode && unix.Fstat(int(file.Fd()), &stat) == nil &&
-		stat.Uid == uint32(os.Geteuid()) && stat.Gid == uint32(os.Getegid()) &&
-		(mode.IsDir() || stat.Nlink == 1)
+	return x509.NewCertPool().AppendCertsFromPEM(data)
 }
 
 // PrepareBootstrapTrust publishes the combined native + optional Kabiro public trust
 // bundle. When kabiro is empty (public WebPKI TLS such as Let's Encrypt), Substrate's
-// native trust projection is used as-is. Never follow or repair an unsafe retained
-// directory or file.
+// native trust projection is used as-is.
 func PrepareBootstrapTrust(directory string, native []byte, kabiro string) (string, error) {
+	path, _, err := PrepareBootstrapTrustBundle(directory, native, kabiro)
+	return path, err
+}
+
+// PrepareBootstrapTrustBundle performs PrepareBootstrapTrust and returns the
+// already-validated combined certificate bytes for immediate reuse.
+func PrepareBootstrapTrustBundle(directory string, native []byte, kabiro string) (string, []byte, error) {
 	denied := errors.New("native bootstrap public trust is unavailable")
 	if !ValidCertificates(native) {
-		return "", denied
+		return "", nil, denied
 	}
 	var expected []byte
 	if kabiro == "" {
 		expected = bytes.Clone(native)
 	} else {
 		if !ValidCertificates([]byte(kabiro)) || len(native)+1+len(kabiro) > BootstrapTrustLimit {
-			return "", denied
+			return "", nil, denied
 		}
-		expected = append(append(append([]byte(nil), native...), '\n'), []byte(kabiro)...)
+		expected = make([]byte, 0, len(native)+1+len(kabiro))
+		expected = append(expected, native...)
+		expected = append(expected, '\n')
+		expected = append(expected, kabiro...)
 	}
-	if err := os.Mkdir(directory, 0700); err != nil && !os.IsExist(err) {
-		return "", denied
-	}
-	fd, err := unix.Open(directory, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return "", denied
-	}
-	root := os.NewFile(uintptr(fd), directory)
-	defer root.Close()
-	if !nativeBootstrapTrustOwner(root, os.ModeDir|0700) {
-		return "", denied
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return "", nil, denied
 	}
 	path := filepath.Join(directory, "trust.pem")
-	fd, err = unix.Openat(int(root.Fd()), "trust.pem", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if err == nil {
-		file := os.NewFile(uintptr(fd), path)
-		defer file.Close()
-		if !nativeBootstrapTrustOwner(file, 0600) {
-			return "", denied
-		}
-		current, err := io.ReadAll(io.LimitReader(file, BootstrapTrustLimit+1))
-		if err != nil || len(current) > BootstrapTrustLimit {
-			return "", denied
-		}
-		if bytes.Equal(current, expected) {
-			return path, nil
-		}
-	} else if !errors.Is(err, unix.ENOENT) {
-		return "", denied
+	if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, expected) {
+		return path, expected, nil
 	}
 	if err := procutil.WriteFileAtomic(path, expected, 0600); err != nil {
-		return "", denied
+		return "", nil, denied
 	}
-	if err := root.Sync(); err != nil {
-		return "", denied
-	}
-	return path, nil
+	return path, expected, nil
 }

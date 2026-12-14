@@ -7,8 +7,9 @@ import type { createForgejoClient } from "#forge/forge";
 import { reportFailure } from "../../platform/server/failure-log";
 import { readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 import { createKeyedQueue } from "../../shared/singleflight";
-import { kabiroForgeSource } from "./forge-source";
+import { consumeObservedBranch, kabiroForgeSource } from "./forge-source";
 import {
   type KnowledgeSourceUpdateRecord,
   mutateProjectKnowledgeState,
@@ -31,7 +32,7 @@ const repositoryEnvelope = z.object({ repository: z.object({ full_name: z.string
 export const wikiHookSecret = (key: string, projectID: string) =>
   createHmac("sha256", key).update(`kabiro-wiki-push:${projectID}`).digest("hex");
 
-export function sourceUpdateConfigDigest(
+function sourceUpdateConfigDigest(
   target: string,
   branchFilter: string,
   events: readonly string[],
@@ -129,10 +130,10 @@ export function createWikiSourceUpdates(options: {
     ) => { next: KnowledgeSourceUpdateRecord; result: T } | { skip: true; result: T },
   ) =>
     mutateProjectKnowledgeState(options.database, projectID, (state) => {
-      const outcome = mutate(state.sourceUpdates.at(-1));
+      const outcome = mutate(state.sourceUpdate ?? undefined);
       return "skip" in outcome
         ? outcome
-        : { state: { ...state, sourceUpdates: [outcome.next] }, result: outcome.result };
+        : { state: { ...state, sourceUpdate: outcome.next }, result: outcome.result };
     });
 
   const patchLatest = (
@@ -160,7 +161,7 @@ export function createWikiSourceUpdates(options: {
         const secret = wikiHookSecret(options.signingKey, projectID);
         const branchFilter = desiredEvents.length > 1 ? "*" : current.branch;
         const configDigest = sourceUpdateConfigDigest(target, branchFilter, desiredEvents, secret);
-        const latest = (await readProjectKnowledgeState(db, projectID)).sourceUpdates.at(-1);
+        const latest = (await readProjectKnowledgeState(db, projectID)).sourceUpdate ?? undefined;
         const observed = matches[0];
         const id = observed
           ? latest?.configDigest === configDigest &&
@@ -290,19 +291,17 @@ export function createWikiSourceUpdates(options: {
   async function drain(): Promise<boolean> {
     if (draining) return draining;
     const task = (async (): Promise<boolean> => {
+      const su = expression`${projectTable.knowledgeState}->'sourceUpdate'`;
       const candidateRows = await db
         .select({ id: projectTable.id, knowledgeState: projectTable.knowledgeState })
         .from(projectTable)
         .where(
-          expression`EXISTS (
-            SELECT 1 FROM jsonb_array_elements(COALESCE(${projectTable.knowledgeState}->'sourceUpdates', '[]'::jsonb)) AS su
-            WHERE (su->>'handledVersion')::bigint < (su->>'eventVersion')::bigint AND (su->>'nextAttemptAt')::timestamptz <= now()
-          )`,
+          expression`${su} IS NOT NULL AND (${su}->>'handledVersion')::bigint < (${su}->>'eventVersion')::bigint AND (${su}->>'nextAttemptAt')::timestamptz <= now()`,
         );
       const nowMs = Date.now();
       const pending = candidateRows
         .flatMap((row) => {
-          const latest = parseKnowledgeState(row.knowledgeState).sourceUpdates.at(-1);
+          const latest = parseKnowledgeState(row.knowledgeState).sourceUpdate;
           if (
             !latest ||
             BigInt(latest.handledVersion) >= BigInt(latest.eventVersion) ||
@@ -319,21 +318,26 @@ export function createWikiSourceUpdates(options: {
         })
         .sort((a, b) => a.updatedAt - b.updatedAt)
         .slice(0, 20);
-      for (const row of pending) {
+      await runBounded(pending, 6, async (row) => {
         try {
+          const startedAt = Date.now();
           await options.reconcile(row.id);
           const cur = await project(row.id);
-          const head = await options.forge.getDefaultBranch(cur.repository);
-          const gens = (await readProjectKnowledgeState(db, row.id)).generations.filter(
-            (g) => g.sourceCommitSha === head.headSha,
-          );
-          const hasActive = gens.some((g) => g.state === "pending" || g.state === "running");
-          const hasTerminal = gens.some((g) => g.state === "succeeded" || g.state === "failed");
+          const head =
+            consumeObservedBranch(options.forge, cur.repository, startedAt) ??
+            (await options.forge.getDefaultBranch(cur.repository));
+          const ks = await readProjectKnowledgeState(db, row.id);
+          const gen = ks.generation?.sourceCommitSha === head.headSha ? ks.generation : null;
+          const hasActive = gen?.state === "pending" || gen?.state === "running";
+          const hasTerminal =
+            gen?.state === "succeeded" ||
+            gen?.state === "failed" ||
+            ks.lastSucceededCommitSha === head.headSha;
           if (head.name !== cur.branch || hasActive || !hasTerminal) {
             await patchLatest(row.id, () => ({
               nextAttemptAt: new Date(Date.now() + 15_000).toISOString(),
             }));
-            continue;
+            return;
           }
           await patchLatest(row.id, (e) => {
             const handled = BigInt(e.handledVersion);
@@ -349,7 +353,7 @@ export function createWikiSourceUpdates(options: {
             error: "Wiki source update will retry.",
           }));
         }
-      }
+      });
       return pending.length > 0;
     })();
     draining = task;
@@ -361,7 +365,7 @@ export function createWikiSourceUpdates(options: {
   }
 
   async function repair(): Promise<boolean> {
-    const latest = expression`(COALESCE(${projectTable.knowledgeState}->'sourceUpdates', '[]'::jsonb)->-1)`;
+    const latest = expression`${projectTable.knowledgeState}->'sourceUpdate'`;
     const rows = await db
       .select({
         id: projectTable.id,
@@ -382,13 +386,13 @@ export function createWikiSourceUpdates(options: {
       );
       return r.state !== "ready" || r.targetUrl !== target || r.configDigest !== digest;
     });
-    for (const row of projects) {
+    await runBounded(projects, 6, async (row) => {
       try {
         await ensure(row.id);
       } catch {
         /* Unsupported source is rejected, never read through Forgejo. */
       }
-    }
+    });
     return projects.length > 0 || (await drain());
   }
   return { ensure, receive, drain, repair };

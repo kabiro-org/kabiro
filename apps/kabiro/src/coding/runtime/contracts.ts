@@ -25,8 +25,6 @@ export const runtimeAttemptSchema = z.object({
       actorUID: z.uuid().optional(),
       state: z.string(),
       version: z.string().optional(),
-      coldRestart: z.literal(true),
-      portable: z.literal(false),
     })
     .optional(),
 });
@@ -62,11 +60,8 @@ export type RuntimeDockTarget = {
 
 export const attemptsResponseSchema = z.object({ attempts: z.array(runtimeAttemptSchema) });
 
-export const isRuntimeStartingState = (state: string | null | undefined) =>
-  state === "create-intended" || state === "starting";
+export const isRuntimeStartingState = (state: string | null | undefined) => state === "starting";
 
-export const isRuntimeAsleepState = (state: string | null | undefined) =>
-  state === "pausing" || state === "paused" || state === "resuming";
+export const isRuntimeAsleepState = (state: string | null | undefined) => state === "paused";
 
-export const isRuntimePreparingState = (state: string | null | undefined) =>
-  isRuntimeStartingState(state) || state === "resuming";
+export const isRuntimePreparingState = (state: string | null | undefined) => state === "starting";

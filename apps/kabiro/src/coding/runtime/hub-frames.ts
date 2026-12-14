@@ -12,56 +12,50 @@ export type RuntimeProcessSnapshot = {
   exitCode?: number;
 };
 
-interface ProcessEventSubscription {
-  readonly attemptID: string;
-  readonly accessToken: string;
-  changed(): void;
-  close(): void;
-}
+type ProcessSub = { attemptID: string; accessToken: string; changed(): void; close(): void };
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
 
 export class RuntimeProcessEvents {
-  readonly #subscriptions = new Set<ProcessEventSubscription>();
+  readonly #subs = new Set<ProcessSub>();
   constructor(private readonly read: (attemptID: string) => RuntimeProcessSnapshot[]) {}
 
   subscribe(attemptID: string, accessToken: string, signal: AbortSignal) {
     if (
-      this.#subscriptions.size >= 128 ||
-      [...this.#subscriptions].filter((e) => e.attemptID === attemptID).length >= 8
+      this.#subs.size >= 128 ||
+      [...this.#subs].filter((e) => e.attemptID === attemptID).length >= 8
     )
       throw new Error("Process event subscription limit reached");
-    const encoder = new TextEncoder();
-    let subscription: ProcessEventSubscription | undefined;
+    let sub: ProcessSub | undefined;
     let dirty = true;
     let ended = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let keepalive: ReturnType<typeof setInterval> | undefined;
-    let controller: ReadableStreamDefaultController<Uint8Array>;
+    let ctrl: ReadableStreamDefaultController<Uint8Array>;
     const send = () => {
       timer = undefined;
-      if (ended || !dirty || (controller.desiredSize ?? 0) <= 0) return;
+      if (ended || !dirty || (ctrl.desiredSize ?? 0) <= 0) return;
       dirty = false;
-      controller.enqueue(
-        encoder.encode(
-          `event: snapshot\ndata: ${JSON.stringify({ processes: this.read(attemptID).slice(0, 16) })}\n\n`,
-        ),
-      );
+      const payload = JSON.stringify({ processes: this.read(attemptID).slice(0, 16) });
+      ctrl.enqueue(enc.encode(`event: snapshot\ndata: ${payload}\n\n`));
     };
     const cleanup = () => {
       ended = true;
       clearTimeout(timer);
       clearInterval(keepalive);
       signal.removeEventListener("abort", close);
-      if (subscription) this.#subscriptions.delete(subscription);
+      if (sub) this.#subs.delete(sub);
     };
     const close = () => {
       if (ended) return;
       cleanup();
-      controller.close();
+      ctrl.close();
     };
     const body = new ReadableStream<Uint8Array>({
       start: (target) => {
-        controller = target;
-        subscription = {
+        ctrl = target;
+        sub = {
           attemptID,
           accessToken,
           close,
@@ -70,13 +64,12 @@ export class RuntimeProcessEvents {
             if (!timer && !ended) timer = setTimeout(send, 50);
           },
         };
-        this.#subscriptions.add(subscription);
+        this.#subs.add(sub);
         signal.addEventListener("abort", close, { once: true });
         if (signal.aborted) return close();
         send();
         keepalive = setInterval(() => {
-          if (!ended && (controller.desiredSize ?? 0) > 0)
-            controller.enqueue(encoder.encode(": keepalive\n\n"));
+          if (!ended && (ctrl.desiredSize ?? 0) > 0) ctrl.enqueue(enc.encode(": keepalive\n\n"));
         }, 30_000);
         keepalive.unref();
       },
@@ -91,28 +84,70 @@ export class RuntimeProcessEvents {
       },
     });
   }
-  changed(attemptID: string) {
-    for (const s of this.#subscriptions) if (s.attemptID === attemptID) s.changed();
-  }
-  hasView(attemptID: string) {
-    return [...this.#subscriptions].some((s) => s.attemptID === attemptID);
-  }
-  closeAttempt(attemptID: string) {
-    for (const s of this.#subscriptions) if (s.attemptID === attemptID) s.close();
-  }
-  revokeAccess(accessToken: string) {
-    for (const s of this.#subscriptions) if (s.accessToken === accessToken) s.close();
-  }
+  changed = (id: string) => {
+    for (const s of this.#subs) if (s.attemptID === id) s.changed();
+  };
+  hasView = (id: string) => [...this.#subs].some((s) => s.attemptID === id);
+  closeAttempt = (id: string) => {
+    for (const s of this.#subs) if (s.attemptID === id) s.close();
+  };
+  revokeAccess = (tok: string) => {
+    for (const s of this.#subs) if (s.accessToken === tok) s.close();
+  };
 }
 
 export const HUB_PROTOCOL = "kabiro-runtime-connector-v1";
-const MAX_RESPONSE_COOKIES = 128;
-const MAX_RESPONSE_COOKIE_BYTES = 64 << 10;
-const MAX_BROWSER_APP_HEADERS = 128;
-const MAX_BROWSER_APP_HEADER_BYTES = 64 << 10;
-const MAX_APP_AUTHORIZATION_BYTES = 16 << 10;
 export const MAX_BROWSER_SOCKET_FRAME_BYTES = 64 << 10;
 export const MAX_BROWSER_SOCKET_QUEUE_BYTES = 1 << 20;
+
+export type BinaryConnectorFrame =
+  | { readonly type: "stream-data"; readonly streamId: string; readonly payload: Uint8Array }
+  | {
+      readonly type: "websocket-message";
+      readonly streamId: string;
+      readonly messageType: 1 | 2;
+      readonly payload: Uint8Array;
+    };
+
+export function encodeBinaryWebSocketMessage(
+  streamId: string,
+  messageType: 1 | 2,
+  payload: Uint8Array,
+) {
+  const id = enc.encode(streamId);
+  if (!id.byteLength || id.byteLength > 255) throw new Error("Invalid binary stream ID");
+  const frame = new Uint8Array(3 + id.byteLength + payload.byteLength);
+  frame.set([0x02, messageType === 2 ? 1 : 0, id.byteLength]);
+  frame.set(id, 3);
+  frame.set(payload, 3 + id.byteLength);
+  return frame;
+}
+
+export function decodeBinaryFrame(raw: Uint8Array): BinaryConnectorFrame | null {
+  if (raw.byteLength < 2) return null;
+  if (raw[0] === 0x01) {
+    const n = raw[1] ?? 0;
+    return n > 0 && 2 + n <= raw.byteLength
+      ? {
+          type: "stream-data",
+          streamId: dec.decode(raw.subarray(2, 2 + n)),
+          payload: raw.subarray(2 + n),
+        }
+      : null;
+  }
+  if (raw[0] === 0x02 && raw.byteLength >= 3) {
+    const [flags, n] = [raw[1], raw[2] ?? 0];
+    return (flags === 0 || flags === 1) && n > 0 && 3 + n <= raw.byteLength
+      ? {
+          type: "websocket-message",
+          streamId: dec.decode(raw.subarray(3, 3 + n)),
+          messageType: flags === 1 ? 2 : 1,
+          payload: raw.subarray(3 + n),
+        }
+      : null;
+  }
+  return null;
+}
 
 export type RuntimeSocketData =
   | {
@@ -140,13 +175,11 @@ export type ConnectorMessage = {
   processState?: string;
   startedAt?: string;
   exitCode?: number;
-  terminalId?: string;
   terminalCount?: number;
   terminalBusy?: number;
   terminalRevision?: number;
   commandCount?: number;
   channels?: Array<{ name?: string; kind?: string; target?: string }>;
-  sourceEpoch?: number;
   error?: string;
   streamId?: string;
   status?: number;
@@ -170,28 +203,12 @@ export type ConnectorAuthority = {
   generation: number;
   actorUID?: string;
 };
-export type StatusObservation = {
-  authority: ConnectorAuthority | undefined;
-  terminal: boolean;
-  timer?: Timer;
-};
-export type AttemptActivity = {
-  lastUse: number;
-  terminals: number | null;
-  busyTerminals: number | null;
-  terminalObservedAt: number;
-  revision: number;
-};
-export type ProcessMap = Map<string, RuntimeProcessSnapshot>;
 
-export function createControlledStream<T>(
-  cancel: () => void,
-  strategy: QueuingStrategy<T>,
-): { stream: ReadableStream<T>; controller: ReadableStreamDefaultController<T> } {
+export function createControlledStream<T>(cancel: () => void, strategy: QueuingStrategy<T>) {
   let controller: ReadableStreamDefaultController<T> | undefined;
   const stream = new ReadableStream<T>(
     {
-      start(v) {
+      start: (v) => {
         controller = v;
       },
       cancel,
@@ -202,8 +219,23 @@ export function createControlledStream<T>(
   return { stream, controller };
 }
 
+const BAD_HEADER_VALUE = /[^\t\x20-\x7e\x80-\xff]/;
+const COOKIE_NAME = /^[A-Za-z0-9._~-]+$/;
+const WS_PROTO = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/;
+const SCOPED_APP_PATH =
+  /^\/runtime\/([a-f0-9-]{36})\/(app|preview\/app(?:-[a-z][a-z0-9-]{0,26})?)$/;
+const PROTECTED_COOKIE =
+  /^(?:__Host-|__Secure-)?(?:kabiro[._-]|better-auth[._-]|theia-connection-token)/i;
+const STRIPPED_RUNTIME_HEADERS = new Set(
+  "authorization cookie connection host origin proxy-authorization sec-websocket-key sec-websocket-version sec-websocket-protocol sec-websocket-extensions upgrade x-forwarded-host x-forwarded-proto x-forwarded-prefix forwarded".split(
+    " ",
+  ),
+);
+const withHeaders = (r: Response, headers: Headers) =>
+  new Response(r.body, { status: r.status, statusText: r.statusText, headers });
+
 export function browserAppRequestHeaders(input: Headers) {
-  const connection = new Set(
+  const conn = new Set(
     input
       .get("connection")
       ?.split(",")
@@ -211,11 +243,10 @@ export function browserAppRequestHeaders(input: Headers) {
   );
   const headers: Record<string, string> = {};
   let appAuthorization: string | undefined;
-  let count = 0;
-  let bytes = 0;
+  let [count, bytes] = [0, 0];
   for (const [name, value] of input) {
     if (
-      connection.has(name) ||
+      conn.has(name) ||
       /^(?:host|content-length|connection|keep-alive|te|trailer|transfer-encoding|upgrade|forwarded|via|x-real-ip)$/.test(
         name,
       ) ||
@@ -223,17 +254,10 @@ export function browserAppRequestHeaders(input: Headers) {
     )
       continue;
     bytes += Buffer.byteLength(name) + Buffer.byteLength(value);
-    if (
-      ++count > MAX_BROWSER_APP_HEADERS ||
-      bytes > MAX_BROWSER_APP_HEADER_BYTES ||
-      /[^\t\x20-\x7e\x80-\xff]/.test(value)
-    )
+    if (++count > 128 || bytes > 64 << 10 || BAD_HEADER_VALUE.test(value))
       throw new Error("Invalid Browser App request headers");
     if (name === "authorization") {
-      if (
-        Buffer.byteLength(value) > MAX_APP_AUTHORIZATION_BYTES ||
-        /[^\x20-\x7e\x80-\xff]/.test(value)
-      )
+      if (Buffer.byteLength(value) > 16 << 10 || /[^\x20-\x7e\x80-\xff]/.test(value))
         throw new Error("Invalid Browser App authorization");
       appAuthorization = value;
     } else headers[name] = value;
@@ -244,21 +268,16 @@ export function browserAppRequestHeaders(input: Headers) {
 export function runtimeResponseHeaders(message: ConnectorMessage) {
   const headers = new Headers(message.headers);
   if (message.cookies === undefined) return headers;
-  if (!Array.isArray(message.cookies) || message.cookies.length > MAX_RESPONSE_COOKIES)
+  if (!Array.isArray(message.cookies) || message.cookies.length > 128)
     throw new Error("Invalid runtime response cookies");
   headers.delete("set-cookie");
   let bytes = 0;
-  for (const cookie of message.cookies) {
-    if (
-      typeof cookie !== "string" ||
-      !cookie ||
-      cookie.length > MAX_RESPONSE_COOKIE_BYTES ||
-      /[^\t\x20-\x7e\x80-\xff]/.test(cookie)
-    )
+  for (const c of message.cookies) {
+    if (typeof c !== "string" || !c || c.length > 64 << 10 || BAD_HEADER_VALUE.test(c))
       throw new Error("Invalid runtime response cookies");
-    bytes += Buffer.byteLength(cookie);
-    if (bytes > MAX_RESPONSE_COOKIE_BYTES) throw new Error("Invalid runtime response cookies");
-    headers.append("set-cookie", cookie);
+    bytes += Buffer.byteLength(c);
+    if (bytes > 64 << 10) throw new Error("Invalid runtime response cookies");
+    headers.append("set-cookie", c);
   }
   return headers;
 }
@@ -266,71 +285,31 @@ export function runtimeResponseHeaders(message: ConnectorMessage) {
 export const isAppProcessName = (value: string | undefined): value is string =>
   value === "app" || /^app-[a-z][a-z0-9-]{0,26}$/.test(value ?? "");
 
-const STRIPPED_RUNTIME_HEADERS = new Set([
-  "authorization",
-  "cookie",
-  "connection",
-  "host",
-  "origin",
-  "proxy-authorization",
-  "sec-websocket-key",
-  "sec-websocket-version",
-  "sec-websocket-protocol",
-  "sec-websocket-extensions",
-  "upgrade",
-  "x-forwarded-host",
-  "x-forwarded-proto",
-  "x-forwarded-prefix",
-  "forwarded",
-]);
-
 export function safeRuntimeHeaders(headers: Headers) {
   const result: Record<string, string> = {};
-  for (const [name, value] of headers)
-    if (!STRIPPED_RUNTIME_HEADERS.has(name.toLowerCase())) result[name] = value;
+  for (const [k, v] of headers) if (!STRIPPED_RUNTIME_HEADERS.has(k.toLowerCase())) result[k] = v;
   return result;
 }
 
-function isSameAttemptAppOrigin(
-  originHeader: string,
-  targetURL: URL,
-  attemptID: string,
-): string | undefined {
+function isSameAttemptAppOrigin(originHeader: string, targetURL: URL, attemptID: string) {
   if (originHeader === targetURL.origin) return targetURL.origin;
-  let candidate: URL;
+  let c: URL;
   try {
-    candidate = new URL(originHeader);
+    c = new URL(originHeader);
   } catch {
     return undefined;
   }
-  if (
-    candidate.origin !== originHeader ||
-    candidate.protocol !== targetURL.protocol ||
-    candidate.port !== targetURL.port
-  )
+  if (c.origin !== originHeader || c.protocol !== targetURL.protocol || c.port !== targetURL.port)
     return undefined;
-  const targetDot = targetURL.hostname.indexOf(".");
-  const candidateDot = candidate.hostname.indexOf(".");
-  if (targetDot <= 0 || candidateDot <= 0) return undefined;
-  const targetSuffix = targetURL.hostname.slice(targetDot);
-  if (
-    targetSuffix !== candidate.hostname.slice(candidateDot) ||
-    !targetSuffix.startsWith(".runtime.")
-  )
+  const [tDot, cDot] = [targetURL.hostname.indexOf("."), c.hostname.indexOf(".")];
+  const tSuffix = tDot > 0 ? targetURL.hostname.slice(tDot) : "";
+  if (cDot <= 0 || !tSuffix.startsWith(".runtime.") || tSuffix !== c.hostname.slice(cDot))
     return undefined;
-  const appLabel = new RegExp(
-    `^${attemptID.replaceAll("-", "")}(?:-app|app-[a-z][a-z0-9-]{0,26})$`,
-  );
-  return appLabel.test(targetURL.hostname.slice(0, targetDot)) &&
-    appLabel.test(candidate.hostname.slice(0, candidateDot))
-    ? candidate.origin
+  const label = new RegExp(`^${attemptID.replaceAll("-", "")}(?:-app|app-[a-z][a-z0-9-]{0,26})$`);
+  return label.test(targetURL.hostname.slice(0, tDot)) && label.test(c.hostname.slice(0, cDot))
+    ? c.origin
     : undefined;
 }
-
-const SCOPED_APP_PATH =
-  /^\/runtime\/([a-f0-9-]{36})\/(app|preview\/app(?:-[a-z][a-z0-9-]{0,26})?)$/;
-const PROTECTED_COOKIE =
-  /^(?:__Host-|__Secure-)?(?:kabiro[._-]|better-auth[._-]|theia-connection-token)/i;
 
 export function appRuntimeHeaders(request: Request, path: string, originScoped = false) {
   const headers = safeRuntimeHeaders(request.headers);
@@ -353,7 +332,7 @@ export function appRuntimeHeaders(request: Request, path: string, originScoped =
     .map((v) => v.trim())
     .filter((v) => {
       const name = v.slice(0, v.indexOf("="));
-      return /^[A-Za-z0-9._~-]+$/.test(name) && !PROTECTED_COOKIE.test(name);
+      return COOKIE_NAME.test(name) && !PROTECTED_COOKIE.test(name);
     });
   if (cookies?.length) headers["cookie"] = cookies.join("; ");
   return headers;
@@ -363,18 +342,18 @@ export function appRuntimeSocketContext(request: Request, path: string, originSc
   const protocol = request.headers.get("sec-websocket-protocol")?.split(",")[0]?.trim();
   return {
     headers: appRuntimeHeaders(request, path, originScoped),
-    ...(protocol && /^[!#$%&'*+.^_`|~A-Za-z0-9-]{1,128}$/.test(protocol) ? { protocol } : {}),
+    ...(protocol && WS_PROTO.test(protocol) ? { protocol } : {}),
   };
 }
 
 export function theiaConnectionToken(headers: Headers) {
-  const token = headers
+  const tok = headers
     .get("cookie")
     ?.split(";")
-    .map((part) => part.trim())
-    .find((part) => part.startsWith("theia-connection-token="))
-    ?.slice("theia-connection-token=".length);
-  return token && token.length <= 256 && /^[A-Za-z0-9._~-]+$/.test(token) ? token : undefined;
+    .map((p) => p.trim())
+    .find((p) => p.startsWith("theia-connection-token="))
+    ?.slice(23);
+  return tok && tok.length <= 256 && COOKIE_NAME.test(tok) ? tok : undefined;
 }
 
 export function scopeAppCookies(response: Response, path: string, originScoped = false) {
@@ -383,12 +362,11 @@ export function scopeAppCookies(response: Response, path: string, originScoped =
   const cookies = headers.getSetCookie().flatMap((v) => v.split(/,(?=\s*[A-Za-z0-9._~-]+=)/));
   headers.delete("set-cookie");
   for (const cookie of cookies) {
-    const [pair, ...attributes] = cookie.split(";").map((v) => v.trim());
+    const [pair, ...attrs] = cookie.split(";").map((v) => v.trim());
     if (!pair) continue;
     const name = pair.slice(0, pair.indexOf("="));
-    if (!/^[A-Za-z0-9._~-]+$/.test(name) || /^__Host-/i.test(name) || PROTECTED_COOKIE.test(name))
-      continue;
-    const safe = attributes.filter(
+    if (!COOKIE_NAME.test(name) || /^__Host-/i.test(name) || PROTECTED_COOKIE.test(name)) continue;
+    const safe = attrs.filter(
       (v) => !/^(?:domain|path|samesite|secure|partitioned)(?:\s*=|$)/i.test(v),
     );
     headers.append(
@@ -403,40 +381,28 @@ export function scopeAppCookies(response: Response, path: string, originScoped =
       ].join("; "),
     );
   }
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
+  return withHeaders(response, headers);
 }
 
 export function scopeTheiaConnectionCookie(response: Response, runtimePath: string) {
-  const token = response.headers
+  const tok = response.headers
     .get("set-cookie")
     ?.match(/(?:^|,\s*)theia-connection-token=([^;]+)/)?.[1];
-  if (!token || !/^[A-Za-z0-9._~-]{1,256}$/.test(token)) return response;
+  if (!tok || !/^[A-Za-z0-9._~-]{1,256}$/.test(tok)) return response;
   const headers = new Headers(response.headers);
   headers.set(
     "set-cookie",
-    `theia-connection-token=${token}; Path=${runtimePath}; HttpOnly; SameSite=None; Secure; Partitioned`,
+    `theia-connection-token=${tok}; Path=${runtimePath}; HttpOnly; SameSite=None; Secure; Partitioned`,
   );
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
+  return withHeaders(response, headers);
 }
 
-export const validateBrowserAppSocketPath = (path: string): void => {
+export const validateBrowserAppSocketPath = (path: string) =>
   validateLocalAppPath(path, "Browser App WebSocket path is invalid");
-};
 
 export function parseBrowserAppSocketProtocol(headers: Headers): string {
   const protocols = headers.get("sec-websocket-protocol")?.split(",") ?? [];
-  if (
-    protocols.length > 16 ||
-    protocols.some((v) => !/^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/.test(v.trim()))
-  )
+  if (protocols.length > 16 || protocols.some((v) => !WS_PROTO.test(v.trim())))
     throw new Error("Browser App WebSocket protocol is invalid");
   return protocols[0]?.trim() ?? "";
 }

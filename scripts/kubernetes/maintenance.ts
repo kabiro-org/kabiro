@@ -1,4 +1,3 @@
-import { kabiroSigningSecret } from "#auth/signing-secret";
 import { createDatabase } from "#db/client";
 import { waitForDatabase } from "#db/wait";
 import {
@@ -6,8 +5,6 @@ import {
   createPersistentSubstrateControl,
   type SubstrateCall,
 } from "#runtime-kubernetes/substrate-control";
-import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
-import { createSubstrateWorkspaces } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { beginInstallationMaintenance } from "../../apps/kabiro/src/platform/installation/maintenance";
 import { requireNativeInstallation } from "../kabiro/native-installation";
 
@@ -47,20 +44,33 @@ try {
           throw new Error("Maintenance cannot dispatch native mutations");
         return native(method, request);
       };
-      const hub = new RuntimeHub(async () => {});
-      const owner = createSubstrateWorkspaces(
-        database,
-        hub,
-        kabiroSigningSecret(),
-        { ...configuration, projectID: target.projectID },
-        readNative,
-        async () => {
-          throw new Error("Maintenance has no native Owner authority");
-        },
-        undefined,
-      );
-      const execution = await owner.forAttempt(target.attemptID, sql);
-      return (await execution?.stoppedWorkRetainedIn(sql, target.stopID)) ?? false;
+      const [row] = await sql<
+        {
+          state: string;
+          readyAt: Date | null;
+          atespace: string | null;
+          actorName: string | null;
+          actorUid: string | null;
+          deletedAt: Date | null;
+          hasCheckpoint: boolean;
+        }[]
+      >`
+        SELECT a.state, a.ready_at AS "readyAt", a.atespace, a.meta->>'actorName' AS "actorName",
+          a.actor_uid AS "actorUid", a.deleted_at AS "deletedAt",
+          (a.meta->'checkpoint') IS NOT NULL AND jsonb_typeof(a.meta->'checkpoint') = 'object' AS "hasCheckpoint"
+        FROM kabiro.runtime_attempt a
+        JOIN kabiro.change c ON c.id = a.change_id AND c.runtime_attempt_id = a.id AND c.session_runtime_attempt_id = a.id
+        WHERE a.id = ${target.attemptID} AND a.state IN ('paused', 'ready')
+          AND c.session_state = 'stopped' AND c.session_stop_pending
+          AND (c.meta->>'sessionStopId')::uuid = ${target.stopID}::uuid`;
+      if (!row || row.deletedAt || !row.atespace || !row.actorName || !row.actorUid) return false;
+      const actor = (await readNative("GetActor", {
+        actor: { atespace: row.atespace, name: row.actorName },
+      }).catch(() => null)) as { status?: { state?: string } } | null;
+      if (!actor?.status?.state) return false;
+      return row.state === "ready"
+        ? row.readyAt !== null && actor.status.state === "ACTOR_STATE_RUNNING"
+        : row.hasCheckpoint && actor.status.state === "ACTOR_STATE_SUSPENDED";
     });
     console.log(
       "The installation is fenced for upgrade. Any retained Coding Stop remains unconfirmed and is not replayed.",

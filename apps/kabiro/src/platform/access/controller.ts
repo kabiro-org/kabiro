@@ -1,4 +1,4 @@
-import { and, eq, ne } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { change, developmentWorkspace, runtimeAttempt, ticket } from "#db/schema";
 import { CommandError } from "../../shared/command-error";
@@ -9,7 +9,6 @@ import {
   requireActiveAccountIn,
   requireSystemManagerIn,
 } from "./authority";
-import { workspaceAuthorityIn } from "./workspace";
 
 type Database = ReturnType<typeof createDatabase>;
 
@@ -40,16 +39,14 @@ export function createAccessController(database: Database) {
       })
       .from(runtimeAttempt)
       .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
-      .where(and(eq(runtimeAttempt.id, attemptID), ne(runtimeAttempt.state, "provisioning")));
+      .where(eq(runtimeAttempt.id, attemptID));
     const row = rows[0];
     if (!row) {
       throw new CommandError("not-found", "Runtime not found");
     }
     if (row.kind === "personal" && row.workspaceID) {
-      const workspaceID = row.workspaceID;
-      await database.client.begin((transaction) =>
-        workspaceAuthorityIn(transaction, workspaceID, userID),
-      );
+      await requireDevelopment(userID, row.projectID);
+      if (row.ownerID !== userID) throw new CommandError("not-found", "Workspace not found");
       return;
     }
     if (channel === "ide") await requireDevelopment(userID, row.projectID);

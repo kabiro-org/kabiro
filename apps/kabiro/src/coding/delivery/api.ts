@@ -1,5 +1,5 @@
-export { latestDeliveryApprovalAt } from "./controller-projection";
 export {
+  reconcileEphemeralJob,
   registerEphemeralForgeRunner,
   teardownEphemeralRunnerResources,
-} from "./verification";
+} from "./ephemeral-job";

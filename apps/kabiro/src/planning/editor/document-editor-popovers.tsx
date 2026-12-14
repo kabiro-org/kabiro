@@ -265,8 +265,7 @@ export function observeFloatingPosition(options: {
     Boolean(x),
   );
   const capture = options.captureScroll ?? false;
-  for (const t of scrollTargets)
-    t.addEventListener("scroll", run, capture ? true : { passive: true });
+  for (const t of scrollTargets) t.addEventListener("scroll", run, { capture, passive: true });
   window.addEventListener("resize", run, { passive: true });
   queueMicrotask(() => {
     if (disposed) return;

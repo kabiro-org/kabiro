@@ -1,35 +1,51 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, Show, untrack } from "solid-js";
-import type { MCPDefinition, MCPLibraryView } from "#domain/skills-and-mcp";
-import { t } from "../../app/i18n/client";
+import { createMemo, createSignal, For, Show, untrack } from "solid-js";
+import {
+  type MCPDefinition,
+  type MCPLibraryView,
+  mcpSaveContent,
+  recommendedMCPs,
+} from "#domain/skills-and-mcp";
+import { formatPlural, t } from "../../app/i18n/client";
 import {
   createChangeEffect,
   createLiveQuery,
   SYSTEM_SCOPE_PROJECT_ID,
 } from "../../app/realtime/reads";
-import { SettingsScopeBarSkeleton } from "../../app/ui/settings-controls";
-import { getMCPLibrary } from "../../platform/server-functions/integrations";
-import { createSettingsAction } from "../../shared/settings-action";
-import { createMCPLibraryCommands } from "./library-commands";
-import { MCPLibraryDetail, type MCPLibraryDetailActions } from "./library-detail";
+import { Icon } from "../../app/ui/icon";
+import {
+  LIBRARY_GALLERY_CLASS,
+  LIBRARY_SCROLL_CLASS,
+  LibraryCoverCard,
+  LibraryGalleryGrid,
+  LibraryHeader,
+  LibraryScopeHeader,
+  libraryScopeOptions,
+  localizedLibraryScope,
+} from "../../app/ui/library-chrome";
+import { getMCPLibrary, saveMCPDefinition } from "../../platform/server-functions/integrations";
+import { createSettingsAction, type SettingsAction } from "../../shared/settings-action";
+import { MCPLibraryDetail } from "./library-detail";
 import { MCPLibraryEditor } from "./library-editor";
 import {
-  MCPLibraryFeedback,
-  MCPLibraryGallery,
-  MCPLibraryHeader,
-  MCPLibraryScopeContext,
-  MCPMonitoringSetupBanner,
-} from "./library-gallery";
-import {
+  cover,
   createMCPNavigation,
+  endpointHost,
   filterMCPEntries,
   initialMCPDetailState,
+  localizedMCPState,
   type MCPDraftState,
   type MCPEntry,
   type MCPMonitoringSetup,
   openMCPDraft,
+  resolvePendingMCPSave,
   syncMCPDetailAfterLoad,
 } from "./library-state";
+
+const RECOMMENDED_DESC_KEYS = {
+  sentry: "settingsOps.mcpRecommendedDescSentry",
+  datadog: "settingsOps.mcpRecommendedDescDatadog",
+} as const;
 
 export function MCPLibrary(props: {
   active?: boolean | undefined;
@@ -43,28 +59,15 @@ export function MCPLibrary(props: {
   const activeScope = createMemo<string | null | undefined>(() =>
     props.active === false ? undefined : (props.projectId ?? null),
   );
-  const nav = createMCPNavigation(() => props.monitoringSetup?.id);
+  const setupId = createMemo(() => props.monitoringSetup?.id);
+  const nav = createMCPNavigation(setupId);
   const [draftState, setDraftState] = createSignal<MCPDraftState>(null);
-  const action = createSettingsAction({ fallbackError: "The MCP action failed. Try again." });
+  const action: SettingsAction = createSettingsAction({
+    fallbackError: "The MCP action failed. Try again.",
+  });
   const [detail, setDetail] = createSignal(initialMCPDetailState());
 
   let lastSyncedView: MCPLibraryView | undefined;
-  function syncLoadedView(result: MCPLibraryView) {
-    const selectedId = untrack(nav.selected);
-    const previousEntry = lastSyncedView?.entries.find((item) => item.id === selectedId);
-    const nextEntry = result.entries.find((item) => item.id === selectedId);
-    lastSyncedView = result;
-    setDetail((prev) => syncMCPDetailAfterLoad(prev, previousEntry, nextEntry));
-    const currentScope = untrack(nav.scope);
-    if (
-      (currentScope === "system" && !result.canManageSystem) ||
-      (currentScope === "project" && !result.canManageProject)
-    ) {
-      nav.setScope("personal");
-    }
-  }
-
-  // SSE reactivity + bounded stale-while-revalidate cache so revisiting MCP paints immediately.
   const libraryQuery = createLiveQuery<MCPLibraryView, string | null>({
     scope: activeScope,
     readSource: (projectId) => {
@@ -76,7 +79,19 @@ export function MCPLibrary(props: {
     fallbackError: "Could not load connections.",
     staleCacheKey: (projectId) => `mcp:library:${projectId ?? "system"}`,
     shouldRefresh: () => !untrack(() => action.busy() || Boolean(action.error())),
-    onSuccess: syncLoadedView,
+    onSuccess: (result) => {
+      const selectedId = untrack(nav.selected);
+      const prevEntry = lastSyncedView?.entries.find((item) => item.id === selectedId);
+      const nextEntry = result.entries.find((item) => item.id === selectedId);
+      lastSyncedView = result;
+      setDetail((prev) => syncMCPDetailAfterLoad(prev, prevEntry, nextEntry));
+      const curScope = untrack(nav.scope);
+      if (
+        (curScope === "system" && !result.canManageSystem) ||
+        (curScope === "project" && !result.canManageProject)
+      )
+        nav.setScope("personal");
+    },
   });
   const view = libraryQuery.data;
   lastSyncedView = untrack(view);
@@ -88,8 +103,8 @@ export function MCPLibrary(props: {
   const setupBlocked = () =>
     Boolean(props.monitoringSetup && (!setupHere() || !view()?.canManageProject));
   const draftForMonitoring = () => {
-    const current = draft();
-    return current?.scope === "project" && current.projectId === props.monitoringSetup?.projectId;
+    const cur = draft();
+    return cur?.scope === "project" && cur.projectId === props.monitoringSetup?.projectId;
   };
   const entry = createMemo(() => view()?.entries.find((item) => item.id === nav.selected()));
   const entries = createMemo(() =>
@@ -101,6 +116,17 @@ export function MCPLibrary(props: {
       monitoringSetup: Boolean(props.monitoringSetup),
     }),
   );
+  const scopeOptions = createMemo(() =>
+    libraryScopeOptions({
+      canManageProject: Boolean(view()?.canManageProject),
+      canManageSystem: Boolean(view()?.canManageSystem),
+      projectName: props.projectName,
+      fallbackProjectLabel: t("common.project"),
+      personalLabel: t("settingsOps.mcpScopePersonalLabel"),
+      personalHint: t("settingsOps.mcpScopePersonalHint"),
+      systemHint: t("settingsOps.mcpScopeSystemHint"),
+    }),
+  );
 
   let editorHeading: HTMLHeadingElement | undefined;
   let detailHeading: HTMLHeadingElement | undefined;
@@ -109,43 +135,60 @@ export function MCPLibrary(props: {
   let setupHeading: HTMLHeadingElement | undefined;
   let scroll = 0;
 
-  const commands = createMCPLibraryCommands({
-    read: () => ({
-      projectId: props.projectId,
-      monitoringSetup: Boolean(props.monitoringSetup),
-      setupBlocked: setupBlocked(),
-      draftForMonitoring: draftForMonitoring(),
-      view: view(),
-      entry: entry(),
-      draftState: draftState(),
-      detailState: detail(),
-    }),
-    navigation: nav,
-    action,
-    reload: () => libraryQuery.reload(),
-    setDraftState,
-    updateDetailState: setDetail,
-    onFocusDetail: () => requestAnimationFrame(() => detailHeading?.focus()),
-  });
+  async function mutate(run: () => Promise<unknown>, notice: string) {
+    return (
+      await action.run(
+        async () => {
+          await run();
+          await libraryQuery.reload();
+        },
+        { notice },
+      )
+    ).ok;
+  }
 
-  function clearFilters() {
+  async function saveDraft(event: SubmitEvent) {
+    event.preventDefault();
+    const curDraft = draftState();
+    if (!curDraft || setupBlocked() || (props.monitoringSetup && !draftForMonitoring())) return;
+    const parsed = mcpSaveContent.safeParse(curDraft.draft.content);
+    if (!parsed.success) {
+      action.setError(parsed.error.issues[0]?.message ?? "Check the MCP definition");
+      return;
+    }
+    const { nextState, submitted } = resolvePendingMCPSave(curDraft, parsed.data);
+    setDraftState(nextState);
+    const saved = await mutate(
+      async () => {
+        await saveMCPDefinition({ data: [submitted.input] });
+        setDraftState(null);
+        nav.setEditor(false);
+        nav.setSelected(submitted.input.libraryId);
+        nav.setScope(curDraft.draft.scope);
+        setDetail((prev) => ({ ...prev, allowed: [] }));
+      },
+      props.monitoringSetup
+        ? "Project connection saved. Connect to continue."
+        : "MCP definition saved. Connect it before enabling.",
+    );
+    if (saved) requestAnimationFrame(() => detailHeading?.focus());
+  }
+
+  const clearFilters = () => {
     nav.setQuery("");
     nav.setOwner("all");
     nav.setWorkType("all");
-  }
+  };
 
-  createChangeEffect(
-    () => props.monitoringSetup?.id,
-    (id) => {
-      action.reset();
-      if (!id) {
-        setDetail(initialMCPDetailState(untrack(() => entry()?.connection?.allowedTools ?? [])));
-        return;
-      }
-      setDetail((prev) => ({ token: "", allowed: prev.allowed }));
-      requestAnimationFrame(() => setupHeading?.focus({ preventScroll: true }));
-    },
-  );
+  createChangeEffect(setupId, (id) => {
+    action.reset();
+    if (!id) {
+      setDetail(initialMCPDetailState(untrack(() => entry()?.connection?.allowedTools ?? [])));
+      return;
+    }
+    setDetail((prev) => ({ token: "", allowed: prev.allowed }));
+    requestAnimationFrame(() => setupHeading?.focus({ preventScroll: true }));
+  });
   createChangeEffect(
     () =>
       [
@@ -155,9 +198,8 @@ export function MCPLibrary(props: {
     ([watching]) => {
       if (!watching) return;
       const onReturn = () => {
-        if (document.visibilityState === "visible" && !action.busy() && !libraryQuery.loading()) {
+        if (document.visibilityState === "visible" && !action.busy() && !libraryQuery.loading())
           void libraryQuery.reload();
-        }
       };
       document.addEventListener("visibilitychange", onReturn);
       window.addEventListener("focus", onReturn);
@@ -201,78 +243,130 @@ export function MCPLibrary(props: {
     requestAnimationFrame(() => editorHeading?.focus());
   }
 
-  const detailActions: MCPLibraryDetailActions = {
-    onHeadingRef: (element) => {
-      detailHeading = element;
-    },
-    onClose: close,
-    onEdit: edit,
-    onSaveCover: commands.saveCover,
-    onTokenInput: (token) => setDetail((prev) => ({ ...prev, token })),
-    onConnect: () => void commands.connect(),
-    onDisconnect: commands.disconnect,
-    onRefreshStatus: commands.refreshStatus,
-    onToggleTool: (toolName, checked) =>
-      setDetail((prev) => ({
-        ...prev,
-        allowed: checked
-          ? [...prev.allowed, toolName]
-          : prev.allowed.filter((name) => name !== toolName),
-      })),
-    onApproveTools: commands.approveTools,
-    onToggleProjectGrant: commands.toggleProjectGrant,
-    onUseForInput: (connectionId) => props.onMonitoringReturn?.(connectionId),
-    onChoose: (targetItem, role, nextState) => void commands.choose(targetItem, role, nextState),
-  };
-
   return (
     <div
       class="skill-library mcp-library @container/skill-library data-[monitoring=true]:block data-[monitoring=true]:overflow-auto data-[monitoring=true]:overscroll-contain data-[monitoring=true]:[scrollbar-color:var(--line-strong)_transparent] data-[monitoring=true]:[scrollbar-width:thin] data-[monitoring=true]:[&_.skill-gallery-scroll]:overflow-visible data-[monitoring=true]:[&_.skill-gallery-detail]:overflow-visible data-[monitoring=true]:[&_.skill-editor-screen]:overflow-visible data-[monitoring=true]:[&_.skill-library-title_h2]:text-lg data-[monitoring=true]:[&_.mcp-recommendations]:mt-5 [&_fieldset:not(.workspace-action-bar):not(.settings-segmented)]:grid [&_fieldset:not(.workspace-action-bar):not(.settings-segmented)]:min-w-0 [&_fieldset:not(.workspace-action-bar):not(.settings-segmented)]:gap-2 [&_fieldset:not(.workspace-action-bar):not(.settings-segmented)]:border-0 [&_fieldset:not(.workspace-action-bar):not(.settings-segmented)]:p-0 [&_legend]:mb-2 [&_legend]:font-medium"
       data-detail={entry() ? "true" : "false"}
       data-monitoring={props.monitoringSetup ? "true" : undefined}
     >
-      <MCPMonitoringSetupBanner
-        setup={props.monitoringSetup}
-        setupHere={setupHere()}
-        hasView={Boolean(view())}
-        canManageProject={Boolean(view()?.canManageProject)}
-        busy={action.busy()}
-        onHeadingRef={(element) => {
-          setupHeading = element;
-        }}
-        onReturn={() => props.onMonitoringReturn?.()}
-      />
-      <MCPLibraryHeader
+      <Show when={props.monitoringSetup}>
+        {(setup) => (
+          <section
+            class="mcp-monitoring-setup mb-4 border-b border-line-subtle pt-0 pb-4 [&>h2]:mt-3 [&>h2]:mb-2 [&>h2]:text-2xl! [&>h2]:font-medium! [&>h2]:[overflow-wrap:anywhere] [&>p]:mb-0 [&>p]:max-w-[65ch] [&>p]:leading-[1.6]"
+            aria-label={t("settingsOps.mcpMonitoringSetupAria")}
+          >
+            <button
+              type="button"
+              class="quiet-button skill-back mb-0 inline-flex items-center gap-2 border-transparent bg-transparent [background-image:none] pl-0 text-river-deep shadow-none [backdrop-filter:none] [&_svg]:size-4! [&_svg]:shrink-0 [&_svg]:rotate-90"
+              disabled={action.busy()}
+              onClick={() => props.onMonitoringReturn?.()}
+            >
+              <Icon name="chevron" />
+              {t("settingsOps.monitoringBackToInputs")}
+            </button>
+            <h2
+              tabindex="-1"
+              ref={(el) => {
+                setupHeading = el;
+              }}
+            >
+              {t("settingsOps.mcpMonitoringSetupTitle", { project: setup().projectName })}
+            </h2>
+            <p>{t("settingsOps.mcpMonitoringSetupDesc")}</p>
+            <Show when={!setupHere()}>
+              <p role="alert">
+                {t("settingsOps.mcpMonitoringSetupWrongProject", { project: setup().projectName })}
+              </p>
+            </Show>
+            <Show when={setupHere() && Boolean(view()) && !view()?.canManageProject}>
+              <p role="alert">{t("settingsOps.mcpMonitoringSetupNoAccess")}</p>
+            </Show>
+          </section>
+        )}
+      </Show>
+      <LibraryHeader
+        title={
+          props.monitoringSetup
+            ? t("settingsOps.mcpHeaderChooseSource")
+            : t("common.mcpConnections")
+        }
+        count={
+          view()
+            ? formatPlural(entries().length, {
+                one: "settingsOps.mcpSourcesCountOne",
+                other: "settingsOps.mcpSourcesCountOther",
+              })
+            : ""
+        }
         hidden={Boolean(entry()) || editor()}
-        monitoringSetup={Boolean(props.monitoringSetup)}
-        navigation={props.navigation}
-        hasView={Boolean(view())}
-        entryCount={entries().length}
-        busy={action.busy()}
-        setupBlocked={setupBlocked()}
-        hasDraft={Boolean(draft())}
+        subtitle={props.monitoringSetup ? undefined : t("settingsOps.mcpHeaderSubtitle")}
+        actionsLabel={t("settingsOps.mcpLibraryActionsAria")}
+        navigation={props.monitoringSetup ? undefined : props.navigation}
+        actions={
+          <button
+            ref={(el) => {
+              addButton = el;
+            }}
+            type="button"
+            class="workspace-action"
+            data-primary="true"
+            disabled={action.busy() || setupBlocked()}
+            onClick={() => edit()}
+          >
+            {draft()
+              ? t("settingsOps.resumeDraft")
+              : props.monitoringSetup
+                ? t("settingsOps.mcpOtherServiceBtn")
+                : t("settingsOps.mcpAddBtn")}
+          </button>
+        }
+        searchLabel={t("settingsOps.mcpSearchAria")}
+        searchPlaceholder={t("settingsOps.mcpSearchPlaceholder")}
         query={nav.query()}
-        owner={nav.owner()}
-        workType={nav.workType()}
+        onQuery={nav.setQuery}
         filtersOpen={nav.filters()}
-        activeFilters={activeFilters()}
-        onAddButtonRef={(element) => {
-          addButton = element;
-        }}
-        onAdd={() => edit()}
-        onQueryInput={nav.setQuery}
-        onOwnerChange={nav.setOwner}
-        onWorkTypeChange={nav.setWorkType}
-        onFiltersOpenChange={nav.setFilters}
-        onClearFilters={clearFilters}
+        onFiltersOpen={nav.setFilters}
+        filterCount={activeFilters()}
+        owner={nav.owner()}
+        onOwner={nav.setOwner}
+        includePersonalOwner={!props.monitoringSetup}
+        workType={nav.workType()}
+        onWorkType={nav.setWorkType}
+        extraFilters={
+          <Show when={nav.query() || activeFilters()}>
+            <button type="button" class="quiet-button" onClick={clearFilters}>
+              {t("common.clearFilters")}
+            </button>
+          </Show>
+        }
       />
-      <MCPLibraryFeedback
-        readError={libraryQuery.error()}
-        error={action.error()}
-        statusText={libraryQuery.loading() ? t("common.loadingConnections") : action.notice()}
-        disabled={libraryQuery.loading() || action.busy()}
-        onRetry={() => void libraryQuery.reload()}
-      />
+      <Show when={libraryQuery.error()}>
+        <div
+          class="skill-library-error mt-3 mb-3 flex flex-wrap items-center gap-3 text-danger"
+          role="alert"
+        >
+          <span>{libraryQuery.error()}</span>
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={libraryQuery.loading() || action.busy()}
+            onClick={() => void libraryQuery.reload()}
+          >
+            {t("common.retryLoading")}
+          </button>
+        </div>
+      </Show>
+      <Show when={action.error()}>
+        <p
+          class="skill-library-error mt-3 mb-3 flex flex-wrap items-center gap-3 text-danger"
+          role="alert"
+        >
+          {action.error()}
+        </p>
+      </Show>
+      <p class="skill-library-status text-ink-muted not-empty:mt-3" role="status">
+        {libraryQuery.loading() ? t("common.loadingConnections") : action.notice()}
+      </p>
       <MCPLibraryEditor
         open={editor()}
         draft={draft()}
@@ -287,8 +381,8 @@ export function MCPLibrary(props: {
           nav.setEditor(false);
           requestAnimationFrame(() => addButton?.focus());
         }}
-        onHeadingRef={(element) => {
-          editorHeading = element;
+        onHeadingRef={(el) => {
+          editorHeading = el;
         }}
         onUpdateContent={(value) =>
           setDraftState((prev) =>
@@ -302,7 +396,7 @@ export function MCPLibrary(props: {
             prev ? { ...prev, draft: { ...prev.draft, scope: nextScope } } : prev,
           )
         }
-        onSubmit={commands.saveDraft}
+        onSubmit={saveDraft}
         onDiscard={() => {
           setDraftState(null);
           nav.setEditor(false);
@@ -313,44 +407,105 @@ export function MCPLibrary(props: {
         class="skill-library-browser flex min-h-0 flex-1 flex-col gap-0 [&[hidden]]:hidden!"
         hidden={editor()}
       >
-        <Show
-          when={
+        <LibraryScopeHeader
+          visible={
             !props.monitoringSetup &&
             !entry() &&
             (Boolean(view()?.canManageProject) || Boolean(view()?.canManageSystem))
           }
-          fallback={
-            <Show when={!props.monitoringSetup && !entry() && !view() && props.canManageHint}>
-              <SettingsScopeBarSkeleton />
-            </Show>
-          }
-        >
-          <MCPLibraryScopeContext
-            scope={nav.scope()}
-            projectName={props.projectName}
-            canManageProject={Boolean(view()?.canManageProject)}
-            canManageSystem={Boolean(view()?.canManageSystem)}
-            onChangeScope={nav.setScope}
-          />
-        </Show>
+          skeleton={!props.monitoringSetup && !entry() && !view() && Boolean(props.canManageHint)}
+          label={t("settingsOps.mcpScopeAria")}
+          options={scopeOptions()}
+          value={nav.scope()}
+          projectName={props.projectName}
+          onChange={nav.setScope}
+        />
         <div class="skill-library-layout flex min-h-0 flex-1 flex-col">
-          <MCPLibraryGallery
+          <div
+            class={LIBRARY_SCROLL_CLASS}
             hidden={Boolean(entry())}
-            monitoringSetup={Boolean(props.monitoringSetup)}
-            hasView={Boolean(view())}
-            entries={entries()}
-            hasActiveSearchOrFilters={Boolean(
-              nav.query() || nav.owner() !== "all" || nav.workType() !== "all",
-            )}
-            setupBlocked={setupBlocked()}
-            hasDraft={Boolean(draft())}
-            onGalleryRef={(element) => {
-              gallery = element;
+            ref={(el) => {
+              gallery = el;
             }}
-            onOpenEntry={open}
-            onClearFilters={clearFilters}
-            onSelectRecommendation={(suggestion) => edit(suggestion)}
-          />
+          >
+            <LibraryGalleryGrid
+              variant="mcp"
+              loaded={Boolean(view())}
+              ariaLabel={t("settingsOps.mcpGalleryAria")}
+              showEmpty={
+                Boolean(view()) && !entries().length && Boolean(nav.query() || activeFilters())
+              }
+              emptyTitle={t("settingsOps.mcpEmptyTitle")}
+              emptyBody={t("settingsOps.mcpEmptyBody")}
+              onClearFilters={clearFilters}
+              after={
+                <section
+                  class="mcp-recommendations has-[>h3]:mt-6 [&>h3+.skill-gallery]:mt-4 [&>p]:mt-2 [&>p]:mb-4 [&>p]:max-w-[65ch] [&>p]:text-ink-muted"
+                  aria-label={t("settingsOps.mcpRecommendationsAria")}
+                >
+                  <Show when={props.monitoringSetup || entries().length}>
+                    <h3>
+                      {props.monitoringSetup
+                        ? t("settingsOps.mcpConnectServiceHeading")
+                        : t("settingsOps.mcpRecommendedHeading")}
+                    </h3>
+                  </Show>
+                  <Show when={props.monitoringSetup}>
+                    <p>{t("settingsOps.mcpMonitoringRecommendationsDesc")}</p>
+                  </Show>
+                  <div class={LIBRARY_GALLERY_CLASS.mcp}>
+                    <For each={recommendedMCPs}>
+                      {(suggestion) => (
+                        <LibraryCoverCard
+                          variant="mcp"
+                          src={cover(suggestion.provider)}
+                          title={suggestion.name}
+                          subtitle={endpointHost(suggestion.endpoint)}
+                          description={
+                            suggestion.provider in RECOMMENDED_DESC_KEYS
+                              ? t(
+                                  RECOMMENDED_DESC_KEYS[
+                                    suggestion.provider as keyof typeof RECOMMENDED_DESC_KEYS
+                                  ],
+                                )
+                              : suggestion.description
+                          }
+                          disabled={Boolean(draft()) || setupBlocked()}
+                          onClick={() => edit(suggestion)}
+                        />
+                      )}
+                    </For>
+                  </div>
+                </section>
+              }
+            >
+              <For each={entries()} keyed={(item) => item.id}>
+                {(item) => (
+                  <LibraryCoverCard
+                    variant="mcp"
+                    id={`mcp-open-${item().id}`}
+                    src={cover(item().current.content.provider, item().cover)}
+                    title={item().current.content.name}
+                    subtitle={endpointHost(item().current.content.endpoint)}
+                    description={item().current.content.description}
+                    onClick={() => open(item())}
+                    footer={
+                      <div class="mcp-card-meta mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-muted">
+                        <span
+                          class="mcp-connection-state flex items-center gap-1 data-[state=ready]:text-river-deep [&_svg]:size-[14px]! [&_svg]:shrink-0"
+                          data-state={item().connection?.state ?? "disconnected"}
+                        >
+                          <Icon name="link" />
+                          {localizedMCPState(item().connection?.state)}
+                        </span>
+                        <span>{localizedLibraryScope(item().scope, "personal")}</span>
+                      </div>
+                    }
+                  />
+                )}
+              </For>
+            </LibraryGalleryGrid>
+          </div>
           <Show when={entry()}>
             {(item) => (
               <MCPLibraryDetail
@@ -364,7 +519,14 @@ export function MCPLibrary(props: {
                 setupBlocked={setupBlocked()}
                 hasDraft={Boolean(draft())}
                 detail={detail()}
-                actions={detailActions}
+                setDetail={setDetail}
+                mutate={mutate}
+                onHeadingRef={(el) => {
+                  detailHeading = el;
+                }}
+                onClose={close}
+                onEdit={edit}
+                onUseForInput={(id) => props.onMonitoringReturn?.(id)}
               />
             )}
           </Show>

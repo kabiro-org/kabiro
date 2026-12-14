@@ -1,4 +1,4 @@
-import { and, eq, sql as expression, gt, inArray, isNotNull, isNull, notExists } from "drizzle-orm";
+import { and, eq, sql as expression, gt, inArray, isNull, notExists } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { drizzleTransaction } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
@@ -8,7 +8,6 @@ import { nativeLifecycleWindowMS } from "#domain/runtime";
 import { personalGitStatus } from "#domain/workspace";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { CommandError } from "../../shared/command-error";
-import { assertActiveBuildTurnIn } from "../turn-authority/api";
 import {
   type AgentActivity,
   type AgentAdmission,
@@ -30,7 +29,6 @@ import { bounded, readableError } from "./native-errors";
 import {
   createOpenCodeClient,
   ensureOpenCodeMessageBoundary,
-  installedOpenCodeSkillIDs,
   promptRecordedOpenCodeInput,
   readOpenCodeWorkspace,
 } from "./opencode-adapter";
@@ -39,11 +37,8 @@ import {
   type AgentIntent,
   assertOpenCodeSessionMatches,
   type CurrentChange,
-  connectTurnBrowserAndSources,
-  type OpenCodeClient,
-  type OpenCodeLocation,
+  prepareOpenCodeTurnSession,
   startExecutionRenewal,
-  syncOpenCodeTurnGuidance,
 } from "./turn-lifecycle";
 import type { AgentTurnRecord } from "./turn-record";
 
@@ -138,52 +133,17 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     return null;
   }
 
-  async function installNativeSkills(
-    attemptID: string,
-    turnID: string,
-    ownerToken: string,
-    client: OpenCodeClient,
-    location: OpenCodeLocation,
-    intent: AgentIntent,
-    skillRevisionIDs: readonly string[],
-  ) {
+  async function installNativeSkills(attemptID: string, intent: AgentIntent) {
     const manifest = intent.skillManifest;
-    if (manifest.files.length > 0) {
-      await hub.parentOperation(
-        attemptID,
-        {
-          operationId: `${attemptID}-skills-${manifest.digest}`,
-          action: "skills-install",
-          data: JSON.stringify(manifest),
-        },
-        async (send) => {
-          if (!(await turns.validateExecution(turnID, ownerToken, async () => send()))) {
-            throw new CommandError("conflict", "Build authority changed before skill installation");
-          }
-        },
-      );
-    }
-    const expected = JSON.stringify(skillRevisionIDs.map((id) => `kabiro-${id}`).sort());
-    for (let probe = 0; probe < 40; probe++) {
-      if (
-        JSON.stringify(installedOpenCodeSkillIDs((await client.skill.list({ location })).data)) ===
-        expected
-      ) {
-        return;
-      }
-      await Bun.sleep(250);
-    }
-    throw new Error("Native skills do not match the exact admitted packages");
+    if (manifest.files.length === 0) return;
+    await hub.parentOperation(attemptID, {
+      operationId: `${attemptID}-skills-${manifest.digest}`,
+      action: "skills-install",
+      data: JSON.stringify(manifest),
+    });
   }
 
-  async function prepareReviewApps(
-    attemptID: string,
-    turnID: string,
-    ownerToken: string,
-    intent: AgentIntent,
-    current: CurrentChange,
-    candidate: string,
-  ) {
+  async function prepareReviewApps(attemptID: string, current: CurrentChange, candidate: string) {
     const apps = current.declaredApps;
     const advertised = hub.appChannels(attemptID);
     if (apps.length !== advertised.length || apps.some((app) => !advertised.includes(app))) {
@@ -194,53 +154,23 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     if (!processAction) {
       throw new CommandError("unavailable", "Review App preparation is not configured");
     }
-    const beforeSend = async (send: () => void) => {
-      const ok = await turns.validateExecution(turnID, ownerToken, async (sql) => {
-        activity.signal.throwIfAborted();
-        if (apps.some((app) => !hub.hasAppChannel(attemptID, app))) {
-          throw new CommandError("unavailable", "Review declared Apps are not connected");
-        }
-        await assertActiveBuildTurnIn(sql, {
-          turnID,
-          attemptID,
-          sessionID: intent.sessionID,
-          ownerToken,
-          sessionStates: ["starting"],
-          lock: "share",
-          errorMessage: "Review Runtime Attempt changed before App preparation",
-        });
-        send();
-      });
-      if (!ok)
-        throw new CommandError("conflict", "Review authority changed before App preparation");
-    };
-    const confirmCheckout = async () => {
-      const status = await hub.parentOperation(
-        attemptID,
-        {
-          operationId: crypto.randomUUID(),
-          action: "workspace-git",
-          data: JSON.stringify({ action: "status", branch: current.branchName }),
-        },
-        beforeSend,
-      );
-      const checkout = personalGitStatus.parse(JSON.parse(status.data ?? "null"));
-      if (
-        checkout.head !== candidate ||
-        checkout.branch !== current.branchName ||
-        checkout.files.length
-      ) {
-        throw new CommandError("conflict", "Review App needs the clean submitted candidate");
-      }
-    };
-    await confirmCheckout();
+    const status = await hub.parentOperation(attemptID, {
+      operationId: crypto.randomUUID(),
+      action: "workspace-git",
+      data: JSON.stringify({ action: "status", branch: current.branchName }),
+    });
+    const checkout = personalGitStatus.parse(JSON.parse(status.data ?? "null"));
+    if (
+      checkout.head !== candidate ||
+      checkout.branch !== current.branchName ||
+      checkout.files.length
+    ) {
+      throw new CommandError("conflict", "Review App needs the clean submitted candidate");
+    }
     const signal = AbortSignal.any([activity.signal, AbortSignal.timeout(nativeLifecycleWindowMS)]);
     await Promise.all(
-      apps.map((app) =>
-        processAction(attemptID, app, "restart", { beforeSend, waitForReady: true, signal }),
-      ),
+      apps.map((app) => processAction(attemptID, app, "restart", { waitForReady: true, signal })),
     );
-    await confirmCheckout();
   }
 
   function prepareTurnSession(
@@ -255,8 +185,10 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     return database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
       const [active] = await db
-        .select({ id: agentTurn.id })
-        .from(agentTurn)
+        .update(agentTurn)
+        .set({
+          codingRuntimeAttemptId: expression`CASE WHEN ${agentTurn.codingPromptId} IS NOT NULL AND ${agentTurn.codingRuntimeAttemptId} IS NULL THEN ${attemptID}::uuid ELSE ${agentTurn.codingRuntimeAttemptId} END`,
+        })
         .where(
           and(
             eq(agentTurn.id, turnID),
@@ -265,18 +197,8 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
             gt(agentTurn.ownerExpiresAt, expression`clock_timestamp()`),
           ),
         )
-        .for("update");
+        .returning({ id: agentTurn.id });
       if (!active) return false;
-      await db
-        .update(agentTurn)
-        .set({ codingRuntimeAttemptId: attemptID })
-        .where(
-          and(
-            eq(agentTurn.id, turnID),
-            isNotNull(agentTurn.codingPromptId),
-            isNull(agentTurn.codingRuntimeAttemptId),
-          ),
-        );
       const implSessionID = isReview ? null : intent.sessionID;
       await db
         .update(changeTable)
@@ -313,14 +235,11 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     if (activity.isClosed() || !owned?.ownerToken || !("changeId" in owned.command)) return;
     const changeID = owned.command.changeId;
     const summary = bounded(readableError(cause), 2_000);
-    const lastError = flags.dispatched
-      ? `Execution outcome uncertain. Stop or resolve this turn before new Build work. ${summary}`
-      : summary;
     const markFailedIn = (sql: Parameters<typeof markSessionFailedIn>[0]) =>
       markSessionFailedIn(
         sql,
         changeID,
-        lastError,
+        summary,
         and(
           eq(changeTable.id, changeID),
           eq(changeTable.sessionActiveTurnId, turnID),
@@ -329,7 +248,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         true,
       );
     let changed = flags.dispatched
-      ? await turns.settle(turnID, owned.ownerToken, "uncertain", summary, undefined, markFailedIn)
+      ? await turns.settle(turnID, owned.ownerToken, "failed", summary, undefined, markFailedIn)
       : (await turns.failPending(turnID, owned.ownerToken, summary, markFailedIn)) ||
         (await turns.settle(turnID, owned.ownerToken, "failed", summary, undefined, markFailedIn));
     if (!changed && flags.startupRejected) {
@@ -453,6 +372,8 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
       turnID,
       attemptID,
       activity.isClosed,
+      hub,
+      activity.signal,
     );
     const client = createOpenCodeClient(
       createChangeAgentTransport(database, hub, readyChange.runtimeAttemptID, turnID, ownerToken),
@@ -462,29 +383,14 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     );
     const { location } = await readOpenCodeWorkspace(client);
     if (!reviewAuthority) {
-      await installNativeSkills(
-        attemptID,
-        turnID,
-        ownerToken,
-        client,
-        location,
-        intent,
-        skillRevisionIds,
-      );
+      await installNativeSkills(attemptID, intent);
     }
     if (!(await turns.beginDispatch(turnID, ownerToken))) {
       throw new CommandError("conflict", "Build authority changed before dispatch");
     }
     flags.dispatched = true;
     if (reviewAuthority) {
-      await prepareReviewApps(
-        attemptID,
-        turnID,
-        ownerToken,
-        intent,
-        current,
-        reviewAuthority.commitSha,
-      );
+      await prepareReviewApps(attemptID, current, reviewAuthority.commitSha);
     }
     const session = intent.bootstrap
       ? await client.session.create({
@@ -493,7 +399,10 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
           location,
           model: { providerID: "kabiro", id: modelId },
           permissions: reviewAuthority
-            ? candidateReviewPermissions
+            ? [
+                ...candidateReviewPermissions,
+                { action: "question", resource: "*", effect: "deny" as const },
+              ]
             : [
                 { action: "*", resource: "*", effect: "allow" },
                 { action: "skill", resource: "*", effect: "deny" as const },
@@ -502,6 +411,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
                   resource: `kabiro-${id}`,
                   effect: "allow" as const,
                 })),
+                { action: "question", resource: "*", effect: "deny" as const },
               ],
         })
       : await client.session.get({ sessionID: intent.sessionID });
@@ -510,23 +420,22 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
       { sessionID: intent.sessionID, directory: location.directory, modelID: modelId },
       "The retained OpenCode session does not match its recorded configuration",
     );
-    await confirmNativeSession(database, changeID, turnID, attemptID, intent.sessionID);
-    // CRITICAL INVARIANT: revalidate turn execution authority before usageJournal.prepare & prompt submission.
-    if (!(await turns.validateExecution(turnID, ownerToken))) {
-      throw new CommandError("conflict", "Build authority changed before prompt submission");
-    }
-    await Promise.all([
-      ensureOpenCodeMessageBoundary(client, intent.sessionID),
-      usageJournal.prepare(turnID, client, intent.sessionID),
-      syncOpenCodeTurnGuidance(client, intent, Boolean(reviewAuthority)),
-      connectTurnBrowserAndSources({
-        browser,
-        client,
-        turnID,
-        ownerToken,
-        isReview: Boolean(reviewAuthority),
-      }),
-    ]);
+    await prepareOpenCodeTurnSession({
+      client,
+      intent,
+      browser,
+      turnID,
+      ownerToken,
+      isReview: Boolean(reviewAuthority),
+      confirmSession: () =>
+        confirmNativeSession(database, changeID, turnID, attemptID, intent.sessionID),
+      afterConfirm: async () => {
+        await Promise.all([
+          ensureOpenCodeMessageBoundary(client, intent.sessionID, session),
+          usageJournal.prepare(turnID, client, intent.sessionID),
+        ]);
+      },
+    });
     flags.promptSubmitted = true;
     const inbox = await promptRecordedOpenCodeInput(client, intent, true);
     if (inbox.id !== intent.promptID) throw new Error("OpenCode returned another prompt identity");
@@ -568,7 +477,10 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     });
     if (!running)
       throw new CommandError("conflict", "Build authority changed after prompt acceptance");
-    await monitor(changeID, userID, owned.id, ownerToken);
+    await monitor(changeID, userID, owned.id, ownerToken, {
+      promptID: intent.promptID,
+      sessionID: intent.sessionID,
+    });
   }
 
   async function execute(turnID: string) {

@@ -10,7 +10,6 @@ const PENDING_VERIFICATION_STATES = new Set(["pending", "runner-starting"]);
 const ACTIVE_VERIFICATION_STATES = new Set(["pending", "runner-starting", "running"]);
 const TERMINAL_CHANGE_STATES = new Set(["delivered", "delivering", "cancelled", "cancelling"]);
 const ACTIVE_CHANGE_STATES = new Set(["starting", "working", "verifying"]);
-const STARTING_RUNTIME_STATES = new Set(["pending", "starting", "provisioning", "booting"]);
 const RETRY_REVIEW_STATES = new Set(["incomplete", "failed", "stopped"]);
 
 export const isActiveTurnState = (state: string | undefined): boolean =>
@@ -74,64 +73,6 @@ export const technicalDesignStale = (
   latestRevisionID: string | undefined,
 ): boolean => Boolean(technical && technical.requirementRevisionId !== latestRevisionID);
 
-export type TicketTechnicalBadgeState =
-  | { kind: "hidden" }
-  | { kind: "editing"; labelKey: "tickets.badgeEditingDesign" }
-  | { kind: "planning-required"; labelKey: "tickets.badgeDesignPending" }
-  | { kind: "stale"; labelKey: "tickets.badgeDesignStale" }
-  | { kind: "review-required"; labelKey: "tickets.badgeDevReviewRequired" };
-
-export type TicketSaveFeedbackState =
-  | { kind: "proposal-private" }
-  | { kind: "standard"; state: "saving" | "error" | "dirty" | "saved" | "idle" };
-
-export type TicketProgressBannerState =
-  | { kind: "hidden" }
-  | {
-      kind: "technical-dirty" | "proposal-review" | "incomplete" | "progress";
-      message: string;
-      hasActionReasonId: boolean;
-    };
-
-export type TicketSaveErrorState =
-  | { kind: "hidden" }
-  | { kind: "conflict"; message: string; saving: boolean }
-  | { kind: "retryable"; message: string; saving: boolean }
-  | { kind: "error"; message: string };
-
-export function resolveHeaderPlanningBadges(options: {
-  technicalBadge: TicketTechnicalBadgeState;
-  hasChange: boolean;
-  hasProposal: boolean;
-  technicalPlanningPending: boolean;
-  planningBusy: boolean;
-  canInterview: boolean;
-  clarificationAction: { label: string; status: boolean; working?: boolean | undefined };
-}) {
-  const clarificationWorking =
-    options.clarificationAction.working ??
-    (options.clarificationAction.label === "Clarification in progress" ||
-      options.clarificationAction.label === t("tickets.actionClarificationInProgress"));
-  const technicalPlanningActive = Boolean(
-    !options.hasChange &&
-      !options.hasProposal &&
-      options.technicalPlanningPending &&
-      (options.planningBusy || (options.clarificationAction.status && clarificationWorking)),
-  );
-  return {
-    technicalBadge:
-      options.technicalBadge.kind === "hidden"
-        ? undefined
-        : options.technicalBadge.kind === "planning-required" && technicalPlanningActive
-          ? { labelKey: "tickets.badgeTechPlanningInProgress" as const, live: true }
-          : { labelKey: options.technicalBadge.labelKey, live: false },
-    clarificationStatus:
-      options.canInterview && options.clarificationAction.status && !technicalPlanningActive
-        ? options.clarificationAction.label
-        : undefined,
-  };
-}
-
 type DocumentFields = {
   id: string;
   ordinal: number;
@@ -175,107 +116,6 @@ export function documentChangedSinceImplementation(
   );
 }
 
-export function resolveTicketTechnicalBadge(options: {
-  workspace: TicketWorkspaceProps;
-  hasProposal: boolean;
-  technical: TechnicalDesignRevision | undefined;
-  technicalDirty: boolean;
-}): TicketTechnicalBadgeState {
-  const { workspace, hasProposal, technical, technicalDirty } = options;
-  if (
-    workspace.change ||
-    hasProposal ||
-    workspace.current.ticket.state !== "ready" ||
-    !workspace.latestRevision
-  )
-    return { kind: "hidden" };
-  if (technicalDirty) return { kind: "editing", labelKey: "tickets.badgeEditingDesign" };
-  if (workspace.current.technicalPlanningPending)
-    return { kind: "planning-required", labelKey: "tickets.badgeDesignPending" };
-  if (technicalDesignStale(technical, workspace.latestRevision.id))
-    return { kind: "stale", labelKey: "tickets.badgeDesignStale" };
-  if (workspace.current.technicalDesignPresent && !workspace.canDevelop)
-    return { kind: "review-required", labelKey: "tickets.badgeDevReviewRequired" };
-  return { kind: "hidden" };
-}
-
-export function resolveTicketSaveFeedback(o: {
-  hasProposal: boolean;
-  editing: boolean;
-  hasChanges: boolean;
-  saving: boolean;
-  editorError: string | undefined;
-  savedDocument: boolean;
-}): TicketSaveFeedbackState {
-  if (o.saving) return { kind: "standard", state: "saving" };
-  if (o.editorError) return { kind: "standard", state: "error" };
-  if (o.editing && o.hasChanges)
-    return o.hasProposal ? { kind: "proposal-private" } : { kind: "standard", state: "dirty" };
-  return { kind: "standard", state: o.savedDocument ? "saved" : "idle" };
-}
-
-export function resolveTicketProgressBanner(options: {
-  workspace: TicketWorkspaceProps;
-  hasProposal: boolean;
-  technicalDirty: boolean;
-  requirementsIncomplete: boolean;
-  incompleteReason: string;
-}): TicketProgressBannerState {
-  const { workspace } = options;
-  const ticket = workspace.current.ticket;
-  if (workspace.computeWait || ticket.trashedAt || ticket.convertedToEpicId)
-    return { kind: "hidden" };
-  if (options.technicalDirty)
-    return {
-      kind: "technical-dirty",
-      hasActionReasonId: true,
-      message: t("tickets.bannerTechnicalDirty"),
-    };
-  if (options.hasProposal && !workspace.planningBusy)
-    return {
-      kind: "proposal-review",
-      hasActionReasonId: options.requirementsIncomplete,
-      message: t("tickets.bannerProposalReview"),
-    };
-  if (options.requirementsIncomplete && !workspace.planningBusy && !workspace.awaitingAnswer)
-    return { kind: "incomplete", hasActionReasonId: true, message: options.incompleteReason };
-  if (workspace.change) return { kind: "hidden" };
-  if (workspace.awaitingAnswer)
-    return {
-      kind: "progress",
-      hasActionReasonId: options.requirementsIncomplete,
-      message: t("tickets.progressInterviewWaiting"),
-    };
-  if (workspace.planningBusy)
-    return {
-      kind: "progress",
-      hasActionReasonId: true,
-      message: t("tickets.actionReasonPlanningBusy"),
-    };
-  if (workspace.current.technicalPlanningPending)
-    return {
-      kind: "progress",
-      hasActionReasonId: options.requirementsIncomplete,
-      message: t("tickets.bannerTechPlanningUnfinished"),
-    };
-  return { kind: "hidden" };
-}
-
-export function resolveTicketSaveError(o: {
-  editorError: string | undefined;
-  conflict: boolean;
-  saving: boolean;
-  hasChanges: boolean;
-  hasProposal: boolean;
-  title: string;
-}): TicketSaveErrorState {
-  if (!o.editorError) return { kind: "hidden" };
-  if (o.conflict) return { kind: "conflict", message: o.editorError, saving: o.saving };
-  if (o.hasChanges && !o.hasProposal && o.title.trim())
-    return { kind: "retryable", message: o.editorError, saving: o.saving };
-  return { kind: "error", message: o.editorError };
-}
-
 type BuildPhaseId = "workspace" | "code" | "checks" | "review";
 type BuildPhaseState = "done" | "active" | "upcoming";
 
@@ -305,6 +145,35 @@ export type TicketRecoveryAction = {
   secondaryRun?: (() => void) | undefined;
 };
 
+/** Flat derived status view for the Ticket header, replacing 6 micro-discriminated unions. */
+export type TicketStatusView = {
+  readonly saveFeedback: "proposal-private" | "saving" | "error" | "dirty" | "saved" | "idle";
+  readonly technicalBadge?: { readonly labelKey: TranslationKey; readonly live: boolean };
+  readonly clarificationStatus?: string;
+  readonly banner?: {
+    readonly message: string;
+    readonly actionable: boolean;
+    readonly hasActionReasonId: boolean;
+  };
+  readonly buildStatus?: BuildStatusView;
+  readonly recovery?: TicketRecoveryAction;
+};
+
+export function resolveTicketSaveError(o: {
+  editorError: string | undefined;
+  conflict: boolean;
+  saving: boolean;
+  hasChanges: boolean;
+  hasProposal: boolean;
+  title: string;
+}): { kind: "conflict" | "retryable" | "error"; message: string; saving: boolean } | undefined {
+  if (!o.editorError) return undefined;
+  if (o.conflict) return { kind: "conflict", message: o.editorError, saving: o.saving };
+  if (o.hasChanges && !o.hasProposal && o.title.trim())
+    return { kind: "retryable", message: o.editorError, saving: o.saving };
+  return { kind: "error", message: o.editorError, saving: false };
+}
+
 const BUILD_PHASES: ReadonlyArray<{ id: BuildPhaseId; labelKey: TranslationKey }> = [
   { id: "workspace", labelKey: "tickets.buildPhaseWorkspace" },
   { id: "code", labelKey: "common.code" },
@@ -312,19 +181,24 @@ const BUILD_PHASES: ReadonlyArray<{ id: BuildPhaseId; labelKey: TranslationKey }
   { id: "review", labelKey: "common.review" },
 ];
 
-const buildPhaseOf = (
-  change: TicketWorkspaceProps["change"],
-  busy: boolean,
-  computeWait: string | null | undefined,
-  f: { correction: boolean; checks: boolean; review: boolean },
-): BuildPhaseId => {
+function resolveActiveBuildPhase(params: {
+  change: TicketWorkspaceProps["change"];
+  implementationBusy: boolean;
+  computeWait?: string | null | undefined;
+  correctionActive: boolean;
+  checksActive: boolean;
+  reviewActive: boolean;
+}): BuildPhaseId {
+  const { change, implementationBusy, computeWait, correctionActive, checksActive, reviewActive } =
+    params;
   if (
-    f.correction ||
+    correctionActive ||
     (change?.buildTurnPurpose === "review" && isActiveTurnState(change.buildTurnState))
   )
     return "code";
-  if (f.review && !busy) return "review";
-  if (f.checks && (!busy || change?.implementationState === "committed")) return "checks";
+  if (reviewActive && !implementationBusy) return "review";
+  if (checksActive && (!implementationBusy || change?.implementationState === "committed"))
+    return "checks";
   const coding =
     change?.implementationState === "working" ||
     change?.buildTurnState === "running" ||
@@ -333,32 +207,34 @@ const buildPhaseOf = (
     Boolean(computeWait) ||
     !change ||
     change.state === "starting" ||
-    STARTING_RUNTIME_STATES.has(change.runtimeState ?? "") ||
+    change.runtimeState === "starting" ||
     (change.implementationState === "starting" && change.buildTurnState !== "running");
   return starting && !coding ? "workspace" : "code";
-};
+}
 
-function buildActivityKeyOf(
-  phase: BuildPhaseId,
-  change: TicketWorkspaceProps["change"],
-  delivery: TicketWorkspaceProps["delivery"],
-  verificationState: string | undefined,
-  computeWait: string | null | undefined,
-  correctionActive: boolean,
-): TranslationKey {
+function resolveBuildActivityKey(params: {
+  activePhase: BuildPhaseId;
+  change: TicketWorkspaceProps["change"];
+  delivery: TicketWorkspaceProps["delivery"];
+  computeWait?: string | null | undefined;
+  correctionActive: boolean;
+  verificationState: string | undefined;
+}): TranslationKey {
+  const { activePhase, change, delivery, computeWait, correctionActive, verificationState } =
+    params;
   if (computeWait) return "tickets.buildActivityComputeWait";
   if (correctionActive) return "tickets.buildActivityFixingChecks";
-  if (phase === "workspace")
-    return change?.runtimeState === "starting" || change?.runtimeState === "provisioning"
+  if (activePhase === "workspace")
+    return change?.runtimeState === "starting"
       ? "tickets.buildActivityStartingWorkspace"
       : "tickets.buildActivityPreparingWorkspace";
-  if (phase === "code") {
+  if (activePhase === "code") {
     if (change?.buildTurnPurpose === "review") return "tickets.buildActivityAddressingReview";
-    return change?.buildTurnState === "pending" || change?.buildTurnState === "dispatching"
-      ? "tickets.buildActivityDispatchingAgent"
-      : "tickets.buildActivityWritingCode";
+    if (change?.buildTurnState === "pending" || change?.buildTurnState === "dispatching")
+      return "tickets.buildActivityDispatchingAgent";
+    return "tickets.buildActivityWritingCode";
   }
-  if (phase === "checks") {
+  if (activePhase === "checks") {
     if (delivery?.verificationComputeWait) return "tickets.buildActivityChecksCapacity";
     return PENDING_VERIFICATION_STATES.has(verificationState ?? "")
       ? "tickets.buildActivityPreparingChecks"
@@ -406,11 +282,23 @@ export function resolveBuildStatus(options: {
   )
     return undefined;
 
-  const activePhase = buildPhaseOf(change, implementationBusy, computeWait, {
-    correction: correctionActive,
-    checks: checksActive,
-    review: reviewActive,
+  const activePhase = resolveActiveBuildPhase({
+    change,
+    implementationBusy,
+    computeWait,
+    correctionActive,
+    checksActive,
+    reviewActive,
   });
+  const activityKey = resolveBuildActivityKey({
+    activePhase,
+    change,
+    delivery,
+    computeWait,
+    correctionActive,
+    verificationState,
+  });
+
   const activeIndex = BUILD_PHASES.findIndex((p) => p.id === activePhase);
   return {
     phases: BUILD_PHASES.map((phase, i) => ({
@@ -418,136 +306,38 @@ export function resolveBuildStatus(options: {
       state: i < activeIndex ? "done" : i === activeIndex ? "active" : "upcoming",
     })),
     activePhase,
-    activityKey: buildActivityKeyOf(
-      activePhase,
-      change,
-      delivery,
-      verificationState,
-      computeWait,
-      correctionActive,
-    ),
+    activityKey,
     buildActivity: options.buildActivity?.trim() || undefined,
     todos: options.buildTodos?.length ? options.buildTodos : undefined,
     verificationSummary: delivery?.verificationSummary?.trim() || undefined,
   };
 }
 
-function resolveStalledChangeRecovery(
+function resolveRetryPromotionAction(
   workspace: TicketWorkspaceProps,
   change: NonNullable<TicketWorkspaceProps["change"]>,
   delivery: TicketWorkspaceProps["delivery"],
-  canDeliver: boolean,
 ): TicketRecoveryAction | undefined {
-  if (TERMINAL_CHANGE_STATES.has(change.state) || isActiveTurnState(delivery?.correctionState))
-    return undefined;
-  const ideAction =
-    workspace.canDevelop && workspace.onOpenIDE
-      ? { actionLabel: t("tickets.actionOpenIDE"), run: () => workspace.onOpenIDE() }
-      : {};
-  const codingStopped =
-    change.buildTurnState === "stopped" || change.implementationState === "stopped";
   if (
-    codingStopped ||
-    change.state === "failed" ||
-    change.buildTurnState === "failed" ||
-    change.buildTurnState === "uncertain" ||
-    change.implementationState === "failed"
-  ) {
-    return {
-      kind: "coding-failed",
-      message: change.failure
-        ? plainFailureMessage(change.failure)
-        : codingStopped
-          ? t("tickets.recoveryBuildStopped")
-          : t("tickets.recoveryBuildFailed"),
-      ...ideAction,
-    };
-  }
-  if (delivery?.verificationState === "failed") {
-    const ciLogsUrl = forgejoSsoURL(delivery.actionRunUrl);
-    return {
-      kind: "checks-failed",
-      message: delivery.verificationSummary
-        ? plainFailureMessage(delivery.verificationSummary)
-        : t("tickets.recoveryChecksFailed"),
-      ...(ciLogsUrl
-        ? {
-            actionLabel: t("common.viewCiLogs"),
-            href: ciLogsUrl,
-            ...(workspace.canDevelop && workspace.onOpenIDE
-              ? {
-                  secondaryLabel: t("tickets.actionOpenIDE"),
-                  secondaryRun: () => workspace.onOpenIDE(),
-                }
-              : {}),
-          }
-        : ideAction),
-    };
-  }
-  if (!canDeliver && delivery?.reviewState === "changes-requested") {
-    return {
-      kind: "changes-requested",
-      message: delivery.reviewSummary
-        ? plainFailureMessage(delivery.reviewSummary)
-        : t("tickets.recoveryReviewChangesRequested"),
-      ...ideAction,
-    };
-  }
-  return undefined;
+    !workspace.canDevelop ||
+    !workspace.onRetryPromotion ||
+    change.state !== "delivering" ||
+    delivery?.mergeState !== "succeeded" ||
+    delivery.promotionState !== "failed" ||
+    !delivery.promotionId
+  )
+    return undefined;
+  return {
+    kind: "retry-promotion",
+    message: delivery.promotionFailure
+      ? plainFailureMessage(delivery.promotionFailure)
+      : t("tickets.checksMainPreviewNeedsAttention"),
+    actionLabel: t("tickets.actionRetryMainPreview"),
+    run: () => workspace.onRetryPromotion?.(change.id),
+  };
 }
 
-function resolveChecksEdgeCaseAlert(
-  workspace: TicketWorkspaceProps,
-  change: NonNullable<TicketWorkspaceProps["change"]>,
-  delivery: TicketWorkspaceProps["delivery"],
-  implementationBusy: boolean,
-): TicketRecoveryAction | undefined {
-  if (!delivery) return undefined;
-  if (delivery.checksStopId)
-    return { kind: "checks-alert", message: t("tickets.checksDetailPaused") };
-  if (delivery.promotionFailure)
-    return { kind: "checks-alert", message: plainFailureMessage(delivery.promotionFailure) };
-  if (delivery.cleanupError) {
-    return {
-      kind: "checks-alert",
-      message:
-        (delivery.promotionState === "succeeded"
-          ? deliveryCleanupProgress(delivery.cleanupError)
-          : undefined) ?? t("tickets.checksMainPreviewNotReady"),
-    };
-  }
-  const unsubmitted =
-    change.state === "active" &&
-    !delivery.reviewCurrent &&
-    Boolean(delivery.verificationState) &&
-    ((change.implementationState !== undefined && change.implementationState !== "committed") ||
-      ["failed", "stopped", "uncertain"].includes(change.buildTurnState ?? ""));
-  if (unsubmitted || !PENDING_VERIFICATION_STATES.has(delivery.verificationState ?? ""))
-    return undefined;
-  if (delivery.verificationPreparationFailure) {
-    return {
-      kind: "checks-alert",
-      message: t("tickets.checksLastPrepIssue", { issue: delivery.verificationPreparationFailure }),
-    };
-  }
-  const inactive =
-    change.state !== "active" ||
-    workspace.current.ticket.state === "cancelled" ||
-    Boolean(workspace.current.ticket.trashedAt);
-  if (
-    delivery.verificationComputeWait &&
-    !implementationBusy &&
-    !inactive &&
-    !delivery.checksRetryAttemptId &&
-    !delivery.reviewState &&
-    !isActiveTurnState(delivery.correctionState)
-  ) {
-    return { kind: "checks-alert", message: t("tickets.checksCapacityMessage") };
-  }
-  return undefined;
-}
-
-function resolveQuickRecovery(
+function resolveQuickRecoveryAction(
   workspace: TicketWorkspaceProps,
   change: NonNullable<TicketWorkspaceProps["change"]>,
   delivery: TicketWorkspaceProps["delivery"],
@@ -594,6 +384,122 @@ function resolveQuickRecovery(
   return undefined;
 }
 
+function buildChecksFailedAction(
+  workspace: TicketWorkspaceProps,
+  delivery: NonNullable<TicketWorkspaceProps["delivery"]>,
+  ideAction: Partial<TicketRecoveryAction>,
+): TicketRecoveryAction {
+  const ciLogsUrl = forgejoSsoURL(delivery.actionRunUrl);
+  const secondaryIde =
+    workspace.canDevelop && workspace.onOpenIDE
+      ? {
+          secondaryLabel: t("tickets.actionOpenIDE"),
+          secondaryRun: () => workspace.onOpenIDE(),
+        }
+      : {};
+  return {
+    kind: "checks-failed",
+    message: delivery.verificationSummary
+      ? plainFailureMessage(delivery.verificationSummary)
+      : t("tickets.recoveryChecksFailed"),
+    ...(ciLogsUrl
+      ? { actionLabel: t("common.viewCiLogs"), href: ciLogsUrl, ...secondaryIde }
+      : ideAction),
+  };
+}
+
+function resolveStalledChangeAction(
+  workspace: TicketWorkspaceProps,
+  change: NonNullable<TicketWorkspaceProps["change"]>,
+  delivery: TicketWorkspaceProps["delivery"],
+  canDeliver: boolean,
+): TicketRecoveryAction | undefined {
+  if (TERMINAL_CHANGE_STATES.has(change.state) || isActiveTurnState(delivery?.correctionState))
+    return undefined;
+  const ideAction: Partial<TicketRecoveryAction> =
+    workspace.canDevelop && workspace.onOpenIDE
+      ? { actionLabel: t("tickets.actionOpenIDE"), run: () => workspace.onOpenIDE() }
+      : {};
+  const codingStopped =
+    change.buildTurnState === "stopped" || change.implementationState === "stopped";
+  if (
+    codingStopped ||
+    change.state === "failed" ||
+    change.buildTurnState === "failed" ||
+    change.implementationState === "failed"
+  ) {
+    return {
+      kind: "coding-failed",
+      message: change.failure
+        ? plainFailureMessage(change.failure)
+        : codingStopped
+          ? t("tickets.recoveryBuildStopped")
+          : t("tickets.recoveryBuildFailed"),
+      ...ideAction,
+    };
+  }
+  if (delivery?.verificationState === "failed")
+    return buildChecksFailedAction(workspace, delivery, ideAction);
+  if (!canDeliver && delivery?.reviewState === "changes-requested") {
+    return {
+      kind: "changes-requested",
+      message: delivery.reviewSummary
+        ? plainFailureMessage(delivery.reviewSummary)
+        : t("tickets.recoveryReviewChangesRequested"),
+      ...ideAction,
+    };
+  }
+  return undefined;
+}
+
+function resolveChecksEdgeCaseAlert(
+  workspace: TicketWorkspaceProps,
+  change: NonNullable<TicketWorkspaceProps["change"]>,
+  delivery: NonNullable<TicketWorkspaceProps["delivery"]>,
+): TicketRecoveryAction | undefined {
+  if (delivery.checksStopId)
+    return { kind: "checks-alert", message: t("tickets.checksDetailPaused") };
+  if (delivery.promotionFailure)
+    return { kind: "checks-alert", message: plainFailureMessage(delivery.promotionFailure) };
+  if (delivery.cleanupError) {
+    const progress =
+      delivery.promotionState === "succeeded"
+        ? deliveryCleanupProgress(delivery.cleanupError)
+        : undefined;
+    return {
+      kind: "checks-alert",
+      message: progress ?? t("tickets.checksMainPreviewNotReady"),
+    };
+  }
+  const unsubmitted =
+    change.state === "active" &&
+    !delivery.reviewCurrent &&
+    Boolean(delivery.verificationState) &&
+    ((change.implementationState !== undefined && change.implementationState !== "committed") ||
+      ["failed", "stopped"].includes(change.buildTurnState ?? ""));
+  if (unsubmitted || !PENDING_VERIFICATION_STATES.has(delivery.verificationState ?? ""))
+    return undefined;
+  if (delivery.verificationPreparationFailure) {
+    return {
+      kind: "checks-alert",
+      message: t("tickets.checksLastPrepIssue", { issue: delivery.verificationPreparationFailure }),
+    };
+  }
+  const inactive =
+    change.state !== "active" ||
+    workspace.current.ticket.state === "cancelled" ||
+    Boolean(workspace.current.ticket.trashedAt);
+  if (
+    delivery.verificationComputeWait &&
+    !inactive &&
+    !delivery.checksRetryAttemptId &&
+    !delivery.reviewState &&
+    !isActiveTurnState(delivery.correctionState)
+  )
+    return { kind: "checks-alert", message: t("tickets.checksCapacityMessage") };
+  return undefined;
+}
+
 export function resolveTicketRecoveryAction(options: {
   workspace: TicketWorkspaceProps;
   implementationBusy: boolean;
@@ -603,27 +509,175 @@ export function resolveTicketRecoveryAction(options: {
   const change = workspace.change;
   if (workspace.current.ticket.trashedAt || !change) return undefined;
   const delivery = workspace.delivery;
+
+  const promotion = resolveRetryPromotionAction(workspace, change, delivery);
+  if (promotion) return promotion;
+  if (implementationBusy) return undefined;
+
+  return (
+    resolveQuickRecoveryAction(workspace, change, delivery, canDeliver) ??
+    resolveStalledChangeAction(workspace, change, delivery, canDeliver) ??
+    (delivery ? resolveChecksEdgeCaseAlert(workspace, change, delivery) : undefined)
+  );
+}
+
+type TicketStatusOptions = {
+  workspace: TicketWorkspaceProps;
+  hasProposal: boolean;
+  editing: boolean;
+  hasChanges: boolean;
+  saving: boolean;
+  editorError: string | undefined;
+  savedDocument: boolean;
+  technical: TechnicalDesignRevision | undefined;
+  technicalDirty: boolean;
+  canInterview: boolean;
+  implementationBusy: boolean;
+  canDeliver: boolean;
+  requirementsIncomplete: boolean;
+  incompleteReason: string;
+  visibleDisabledReason: string | undefined;
+};
+
+function resolveSaveFeedback(options: TicketStatusOptions): TicketStatusView["saveFeedback"] {
+  if (options.saving) return "saving";
+  if (options.editorError) return "error";
+  if (options.editing && options.hasChanges)
+    return options.hasProposal ? "proposal-private" : "dirty";
+  return options.savedDocument ? "saved" : "idle";
+}
+
+function resolveTechnicalBadge(
+  workspace: TicketWorkspaceProps,
+  hasProposal: boolean,
+  technical: TechnicalDesignRevision | undefined,
+  technicalDirty: boolean,
+  technicalPlanningActive: boolean,
+): TicketStatusView["technicalBadge"] {
   if (
-    workspace.canDevelop &&
-    workspace.onRetryPromotion &&
-    change.state === "delivering" &&
-    delivery?.mergeState === "succeeded" &&
-    delivery.promotionState === "failed" &&
-    delivery.promotionId
-  ) {
+    workspace.change ||
+    hasProposal ||
+    workspace.current.ticket.state !== "ready" ||
+    !workspace.latestRevision
+  )
+    return undefined;
+  if (technicalDirty) return { labelKey: "tickets.badgeEditingDesign", live: false };
+  if (workspace.current.technicalPlanningPending)
+    return technicalPlanningActive
+      ? { labelKey: "tickets.badgeTechPlanningInProgress", live: true }
+      : { labelKey: "tickets.badgeDesignPending", live: false };
+  if (technicalDesignStale(technical, workspace.latestRevision.id))
+    return { labelKey: "tickets.badgeDesignStale", live: false };
+  if (workspace.current.technicalDesignPresent && !workspace.canDevelop)
+    return { labelKey: "tickets.badgeDevReviewRequired", live: false };
+  return undefined;
+}
+
+function resolvePendingBannerCandidate(
+  workspace: TicketWorkspaceProps,
+  requirementsIncomplete: boolean,
+): { message: string; hasActionReasonId: boolean } | undefined {
+  if (workspace.awaitingAnswer) {
     return {
-      kind: "retry-promotion",
-      message: delivery.promotionFailure
-        ? plainFailureMessage(delivery.promotionFailure)
-        : t("tickets.checksMainPreviewNeedsAttention"),
-      actionLabel: t("tickets.actionRetryMainPreview"),
-      run: () => workspace.onRetryPromotion?.(change.id),
+      message: t("tickets.progressInterviewWaiting"),
+      hasActionReasonId: requirementsIncomplete,
     };
   }
-  if (implementationBusy) return undefined;
-  return (
-    resolveQuickRecovery(workspace, change, delivery, canDeliver) ??
-    resolveStalledChangeRecovery(workspace, change, delivery, canDeliver) ??
-    resolveChecksEdgeCaseAlert(workspace, change, delivery, implementationBusy)
+  if (workspace.planningBusy)
+    return { message: t("tickets.actionReasonPlanningBusy"), hasActionReasonId: true };
+  if (workspace.current.technicalPlanningPending) {
+    return {
+      message: t("tickets.bannerTechPlanningUnfinished"),
+      hasActionReasonId: requirementsIncomplete,
+    };
+  }
+  return undefined;
+}
+
+function resolveTicketBanner(options: TicketStatusOptions): TicketStatusView["banner"] {
+  const { workspace, hasProposal, technicalDirty } = options;
+  const ticket = workspace.current.ticket;
+  if (workspace.computeWait || ticket.trashedAt || ticket.convertedToEpicId) return undefined;
+  if (technicalDirty) {
+    return {
+      message: t("tickets.bannerTechnicalDirty"),
+      actionable: true,
+      hasActionReasonId: true,
+    };
+  }
+  if (hasProposal && !workspace.planningBusy) {
+    return {
+      message: t("tickets.bannerProposalReview"),
+      actionable: true,
+      hasActionReasonId: options.requirementsIncomplete,
+    };
+  }
+  if (options.requirementsIncomplete && !workspace.planningBusy && !workspace.awaitingAnswer) {
+    return {
+      message: options.incompleteReason,
+      actionable: true,
+      hasActionReasonId: true,
+    };
+  }
+  if (workspace.change) return undefined;
+  const candidate = resolvePendingBannerCandidate(workspace, options.requirementsIncomplete);
+  if (candidate?.hasActionReasonId && !options.visibleDisabledReason)
+    return { ...candidate, actionable: false };
+  return undefined;
+}
+
+export function resolveTicketStatusView(options: TicketStatusOptions): TicketStatusView {
+  const { workspace, hasProposal, technical, technicalDirty } = options;
+  const ticket = workspace.current.ticket;
+
+  const saveFeedback = resolveSaveFeedback(options);
+  const technicalPlanningActive = Boolean(
+    !workspace.change &&
+      !hasProposal &&
+      workspace.current.technicalPlanningPending &&
+      (workspace.planningBusy ||
+        (workspace.clarificationAction.status && Boolean(workspace.clarificationAction.working))),
   );
+  const technicalBadge = resolveTechnicalBadge(
+    workspace,
+    hasProposal,
+    technical,
+    technicalDirty,
+    technicalPlanningActive,
+  );
+  const clarificationStatus =
+    options.canInterview && workspace.clarificationAction.status && !technicalPlanningActive
+      ? workspace.clarificationAction.label
+      : undefined;
+  const banner = resolveTicketBanner(options);
+
+  const buildStatus = resolveBuildStatus({
+    change: workspace.change,
+    delivery: workspace.delivery,
+    implementationBusy: options.implementationBusy,
+    computeWait: workspace.computeWait,
+    trashed: Boolean(ticket.trashedAt),
+    buildTodos: workspace.buildTodos,
+    buildActivity: workspace.buildActivity,
+  });
+
+  const rawRecovery = resolveTicketRecoveryAction({
+    workspace,
+    implementationBusy: options.implementationBusy,
+    canDeliver: options.canDeliver,
+  });
+  const keepRecovery =
+    !buildStatus ||
+    (rawRecovery?.kind === "checks-alert" &&
+      Boolean(workspace.delivery?.verificationPreparationFailure));
+  const recovery = rawRecovery && keepRecovery ? rawRecovery : undefined;
+
+  return {
+    saveFeedback,
+    ...(technicalBadge ? { technicalBadge } : {}),
+    ...(clarificationStatus ? { clarificationStatus } : {}),
+    ...(banner ? { banner } : {}),
+    ...(buildStatus ? { buildStatus } : {}),
+    ...(recovery ? { recovery } : {}),
+  };
 }

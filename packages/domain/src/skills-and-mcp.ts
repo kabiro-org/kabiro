@@ -46,7 +46,6 @@ const COVER_KEYS = [
 ] as const;
 
 const libraryCoverKey = z.enum(COVER_KEYS);
-
 export type LibraryCoverKey = z.infer<typeof libraryCoverKey>;
 
 export const libraryCoverCatalog: readonly {
@@ -58,7 +57,6 @@ export const libraryCoverCatalog: readonly {
 }));
 
 export const libraryCoverState = z.object({ key: libraryCoverKey, version: posInt });
-
 export type LibraryCover = z.infer<typeof libraryCoverState>;
 
 export const libraryCoverInput = z.strictObject({
@@ -71,7 +69,6 @@ export const defaultLibraryCover = (libraryId: string): LibraryCoverKey =>
   COVER_KEYS[fnv1a32(libraryId) % COVER_KEYS.length] ?? COVER_KEYS[0];
 
 export const skillRoleInput = z.enum(["planning", "build"]);
-
 export type SkillRole = z.infer<typeof skillRoleInput>;
 
 export type SkillInvocationView = {
@@ -105,9 +102,8 @@ export const skillContentInput = z
             .max(240)
             .regex(/^[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/)
             .refine(
-              (path) =>
-                !path.split("/").some((part) => part === "." || part === "..") &&
-                path !== "SKILL.md",
+              (p) =>
+                !p.split("/").some((part) => part === "." || part === "..") && p !== "SKILL.md",
             ),
           body: z.string().max(1_000_000),
           encoding: z.enum(["utf8", "base64"]),
@@ -121,10 +117,8 @@ export const skillContentInput = z
     origin: z
       .strictObject({
         repository: z.url().refine((value) => {
-          const url = new URL(value);
-          return (
-            url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash
-          );
+          const u = new URL(value);
+          return u.protocol === "https:" && !u.username && !u.password && !u.search && !u.hash;
         }, "Use a credential-free HTTPS repository URL"),
         commit: gitCommitSha,
         path: nonEmpty(240).regex(/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\/SKILL\.md$/),
@@ -143,9 +137,9 @@ export const skillContentInput = z
     if (byteLen(instructions) > 100_000) issue("Skill instruction text exceeds 100000 bytes");
     if (
       value.files?.some(
-        (file) =>
-          file.encoding === "base64" &&
-          !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(file.body),
+        (f) =>
+          f.encoding === "base64" &&
+          !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(f.body),
       )
     )
       issue("Binary resources need valid base64");
@@ -156,7 +150,7 @@ export const skillContentInput = z
     if (new Set(paths).size !== paths.length) issue("Duplicate package path");
     if (
       value.roles.includes("planning") &&
-      value.files?.some((file) => file.executable || file.path.startsWith("scripts/"))
+      value.files?.some((f) => f.executable || f.path.startsWith("scripts/"))
     )
       issue("Skills requiring scripts are Build-only");
     if (new Set(value.roles).size !== value.roles.length) issue("Duplicate role", ["roles"]);
@@ -177,40 +171,113 @@ export const skillRevisionInput = z.object({
   content: skillContentInput,
   digest: sha256Hex,
 });
-
 export type SkillRevision = z.infer<typeof skillRevisionInput>;
 
 export const skillScopeInput = z.enum(["system", "project", "personal"]);
-
 export type SkillScope = z.infer<typeof skillScopeInput>;
 
-export function libraryChoiceKey(
-  scope: "system" | "project" | "personal",
-  contextId: string,
+export const NIL_UUID = "00000000-0000-0000-0000-000000000000";
+export type LibraryCapabilities = { canManageSystem: boolean; canManageProject: boolean };
+
+export const canManageLibraryScope = (
+  access: LibraryCapabilities,
+  scope: SkillScope,
+  projectId?: string,
+) =>
+  scope === "system"
+    ? access.canManageSystem
+    : scope === "project"
+      ? Boolean(projectId) && access.canManageProject
+      : true;
+
+export const canEditLibraryEntry = (
+  entry: { scope: string; ownerId: string | null },
   userId: string,
-  role: "planning" | "build",
-) {
-  return `${scope}:${contextId}:${userId}:${role}`;
+  access: LibraryCapabilities,
+) =>
+  entry.scope === "personal"
+    ? entry.ownerId === userId
+    : entry.scope === "system"
+      ? access.canManageSystem
+      : access.canManageProject;
+
+export const isLibraryChoiceVisible = (
+  choice: { scope: string; contextId: string; userId: string },
+  userId: string,
+  projectId?: string,
+) =>
+  choice.scope === "system" ||
+  (choice.contextId === (projectId ?? NIL_UUID) &&
+    (choice.scope === "project" || (choice.scope === "personal" && choice.userId === userId)));
+
+export function buildLibraryChoiceRecord<
+  T extends "inherit" | "enable" | "disable" | "required",
+>(input: {
+  scope: SkillScope;
+  contextId: string;
+  userId: string;
+  role: SkillRole;
+  state: T;
+  revisionId?: string | null;
+  version?: number;
+  createdBy: string;
+  createdAt?: string | undefined;
+  now?: string;
+}) {
+  const now = input.now ?? new Date().toISOString();
+  return {
+    scope: input.scope,
+    contextId: input.contextId,
+    userId: input.userId,
+    role: input.role,
+    state: input.state,
+    revisionId: input.revisionId ?? null,
+    version: input.version ?? 0,
+    createdBy: input.createdBy,
+    createdAt: input.createdAt ?? now,
+    updatedAt: now,
+  };
 }
 
-const choiceState = z.enum(["inherit", "enable", "disable", "required"]);
+export function canonicalJSON(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJSON).join(",")}]`;
+  if (value !== null && typeof value === "object")
+    return `{${Object.entries(value)
+      .filter(([, item]) => item !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([key, item]) => `${JSON.stringify(key)}:${canonicalJSON(item)}`)
+      .join(",")}}`;
+  return JSON.stringify(value) ?? "null";
+}
 
-export const skillLibrarySaveInput = z.strictObject({
+export const libraryChoiceKey = (
+  scope: SkillScope,
+  contextId: string,
+  userId: string,
+  role: SkillRole,
+) => `${scope}:${contextId}:${userId}:${role}`;
+
+const choiceState = z.enum(["inherit", "enable", "disable", "required"]);
+const librarySaveBase = {
   libraryId: z.uuid(),
   revisionId: z.uuid(),
   expectedRevision: nonNegInt,
   scope: skillScopeInput,
   projectId: z.uuid().optional(),
-  content: skillContentInput,
-});
-
-export const skillChoiceInput = z.strictObject({
+};
+const libraryChoiceBase = {
   libraryId: z.uuid(),
   scope: skillScopeInput,
   projectId: z.uuid().optional(),
   role: skillRoleInput,
   state: choiceState,
+};
+
+export const skillLibrarySaveInput = z.strictObject({
+  ...librarySaveBase,
+  content: skillContentInput,
 });
+export const skillChoiceInput = z.strictObject(libraryChoiceBase);
 
 export type LibraryChoice = {
   libraryId: string;
@@ -229,14 +296,11 @@ export type SkillLibraryEntry = {
   cover?: LibraryCover | null;
 };
 
-export type SkillLibraryView = {
+export type SkillLibraryView = LibraryCapabilities & {
   entries: SkillLibraryEntry[];
   choices: LibraryChoice[];
-  canManageProject: boolean;
-  canManageSystem: boolean;
 };
 
-// A choice only affects this library identity. Untouched identities continue to inherit.
 export const resolveLibraryChoice: (
   choices: readonly LibraryChoice[],
   libraryId: string,
@@ -247,7 +311,7 @@ export const resolveLibraryChoice: (
 export function librarySkillAssignments(
   entries: SkillLibraryEntry[],
   choices: LibraryChoice[],
-  role: "planning" | "build",
+  role: SkillRole,
   personal = true,
 ) {
   const assignments = entries.flatMap((entry) => {
@@ -265,7 +329,7 @@ export function librarySkillAssignments(
 export function librarySkillsAvailable(
   entries: SkillLibraryEntry[],
   choices: LibraryChoice[],
-  role: "planning" | "build",
+  role: SkillRole,
   personal = true,
 ) {
   try {
@@ -295,7 +359,6 @@ export function publicMCPAddress(value: string): boolean {
       (a === 203 && b === 0 && c === 113)
     );
   }
-  // Accept global unicast, excluding documentation and transition mechanisms.
   if (!value.includes(":")) return false;
   let ip: string;
   try {
@@ -316,7 +379,6 @@ export function publicMCPAddress(value: string): boolean {
   );
 }
 
-// Stored definitions stay readable; only new saves must name a public host.
 function publicMCPHost(value: string) {
   const url = new URL(value);
   if (url.port) return false;
@@ -330,14 +392,14 @@ export const mcpEndpoint = z
   .url()
   .max(2048)
   .superRefine((value, context) => {
-    const url = new URL(value);
+    const u = new URL(value);
     if (
-      url.protocol !== "https:" ||
-      url.username ||
-      url.password ||
-      url.hash ||
-      [...url.searchParams.keys()].some((key) =>
-        /token|secret|password|api.?key|authorization/i.test(key),
+      u.protocol !== "https:" ||
+      u.username ||
+      u.password ||
+      u.hash ||
+      [...u.searchParams.keys()].some((k) =>
+        /token|secret|password|api.?key|authorization/i.test(k),
       )
     )
       context.addIssue({
@@ -379,57 +441,42 @@ export const mcpSaveContent = mcpDefinition.refine((d) => publicMCPHost(d.endpoi
   message: "Use a public HTTPS endpoint on port 443, not a local or private network address",
 });
 
-export const mcpSaveInput = z.strictObject({
-  libraryId: z.uuid(),
-  revisionId: z.uuid(),
-  expectedRevision: nonNegInt,
-  scope: skillScopeInput,
-  projectId: z.uuid().optional(),
-  content: mcpSaveContent,
-});
+export const mcpSaveInput = z.strictObject({ ...librarySaveBase, content: mcpSaveContent });
 
 export const mcpChoiceInput = z.strictObject({
-  libraryId: z.uuid(),
+  ...libraryChoiceBase,
   revisionId: z.uuid(),
-  scope: skillScopeInput,
-  projectId: z.uuid().optional(),
-  role: skillRoleInput,
-  state: choiceState,
   expectedVersion: nonNegInt,
 });
 
-const mcpChoice = mcpChoiceInput.omit({ expectedVersion: true, projectId: true }).extend({
-  version: z.int(),
-});
+export type MCPChoice = Omit<z.infer<typeof mcpChoiceInput>, "expectedVersion" | "projectId"> & {
+  version: number;
+};
 
-const mcpConnectionView = z.object({
-  id: z.uuid(),
-  revisionId: z.uuid(),
-  state: z.enum(["authorizing", "ready", "reconnect", "revoked"]),
-  version: nonNegInt,
-  tools: z.array(mcpTool).max(256),
-  allowedTools: z.array(z.string()).max(256),
-  projectGrants: z.array(z.uuid()),
-  editable: z.boolean(),
-});
-
-export const mcpLibraryView = z.object({
-  canManageSystem: z.boolean(),
-  canManageProject: z.boolean(),
-  entries: z.array(
-    z.object({
-      id: z.uuid(),
-      scope: skillScopeInput,
-      ownerId: z.uuid().nullable(),
-      projectId: z.uuid().nullable(),
-      editable: z.boolean(),
-      cover: libraryCoverState.nullable().optional(),
-      revisions: z.array(mcpRevision),
-      connection: mcpConnectionView.nullable(),
-    }),
-  ),
-  choices: z.array(mcpChoice),
-});
+export type MCPLibraryView = {
+  canManageSystem: boolean;
+  canManageProject: boolean;
+  entries: Array<{
+    id: string;
+    scope: z.infer<typeof skillScopeInput>;
+    ownerId: string | null;
+    projectId: string | null;
+    editable: boolean;
+    cover?: z.infer<typeof libraryCoverState> | null | undefined;
+    current: z.infer<typeof mcpRevision>;
+    connection: {
+      id: string;
+      revisionId: string;
+      state: "authorizing" | "ready" | "reconnect" | "revoked";
+      version: number;
+      tools: z.infer<typeof mcpTool>[];
+      allowedTools: string[];
+      projectGrants: string[];
+      editable: boolean;
+    } | null;
+  }>;
+  choices: MCPChoice[];
+};
 
 export const mcpConnectInput = z.strictObject({
   commandId: z.uuid(),
@@ -449,15 +496,8 @@ export const mcpReviewInput = z.strictObject({
 });
 
 export type MCPDefinition = z.infer<typeof mcpDefinition>;
-
 export type MCPTool = z.infer<typeof mcpTool>;
-
-export type MCPChoice = z.infer<typeof mcpChoice>;
-
-export type MCPLibraryView = z.infer<typeof mcpLibraryView>;
-
 export type MCPRole = SkillRole;
-
 export type MCPAssignment = {
   connectionId: string;
   credentialEpoch: string;
@@ -480,7 +520,7 @@ export function validateMCPSelection(
 ) {
   if (
     !selected.length ||
-    new Set(selected.map((tool) => tool.name)).size !== selected.length ||
+    new Set(selected.map((t) => t.name)).size !== selected.length ||
     selected.some((t) => !available.some((c) => c.name === t.name && c.digest === t.digest))
   )
     throw new Error("Review the current tools before approving read-only access");

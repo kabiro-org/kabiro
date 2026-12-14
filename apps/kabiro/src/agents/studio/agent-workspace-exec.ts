@@ -34,7 +34,7 @@ export type WorkspaceAgentExecutor = (input: {
 
 const RESULT_MARKER = "__KABIRO_AGENT_RUN_RESULT__:";
 const RUN_TIMEOUT_MS = 35_000;
-const TERMINAL_STATES = new Set(["exited", "failed", "cancelled", "interrupted", "uncertain"]);
+const TERMINAL_STATES = new Set(["exited", "failed", "cancelled", "interrupted"]);
 const VALID_STEP_KINDS = new Set(["model", "tool", "sub-agent", "workflow-step"]);
 
 /** Inline Bun runner executed inside an already-awake Workspace (reads strictly from env vars). */

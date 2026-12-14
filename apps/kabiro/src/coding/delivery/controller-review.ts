@@ -1,16 +1,15 @@
 import { and, eq, isNull, sql as query } from "drizzle-orm";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { drizzleTransaction } from "#db/client";
 import { notifyChangeById, notifyInvalidation } from "#db/invalidation";
 import { candidateReview, change as changeTable, type DeliveryApprovalRecord } from "#db/schema";
 import { candidateReviewResultInput } from "#domain/review";
 import { forgeRepositoryFromURL } from "#forge/repository";
-import { submittedCandidate } from "../../agents/agent/api";
-import { createAccessController } from "../../platform/access/api";
-import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { lockChangeIn } from "../../platform/access/workspace";
+import type { createAccessController } from "../../platform/access/api";
+import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import {
   type AgentController,
+  assertReadyForDelivery,
   type Database,
   type DeliveryChangeRow,
   type DeliveryCoordination,
@@ -19,9 +18,9 @@ import {
   type DrizzleDB,
   type ForgeClient,
   hasActiveAgentTurn,
-  hasOpenReviewThread,
-  readDeliveryChange,
-} from "./controller-projection";
+  IneligibleCommitError,
+  loadDeliveryState,
+} from "./state";
 
 export async function ensureCandidateReview(
   db: DrizzleDB,
@@ -96,189 +95,12 @@ export async function ensureCandidateReview(
     review.repairCommandID,
     true,
   );
-  const updatedRepair = await db
+  const [updatedRepair] = await db
     .update(candidateReview)
     .set({ repairPromptedAt: query`now()` })
     .where(and(eq(candidateReview.id, review.id), isNull(candidateReview.repairPromptedAt)))
     .returning({ id: candidateReview.id });
-  if (updatedRepair.length > 0) await notifyChangeById(db, change.id);
-}
-
-export async function resumeDeliveryChecks(
-  database: Database,
-  changeID: string,
-  userID: string,
-  commandID: string,
-  verificationID?: string,
-  stopID?: string,
-) {
-  await database.client.begin(async (sql) => {
-    const locked = await lockChangeIn(sql, changeID);
-    await projectDevelopmentAuthorityIn(sql, userID, locked.projectID);
-    const [recorded] = await sql<{ entry: { commandId?: string; userId?: string } | null }[]>`
-      SELECT meta->'checksResumes' AS entry FROM kabiro.change WHERE id=${changeID}`;
-    if (recorded?.entry?.commandId === commandID) {
-      if (recorded.entry.userId !== userID)
-        throw new CommandError("conflict", "Checks resume changed target");
-      return;
-    }
-    const [candidate] = await sql<
-      { state: string | null; stopping: boolean; submitted: boolean }[]
-    >`
-      SELECT change.session_state AS state, change.session_stop_pending AS stopping, ${submittedCandidate(sql)} AS submitted
-      FROM kabiro.change change WHERE change.id=${changeID} AND change.session_state IS NOT NULL AND change.state='active'`;
-    if (
-      !locked.available ||
-      !candidate?.submitted ||
-      candidate.state !== "stopped" ||
-      candidate.stopping
-    )
-      throw new CommandError(
-        "conflict",
-        "Resume checks only after Stop is confirmed and the current implementation is submitted",
-      );
-    const resumeEntry = JSON.stringify({
-      commandId: commandID,
-      userId: userID,
-      ...(verificationID ? { verificationId: verificationID } : {}),
-      ...(stopID ? { stopId: stopID } : {}),
-    });
-    await sql`
-      UPDATE kabiro.change
-      SET session_state='committed', session_updated_at=now(),
-          meta=meta || jsonb_build_object('sessionLastError', NULL::text, 'checksResumes', ${resumeEntry}::jsonb)
-      WHERE id=${changeID}`;
-    await notifyChangeById(sql, changeID);
-  });
-}
-
-export async function retryCandidateReview(
-  database: Database,
-  agent: AgentController,
-  changeID: string,
-  userID: string,
-  commandID: string,
-  previousReviewID: string,
-) {
-  if (!agent.review)
-    throw new CommandError("unavailable", "Independent candidate review is not configured");
-  await database.client.begin(async (sql) => {
-    const locked = await lockChangeIn(sql, changeID);
-    await projectAuthorityIn(sql, userID, locked.projectID);
-    const [change] = await sql<
-      {
-        base: string;
-        state: string;
-        runtimeState: string | null;
-        sha: string | null;
-        stopping: boolean;
-      }[]
-    >`
-      SELECT COALESCE(c.integration_base_sha, c.base_sha) AS base, c.state, a.state AS "runtimeState",
-        c.head_sha AS sha, c.session_stop_pending AS stopping
-      FROM kabiro.change c LEFT JOIN kabiro.runtime_attempt a ON a.id=c.runtime_attempt_id WHERE c.id=${changeID}`;
-    if (!change) throw new CommandError("not-found", "Change not found");
-    const [old] = await sql<{ changeID: string; userID: string; previousID: string | null }[]>`
-      SELECT change_id AS "changeID", created_by AS "userID", supersedes_id AS "previousID"
-      FROM kabiro.candidate_review WHERE id=${commandID}`;
-    if (old) {
-      if (old.changeID !== changeID || old.userID !== userID || old.previousID !== previousReviewID)
-        throw new CommandError("conflict", "Review retry changed target");
-      return;
-    }
-    const [previous] = await sql<
-      {
-        id: string;
-        verificationID: string;
-        ordinal: number;
-        state: string;
-        turnState: string | null;
-        focusReviewID: string | null;
-      }[]
-    >`
-      SELECT r.id, r.verification_id AS "verificationID", r.ordinal, r.state, t.state AS "turnState", r.focus_review_id AS "focusReviewID"
-      FROM kabiro.candidate_review r
-      JOIN kabiro.verification v ON v.id=r.verification_id
-      LEFT JOIN kabiro.agent_turn t ON t.id=r.turn_id
-      WHERE r.change_id=${changeID} AND r.commit_sha=${change.sha} AND v.state='succeeded'
-      ORDER BY r.ordinal DESC LIMIT 1`;
-    const active = await hasActiveAgentTurn(drizzleTransaction(sql), changeID);
-    const changeEligible =
-      change.state === "active" ||
-      (["starting", "failed"].includes(change.state) &&
-        ["stopped", "failed"].includes(change.runtimeState ?? ""));
-    if (
-      !changeEligible ||
-      !previous ||
-      previous.id !== previousReviewID ||
-      active ||
-      change.stopping ||
-      !(previous.state === "incomplete" || ["failed", "stopped"].includes(previous.turnState ?? ""))
-    )
-      throw new CommandError(
-        "conflict",
-        "Resolve active, stale or uncertain work before retrying an incomplete review",
-      );
-    await sql`
-      INSERT INTO kabiro.candidate_review (id, verification_id, ordinal, change_id, commit_sha, base_sha, created_by, supersedes_id, focus_review_id)
-      VALUES (${commandID}::uuid, ${previous.verificationID}::uuid, ${previous.ordinal + 1}, ${changeID}::uuid,
-        ${change.sha}, ${change.base}, ${userID}::uuid, ${previousReviewID}::uuid, ${previous.focusReviewID}::uuid)`;
-    await notifyChangeById(sql, changeID);
-  });
-  await agent.review(changeID, commandID, userID);
-}
-
-class IneligibleCommitError extends Error {}
-
-async function verifyChangeReadyForDeliveryIn(
-  sql: DatabaseTransaction,
-  params: { changeID: string; commitSHA: string; baseSHA: string },
-): Promise<{ id: string; commitSHA: string; reviewID: string }> {
-  const { changeID, commitSHA, baseSHA } = params;
-  const [verified] = await sql<{ id: string; commitSHA: string; reviewID: string }[]>`
-    SELECT v.id, v.commit_sha AS "commitSHA", r.id AS "reviewID"
-    FROM kabiro.verification v
-    JOIN kabiro.candidate_review r ON r.verification_id=v.id
-    JOIN kabiro.agent_turn t ON t.id=r.turn_id
-    WHERE v.change_id=${changeID} AND v.commit_sha=${commitSHA} AND v.state='succeeded'
-      AND r.change_id=v.change_id AND r.commit_sha=v.commit_sha AND r.base_sha=${baseSHA}
-      AND (r.state='passed' OR (r.state='incomplete' AND NOT EXISTS(
-        SELECT 1 FROM jsonb_array_elements(COALESCE(r.result->'findings','[]'::jsonb)) f WHERE f->>'severity'='blocking')))
-      AND t.state='completed'
-      AND r.ordinal=(SELECT MAX(ordinal) FROM kabiro.candidate_review WHERE verification_id=v.id)
-    FOR SHARE OF r, v, t`;
-  if (!verified) throw new IneligibleCommitError();
-  const [current] = await sql<
-    {
-      state: string;
-      sessionState: string | null;
-      headSha: string | null;
-      requirementsCurrent: boolean;
-    }[]
-  >`
-    SELECT c.state, c.session_state AS "sessionState", c.head_sha AS "headSha",
-      t.approved_requirement_revision_id=(SELECT id FROM kabiro.ticket_revision WHERE ticket_id=t.id AND kind='requirement' ORDER BY ordinal DESC LIMIT 1) AS "requirementsCurrent"
-    FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id AND t.approved_requirement_revision_id=c.approved_requirement_revision_id
-    WHERE c.id=${changeID} AND t.trashed_at IS NULL`;
-  if (current && !current.requirementsCurrent)
-    throw new CommandError(
-      "conflict",
-      "Requirements changed. Verify and review the current approved scope before Delivery.",
-    );
-  const tx = drizzleTransaction(sql);
-  if (await hasOpenReviewThread(tx, changeID))
-    throw new CommandError("conflict", "Resolve the open review Threads before Delivery.");
-  if (
-    current?.state !== "active" ||
-    (await hasActiveAgentTurn(tx, changeID)) ||
-    (current.sessionState !== null && current.sessionState !== "committed") ||
-    current.headSha !== verified.commitSHA
-  )
-    throw new CommandError(
-      "conflict",
-      "Wait for the current implementation to finish before delivery.",
-    );
-  return verified;
+  if (updatedRepair) await notifyChangeById(db, change.id);
 }
 
 async function clearDeliveryWaitingSha(db: DrizzleDB, changeID: string, commitSHA?: string) {
@@ -304,10 +126,11 @@ export async function approveDelivery(
   userID: string,
 ) {
   const { database, db, forge, coordination, integration, reconcile } = deps;
-  const access = deps.access ?? createAccessController(database);
-  const change = await readDeliveryChange(db, changeID);
+  const change = await loadDeliveryState(db, changeID);
   if (!change) throw new CommandError("not-found", "Change not found");
-  await access.requireDevelopment(userID, change.projectID);
+  await (deps.access
+    ? deps.access.requireDevelopment(userID, change.projectID)
+    : projectDevelopmentAuthorityIn(db, userID, change.projectID));
   if (!change.commitSHA)
     throw new CommandError("conflict", "Change has no delivered commit candidate");
   const commitSHA = change.commitSHA;
@@ -335,20 +158,17 @@ export async function approveDelivery(
   const mergeID = crypto.randomUUID();
   try {
     await database.client.begin(async (sql) => {
-      await projectDevelopmentAuthorityIn(sql, userID, change.projectID);
       if (integration) {
-        const reclaimed = await sql<{ id: string }[]>`
-          UPDATE kabiro.project SET delivery_queue_change_id=${changeID}, updated_at=now()
-          WHERE id=${change.projectID} AND delivery_queue_change_id IS NULL RETURNING id`;
-        if (reclaimed.length > 0)
-          await notifyInvalidation(sql, { projectId: change.projectID, scope: "lifecycle" });
         const [slot] = await sql<{ id: string }[]>`
-          SELECT id FROM kabiro.project WHERE id=${change.projectID} AND delivery_queue_change_id=${changeID} FOR SHARE`;
+          UPDATE kabiro.project SET delivery_queue_change_id=COALESCE(delivery_queue_change_id, ${changeID}), updated_at=now()
+          WHERE id=${change.projectID} AND (delivery_queue_change_id IS NULL OR delivery_queue_change_id=${changeID})
+          RETURNING id`;
         if (!slot)
           throw new CommandError(
             "conflict",
             "This candidate no longer owns the Project Delivery slot.",
           );
+        await notifyInvalidation(sql, { projectId: change.projectID, scope: "lifecycle" });
       }
       const [lockedRow] = await sql<
         {
@@ -356,10 +176,10 @@ export async function approveDelivery(
           merge: { state?: string; approvalId?: string } | null;
         }[]
       >`
-        SELECT c.delivery_approval AS "deliveryApproval", c.meta->'merge' AS merge
-        FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id WHERE c.id=${changeID} FOR UPDATE OF c, t`;
-      const verification = await verifyChangeReadyForDeliveryIn(sql, {
-        changeID,
+        SELECT delivery_approval AS "deliveryApproval", meta->'merge' AS merge
+        FROM kabiro.change WHERE id=${changeID} FOR UPDATE`;
+      const tx = drizzleTransaction(sql);
+      const verification = assertReadyForDelivery(await loadDeliveryState(tx, changeID), {
         commitSHA,
         baseSHA: change.baseSHA,
       });
@@ -375,7 +195,7 @@ export async function approveDelivery(
       const curMerge = lockedRow?.merge ?? null;
       const shouldCreateMerge =
         !curMerge || (curMerge.state === "failed" && curMerge.approvalId !== effectiveApprovalID);
-      await drizzleTransaction(sql)
+      await tx
         .update(changeTable)
         .set({
           state: "delivering",

@@ -50,6 +50,7 @@ export default defineConfig(() => ({
         rolldownOptions: {
           output: {
             codeSplitting: {
+              minSize: 20_000,
               groups: [
                 // Reader/highlighter and Tiptap share these packages. Assign them
                 // before the editor group recursively captures its dependencies.
@@ -66,6 +67,8 @@ export default defineConfig(() => ({
                   name: "framework-vendor",
                   test: /node_modules\/(?:@tanstack\/|solid-js|@solidjs\/|zod)\//,
                 },
+                // Let Rolldown split `@ui-sdk/*` and `app/ui/*` into their consumer chunks so
+                // `/sign-in` and `__root__` only load core primitives rather than dialogs/settings UI.
                 {
                   name: "i18n-en",
                   test: /apps\/kabiro\/src\/app\/i18n\/locales\/en\/(?:common|desktop|voice)\.ts$/,

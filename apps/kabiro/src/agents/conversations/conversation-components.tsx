@@ -157,9 +157,11 @@ function MessageBubbleBody(props: {
   truncated?: boolean | undefined;
   clock: string;
 }) {
+  const text = createMemo(() => props.text);
+  const html = createMemo(() => markdownHTML(text()));
   return (
     <>
-      <div class={props.bodyClass} innerHTML={markdownHTML(props.text)} />
+      <div class={props.bodyClass} innerHTML={html()} />
       <Show when={props.truncated}>
         <p class={ACTIVITY_NOTE_CLASS}>{t("common.chatShortenedMessagePreview")}</p>
       </Show>
@@ -240,7 +242,7 @@ export function ChangeAgentMessage(props: {
 
 const COLLAPSIBLE_ERROR_TOOLS = new Set(["glob", "grep", "read", "list", "search"]);
 
-export function isGroupedActivityHidden(
+function isGroupedActivityHidden(
   message: AgentMessage,
   total: number,
   expanded: boolean,
@@ -599,6 +601,8 @@ function ConversationProposalCard(props: {
   });
 
   const clock = () => formatChatClock(entry().createdAt);
+  const bodyText = createMemo(() => entry().body);
+  const bodyHTML = createMemo(() => markdownHTML(bodyText()));
 
   return (
     <>
@@ -608,10 +612,7 @@ function ConversationProposalCard(props: {
           tabindex="-1"
           title={clock() || undefined}
         >
-          <div
-            class={`spec-proposal-commentary ${MARKDOWN_BODY_CLASS}`}
-            innerHTML={markdownHTML(entry().body)}
-          />
+          <div class={`spec-proposal-commentary ${MARKDOWN_BODY_CLASS}`} innerHTML={bodyHTML()} />
         </article>
       </Show>
 
@@ -676,7 +677,7 @@ function ConversationProposalCard(props: {
 
         <Show
           when={preview()}
-          fallback={<div class={MARKDOWN_BODY_CLASS} innerHTML={markdownHTML(entry().body)} />}
+          fallback={<div class={MARKDOWN_BODY_CLASS} innerHTML={bodyHTML()} />}
         >
           {(card) => (
             <Show

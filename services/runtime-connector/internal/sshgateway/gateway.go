@@ -277,18 +277,16 @@ func (g *Gateway) dialBackendSSH(ctx context.Context, streamURL, streamToken str
 	if err != nil {
 		return nil, nil, err
 	}
-	backendTransport := newWSNetConn(ws)
-	backendConfig := &ssh.ClientConfig{
+	conn, chans, reqs, err := ssh.NewClientConn(newWSNetConn(ws), streamURL, &ssh.ClientConfig{
 		User:            "kabiro",
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-		Timeout:         sshHandshakeTimeout,
-	}
-	backendConn, backendChannels, backendGlobalReqs, err := ssh.NewClientConn(backendTransport, "workspace", backendConfig)
+		Timeout:         streamDialTimeout,
+	})
 	if err != nil {
 		_ = ws.Close()
 		return nil, nil, err
 	}
-	return ssh.NewClient(backendConn, backendChannels, backendGlobalReqs), ws, nil
+	return ssh.NewClient(conn, chans, reqs), ws, nil
 }
 
 func (g *Gateway) handleConn(ctx context.Context, raw net.Conn, releaseHandshake func()) {

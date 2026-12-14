@@ -15,7 +15,6 @@ import { observeOpenCodeUsage } from "./opencode-helpers";
 import { parseArchivedSessionFields, parseRetainedMessages } from "./session-archive";
 import { classifyAgentTurn } from "./turn-lifecycle";
 import { createUsageObservations } from "./turn-observation";
-import { evaluateWorkerProgress } from "./watchdog";
 
 const activeUser = { id: "message-new", type: "user", created: 200 };
 const asstTurn = (created: number, finish = "stop", error?: unknown, id = "assistant-new") => ({
@@ -382,14 +381,13 @@ test("activityNavigation, readableError, and projectFailureNotice", () => {
     state: "failed",
     summary: "The Project Agent returned an invalid response. Your input is saved.",
   });
-  const u = projectFailureNotice({ state: "uncertain", summary: null });
+  const fallback = projectFailureNotice({ state: "failed", summary: null });
   expect([
     f.includes("invalid response"),
     f.includes("No request was resent"),
-    u.includes("could not confirm"),
-    u.includes("separate AI request"),
-    u.includes("ready to continue"),
-  ]).toEqual([true, true, true, true, false]);
+    fallback.includes("could not finish"),
+    fallback.includes("ready to continue"),
+  ]).toEqual([true, true, true, true]);
   expect(projectFailureNotice({ state: "stopped", summary: null })).toBe(
     "This response was stopped. Your input is saved; no request was resent.",
   );
@@ -550,88 +548,6 @@ test("extractOpenCodeTodos enforces 30-item cap and 400-char content bound", () 
   expect(todos).toHaveLength(30);
   expect(todos[0]?.content.length).toBe(400);
   expect(agentTodoItemSchema.array().max(30).parse(todos)).toHaveLength(30);
-});
-
-test.each<
-  [
-    string,
-    Parameters<typeof evaluateWorkerProgress>[0],
-    "progressing" | "looping",
-    string | undefined,
-  ]
->([
-  [
-    "distinct recent activity is progressing",
-    {
-      elapsedMinutes: 10,
-      messages: [
-        { id: "m1", text: "Inspecting export.test.ts" },
-        { id: "m2", text: "Editing timeout helper" },
-      ],
-      messagesAvailable: true,
-      previousSignature: "1|m1:Inspecting export.test.ts",
-      currentSignature: "2|m1:Inspecting export.test.ts|m2:Editing timeout helper",
-    },
-    "progressing",
-    undefined,
-  ],
-  [
-    "stalled in-flight tool call escalates as looping",
-    {
-      elapsedMinutes: 9,
-      messages: [
-        { id: "m1", content: [{ type: "tool", name: "bash", state: { status: "running" } }] },
-      ],
-      messagesAvailable: true,
-      previousSignature: undefined,
-      currentSignature: "1|m1:",
-    },
-    "looping",
-    'Tool call "bash"',
-  ],
-  [
-    "repeated identical outputs escalate as looping",
-    {
-      elapsedMinutes: 11,
-      messages: ["m1", "m2", "m3"].map((id) => ({
-        id,
-        text: "Retrying export.test.ts: timeout on port 4173",
-      })),
-      messagesAvailable: true,
-      previousSignature: undefined,
-      currentSignature: "3|repeat",
-    },
-    "looping",
-    "repeated the same output",
-  ],
-  [
-    "no message delta since prior sweep escalates as looping",
-    {
-      elapsedMinutes: 15,
-      messages: [{ id: "m1", text: "Running build step" }],
-      messagesAvailable: true,
-      previousSignature: "1|m1:Running build step",
-      currentSignature: "1|m1:Running build step",
-    },
-    "looping",
-    "No new worker activity",
-  ],
-  [
-    "zero captured messages after threshold escalates as looping",
-    {
-      elapsedMinutes: 12,
-      messages: [],
-      messagesAvailable: false,
-      previousSignature: undefined,
-      currentSignature: "empty:",
-    },
-    "looping",
-    "no captured activity",
-  ],
-])("evaluateWorkerProgress: %s", (_name, input, expectedVerdict, expectedReasonPart) => {
-  const result = evaluateWorkerProgress(input);
-  expect(result.verdict).toBe(expectedVerdict);
-  if (expectedReasonPart) expect(result.reason).toContain(expectedReasonPart);
 });
 
 describe("follow-agent, session archive, lease renewal & usage", () => {

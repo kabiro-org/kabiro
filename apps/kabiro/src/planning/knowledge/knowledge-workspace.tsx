@@ -1,4 +1,4 @@
-import { createEffect, createSignal, flush, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createSignal, onSettled, Show, untrack } from "solid-js";
 import { type knowledgeIcons, withoutRepeatedTitle } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
@@ -7,12 +7,11 @@ import {
   WorkspaceNavigationToggle,
 } from "../../app/ui/workspace-navigation";
 import { plainErrorMessage } from "../../shared/command-error";
-import { createAutosaveTimer, removeLocalDraft } from "../local-draft";
+import { createDocumentSaveStatus, removeLocalDraft } from "../document-draft";
 import type {
   KnowledgeGeneration,
   KnowledgePage,
   KnowledgePageOutline,
-  KnowledgeRevision,
   KnowledgeSave,
   KnowledgeSearchResult,
   OpenRepositoryDocument,
@@ -33,18 +32,6 @@ import { KnowledgeTree, type PageMove } from "./page-tree";
 import { WikiSearch } from "./wiki-search";
 import { WorkspaceDocument } from "./workspace-document";
 import { WorkspaceEmptyState, WorkspaceGenerationBanner } from "./workspace-generation";
-import { WorkspaceHistoricalRevision, WorkspaceVersionHistoryPanel } from "./workspace-history";
-
-type HistoryDrawerState =
-  | { readonly kind: "closed" }
-  | { readonly kind: "loading" }
-  | { readonly kind: "error"; readonly message: string }
-  | {
-      readonly kind: "ready";
-      readonly revisionID: string | undefined;
-      readonly restoring: boolean;
-      readonly restoreError: string;
-    };
 
 export function KnowledgeWorkspace(props: {
   pages: KnowledgePageOutline[];
@@ -53,7 +40,6 @@ export function KnowledgeWorkspace(props: {
   documents: RepositoryDocument[];
   openDocument?: OpenRepositoryDocument | undefined;
   generation?: KnowledgeGeneration | undefined;
-  revisions: KnowledgeRevision[];
   searchResults: KnowledgeSearchResult[];
   searchQuery: string;
   pending: boolean;
@@ -73,14 +59,12 @@ export function KnowledgeWorkspace(props: {
     title: string,
     body: string,
   ): Promise<KnowledgeSave>;
-  onHistory(pageID: string): Promise<void>;
   onSources(pageID: string): Promise<Array<{ path: string; commitSha: string }>>;
   onArchive(): void;
   onMove(move: PageMove): Promise<void>;
   onIcon(icon: (typeof knowledgeIcons)[number]): Promise<void>;
   onOpenIDE(): void;
   onCreateTicketFromSelection?: ((selectedText: string, pageTitle?: string) => void) | undefined;
-  onRestore(pageID: string, revisionID: string, expectedVersion: number): Promise<KnowledgeSave>;
 }) {
   const draftStore = untrack(() => props.drafts);
   const hasPublishedPages = () => props.pages.some((p) => p.state === "active");
@@ -88,18 +72,19 @@ export function KnowledgeWorkspace(props: {
     `${props.userID}:${props.projectID}:${props.openDocument ? `document:${props.openDocument.path}` : `page:${props.selectedPage?.id ?? "none"}`}`;
   const [searchOpen, setSearchOpen] = createSignal(false);
   const [draft, setDraft] = createSignal<KnowledgeDraft>();
-  const [saveState, setSaveState] = createSignal<"idle" | "saving" | "saved" | "failed">("idle");
-  const [saveError, setSaveError] = createSignal("");
+  const saveStatus = createDocumentSaveStatus({ delayMs: 750, onAutosave: () => save() });
+  const saveState = (): "idle" | "saving" | "saved" | "failed" => {
+    const p = saveStatus.phase();
+    return p === "saving" || p === "saved" || p === "failed" ? p : "idle";
+  };
+  const saveError = saveStatus.error;
   const [linkNotice, setLinkNotice] = createSignal("");
-  const [historyState, setHistoryState] = createSignal<HistoryDrawerState>({ kind: "closed" });
   let workspace: HTMLDivElement | undefined;
   let navigationRoot: HTMLDivElement | undefined;
   let sidebar: HTMLElement | undefined;
-  let pageMenu: HTMLDivElement | undefined;
-  let historyRequest = 0;
   let draftKey: string | undefined;
   const submissions = new Map<string, KnowledgeSubmission>();
-  const autosave = createAutosaveTimer(750, () => save());
+  const autosave = saveStatus.timer;
   const navigation = createWorkspaceNavigation({
     root: () => navigationRoot,
     panel: () => sidebar,
@@ -127,18 +112,6 @@ export function KnowledgeWorkspace(props: {
           ? t("knowledge.wikiValidationBodyRequired")
           : "";
   };
-  const readyHistory = () => {
-    const s = historyState();
-    return s.kind === "ready" ? s : undefined;
-  };
-  const historicalRevision = () => {
-    const id = readyHistory()?.revisionID;
-    return id ? props.revisions.find((r) => r.id === id) : undefined;
-  };
-  const closeHistory = () => {
-    historyRequest += 1;
-    setHistoryState({ kind: "closed" });
-  };
   const readyPageSnapshot = (page: KnowledgePage | undefined) =>
     !page || (page.currentRevisionId && !page.currentRevision) ? undefined : pageSnapshot(page);
 
@@ -148,7 +121,7 @@ export function KnowledgeWorkspace(props: {
       try {
         localStorage.setItem(`wiki-draft:${key}`, JSON.stringify(current));
       } catch {
-        if (draftKey === key) setSaveError(t("knowledge.wikiStorageUnavailable"));
+        if (draftKey === key) saveStatus.setError(t("knowledge.wikiStorageUnavailable"));
       }
     } else {
       draftStore.delete(key);
@@ -182,11 +155,9 @@ export function KnowledgeWorkspace(props: {
       if (key !== draftKey) {
         autosave.cancel();
         retainDraft();
-        closeHistory();
         draftKey = key;
         setDraft(hydrateDraft(key, incoming));
-        setSaveState(submissions.get(key)?.kind === "save" ? "saving" : "idle");
-        setSaveError("");
+        saveStatus.reset(submissions.get(key)?.kind === "save" ? "saving" : "idle");
         setLinkNotice("");
         return;
       }
@@ -240,78 +211,10 @@ export function KnowledgeWorkspace(props: {
     });
     if (draftKey === key) {
       setDraft(acknowledged);
-      setSaveState(current.base.version > saved.version ? "idle" : "saved");
+      if (current.base.version > saved.version) saveStatus.markIdle();
+      else saveStatus.markSaved();
     }
     storeDraft(key, acknowledged);
-  }
-
-  async function restoreRevision(revision: KnowledgeRevision) {
-    const page = props.selectedPage;
-    const key = draftKey;
-    const current = draft();
-    if (!page || !key || !current || draftDirty(current) || submissions.has(key)) return;
-    const submission: KnowledgeSubmission = {
-      kind: "restore",
-      draft: current,
-      target: {
-        id: page.id,
-        version: page.version + 1,
-        title: revision.title,
-        body: withoutRepeatedTitle(revision.body, revision.title),
-      },
-    };
-    const history = historyRequest;
-    submissions.set(key, submission);
-    autosave.cancel();
-    setHistoryState((prev) =>
-      prev.kind === "ready" ? { ...prev, restoring: true, restoreError: "" } : prev,
-    );
-    try {
-      settleDraft(key, submission, await props.onRestore(page.id, revision.id, page.version));
-      if (draftKey === key && historyRequest === history) closeHistory();
-    } catch (cause) {
-      if (draftKey === key) {
-        const message =
-          cause instanceof Error
-            ? plainErrorMessage(cause.message)
-            : t("knowledge.wikiRestoreFailed");
-        setHistoryState((prev) =>
-          prev.kind === "ready" ? { ...prev, restoring: false, restoreError: message } : prev,
-        );
-      }
-    } finally {
-      submissions.delete(key);
-      if (draftKey === key) {
-        setHistoryState((prev) =>
-          prev.kind === "ready" && prev.restoring ? { ...prev, restoring: false } : prev,
-        );
-        scheduleSave();
-      }
-    }
-  }
-
-  async function openHistory() {
-    if (historyState().kind !== "closed") return closeHistory();
-    if (!props.selectedPage) return;
-    const request = ++historyRequest;
-    setHistoryState({ kind: "loading" });
-    try {
-      await props.onHistory(props.selectedPage.id);
-      if (historyRequest === request) {
-        flush();
-        if (historyRequest === request) {
-          setHistoryState({
-            kind: "ready",
-            revisionID: props.revisions[0]?.id,
-            restoring: Boolean(draftKey && submissions.get(draftKey)?.kind === "restore"),
-            restoreError: "",
-          });
-        }
-      }
-    } catch {
-      if (historyRequest === request)
-        setHistoryState({ kind: "error", message: t("knowledge.wikiHistoryLoadFailed") });
-    }
   }
 
   async function save() {
@@ -339,8 +242,7 @@ export function KnowledgeWorkspace(props: {
       },
     };
     submissions.set(key, submission);
-    setSaveState("saving");
-    setSaveError("");
+    saveStatus.markSaving(true);
     let failed = false;
     try {
       settleDraft(
@@ -356,8 +258,7 @@ export function KnowledgeWorkspace(props: {
     } catch (cause) {
       failed = true;
       if (draftKey === key) {
-        setSaveState("failed");
-        setSaveError(
+        saveStatus.markFailed(
           cause instanceof Error ? plainErrorMessage(cause.message) : t("knowledge.wikiSaveFailed"),
         );
         const snap = readyPageSnapshot(props.selectedPage);
@@ -377,7 +278,6 @@ export function KnowledgeWorkspace(props: {
     const page = props.pages.find((p) => p.slug === slug && p.state === "active");
     if (page) {
       setLinkNotice("");
-      closeHistory();
       props.onSelectPage(page.id);
     } else setLinkNotice(t("knowledge.wikiPageUnavailable"));
     return true;
@@ -390,11 +290,7 @@ export function KnowledgeWorkspace(props: {
     >
       <div
         ref={workspace}
-        class={`knowledge-workspace relative col-span-full grid h-full min-h-0 min-w-0 max-[761px]:[&_.workspace-action-leading]:flex max-[761px]:[&_.workspace-action-status]:order-2 max-[761px]:[&_.workspace-action-status]:basis-full max-[761px]:[&_.workspace-navigation-trigger]:inline-flex ${
-          historyState().kind !== "closed"
-            ? "has-history grid-cols-[var(--wiki-nav-width,14rem)_var(--space-1)_minmax(0,1fr)_var(--history-panel-width)] max-[761px]:grid-cols-[minmax(0,1fr)] max-[761px]:grid-rows-[minmax(0,1fr)_auto]"
-            : "grid-cols-[var(--wiki-nav-width,14rem)_var(--space-1)_minmax(0,1fr)] max-[761px]:grid-cols-[minmax(0,1fr)] max-[761px]:grid-rows-[minmax(0,1fr)]"
-        }`}
+        class="knowledge-workspace relative col-span-full grid h-full min-h-0 min-w-0 grid-cols-[var(--wiki-nav-width,14rem)_var(--space-1)_minmax(0,1fr)] max-[761px]:grid-cols-[minmax(0,1fr)] max-[761px]:grid-rows-[minmax(0,1fr)] max-[761px]:[&_.workspace-action-leading]:flex max-[761px]:[&_.workspace-action-status]:order-2 max-[761px]:[&_.workspace-action-status]:basis-full max-[761px]:[&_.workspace-navigation-trigger]:inline-flex"
       >
         <aside
           ref={sidebar}
@@ -481,26 +377,8 @@ export function KnowledgeWorkspace(props: {
               />
             }
           >
-            <Show when={historicalRevision()}>
-              {(revision) => (
-                <WorkspaceHistoricalRevision
-                  revision={revision()}
-                  selectedPage={props.selectedPage}
-                  pages={props.pages}
-                  canDevelop={props.canDevelop}
-                  repositoryURL={props.repositoryURL}
-                  restoring={Boolean(readyHistory()?.restoring)}
-                  dirty={dirty()}
-                  restoreError={readyHistory()?.restoreError ?? ""}
-                  leading={navigationTitle()}
-                  onNavigate={navigateWiki}
-                  onRestore={(target) => void restoreRevision(target)}
-                />
-              )}
-            </Show>
             <WorkspaceDocument
               documentKey={documentKey()}
-              hidden={Boolean(historicalRevision())}
               projectID={props.projectID}
               pages={props.pages}
               selectedPage={props.selectedPage}
@@ -515,14 +393,8 @@ export function KnowledgeWorkspace(props: {
               saveState={saveState()}
               saveError={saveError()}
               leading={navigationTitle()}
-              onPageMenuRef={(el) => {
-                pageMenu = el;
-              }}
               onChangeDraft={(field, value) => {
-                if (untrack(saveState) === "failed") {
-                  setSaveState("idle");
-                  setSaveError("");
-                }
+                if (untrack(saveState) === "failed") saveStatus.markIdle();
                 setDraft((cur) => (cur ? { ...cur, [field]: value } : cur));
               }}
               onSave={() => void save()}
@@ -539,7 +411,6 @@ export function KnowledgeWorkspace(props: {
                 setDraft(draftFrom(snap));
                 retainDraft();
               }}
-              onOpenHistory={() => void openHistory()}
               onGenerate={props.onGenerate}
               onSources={props.onSources}
               onArchive={props.onArchive}
@@ -551,27 +422,6 @@ export function KnowledgeWorkspace(props: {
             />
           </Show>
         </div>
-        <Show when={historyState().kind !== "closed"}>
-          <WorkspaceVersionHistoryPanel
-            revisions={props.revisions}
-            selectedPage={props.selectedPage}
-            selectedID={readyHistory()?.revisionID}
-            loading={historyState().kind === "loading"}
-            error={
-              historyState().kind === "error" ? (historyState() as { message: string }).message : ""
-            }
-            opener={
-              pageMenu?.querySelector<HTMLButtonElement>("button.workspace-menu-trigger") ??
-              undefined
-            }
-            onSelect={(revisionID) =>
-              setHistoryState((prev) =>
-                prev.kind === "ready" ? { ...prev, revisionID, restoreError: "" } : prev,
-              )
-            }
-            onClose={closeHistory}
-          />
-        </Show>
       </div>
     </div>
   );

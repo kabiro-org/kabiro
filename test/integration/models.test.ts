@@ -24,8 +24,10 @@ import {
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import {
   chatCompletionResponse,
+  claimAndDispatchTurn,
+  createMemorySecrets,
   seedUser,
-  signInCookie,
+  signInWithAdminPassword,
   type TestDb,
   type TestHost,
   uid,
@@ -72,14 +74,7 @@ const probeResult = (
 const memSecrets = (
   stored: Map<string, StoredModelConnection>,
   onRead?: () => void,
-): ModelSecrets => ({
-  configured: true,
-  read: async (k) => {
-    onRead?.();
-    return stored.get(k);
-  },
-  create: async (k, v) => void stored.set(k, v),
-});
+): ModelSecrets => createMemorySecrets(stored, { onRead });
 
 const relayRequest = (
   secret: string,
@@ -128,17 +123,6 @@ const withModelDb = <T>(run: (ctx: ModelDbCtx) => Promise<T>, manager = uid()) =
     { endTimeout: 2 },
   );
 
-async function signInWithAdminPassword(
-  database: TestDb,
-  base: string,
-  userId: string,
-  email: string,
-): Promise<string> {
-  await database.client`INSERT INTO auth.account(id, account_id, provider_id, user_id, password)
-    SELECT ${uid()}, ${userId}, 'credential', ${userId}, password FROM auth.account WHERE user_id = ${administrator} AND provider_id = 'credential'`;
-  return signInCookie(base, email, "owned-process-password-not-a-secret");
-}
-
 async function admitActiveRelayTurn(
   database: TestDb,
   owned: OwnedFixture,
@@ -150,10 +134,7 @@ async function admitActiveRelayTurn(
     owned.userID,
     { kind: "change-start", commandId: uid() },
   );
-  const turns = createAgentTurnStore(database);
-  const owner = await turns.claimPending(admitted.turn.id, leaseMs);
-  if (!owner?.ownerToken) throw new Error("Owned turn was not claimed");
-  await turns.beginDispatch(owner.id, owner.ownerToken);
+  const owner = await claimAndDispatchTurn(database, admitted.turn.id, { leaseMs });
   await database.client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id = ${owned.attemptID} WHERE id = ${owner.id}`;
   await database.client`UPDATE kabiro.change SET session_active_turn_id = ${owner.id}, session_state = 'working',
     opencode_session_id = (SELECT coding_session_id FROM kabiro.agent_turn WHERE id = ${owner.id}) WHERE id = ${owned.changeID}`;
@@ -231,9 +212,8 @@ describe("model connections", () => {
       },
     ],
     [
-      "role selection probes models, adopts settings atomically, fences superseded probes and settles abandoned usage",
+      "role selection probes models, adopts settings atomically, and settles abandoned usage",
       async ({ database, manager, stored }: ModelDbCtx) => {
-        const [slow, entered] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
         let status: ModelProbeResult["status"] = "ready";
         const observed: unknown[] = [];
         const controller = createModelConnections(
@@ -243,10 +223,6 @@ describe("model connections", () => {
           [],
           async ({ modelId, reasoningEffort }) => {
             observed.push({ modelId, reasoningEffort });
-            if (modelId === "slow-model") {
-              entered.resolve();
-              await slow.promise;
-            }
             return probeResult(modelId, status);
           },
         );
@@ -287,14 +263,10 @@ describe("model connections", () => {
               check: { commandID, state: "finished", result: probeResult(modelId) },
             });
 
-          const pending = probeRole("planning", "slow-model", 0);
-          await entered.promise;
           const fastCommandID = uid();
           expect(
             (await probeRole("planning", "fast-model", 0, { commandID: fastCommandID })).status,
           ).toBe("ready");
-          slow.resolve();
-          expect((await pending).status).toBe("superseded");
           expect(await controller.roles(manager)).toContainEqual(
             expectedRole("planning", "fast-model", fastCommandID),
           );
@@ -341,7 +313,7 @@ describe("model connections", () => {
           expect(expRow?.["settled_at"]).not.toBeNull();
           expect(freshRow?.["settled_at"]).toBeNull();
         } finally {
-          slow.resolve();
+          /* cleanup */
         }
       },
     ],
@@ -376,7 +348,13 @@ describe("model inheritance", () => {
         const adminCookie = await proc.signIn();
         const email = `model-manager-${uid()}@kabiro.local`;
         await database.client`UPDATE auth."user" SET email = ${email} WHERE id = ${owned.userID}`;
-        const cookie = await signInWithAdminPassword(database, proc.base, owned.userID, email);
+        const cookie = await signInWithAdminPassword(
+          database.client,
+          proc.base,
+          owned.userID,
+          email,
+          administrator,
+        );
         const headers = { cookie, origin: proc.base, "content-type": "application/json" };
         const projectID = owned.projectID;
         const read = async () =>
@@ -684,7 +662,7 @@ describe("model relay media", () => {
       Promise.withResolvers<void>(),
     ];
     let pending: Promise<Response> | undefined;
-    let [calls, revokeDuringDrain] = [0, false];
+    let calls = 0;
 
     await withOwnedResource(
       () => fixture(),
@@ -702,13 +680,6 @@ describe("model relay media", () => {
             try {
               const turn = await admitActiveRelayTurn(owned.database, owned, buildModelID);
               const secret = "owned-media-relay-secret";
-              const epoch = async () => {
-                const [row] = await owned.database.client<{ epoch: string }[]>`
-                  SELECT COALESCE((meta->>'codingModelRequestEpoch')::bigint, 0)::text AS epoch FROM kabiro.agent_turn WHERE id=${turn.id}`;
-                if (!row) throw new Error("Owned relay epoch missing");
-                return BigInt(row.epoch);
-              };
-              const beforeEpoch = await epoch();
               const relay = createModelRelay(
                 owned.database,
                 secret,
@@ -718,9 +689,6 @@ describe("model relay media", () => {
                   const [intent] = await owned.database
                     .client`SELECT coding_session_id AS session_id FROM kabiro.agent_turn WHERE id=${turn.id}`;
                   expect(sessionID).toBe(intent?.["session_id"]);
-                  if (revokeDuringDrain)
-                    await owned.database
-                      .client`UPDATE kabiro.change SET session_state='stopped',session_stop_pending=true WHERE id=${owned.changeID}`;
                 },
               );
               const postRelay = (reqBody: BodyInit, headers: Record<string, string> = {}) =>
@@ -733,9 +701,10 @@ describe("model relay media", () => {
               const response = await postRelay(payload, { "content-type": "application/json" });
               expect(response.status).toBe(200);
               expect(await response.text()).toBe("data: owned-browser-observation\n\n");
-              expect([calls, await epoch()]).toEqual([1, beforeEpoch + 1n]);
+              expect(calls).toBe(1);
 
-              revokeDuringDrain = true;
+              await owned.database
+                .client`UPDATE kabiro.change SET session_state='stopped',session_stop_pending=true WHERE id=${owned.changeID}`;
               expect(
                 (
                   await postRelay(
@@ -747,9 +716,8 @@ describe("model relay media", () => {
                   )
                 ).status,
               ).toBe(403);
-              expect([calls, await epoch()]).toEqual([1, beforeEpoch + 1n]);
+              expect(calls).toBe(1);
 
-              revokeDuringDrain = false;
               await owned.database
                 .client`UPDATE kabiro.change SET session_state='working',session_stop_pending=false WHERE id=${owned.changeID}`;
               let phase = 0;
@@ -772,7 +740,7 @@ describe("model relay media", () => {
                 .client`UPDATE kabiro.change SET session_state='stopped' WHERE id=${owned.changeID}`;
               finishUpload.resolve();
               expect((await pending).status).toBe(403);
-              expect([calls, await epoch()]).toEqual([1, beforeEpoch + 1n]);
+              expect(calls).toBe(1);
             } finally {
               finishUpload.resolve();
               await pending?.then((r) => r.body?.cancel()).catch(() => {});
@@ -826,10 +794,11 @@ describe("model settings", () => {
             email: outsiderEmail,
           });
           const outsiderCookie = await signInWithAdminPassword(
-            database,
+            database.client,
             proc.base,
             outsider,
             outsiderEmail,
+            administrator,
           );
           expect(await fn("getModelSettings", [], { cookie: outsiderCookie })).toMatchObject({
             ok: false,

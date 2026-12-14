@@ -13,13 +13,8 @@ import {
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { createBuildBrowserEndpoint } from "../../agents/agent/browser-endpoint";
 import { markdownHTML } from "../editor/client";
-import {
-  attachmentText,
-  readAttachmentContent,
-  restoreAttachmentContent,
-  splitAttachmentContent,
-} from "./composer";
-import { convertAttachment, validateAttachmentType } from "./conversion";
+import { attachmentText, readAttachmentContent, restoreAttachmentContent } from "./composer";
+import { convertAttachment } from "./conversion";
 import {
   chooseMention,
   createUploadDraftRegistry,
@@ -120,10 +115,10 @@ describe("attachment conversion and worker isolation", () => {
       "Änderung 7319",
     );
 
-    expect(() => validateAttachmentType(strToU8("<html>not an image</html>"), "image/png")).toThrow(
-      "file type",
-    );
-    expect(() => validateAttachmentType(new Uint8Array([0, 1]), "text/plain")).toThrow();
+    await expect(
+      convertAttachment(strToU8("<html>not an image</html>"), "image/png"),
+    ).rejects.toThrow("file type");
+    await expect(convertAttachment(new Uint8Array([0, 1]), "text/plain")).rejects.toThrow();
     const giantPng = new Uint8Array(24);
     giantPng.set([137, 80, 78, 71, 13, 10, 26, 10]);
     const dv = new DataView(giantPng.buffer);
@@ -235,10 +230,12 @@ describe("composer, mentions, upload state, routes, and MCP endpoint", () => {
     const id = crypto.randomUUID();
     const imgFile = attachmentMarkdown({ id, name: "Design.png", mediaType: "image/png" });
     const prose = `Please follow this.\n\n\`${imgFile}\`\n\n\`\`${imgFile}\`\`\n\n\`\`\`md\n${imgFile}\n\`\`\``;
-    const draft = splitAttachmentContent(`${prose}\n\n${imgFile}`);
-    expect(draft).toEqual({ text: prose, files: [imgFile] });
-    expect(attachmentIDs(draft.files.join("\n"))).toEqual([id]);
-    expect(splitAttachmentContent("Unchanged prose\n\n").text).toBe("Unchanged prose\n\n");
+    const probe = textarea();
+    restoreAttachmentContent(probe, `${prose}\n\n${imgFile}`);
+    expect(probe.value).toBe(prose);
+    expect(readAttachmentContent(probe)).toBe(`${prose}\n\n${imgFile}`);
+    expect(attachmentIDs(imgFile)).toEqual([id]);
+    expect(attachmentText("Unchanged prose\n\n")).toBe("Unchanged prose\n\n");
 
     const namedFile = attachmentMarkdown({
       id: crypto.randomUUID(),
@@ -246,12 +243,11 @@ describe("composer, mentions, upload state, routes, and MCP endpoint", () => {
       mediaType: "application/pdf",
       bytes: 1234,
     });
-    expect(
-      splitAttachmentContent(`See [the brief](https://example.test).\n\n${namedFile}`),
-    ).toEqual({
-      text: "See [the brief](https://example.test).",
-      files: [namedFile],
-    });
+    restoreAttachmentContent(probe, `See [the brief](https://example.test).\n\n${namedFile}`);
+    expect(probe.value).toBe("See [the brief](https://example.test).");
+    expect(readAttachmentContent(probe)).toBe(
+      `See [the brief](https://example.test).\n\n${namedFile}`,
+    );
 
     const input = textarea();
     const pdfFile = attachmentMarkdown({
@@ -282,9 +278,10 @@ describe("composer, mentions, upload state, routes, and MCP endpoint", () => {
     for (const text of ["Please /review-ui ", "First paragraph.\n\n", "  ", ""]) {
       input.value = text;
       const content = readAttachmentContent(input);
-      expect(splitAttachmentContent(content)).toEqual({ text, files: pair });
+      expect(attachmentText(content)).toBe(text);
       restoreAttachmentContent(input, content);
       expect(input.value).toBe(text);
+      expect(readAttachmentContent(input)).toBe(content);
     }
   });
 

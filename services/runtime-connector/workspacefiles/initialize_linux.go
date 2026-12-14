@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"kabiro.dev/services/runtime-connector/internal/gitops"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/repositoryurl"
 )
@@ -180,10 +181,8 @@ func validateInitialization(ctx context.Context, path string, input Initializati
 		!sourceRepositoryURL(input.RepositoryURL) || !sourceRepositoryURL(input.OriginURL) {
 		return errors.New(invalidMessage)
 	}
-	if input.Branch != "" {
-		if _, err := initGit(ctx, "", "check-ref-format", "refs/heads/"+input.Branch); err != nil {
-			return errors.New("invalid personal source branch")
-		}
+	if input.Branch != "" && !gitops.ValidGitBranchName(input.Branch) {
+		return errors.New("invalid personal source branch")
 	}
 	return nil
 }

@@ -160,26 +160,26 @@ export const getLearning = createServerFn({ method: "POST" })
   );
 
 export const saveLearning = createServerFn({ method: "POST", strict: { output: false } })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(zodArgs(learningPolicyCommand))
   .handler(({ data: [input], context: { kabiro } }) => kabiro.learning.set(kabiro.actorID, input));
 
 export const decideLearning = createServerFn({ method: "POST", strict: { output: false } })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(zodArgs(learningDecisionCommand))
   .handler(({ data: [input], context: { kabiro } }) =>
     kabiro.learning.decide(kabiro.actorID, input),
   );
 
 export const rollbackLearning = createServerFn({ method: "POST", strict: { output: false } })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(zodArgs(learningRollbackCommand))
   .handler(({ data: [input], context: { kabiro } }) =>
     kabiro.learning.rollback(kabiro.actorID, input),
   );
 
 export const reviewLearningNow = createServerFn({ method: "POST", strict: { output: false } })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(zodArgs(learningReviewNowCommand))
   .handler(({ data: [input], context: { kabiro } }) =>
     kabiro.learning.reviewNow(kabiro.actorID, input),

@@ -3,7 +3,7 @@ type TimerAPI = {
   clearTimeout: (id: ReturnType<typeof setTimeout>) => void;
 };
 
-export const WORKSPACE_SELECTION_RETRY_DELAYS_MS = [500, 1_500, 3_000, 5_000] as const;
+const WORKSPACE_SELECTION_RETRY_DELAYS_MS = [500, 1_500, 3_000, 5_000] as const;
 
 /**
  * Runs a Personal Workspace start/wake request once without manual client retry loops;

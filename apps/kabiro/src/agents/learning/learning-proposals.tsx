@@ -12,6 +12,11 @@ import { Checkbox } from "../../app/ui/checkbox";
 import { SettingsCard } from "../../app/ui/settings-controls";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 
+type Proposal = LearningView["proposals"][number];
+type Application = LearningView["applications"][number];
+type Review = LearningView["reviews"][number];
+type EvidenceItem = Review["cases"][number]["evidence"][number];
+
 export type LearningReviewNow = (request: { developerOnly: boolean; cases: number }) => void;
 export type LearningDecision = (
   id: string,
@@ -22,8 +27,15 @@ export type LearningDecision = (
 
 export const WORK_NOTE_CLASS =
   "work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted";
-export const WORK_LIST_CLASS =
+const WORK_LIST_CLASS =
   "work-proposals my-3 list-none p-0 [&_p]:m-0 [&_p]:max-w-[72ch] [&_p]:leading-[var(--leading-body)]";
+const WORK_ITEM_CLASS =
+  "grid gap-2 border-t border-line-subtle py-3 focus:outline-2 focus:outline-offset-4 focus:outline-focus";
+const WORK_HEADING_CLASS =
+  "work-proposal-heading flex items-baseline justify-between gap-3 [&>span]:text-xs [&>span]:text-ink-muted";
+const WORK_ACTIONS_CLASS = "work-proposal-actions flex flex-wrap items-center gap-3";
+const WORK_EVIDENCE_CASE_CLASS =
+  "work-evidence-case my-4 focus:outline-2 focus:outline-offset-4 focus:outline-focus [&_details]:focus:outline-2 [&_details]:focus:outline-offset-4 [&_details]:focus:outline-focus [&_:is(h4,h5)]:m-0 [&_:is(h4,h5)]:mb-2 [&_:is(h4,h5)]:text-sm [&_:is(h4,h5)]:font-medium [&_pre]:max-h-[24rem] [&_pre]:overflow-auto [&_pre]:whitespace-pre-wrap [&_pre]:[overflow-wrap:anywhere] [&_pre]:bg-code [&_pre]:p-3 [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-[var(--leading-body)]";
 
 export function focusElementById(id: string, block: ScrollLogicalPosition = "nearest") {
   const el = document.getElementById(id);
@@ -38,13 +50,88 @@ export const formatCountPlural = (
   extra?: Record<string, string | number>,
 ) => formatPlural(count, { one, other }, { count: formatNumber(count), ...extra });
 
-export const WORK_ITEM_CLASS =
-  "grid gap-2 border-t border-line-subtle py-3 focus:outline-2 focus:outline-offset-4 focus:outline-focus";
-export const WORK_HEADING_CLASS =
-  "work-proposal-heading flex items-baseline justify-between gap-3 [&>span]:text-xs [&>span]:text-ink-muted";
-export const WORK_ACTIONS_CLASS = "work-proposal-actions flex flex-wrap items-center gap-3";
+const waitingDate = (value: string) =>
+  formatDateTime(value, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
-export function EditPassageDiff(props: {
+const LABELS: Record<string, Record<string, TranslationKey>> = {
+  targetScope: {
+    system: "knowledge.learningScopeKabiroWide",
+    personal: "common.personal",
+    project: "common.project",
+  },
+  appScope: { system: "common.brandName", personal: "common.personal", project: "common.project" },
+  editEffect: {
+    skill: "knowledge.learningEditEffectSkill",
+    knowledge: "knowledge.learningEditEffectKnowledge",
+  },
+  targetKind: {
+    skill: "knowledge.learningTargetSkill",
+    knowledge: "common.wiki",
+    input: "knowledge.learningTargetInput",
+    tests: "common.tests",
+    ci: "knowledge.learningTargetCi",
+    instructions: "knowledge.learningTargetInstructions",
+    "kabiro-defect": "knowledge.learningTargetKabiroDefect",
+  },
+  targetField: {
+    instructions: "common.instructions",
+    description: "common.description",
+    body: "knowledge.learningFieldBody",
+  },
+  reviewState: {
+    running: "common.chatActivityRunning",
+    completed: "common.chatActivityGroupCompleted",
+    failed: "common.chatActivityFailed",
+  },
+  activity: {
+    research: "common.research",
+    requirements: "common.requirements",
+    coding: "common.coding",
+    wiki: "common.wiki",
+    setup: "knowledge.learningActivitySetup",
+    input: "knowledge.learningTargetInput",
+    "project-message": "knowledge.learningActivityProjectMessage",
+    "project-answer": "knowledge.learningActivityProjectAnswer",
+    "change-start": "knowledge.learningActivityChangeStart",
+    "change-prompt": "knowledge.learningActivityChangePrompt",
+    "change-repair": "knowledge.learningActivityChangeRepair",
+    "change-review": "knowledge.learningActivityChangeReview",
+  },
+  outcome: {
+    completed: "common.chatActivityGroupCompleted",
+    failed: "common.chatActivityFailed",
+    interrupted: "common.chatActivityInterrupted",
+    unknown: "common.unknown",
+  },
+  fulfillment: {
+    supported: "knowledge.learningSupported",
+    problem: "knowledge.learningProblem",
+    unknown: "knowledge.learningInsufficientEvidence",
+  },
+  evidenceKind: {
+    task: "common.task",
+    outcome: "common.outcome",
+    artifact: "knowledge.learningEvidenceKindArtifact",
+    feedback: "common.feedback",
+    configuration: "knowledge.learningEvidenceKindConfiguration",
+  },
+  verification: {
+    supported: "knowledge.learningVerificationSupported",
+    problem: "knowledge.learningVerificationProblem",
+  },
+};
+
+const labelFor = (
+  group: string,
+  value: string | null | undefined,
+  fallbackKey?: TranslationKey,
+) => {
+  const table = LABELS[group];
+  const key = table && value && Object.hasOwn(table, value) ? table[value] : fallbackKey;
+  return key ? t(key) : (value ?? "");
+};
+
+function EditPassageDiff(props: {
   before: string;
   after: string;
   beforeAriaLabel: string;
@@ -64,51 +151,54 @@ export function EditPassageDiff(props: {
   );
 }
 
-const waitingDate = (value: string) =>
-  formatDateTime(value, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+function EvidenceBlockList(props: {
+  items: readonly EvidenceItem[];
+  truncatedKey: "knowledge.learningExcerpt" | "knowledge.learningShortened";
+  idPrefix?: string;
+}) {
+  return (
+    <For each={props.items}>
+      {(item, idx) => (
+        <section
+          tabindex={props.idPrefix ? -1 : undefined}
+          id={props.idPrefix ? `${props.idPrefix}-${idx()}` : undefined}
+        >
+          <p class={WORK_NOTE_CLASS}>
+            {labelFor("evidenceKind", item.kind)} · {item.id}
+            {item.truncated ? ` · ${t(props.truncatedKey)}` : ""}
+          </p>
+          <pre>{item.body}</pre>
+        </section>
+      )}
+    </For>
+  );
+}
 
-const TARGET_SCOPE_LABELS: Record<string, TranslationKey> = {
-  system: "knowledge.learningScopeKabiroWide",
-  personal: "common.personal",
-  project: "common.project",
-};
-const EDIT_EFFECT_LABELS: Record<string, TranslationKey> = {
-  skill: "knowledge.learningEditEffectSkill",
-  knowledge: "knowledge.learningEditEffectKnowledge",
-};
-const TARGET_KIND_LABELS: Record<string, TranslationKey> = {
-  skill: "knowledge.learningTargetSkill",
-  knowledge: "common.wiki",
-  input: "knowledge.learningTargetInput",
-};
-const TARGET_FIELD_LABELS: Record<string, TranslationKey> = {
-  instructions: "common.instructions",
-  description: "common.description",
-  body: "knowledge.learningFieldBody",
-};
-const PROPOSAL_TARGET_LABELS: Record<
-  LearningView["proposals"][number]["content"]["target"],
-  TranslationKey
-> = {
-  skill: "knowledge.learningTargetSkill",
-  knowledge: "common.wiki",
-  input: "knowledge.learningTargetInput",
-  tests: "common.tests",
-  ci: "knowledge.learningTargetCi",
-  instructions: "knowledge.learningTargetInstructions",
-  "kabiro-defect": "knowledge.learningTargetKabiroDefect",
-};
-
-export const lookupLabel = (
-  table: Record<string, TranslationKey>,
-  value: string | null | undefined,
-  fallbackKey?: TranslationKey,
-) => {
-  const key = value && Object.hasOwn(table, value) ? table[value] : fallbackKey;
-  return key ? t(key) : (value ?? "");
-};
-
-export const targetKindLabel = (kind: string) => lookupLabel(TARGET_KIND_LABELS, kind);
+export function LearningInfoDialog(props: {
+  open: boolean;
+  title: string;
+  subtitle: string;
+  wide?: boolean;
+  onClose: () => void;
+  children: JSX.Element;
+}) {
+  return (
+    <SettingsDialog
+      open={props.open}
+      title={props.title}
+      subtitle={props.subtitle}
+      wide={props.wide}
+      onClose={props.onClose}
+      footer={
+        <button type="button" class="primary-button" onClick={props.onClose}>
+          {t("common.done")}
+        </button>
+      }
+    >
+      {props.children}
+    </SettingsDialog>
+  );
+}
 
 function ReviewNow(props: {
   view: LearningView;
@@ -200,7 +290,7 @@ function waitingStatusText(enabled: boolean, waitingSince: string | null): strin
 }
 
 function LearningEditPreview(props: {
-  proposal: LearningView["proposals"][number];
+  proposal: Proposal;
   busy?: boolean | undefined;
   canRequest: boolean;
   onDecide?: LearningDecision | undefined;
@@ -230,13 +320,13 @@ function LearningEditPreview(props: {
           >
             <p class={WORK_NOTE_CLASS}>
               {t("knowledge.learningEditMeta", {
-                scope: lookupLabel(
-                  TARGET_SCOPE_LABELS,
+                scope: labelFor(
+                  "targetScope",
                   props.proposal.targetScope,
                   "knowledge.learningScopeExact",
                 ),
-                kind: targetKindLabel(edit().target.kind),
-                field: lookupLabel(TARGET_FIELD_LABELS, edit().target.field),
+                kind: labelFor("targetKind", edit().target.kind),
+                field: labelFor("targetField", edit().target.field),
                 version: edit().target.version,
               })}
             </p>
@@ -253,11 +343,7 @@ function LearningEditPreview(props: {
               afterAriaLabel={t("knowledge.learningProposedPassage")}
             />
             <p class={WORK_NOTE_CLASS}>
-              {lookupLabel(
-                EDIT_EFFECT_LABELS,
-                edit().target.kind,
-                "knowledge.learningEditEffectInput",
-              )}
+              {labelFor("editEffect", edit().target.kind, "knowledge.learningEditEffectInput")}
             </p>
             <Show when={needsRelease()}>
               <label class="work-edit-release my-3 flex items-start gap-2 font-sans text-sm font-normal leading-[var(--leading-body)] tracking-normal normal-case">
@@ -308,34 +394,8 @@ function LearningEditPreview(props: {
   );
 }
 
-export function LearningInfoDialog(props: {
-  open: boolean;
-  title: string;
-  subtitle: string;
-  wide?: boolean;
-  onClose: () => void;
-  children: JSX.Element;
-}) {
-  return (
-    <SettingsDialog
-      open={props.open}
-      title={props.title}
-      subtitle={props.subtitle}
-      wide={props.wide}
-      onClose={props.onClose}
-      footer={
-        <button type="button" class="primary-button" onClick={props.onClose}>
-          {t("common.done")}
-        </button>
-      }
-    >
-      {props.children}
-    </SettingsDialog>
-  );
-}
-
 export function ProposalEvidenceDialog(props: {
-  proposal: LearningView["proposals"][number] | undefined;
+  proposal: Proposal | undefined;
   onClose: () => void;
   onInspectSource: (reviewId: string, reference: string, kind: "case" | "evidence") => void;
 }) {
@@ -411,7 +471,7 @@ export function ProposalEvidenceDialog(props: {
 
 export function PendingProposalsCard(props: {
   view: LearningView;
-  proposed: readonly LearningView["proposals"][number][];
+  proposed: readonly Proposal[];
   busy?: boolean | undefined;
   onReviewNow?: LearningReviewNow | undefined;
   onDecide?: LearningDecision | undefined;
@@ -419,9 +479,7 @@ export function PendingProposalsCard(props: {
 }) {
   const cardTitle = () =>
     props.proposed.length > 0
-      ? t("knowledge.learningPendingProposalsCount", {
-          count: formatNumber(props.proposed.length),
-        })
+      ? t("knowledge.learningPendingProposalsCount", { count: formatNumber(props.proposed.length) })
       : props.view.reviewRunning
         ? t("knowledge.learningActiveReview")
         : t("knowledge.learningQueuedForReview");
@@ -471,7 +529,7 @@ export function PendingProposalsCard(props: {
                   <div class={WORK_HEADING_CLASS}>
                     <h4 class="m-0 mb-2 text-sm font-medium">{proposal.content.title}</h4>
                     <span class="work-proposal-target whitespace-nowrap rounded-pill bg-code px-2 py-0.5 text-xs font-medium text-ink-muted">
-                      {t(PROPOSAL_TARGET_LABELS[proposal.content.target])}
+                      {labelFor("targetKind", proposal.content.target)}
                     </span>
                   </div>
                   <p>{proposal.content.change}</p>
@@ -542,5 +600,315 @@ export function PendingProposalsCard(props: {
         </Show>
       </SettingsCard>
     </Show>
+  );
+}
+
+export function LearningEvidenceDetails(props: {
+  view: LearningView;
+  selectedReviewId?: string | undefined;
+}) {
+  const [activeReview, setActiveReview] = createSignal<Review | undefined>();
+  const focusedReview = () =>
+    activeReview() ??
+    (props.selectedReviewId
+      ? props.view.reviews.find((item) => item.id === props.selectedReviewId)
+      : undefined);
+
+  return (
+    <div class="work-evidence-drawer grid gap-5">
+      <section
+        class="work-review-history border-t border-line-subtle pt-3 text-sm [&>summary]:list-item [&>summary>span]:ml-3"
+        aria-label={t("knowledge.learningReviewHistoryAria")}
+      >
+        <h4>
+          {t("knowledge.learningReviewHistoryCount", {
+            count: formatNumber(props.view.reviews.length),
+          })}
+        </h4>
+        <Show
+          when={props.view.reviews.length}
+          fallback={<p class={WORK_NOTE_CLASS}>{t("knowledge.learningNoReviewYet")}</p>}
+        >
+          <div class="settings-rows">
+            <For each={props.view.reviews}>
+              {(review) => (
+                <div class="settings-row" id={`work-review-${review.id}`}>
+                  <div class="settings-row-copy">
+                    <strong>
+                      {formatCountPlural(
+                        review.cases.length,
+                        "knowledge.learningWorkCasesOne",
+                        "knowledge.learningWorkCasesOther",
+                      )}
+                    </strong>
+                    <small>
+                      {labelFor("reviewState", review.state)} · {review.modelId} ·{" "}
+                      {formatDateTime(review.createdAt)}
+                    </small>
+                  </div>
+                  <div class="settings-row-control">
+                    <button
+                      type="button"
+                      class="quiet-button"
+                      onClick={() =>
+                        setActiveReview(focusedReview()?.id === review.id ? undefined : review)
+                      }
+                    >
+                      {t(
+                        focusedReview()?.id === review.id
+                          ? "knowledge.learningHideEvidence"
+                          : "knowledge.learningInspect",
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </For>
+          </div>
+          <Show when={focusedReview()}>
+            {(review) => (
+              <article class="work-review mt-3 border-b border-line-subtle py-2 [&_.work-note]:my-3 [&>summary]:list-item [&>summary>span:last-child]:float-right [&>summary>span:last-child]:ml-3">
+                <p class={WORK_NOTE_CLASS}>
+                  {review().modelId} · {review().rubric} · {formatDateTime(review().createdAt)}
+                </p>
+                <Show when={review().reason}>
+                  <p role="status">{review().reason}</p>
+                </Show>
+                <For each={review().result?.cases ?? []}>
+                  {(result) => (
+                    <div class="work-case-result my-3 [&_p]:mb-2 [&_p]:leading-[var(--leading-body)]">
+                      <p>
+                        <strong>
+                          {labelFor(
+                            "fulfillment",
+                            result.fulfillment,
+                            "knowledge.learningNotReviewed",
+                          )}
+                        </strong>{" "}
+                        · {result.explanation}
+                      </p>
+                      <p class={WORK_NOTE_CLASS}>
+                        {labelFor(
+                          "verification",
+                          result.verification,
+                          "knowledge.learningVerificationNotEstablished",
+                        )}
+                      </p>
+                      <code>{result.caseId}</code>
+                    </div>
+                  )}
+                </For>
+                <For each={review().cases}>
+                  {(item, caseIndex) => (
+                    <section
+                      class={WORK_EVIDENCE_CASE_CLASS}
+                      tabindex="-1"
+                      id={`work-case-${review().id}-${caseIndex()}`}
+                    >
+                      <h5>
+                        {labelFor("activity", item.activity)} · {labelFor("outcome", item.outcome)}
+                      </h5>
+                      <code>{item.id}</code>
+                      <EvidenceBlockList
+                        items={item.evidence}
+                        truncatedKey="knowledge.learningShortened"
+                        idPrefix={`work-evidence-${review().id}-${caseIndex()}`}
+                      />
+                    </section>
+                  )}
+                </For>
+              </article>
+            )}
+          </Show>
+        </Show>
+      </section>
+    </div>
+  );
+}
+
+export function LearningHistory(props: {
+  view: LearningView;
+  busy?: boolean | undefined;
+  onRollback?: ((id: string, revisionId: string) => void) | undefined;
+  onOpenTicket?: ((id: string, projectId: string) => void) | undefined;
+}) {
+  const [inspecting, setInspecting] = createSignal<Application | undefined>();
+  return (
+    <>
+      <Show when={props.view.applications.length}>
+        <section
+          class="settings-section work-applied my-4 [&>h4]:m-0 [&>h4]:mb-2 [&>h4]:text-sm [&>h4]:font-medium"
+          aria-label={t("knowledge.learningAppliedImprovementsAria")}
+        >
+          <div class="settings-section-header">
+            <div>
+              <h3>{t("knowledge.learningAppliedChanges")}</h3>
+              <p>{t("knowledge.learningAppliedChangesDesc")}</p>
+            </div>
+          </div>
+          <ol class={WORK_LIST_CLASS}>
+            <For each={props.view.applications}>
+              {(application) => {
+                const canRevert = () => application.state === "applied" && application.canRevert;
+                return (
+                  <li
+                    tabindex="-1"
+                    id={`work-application-${application.id}`}
+                    class={`work-application ${WORK_ITEM_CLASS} [&>button]:justify-self-start`}
+                  >
+                    <div class={WORK_HEADING_CLASS}>
+                      <h4 class="m-0 mb-2 text-sm font-medium">{application.title}</h4>
+                      <span>
+                        {t(
+                          application.state === "reverted"
+                            ? "knowledge.learningStateReverted"
+                            : "knowledge.learningStateApplied",
+                        )}
+                      </span>
+                    </div>
+                    <p class={WORK_NOTE_CLASS}>
+                      {t("knowledge.learningAppliedMeta", {
+                        scope: labelFor(
+                          "appScope",
+                          application.targetScope,
+                          "knowledge.learningScopeExact",
+                        ),
+                        kind: labelFor("targetKind", application.target.kind),
+                        label: application.targetLabel ?? t("knowledge.learningResourceLabel"),
+                        version: application.appliedVersion,
+                        date: formatDateTime(application.createdAt),
+                      })}
+                    </p>
+                    <p class={WORK_NOTE_CLASS}>
+                      {t("knowledge.learningAppliedHuman")}{" "}
+                      {t("knowledge.learningLaterUse", {
+                        sampled: formatNumber(application.subsequent.sampled),
+                        reviewed: formatNumber(application.subsequent.reviewed),
+                        problems: formatNumber(application.subsequent.problems),
+                      })}
+                    </p>
+                    <div class={WORK_ACTIONS_CLASS}>
+                      <button
+                        type="button"
+                        class="quiet-button"
+                        onClick={() => setInspecting(application)}
+                      >
+                        {t("knowledge.learningInspectEditUses")}
+                      </button>
+                      <Show when={canRevert()}>
+                        <button
+                          type="button"
+                          class="quiet-button"
+                          disabled={props.busy}
+                          onClick={() =>
+                            props.onRollback?.(application.id, application.appliedRevisionId)
+                          }
+                        >
+                          {t("knowledge.learningUndoEdit")}
+                        </button>
+                      </Show>
+                    </div>
+                    <Show when={canRevert() && application.target.kind === "knowledge"}>
+                      <p class={WORK_NOTE_CLASS}>{t("knowledge.learningRevertKnowledgeWarning")}</p>
+                    </Show>
+                  </li>
+                );
+              }}
+            </For>
+          </ol>
+          <LearningInfoDialog
+            open={Boolean(inspecting())}
+            title={inspecting()?.title ?? t("knowledge.learningAppliedEditTitle")}
+            subtitle={t("knowledge.learningAppliedEditSubtitle")}
+            wide
+            onClose={() => setInspecting(undefined)}
+          >
+            <Show when={inspecting()}>
+              {(application) => (
+                <>
+                  <p class={WORK_NOTE_CLASS}>
+                    {t("knowledge.learningTargetLabel")} <code>{application().target.id}</code> ·{" "}
+                    {t("knowledge.learningRevisionLabel")}{" "}
+                    <code>{application().appliedRevisionId}</code>
+                  </p>
+                  <EditPassageDiff
+                    before={application().edit.before}
+                    after={application().edit.after}
+                    beforeAriaLabel={t("knowledge.learningPreviousPassage")}
+                    afterAriaLabel={t("knowledge.learningAcceptedPassage")}
+                  />
+                  <Show when={application().subsequent.cases.length}>
+                    <section
+                      class="work-later-uses"
+                      aria-label={t("knowledge.learningLatestSampledUses")}
+                    >
+                      <h4>
+                        {t("knowledge.learningLatestSampledUsesCount", {
+                          shown: formatNumber(application().subsequent.cases.length),
+                          total: formatNumber(application().subsequent.sampled),
+                        })}
+                      </h4>
+                      <p class={WORK_NOTE_CLASS}>
+                        {t("knowledge.learningCasesExactRevisionPrefix")}{" "}
+                        <code>{application().appliedRevisionId}</code>.
+                      </p>
+                      <For each={application().subsequent.cases}>
+                        {(use) => (
+                          <article class={WORK_EVIDENCE_CASE_CLASS}>
+                            <h5>
+                              {labelFor("activity", use.source.activity)} ·{" "}
+                              {labelFor(
+                                "fulfillment",
+                                use.verdict?.fulfillment,
+                                "knowledge.learningNotReviewed",
+                              )}{" "}
+                              · <code>{use.source.id}</code>
+                            </h5>
+                            <p>{use.verdict?.explanation ?? t("knowledge.learningNoVerdictYet")}</p>
+                            <Show when={use.reviewId}>
+                              <p class={WORK_NOTE_CLASS}>
+                                {t("knowledge.learningReviewLabel")} <code>{use.reviewId}</code>
+                              </p>
+                            </Show>
+                            <EvidenceBlockList
+                              items={use.source.evidence}
+                              truncatedKey="knowledge.learningExcerpt"
+                            />
+                          </article>
+                        )}
+                      </For>
+                    </section>
+                  </Show>
+                </>
+              )}
+            </Show>
+          </LearningInfoDialog>
+        </section>
+      </Show>
+      <Show when={props.view.proposals.some((proposal) => proposal.state === "ticket-created")}>
+        <section class="settings-section" aria-label={t("knowledge.learningCreatedTicketsAria")}>
+          <h4>{t("knowledge.learningImprovementTickets")}</h4>
+          <ul class="work-created-tickets my-3 list-none p-0 [&_li]:mb-3 [&_li]:grid [&_li]:gap-1 [&_li>span]:text-xs [&_li>span]:text-ink-muted">
+            <For each={props.view.proposals.filter((proposal) => proposal.ticketId)}>
+              {(proposal) => (
+                <li>
+                  <button
+                    type="button"
+                    class="text-button"
+                    onClick={() => {
+                      if (proposal.ticketId && props.view.projectId)
+                        props.onOpenTicket?.(proposal.ticketId, props.view.projectId);
+                    }}
+                  >
+                    {proposal.content.title}
+                  </button>
+                  <span>{t("knowledge.learningTicketCreatedApproval")}</span>
+                </li>
+              )}
+            </For>
+          </ul>
+        </section>
+      </Show>
+    </>
   );
 }

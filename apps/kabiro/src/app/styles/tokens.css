@@ -34,7 +34,6 @@
   --line-subtle: rgb(29 33 29 / 11%);
   --line-default: rgb(29 33 29 / 17%);
   --line-strong: rgb(29 33 29 / 28%);
-  --line-inverse: rgb(255 255 255 / 54%);
   --line-accent: color-mix(in srgb, var(--color-river-deep) 28%, transparent);
   --line-danger: rgb(148 85 77 / 28%);
 
@@ -70,6 +69,8 @@
   --material-panel: rgb(var(--surface-rgb) / 58%);
   --material-card: rgb(var(--surface-rgb) / 58%);
   --material-card-hover: rgb(var(--surface-rgb) / 76%);
+  --material-board-card: rgb(var(--surface-rgb) / 82%);
+  --material-board-card-hover: rgb(var(--surface-rgb) / 92%);
   --material-input: rgb(255 255 252 / 54%);
   --material-tooltip: rgb(var(--surface-rgb) / 84%);
   --material-message-user: color-mix(in srgb, var(--color-river-deep) 14%, var(--material-chrome));
@@ -110,7 +111,6 @@
   --blur-chrome: 24px;
   --blur-window: 28px;
   --blur-popover: 32px;
-  --blur-card: 22px;
   --blur-backdrop: 8px;
   --blur-obscured: 1px;
   --blur-menu-backdrop: 3px;
@@ -124,8 +124,6 @@
     brightness(var(--frost-brightness-chrome));
   --backdrop-window: blur(var(--blur-window)) saturate(var(--frost-saturation-window))
     brightness(var(--frost-brightness-window));
-  --backdrop-card: blur(var(--blur-card)) saturate(var(--frost-saturation-chrome))
-    brightness(var(--frost-brightness-chrome));
   --backdrop-backdrop: blur(var(--blur-backdrop));
   --backdrop-menu-backdrop: blur(var(--blur-menu-backdrop))
     saturate(var(--saturation-menu-backdrop));
@@ -222,7 +220,6 @@
   --motion-menu-scale: 0.96;
   --motion-activity-opacity: 0.35;
 
-  --menu-settings-width: 22rem;
   --window-control-size: 28px;
   --window-control-icon-size: 14px;
   --agent-composer-max-height: 160px;
@@ -336,7 +333,6 @@
   --line-subtle: rgb(255 255 255 / 11%);
   --line-default: rgb(255 255 255 / 18%);
   --line-strong: rgb(255 255 255 / 30%);
-  --line-inverse: rgb(255 255 255 / 22%);
   --line-accent: color-mix(in srgb, var(--color-river-deep) 38%, transparent);
   --line-danger: rgb(242 139 126 / 34%);
 
@@ -373,6 +369,8 @@
   --material-panel: rgb(var(--surface-rgb) / 58%);
   --material-card: rgb(var(--surface-rgb) / 56%);
   --material-card-hover: rgb(var(--surface-rgb) / 72%);
+  --material-board-card: rgb(var(--surface-rgb) / 78%);
+  --material-board-card-hover: rgb(var(--surface-rgb) / 88%);
   --material-input: rgb(255 255 255 / 7%);
   --material-tooltip: rgb(var(--surface-rgb) / 86%);
   --material-message-user: color-mix(in srgb, var(--color-river-deep) 18%, var(--material-chrome));
@@ -499,13 +497,14 @@
     --material-panel: rgb(var(--surface-rgb));
     --material-card: rgb(var(--surface-rgb));
     --material-card-hover: rgb(var(--surface-rgb));
+    --material-board-card: rgb(var(--surface-rgb));
+    --material-board-card-hover: rgb(var(--surface-rgb));
     --material-tooltip: rgb(var(--surface-rgb));
     --glass-subtle: rgb(var(--surface-rgb));
     --backdrop-control: none;
     --backdrop-chrome: none;
     --backdrop-popover: none;
     --backdrop-window: none;
-    --backdrop-card: none;
     --backdrop-backdrop: none;
     --backdrop-menu-backdrop: none;
   }

@@ -23,7 +23,7 @@ import {
 } from "./library-state";
 import { createMCPOAuthCallback } from "./oauth-callback";
 import { createRemoteMCP, publicMCPAddress, secureMCPFetch } from "./oauth-provider";
-import { mcpSourceAlias } from "./sources";
+import { compileSourceToolSchema, evictCompiledMCPSchemas, mcpSourceAlias } from "./sources";
 
 function mcpChatReply(
   id: string,
@@ -71,6 +71,19 @@ describe("MCP planning, sources, network egress, canonical digests, and OAuth ca
     expect(canonicalMCPJSON({ omitted: undefined, value: [undefined, null] })).toBe(
       '{"value":[null,null]}',
     );
+
+    const connId = crypto.randomUUID();
+    const tool = {
+      name: "source_cached_read",
+      schemaKey: `${connId}:rev-1:digest-1`,
+      description: "Read item",
+      inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+      run: async () => ({ content: "", isError: false }),
+    };
+    const compiledFirst = compileSourceToolSchema(tool);
+    expect(compileSourceToolSchema(tool)).toBe(compiledFirst);
+    evictCompiledMCPSchemas(connId);
+    expect(compileSourceToolSchema(tool)).not.toBe(compiledFirst);
   });
 
   test("Mastra planning consumes approved MCP tools and enforces required source before input requirements", async () => {
@@ -158,7 +171,7 @@ describe("MCP planning, sources, network egress, canonical digests, and OAuth ca
       });
       expect(result.kind).toBe("answer");
       expect({ calls, reqs }).toEqual({ calls: 1, reqs: 2 });
-      expect(authorized).toBeGreaterThanOrEqual(2);
+      expect(authorized).toBeGreaterThanOrEqual(1);
     } finally {
       await planProvider.stop(true);
     }
@@ -613,7 +626,7 @@ describe("MCP library state and navigation", () => {
       projectId: "proj-1",
       cover: null,
       editable: true,
-      revisions: [{ id: "rev-1", revision: 1, digest: "d1", content: def }],
+      current: { id: "rev-1", revision: 1, digest: "d1", content: def },
       connection: {
         id: "conn-1",
         revisionId: "rev-1",

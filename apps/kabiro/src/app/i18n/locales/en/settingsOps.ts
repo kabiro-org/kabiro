@@ -24,7 +24,6 @@ export const settingsOpsEn = {
   optionEnable: "Enable",
   optionDisable: "Disable",
   optionRequired: "Required",
-  viewHistory: "View history",
   fieldWhenToUse: "When to use",
   details: "Details",
 
@@ -129,25 +128,17 @@ export const settingsOpsEn = {
   skillsErrAttachmentDuplicate: "An attachment named {{ name }} already exists",
   skillsErrAttachFailed: "Could not attach files",
   skillsErrCheckSkill: "Check the skill",
-  skillsSaveNoticeLaterChanges:
-    "Submitted version saved. Save again to include your later changes and attachments.",
   skillsErrSaveFailed: "Could not save skill",
   skillsEditorAria: "Skill editor",
   skillsScopeEveryone: "Everyone in Kabiro",
-  skillsSaveVersionNote:
-    "Saving creates an exact version. Enable it for new work after saving. A personal version used in shared Project work becomes inspectable by collaborators.",
   skillsEditorOptionsAria: "Files, source and options",
   skillsEditorOptionsTitle: "Files, source & options",
   skillsInvocationName: "Invocation name",
-  skillsCompareWithSaved: "Compare with saved version",
   skillsAvailableIn: "Available in",
   skillsManualOnlyCheckbox: "Only load when I invoke /{{ key }}",
   skillsAddReference: "Add reference",
   skillsAttachFiles: "Attach files",
   skillsPackageFilesCount: "{{ count }} package files",
-  skillsFileKindBinary: "Binary asset",
-  skillsFileKindExecutable: "Executable resource",
-  skillsFileKindText: "Text resource",
   skillsRemoveFile: "Remove {{ path }}",
   skillsImportedFrom: "Imported from {{ repository }}, commit {{ commit }}. {{ licence }}.",
   skillsConfirmWarnings: "I reviewed these compatibility and source details",
@@ -215,12 +206,6 @@ export const settingsOpsEn = {
   mcpEditDefinition: "Edit definition",
   mcpDetailOrigin: "{{ scope }} library · Definition v{{ version }}",
   mcpConnectionAria: "MCP connection",
-  mcpDefinitionNewerNotice:
-    "The saved definition is newer than the connected version. Reconnect to adopt it for new work. Existing choices have not changed.",
-  mcpReconnectHelpSystem:
-    "Reconnect replaces the account authorization and requires new Project grants. Work admitted with the old connection cannot perform further lookups. Disconnect blocks new lookups here; revoke or rotate the provider credential separately when needed.",
-  mcpReconnectHelp:
-    "Reconnect replaces the account authorization. Work admitted with the old connection cannot perform further lookups. Disconnect blocks new lookups here; revoke or rotate the provider credential separately when needed.",
   mcpAskManagerHelp:
     "Ask the connection manager to authorize and grant access. Credentials are never shown here.",
   mcpReadOnlyTokenLabel: "Read-only access token",
@@ -232,44 +217,21 @@ export const settingsOpsEn = {
   mcpFinishSignInHint:
     "Finish sign-in in the provider tab, then return here to refresh the connection.",
   mcpToolsTitle: "Enabled tools",
-  mcpToolReviewDesc:
-    "All discovered tools are enabled by default. Uncheck any tool you want to hide from agents.",
-  mcpToolDeclaresReadOnly: "Server declares read-only",
-  mcpToolNoReadOnlyDeclaration: "No read-only declaration",
-  mcpInputSchema: "Input schema",
-  mcpToolInputSchemaTitle: "{{ tool }} input schema",
   mcpSaveToolsBtn: "Save tool selection",
-  mcpProjectAccessAria: "Project connection access",
-  mcpAccessForProject: "Access for {{ project }}",
-  mcpGrantAccessDesc:
-    "Granting access permits this Project to read the data available to this connection. It does not copy credentials.",
   mcpRevokeProjectAccess: "Revoke Project access",
   mcpGrantProjectAccess: "Grant Project access",
   mcpMonitoringNextAria: "Continue Input setup",
   mcpMonitoringNextTitle: "Continue setting up your Input",
-  mcpReadOnlyApproved: "Connected and ready.",
   mcpMonitoringNextDesc:
     "This connection supplies context for incoming requests and their implementation. The Input's task and approval settings remain separate.",
-  mcpMonitoringRequiresBothRoles: "This source must be available for both Planning and Build.",
-  mcpMonitoringGrantFirst: "Grant this Project access above before continuing.",
   mcpUseForInputBtn: "Use for Input",
   mcpAvailabilityAria: "MCP availability",
   mcpSelectProjectHint:
     "Select a Project to enable connections. Your personal library spans Projects.",
-  mcpChoiceOffUntilEnabled: "Off until enabled",
-  mcpChoiceRequiredByPolicy: "Required by {{ scope }} policy",
-  mcpChoiceOffByScope: "Off by {{ scope }} choice",
-  mcpChoiceEnabledByScope: "Enabled by {{ scope }} choice",
   mcpActivationNeedReady: "Connect this server before enabling it.",
-  mcpActivationNeedReviewVersion: "Reconnect this definition version before enabling it.",
   mcpActivationNeedProjectGrant: "Grant this Project access before enabling.",
   mcpRoleChoiceLabel: "{{ role }} choice",
   mcpOptionInherit: "Inherit",
-  mcpUseConnectedVersion: "Use connected v{{ version }} for new work",
-  mcpAvailabilityHelp:
-    "Choices apply to new work. Access revocation takes effect immediately. Personal results used here become visible in shared Project work.",
-  mcpDefinitionHistoryTitle: "Definition history",
-  mcpVersionCount: "{{ count }} versions",
 
   // MCP editor
   mcpEditorSetupHeading: "Set up {{ name }}",
@@ -304,7 +266,6 @@ export const settingsOpsEn = {
   monitoringIncidentInsufficientContext: "More context needed",
   monitoringIncidentNotAppDefect: "No application fix",
   monitoringIncidentBlocked: "Needs attention",
-  monitoringIncidentUncertain: "Outcome unknown",
   monitoringNoticeReenabled: "Input enabled for new requests. Earlier work is not resumed.",
   monitoringNoticeEnabled: "Input enabled for new requests.",
   monitoringUnavailableSource: "Unavailable source",
@@ -327,28 +288,15 @@ export const settingsOpsEn = {
   monitoringCopySnippet: "Copy export",
   monitoringCopySnippetSuccess: "Environment variable copied.",
   monitoringBadgeManager: "Project manager",
-  monitoringBadgeManagerDetail: "Configure webhooks and review incoming requests.",
-  monitoringBadgeReadOnlyDetail: "Project Manager access required to configure inputs.",
   monitoringEditInput: "Edit input",
   monitoringNewInput: "New input",
   monitoringEditorSubtitle:
     "Give this webhook a task. Kabiro refines incoming requests and prepares specs automatically.",
   monitoringConfigAria: "Input configuration",
-  monitoringDraftWrongProject:
-    "This draft belongs to {{ project }}. Return to that Project to save it.",
   monitoringNamePlaceholder: "Product feedback",
   monitoringConnectedSources: "Connected sources",
   monitoringAddSourceBtn: "Add source",
-  monitoringAvailableSourcesAria: "Available shared sources",
-  monitoringSourceScopeConnection: "{{ scope }} connection",
   monitoringNoSources: "No connected shared sources yet.",
-  monitoringSourcesSelectedHelp:
-    "Selected sources must be consulted before a Ticket is prepared. They remain available during Build.",
-  monitoringSourcesInheritedHelp: "Following shared Project sources: {{ sources }}.",
-  monitoringSourcesDefaultsHelp:
-    "Following shared Project defaults. No external sources are enabled; the payload and Project knowledge supply context.",
-  monitoringSourceUnavailableError:
-    "A selected source is unavailable. Reconnect it or remove its chip before saving.",
   monitoringSaveAndEnableBtn: "Save & enable",
   monitoringCreateInputBtn: "Create input",
   monitoringLastReceived: "Last received {{ time }}",
@@ -371,46 +319,32 @@ export const settingsOpsEn = {
   monitoringConfirmRotation: "Rotate key and disable",
   monitoringDetailsFallbackTitle: "Input details",
   monitoringDetailsSubtitle: "Task & webhook details",
-  monitoringDetailDelegationHuman: "Prepared Tickets require human implementation approval.",
   monitoringWhatToSend: "What to send",
   monitoringPayloadHelp1:
     "POST a JSON object to the private URL. Use a stable id or fingerprint for repeated deliveries. Remove secrets and personal data before sending.",
-  monitoringPayloadHelp2:
-    "Native alert JSON and OpenTelemetry traces (POST .../v1/traces via OTEL_EXPORTER_OTLP_ENDPOINT) are also accepted. Keep URL keys out of logs and repositories.",
   monitoringRecentActivityAria: "Recent input activity",
   monitoringRecentRequestsTitle: "Recent requests",
   monitoringInputFallbackName: "Input",
   monitoringDeliveriesOne: "{{ count }} delivery",
   monitoringDeliveriesOther: "{{ count }} deliveries",
-  monitoringNoAutoRetry: "No automatic model retry was started.",
   monitoringSecretAria: "New webhook URL",
   monitoringSecretRotatedTitle: "New key created. Your Input is disabled.",
   monitoringSecretReadyTitle: "Your Input is ready to receive requests",
   monitoringSecretCopyHelp:
     "Copy this private URL into your sender's webhook settings. Its key is shown only now.",
   monitoringWebhookUrlLabel: "Webhook / OTLP base URL",
-  monitoringOtelAria: "OpenTelemetry traces",
   monitoringCaptureOtelPayloads:
     "Capture redacted prompt & response text from OpenTelemetry traces",
-  monitoringCaptureOtelPayloadsHelp:
-    "Metadata (latency, tokens, errors, model, version, scores) is always recorded. Enable this to also keep PII-redacted prompts/outputs for 14 days so you can turn production traces into Agent Studio tests.",
-  monitoringOtelEndpointHint:
-    "OpenTelemetry (OTLP/HTTP JSON): set OTEL_EXPORTER_OTLP_ENDPOINT to this exact URL — SDKs and OTel Collectors automatically post traces to /v1/traces.",
   monitoringHideUrl: "Hide URL",
   monitoringRevealUrl: "Reveal URL",
   monitoringCopyUrlSuccess: "Webhook URL copied. Keep it private.",
   monitoringCopyUrlError: "Reveal the URL and copy it manually.",
-  monitoringSecretRotatedHelp:
-    "Update the sender, then edit this Input to review and enable it. Earlier work is not resumed.",
-  monitoringSecretReadyHelp:
-    "Waiting for the first request. Creating an Input does not call a model; incoming requests do.",
 
   // Releases
   releaseStatePending: "Queued",
   releaseStateDispatching: "Starting",
   releaseStateRunning: "Building artifacts",
   releaseStateChecking: "Checking artifacts",
-  releaseStateUncertain: "Outcome unconfirmed",
   releaseStatusEnded: "Ended · {{ status }}",
   releaseSectionAria: "Project releases",
   releaseIntro:
@@ -512,9 +446,6 @@ export const settingsOpsEn = {
   releaseNoExternalAccess: "No external access yet. Create a credential when a consumer needs it.",
   releaseScopeGit: "Repository read",
   releaseScopePackages: "Package read",
-  releaseGrantStateRevoking: "revoking",
-  releaseGrantStateRevoked: "revoked",
-  releaseGrantStateUncertain: "uncertain",
   releaseRotateGrantAria: "Rotate {{ name }}",
   releaseRotateBtn: "Rotate",
   releaseRevokeGrantAria: "Revoke {{ name }}",

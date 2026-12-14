@@ -2,7 +2,10 @@ package processes
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+
+	"kabiro.dev/services/runtime-connector/internal/control"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
@@ -392,4 +398,117 @@ func TestAutoStartFalseSkippedOnStartAllAndEnsureRunningIsIdempotent(t *testing.
 	checkf(t, lazyState == "running", "EnsureRunning did not start lazy process: state=%s", lazyState)
 	testutil.WaitUntil(t, 3*time.Second, 10*time.Millisecond, func() bool { return starts(lazyMarker) >= 1 }, "lazy process did not record start")
 	checkf(t, starts(lazyMarker) == 1 && mgr.EnsureRunning("undeclared") != nil, "EnsureRunning idempotency/validation failed: starts=%d", starts(lazyMarker))
+}
+
+func TestConnectForwardsPendingOutputToOnMessageAndOutputEmitsAreSerialized(t *testing.T) {
+	t.Run("connect-forwards-pending-to-onMessage", func(t *testing.T) {
+		a := validAssignment()
+		a.Processes = []protocol.Process{{Name: "app"}}
+		mgr := NewManager(context.Background(), a)
+
+		var mu sync.Mutex
+		var subscriberOut strings.Builder
+		mgr.onMessage = func(msg protocol.Message) {
+			if msg.Type == "process-output" && msg.Process == "app" {
+				raw, err := base64.StdEncoding.DecodeString(msg.Data)
+				if err == nil {
+					mu.Lock()
+					subscriberOut.Write(raw)
+					mu.Unlock()
+				}
+			}
+		}
+
+		// Buffer small output that stays in pendingOutput (not yet flushed by timer or threshold).
+		mgr.bufferOutput("app", []byte("buffered-before-connect\n"))
+
+		connOut := make(chan string, 8)
+		srv := testutil.StartWSServer(t, true, func(c *websocket.Conn, _ *http.Request) {
+			for {
+				var msg protocol.Message
+				if c.ReadJSON(&msg) != nil {
+					return
+				}
+				if msg.Type == "process-output" && msg.Process == "app" {
+					if raw, err := base64.StdEncoding.DecodeString(msg.Data); err == nil {
+						connOut <- string(raw)
+					}
+				}
+			}
+		})
+		a.ControlURL = testutil.WSURL(srv)
+		ctrl, err := control.Dial(t.Context(), a, "child", "owned-test-token")
+		must(t, err)
+		defer ctrl.Close()
+
+		mgr.Connect(ctrl)
+
+		mu.Lock()
+		gotSub := subscriberOut.String()
+		mu.Unlock()
+		checkf(t, gotSub == "buffered-before-connect\n", "Connect dropped pendingOutput for onMessage subscriber: got %q", gotSub)
+
+		select {
+		case gotConn := <-connOut:
+			checkf(t, gotConn == "buffered-before-connect\n", "Connect sent wrong recent output to conn: got %q", gotConn)
+		case <-time.After(2 * time.Second):
+			t.Fatal("Connect did not send recent output to conn")
+		}
+	})
+
+	t.Run("concurrent-flushers-do-not-reorder-or-race", func(t *testing.T) {
+		a := validAssignment()
+		a.Processes = []protocol.Process{{Name: "app"}}
+		mgr := NewManager(context.Background(), a)
+
+		var mu sync.Mutex
+		var received strings.Builder
+		mgr.onMessage = func(msg protocol.Message) {
+			if msg.Type == "process-output" && msg.Process == "app" {
+				raw, err := base64.StdEncoding.DecodeString(msg.Data)
+				if err == nil {
+					// Simulate brief transport work while emitting to expose races/reordering if unserialized.
+					time.Sleep(time.Microsecond)
+					mu.Lock()
+					received.Write(raw)
+					mu.Unlock()
+				}
+			}
+		}
+
+		// Produce numbered lines sequentially while concurrent flushOutput calls race with timer/threshold flushes.
+		const totalLines = 200
+		var want strings.Builder
+		stopFlusher := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stopFlusher:
+					return
+				default:
+					mgr.flushOutput("app")
+				}
+			}
+		}()
+		for i := range totalLines {
+			line := fmt.Sprintf("line-%04d:%s\n", i, strings.Repeat("x", 200))
+			want.WriteString(line)
+			if i%17 == 0 {
+				mgr.WriteOutput("app", []byte(line))
+			} else {
+				mgr.bufferOutput("app", []byte(line))
+			}
+		}
+		close(stopFlusher)
+		wg.Wait()
+		mgr.flushOutput("app")
+
+		mu.Lock()
+		got := received.String()
+		mu.Unlock()
+		checkf(t, got == want.String(), "concurrent flushers reordered or dropped output: got len=%d want len=%d", len(got), want.Len())
+	})
 }

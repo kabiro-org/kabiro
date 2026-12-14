@@ -128,10 +128,9 @@
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-md);
   color: var(--color-ink);
-  background-color: var(--material-card);
+  background-color: var(--material-board-card);
   background-image: var(--glass-sheen);
   box-shadow: var(--shadow-card);
-  backdrop-filter: var(--backdrop-card);
 }
 
 @layer components {

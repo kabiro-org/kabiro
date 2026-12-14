@@ -20,15 +20,6 @@ export type MCPProjectGrantRecord = {
   grantedAt: string;
 };
 
-export type LibraryRevisionRecord = {
-  id: string;
-  revision: number;
-  content: Record<string, unknown>;
-  contentDigest: string;
-  createdBy: string;
-  createdAt: string;
-};
-
 export type LibraryChoiceRecord = {
   scope: "system" | "project" | "personal";
   contextId: string;
@@ -54,7 +45,11 @@ export const libraryItem = kabiroSchema.table(
     coverVersion: bigint("cover_version", { mode: "number" }),
     coverUpdatedBy: uuid("cover_updated_by"),
     latestRevision: bigint("latest_revision", { mode: "number" }).default(0).notNull(),
-    revisions: jsonb("revisions").$type<LibraryRevisionRecord[]>().default([]).notNull(),
+    currentRevisionId: uuid("current_revision_id"),
+    currentContent: jsonb("current_content").$type<Record<string, unknown>>(),
+    currentContentDigest: text("current_content_digest"),
+    currentCreatedBy: uuid("current_created_by"),
+    currentCreatedAt: timestamp("current_created_at", { withTimezone: true }),
     choices: jsonb("choices").$type<Record<string, LibraryChoiceRecord>>().default({}).notNull(),
     connectionRevisionId: uuid("connection_revision_id"),
     connectionState: text("connection_state").$type<
@@ -83,6 +78,10 @@ export const libraryItem = kabiroSchema.table(
       table.kind.asc().nullsLast(),
       table.ownerId.asc().nullsLast(),
     ),
+    index("library_item_current_revision_idx").using(
+      "btree",
+      table.currentRevisionId.asc().nullsLast(),
+    ),
     foreignKey({
       columns: [table.ownerId],
       foreignColumns: [authUser.id],
@@ -97,6 +96,11 @@ export const libraryItem = kabiroSchema.table(
       columns: [table.coverUpdatedBy],
       foreignColumns: [authUser.id],
       name: "library_item_cover_updated_by_fkey",
+    }),
+    foreignKey({
+      columns: [table.currentCreatedBy],
+      foreignColumns: [authUser.id],
+      name: "library_item_current_created_by_fkey",
     }),
     foreignKey({
       columns: [table.authorizedBy],

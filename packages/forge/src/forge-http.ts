@@ -23,7 +23,6 @@ export const sha = z.string().regex(/^[0-9a-f]{40}$|^[0-9a-f]{64}$/);
 export const posInt = z.int().positive();
 export const nonNegInt = z.int().nonnegative();
 export const nonEmpty = z.string().min(1);
-export const ownerLoginSchema = z.looseObject({ login: nonEmpty });
 export const RESTRICTED_ACCOUNT_PATCH = {
   admin: false,
   restricted: true,
@@ -51,41 +50,6 @@ export function branchProtectionPath(repository: ForgeRepository, branch?: strin
 
 export const splitProtectedPatterns = (patterns: string | undefined) =>
   (patterns ?? "").split(";").filter(Boolean);
-
-export async function ensureBranchProtection<T>(options: {
-  repository: ForgeRepository;
-  branch: string;
-  read: (endpoint: string) => Promise<unknown | null>;
-  write: (method: "POST" | "PATCH", path: string) => Promise<unknown>;
-  updateExisting: boolean;
-  confirm: (value: unknown) => T;
-  ambiguousMessage?: string;
-}): Promise<T> {
-  const collection = branchProtectionPath(options.repository);
-  const endpoint = branchProtectionPath(options.repository, options.branch);
-  const existing = await options.read(endpoint);
-  if (existing !== null && !options.updateExisting) return options.confirm(existing);
-
-  const method = existing === null ? "POST" : "PATCH";
-  const target = existing === null ? collection : endpoint;
-  let written: unknown;
-  let writeError: unknown;
-  try {
-    written = await options.write(method, target);
-  } catch (error) {
-    writeError = error;
-  }
-  if (writeError === undefined) return options.confirm(written);
-  try {
-    const observed = await options.read(endpoint);
-    if (observed !== null) return options.confirm(observed);
-  } catch {
-    // Missing, denied or lost readback cannot confirm the intended write.
-  }
-  if (options.ambiguousMessage && isAmbiguousError(writeError))
-    throw new ForgeAmbiguousWriteError(options.ambiguousMessage);
-  throw writeError;
-}
 
 export function encodeRepoFilePath(path: string) {
   return path.split("/").filter(Boolean).map(segment).join("/");
@@ -121,38 +85,22 @@ export async function nullOnNotFound<T>(fn: () => Promise<T>): Promise<T | null>
   }
 }
 
-export async function readAfterWrite<T>(
-  error: unknown,
-  read: () => Promise<T>,
-  message: string,
-): Promise<T> {
-  try {
-    return await read();
-  } catch (cause) {
-    if (isAmbiguousError(error)) throw new ForgeAmbiguousWriteError(message, { cause });
-    throw cause;
-  }
-}
-
-export async function recoverIdempotentCreate<T>(
-  error: unknown,
-  options: {
-    read: () => Promise<T | null>;
-    matches: (value: T) => boolean;
-    unknownMessage: string;
-    conflictMessage: (value: T) => string;
-  },
-): Promise<T> {
-  const conflictOrUnprocessable =
-    error instanceof ForgeHttpError && (error.status === 409 || error.status === 422);
-  if (!conflictOrUnprocessable && !isAmbiguousError(error)) throw error;
-  const recovered = await readAfterWrite(error, options.read, options.unknownMessage);
-  if (recovered) {
-    if (options.matches(recovered)) return recovered;
-    throw new ForgeConflictError(options.conflictMessage(recovered));
-  }
-  if (isAmbiguousError(error)) throw new ForgeAmbiguousWriteError(options.unknownMessage);
-  throw error;
+export async function mapBounded<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+      while (next < items.length) {
+        const i = next++;
+        results[i] = await fn(items[i] as T);
+      }
+    }),
+  );
+  return results;
 }
 
 export async function collectPages<T>(options: {

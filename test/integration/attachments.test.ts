@@ -2,8 +2,10 @@ import { expect, test } from "bun:test";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { drizzleTransaction } from "#db/client";
 import { attachmentMarkdown } from "#domain/conversation";
-import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
-import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
+import {
+  createChangeAdmission,
+  createReviewAdmission,
+} from "../../apps/kabiro/src/agents/agent/change-admission";
 import type { AgentTurnRecord } from "../../apps/kabiro/src/agents/agent/turn-record";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
@@ -14,16 +16,8 @@ import {
   createAttachmentStore,
   freezeAttachmentContextIn,
 } from "../../apps/kabiro/src/planning/attachments/store";
-import {
-  type AttachmentObjects,
-  attachmentDigest,
-} from "../../apps/kabiro/src/planning/attachments/store-context";
 import { createAttachmentTools } from "../../apps/kabiro/src/planning/attachments/tools";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
-import {
-  type ServerResult,
-  serverCall,
-} from "../../apps/kabiro/src/platform/server-functions/result";
 import { collectReferencedBlobKeys } from "../../apps/kabiro/src/platform/storage/blob-gc";
 import { requireObjectStorage } from "../../apps/kabiro/src/platform/storage/bootstrap";
 import {
@@ -41,15 +35,19 @@ import { ownedBrowserJPEG } from "../fixtures/attachment-files";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import {
+  createNativeServerCaller,
+  makeAttachmentInput as makeInput,
+  createMemoryAttachmentObjects as memObjs,
+  reservedAttachmentBytes,
   seedMember,
   seedUser,
   uid,
+  uploadAttachment as upload,
   withEnv,
   withMockHttpServer,
   withOwnedResource,
 } from "../fixtures/integration-helpers";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
-import { createCompiledCaller } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -89,56 +87,8 @@ const readAttachmentTool = (
   id: string,
 ) => tools.call(t.id, t.ownerToken, { name: "attachment_read", arguments: { id } });
 
-const reservedBytes = async (database: Fixture["database"], projectID: string) =>
-  (
-    await database.client<
-      { used: number }[]
-    >`SELECT COALESCE(sum(reserved_bytes),0)::float8 AS used FROM kabiro.attachment WHERE project_id=${projectID} AND state<>'deleted'`
-  )[0]?.used ?? 0;
-
-function memObjs() {
-  const blobs = new Map<string, Uint8Array>();
-  const objects: AttachmentObjects = {
-    put: async (k, b) => void blobs.set(k, new Uint8Array(b)),
-    read: async (k) => {
-      const b = blobs.get(k);
-      if (!b) throw new Error("Owned object absent");
-      return b;
-    },
-    remove: async (k) => void blobs.delete(k),
-  };
-  return { blobs, objects };
-}
-
-const makeInput = (
-  projectId: string,
-  name: string,
-  bytes: Uint8Array,
-  mediaType: "text/plain" | "image/jpeg" = "text/plain",
-  extra: { id?: string; draftId?: string } = {},
-) => ({
-  id: extra.id ?? crypto.randomUUID(),
-  projectId,
-  name,
-  mediaType,
-  bytes: bytes.byteLength,
-  sha256: attachmentDigest(bytes),
-  ...(extra.draftId ? { draftId: extra.draftId } : {}),
-});
-
-async function upload(
-  store: ReturnType<typeof createAttachmentStore>,
-  projectId: string,
-  userId: string,
-  name: string,
-  bytes: Uint8Array,
-  mediaType: "text/plain" | "image/jpeg" = "text/plain",
-) {
-  const input = makeInput(projectId, name, bytes, mediaType);
-  await store.begin(userId, input);
-  await store.upload(userId, input.id, bytes);
-  return input;
-}
+const reservedBytes = (database: Fixture["database"], projectID: string) =>
+  reservedAttachmentBytes(database.client, projectID);
 
 async function addContributor(db: Fixture["database"], pid: string, owner: string, name: string) {
   const id = await seedUser(db.client, { name, email: `${uid()}@owned-attachment.test` });
@@ -178,21 +128,20 @@ test.each([
         f.userID,
         "Other attachment reader",
       );
-      const invoke = await createCompiledCaller({
-        origin,
-        services: { attachments: store } as unknown as KabiroServices,
-        session: async (req) => {
-          const actor = req.headers.get("x-owned-actor");
-          return actor === other || actor === f.userID ? { user: { id: actor } } : null;
+      const call = await createNativeServerCaller(
+        {
+          origin,
+          services: { attachments: store } as unknown as KabiroServices,
+          session: async (req) => {
+            const actor = req.headers.get("x-owned-actor");
+            return actor === other || actor === f.userID ? { user: { id: actor } } : null;
+          },
+          maintenance: async () => false,
+          requireFresh: async () => {},
         },
-        maintenance: async () => false,
-        requireFresh: async () => {},
-      });
-      const call = async (name: string, args: unknown[], actor: string = f.userID) => {
-        const result = await invoke<ServerResult<unknown>>(name, args, { "x-owned-actor": actor });
-        if (!result) throw new Error("Owned Attachment function returned no result");
-        return serverCall(Promise.resolve(result));
-      };
+        f.userID,
+        "Owned Attachment function result",
+      );
       const bytes = enc("Native private reference");
       const input = makeInput(f.projectID, "native.txt", bytes, "text/plain", {
         draftId: crypto.randomUUID(),
@@ -448,7 +397,7 @@ test.each([
     "independent Review freezes human evidence comments for its exact candidate without inheriting later or stale references",
     async (f: ReviewFixture) => {
       const store = createAttachmentStore(f.database, memObjs().objects, decodeText);
-      const tools = createAttachmentTools(f.database, store);
+      const tools = createAttachmentTools(f.database, f.turns, store);
       const review = createVisualReviewController(f.database);
       const file = (name: string) =>
         upload(store, f.projectID, f.userID, name, enc(`Owned fixture evidence: ${name}`));
@@ -510,7 +459,7 @@ test.each([
         text: "",
         previews: [{ name: "Image", mediaType: "image/jpeg", data: jpeg }],
       }));
-      const tools = createAttachmentTools(f.database, store);
+      const tools = createAttachmentTools(f.database, f.turns, store);
       const readTool = (t: { id: string; ownerToken: string }, id: string) =>
         readAttachmentTool(tools, t, id);
       const input = await upload(
@@ -723,30 +672,6 @@ test.each([
     },
   ],
   [
-    "review streaming rechecks access after object I/O and cancels a revoked response",
-    async (f: ReviewFixture) => {
-      const objects = memoryPrivateObjects();
-      const media = createReviewMedia(f.database, objects);
-      const id = await seedReviewMedia(f);
-      await media.publish(id, new Uint8Array([1, 2, 3]), 1000);
-      let cancelled = false;
-      objects.open = async () => {
-        await f.database
-          .client`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-        return new Response(
-          new ReadableStream({
-            cancel() {
-              cancelled = true;
-            },
-          }),
-          { headers: { "content-length": "3" } },
-        );
-      };
-      await expect(media.read(f.changeID, f.userID, id, null)).rejects.toThrow();
-      expect(cancelled).toBe(true);
-    },
-  ],
-  [
     "a recording claims its content before external writes and rejects a different staged retry",
     async (f: ReviewFixture) => {
       const objects = memoryPrivateObjects();
@@ -785,23 +710,15 @@ test.each([
           if (!isBlobRef(ref)) throw new Error(`Expected BlobRef for ${prefix}`);
           return ref;
         };
-        const [
-          evRef,
-          pageRevsRef,
-          caseSnapRef,
-          revInputRef,
-          sessionRef,
-          transcriptRef,
-          turnMetaRef,
-        ] = await Promise.all([
-          storeRef("review-evidence", [bigPayload]),
-          storeRef("wiki-revisions", [bigPayload]),
-          storeRef("learning-cases", bigPayload),
-          storeRef("learning-review-inputs", [bigPayload]),
-          storeRef("conversation-sessions", bigPayload),
-          storeRef("conversation-transcripts", bigPayload),
-          storeRef("turn-attachments", bigPayload),
-        ]);
+        const [evRef, caseSnapRef, revInputRef, sessionRef, transcriptRef, turnMetaRef] =
+          await Promise.all([
+            storeRef("review-evidence", [bigPayload]),
+            storeRef("learning-cases", bigPayload),
+            storeRef("learning-review-inputs", [bigPayload]),
+            storeRef("conversation-sessions", bigPayload),
+            storeRef("conversation-transcripts", bigPayload),
+            storeRef("turn-attachments", bigPayload),
+          ]);
         const pageGenText = await storeTextBlob(
           "wiki-generated",
           "Generated wiki content.\n".repeat(40),
@@ -820,8 +737,8 @@ test.each([
         await f.database
           .client`UPDATE kabiro.candidate_review SET evidence = ${JSON.stringify(evRef)}::jsonb WHERE id = ${f.reviewID}`;
         await f.database
-          .client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,revisions,created_by)
-          VALUES(${crypto.randomUUID()},${f.projectID},'gc-test','GC Test','inline',${pageGenText},${"a".repeat(40)},${JSON.stringify(pageRevsRef)}::jsonb,${f.userID})`;
+          .client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
+          VALUES(${crypto.randomUUID()},${f.projectID},'gc-test','GC Test','inline',${pageGenText},${"a".repeat(40)},${f.userID})`;
         await f.database
           .client`INSERT INTO kabiro.attachment(id,project_id,owner_id,name,media_type,sha256,byte_length,reserved_bytes,state,text_content)
           VALUES(${crypto.randomUUID()},${f.projectID},${f.userID},'gc.txt','text/plain',${"a".repeat(64)},10,10,'ready',${attachmentText})`;
@@ -839,7 +756,6 @@ test.each([
         const referenced = await collectReferencedBlobKeys(f.database);
         for (const ref of [
           evRef,
-          pageRevsRef,
           pageGenRef,
           attachmentRef,
           caseSnapRef,

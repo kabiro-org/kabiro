@@ -8,6 +8,7 @@ import {
   type SkillRole,
   type SkillScope,
 } from "#domain/skills-and-mcp";
+import type { LibraryFilterState } from "../../app/ui/library-chrome";
 import { libraryCoverURL } from "../../integrations/library-covers/catalog";
 
 const covers: Readonly<Record<string, string>> = {
@@ -19,39 +20,35 @@ const covers: Readonly<Record<string, string>> = {
   "faca0001-0000-4000-8000-000000000006": "code-review",
   "faca0001-0000-4000-8000-000000000007": "frontend-design",
 };
-const summaries: Readonly<Record<string, { original: string; short: string }>> = {
-  "requirements-interview": {
-    original: "Clarify intended behavior and acceptance criteria while defining a requirement.",
-    short: "Turn an idea into clear requirements.",
-  },
-  "diagnosing-bugs": {
-    original:
-      "Investigate a reported bug or regression before changing code. Build only, includes a script.",
-    short: "Find the cause before changing code.",
-  },
-  "verify-completion": {
-    original: "Check evidence before claiming requested work is complete.",
-    short: "Check the evidence before calling it done.",
-  },
-  "grill-me": {
-    original: "Only when the human explicitly invokes /grill-me to stress-test a design.",
-    short: "Stress-test a decision with deeper questions.",
-  },
-  tdd: {
-    original:
-      "Develop a behavior change through small failing-test, implementation and cleanup steps.",
-    short: "Change behavior one passing test at a time.",
-  },
-  "code-review": {
-    original:
-      "Review the exact proposed diff against approved requirements and repository conventions.",
-    short: "Find defects in the proposed change.",
-  },
-  "frontend-design": {
-    original:
-      "Build a usable interface within the existing design system and any enabled corporate guidance.",
-    short: "Build clear, usable interfaces.",
-  },
+const summaries: Readonly<Record<string, [original: string, short: string]>> = {
+  "requirements-interview": [
+    "Clarify intended behavior and acceptance criteria while defining a requirement.",
+    "Turn an idea into clear requirements.",
+  ],
+  "diagnosing-bugs": [
+    "Investigate a reported bug or regression before changing code. Build only, includes a script.",
+    "Find the cause before changing code.",
+  ],
+  "verify-completion": [
+    "Check evidence before claiming requested work is complete.",
+    "Check the evidence before calling it done.",
+  ],
+  "grill-me": [
+    "Only when the human explicitly invokes /grill-me to stress-test a design.",
+    "Stress-test a decision with deeper questions.",
+  ],
+  tdd: [
+    "Develop a behavior change through small failing-test, implementation and cleanup steps.",
+    "Change behavior one passing test at a time.",
+  ],
+  "code-review": [
+    "Review the exact proposed diff against approved requirements and repository conventions.",
+    "Find defects in the proposed change.",
+  ],
+  "frontend-design": [
+    "Build a usable interface within the existing design system and any enabled corporate guidance.",
+    "Build clear, usable interfaces.",
+  ],
 };
 
 export const skillCover = (libraryId: string, cover?: LibraryCover | null) =>
@@ -61,28 +58,16 @@ export const skillCover = (libraryId: string, cover?: LibraryCover | null) =>
 
 export function skillSummary(content: Pick<SkillContent, "key" | "description">) {
   const summary = summaries[content.key];
-  return summary?.original === content.description ? summary.short : content.description;
+  return summary?.[0] === content.description ? summary[1] : content.description;
 }
 
 export type SkillChoiceState = LibraryChoice["state"];
-export type SkillFilters = {
-  query: string;
-  owner: "all" | SkillScope;
-  role: "all" | SkillRole;
-  availability: "all" | "enabled" | "disabled" | "required";
-};
+export type SkillFilters = LibraryFilterState;
 export type SkillEditorDraft = {
   content: SkillContent;
   entry?: SkillLibraryEntry;
   warnings?: string[];
 };
-
-export const initialSkillFilters = (): SkillFilters => ({
-  query: "",
-  owner: "all",
-  role: "all",
-  availability: "all",
-});
 
 export const defaultNewSkillContent = (): SkillContent => ({
   key: "custom-skill",
@@ -93,31 +78,22 @@ export const defaultNewSkillContent = (): SkillContent => ({
   references: [],
 });
 
-export const activeSkillFilterCount = (filters: SkillFilters) =>
-  [filters.owner, filters.role, filters.availability].filter((v) => v !== "all").length;
-
-export function resolveManagementScope(
+export const resolveManagementScope = (
   view: SkillLibraryView | undefined,
   projectId: string | undefined,
   target: "project" | "system",
-): "project" | "system" {
-  return view?.canManageProject && projectId
-    ? view?.canManageSystem
-      ? target
-      : "project"
-    : "system";
-}
+): "project" | "system" =>
+  view?.canManageProject && projectId ? (view?.canManageSystem ? target : "project") : "system";
 
-export function resolveSkillScope(
+export const resolveSkillScope = (
   view: SkillLibraryView | undefined,
   projectId: string | undefined,
   managing: boolean,
   target: "project" | "system",
-): SkillScope {
-  return managing && (view?.canManageProject || view?.canManageSystem)
+): SkillScope =>
+  managing && (view?.canManageProject || view?.canManageSystem)
     ? resolveManagementScope(view, projectId, target)
     : "personal";
-}
 
 export function skillAvailability(
   entry: SkillLibraryEntry,
@@ -149,7 +125,7 @@ export function skillAvailability(
   };
 }
 
-export function matchesSkill(
+function matchesSkill(
   entry: SkillLibraryEntry,
   choices: LibraryChoice[],
   scope: SkillScope,
@@ -170,13 +146,13 @@ export function matchesSkill(
   return true;
 }
 
-export function visibleSkillEntries(
+export const visibleSkillEntries = (
   view: SkillLibraryView | undefined,
   managing: boolean,
   scope: SkillScope,
   filters: SkillFilters,
-) {
-  return (view?.entries ?? [])
+) =>
+  (view?.entries ?? [])
     .filter(
       (entry) =>
         (!managing ||
@@ -184,7 +160,6 @@ export function visibleSkillEntries(
         matchesSkill(entry, view?.choices ?? [], scope, filters),
     )
     .toSorted((a, b) => a.current.content.name.localeCompare(b.current.content.name));
-}
 
 export async function decodeUploadedFile(
   file: File,
@@ -197,27 +172,4 @@ export async function decodeUploadedFile(
     for (const byte of bytes) binary += String.fromCharCode(byte);
     return { body: btoa(binary), encoding: "base64" };
   }
-}
-
-export const skillInvocationQuery = (text: string, start: number, end = start) =>
-  start !== end ? null : (/(?:^|\s)\/([a-z0-9-]*)$/.exec(text.slice(0, start))?.[1] ?? null);
-
-/** Insert guidance into the human draft. This never sends or activates anything. */
-export function insertSkillInvocation(
-  text: string,
-  selectionStart: number,
-  selectionEnd: number,
-  key: string,
-) {
-  if (!/^[a-z][a-z0-9-]{1,63}$/.test(key)) throw new Error("Invalid Skill invocation");
-  const start = Math.max(0, Math.min(text.length, selectionStart));
-  const end = Math.max(start, Math.min(text.length, selectionEnd));
-  const partial = /(?:^|\s)\/[a-z0-9-]*$/.exec(text.slice(0, start));
-  const replaceFrom = partial ? start - partial[0].trimStart().length : start;
-  const prefix = replaceFrom > 0 && !/\s/.test(text.charAt(replaceFrom - 1)) ? " " : "";
-  const inserted = `${prefix}/${key} `;
-  return {
-    text: text.slice(0, replaceFrom) + inserted + text.slice(end),
-    cursor: replaceFrom + inserted.length,
-  };
 }

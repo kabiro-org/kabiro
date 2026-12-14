@@ -200,7 +200,7 @@ export function applyLearningEdit(body: string, edit: Pick<LearningEdit, "before
   return body.replace(edit.before, () => edit.after);
 }
 
-// Stable sampling does not re-roll on restart. Failed/uncertain operations are
+// Stable sampling does not re-roll on restart. Failed operations are
 // always eligible; healthy work supplies a comparison without judging every turn.
 export function sampleLearningCase(
   id: string,

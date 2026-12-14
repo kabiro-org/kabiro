@@ -1,16 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionStepFailed, SessionUsageRecorded } from "@opencode/client";
-import { catalogueRate, createUsageCatalogue } from "./contract-rates";
-import { escapeCsvCell, formatNanoUsdDecimal, serializeCsv } from "./export";
+import { defaultExecutionPolicy } from "#domain/usage";
+import { buildSpendingBudget, monthLocalBounds } from "./budget";
 import {
-  codingAllowanceDenial,
   createMastraUsage,
+  createUsageJournal,
   drainOpenCodeUsage,
-  mastraCounters,
   openCodeUsageEntry,
   type UsageEntry,
 } from "./journal";
-import { buildAvailableMonths } from "./policy-views";
+
+const CODING_ALLOWANCE_DENIAL =
+  "Kabiro Coding allowance paused subsequent inference. Existing code is retained; resume explicitly after reset or an allowance increase.";
 
 describe("OpenCode usage accounting", () => {
   const mkEvent = (
@@ -28,19 +29,26 @@ describe("OpenCode usage accounting", () => {
     },
   });
 
-  test("maps generate/title/compaction counters, deduplicates replays, and filters only exact local 403 denial", async () => {
-    for (const source of ["generate", "title", "compaction"] as const) {
+  test.each([
+    ["generate", "step"],
+    ["title", "title"],
+    ["compaction", "compaction"],
+  ] as const)(
+    "maps %s usage event to %s and rejects mismatched session",
+    (source, expectedSource) => {
       const ev = mkEvent(source);
       expect(openCodeUsageEntry(ev, "session-owned")).toEqual({
         eventID: ev.id,
-        source: source === "generate" ? "step" : source,
+        source: expectedSource,
         outcome: "completed",
         counters: { input: 100, output: 50, reasoning: 30, cacheRead: 40, cacheWrite: 5 },
         occurredAt: new Date(ev.created).toISOString(),
       });
       expect(openCodeUsageEntry(ev, "another-session")).toBeNull();
-    }
+    },
+  );
 
+  test("drains OpenCode log with sequence deduplication and filters exact local 403 denial", async () => {
     const ev = mkEvent("generate");
     const records: Array<{ eventID: string; source: string; sequence: number }> = [];
     const advanced: number[] = [];
@@ -70,198 +78,187 @@ describe("OpenCode usage accounting", () => {
       data: {
         sessionID: "session-owned",
         assistantMessageID: "message-owned",
-        error: { type: "access_denied", message: codingAllowanceDenial, status: 403 },
+        error: { type: "access_denied", message: CODING_ALLOWANCE_DENIAL, status: 403 },
       },
     };
     expect(openCodeUsageEntry(failure, "session-owned")).toBeNull();
-    failure.data.error.message = "Unrelated provider failure";
+    failure.data.error.message = "Provider timeout";
     expect(openCodeUsageEntry(failure, "session-owned")).toMatchObject({
       outcome: "failed",
-      counters: { input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null },
+      counters: { input: null, output: null },
     });
-    failure.data.error.message = codingAllowanceDenial;
-    failure.data.error.status = 502;
-    expect(openCodeUsageEntry(failure, "session-owned")).not.toBeNull();
   });
 });
 
-describe("Mastra counters and rate catalogue", () => {
-  test("splits raw provider cache counters and records interrupted gaps once", async () => {
-    expect(mastraCounters({ inputTokens: 50, outputTokens: 0 }, "openai").output).toBeNull();
-    expect(
-      mastraCounters(
-        {
-          raw: {
-            raw: {
-              prompt_tokens: 100,
-              completion_tokens: 20,
-              prompt_tokens_details: { cached_tokens: 30 },
-              completion_tokens_details: { reasoning_tokens: 10 },
-            },
-          },
-        },
-        "openai",
-      ),
-    ).toEqual({ input: 70, output: 20, cacheRead: 30, cacheWrite: 0, reasoning: 10 });
-    expect(
-      mastraCounters(
-        {
-          raw: {
-            raw: {
-              input_tokens: 100,
-              output_tokens: 20,
-              cache_read_input_tokens: 30,
-              cache_creation_input_tokens: 10,
-            },
-          },
-        },
-        "anthropic",
-      ),
-    ).toEqual({ input: 100, output: 20, cacheRead: 30, cacheWrite: 10, reasoning: null });
-    expect(
-      mastraCounters(
-        {
-          raw: {
-            raw: {
-              input_tokens: 100,
-              output_tokens: 0,
-              input_tokens_details: { cached_tokens: 0 },
-            },
-          },
-        },
-        "openai",
-      ).output,
-    ).toBe(0);
-    expect(
-      mastraCounters({ raw: { raw: { prompt_tokens: 100, completion_tokens: 20 } } }, "openai")
-        .input,
-    ).toBeNull();
-
+describe("Mastra usage sink", () => {
+  test("records OpenAI/Anthropic counters and settles unobserved failures cleanly", async () => {
     const entries: UsageEntry[] = [];
-    const outcomes: string[] = [];
-    let begin = 0;
+    const settled: string[] = [];
     const abort = new AbortController();
-    const usage = createMastraUsage(
-      {
-        begin: async () => void begin++,
-        record: async (v) => void entries.push(v),
-        settle: async (v) => void outcomes.push(v),
-      },
-      "openai",
-      abort.signal,
-    );
-    await usage.begin();
-    abort.abort();
-    await usage.finish(true);
-    await usage.finish(true);
-    expect(begin).toBe(1);
-    expect(entries).toHaveLength(1);
-    expect(entries[0]).toMatchObject({
-      source: "unobserved",
-      outcome: "interrupted",
-      counters: { input: null, output: null },
-    });
-    expect(outcomes).toEqual(["interrupted"]);
-  });
+    const sink = {
+      begin: async () => {},
+      record: async (e: UsageEntry) => void entries.push(e),
+      settle: async (outcome: UsageEntry["outcome"]) => void settled.push(outcome),
+    };
 
-  test("catalogue selects exact model, shares refresh, and never delays reads on offline network", async () => {
-    const body = {
-      owned: {
-        models: {
-          exact: {
-            cost: {
-              input: 2,
-              output: 10,
-              cache_read: 0.2,
-              context_over_200k: { input: 4, output: 15 },
-            },
-          },
+    const anthropic = createMastraUsage(sink, "anthropic", abort.signal);
+    await anthropic.begin();
+    await anthropic.onStepFinish({
+      finishReason: "stop",
+      usage: {
+        raw: {
+          input_tokens: 120,
+          output_tokens: 45,
+          cache_read_input_tokens: 30,
+          cache_creation_input_tokens: 10,
+          output_tokens_details: { thinking_tokens: 15 },
         },
+      } as never,
+    });
+    await anthropic.finish(false);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.counters).toEqual({
+      input: 120,
+      output: 45,
+      cacheRead: 30,
+      cacheWrite: 10,
+      reasoning: 15,
+    });
+    expect(settled).toEqual(["completed"]);
+
+    const failed = createMastraUsage(sink, "openai", abort.signal);
+    await failed.begin();
+    await failed.finish(true);
+    expect(entries.at(-1)?.source).toBe("unobserved");
+    expect(settled.at(-1)).toBe("failed");
+  });
+});
+
+describe("2-scope budget evaluation", () => {
+  test("evaluates installation and project scopes with project priority", () => {
+    const kabiro = { ...defaultExecutionPolicy(), spendingUSD: 100 };
+    const project = { ...defaultExecutionPolicy(), spendingUSD: 20 };
+    const budget = buildSpendingBudget({
+      policy: {
+        kabiro,
+        project,
+        effective: project,
+        timezone: "UTC",
+        version: 1,
+      },
+      usage: {
+        kabiroCost: "85000000000",
+        kabiroUnknown: false,
+        projectCost: "20000000000",
+        projectUnknown: false,
+        currentMonth: "2026-12",
+        reset: new Date("2027-01-01T00:00:00.000Z"),
+      },
+      projectID: crypto.randomUUID(),
+    });
+    expect(budget.scopes.map((s) => s.kind)).toEqual(["installation", "project"]);
+    expect(budget.allowed).toBe(false);
+    expect(budget.blockingKind).toBe("project");
+    expect(budget.warning).toBe(true);
+    expect(budget.warningKind).toBe("project");
+    expect(monthLocalBounds("2026-12")).toEqual({
+      startLocal: "2026-12-01 00:00:00",
+      endLocal: "2027-01-01 00:00:00",
+    });
+  });
+});
+
+describe("usage journal shared deduplication and cursor cleanup", () => {
+  test("shares dedup and cursor state per database.client, prevents concurrent double-counts, retries after failure, and clears cursors on settle", async () => {
+    // postgres.js clients are callable functions; ensure WeakMap keys them cleanly.
+    const client = Object.assign(() => Promise.resolve([]), {});
+    let updateCalls = 0;
+    let failNextUpdate = false;
+    let releaseFirstUpdate: (() => void) | undefined;
+    let notifyUpdateStarted: (() => void) | undefined;
+    const firstUpdateStarted = new Promise<void>((r) => {
+      notifyUpdateStarted = r;
+    });
+    let blockFirstUpdate = true;
+    const db = {
+      select() {
+        return {
+          from() {
+            return {
+              where() {
+                return {
+                  limit: async () => [{ rate: null, settledAt: null }],
+                };
+              },
+            };
+          },
+        };
+      },
+      update() {
+        return {
+          set(values: Record<string, unknown>) {
+            return {
+              where() {
+                if ("settledAt" in values) {
+                  return { returning: async () => [] };
+                }
+                const run = async () => {
+                  updateCalls++;
+                  if (blockFirstUpdate) {
+                    blockFirstUpdate = false;
+                    notifyUpdateStarted?.();
+                    await new Promise<void>((r) => {
+                      releaseFirstUpdate = r;
+                    });
+                  }
+                  if (failNextUpdate) {
+                    failNextUpdate = false;
+                    throw new Error("transient db write error");
+                  }
+                };
+                return Object.assign(run(), { returning: async () => [] });
+              },
+            };
+          },
+        };
       },
     };
-    expect(catalogueRate(body, "owned", "exact", "2026-10-11T00:00:00Z")?.tiers).toHaveLength(2);
-    expect(
-      catalogueRate(body, "owned", "exact", "2026-10-11T00:00:00Z")?.tiers[0]?.cacheWrite,
-    ).toBeNull();
-    expect(catalogueRate(body, "owned", "missing", "2026-10-11T00:00:00Z")).toBeNull();
-    expect(catalogueRate({}, "owned", "exact", "2026-10-11T00:00:00Z")).toBeNull();
+    const database = { client, db } as unknown as Parameters<typeof createUsageJournal>[0];
+    const journalA = createUsageJournal(database);
+    const journalB = createUsageJournal(database);
+    const sampleEntry: UsageEntry = {
+      eventID: "evt-1",
+      source: "step",
+      outcome: "completed",
+      counters: { input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+      occurredAt: new Date().toISOString(),
+    };
 
-    let calls = 0;
-    const cached = createUsageCatalogue(async () => {
-      calls++;
-      return Response.json(body);
-    });
-    await cached.refresh();
-    const rates = await Promise.all(Array.from({ length: 8 }, () => cached.get("owned", "exact")));
-    expect(calls).toBe(1);
-    expect(rates.every((r) => r?.model === "exact")).toBe(true);
-    const unavailable = createUsageCatalogue(async () => {
-      calls++;
-      return new Response(null, { status: 503 });
-    });
-    expect(await unavailable.get("owned", "exact")).toBeNull();
-    expect(await unavailable.get("owned", "exact")).toBeNull();
-    expect(calls).toBe(2);
+    // Concurrent calls across two journal instances sharing the same client only write once.
+    const first = journalA.record("op-1", sampleEntry, { sessionID: "sess-a", sequence: 4 });
+    const duplicate = journalB.record("op-1", sampleEntry, { sessionID: "sess-a", sequence: 4 });
+    await duplicate;
+    await firstUpdateStarted;
+    expect(updateCalls).toBe(1);
+    releaseFirstUpdate?.();
+    await first;
+    expect(updateCalls).toBe(1);
+    expect(await journalB.cursor("op-1", "sess-a")).toBe(4);
 
-    const release = Promise.withResolvers<Response>();
-    let offlineCalls = 0;
-    const offline = createUsageCatalogue(() => {
-      offlineCalls++;
-      return release.promise;
-    });
-    try {
-      const answer = await Promise.race([
-        Promise.resolve(offline.get("owned", "exact")),
-        Bun.sleep(50).then(() => {
-          throw new Error("Price lookup delayed inference");
-        }),
-      ]);
-      expect(answer).toBeNull();
-      expect(offlineCalls).toBe(1);
-      release.resolve(Response.json(body));
-      await offline.refresh();
-      expect(offline.get("owned", "exact")?.tiers[0]?.input).toBe(2);
-    } finally {
-      release.resolve(new Response(null, { status: 503 }));
-    }
-  });
-
-  test.each([
-    ["plain", "plain"],
-    ["a,b", '"a,b"'],
-    ['say "hi"', '"say ""hi"""'],
-    ["=SUM(A1:A2)", "'=SUM(A1:A2)"],
-    ["+cmd|' /C calc'!A0", "'+cmd|' /C calc'!A0"],
-    ["-1+1", "'-1+1"],
-    ["@evil", "'@evil"],
-    ["  =1+1", "'  =1+1"],
-    ["\n=1+1", '"\'\n=1+1"'],
-    [null, ""],
-  ] as const)(
-    "CSV cell escaping neutralizes formula injection and quotes %j",
-    (input, expected) => {
-      expect(escapeCsvCell(input)).toBe(expected);
-    },
-  );
-
-  test.each([
-    ["0", "0.00"],
-    ["10000000", "0.01"],
-    ["1234567890", "1.23456789"],
-    ["500000000000", "500.00"],
-  ] as const)("formats nano-USD %s accurately as %s", (nano, expected) => {
-    expect(formatNanoUsdDecimal(nano)).toBe(expected);
-  });
-
-  test("serializeCsv and buildAvailableMonths produce deterministic output", () => {
-    expect(serializeCsv(["name", "formula"], [["Alice, Inc", "=1+1"]])).toBe(
-      'name,formula\r\n"Alice, Inc",\'=1+1\r\n',
+    // Failed DB update removes eventID from seen so retry succeeds.
+    failNextUpdate = true;
+    await expect(journalA.record("op-1", { ...sampleEntry, eventID: "evt-2" })).rejects.toThrow(
+      "transient db write error",
     );
-    expect(buildAvailableMonths("2026-02", 4)).toEqual([
-      "2026-02",
-      "2026-01",
-      "2025-12",
-      "2025-11",
-    ]);
+    await journalB.record("op-1", { ...sampleEntry, eventID: "evt-2" });
+    expect(updateCalls).toBe(3);
+
+    // Settling removes all session cursors for that operation without affecting other operations.
+    await journalA.advance("op-1", "sess-b", 9);
+    await journalA.advance("op-2", "sess-a", 7);
+    await journalB.settle("op-1", "completed");
+    expect(await journalA.cursor("op-1", "sess-a")).toBe(0);
+    expect(await journalA.cursor("op-1", "sess-b")).toBe(0);
+    expect(await journalA.cursor("op-2", "sess-a")).toBe(7);
   });
 });

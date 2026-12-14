@@ -27,7 +27,12 @@ stop() {
 trap 'stop 143' TERM
 trap 'stop 130' INT
 
-for name in prepare postgres forgejo objects openbao finalize; do
+SET="$(date -u +%Y%m%dT%H%M%SZ)"
+mkdir "$BACKUP/$SET" || exit 1
+printf '%s' "$SET" > "$BACKUP/.current" || exit 1
+echo "Backup set $SET"
+
+for name in postgres forgejo objects openbao finalize; do
   setsid sh "/scripts/$name.sh" &
   child=$!
   wait "$child"

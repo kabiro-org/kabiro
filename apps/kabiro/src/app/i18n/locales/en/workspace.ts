@@ -36,8 +36,6 @@ export const workspaceEn = {
   agentTurnStaleTicketNotice:
     "This ticket changed while the assistant was working. Send a new message to continue with the latest version.",
   agentTurnStoppedNotice: "Response stopped. Send a new message when you're ready to continue.",
-  agentTurnUncertainNotice:
-    "Could not confirm whether this response finished. Send a new message to try again.",
   agentTurnFailedNotice:
     "The assistant couldn't finish this response. Send a new message to try again.",
 
@@ -86,8 +84,6 @@ export const workspaceEn = {
     "No response from {{ app }} yet. It may still be starting, or its health check is failing.",
   previewRefused: "Could not reach the preview. Reload the view or reopen the preview.",
   previewCouldNotOpen: "Could not open preview.",
-  previewRestoreUnknownDetail:
-    "We couldn't confirm whether the paused preview resumed, so we left it untouched. Your files are safe.",
   previewReloadCrashDetail:
     "Reload in a moment. The live app restarts automatically; in your personal workspace, restart it from the IDE.",
   previewReloadRetryDetail: "Try reloading the view.",

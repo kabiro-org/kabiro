@@ -41,28 +41,7 @@ export const usagePurpose = z.enum([
 
 export type UsagePurpose = z.infer<typeof usagePurpose>;
 
-const CAPPED_USAGE_PURPOSES = [
-  "coding",
-  "requirements",
-  "wiki",
-  "setup",
-  "research",
-  "learning",
-] as const satisfies readonly UsagePurpose[];
-
-const USER_ATTRIBUTED_USAGE_PURPOSES = [
-  "coding",
-  "requirements",
-  "wiki",
-  "setup",
-] as const satisfies readonly UsagePurpose[];
-
-const CAPPED_SET: ReadonlySet<UsagePurpose> = new Set(CAPPED_USAGE_PURPOSES);
-const USER_ATTRIBUTED_SET: ReadonlySet<UsagePurpose> = new Set(USER_ATTRIBUTED_USAGE_PURPOSES);
-
-export const isCappedUsagePurpose = (purpose: UsagePurpose): boolean => CAPPED_SET.has(purpose);
-export const isUserAttributedUsagePurpose = (purpose: UsagePurpose): boolean =>
-  USER_ATTRIBUTED_SET.has(purpose);
+export const isCappedUsagePurpose = (purpose: UsagePurpose): boolean => purpose !== "probe";
 
 // Billing buckets are disjoint. Reasoning is a detail of output, not another charge.
 export const usageCounters = z.object({
@@ -131,7 +110,6 @@ export function estimateUsage(counters: UsageCounters, rate: UsageRate | null) {
       complete = false;
       continue;
     }
-    // Rates are USD per million tokens. Round each observed bucket up to a nanodollar.
     const scaled = BigInt(Math.round((cost ?? 0) * 1_000_000_000));
     known += (BigInt(tokens) * scaled + 999_999n) / 1_000_000n;
   }
@@ -266,7 +244,6 @@ const egressHostsList = z
 
 export const executionPolicy = z.strictObject({
   spendingUSD: allowance.max(MAX_SPENDING_USD).nullable().default(null),
-  defaultUserUSD: allowance.max(MAX_SPENDING_USD).nullable().default(null),
   sandboxes: nonNegInt.max(256).nullable().default(null),
   cpuMilli: nonNegInt.max(1_000_000).nullable().default(null),
   memoryMiB: nonNegInt.max(10_000_000).nullable().default(null),
@@ -281,12 +258,12 @@ export const defaultExecutionPolicy = (): ExecutionPolicy => executionPolicy.par
 
 /**
  * Safely parses stored JSONB `execution_policy` rows, migrating legacy
- * `codingUSD` -> `spendingUSD` and dropping retired `finishPercent`.
+ * `codingUSD` -> `spendingUSD` and dropping retired fields (`finishPercent`, `defaultUserUSD`).
  */
 export function parseStoredExecutionPolicy(raw: unknown): ExecutionPolicy {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return defaultExecutionPolicy();
   const record = raw as Record<string, unknown>;
-  const { codingUSD, finishPercent: _retired, ...rest } = record;
+  const { codingUSD, finishPercent: _retired, defaultUserUSD: _retiredUserCap, ...rest } = record;
   const normalized =
     "spendingUSD" in rest
       ? rest
@@ -314,68 +291,13 @@ export const executionPolicyCommand = z.strictObject({
     }, "Use a valid installation timezone"),
 });
 
-export const spendingCapOverride = z
-  .discriminatedUnion("mode", [
-    z.strictObject({ mode: z.literal("unlimited") }),
-    z.strictObject({ mode: z.literal("usd"), usd: allowance.max(MAX_SPENDING_USD) }),
-  ])
-  .nullable();
-
-export type SpendingCapOverride = z.infer<typeof spendingCapOverride>;
-
-export type MemberSpendingCapRecord = {
-  readonly version: number;
-  readonly cap: SpendingCapOverride;
-  readonly updatedBy: string;
-  readonly updatedAt: string;
-};
-
-export const spendingCapOverrideCommand = z.strictObject({
-  commandID: z.uuid(),
-  version: nonNegInt,
-  userID: z.uuid(),
-  cap: spendingCapOverride,
-});
-
 export const usageMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Use YYYY-MM month format");
-
-const usageDate = z
-  .string()
-  .regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/, "Use YYYY-MM-DD date format")
-  .refine((value) => {
-    const [y, m, d] = value.split("-").map(Number);
-    if (!y || !m || !d) return false;
-    const dt = new Date(Date.UTC(y, m - 1, d));
-    return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
-  }, "Use a valid calendar date");
-
-export const usageExportCommand = z.strictObject({
-  projectID: z.uuid().nullable(),
-  format: z.enum(["csv", "json"]),
-  granularity: z.enum(["summary", "detailed"]),
-  range: z.discriminatedUnion("kind", [
-    z.strictObject({ kind: z.literal("month"), month: usageMonth }),
-    z.strictObject({ kind: z.literal("custom"), from: usageDate, to: usageDate }),
-  ]),
-  anonymizeDevelopers: z.boolean().default(false),
-});
-
-export type UsageExportResult = {
-  readonly filename: string;
-  readonly mimeType: "text/csv;charset=utf-8" | "application/json;charset=utf-8";
-  readonly content: string;
-  readonly rowCount: number;
-  readonly truncated: boolean;
-};
 
 export function effectiveExecutionPolicy(kabiro: ExecutionPolicy, project: ExecutionPolicy | null) {
   const min = (a: number | null, b: number | null) =>
     a === null ? b : b === null ? a : Math.min(a, b);
   return {
     spendingUSD: min(kabiro.spendingUSD, project?.spendingUSD ?? null),
-    // Project per-member defaults are independent of Installation defaultUserUSD so
-    // developers freely split their global allowance across projects unless a PM sets one.
-    defaultUserUSD: project?.defaultUserUSD ?? null,
     sandboxes: min(kabiro.sandboxes, project?.sandboxes ?? null),
     cpuMilli: min(kabiro.cpuMilli, project?.cpuMilli ?? null),
     memoryMiB: min(kabiro.memoryMiB, project?.memoryMiB ?? null),
@@ -388,28 +310,7 @@ export function effectiveExecutionPolicy(kabiro: ExecutionPolicy, project: Execu
   } satisfies ExecutionPolicy;
 }
 
-export function validExecutionPolicy(policy: ExecutionPolicy): boolean {
-  return (
-    policy.defaultUserUSD === null ||
-    policy.spendingUSD === null ||
-    policy.defaultUserUSD <= policy.spendingUSD
-  );
-}
-
 export function tighterExecutionPolicy(kabiro: ExecutionPolicy, project: ExecutionPolicy) {
-  if (!validExecutionPolicy(project)) return false;
-  const effectiveProjectTotal =
-    kabiro.spendingUSD === null
-      ? project.spendingUSD
-      : project.spendingUSD === null
-        ? kabiro.spendingUSD
-        : Math.min(kabiro.spendingUSD, project.spendingUSD);
-  if (
-    project.defaultUserUSD !== null &&
-    effectiveProjectTotal !== null &&
-    project.defaultUserUSD > effectiveProjectTotal
-  )
-    return false;
   const tierSize = computeTierResources(project.computeTier, "workspace");
   const tierWithinKabiroCaps =
     project.computeTier === "small" ||
@@ -424,24 +325,7 @@ export function tighterExecutionPolicy(kabiro: ExecutionPolicy, project: Executi
   );
 }
 
-export function resolveEffectiveMemberCap(
-  defaultUserUSD: number | null,
-  override: SpendingCapOverride,
-): number | null {
-  if (override === null) return defaultUserUSD;
-  if (override.mode === "unlimited") return null;
-  return override.usd;
-}
-
-export function validateMemberCapOverride(
-  totalCapUSD: number | null,
-  override: SpendingCapOverride,
-): boolean {
-  if (override === null || override.mode === "unlimited") return true;
-  return totalCapUSD === null || override.usd <= totalCapUSD;
-}
-
-export type SpendingCapScope = "installation" | "installation-user" | "project" | "project-member";
+export type SpendingCapScope = "installation" | "project";
 
 export function spendingDecision(input: {
   capUSD: number | null;
@@ -471,7 +355,10 @@ export type UsageScopeDecision = {
   reset: string | null;
 };
 
-type UsageTokenTotals = {
+export type UsageSummaryRow = {
+  provider: string;
+  model: string;
+  purpose: UsagePurpose;
   knownNanoUSD: string;
   incomplete: boolean;
   steps: number;
@@ -481,49 +368,15 @@ type UsageTokenTotals = {
   cacheWrite: string;
 };
 
-type UsageSpendSplit = {
-  codingNanoUSD: string;
-  agentNanoUSD: string;
-};
-
-export type UsageSummaryRow = UsageTokenTotals & {
-  provider: string;
-  model: string;
-  purpose: UsagePurpose;
-};
-
-export type UsageProjectBreakdownRow = UsageTokenTotals &
-  UsageSpendSplit & {
-    projectID: string;
-    projectName: string;
-    projectSlug: string;
-    effectiveCapUSD: number | null;
-    warning: boolean;
-    blocked: boolean;
-  };
-
-export type UsageDeveloperBreakdownRow = UsageTokenTotals &
-  UsageSpendSplit & {
-    kind: "user" | "automated";
-    userID: string | null;
-    name: string;
-    email: string | null;
-    active: boolean;
-    formerMember: boolean;
-    capOverride: SpendingCapOverride;
-    capVersion: number;
-    effectiveCapUSD: number | null;
-    warning: boolean;
-    blocked: boolean;
-  };
-
 export type UsageSettingsView = {
   selectedMonth: string;
   currentMonth: string;
   availableMonths: string[];
   isCurrentMonth: boolean;
-  totalSpend: UsageSpendSplit & {
+  totalSpend: {
     knownNanoUSD: string;
+    codingNanoUSD: string;
+    agentNanoUSD: string;
     incomplete: boolean;
   };
   kabiro: ExecutionPolicy;
@@ -532,16 +385,17 @@ export type UsageSettingsView = {
   timezone: string;
   version: number;
   canEdit: boolean;
-  canExport: boolean;
   allowed: boolean;
   reason: string | null;
   blockingKind: SpendingCapScope | null;
   scopes: UsageScopeDecision[];
-  projects: UsageProjectBreakdownRow[];
-  developers: UsageDeveloperBreakdownRow[];
   summary: UsageSummaryRow[];
   detailScope: "kabiro" | "project" | "own";
   allocation: { sandboxes: number; cpuMilli: number; memoryMiB: number };
+  // TODO(stage2-remove): Optional legacy fields kept for external test fixtures until Stage 2.
+  canExport?: boolean | undefined;
+  projects?: never[] | undefined;
+  developers?: never[] | undefined;
 };
 
 type SpendingScopeSummary = {
@@ -557,9 +411,10 @@ export type SpendingStatusView = {
   blockingKind: SpendingCapScope | null;
   warningKind: SpendingCapScope | null;
   reset: string | null;
-  personal: SpendingScopeSummary | null;
-  projectMember: SpendingScopeSummary | null;
   project: SpendingScopeSummary | null;
   installationBlocked: boolean;
   installationWarning: boolean;
+  // TODO(stage2-remove): Optional legacy per-member fields kept for external test fixtures.
+  personal?: SpendingScopeSummary | null;
+  projectMember?: SpendingScopeSummary | null;
 };

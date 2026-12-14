@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
+import { runBounded } from "../../shared/run-bounded";
 import { logFailure } from "../server/failure-log";
 import { createPrivateObjects, objectStorageConfigured, type PrivateObjects } from "./objects";
 
@@ -28,20 +29,16 @@ export type BlobGcResult = {
   deleted: number;
 };
 
-export const REFERENCED_BLOB_KEYS_QUERY = sql`
+const REFERENCED_BLOB_KEYS_QUERY = sql`
   SELECT DISTINCT key
   FROM (
     SELECT evidence->>'key' AS key
       FROM kabiro.candidate_review
       WHERE jsonb_typeof(evidence) = 'object' AND evidence ? '$blob' AND evidence->>'$blob' = 's3'
     UNION ALL
-    SELECT v.key
-      FROM kabiro.knowledge_page,
-      LATERAL (VALUES
-        (CASE WHEN jsonb_typeof(revisions) = 'object' AND revisions ? '$blob' AND revisions->>'$blob' = 's3' THEN revisions->>'key' END),
-        (CASE WHEN starts_with(generated_body, 's3blob:v1:') THEN substring(generated_body FROM 'kabiro-blobs/v1/[a-z0-9/_.-]+') END)
-      ) AS v(key)
-      WHERE v.key IS NOT NULL
+    SELECT substring(generated_body FROM 'kabiro-blobs/v1/[a-z0-9/_.-]+') AS key
+      FROM kabiro.knowledge_page
+      WHERE starts_with(generated_body, 's3blob:v1:')
     UNION ALL
     SELECT tools->>'key' AS key
       FROM kabiro.library_item
@@ -97,7 +94,7 @@ export const REFERENCED_BLOB_KEYS_QUERY = sql`
         UNION ALL
         SELECT contexts::text AS raw FROM kabiro.ticket_conversation WHERE contexts::text LIKE '%kabiro-blobs/v1/%'
         UNION ALL
-        SELECT revisions::text AS raw FROM kabiro.library_item WHERE revisions::text LIKE '%kabiro-blobs/v1/%'
+        SELECT current_content::text AS raw FROM kabiro.library_item WHERE current_content::text LIKE '%kabiro-blobs/v1/%'
         UNION ALL
         SELECT meta::text AS raw FROM kabiro.monitoring_incident WHERE meta::text LIKE '%kabiro-blobs/v1/%'
         UNION ALL
@@ -131,17 +128,17 @@ async function deleteOrphanEntries(
   referenced: ReadonlySet<string>,
   remainingBudget: number,
 ): Promise<number> {
+  if (remainingBudget <= 0) return 0;
+  const targets = entries.filter((entry) => !referenced.has(entry.key)).slice(0, remainingBudget);
   let deleted = 0;
-  for (const entry of entries) {
-    if (deleted >= remainingBudget) break;
-    if (referenced.has(entry.key)) continue;
+  await runBounded(targets, 8, async (entry) => {
     try {
       await store.remove(entry.key);
       deleted++;
     } catch (cause) {
       logFailure("Orphaned S3 blob deletion failed", cause, { key: entry.key });
     }
-  }
+  });
   return deleted;
 }
 

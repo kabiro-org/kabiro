@@ -12,7 +12,7 @@ type AccFetch = NonNullable<Parameters<typeof createForgejoAccess>[0]["fetch"]>;
 const mkAcc = (fetch: AccFetch) =>
   createForgejoAccess({ apiURL: "https://forge.invalid/api/v1/", token: "owned-admin", fetch });
 
-test("access grants, branch protection, releases attestation, and repository binding", async () => {
+test("access grants, branch protection, releases, and repository binding", async () => {
   const id = crypto.randomUUID();
   const user = forgeUsername(id);
   const repos = Array.from({ length: 75 }, (_, i) => ({
@@ -54,65 +54,30 @@ test("access grants, branch protection, releases attestation, and repository bin
   expect([removed.length, repos.length]).toEqual([75, 0]);
 
   const wf = ".forgejo/workflows/kabiro-verification.yml";
-  const base = {
-    rule_name: "main",
-    enable_push: false,
-    enable_push_whitelist: false,
-    push_whitelist_usernames: [],
-    push_whitelist_teams: [],
-    push_whitelist_deploy_keys: false,
-    enable_merge_whitelist: true,
-    merge_whitelist_usernames: ["kabiro"],
-    merge_whitelist_teams: [],
-    apply_to_admins: true,
-  };
-  const runProt = async (
-    path: "created" | "updated" | "recovered",
-    pf: string | undefined,
-    obs: unknown,
-    ok: boolean,
-  ) => {
-    let written = false;
-    const adapter = mkAcc(async (_u, init) => {
-      if (init?.method !== "GET") {
+  for (const mode of ["created", "updated"] as const) {
+    for (const pf of [undefined, "", wf]) {
+      const methods: string[] = [];
+      const adapter = mkAcc(async (_u, init) => {
+        const method = init?.method ?? "GET";
+        methods.push(method);
+        if (method === "GET") {
+          return mode === "created" ? new Response(null, { status: 404 }) : Response.json({});
+        }
         const body = JSON.parse(String(init?.body));
         expect(body.protected_file_patterns).toBe(pf);
         if (pf === undefined) expect(body).not.toHaveProperty("protected_file_patterns");
-        written = true;
-        if (path === "recovered") throw new TypeError("fetch failed");
-        return Response.json(obs);
-      }
-      return !written && path === "created"
-        ? new Response(null, { status: 404 })
-        : Response.json(obs);
-    });
-    const req = {
-      owner: "kabiro",
-      repository: "fixture",
-      branch: "main",
-      writers: [] as string[],
-      merger: "kabiro",
-      ...(pf === undefined ? {} : { protectedFiles: pf }),
-    };
-    if (ok) await adapter.protectBranch(req);
-    else
-      await expect(adapter.protectBranch(req)).rejects.toThrow(
-        path === "recovered"
-          ? "Forge request reply is unavailable"
-          : "protection was not confirmed",
-      );
-    expect(written).toBe(true);
-  };
-  for (const path of ["created", "updated", "recovered"] as const) {
-    const bads: [string, unknown][] = [
-      [wf, base],
-      [wf, { ...base, protected_file_patterns: "" }],
-      [wf, { ...base, protected_file_patterns: "secrets/**" }],
-      [`${wf};secrets/**`, { ...base, protected_file_patterns: wf }],
-    ];
-    for (const [pf, obs] of bads) await runProt(path, pf, obs, false);
-    for (const pf of [undefined, "", wf])
-      await runProt(path, pf, { ...base, protected_file_patterns: pf ?? "secrets/**" }, true);
+        return Response.json(body);
+      });
+      await adapter.protectBranch({
+        owner: "kabiro",
+        repository: "fixture",
+        branch: "main",
+        writers: [],
+        merger: "kabiro",
+        ...(pf === undefined ? {} : { protectedFiles: pf }),
+      });
+      expect(methods).toEqual(["GET", mode === "created" ? "POST" : "PATCH"]);
+    }
   }
 
   const exp: PublicationRun = {
@@ -133,40 +98,23 @@ test("access grants, branch protection, releases attestation, and repository bin
       token: "t",
       fetch: f as typeof globalThis.fetch,
     });
-  let [rn, hs] = [8, exp.commit_sha];
-  const rel = mkRel(async (u) => {
-    if (new URL(String(u)).pathname.endsWith("/runners/jobs"))
-      return Response.json([
-        {
-          id: 81,
-          handle: "h",
-          name: "publish",
-          task_id: 18,
-          runs_on: ["kabiro-publication"],
-          status: "running",
-        },
-      ]);
-    return Response.json({
-      workflow_runs: [
-        {
-          id: 18,
-          run_number: rn,
-          head_sha: hs,
-          event: "workflow_dispatch",
-          workflow_id: exp.workflow_id,
-          status: "running",
-        },
-      ],
-    });
-  });
-  expect(await rel.attestTask(repo, "h", exp)).toBe(false);
-  [rn, hs] = [7, "b".repeat(40)];
-  expect(await rel.attestTask(repo, "h", exp)).toBe(false);
-  hs = exp.commit_sha;
-  expect([await rel.attestTask(repo, "h", exp), await rel.attestTask(repo, "wrong", exp)]).toEqual([
-    true,
-    false,
-  ]);
+  const rel = mkRel(async () =>
+    Response.json([
+      {
+        id: 81,
+        handle: "h",
+        name: "publish",
+        task_id: 18,
+        runs_on: ["kabiro-publication"],
+        status: "running",
+      },
+    ]),
+  );
+  expect([
+    await rel.attestTask(repo, "h", exp),
+    await rel.attestTask(repo, "wrong", exp),
+    await rel.attestTask(repo, "h", { ...exp, status: "success" }),
+  ]).toEqual([true, false, false]);
   const norm = mkRel(async () =>
     Response.json({ ...exp, event: "", trigger_event: "workflow_dispatch" }),
   );

@@ -27,7 +27,7 @@ export const codeLanguages = [
   "yaml",
 ] as const;
 
-export const codeHighlighter = createLowlight({
+const codeHighlighter = createLowlight({
   typescript,
   javascript,
   json,
@@ -48,6 +48,23 @@ codeHighlighter.registerAlias({
 });
 
 const MAX_HIGHLIGHT_CHARS = 80_000;
+const MAX_CACHE_ENTRIES = 256;
+
+function cachedString(cache: Map<string, string>, key: string, compute: () => string): string {
+  const hit = cache.get(key);
+  if (hit !== undefined) return hit;
+  const value = compute();
+  if (cache.size >= MAX_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+  return value;
+}
+
+const highlightCache = new Map<string, string>();
+const markdownCache = new Map<string, string>();
+
 const plainCode = (text: string): ReturnType<typeof codeHighlighter.highlight> => ({
   type: "root",
   children: [{ type: "text", value: text }],
@@ -64,10 +81,12 @@ export const codeBlockHighlighter = {
       : codeHighlighter.highlightAuto(...args),
 };
 
-export const highlightedCode = (text: string, language: string) =>
-  text.length <= MAX_HIGHLIGHT_CHARS && codeHighlighter.registered(language)
-    ? toHtml(codeHighlighter.highlight(language, text))
-    : undefined;
+export const highlightedCode = (text: string, language: string): string | undefined => {
+  if (text.length > MAX_HIGHLIGHT_CHARS || !codeHighlighter.registered(language)) return undefined;
+  return cachedString(highlightCache, `${language}\0${text}`, () =>
+    toHtml(codeHighlighter.highlight(language, text)),
+  );
+};
 
 const escapeHTML = (value: string) =>
   value
@@ -355,20 +374,136 @@ export function markdownHTML(
   citations: readonly { reference: number; label: string }[] = [],
   wikiPages: readonly { slug: string; title: string }[] = [],
 ): string {
-  if (!citations.length && !wikiPages.length)
-    return (codeControls ? documentReader : reader).parse(markdown, { async: false });
-  const refs = new Map<number, string | undefined>();
-  for (const c of citations) refs.set(c.reference, refs.has(c.reference) ? undefined : c.label);
-  const prevC = activeCitationMap;
-  const prevP = activeWikiPageMap;
-  activeCitationMap = refs;
-  activeWikiPageMap = wikiPages.length
-    ? new Map(wikiPages.map((p) => [p.slug, p.title]))
-    : undefined;
-  try {
-    return (codeControls ? citedDocumentReader : citedReader).parse(markdown, { async: false });
-  } finally {
-    activeCitationMap = prevC;
-    activeWikiPageMap = prevP;
+  const citationKey = citations.length
+    ? citations.map((c) => `${c.reference}:${c.label}`).join("\x1f")
+    : "";
+  const wikiKey = wikiPages.length ? wikiPages.map((p) => `${p.slug}:${p.title}`).join("\x1f") : "";
+  const cacheKey = `${codeControls ? "1" : "0"}\0${citationKey}\0${wikiKey}\0${markdown}`;
+  return cachedString(markdownCache, cacheKey, () => {
+    if (!citations.length && !wikiPages.length)
+      return (codeControls ? documentReader : reader).parse(markdown, { async: false });
+    const refs = new Map<number, string | undefined>();
+    for (const c of citations) refs.set(c.reference, refs.has(c.reference) ? undefined : c.label);
+    const prevC = activeCitationMap;
+    const prevP = activeWikiPageMap;
+    activeCitationMap = refs;
+    activeWikiPageMap = wikiPages.length
+      ? new Map(wikiPages.map((p) => [p.slug, p.title]))
+      : undefined;
+    try {
+      return (codeControls ? citedDocumentReader : citedReader).parse(markdown, { async: false });
+    } finally {
+      activeCitationMap = prevC;
+      activeWikiPageMap = prevP;
+    }
+  });
+}
+
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const UNSAFE_SPLIT_CONTINUATION_RE = /^(?:[ \t]*(?:[-*+]|\d+[.)])[ \t]| {2,}|\t|\[[^\]]+\]:)/;
+const DETAILS_TAG_RE = /<(\/?)details(?:\s+open)?>/gi;
+
+function isClosingFence(line: string, char: string, minLen: number): boolean {
+  let i = 0;
+  while (i < line.length && i < 3 && line[i] === " ") i++;
+  let count = 0;
+  while (i < line.length && line[i] === char) {
+    count++;
+    i++;
   }
+  if (count < minLen) return false;
+  while (i < line.length) {
+    if (line[i] !== " " && line[i] !== "\t") return false;
+    i++;
+  }
+  return true;
+}
+
+function matchOpenFence(line: string): { char: string; len: number; lang: string } | undefined {
+  const match = FENCE_OPEN_RE.exec(line);
+  const marker = match?.[1];
+  if (!marker) return undefined;
+  const info = match[2] ?? "";
+  if (marker[0] === "`" && info.includes("`")) return undefined;
+  return {
+    char: marker[0] ?? "`",
+    len: marker.length,
+    lang: info.trim().split(/\s+/)[0] || "plaintext",
+  };
+}
+
+function updateDetailsDepth(line: string, depth: number): number {
+  DETAILS_TAG_RE.lastIndex = 0;
+  let next = depth;
+  for (let tag = DETAILS_TAG_RE.exec(line); tag !== null; tag = DETAILS_TAG_RE.exec(line)) {
+    next = tag[1] ? Math.max(0, next - 1) : next + 1;
+  }
+  return next;
+}
+
+function findStreamingSplit(markdown: string) {
+  let openFence:
+    | { char: string; len: number; start: number; lang: string; bodyStart: number }
+    | undefined;
+  let detailsDepth = 0;
+  let lastSafeBreak = 0;
+  let pendingBlankBreak = -1;
+
+  for (let pos = 0; pos < markdown.length; ) {
+    const nl = markdown.indexOf("\n", pos);
+    const lineEnd = nl === -1 ? markdown.length : nl;
+    const nextPos = nl === -1 ? markdown.length : nl + 1;
+    const rawLine = markdown.slice(pos, lineEnd);
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+
+    if (openFence) {
+      if (isClosingFence(line, openFence.char, openFence.len)) openFence = undefined;
+      pos = nextPos;
+      continue;
+    }
+
+    if (!line.trim()) {
+      if (detailsDepth === 0 && pos > 0) pendingBlankBreak = nextPos;
+      pos = nextPos;
+      continue;
+    }
+
+    if (pendingBlankBreak !== -1) {
+      if (!UNSAFE_SPLIT_CONTINUATION_RE.test(line)) lastSafeBreak = pendingBlankBreak;
+      pendingBlankBreak = -1;
+    }
+
+    const fence = matchOpenFence(line);
+    if (fence) {
+      openFence = { ...fence, start: pos, bodyStart: nextPos };
+      pos = nextPos;
+      continue;
+    }
+
+    detailsDepth = updateDetailsDepth(line, detailsDepth);
+    pos = nextPos;
+  }
+
+  return { openFence, lastSafeBreak };
+}
+
+export function streamingMarkdownHTML(markdown: string): string {
+  if (!markdown) return "";
+  const { openFence, lastSafeBreak } = findStreamingSplit(markdown);
+
+  if (openFence) {
+    const before = openFence.start > 0 ? markdown.slice(0, openFence.start) : "";
+    const prefixHtml = before ? markdownHTML(before) : "";
+    const codeBody =
+      openFence.bodyStart <= markdown.length ? markdown.slice(openFence.bodyStart) : "";
+    return `${prefixHtml}<pre tabindex="0"><code class="language-${escapeHTML(openFence.lang)}">${escapeHTML(codeBody)}</code></pre>\n`;
+  }
+
+  if (lastSafeBreak > 0 && lastSafeBreak < markdown.length) {
+    const prefixHtml = markdownHTML(markdown.slice(0, lastSafeBreak));
+    const tailHtml = reader.parse(markdown.slice(lastSafeBreak), { async: false });
+    return `${prefixHtml}${tailHtml}`;
+  }
+
+  return reader.parse(markdown, { async: false });
 }

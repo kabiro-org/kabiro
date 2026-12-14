@@ -7,15 +7,9 @@ import { createDeliveryController } from "../../coding/delivery/controller";
 import { createChangeIntegration } from "../../coding/delivery/integration";
 import { configuredSubstrateInstallation } from "../../coding/runtime/substrate-workspaces";
 import { CommandError } from "../../shared/command-error";
-import { usageCatalogue } from "../usage/contract-rates";
 import { readServerConfig } from "./config";
 import { createReadInvalidationHub } from "./invalidation-hub";
-import {
-  createPlanningBroadcast,
-  wireCodingAgent,
-  wireOrchestratorTriggers,
-  wireProjectAgent,
-} from "./wiring-agents";
+import { wireCodingAgent, wireOrchestratorTriggers, wireProjectAgent } from "./wiring-agents";
 import { createWiringHooks } from "./wiring-hooks";
 import { wireMonitoring } from "./wiring-integrations";
 import { wireKnowledge, wireProjectLifecycle } from "./wiring-planning";
@@ -29,7 +23,6 @@ export async function createKabiroApplication() {
 
   const database = createDatabase();
   const readInvalidationHub = createReadInvalidationHub(database);
-  void usageCatalogue.refresh();
   const runtimeSecret = kabiroSigningSecret();
   const hooks = createWiringHooks();
 
@@ -41,11 +34,6 @@ export async function createKabiroApplication() {
     nativeSetup,
     platform,
     hooks,
-  });
-
-  const { resolvePlanningModelRefIn, resolvePlanningConnection } = createPlanningBroadcast({
-    database,
-    platform,
   });
 
   const protectChange = async (
@@ -135,8 +123,6 @@ export async function createKabiroApplication() {
     knowledgeController,
     hookEvents,
     onRepositoryEvent: (event) => orchestratorTriggers.handleForgeEvent(event),
-    resolvePlanningModelRefIn,
-    resolvePlanningConnection,
   });
 
   const product = {

@@ -1,40 +1,33 @@
-import { sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { drizzleTransaction } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import type { promotionRetryInput } from "#domain/change";
 import type { candidateReviewRetryInput, verificationResumeInput } from "#domain/review";
-import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { publishWorkspaceCandidate } from "../../agents/agent/api";
 import { createAccessController } from "../../platform/access/api";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 import { deliveryViewSchema } from "./contracts";
-import { ensurePullRequest, reconcileMerge } from "./controller-pr";
+import { approveDelivery, ensureCandidateReview } from "./controller-review";
+import { createDeliveryCoordination } from "./integration";
+import { createDeliveryPromotion, ensurePullRequest, reconcileMerge } from "./promotion";
+import { retryDeliveryStep } from "./retry";
 import {
   type AgentController,
   countFailedCorrections,
   type Database,
-  type DeliveryChangeRow,
   type DeliveryIntegration,
+  type DeliveryState,
   failureMessage,
   getDeliveryView,
-  hasOpenReviewThread,
-  isChangeBlockedForDelivery,
   listReconcilableChanges,
+  loadDeliveryState,
+  nextDeliveryAction,
   type RuntimeController,
-  readDeliveryChange,
-} from "./controller-projection";
-import {
-  approveDelivery,
-  ensureCandidateReview,
-  resumeDeliveryChecks,
-  retryCandidateReview,
-} from "./controller-review";
-import { createDeliveryCoordination } from "./integration";
-import { createDeliveryPromotion, retryPromotion } from "./promotion";
-import { createDeliveryVerification, retryVerificationBootstrap } from "./verification";
+} from "./state";
+import { createDeliveryVerification } from "./verification";
 
 const activeDeliveryProjects = new Set<string>();
 
@@ -66,8 +59,7 @@ export function createDeliveryController(
     agent,
     failedCorrections,
   );
-  const changeRow = (changeID: string) => readDeliveryChange(db, changeID);
-  const ensureReview = (change: DeliveryChangeRow) =>
+  const ensureReview = (change: DeliveryState) =>
     ensureCandidateReview(db, agent, verificationChecks, failedCorrections, change);
 
   function reconcileTracked(changeID: string): Promise<boolean> {
@@ -91,218 +83,176 @@ export function createDeliveryController(
     })();
     running.set(changeID, task);
     pending.add(task);
-    const settled = () => void pending.delete(task);
-    void task.then(settled, settled);
+    void task.finally(() => void pending.delete(task)).catch(() => {});
     return task;
   }
 
   const reconcile = (changeID: string): Promise<void> => reconcileTracked(changeID).then(() => {});
 
-  async function settleInactiveOrDeliveredChange(
-    change: DeliveryChangeRow,
-  ): Promise<{ handled: boolean; progressed: boolean }> {
-    if (change.trashed || ["cancelling", "cancelled"].includes(change.state)) {
-      if (integration) await coordination.release(change.id);
-      await verificationChecks.cancel(change.id, forgeRepositoryFromURL(change.repositoryURL));
-      return { handled: true, progressed: true };
-    }
-    if (!change.commitSHA || change.state === "failed") {
-      if (integration) await coordination.release(change.id);
-      return { handled: true, progressed: false };
-    }
-    await publishWorkspaceCandidate(database, change.id);
-    await verificationChecks.cancel(
-      change.id,
-      forgeRepositoryFromURL(change.repositoryURL),
-      change.commitSHA,
-    );
-    if (change.state === "delivered") {
-      await reconcilePromotion(change, forgeRepositoryFromURL(change.repositoryURL));
-      if (integration) await coordination.release(change.id);
-      return { handled: true, progressed: true };
-    }
-    return { handled: false, progressed: false };
-  }
-
-  async function hasTerminalCandidateReviewForCommit(change: DeliveryChangeRow): Promise<boolean> {
-    if (!change.commitSHA) return true;
-    const [row] = await database.client<
-      {
-        verificationState: string;
-        runnerId: string | null;
-        verificationRepairPromptedAt: string | null;
-        runtimeState: string | null;
-        reviewState: string | null;
-        reviewRepairPromptedAt: Date | null;
-      }[]
-    >`
-      SELECT v.state AS "verificationState", v.meta->>'runnerId' AS "runnerId",
-        v.meta->>'repairPromptedAt' AS "verificationRepairPromptedAt",
-        a.state AS "runtimeState", r.state AS "reviewState", r.repair_prompted_at AS "reviewRepairPromptedAt"
-      FROM kabiro.verification v
-      LEFT JOIN kabiro.runtime_attempt a ON a.id=v.runtime_attempt_id
-      LEFT JOIN kabiro.candidate_review r ON r.verification_id=v.id AND r.commit_sha=${change.commitSHA}
-        AND r.ordinal=(SELECT MAX(ordinal) FROM kabiro.candidate_review WHERE verification_id=v.id)
-      WHERE v.change_id=${change.id} AND v.commit_sha=${change.commitSHA} LIMIT 1`;
-    if (
-      !row ||
-      row.runnerId !== null ||
-      (row.runtimeState !== null && row.runtimeState !== "stopped")
-    )
-      return false;
-    if (row.verificationState === "cancelled") return true;
-    if (row.verificationState === "failed") return row.verificationRepairPromptedAt !== null;
-    if (row.verificationState !== "succeeded") return false;
-    return (
-      row.reviewState === "passed" ||
-      row.reviewState === "incomplete" ||
-      (row.reviewState === "changes-requested" && row.reviewRepairPromptedAt !== null)
-    );
-  }
-
-  async function syncActiveBaseBranch(
-    change: DeliveryChangeRow,
-    activeIntegration: DeliveryIntegration,
-  ): Promise<DeliveryChangeRow | null> {
+  async function syncBaseBranch(change: DeliveryState, activeIntegration: DeliveryIntegration) {
     if (change.state !== "active") return change;
-    const currentBase = await forge.getDefaultBranch(forgeRepositoryFromURL(change.repositoryURL));
+    const repository = forgeRepositoryFromURL(change.repositoryURL);
+    const currentBase =
+      typeof forge.getDefaultBranchCached === "function"
+        ? await forge.getDefaultBranchCached(repository)
+        : await forge.getDefaultBranch(repository);
     if (currentBase.headSha === change.baseSHA) return change;
     if (!(await activeIntegration.reconcile(change.id, currentBase.headSha))) {
       await coordination.release(change.id);
       return null;
     }
-    const updated = await changeRow(change.id);
+    const updated = await loadDeliveryState(db, change.id);
     return updated && updated.baseSHA === currentBase.headSha ? updated : null;
   }
 
-  async function claimIntegrationSlot(
-    change: DeliveryChangeRow,
-    activeIntegration: DeliveryIntegration,
-  ): Promise<{ change: DeliveryChangeRow | null; progressed: boolean }> {
-    const waitingOrBlocked =
-      change.commitSHA &&
-      ((change.state === "active" && change.deliveryWaitingSHA === change.commitSHA) ||
-        (change.state !== "delivering" &&
-          (await isChangeBlockedForDelivery(db, change.id, { commitSHA: change.commitSHA }))));
-    if (waitingOrBlocked) {
-      await coordination.release(change.id);
-      return { change: null, progressed: false };
-    }
-    if (change.state !== "delivering" && (await hasOpenReviewThread(db, change.id))) {
-      await coordination.release(change.id);
-      if (await hasTerminalCandidateReviewForCommit(change))
-        return { change: null, progressed: false };
-      const pull = await ensurePullRequest(db, forge, allowedOwner, change);
-      await verificationChecks.ensure(change, pull.repository, pull.pullRequest);
-      if (pull.pullRequest.headSha === change.commitSHA && !pull.pullRequest.merged)
-        await ensureReview(change);
-      return { change: null, progressed: true };
-    }
-    if (!(await coordination.claim(change.projectID, change.id)))
-      return { change: null, progressed: true };
-    return { change: await syncActiveBaseBranch(change, activeIntegration), progressed: true };
-  }
-
-  async function reconcileExistingMerge(change: DeliveryChangeRow, repository: ForgeRepository) {
-    await reconcileMerge(database, db, forge, change, repository);
-    await reconcilePromotion(change, repository);
-    if (!integration) return;
-    const [terminal] = await database.client<{ id: string }[]>`
-      SELECT id FROM kabiro.change WHERE id=${change.id} AND meta->'merge'->>'state'='failed'`;
-    if (terminal) await coordination.release(change.id);
-  }
-
-  async function settleIntegratedReviewOutcome(change: DeliveryChangeRow) {
-    const [review] = await database.client<{ state: string }[]>`
-      SELECT r.state FROM kabiro.candidate_review r JOIN kabiro.verification v ON v.id=r.verification_id
-      WHERE r.change_id=${change.id} AND r.commit_sha=${change.commitSHA} AND r.base_sha=${change.baseSHA} AND v.state='succeeded'
-      ORDER BY r.created_at DESC, r.ordinal DESC LIMIT 1`;
+  async function settleReviewSlot(change: DeliveryState) {
+    const refreshed = await loadDeliveryState(db, change.id);
+    const review =
+      refreshed?.verification?.state === "succeeded" &&
+      refreshed.latestReview?.baseSHA === change.baseSHA
+        ? refreshed.latestReview
+        : null;
     if (review?.state === "passed") {
-      const updated = await database.client<{ id: string }[]>`
+      const [updated] = await database.client<{ id: string }[]>`
         UPDATE kabiro.change SET meta=meta || jsonb_build_object('deliveryWaitingSha', ${change.commitSHA}::text)
-        WHERE id=${change.id} AND state='active' AND (meta->>'deliveryWaitingSha') IS DISTINCT FROM ${change.commitSHA}::text
-        RETURNING id`;
-      if (updated.length > 0) await notifyChangeById(db, change.id);
+        WHERE id=${change.id} AND state='active' AND (meta->>'deliveryWaitingSha') IS DISTINCT FROM ${change.commitSHA}::text RETURNING id`;
+      if (updated) await notifyChangeById(db, change.id);
       await coordination.release(change.id);
     } else if (review && !["pending", "running"].includes(review.state)) {
       await coordination.release(change.id);
     }
   }
 
-  async function runReconcile(initial: DeliveryChangeRow): Promise<boolean> {
-    let change = initial;
-    const settled = await settleInactiveOrDeliveredChange(change);
-    if (settled.handled) return settled.progressed;
-    if (integration) {
-      const claimed = await claimIntegrationSlot(change, integration);
-      if (!claimed.change) return claimed.progressed;
-      change = claimed.change;
+  const releaseIfIntegrated = async (changeID: string) => {
+    if (integration) await coordination.release(changeID);
+  };
+
+  async function ensureVerificationAndReview(
+    state: DeliveryState,
+    pull: Awaited<ReturnType<typeof ensurePullRequest>>,
+  ) {
+    await verificationChecks.ensure(state, pull.repository, pull.pullRequest);
+    if (pull.pullRequest.headSha === state.commitSHA && !pull.pullRequest.merged)
+      await ensureReview(state);
+  }
+
+  async function reconcileIntegratedStep(
+    state: DeliveryState,
+    action: ReturnType<typeof nextDeliveryAction>,
+    activeIntegration: DeliveryIntegration,
+  ): Promise<{ done: true; progressed: boolean } | { done: false; state: DeliveryState }> {
+    if (action.kind === "release-waiting") {
+      await coordination.release(state.id);
+      return { done: true, progressed: false };
     }
-    const pull = await ensurePullRequest(db, forge, allowedOwner, change);
-    const [merge] = await db.execute<{ exists: boolean }>(
-      query`SELECT (meta->'merge' IS NOT NULL AND (meta->'merge'->>'state')<>'failed') AS exists FROM kabiro.change WHERE id=${change.id}`,
-    );
-    if (merge?.exists) {
-      await reconcileExistingMerge(change, pull.repository);
+    if (action.kind === "review-with-open-threads") {
+      await coordination.release(state.id);
+      if (action.terminal) return { done: true, progressed: false };
+      const pull = await ensurePullRequest(db, forge, allowedOwner, state);
+      await ensureVerificationAndReview(state, pull);
+      return { done: true, progressed: true };
+    }
+    if (!(await coordination.claim(state.projectID, state.id)))
+      return { done: true, progressed: true };
+    const synced = await syncBaseBranch(state, activeIntegration);
+    if (!synced) return { done: true, progressed: true };
+    return { done: false, state: synced };
+  }
+
+  async function reconcileActivePull(
+    state: DeliveryState,
+    action: ReturnType<typeof nextDeliveryAction>,
+  ): Promise<boolean> {
+    const pull = await ensurePullRequest(db, forge, allowedOwner, state);
+    if (action.kind === "reconcile-merge") {
+      await reconcileMerge(database, db, forge, state, pull.repository);
+      await reconcilePromotion(state, pull.repository);
+      if (integration) {
+        const after = await loadDeliveryState(db, state.id);
+        if (after?.mergeState === "failed") await coordination.release(state.id);
+      }
       return true;
     }
-    await verificationChecks.ensure(change, pull.repository, pull.pullRequest);
-    if (pull.pullRequest.headSha === change.commitSHA && !pull.pullRequest.merged)
-      await ensureReview(change);
-    if (integration) await settleIntegratedReviewOutcome(change);
+    await ensureVerificationAndReview(state, pull);
+    if (integration) await settleReviewSlot(state);
     return true;
+  }
+
+  async function runReconcile(initial: DeliveryState): Promise<boolean> {
+    let state = initial;
+    let action = nextDeliveryAction(state);
+    if (action.kind === "cancel") {
+      await releaseIfIntegrated(state.id);
+      await verificationChecks.cancel(state.id, forgeRepositoryFromURL(state.repositoryURL));
+      return true;
+    }
+    if (action.kind === "noop") {
+      await releaseIfIntegrated(state.id);
+      return false;
+    }
+    await publishWorkspaceCandidate(database, state.id);
+    await verificationChecks.cancel(
+      state.id,
+      forgeRepositoryFromURL(state.repositoryURL),
+      state.commitSHA,
+    );
+    if (action.kind === "reconcile-delivered") {
+      await reconcilePromotion(state, forgeRepositoryFromURL(state.repositoryURL));
+      await releaseIfIntegrated(state.id);
+      return true;
+    }
+    if (integration) {
+      const step = await reconcileIntegratedStep(state, action, integration);
+      if (step.done) return step.progressed;
+      state = step.state;
+      action = nextDeliveryAction(state);
+    }
+    return reconcileActivePull(state, action);
   }
 
   async function reconcilePass(changeID: string): Promise<boolean> {
     try {
-      const initialChange = await changeRow(changeID);
-      if (!initialChange) return false;
-      if (integration) {
-        if (activeDeliveryProjects.has(initialChange.projectID)) return true;
-        activeDeliveryProjects.add(initialChange.projectID);
-        try {
-          return await runReconcile(initialChange);
-        } finally {
-          activeDeliveryProjects.delete(initialChange.projectID);
-        }
+      const initial = await loadDeliveryState(db, changeID);
+      if (!initial) return false;
+      if (!integration) return await runReconcile(initial);
+      if (activeDeliveryProjects.has(initial.projectID)) return true;
+      activeDeliveryProjects.add(initial.projectID);
+      try {
+        return await runReconcile(initial);
+      } finally {
+        activeDeliveryProjects.delete(initial.projectID);
       }
-      return await runReconcile(initialChange);
     } catch (cause) {
       if (integration) await coordination.release(changeID);
       const message = failureMessage(cause, "Delivery failed");
-      const failed = await database.client<{ id: string }[]>`
+      const [failed] = await database.client<{ id: string }[]>`
         UPDATE kabiro.change SET failure=${message}, version=version+1
-        WHERE id=${changeID} AND state NOT IN ('cancelled','delivered') AND failure IS DISTINCT FROM ${message}
-        RETURNING id`;
-      if (failed.length > 0) await notifyChangeById(db, changeID);
+        WHERE id=${changeID} AND state NOT IN ('cancelled','delivered') AND failure IS DISTINCT FROM ${message} RETURNING id`;
+      if (failed) await notifyChangeById(db, changeID);
       return false;
     }
   }
 
-  async function reconcileAll(): Promise<boolean> {
-    if (closed) return false;
-    if (reconcilingAll) return true;
-    reconcilingAll = true;
-    try {
-      const changes = await listReconcilableChanges(db);
-      if (changes.length === 0) return false;
-      const projects = new Map<string, string[]>();
-      for (const change of changes)
-        projects.set(change.projectID, [...(projects.get(change.projectID) ?? []), change.id]);
-      let progressed = false;
-      await Promise.all(
-        [...projects.values()].map(async (ids) => {
-          for (const id of ids) if (await reconcileTracked(id)) progressed = true;
-        }),
-      );
-      return progressed;
-    } finally {
-      reconcilingAll = false;
-    }
-  }
-
   return {
-    sweep: reconcileAll,
+    async sweep(): Promise<boolean> {
+      if (closed) return false;
+      if (reconcilingAll) return true;
+      reconcilingAll = true;
+      try {
+        const changes = await listReconcilableChanges(db);
+        if (!changes.length) return false;
+        const projects = new Map<string, string[]>();
+        for (const c of changes)
+          projects.set(c.projectID, [...(projects.get(c.projectID) ?? []), c.id]);
+        let progressed = false;
+        await runBounded([...projects.values()], 6, async (ids) => {
+          for (const id of ids) if (await reconcileTracked(id)) progressed = true;
+        });
+        return progressed;
+      } finally {
+        reconcilingAll = false;
+      }
+    },
     close() {
       closed = true;
       closing ??= Promise.allSettled([...pending]).then(() => {});
@@ -317,19 +267,18 @@ export function createDeliveryController(
       return this.get(changeID);
     },
     async cancel(changeID: string) {
-      const change = await changeRow(changeID);
+      const change = await loadDeliveryState(db, changeID);
       if (change)
         await verificationChecks.cancel(changeID, forgeRepositoryFromURL(change.repositoryURL));
     },
+    // Stage 2: server-functions/coding.ts can unify these four 1-line delegates onto retryDeliveryStep.
     async retryPromotion(changeID: string, userID: string, commandID: string, promotionID: string) {
-      const admitted = await retryPromotion(
-        database,
-        changeID,
-        userID,
-        commandID,
+      const admitted = await retryDeliveryStep(database, changeID, userID, commandID, {
+        kind: "promotion",
         promotionID,
-        async (url) => (await forge.getDefaultBranch(forgeRepositoryFromURL(url))).headSha,
-      );
+        defaultHead: async (url) =>
+          (await forge.getDefaultBranch(forgeRepositoryFromURL(url))).headSha,
+      });
       if (admitted) await reconcile(changeID);
       return this.get(changeID);
     },
@@ -340,27 +289,22 @@ export function createDeliveryController(
       verificationID: string,
       runtimeAttemptID: string,
     ) {
-      if (
-        await retryVerificationBootstrap(
-          database,
-          changeID,
-          userID,
-          commandID,
-          verificationID,
-          runtimeAttemptID,
-        )
-      )
-        await reconcile(changeID);
+      const admitted = await retryDeliveryStep(database, changeID, userID, commandID, {
+        kind: "bootstrap",
+        verificationID,
+        runtimeAttemptID,
+      });
+      if (admitted) await reconcile(changeID);
       return this.get(changeID);
     },
     async resumeChecks(
       changeID: string,
       userID: string,
       commandID: string,
-      verificationID: string,
-      stopID: string,
+      _verificationID: string,
+      _stopID: string,
     ) {
-      await resumeDeliveryChecks(database, changeID, userID, commandID, verificationID, stopID);
+      await retryDeliveryStep(database, changeID, userID, commandID, { kind: "resume-checks" });
       await reconcile(changeID);
       return this.get(changeID);
     },
@@ -370,11 +314,15 @@ export function createDeliveryController(
       commandID: string,
       previousReviewID: string,
     ) {
-      await retryCandidateReview(database, agent, changeID, userID, commandID, previousReviewID);
+      await retryDeliveryStep(database, changeID, userID, commandID, {
+        kind: "review",
+        previousReviewID,
+        agent,
+      });
       return this.get(changeID);
     },
     async stopForTrash(changeID: string) {
-      const change = await changeRow(changeID);
+      const change = await loadDeliveryState(db, changeID);
       if (!change) return;
       const repository = forgeRepositoryFromURL(change.repositoryURL);
       await verificationChecks.cancel(changeID, repository);
@@ -383,17 +331,13 @@ export function createDeliveryController(
         const remaining = deadline - Date.now();
         const active = remaining > 0 ? running.get(changeID) : undefined;
         if (!active) break;
-        let timer: ReturnType<typeof setTimeout> | undefined;
         const timedOut = await Promise.race([
           active.then(
             () => false,
             () => false,
           ),
-          new Promise<boolean>((resolve) => {
-            timer = setTimeout(() => resolve(true), remaining);
-          }),
+          Bun.sleep(remaining).then(() => true),
         ]);
-        if (timer) clearTimeout(timer);
         if (timedOut) break;
       }
       if (running.has(changeID) || dirty.has(changeID))

@@ -7,13 +7,12 @@ import { Input } from "../../app/ui/input";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
 import {
-  checkSetupProject,
   createSetupProject,
   getSetupDraft,
   resetSetupDraft,
   retrySetupProject,
 } from "../server-functions/platform";
-import { SetupInspection, SetupReadiness } from "./inspection-panel";
+import { SetupConfigurationStatus, SetupReadiness } from "./settings";
 
 const slugifySetupName = (value: string) =>
   value
@@ -86,15 +85,13 @@ export function createProjectSetupInteraction(userID: string) {
         }),
       );
     },
-    async check(token?: string) {
+    async retry(token?: string) {
       const value = draft();
-      if (!value) return;
+      if (!value || value.state !== "failed") return;
       await runAction(() =>
-        value.state === "failed"
-          ? retrySetupProject({
-              data: [{ id: value.id, ...(token ? { importToken: token } : {}) }],
-            })
-          : checkSetupProject({ data: [value.id] }),
+        retrySetupProject({
+          data: [{ id: value.id, ...(token ? { importToken: token } : {}) }],
+        }),
       );
     },
     async reset() {
@@ -143,13 +140,13 @@ export function ProjectSetupPanel(props: {
     }
   }
 
-  async function handleRetryOrCheck() {
+  async function handleRetry() {
     const current = props.setup.draft();
     const token =
       current?.state === "failed" && current.kind === "import"
         ? retryTokenInput?.value || undefined
         : undefined;
-    await props.setup.check(token);
+    await props.setup.retry(token);
     if (retryTokenInput) retryTokenInput.value = "";
   }
 
@@ -309,7 +306,7 @@ export function ProjectSetupPanel(props: {
                 {(id) => (
                   <>
                     <Show when={draft().kind === "import"}>
-                      <SetupInspection projectID={id()} />
+                      <SetupConfigurationStatus projectID={id()} />
                     </Show>
                     <SetupReadiness projectID={id()} />
                   </>
@@ -330,28 +327,18 @@ export function ProjectSetupPanel(props: {
                   />
                 </label>
               </Show>
-              <Show when={draft().state !== "created"}>
+              <Show when={draft().state === "failed"}>
                 <button
                   class="quiet-button"
                   type="button"
                   disabled={props.setup.pending()}
-                  onClick={() => void handleRetryOrCheck()}
+                  onClick={() => void handleRetry()}
                 >
-                  {draft().state === "failed"
-                    ? t("settingsCore.setupRetrySetup")
-                    : t("settingsCore.setupCheckSetup")}
+                  {t("settingsCore.setupRetrySetup")}
                 </button>
-              </Show>
-              <Show when={draft().state === "checking" || draft().state === "failed"}>
                 <p class={NOTE_CLASS}>{t("settingsCore.setupStartAnotherNote")}</p>
               </Show>
-              <Show
-                when={
-                  draft().state === "checking" ||
-                  draft().state === "failed" ||
-                  draft().state === "created"
-                }
-              >
+              <Show when={draft().state !== "creating"}>
                 <button
                   class="quiet-button"
                   type="button"

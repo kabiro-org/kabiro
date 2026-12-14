@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -90,25 +89,11 @@ func readNativeActorUID() (string, error) {
 }
 
 func nativeProjectTrust() ([]byte, error) {
-	var directory unix.Stat_t
-	if unix.Lstat(trust.ProjectTrustDirectory, &directory) != nil ||
-		directory.Mode&unix.S_IFMT != unix.S_IFDIR || directory.Uid != 0 ||
-		directory.Gid != 0 || directory.Mode&0022 != 0 {
-		return nil, errors.New("native Project public trust owner is unavailable")
-	}
-	fd, err := unix.Open(trust.ProjectTrustFile, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	content, err := os.ReadFile(trust.ProjectTrustFile)
 	if err != nil {
 		return nil, errors.New("native Project public trust is unavailable")
 	}
-	file := os.NewFile(uintptr(fd), trust.ProjectTrustFile)
-	defer file.Close()
-	var info unix.Stat_t
-	if unix.Fstat(fd, &info) != nil || info.Mode&unix.S_IFMT != unix.S_IFREG ||
-		info.Uid != 0 || info.Gid != 0 || info.Mode&0022 != 0 || info.Nlink != 1 {
-		return nil, errors.New("native Project public trust is not protected")
-	}
-	content, err := io.ReadAll(io.LimitReader(file, trust.BootstrapTrustLimit+1))
-	if err != nil || !trust.ValidCertificates(content) {
+	if !trust.ValidCertificates(content) {
 		return nil, errors.New("native Project public trust is invalid")
 	}
 	return content, nil

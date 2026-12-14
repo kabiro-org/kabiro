@@ -192,8 +192,8 @@ func (runtime *childRuntime) handleHTTPRequest(ctx context.Context, message prot
 		maxBytes = 0
 	}
 	sendFailed := false
-	if err := protocol.StreamBase64Chunks(response.Body, 32<<10, maxBytes, func(encoded string) error {
-		if err := runtime.send(protocol.Message{Type: "stream-data", StreamID: message.StreamID, Data: encoded}); err != nil {
+	if err := protocol.StreamChunks(response.Body, 32<<10, maxBytes, func(chunk []byte) error {
+		if err := runtime.sendBinary(protocol.BinaryOpStreamData, 0, message.StreamID, chunk); err != nil {
 			sendFailed = true
 			return err
 		}

@@ -4,8 +4,7 @@ export function runtimeDocumentRequest(request: Request) {
   return request.method === "GET" && request.headers.get("sec-fetch-mode") === "navigate";
 }
 
-const RESUMABLE_DEMAND_STATES = new Set(["pausing", "paused", "resuming"]);
-const WAITING_DEMAND_STATES = new Set(["create-intended", "starting", "pausing", "resuming"]);
+const FALLBACK_OBSERVE_INTERVAL_MS = 2_500;
 
 export type RuntimeUpdateWaiter = {
   waitForUpdate?: (attemptID: string, timeoutMS: number, signal?: AbortSignal) => Promise<void>;
@@ -81,6 +80,59 @@ export async function waitForRuntimeCondition(options: {
   }
 }
 
+export type EnsureAttemptVerdict = "done" | "wait" | "stop" | "wake";
+
+/** Unified wake-and-wait primitive shared by runtime demand, workspace compute access, and source wake. */
+export async function ensureAttemptReady(options: {
+  attemptID: string;
+  hub?: RuntimeUpdateWaiter | undefined;
+  timeoutMS?: number;
+  signal?: AbortSignal | undefined;
+  initialDelayMS?: number;
+  maxDelayMS?: number;
+  nextDelayMS?: (delayMS: number) => number;
+  minWaitMS?: number;
+  observeIntervalMS?: number;
+  sleep?: ((ms: number) => Promise<unknown>) | undefined;
+  now?: () => number;
+  fastReady: () => boolean;
+  observe: (elapsedSinceObserveMS: number, woke: boolean) => Promise<EnsureAttemptVerdict>;
+  wake?: () => Promise<void>;
+}): Promise<boolean> {
+  if (options.fastReady()) return true;
+  const now = options.now ?? Date.now;
+  let woke = false;
+  let lastObservedAt = Number.NEGATIVE_INFINITY;
+  const interval = options.observeIntervalMS ?? 0;
+  return waitForRuntimeCondition({
+    attemptID: options.attemptID,
+    hub: options.hub,
+    timeoutMS: options.timeoutMS ?? nativeLifecycleWindowMS,
+    signal: options.signal,
+    initialDelayMS: options.initialDelayMS ?? 250,
+    maxDelayMS: options.maxDelayMS ?? 1_500,
+    nextDelayMS: options.nextDelayMS ?? ((delay) => delay * 2),
+    ...(options.minWaitMS !== undefined ? { minWaitMS: options.minWaitMS } : {}),
+    sleep: options.sleep,
+    now,
+    check: async () => {
+      if (options.fastReady()) return "done";
+      const elapsed = now() - lastObservedAt;
+      if (interval > 0 && elapsed < interval) return "wait";
+      const verdict = await options.observe(elapsed, woke);
+      if (verdict === "done" || verdict === "stop") return verdict;
+      if (verdict === "wake" && !woke && options.wake) {
+        woke = true;
+        await options.wake();
+        lastObservedAt = Number.NEGATIVE_INFINITY;
+        return "continue";
+      }
+      lastObservedAt = now();
+      return "wait";
+    },
+  });
+}
+
 // Only a deliberate App open or trusted App activity calls this command.
 // Polling, health reads and socket reconnects continue to observe without waking.
 export function createRuntimeDemand(
@@ -97,30 +149,27 @@ export function createRuntimeDemand(
   now = () => performance.now(),
 ) {
   const tryUse = (attemptID: string) => Boolean(hub.ready?.(attemptID) && hub.use(attemptID));
-  return async (attemptID: string, userID: string) => {
-    if (tryUse(attemptID)) return true;
-    let requested = false;
-    return waitForRuntimeCondition({
+  const canWaitOnHub = Boolean(!sleep && hub.ready && hub.waitForUpdate);
+  return (attemptID: string, userID: string) =>
+    ensureAttemptReady({
       attemptID,
       hub,
-      timeoutMS: nativeLifecycleWindowMS,
       initialDelayMS: 250,
       maxDelayMS: 1_000,
       nextDelayMS: (delay) => delay + 250,
+      observeIntervalMS: canWaitOnHub ? FALLBACK_OBSERVE_INTERVAL_MS : 0,
       sleep,
       now,
-      check: async () => {
-        if (tryUse(attemptID)) return "done";
+      fastReady: () => tryUse(attemptID),
+      wake: async () => {
+        await runtime.resumeForApp(attemptID, userID);
+      },
+      observe: async (_elapsed, woke) => {
         const current = await runtime.get(attemptID);
         if (!current || current.failure) return "stop";
         if (current.state === "ready") return hub.use(attemptID) ? "done" : "stop";
-        if (!requested && RESUMABLE_DEMAND_STATES.has(current.state)) {
-          requested = true;
-          await runtime.resumeForApp(attemptID, userID);
-          return "continue";
-        }
-        return WAITING_DEMAND_STATES.has(current.state) ? "wait" : "stop";
+        if (!woke && current.state === "paused") return "wake";
+        return current.state === "starting" ? "wait" : "stop";
       },
     });
-  };
 }

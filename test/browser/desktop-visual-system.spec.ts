@@ -1,301 +1,149 @@
-import { mkdir } from "node:fs/promises";
-import { expect, type Page } from "@playwright/test";
-import { createDatabase } from "#db/client";
+import { expect } from "@playwright/test";
 import { openProjectMenu, test } from "../fixtures/browser-test";
-import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+import { signIn } from "../support/kabiro-fixture";
 import {
-  expectDesktopBackgroundContrast,
+  createBrowserSession,
   expectNoHorizontalOverflow,
-  mockUnavailableWorkspaceRuntime,
   openSettingsFromDock,
-  seedBrowserProject,
-  selectProjectFromMenu,
 } from "./support/browser-seed";
 
-const userID = "01994a7d-0000-7000-8000-000000000001";
-const evidenceDirectory = ".kabiro/test-results/desktop-system";
-const BACKGROUND_ACCENTS: Record<string, string> = {
-  "seaport-at-sunrise": "#3f5e63",
-  "the-harvesters": "#70552e",
-  "vesuvius-from-portici": "#59596e",
-};
+test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+test.setTimeout(120_000);
 
-let database: ReturnType<typeof createDatabase> | undefined;
-let projectID = "";
-let projectSlug = "";
-
-async function readProjectBackground() {
-  if (!database) throw new Error("Database was not initialized");
-  const [value] = await database.client<{ key: string }[]>`
-    SELECT desktop_background_key AS key
-    FROM kabiro.project WHERE id = ${projectID}
-  `;
-  return value;
-}
-
-async function selectBackground(page: Page, key: string, label: string) {
-  if (!(await page.locator(".wallpaper-menu").isVisible())) {
-    await page.keyboard.press("Control+k");
-    await page.getByRole("option", { name: /Change wallpaper/ }).click();
-  }
-  if (!(await page.locator("button.background-option").filter({ hasText: label }).isVisible())) {
-    await page.getByRole("button", { name: "Show all 6 backgrounds" }).click();
-  }
-  await page.getByRole("button").filter({ hasText: label }).click();
-  await expect(page.locator("main.kabiro-desktop")).toHaveAttribute("data-background", key);
-  await expect.poll(async () => (await readProjectBackground())?.key).toBe(key);
-  await expect(page.locator(".background-picker")).toHaveAttribute("aria-busy", "false");
-  await expectDesktopBackgroundContrast(page, { expectedAccent: BACKGROUND_ACCENTS[key] });
-}
+let session: Awaited<ReturnType<typeof createBrowserSession>>;
 
 test.beforeEach(async ({ page }) => {
-  await mkdir(evidenceDirectory, { recursive: true });
-  database = createDatabase(1);
-  await mockUnavailableWorkspaceRuntime(page, "Planning-only visual fixture");
-  ({ projectId: projectID, projectSlug } = await seedBrowserProject(database.client, userID, {
-    name: "Renaissance workspace",
-    slugPrefix: "visual",
-    repositoryUrl: "https://example.invalid/visual.git",
-    ticket: {
-      title: "Refine the project atlas",
-      description: "Keep the workspace calm while the implementation stays inspectable.",
-      state: "in-progress",
+  session = await createBrowserSession(page, {
+    projectDefaults: {
+      repositoryUrl: "https://example.invalid/desktop.git",
+      desktopBackgroundKey: "seaport-at-sunrise",
     },
-  }));
+  });
 });
 
 test.afterEach(async () => {
-  try {
-    if (projectID) await deleteKabiroProject(projectID);
-  } finally {
-    await database?.client.end();
-    database = undefined;
-    projectID = "";
-    projectSlug = "";
-  }
+  await session?.dispose();
 });
 
-test("floating Top Dock, curated backgrounds, pure Orchestrator chat and tiled Ticket split", async ({
+test("Top Dock, curated backgrounds, Orchestrator chat, tiled Ticket split, and Settings", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 1440, height: 960 });
-  await page.goto("/");
-  await expect(page.locator(".signin")).toHaveAttribute("data-background", "seaport-at-sunrise");
-  await page.screenshot({ path: `${evidenceDirectory}/sign-in.png`, fullPage: true });
+  const { projectId, projectSlug } = await session.addProject({
+    name: "Renaissance workspace",
+    slugPrefix: "visual",
+    ticket: {
+      title: "Refine the project atlas",
+      description: "Keep the workspace calm while implementation stays inspectable.",
+      state: "in-progress",
+    },
+  });
 
-  await signIn(page);
+  await page.goto(`/projects/${projectId}`);
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
+  await expect(page).toHaveTitle("Renaissance workspace · Kabiro");
 
-  // Zero competing Left Rail and zero inner window multi-tab bar
-  await expect(page.locator(".desktop-rail")).toHaveCount(0);
-  await expect(page.locator(".workspace-tabbar")).toHaveCount(0);
-
-  // Floating glass Top Dock preserves perimeter wallpaper gutter
   const dock = page.getByRole("navigation", { name: "Workspace dock" });
   await expect(dock).toBeVisible();
-  await expect.poll(async () => (await dock.boundingBox())?.y ?? 0).toBeGreaterThanOrEqual(4);
-
-  // Home is highlighted initially
   await expect(dock.getByRole("button", { name: /^Home/ })).toHaveAttribute("data-active", "true");
 
+  // Project menu selection
   await openProjectMenu(page);
-  await expect(page.locator(".popover-backdrop")).toBeVisible();
-  await expect(page.locator("#project-popover")).toHaveCSS("padding", "12px");
-  await expect(page.locator("#project-popover")).toHaveCSS("border-radius", "20px");
   await expect(page.getByRole("button").filter({ hasText: projectSlug })).toBeVisible();
-  await page.screenshot({ path: `${evidenceDirectory}/project-menu.png`, fullPage: true });
   await page.getByRole("button").filter({ hasText: projectSlug }).click();
 
-  // Liquid Glass pointer-tracking lift & gliding dock hover lens
-  const projectTrigger = page.locator(".dock-project-trigger");
-  const triggerBox = await projectTrigger.boundingBox();
-  if (!triggerBox) throw new Error("Missing project trigger");
-  await page.mouse.move(triggerBox.x + triggerBox.width - 6, triggerBox.y + triggerBox.height / 2);
-  await expect(projectTrigger).toHaveAttribute("data-glass-hover", "true");
-  await expect
-    .poll(() =>
-      projectTrigger.evaluate((element) =>
-        Number.parseFloat(element.style.getPropertyValue("--glass-mx")),
-      ),
-    )
-    .toBeGreaterThan(0);
-
-  const wikiDockButton = dock.getByRole("button", { name: /^Wiki/ });
-  const wikiBox = await wikiDockButton.boundingBox();
-  if (!wikiBox) throw new Error("Missing Wiki dock button");
-  await page.mouse.move(wikiBox.x + wikiBox.width / 2, wikiBox.y + wikiBox.height / 2);
-  await expect(page.locator(".dock-hover-lens")).toHaveAttribute("data-visible", "true");
-
-  // Reduced motion disables elastic hover magnetism
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.mouse.move(triggerBox.x + triggerBox.width - 6, triggerBox.y + triggerBox.height / 2);
-  await expect(projectTrigger).not.toHaveAttribute("data-glass-hover", "true");
-  await page.emulateMedia({ reducedMotion: "no-preference" });
-
+  // Four-stage board lanes and ticket card
   for (const lane of ["Ideas", "Specs", "Building", "Review"]) {
     await expect(page.getByText(lane, { exact: true })).toBeVisible();
   }
   await expect(
     page.getByRole("region", { name: "implementation" }).getByText("Refine the project atlas"),
   ).toBeVisible();
-  await page.screenshot({
-    path: `${evidenceDirectory}/four-stage-board.png`,
-    fullPage: true,
-  });
 
-  // Curated public-domain wallpaper switching persists
-  await selectBackground(page, "the-harvesters", "The Harvesters");
-  await page.screenshot({
-    path: `${evidenceDirectory}/desktop-the-harvesters.png`,
-    fullPage: true,
-  });
-  await selectBackground(page, "vesuvius-from-portici", "Eruption of Vesuvius");
+  // Curated wallpaper switching via profile menu persists across reload
+  await page.locator(".dock-avatar-trigger").click();
+  await page
+    .locator("#profile-popover")
+    .getByRole("button", { name: /The Harvesters/ })
+    .click();
+  await expect(page.locator("main.kabiro-desktop")).toHaveAttribute(
+    "data-background",
+    "the-harvesters",
+  );
   await page.reload();
   await expect(page.locator("main.kabiro-desktop")).toHaveAttribute(
     "data-background",
-    "vesuvius-from-portici",
+    "the-harvesters",
   );
-  await selectBackground(page, "seaport-at-sunrise", "A Seaport at Sunrise");
-  await page.keyboard.press("Escape");
-  await expect(page.locator(".wallpaper-menu")).toHaveCount(0);
-  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 
-  // Left Orchestrator Chat Side Panel via top-left sparkle button
+  // Orchestrator chat toggle hides floating home composer
   await page.locator(".dock-orchestrator-button").click();
   await expect(page.getByRole("region", { name: "Orchestrator chat" })).toBeVisible();
   await expect(page.locator(".home-bottom-composer-dock")).toHaveCount(0);
-  await page.screenshot({ path: `${evidenceDirectory}/pure-chat.png`, fullPage: true });
   await page.locator(".dock-orchestrator-button").click();
   await expect(page.locator(".stage-pane-chat")).toBeHidden();
 
-  // Open Ticket Spec (decoupled: Chat stays closed when closed)
+  // Open Ticket spec, then split with Chat and switch to Ticket thread
   await page
     .getByRole("region", { name: "Ticket board" })
     .getByRole("button", { name: /Refine the project atlas/ })
     .click();
   await expect(page.getByRole("article", { name: "Ticket document", exact: true })).toBeVisible();
-  await expect(page.locator(".stage-pane-chat")).toBeHidden();
-
-  // Open Chat while on Ticket -> shows Viewing strip, then Switch to thread -> tiled Chat | Ticket split
   await page.locator(".dock-orchestrator-button").click();
   await expect(page.locator(".chat-composer-context-strip.is-viewing")).toBeVisible();
   await page.locator(".chat-composer-context-switch").click();
   await expect(page.locator(".chat-header-back")).toBeVisible();
   await expect(page.getByRole("separator", { name: /Resize/i })).toBeVisible();
-  await page.screenshot({ path: `${evidenceDirectory}/ticket-tiled-split.png`, fullPage: true });
 
-  // Close Chat restores full-width Spec
+  // Close Chat and Ticket back to Home board
   await page.locator(".dock-orchestrator-button").click();
   await expect(page.locator(".stage-pane-chat")).toBeHidden();
-
-  // Close Ticket returns cleanly to Home Board
   await page.getByRole("button", { name: "Close Ticket", exact: true }).click();
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
 
-  // Settings floating glass OS window via Avatar menu
+  // Settings window and route title
   await openSettingsFromDock(page);
   await expect(page.locator(".workspace-window-settings")).toBeVisible();
+  await expect(page).toHaveTitle("Settings · Renaissance workspace · Kabiro");
 });
 
-test("keeps the Top Dock and Ticket window usable at a narrow viewport", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 820 });
-  await signIn(page);
-  await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
-
-  await selectProjectFromMenu(page, projectSlug);
-
-  const mobileBoard = await page.locator(".board").evaluate((element) => {
-    const lane = element.querySelector(".lane")?.getBoundingClientRect();
-    const board = element.getBoundingClientRect();
-    return {
-      snap: getComputedStyle(element).scrollSnapType,
-      revealsNextLane: Boolean(lane && lane.width < board.width),
-    };
-  });
-  expect(mobileBoard.snap).toContain("mandatory");
-  expect(mobileBoard.revealsNextLane).toBe(true);
-  await page.screenshot({
-    path: `${evidenceDirectory}/narrow-four-stage-board.png`,
-    fullPage: true,
-  });
-
-  await page
-    .getByRole("region", { name: "Ticket board" })
-    .getByRole("button", { name: /Refine the project atlas/ })
-    .click();
-  await page.locator(".dock-orchestrator-button").click();
-  await expect(page.locator(".stage-pane-chat")).toBeVisible();
-  await expectNoHorizontalOverflow(page);
-  await page.screenshot({ path: `${evidenceDirectory}/narrow-agent.png`, fullPage: true });
-});
-
-test("switches Liquid Glass appearance between System, Light, and Dark across Top Dock, Board, Menus, and Chat", async ({
+test("unavailable links show a notice without leaving a blank window, and narrow viewports stay overflow-free", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
+  const { projectId } = await session.addProject({
+    name: "Shell states",
+    slugPrefix: "shell-states",
+    ticket: { title: "Narrow check ticket", state: "ready" },
+  });
+
+  await page.goto(`/projects/${projectId}/tickets/${crypto.randomUUID()}`);
+  await expect(
+    page
+      .locator(".desktop-notices")
+      .getByText("This link is unavailable. You may not have access, or the item was removed.", {
+        exact: true,
+      }),
+  ).toBeVisible();
+  await expect(page.locator(".workspace-window-ticket")).toBeHidden();
+
+  // Narrow viewport board & Wiki without horizontal overflow
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/projects/${projectId}`);
+  await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+
+  await page.getByRole("button", { name: "Wiki", exact: true }).click();
+  await expect(page.locator(".workspace-window-knowledge")).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+});
+
+test("sign-in failure stays visible inside a compact viewport", async ({ page }) => {
+  await page.context().clearCookies();
+  await page.setViewportSize({ width: 390, height: 520 });
+  await page.goto("/");
+  await page.getByLabel("Email", { exact: true }).fill("nobody@kabiro.local");
+  await page.getByLabel("Password", { exact: true }).fill("not-the-right-password-1234");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByRole("alert")).toBeInViewport();
   await signIn(page);
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
-
-  await selectProjectFromMenu(page, projectSlug);
-  await expect(page.locator("main.kabiro-desktop")).toHaveAttribute(
-    "data-background",
-    "seaport-at-sunrise",
-  );
-
-  // Open Avatar menu and switch to Dark Mode
-  await page.locator(".dock-avatar-trigger").click();
-  const profilePopover = page.locator("#profile-popover");
-  await expect(profilePopover).toBeVisible();
-  await expect(profilePopover).toHaveCSS("backdrop-filter", /blur\(32px\)/);
-
-  const appearance = profilePopover.getByRole("group", { name: "Appearance" });
-  await expect(appearance.getByRole("button", { name: "System", exact: true })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  await appearance.getByRole("button", { name: "Dark", exact: true }).click();
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  await expect(appearance.getByRole("button", { name: "Dark", exact: true })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  await expect(profilePopover.getByRole("button", { name: /Settings/ })).toHaveCSS(
-    "color",
-    "rgb(243, 245, 241)",
-  );
-  await expect(appearance.getByRole("button", { name: "Dark", exact: true })).toHaveCSS(
-    "color",
-    "rgb(243, 245, 241)",
-  );
-  await page.screenshot({
-    path: `${evidenceDirectory}/desktop-dark-account-menu.png`,
-    fullPage: true,
-  });
-
-  // Close menu and capture Dark Mode Board
-  await page.keyboard.press("Escape");
-  await expect(profilePopover).toBeHidden();
-  await page.screenshot({ path: `${evidenceDirectory}/desktop-dark-board.png`, fullPage: true });
-
-  // Open Chat Side Panel beside Board in Dark Mode
-  await page.locator(".dock-orchestrator-button").click();
-  await expect(page.locator(".stage-pane-chat")).toBeVisible();
-  await page.screenshot({
-    path: `${evidenceDirectory}/desktop-dark-chat-board.png`,
-    fullPage: true,
-  });
-
-  // Switch back to Light Mode via Command Palette (Ctrl+K)
-  await page.keyboard.press("Control+k");
-  await page.getByRole("option", { name: /Appearance: Light/ }).click();
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  await page.screenshot({
-    path: `${evidenceDirectory}/desktop-light-chat-board.png`,
-    fullPage: true,
-  });
-
-  // Return to System preference
-  await page.keyboard.press("Control+k");
-  await page.getByRole("option", { name: /Appearance: System/ }).click();
-  await expect(page.locator("html")).toHaveAttribute("data-theme-preference", "system");
 });

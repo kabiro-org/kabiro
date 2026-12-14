@@ -10,7 +10,7 @@ import {
   slugifyAgentName,
 } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect, createLiveQuery, observeKabiroRead } from "../../app/realtime/reads";
+import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import type { StudioWindowChrome } from "../../app/ui/workspace-chrome";
 import {
   createProjectAgent,
@@ -30,7 +30,7 @@ import {
 } from "./agents-workspace-catalog";
 import { ActivityCatalogView } from "./studio-activity-view";
 
-export type AgentsStudioTarget = {
+type AgentsStudioTarget = {
   kind: "agent" | "workflow";
   id: string;
   nonce?: number | undefined;
@@ -148,12 +148,16 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
     },
   );
   const [creating, setCreating] = createSignal(false);
-  let personalCodingObservedKey = "";
+  const isActive = () => Boolean(props.projectID && props.active !== false);
 
+  // Observe only the project `agents` scope (gated on active visibility). Personal coding
+  // filesystem/terminal updates already invalidate `agents`, so we avoid reloading the full
+  // repo+runs snapshot on every 1.2s `personal-coding` streaming progress tick.
   const studioQuery = createLiveQuery<ProjectAgentsStudioSnapshot>({
-    scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
+    scope: () => (isActive() ? props.projectID : undefined),
     readSource: (projectId) => ({ projectId, scope: "agents", resourceId: projectId }),
     staleCacheKey: (projectId) => `agents-studio:${projectId}`,
+    shouldRefresh: isActive,
     fetch: (projectID, signal) =>
       getProjectAgentsStudio({
         data: [projectID, { includeRepo: true, includeRuns: true }],
@@ -164,28 +168,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
     onSuccess: () => setActionError(""),
     onError: () => setActionError(""),
   });
-
-  observeKabiroRead(
-    () => {
-      if (!props.projectID || !props.personalWorkspaceID || props.active === false) {
-        personalCodingObservedKey = "";
-        return null;
-      }
-      return {
-        projectId: props.projectID,
-        scope: "personal-coding" as const,
-        resourceId: props.personalWorkspaceID,
-      };
-    },
-    async () => {
-      const key = `${props.projectID}:${props.personalWorkspaceID ?? ""}`;
-      if (personalCodingObservedKey !== key) {
-        personalCodingObservedKey = key;
-        return;
-      }
-      await studioQuery.reload();
-    },
-  );
 
   const snapshot = createMemo(() => {
     const live = studioQuery.data();

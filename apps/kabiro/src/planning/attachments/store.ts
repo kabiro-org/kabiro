@@ -54,6 +54,7 @@ const USER_VISIBLE_CONVERSION_ERROR =
 const attachmentWorker = createIsolatedWorkerRunner({
   scriptURL: new URL("./conversion-worker.ts", import.meta.url).href,
   maxConcurrent: 2,
+  maxQueued: 8,
   timeoutMs: 60_000,
   busyError: () =>
     new Error("File processing is busy. Retry the upload explicitly after another file finishes."),
@@ -154,10 +155,17 @@ async function uploadAttachmentData(
   data: Uint8Array,
 ) {
   const token = crypto.randomUUID();
+  let uploadDigest: string | undefined;
   const row = await database.client.begin(async (sql) => {
     const r = await readableAttachmentIn(sql, userID, id, true);
     if (r.ownerId !== userID) throw new CommandError("not-found", "Upload not found");
-    if (r.bytes !== data.byteLength || r.sha256 !== attachmentDigest(data))
+    if (r.bytes !== data.byteLength)
+      throw new CommandError(
+        "conflict",
+        "The upload does not match its recorded size and content hash.",
+      );
+    uploadDigest = attachmentDigest(data);
+    if (r.sha256 !== uploadDigest)
       throw new CommandError(
         "conflict",
         "The upload does not match its recorded size and content hash.",
@@ -193,13 +201,16 @@ async function uploadAttachmentData(
     conversionComplete = true;
     const parts = [{ name: row.name, mediaType: row.mediaType, data }, ...converted.previews];
     const storageId = await attachmentStorageId(database);
-    const manifest: StoredAttachmentObject[] = parts.map((p, i) => ({
-      key: `kabiro-attachments/${storageId}/${id}/${i}-${attachmentDigest(p.data)}`,
-      name: p.name,
-      mediaType: p.mediaType,
-      bytes: p.data.byteLength,
-      sha256: attachmentDigest(p.data),
-    }));
+    const manifest: StoredAttachmentObject[] = parts.map((p, i) => {
+      const sha256 = i === 0 ? (uploadDigest ?? row.sha256) : attachmentDigest(p.data);
+      return {
+        key: `kabiro-attachments/${storageId}/${id}/${i}-${sha256}`,
+        name: p.name,
+        mediaType: p.mediaType,
+        bytes: p.data.byteLength,
+        sha256,
+      };
+    });
     const reserved =
       manifest.reduce((sum, i) => sum + i.bytes, 0) + Buffer.byteLength(converted.text);
     const storedText = await storeTextBlob("attachment-text", converted.text);
@@ -234,7 +245,7 @@ async function uploadAttachmentData(
         .returning({ id: attachment.id });
       if (!updated) throw new CommandError("conflict", "This upload no longer owns publication.");
     });
-    await runBounded(parts, 5, async (part, i) => {
+    await runBounded(parts, 16, async (part, i) => {
       const stored = manifest[i];
       if (!stored) throw new Error("Attachment processing lost its recorded object");
       await objects.put(stored.key, part.data, part.mediaType);
@@ -305,7 +316,7 @@ async function readAttachmentResponse(
   id: string,
   page?: number,
 ) {
-  const asset = await database.client.begin((sql) => readableAttachmentIn(sql, userID, id));
+  const asset = await readableAttachmentIn(database.db, userID, id);
   if (asset.state !== "ready") throw new CommandError("conflict", "The attachment is not ready.");
   const part = asset.objects[page === undefined ? 0 : page + 1];
   if (!part) throw new CommandError("not-found", "Attachment page not found");
@@ -406,7 +417,7 @@ async function sweepUnreferencedAttachments(
     });
     if (!row) continue;
     swept = true;
-    await runBounded(row.objects, 6, (obj) => objects.remove(obj.key));
+    await runBounded(row.objects, 16, (obj) => objects.remove(obj.key));
     await database.db
       .update(attachment)
       .set({ state: "deleted", textContent: "", textCharacters: 0, deletedAt: expression`now()` })
@@ -426,10 +437,8 @@ export function createAttachmentStore(
     begin: (userID: string, raw: unknown) => beginAttachmentUpload(database, limits, userID, raw),
     upload: (userID: string, id: string, data: Uint8Array) =>
       uploadAttachmentData(database, objects, convert, userID, id, data),
-    metadata: (userID: string, id: string) =>
-      database.client.begin(async (sql) =>
-        attachmentSummaryFromRow(await readableAttachmentIn(sql, userID, id)),
-      ),
+    metadata: async (userID: string, id: string) =>
+      attachmentSummaryFromRow(await readableAttachmentIn(database.db, userID, id)),
     read: (userID: string, id: string, page?: number) =>
       readAttachmentResponse(database, objects, userID, id, page),
     modelReadAsset: (asset: AttachmentRow, page = 0, offset = 0) =>

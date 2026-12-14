@@ -682,7 +682,7 @@ process.exit(exit);
     expect(dirtyStatus.files).toContainEqual({ path: "owned-dirty.txt", status: "??" });
     expect(dirtyStatus.files).toContainEqual({ path: "server.mjs", status: " M" });
     const originalProvision =
-      await sql`SELECT provision_resources AS resources FROM kabiro.runtime_attempt WHERE workspace_id=${workspaceID} AND provision_intent IS NOT NULL`;
+      await sql`SELECT provision_intent AS intent FROM kabiro.runtime_attempt WHERE workspace_id=${workspaceID} AND provision_intent IS NOT NULL`;
     const readLease = () =>
       sql`SELECT id,source_branch,source_revision FROM kabiro.development_workspace WHERE id=${workspaceID}`;
     const leaseBeforePause = await readLease();
@@ -722,7 +722,6 @@ process.exit(exit);
     expect(await dispatchCount("SuspendActor")).toBe(suspendsBeforePause + 1);
     const paused = await app.runtimeController.get(started.id);
     expect(paused?.state).toBe("paused");
-    expect(paused?.native?.portable).toBe(false);
     expect(await denied({})).toBe(401);
     const [saved] =
       await sql`SELECT NULLIF(meta->'checkpoint', 'null'::jsonb) AS checkpoint FROM kabiro.runtime_attempt WHERE id=${started.id}`;
@@ -912,7 +911,7 @@ process.exit(exit);
       { worker: null },
     ]);
     expect(
-      await sql`SELECT provision_resources AS resources FROM kabiro.runtime_attempt WHERE workspace_id=${workspaceID} AND provision_intent IS NOT NULL`,
+      await sql`SELECT provision_intent AS intent FROM kabiro.runtime_attempt WHERE workspace_id=${workspaceID} AND provision_intent IS NOT NULL`,
     ).toEqual(originalProvision);
     expect(
       (await sql`SELECT id FROM kabiro.runtime_attempt WHERE workspace_id=${workspaceID}`).length,
@@ -1129,40 +1128,18 @@ process.exit(exit);
     async function cleanupOwnedScopes() {
       if (unconfirmedPermissionProbe)
         throw new Error("Unconfirmed permission-probe create retains the qualification data");
-      const ownedNames = new Set(
-        [attemptID, ...extraAttemptIDs]
-          .filter(Boolean)
-          .map((id) => `fa-${id?.replaceAll("-", "")}`),
-      );
-      const scopes = await sql`
-        SELECT provision_resources->'atespace'->'value' AS atespace,provision_resources#>>'{atespace,attemptedAt}' AS atespace_attempted_at,
-          provision_resources->'template'->'value' AS template,provision_resources#>>'{template,attemptedAt}' AS template_attempted_at
-        FROM kabiro.runtime_attempt WHERE workspace_id IS NOT NULL AND provision_intent IS NOT NULL`;
+      const scopes = await sql<{ atespace: string | null; template_name: string | null }[]>`
+        SELECT DISTINCT atespace, provision_intent->>'templateName' AS template_name
+        FROM kabiro.runtime_attempt WHERE workspace_id IS NOT NULL AND provision_intent IS NOT NULL AND atespace IS NOT NULL`;
       const control = createPersistentSubstrateControl(configuration.provisioner);
       for (const scope of scopes) {
-        const savedSpace = scope["atespace"] as { metadata: { name: string; uid: string } } | null;
-        if (!savedSpace) {
-          if (scope["atespace_attempted_at"])
-            throw new Error("Unconfirmed native create retains the owned qualification database");
-          continue;
-        }
-        if (!ownedNames.has(savedSpace.metadata.name))
-          throw new Error("Native cleanup found a scope outside this qualification's Attempts");
-        const current = (await control("GetAtespace", {
-          atespace: { name: savedSpace.metadata.name },
-        })) as { metadata: { uid: string } };
-        if (current.metadata.uid !== savedSpace.metadata.uid)
-          throw new Error("Original qualification Atespace UID changed");
-        const savedTemplate = scope["template"] as {
-          metadata: { name: string; uid: string };
-        } | null;
-        if (!savedTemplate && scope["template_attempted_at"])
-          throw new Error("Unconfirmed template create retains the owned qualification database");
+        const spaceName = scope.atespace;
+        if (!spaceName) continue;
         const bindings =
-          await sql`SELECT meta->>'actorName' AS actor,actor_uid FROM kabiro.runtime_attempt WHERE atespace=${savedSpace.metadata.name}`;
+          await sql`SELECT meta->>'actorName' AS actor,actor_uid FROM kabiro.runtime_attempt WHERE atespace=${spaceName}`;
         for (const binding of bindings) {
           if (!binding["actor_uid"]) continue;
-          const ref = { atespace: savedSpace.metadata.name, name: String(binding["actor"]) };
+          const ref = { atespace: spaceName, name: String(binding["actor"]) };
           let actor: z.output<typeof nativeActor>;
           try {
             actor = nativeActor.parse(await control("GetActor", { actor: ref }));
@@ -1172,8 +1149,7 @@ process.exit(exit);
           }
           if (
             actor.metadata.uid !== binding["actor_uid"] ||
-            actor.actorTemplate.atespace !== savedSpace.metadata.name ||
-            actor.actorTemplate.name !== savedTemplate?.metadata.name
+            actor.actorTemplate.atespace !== spaceName
           )
             throw new Error("Owned fixture Actor identity changed; no resource was deleted");
           await control("DeleteActor", {
@@ -1184,24 +1160,19 @@ process.exit(exit);
             code: "NotFound",
           });
         }
-        if (savedTemplate) {
-          const ref = { atespace: savedSpace.metadata.name, name: savedTemplate.metadata.name };
-          const currentTemplate = (await control("GetActorTemplate", { actorTemplate: ref })) as {
-            metadata: { uid: string };
-          };
-          if (currentTemplate.metadata.uid !== savedTemplate.metadata.uid)
-            throw new Error("Original qualification ActorTemplate UID changed");
+        if (scope.template_name) {
+          const ref = { atespace: spaceName, name: scope.template_name };
           await cliDelete(
-            ["actor-template", savedTemplate.metadata.name, "--atespace", savedSpace.metadata.name],
+            ["actor-template", scope.template_name, "--atespace", spaceName],
             "Owned template cleanup",
           );
           await expect(control("GetActorTemplate", { actorTemplate: ref })).rejects.toMatchObject({
             code: "NotFound",
           });
         }
-        await cliDelete(["atespace", savedSpace.metadata.name], "Owned native scope cleanup");
+        await cliDelete(["atespace", spaceName], "Owned native scope cleanup");
         await expect(
-          control("GetAtespace", { atespace: { name: savedSpace.metadata.name } }),
+          control("GetAtespace", { atespace: { name: spaceName } }),
         ).rejects.toMatchObject({ code: "NotFound" });
       }
     }

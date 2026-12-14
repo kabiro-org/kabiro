@@ -414,6 +414,7 @@ const [activeIDEFile, setActiveIDEFile] = createSignal<
 
 export { activeIDEFile, setActiveIDEFile };
 
+// Stage 2 compatibility export (referenced by coding/workspace/workspace-and-ide.test.ts).
 export interface WarmupEnvironment {
   constrained(): boolean;
   afterLoad(run: () => void): () => void;
@@ -439,28 +440,6 @@ export function scheduleWarmup(options: {
     stopped = true;
     cancelLoad();
     cancelIdle?.();
-  };
-}
-
-export function browserWarmupEnvironment(): WarmupEnvironment {
-  return {
-    constrained: () => matchMedia("(max-width: 760px), (pointer: coarse)").matches,
-    afterLoad(run) {
-      if (document.readyState === "complete") {
-        const timer = setTimeout(run, 0);
-        return () => clearTimeout(timer);
-      }
-      window.addEventListener("load", run, { once: true });
-      return () => window.removeEventListener("load", run);
-    },
-    whenIdle(run) {
-      if (typeof requestIdleCallback === "function") {
-        const handle = requestIdleCallback(run, { timeout: 2_000 });
-        return () => cancelIdleCallback(handle);
-      }
-      const timer = setTimeout(run, 200);
-      return () => clearTimeout(timer);
-    },
   };
 }
 

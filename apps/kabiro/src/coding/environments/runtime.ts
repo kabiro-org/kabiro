@@ -1,57 +1,24 @@
-import { timingSafeEqual } from "node:crypto";
-import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import type { EnvironmentBundle, ProjectEnvironment } from "#domain/project";
 import { runtimeProjectEntryTokenV2 } from "#domain/runtime";
 import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
-import { resolveActorEnvironmentEntryIn, waitForRuntimeCondition } from "../runtime/api";
+import {
+  parseActorAuthHeaders,
+  resolveActorEnvironmentEntryIn,
+  waitForRuntimeCondition,
+} from "../runtime/api";
 import { type EnvironmentSecrets, emptyEnvironment } from "./openbao";
 
 type Database = ReturnType<typeof createDatabase>;
 
 export type SourceTransport = {
   sourceConnected(attemptID: string): boolean;
-  sourceEpoch(attemptID: string): number | undefined;
   waitForUpdate?: (attemptID: string, timeoutMS: number, signal?: AbortSignal) => Promise<void>;
 };
 
 const SOURCE_WAIT_TIMEOUT_MS = 15_000;
 const SECRET_READ_TIMEOUT_MS = 5_000;
-const uuidSchema = z.uuid();
-const containerNameSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
-
-async function withTimeout<T>(promise: Promise<T>, timeoutMS: number): Promise<T | null> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), timeoutMS);
-  });
-  try {
-    return await Promise.race([promise, timeout]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-    void promise.catch(() => {});
-  }
-}
-
-function waitForSourceConnected(
-  sourceTransport: SourceTransport | undefined,
-  attemptID: string,
-  signal: AbortSignal | undefined,
-  timeoutMS = SOURCE_WAIT_TIMEOUT_MS,
-): Promise<boolean> {
-  return waitForRuntimeCondition({
-    attemptID,
-    hub: sourceTransport,
-    timeoutMS,
-    signal,
-    requireWaiter: true,
-    check: () => (sourceTransport?.sourceConnected(attemptID) ? "done" : "wait"),
-  });
-}
-
-// Keep the native entry contract aligned with Go's nativeProjectVariable:
-// Project settings cannot replace the Actor's identity, proxy or TLS trust.
 const NATIVE_TRANSPORT_VARIABLES = new Set([
   "SSL_CERT_FILE",
   "GIT_SSL_CAINFO",
@@ -62,47 +29,26 @@ const NATIVE_TRANSPORT_VARIABLES = new Set([
   "ALL_PROXY",
 ]);
 
-const unauthorizedResponse = () =>
-  new Response("Unauthorized", { status: 401, headers: { "cache-control": "no-store" } });
-const forbiddenResponse = () =>
-  new Response("Forbidden", { status: 403, headers: { "cache-control": "no-store" } });
-const notFoundResponse = () =>
-  new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
+const noStore = { "cache-control": "no-store" };
+const textResp = (body: string, status: number) => new Response(body, { status, headers: noStore });
 const pendingSourceResponse = () =>
-  json({ error: "Runtime Source grant is pending" }, 409, { "cache-control": "no-store" });
+  json({ error: "Runtime Source grant is pending" }, 409, noStore);
 const unavailableResponse = () =>
-  json({ error: "Runtime environment is unavailable" }, 503, { "cache-control": "no-store" });
+  json({ error: "Runtime environment is unavailable" }, 503, noStore);
 
-export function selectRuntimeEnvironment(
-  bundle: EnvironmentBundle,
-  verification: boolean,
-): EnvironmentBundle {
-  return {
-    variables: bundle.variables.filter(
-      (variable) => variable.runtime && (!verification || variable.verification),
-    ),
-  };
-}
-
-function validateNativeDelivery(
-  selected: EnvironmentBundle,
-  attemptID: string,
-  admittedSourceEpoch: number | undefined,
-  sourceTransport: SourceTransport | undefined,
-): Response | null {
-  const hasForbidden = selected.variables.some(
-    (variable) =>
-      variable.name.startsWith("ATE_") ||
-      NATIVE_TRANSPORT_VARIABLES.has(variable.name.toUpperCase()),
-  );
-  if (hasForbidden) return forbiddenResponse();
-  // The Parent announces Source only after initialization/restore. A
-  // connection lost during a secret read cannot admit Project execution.
-  if (!sourceTransport?.sourceConnected(attemptID)) return pendingSourceResponse();
-  if (sourceTransport.sourceEpoch(attemptID) !== admittedSourceEpoch) {
-    return pendingSourceResponse();
+async function withTimeout<T>(promise: Promise<T>, timeoutMS: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMS);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    void promise.catch(() => {});
   }
-  return null;
 }
 
 async function loadSelectedEnvironmentBundle(input: {
@@ -113,12 +59,10 @@ async function loadSelectedEnvironmentBundle(input: {
   environment: ProjectEnvironment | null;
   version: number;
 }): Promise<{ version: number; selected: EnvironmentBundle } | null> {
-  if (!input.secretKey) {
-    return {
-      version: input.version,
-      selected: selectRuntimeEnvironment(emptyEnvironment, input.verification),
-    };
-  }
+  const select = (bundle: EnvironmentBundle): EnvironmentBundle => ({
+    variables: bundle.variables.filter((v) => v.runtime && (!input.verification || v.verification)),
+  });
+  if (!input.secretKey) return { version: input.version, selected: select(emptyEnvironment) };
   if (!input.environment) return null;
   const stored = await input.secrets.read(input.secretKey);
   if (
@@ -126,105 +70,46 @@ async function loadSelectedEnvironmentBundle(input: {
     input.secretKey !== `projects/${input.projectID}/${input.environment}/${stored.commandID}`
   )
     return null;
-  return {
-    version: input.version,
-    selected: selectRuntimeEnvironment(stored.bundle, input.verification),
-  };
+  return { version: input.version, selected: select(stored.bundle) };
 }
 
-function verifyNativeEntryTokenV2(
-  secret: string | undefined,
-  projectID: string,
-  container: string,
-  token: string,
-) {
-  let expected: string;
-  try {
-    expected = runtimeProjectEntryTokenV2(secret ?? "", projectID, container);
-  } catch {
-    return false;
-  }
-  return (
-    token.length === expected.length && timingSafeEqual(Buffer.from(token), Buffer.from(expected))
-  );
-}
-
-type ByActorAttemptOutcome =
-  | { done: true; response: Response }
-  | { done: false; attemptID: string };
-
-async function resolveByActorEnvironmentOnce(input: {
-  database: Database;
-  secrets: EnvironmentSecrets;
-  secret: string;
-  sourceTransport: SourceTransport | undefined;
-  projectID: string;
-  actorUID: string;
-  container: string;
-}): Promise<ByActorAttemptOutcome> {
-  // Authorize and snapshot the entry inside a short transaction, then release
-  // Postgres locks before reading secrets from internal mTLS OpenBao over HTTP.
-  const entry = await input.database.client.begin((sql) =>
-    resolveActorEnvironmentEntryIn(
-      input.database,
-      sql,
-      input.secret,
-      input.projectID,
-      input.actorUID,
-      input.container,
-    ),
-  );
-  if (!entry.ok) {
-    return {
-      done: true,
-      response: entry.status === 404 ? notFoundResponse() : forbiddenResponse(),
-    };
-  }
-  const admittedSourceEpoch = input.sourceTransport?.sourceConnected(entry.attemptID)
-    ? input.sourceTransport.sourceEpoch(entry.attemptID)
-    : undefined;
-  if (admittedSourceEpoch === undefined || admittedSourceEpoch <= 0) {
-    return { done: false, attemptID: entry.attemptID };
-  }
-  const secretKey =
-    typeof entry.environmentPayload["secretKey"] === "string"
-      ? entry.environmentPayload["secretKey"]
-      : null;
-  const rawEnvironment = entry.environmentPayload["environment"];
+function parseEnvironmentPayload(payload: Record<string, unknown>) {
+  const secretKey = typeof payload["secretKey"] === "string" ? payload["secretKey"] : null;
+  const rawEnvironment = payload["environment"];
   const environment: ProjectEnvironment | null =
     rawEnvironment === "development" || rawEnvironment === "main-preview" ? rawEnvironment : null;
-  const version = Number(entry.environmentPayload["version"]);
-  const resolved = await withTimeout(
-    loadSelectedEnvironmentBundle({
-      secrets: input.secrets,
-      projectID: entry.projectID,
-      verification: entry.verification,
-      secretKey,
-      environment,
-      version,
-    }),
-    SECRET_READ_TIMEOUT_MS,
+  return { secretKey, environment, version: Number(payload["version"]) };
+}
+
+function hasForbiddenEnvVariable(bundle: EnvironmentBundle): boolean {
+  return bundle.variables.some(
+    (v) => v.name.startsWith("ATE_") || NATIVE_TRANSPORT_VARIABLES.has(v.name.toUpperCase()),
   );
-  if (!resolved) return { done: true, response: unavailableResponse() };
-  const failure = validateNativeDelivery(
-    resolved.selected,
-    entry.attemptID,
-    admittedSourceEpoch,
-    input.sourceTransport,
-  );
-  if (failure) return { done: true, response: failure };
-  return {
-    done: true,
-    response: json(
-      {
-        environment: { version: resolved.version, bundle: resolved.selected },
-        assignment: entry.assignment,
-        ...(entry.childToken ? { childToken: entry.childToken } : {}),
-      },
-      200,
-      { "cache-control": "no-store" },
-    ),
-  };
+}
+
+async function waitForWorkSource(
+  attemptID: string,
+  signal: AbortSignal,
+  sourceTransport?: SourceTransport,
+): Promise<boolean> {
+  if (sourceTransport?.sourceConnected(attemptID)) return true;
+  return waitForRuntimeCondition({
+    attemptID,
+    hub: sourceTransport,
+    timeoutMS: SOURCE_WAIT_TIMEOUT_MS,
+    signal,
+    requireWaiter: true,
+    check: () => (sourceTransport?.sourceConnected(attemptID) ? "done" : "wait"),
+  });
+}
+
+function mapEnvironmentError(cause: unknown): Response {
+  if (
+    cause instanceof CommandError &&
+    ["forbidden", "not-found", "conflict", "invalid"].includes(cause.code)
+  )
+    return textResp("Forbidden", 403);
+  return unavailableResponse();
 }
 
 export function createRuntimeEnvironmentByActorEndpoint(
@@ -234,52 +119,53 @@ export function createRuntimeEnvironmentByActorEndpoint(
   sourceTransport?: SourceTransport,
 ) {
   return async (request: Request): Promise<Response> => {
-    if (request.method !== "GET") return unauthorizedResponse();
-    const token = request.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_-]+)$/)?.[1];
-    const projectID = request.headers.get("X-Kabiro-Project-ID") ?? "";
-    const actorUID = request.headers.get("X-Kabiro-Runtime-Actor-UID") ?? "";
-    const container = request.headers.get("X-Kabiro-Runtime-Container") ?? "";
-    if (
-      !token ||
-      !uuidSchema.safeParse(projectID).success ||
-      !uuidSchema.safeParse(actorUID).success ||
-      !containerNameSchema.safeParse(container).success ||
-      !verifyNativeEntryTokenV2(secret, projectID, container, token)
-    ) {
-      return unauthorizedResponse();
-    }
-
-    const resolveOnce = () =>
-      resolveByActorEnvironmentOnce({
-        database,
-        secrets,
-        secret,
-        sourceTransport,
-        projectID,
-        actorUID,
-        container,
-      });
+    const auth = parseActorAuthHeaders(
+      request,
+      (pid, container) => runtimeProjectEntryTokenV2(secret, pid, container ?? ""),
+      true,
+    );
+    if (!auth) return textResp("Unauthorized", 401);
+    const { projectID, actorUID, container } = auth;
 
     try {
-      const first = await resolveOnce();
-      if (first.done) return first.response;
-      const connected = await waitForSourceConnected(
-        sourceTransport,
-        first.attemptID,
-        request.signal,
-        SOURCE_WAIT_TIMEOUT_MS,
+      const entry = await database.client.begin((sql) =>
+        resolveActorEnvironmentEntryIn(database, sql, secret, projectID, actorUID, container),
       );
-      if (!connected) return pendingSourceResponse();
-      const second = await resolveOnce();
-      return second.done ? second.response : pendingSourceResponse();
-    } catch (cause) {
+      if (!entry.ok)
+        return textResp(entry.status === 404 ? "Not found" : "Forbidden", entry.status);
+
+      const requireSource = container === "work";
       if (
-        cause instanceof CommandError &&
-        ["forbidden", "not-found", "conflict", "invalid"].includes(cause.code)
-      ) {
-        return forbiddenResponse();
-      }
-      return unavailableResponse();
+        requireSource &&
+        !(await waitForWorkSource(entry.attemptID, request.signal, sourceTransport))
+      )
+        return pendingSourceResponse();
+
+      const resolved = await withTimeout(
+        loadSelectedEnvironmentBundle({
+          secrets,
+          projectID: entry.projectID,
+          verification: entry.verification,
+          ...parseEnvironmentPayload(entry.environmentPayload),
+        }),
+        SECRET_READ_TIMEOUT_MS,
+      );
+      if (!resolved) return unavailableResponse();
+      if (hasForbiddenEnvVariable(resolved.selected)) return textResp("Forbidden", 403);
+      if (requireSource && !sourceTransport?.sourceConnected(entry.attemptID))
+        return pendingSourceResponse();
+
+      return json(
+        {
+          environment: { version: resolved.version, bundle: resolved.selected },
+          assignment: entry.assignment,
+          ...(entry.childToken ? { childToken: entry.childToken } : {}),
+        },
+        200,
+        noStore,
+      );
+    } catch (cause) {
+      return mapEnvironmentError(cause);
     }
   };
 }

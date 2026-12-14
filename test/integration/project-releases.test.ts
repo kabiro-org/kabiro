@@ -21,7 +21,6 @@ import {
   withEnv,
   withTestDb,
 } from "../fixtures/integration-helpers";
-import { eventually } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
 
 type ReleaseOpts = Parameters<typeof createReleaseController>[0];
@@ -33,7 +32,6 @@ const attemptPayload = (id: string, overrides: Record<string, unknown> = {}) =>
     commandId: id,
     ordinal: 1,
     state: "pending",
-    dispatchIntendedAt: null,
     runId: null,
     runnerId: null,
     runnerUuid: null,
@@ -100,15 +98,24 @@ function withReleaseFixture<T>(
 }
 
 test(
-  "releases enforce Developer RBAC, recover source publication, and support access grant lifecycle",
+  "releases enforce Developer RBAC, recover source publication, and cleanly remove revoked access grants",
   () =>
     withReleaseFixture(
-      async ({ database, userID, viewerID, projectID, makeController, insertAttempt }) => {
+      async ({
+        database,
+        userID,
+        viewerID,
+        projectID,
+        otherProjectID,
+        makeController,
+        insertAttempt,
+      }) => {
         const sha = "a".repeat(40);
         const releaseID = uid();
         let creates = 0,
           delivered = false,
-          readTokens = 0;
+          readTokens = 0,
+          failNextRevoke = false;
         const accessStore = new Map<string, ReleaseCredential>();
         const removed: string[] = [];
 
@@ -126,12 +133,18 @@ test(
             configuredAccess: true,
             ensureMachine: async () => 1,
             gitGrant: async () => {},
+            packageGrant: async () => {},
             issueToken: async () => ({
               id: ++readTokens,
               sha1: `synthetic-read-token-${readTokens}`,
             }),
-            revokeMachine: async (_r: unknown, _o: string, username: string) =>
-              void removed.push(username),
+            revokeMachine: async (_r: unknown, _o: string, username: string) => {
+              if (failNextRevoke) {
+                failNextRevoke = false;
+                throw new Error("Lost revocation");
+              }
+              removed.push(username);
+            },
             ensureRelease: async () => {
               if (!delivered) {
                 creates++;
@@ -161,7 +174,7 @@ test(
         await database.client`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,created_by) VALUES(${releaseID},${projectID},${releaseID},'1.2.3',${sha},'notes',${userID})`;
         await insertAttempt(releaseID, "pending");
         await controller.reconcile(userID, projectID, releaseID);
-        expect((await controller.view(userID, projectID)).releases[0]?.state).toBe("uncertain");
+        expect((await controller.view(userID, projectID)).releases[0]?.state).toBe("publishing");
         await controller.recover();
         expect([(await controller.view(userID, projectID)).releases[0]?.state, creates]).toEqual([
           "published",
@@ -174,11 +187,39 @@ test(
           "synthetic-read-token-1",
         );
         expect((await controller.createAccess(userID, projectID, readInput)).token).toBeNull();
+        await expect(controller.revokeAccess(userID, otherProjectID, readID)).rejects.toThrow(
+          "not found",
+        );
+        await expect(
+          controller.rotateAccess(userID, otherProjectID, readID, uid()),
+        ).rejects.toThrow("not found");
+        expect((await controller.view(userID, otherProjectID)).access).toEqual([]);
+
         expect((await controller.rotateAccess(userID, projectID, readID, rotationID)).token).toBe(
           "synthetic-read-token-2",
         );
+        failNextRevoke = true;
+        await expect(controller.revokeAccess(userID, projectID, rotationID)).rejects.toThrow(
+          "Lost revocation",
+        );
+        const activeGrant = await database.db
+          .select({ releaseGrants: project.releaseGrants })
+          .from(project)
+          .where(eq(project.id, projectID))
+          .then((r) => r[0]?.releaseGrants.find((g) => g.id === rotationID));
+        expect(activeGrant?.state).toBe("active");
+
         await controller.revokeAccess(userID, projectID, rotationID);
-        await controller.revokeAccess(userID, projectID, rotationID);
+        await expect(controller.revokeAccess(userID, projectID, rotationID)).rejects.toThrow(
+          "not found",
+        );
+        expect((await controller.view(userID, projectID)).access).toEqual([]);
+        const remainingGrants = await database.db
+          .select({ releaseGrants: project.releaseGrants })
+          .from(project)
+          .where(eq(project.id, projectID))
+          .then((r) => r[0]?.releaseGrants ?? []);
+        expect(remainingGrants).toEqual([]);
         expect([readTokens, removed.length]).toEqual([2, 2]);
       },
     ),
@@ -208,7 +249,6 @@ test(
           await database.client`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,contract,notes,state,created_by)
             VALUES(${publicationID},${projectID},${publicationID},'1.2.4',${sha},${JSON.stringify(contract)}::text::jsonb,'fixture','running',${userID})`;
           await insertAttempt(publicationID, "running", {
-            dispatchIntendedAt: new Date().toISOString(),
             runId: 71,
             runnerUuid: uid(),
             runnerToken: "owned-token",
@@ -254,8 +294,6 @@ test(
                     },
                   }),
                 }),
-                attestTask: async () => true,
-                versionExists: async () => false,
                 ensureMachine: async () => 1,
                 packageGrant: async () => {},
                 issueToken: async () => ({ id: ++issued, sha1: "synthetic-publication-token" }),
@@ -301,7 +339,7 @@ test(
 );
 
 test(
-  "release admission enforces Staging parity, prevents concurrent/duplicate versions, and cleans up on end",
+  "release admission enforces Staging parity, prevents concurrent/duplicate versions, and isolates history",
   () =>
     withReleaseFixture((f) =>
       withEnv({ KABIRO_FORGEJO_PUBLIC_URL: "https://forge.example" }, async () => {
@@ -387,117 +425,46 @@ test(
               .publish(f.userID, f.projectID, { ...command, commandID: uid() })
               .catch((c: unknown) => c),
           ).toMatchObject({ code: "conflict" });
+
+          // Project-isolated 100-row history + tie-break
+          const rows = Array.from({ length: 105 }, (_, i) => ({
+            id: `00000000-0000-4000-8000-${i.toString().padStart(12, "0")}`,
+            commandId: uid(),
+            projectId: f.projectID,
+            version: `1.0.${i}`,
+            commitSha: "a".repeat(40),
+            notes: `Release ${i}`,
+            createdBy: f.userID,
+            state: "published" as const,
+            createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)),
+            publishedAt:
+              i >= 103 ? new Date(Date.UTC(2026, 0, 2)) : new Date(Date.UTC(2026, 0, 1, 0, 0, i)),
+          }));
+          await f.database.db.insert(projectRelease).values([
+            ...rows,
+            {
+              id: uid(),
+              commandId: uid(),
+              projectId: f.otherProjectID,
+              version: "99.0.0",
+              commitSha: "c".repeat(40),
+              notes: "Other project",
+              createdBy: f.userID,
+              state: "published",
+              publishedAt: new Date(Date.UTC(2026, 0, 3)),
+            },
+          ]);
+          const view = await controller.view(f.userID, f.projectID);
+          expect([view.releases.length, view.lastVersion, view.suggestions.patch]).toEqual([
+            100,
+            "1.0.104",
+            "1.0.105",
+          ]);
+          expect(view.releases.some((r) => r.notes === "Other project")).toBe(false);
         } finally {
           await jobs.close();
         }
       }),
     ),
-  60_000,
-);
-
-test(
-  "release access grants are project-isolated and recover failed revocations",
-  () =>
-    withReleaseFixture(async (f) => {
-      const secrets = new Map<string, ReleaseCredential>();
-      const id = uid();
-      let revoked = 0,
-        loseRevocation = true;
-      const readGrant = () =>
-        f.database.db
-          .select({ releaseGrants: project.releaseGrants })
-          .from(project)
-          .where(eq(project.id, f.projectID))
-          .then((r) => r[0]?.releaseGrants.find((g) => g.id === id));
-      const controller = f.makeController({
-        secrets: {
-          configured: true,
-          read: async (k) => secrets.get(k),
-          create: async (k, v) => void secrets.set(k, v),
-        },
-        publication: {
-          configuredAccess: true,
-          ensureMachine: async () => {},
-          packageGrant: async () => {},
-          issueToken: async () => ({ id: 42, sha1: "synthetic-package-token" }),
-          revokeMachine: async () => {
-            revoked++;
-            if (loseRevocation) throw Error("Lost revocation");
-          },
-        } as unknown as ReturnType<typeof createForgejoReleases>,
-      });
-
-      const input = { commandID: id, name: "Package reader", scope: "packages" as const };
-      expect((await controller.createAccess(f.userID, f.projectID, input)).token).toBe(
-        "synthetic-package-token",
-      );
-      await expect(controller.revokeAccess(f.userID, f.otherProjectID, id)).rejects.toThrow(
-        "not found",
-      );
-      await expect(controller.rotateAccess(f.userID, f.otherProjectID, id, uid())).rejects.toThrow(
-        "not found",
-      );
-      expect((await controller.view(f.userID, f.otherProjectID)).access).toEqual([]);
-
-      await expect(controller.revokeAccess(f.userID, f.projectID, id)).rejects.toThrow(
-        "Lost revocation",
-      );
-      expect((await readGrant())?.state).toBe("revoking");
-      loseRevocation = false;
-      await controller.recover();
-      await eventually(
-        async () => (await readGrant())?.state,
-        (s) => s === "revoked",
-        "Revocation did not settle",
-      );
-      expect(revoked).toBe(2);
-    }),
-  60_000,
-);
-
-test(
-  "release history enforces project isolation, 100-row limit, and last-published tie break",
-  () =>
-    withReleaseFixture(async (f) => {
-      const controller = f.makeController();
-      const rows = Array.from({ length: 106 }, (_, i) => ({
-        id: `00000000-0000-4000-8000-${i.toString().padStart(12, "0")}`,
-        commandId: uid(),
-        projectId: f.projectID,
-        version: `1.0.${i}`,
-        commitSha: "a".repeat(40),
-        notes: `Release ${i}`,
-        createdBy: f.userID,
-        state: i === 105 ? ("failed" as const) : ("published" as const),
-        createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)),
-        publishedAt:
-          i >= 103 && i < 105
-            ? new Date(Date.UTC(2026, 0, 2))
-            : i === 105
-              ? null
-              : new Date(Date.UTC(2026, 0, 1, 0, 0, i)),
-      }));
-      await f.database.db.insert(projectRelease).values([
-        ...rows,
-        {
-          id: uid(),
-          commandId: uid(),
-          projectId: f.otherProjectID,
-          version: "99.0.0",
-          commitSha: "c".repeat(40),
-          notes: "Other project",
-          createdBy: f.userID,
-          state: "published",
-          publishedAt: new Date(Date.UTC(2026, 0, 3)),
-        },
-      ]);
-      const view = await controller.view(f.userID, f.projectID);
-      expect([view.releases.length, view.lastVersion, view.suggestions.patch]).toEqual([
-        100,
-        "1.0.104",
-        "1.0.105",
-      ]);
-      expect(view.releases.some((r) => r.notes === "Other project")).toBe(false);
-    }),
   60_000,
 );

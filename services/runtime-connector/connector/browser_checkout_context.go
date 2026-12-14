@@ -1,6 +1,7 @@
 package connector
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -36,35 +37,38 @@ func readBrowserCheckoutContext(ctx context.Context, assignment protocol.Assignm
 	if !declared {
 		return nil, errors.New("browser App is not declared in this Workspace")
 	}
-	read := func(arguments ...string) ([]byte, error) {
-		command := gitops.HardenedGitCommand(ctx, workspace, nil, append([]string{"--no-optional-locks"}, arguments...)...)
-		output := browser.NewBoundedOutput()
-		command.Stdout, command.Stderr = output, io.Discard
-		if err := command.Run(); err != nil {
-			return nil, err
-		}
-		return output.Bytes(), nil
-	}
-	root, err := read("rev-parse", "--show-toplevel")
-	if err != nil {
-		return nil, errors.New("browser checkout root could not be established")
-	}
-	rootInfo, err := os.Stat(strings.TrimSpace(string(root)))
-	if err != nil || !os.SameFile(info, rootInfo) {
+	gitInfo, err := os.Lstat(filepath.Join(workspace, ".git"))
+	if err != nil || (!gitInfo.IsDir() && !gitInfo.Mode().IsRegular()) {
 		return nil, errors.New("browser checkout root does not match the admitted Source")
 	}
-	head, err := read("rev-parse", "--verify", "HEAD^{commit}")
-	if err != nil || !browser.CommitPattern.MatchString(strings.TrimSpace(string(head))) {
-		return nil, errors.New("browser checkout HEAD could not be established")
-	}
-	status, err := read("status", "--porcelain=v1")
-	if err != nil {
+	command := gitops.HardenedGitCommand(ctx, workspace, nil, "--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z")
+	output := browser.NewBoundedOutput()
+	command.Stdout, command.Stderr = output, io.Discard
+	if err := command.Run(); err != nil {
 		return nil, errors.New("browser checkout modification state is unavailable")
+	}
+	raw := output.Bytes()
+	var head string
+	modified := false
+	for _, entry := range bytes.Split(raw, []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		if bytes.HasPrefix(entry, []byte("# ")) {
+			if oid, ok := bytes.CutPrefix(entry, []byte("# branch.oid ")); ok {
+				head = strings.TrimSpace(string(oid))
+			}
+			continue
+		}
+		modified = true
+	}
+	if !browser.CommitPattern.MatchString(head) {
+		return nil, errors.New("browser checkout HEAD could not be established")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return &browser.InspectionContext{SessionID: scope.SessionID, TurnID: scope.TurnID, AttemptID: assignment.RuntimeAttemptID,
-		Generation: assignment.Generation, App: app, HeadCommit: strings.TrimSpace(string(head)), WorkingTreeModified: len(status) > 0,
+		Generation: assignment.Generation, App: app, HeadCommit: head, WorkingTreeModified: modified,
 		ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}, nil
 }

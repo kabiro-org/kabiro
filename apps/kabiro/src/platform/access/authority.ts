@@ -41,10 +41,64 @@ export async function requireSystemManagerIn(
   sql: AuthoritySQL,
   userID: string,
   message = "System Manager access required",
-  lock = true,
+  lock = false,
 ) {
   const { systemManager } = await requireActiveAccountIn(sql, userID, lock);
   if (!systemManager) throw new CommandError("forbidden", message);
+}
+
+async function readUnlockedProjectAccess(
+  db: AuthorityDb,
+  userID: string,
+  projectID: string,
+  account: { systemManager: boolean } | undefined,
+) {
+  if (!account) {
+    const [row] = await db
+      .select({
+        disabledAt: accountAccess.disabledAt,
+        directoryDisabledAt: accountAccess.directoryDisabledAt,
+        administratorSince: accountAccess.administratorSince,
+        projectId: project.id,
+        role: projectMembership.role,
+        manageProject: projectMembership.manageProject,
+      })
+      .from(authUser)
+      .innerJoin(accountAccess, eq(accountAccess.userId, authUser.id))
+      .leftJoin(project, eq(project.id, projectID))
+      .leftJoin(
+        projectMembership,
+        and(eq(projectMembership.projectId, project.id), eq(projectMembership.userId, authUser.id)),
+      )
+      .where(eq(authUser.id, userID));
+    if (!row || row.disabledAt || row.directoryDisabledAt)
+      throw new CommandError("forbidden", "Account access is disabled");
+    const systemManager = Boolean(row.administratorSince);
+    if (!row.projectId || (!row.role && !systemManager))
+      throw new CommandError("not-found", "Project not found");
+    return projectCapabilities(
+      systemManager ? "system-manager" : (row.role ?? undefined),
+      row.manageProject ?? undefined,
+    );
+  }
+  const [row] = await db
+    .select({
+      id: project.id,
+      role: projectMembership.role,
+      manageProject: projectMembership.manageProject,
+    })
+    .from(project)
+    .leftJoin(
+      projectMembership,
+      and(eq(projectMembership.projectId, project.id), eq(projectMembership.userId, userID)),
+    )
+    .where(eq(project.id, projectID));
+  if (!row || (!row.role && !account.systemManager))
+    throw new CommandError("not-found", "Project not found");
+  return projectCapabilities(
+    account.systemManager ? "system-manager" : (row.role ?? undefined),
+    row.manageProject ?? undefined,
+  );
 }
 
 export async function projectAccessIn(
@@ -54,14 +108,15 @@ export async function projectAccessIn(
   lock = false,
   account?: { systemManager: boolean },
 ) {
-  const { systemManager } = account ?? (await requireActiveAccountIn(sql, userID, lock));
   const db = authorityDb(sql);
+  if (!lock) return readUnlockedProjectAccess(db, userID, projectID, account);
+  const { systemManager } = account ?? (await requireActiveAccountIn(sql, userID, true));
   const memberQuery = db
     .select({ role: projectMembership.role, manageProject: projectMembership.manageProject })
     .from(projectMembership)
     .where(and(eq(projectMembership.projectId, projectID), eq(projectMembership.userId, userID)));
   const [[member], [row]] = await Promise.all([
-    lock ? memberQuery.for("share") : memberQuery,
+    memberQuery.for("share"),
     db.select({ id: project.id }).from(project).where(eq(project.id, projectID)),
   ]);
   if (!row || (!member && !systemManager)) throw new CommandError("not-found", "Project not found");
@@ -76,9 +131,10 @@ export async function projectAuthorityIn(
   userID: string,
   projectID: string,
   manage = false,
-  lock = true,
+  lock = false,
+  account?: { systemManager: boolean },
 ) {
-  const access = await projectAccessIn(sql, userID, projectID, lock);
+  const access = await projectAccessIn(sql, userID, projectID, lock, account);
   if (manage && !access.manage)
     throw new CommandError("forbidden", "Project Manager access required");
   return access.manage;
@@ -89,8 +145,9 @@ export async function projectDevelopmentAuthorityIn(
   userID: string,
   projectID: string,
   lock = false,
+  account?: { systemManager: boolean },
 ) {
-  if (!(await projectAccessIn(sql, userID, projectID, lock)).develop)
+  if (!(await projectAccessIn(sql, userID, projectID, lock, account)).develop)
     throw new CommandError("forbidden", "Developer access required");
 }
 

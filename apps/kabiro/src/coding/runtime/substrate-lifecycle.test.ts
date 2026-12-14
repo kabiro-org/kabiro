@@ -16,44 +16,31 @@ import {
   rankIdlePreemptionCandidates,
 } from "./idle";
 import { drainNativeOperations, trackNativeOperation } from "./native-lock";
-import type { SubstrateConfiguration } from "./substrate";
 import {
   absentBoundNativeResource,
   applyProjectExecutionPolicy,
   baseTagName,
-  buildDeclaredAppAssignment,
   deleteNativeResource,
   ensureActorEgressPolicy,
   ensureProjectBaseTag,
+  ensureSubstrateResources,
+  evictSubstrateResourceCache,
+  extractPauseCheckpoint,
   resolveProjectBaseTag,
   retainedSubstrateConfiguration,
   type SubstrateWorkspaceConfiguration,
 } from "./substrate-configuration";
-import { requireDurableROOTFS, requireSubstrateActor } from "./substrate-observation";
-import {
-  type BoundNativeProvisioningFacts,
-  provisionBoundNativeResources,
-} from "./substrate-provisioning";
 import { substrateResourceReservation } from "./substrate-resources";
-import { renderSubstrateTemplate } from "./substrate-template";
+import { buildDeclaredAppAssignment, renderSubstrateTemplate } from "./substrate-template";
 import {
   type SubstrateInstallationConfiguration,
   substrateInstallationConfiguration,
   substrateWorkspaceConfiguration,
 } from "./substrate-workspaces";
 
-type Kind = keyof BoundNativeProvisioningFacts;
-type BoundResource = NonNullable<BoundNativeProvisioningFacts[Kind]>;
-
 const EDITOR_PRINCIPAL = "user:system:serviceaccount:owned:kabiro-control";
 const WORKLOAD_IMAGE = `registry.test/native@sha256:${"a".repeat(64)}`;
 const ATTEMPTED = new Date("2026-11-20T12:00:00Z");
-
-const emptyFacts = (): BoundNativeProvisioningFacts => ({
-  atespace: null,
-  policy: null,
-  template: null,
-});
 
 const renderTestTemplate = (
   atespace: string,
@@ -75,112 +62,49 @@ const renderTestTemplate = (
     opts.name,
   );
 
-const makeFactsStore = (
-  facts: BoundNativeProvisioningFacts,
-  onRemember?: (k: Kind, val: BoundResource) => void,
-) => ({
-  read: async () => structuredClone(facts),
-  authorize: async () => {},
-  remember: async (k: Kind, val: BoundResource) => {
-    onRemember?.(k, val);
-    facts[k] = val;
-  },
-});
-
-const kindForMethod = (method: string): Kind =>
-  method.includes("ActorTemplate")
-    ? "template"
-    : method.includes("AccessPolicy")
-      ? "policy"
-      : "atespace";
-
-describe("bound native provisioning", () => {
+describe("ensureSubstrateResources", () => {
   const atespace = "fa-owned-bound-provisioning";
   const template = renderTestTemplate(atespace, { name: "runtime" });
-  const makeRes = (
-    kind: Kind,
-    name: string,
-    ts = ATTEMPTED.toISOString(),
-    uid = crypto.randomUUID(),
-    extra?: Record<string, unknown>,
-  ) => ({
-    ...(kind === "template" ? template : {}),
-    ...(kind === "policy" ? { bindings: [{ role: "editor", members: [EDITOR_PRINCIPAL] }] } : {}),
-    ...extra,
-    metadata: {
-      name,
-      uid,
-      version: "1",
-      createTime: ts,
-      ...(kind === "template" ? { atespace } : {}),
-    },
-  });
 
-  test.each(["lost-create", "lost-outcome"] as const)(
-    "observes original %s without repeating Create or retaining secrets",
-    async (failure) => {
-      const facts = emptyFacts();
-      const store = new Map<string, ReturnType<typeof makeRes>>();
-      const creates: string[] = [];
-      const roles: string[] = [];
-      let failing = true;
-      const names: Record<Kind, string> = {
-        atespace,
-        policy: "default",
-        template: template.metadata.name,
-      };
-      const call = (role: string) => async (method: string) => {
-        roles.push(`${role}:${method}`);
-        const kind = kindForMethod(method);
-        if (method.startsWith("Get")) {
-          const val = store.get(kind);
-          if (!val) throw new SubstrateRPCError("NotFound", "absent");
-          return structuredClone(val);
-        }
-        creates.push(method);
-        const val = makeRes(kind, names[kind]);
-        store.set(kind, val);
-        if (failing && failure === "lost-create") {
-          failing = false;
-          throw new SubstrateRPCError("Unavailable", "lost Create reply");
-        }
-        return val;
-      };
-      const input = {
-        atespace,
-        editorPrincipal: EDITOR_PRINCIPAL,
-        template,
-        owner: call("owner"),
-        editor: call("editor"),
-        ...makeFactsStore(facts, () => {
-          if (failing && failure === "lost-outcome") {
-            failing = false;
-            throw new Error("lost local outcome write");
-          }
-        }),
-      };
-      await expect(provisionBoundNativeResources(input)).rejects.toThrow("lost");
-      const done = await provisionBoundNativeResources(input);
-      expect(creates).toEqual([
-        "CreateAtespace",
-        "CreateAtespaceAccessPolicy",
-        "CreateActorTemplate",
-      ]);
-      const storedTemplate = store.get("template");
-      expect(storedTemplate).toBeDefined();
-      if (storedTemplate) {
-        expect(done.template).toEqual({ metadata: storedTemplate.metadata });
+  test("creates directly without pre-Get, caches per bridge, recovers lost reply, and evicts on NotFound", async () => {
+    const store = new Set<string>();
+    const roles: string[] = [];
+    let failFirstAtespace = true;
+    const call = (role: string) => async (method: string) => {
+      roles.push(`${role}:${method}`);
+      if (store.has(method)) throw new SubstrateRPCError("AlreadyExists", "exists");
+      store.add(method);
+      if (failFirstAtespace && method === "CreateAtespace") {
+        failFirstAtespace = false;
+        throw new SubstrateRPCError("Unavailable", "lost Create reply");
       }
-      expect(roles.slice(-2)).toEqual(["editor:GetActorTemplate", "editor:CreateActorTemplate"]);
-      await provisionBoundNativeResources(input);
-      expect(creates).toHaveLength(3);
-      expect(roles.slice(-3)).toEqual([
-        "editor:GetAtespace",
-        "editor:GetAtespaceAccessPolicy",
-        "editor:GetActorTemplate",
-      ]);
-    },
-  );
+      return { metadata: { name: atespace, uid: crypto.randomUUID(), version: "1" } };
+    };
+    const editor = call("editor");
+    const owner = call("owner");
+    const input = { atespace, editorPrincipal: EDITOR_PRINCIPAL, template, owner, editor };
+
+    await expect(ensureSubstrateResources(input)).rejects.toThrow("lost Create reply");
+    await ensureSubstrateResources(input);
+    expect(roles).toEqual([
+      "owner:CreateAtespace",
+      "owner:CreateAtespace",
+      "owner:CreateAtespaceAccessPolicy",
+      "editor:CreateActorTemplate",
+    ]);
+
+    const callsAfterWarm = roles.length;
+    await ensureSubstrateResources(input);
+    expect(roles.length).toBe(callsAfterWarm);
+
+    evictSubstrateResourceCache(editor, atespace, template.metadata.name);
+    await ensureSubstrateResources(input);
+    expect(roles.slice(callsAfterWarm)).toEqual([
+      "owner:CreateAtespace",
+      "owner:CreateAtespaceAccessPolicy",
+      "editor:CreateActorTemplate",
+    ]);
+  });
 
   test("absence detection distinguishes NotFound from transport errors", async () => {
     expect(
@@ -348,21 +272,10 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
     },
   );
 
-  test("requireDurableROOTFS and requireSubstrateActor validate actor identity and snapshot durability", () => {
+  test("extractPauseCheckpoint extracts snapshot checkpoint or falls back to generation", () => {
     const uid = "7337c55b-11e7-4a63-ae8c-71c843037959";
     const tUid = "0c6c6151-3a4b-4533-996a-7fd86515452f";
     const sUid = "574de7b7-93a4-4c5a-9514-4f70e0a668b6";
-    const intent = {
-      templateUID: tUid,
-      runtime: fixtureRuntime,
-      actorSelector: { "kabiro.dev/binding": "owned" },
-    } as unknown as SubstrateConfiguration & { actorSelector: Record<string, string> };
-    const b = {
-      atespace: "owned",
-      actorName: "original",
-      actorUID: uid,
-      intent,
-    };
     const orig = () => ({
       metadata: {
         atespace: "owned",
@@ -384,7 +297,7 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
             actorTemplateUid: tUid,
             sandboxRuntime: structuredClone(fixtureRuntime),
             durableSnapshot: {
-              state: "SNAPSHOT_STORAGE_STATE_COMPLETED",
+              state: "SNAPSHOT_STORAGE_STATE_PENDING",
               object: {
                 snapshotUri: `s3://owned/prefix/atespaces/owned/actors/${uid}/snapshots/${sUid}`,
               },
@@ -393,57 +306,14 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
         ],
       },
     });
-    type A = ReturnType<typeof orig>;
-    const snap = (a: A) => {
-      const s = a.status.snapshots[0];
-      if (!s) throw new Error("missing");
-      return s;
-    };
-    expect(requireDurableROOTFS(orig(), b).generation).toBe(3);
-    const mutations: Array<(a: A) => void> = [
-      (a) => {
-        a.metadata.uid = crypto.randomUUID();
-      },
-      (a) => {
-        a.status.state = "ACTOR_STATE_RUNNING";
-      },
-      (a) => {
-        a.status.lastAssignedGeneration = 4;
-      },
-      (a) => {
-        snap(a).fidelity = "SNAPSHOT_FIDELITY_VOLUMES";
-      },
-      (a) => {
-        snap(a).durableSnapshot.state = "SNAPSHOT_STORAGE_STATE_PENDING";
-      },
-      (a) => {
-        a.status.snapshots = [];
-      },
-    ];
-    for (const mut of mutations) {
-      const a = orig();
-      mut(a);
-      expect(() => requireDurableROOTFS(a, b)).toThrow();
-    }
-    const pendingActor = orig();
-    snap(pendingActor).durableSnapshot.state = "SNAPSHOT_STORAGE_STATE_PENDING";
-    expect(
-      requireDurableROOTFS(pendingActor, b, { allowPendingDurable: true }).durableSnapshot.state,
-    ).toBe("SNAPSHOT_STORAGE_STATE_PENDING");
-    expect(
-      requireDurableROOTFS(orig(), b, { allowPendingDurable: true }).durableSnapshot.state,
-    ).toBe("SNAPSHOT_STORAGE_STATE_COMPLETED");
-    const failedActor = orig();
-    snap(failedActor).durableSnapshot.state = "SNAPSHOT_STORAGE_STATE_FAILED";
-    expect(() => requireDurableROOTFS(failedActor, b, { allowPendingDurable: true })).toThrow();
-
-    expect(requireSubstrateActor(orig(), b).metadata.uid).toBe(uid);
-    for (const bad of [
-      { ...b, actorUID: crypto.randomUUID() },
-      { ...b, atespace: "alien" },
-      { ...b, actorName: "other" },
-    ])
-      expect(() => requireSubstrateActor(orig(), bad)).toThrow("binding");
+    expect(extractPauseCheckpoint(orig())).toMatchObject({
+      actorUID: uid,
+      uuid: sUid,
+      generation: 3,
+    });
+    const noSnap = orig();
+    noSnap.status.snapshots = [];
+    expect(extractPauseCheckpoint(noSnap)).toEqual({ actorUID: uid, generation: 3 });
   });
 
   test("native operation lock drains/times out/releases on error and selectRuntimeOwner dispatches", async () => {
@@ -582,7 +452,7 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
     expect(executionReviewMS({})).toBe(10 * 60_000);
   });
 
-  test("ensureActorEgressPolicy creates idempotently and deleteNativeResource deletes with preconditions", async () => {
+  test("ensureActorEgressPolicy creates directly and deleteNativeResource deletes directly without pre-Get", async () => {
     const atespace = "proj-0123456789abcdef0123456789abcdef";
     const actorName = "runtime-0123456789abcdef0123456789abcdef";
     const templateName = "tpl-0123456789abcdef";
@@ -592,28 +462,13 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
     let templateDeleted = false;
     const call = async (method: string) => {
       calls.push(method);
-      if (method === "GetActorEgressPolicy") {
-        if (!hasPolicy) throw new SubstrateRPCError("NotFound", "absent");
-        return { metadata: { atespace, name: "default", uid: crypto.randomUUID(), version: "1" } };
-      }
       if (method === "CreateActorEgressPolicy") {
         if (hasPolicy) throw new SubstrateRPCError("AlreadyExists", "exists");
         hasPolicy = true;
         return { metadata: { atespace, name: "default", uid: crypto.randomUUID(), version: "1" } };
       }
-      if (method === "GetActorTemplate") {
-        if (templateDeleted) throw new SubstrateRPCError("NotFound", "absent");
-        return {
-          metadata: {
-            atespace,
-            name: templateName,
-            uid: templateUID,
-            version: "1",
-            createTime: ATTEMPTED.toISOString(),
-          },
-        };
-      }
       if (method === "DeleteActorTemplate") {
+        if (templateDeleted) throw new SubstrateRPCError("NotFound", "absent");
         templateDeleted = true;
         return {};
       }
@@ -622,17 +477,31 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
     const rules = [{ tlsPassthrough: { hostnames: ["kabiro.test"], ports: { numbers: [443] } } }];
     await ensureActorEgressPolicy(call, { atespace, name: actorName }, rules);
     await ensureActorEgressPolicy(call, { atespace, name: actorName }, rules);
+    expect(calls).toEqual(["CreateActorEgressPolicy", "CreateActorEgressPolicy"]);
+    expect(
+      await deleteNativeResource(
+        call,
+        "template",
+        { atespace, name: templateName },
+        templateUID,
+        "1",
+      ),
+    ).toBe(true);
+    expect(
+      await deleteNativeResource(
+        call,
+        "template",
+        { atespace, name: templateName },
+        templateUID,
+        "1",
+      ),
+    ).toBe(true);
     expect(calls).toEqual([
-      "GetActorEgressPolicy",
       "CreateActorEgressPolicy",
-      "GetActorEgressPolicy",
+      "CreateActorEgressPolicy",
+      "DeleteActorTemplate",
+      "DeleteActorTemplate",
     ]);
-    expect(
-      await deleteNativeResource(call, "template", { atespace, name: templateName }, templateUID),
-    ).toBe(true);
-    expect(
-      await deleteNativeResource(call, "template", { atespace, name: templateName }, templateUID),
-    ).toBe(true);
   });
 
   test("project-scoped atespace and content-addressed tpl- templates ensure once and recover AlreadyExists", async () => {
@@ -640,64 +509,41 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
     const projAtespace = `proj-${projectID.replaceAll("-", "")}`;
     const tpl = renderTestTemplate(projAtespace, { projectId: projectID });
     expect(tpl.metadata.name).toMatch(/^tpl-[a-f0-9]{16}$/);
-    const names: Record<Kind, string> = {
-      atespace: projAtespace,
-      policy: "default",
-      template: tpl.metadata.name,
-    };
-    const store = new Map<string, Record<string, unknown>>();
     const creates: string[] = [];
     let simulateAlreadyExists = true;
 
     const call = async (method: string) => {
-      const kind = kindForMethod(method);
-      if (method.startsWith("Get")) {
-        const value = store.get(kind);
-        if (!value) throw new SubstrateRPCError("NotFound", "absent");
-        return structuredClone(value);
-      }
       creates.push(method);
-      const value = {
-        ...(kind === "template" ? tpl : {}),
-        ...(kind === "policy"
-          ? { bindings: [{ role: "editor", members: [EDITOR_PRINCIPAL] }] }
-          : {}),
+      if (simulateAlreadyExists && method === "CreateActorTemplate") {
+        simulateAlreadyExists = false;
+        throw new SubstrateRPCError("AlreadyExists", "created concurrently by peer");
+      }
+      return {
         metadata: {
-          name: names[kind],
+          name: projAtespace,
           uid: crypto.randomUUID(),
           version: "1",
           createTime: ATTEMPTED.toISOString(),
-          ...(kind === "template" ? { atespace: projAtespace } : {}),
         },
       };
-      if (simulateAlreadyExists && kind === "template") {
-        simulateAlreadyExists = false;
-        store.set(kind, value);
-        throw new SubstrateRPCError("AlreadyExists", "created concurrently by peer");
-      }
-      store.set(kind, value);
-      return structuredClone(value);
     };
 
     const runAttempt = () =>
-      provisionBoundNativeResources({
+      ensureSubstrateResources({
         atespace: projAtespace,
         editorPrincipal: EDITOR_PRINCIPAL,
         template: tpl,
         projectID,
         editor: call,
         owner: call,
-        ...makeFactsStore(emptyFacts()),
       });
 
-    const [first, second] = await Promise.all([runAttempt(), runAttempt()]);
+    await Promise.all([runAttempt(), runAttempt()]);
     expect(creates).toEqual([
       "CreateAtespace",
       "CreateAtespaceAccessPolicy",
       "CreateActorTemplate",
     ]);
-    expect(first.atespace?.metadata.uid).toBe(second.atespace?.metadata.uid);
-    expect(first.template?.metadata.uid).toBe(second.template?.metadata.uid);
   });
 
   const cand = (

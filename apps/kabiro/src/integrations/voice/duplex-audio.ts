@@ -1,9 +1,3 @@
-/**
- * Browser-independent, W3C Web Audio full-duplex audio engine:
- * - Single AudioContext created & unlocked synchronously in the user gesture
- * - Off-main-thread shared AudioWorklet capture via attachPcmWorkletCapture
- * - Per-turn isolated GainNode playback with 80ms initial pre-buffer + contiguous scheduling
- */
 import {
   attachPcmWorkletCapture,
   type PcmStreamCaptureHandle,
@@ -28,23 +22,11 @@ export type DuplexAudioEngine = {
   destroy: () => void;
 };
 
-type AudioContextCtor = typeof AudioContext;
-
-function getAudioContextCtor(): AudioContextCtor | null {
-  if (typeof window === "undefined") return null;
-  const win = window as unknown as {
-    AudioContext?: AudioContextCtor;
-    webkitAudioContext?: AudioContextCtor;
-  };
-  return win.AudioContext ?? win.webkitAudioContext ?? null;
-}
-
 export function int16ToBase64(pcm: Int16Array): string {
   const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
   const chunks: string[] = [];
-  for (let i = 0; i < bytes.length; i += 0x2000) {
+  for (let i = 0; i < bytes.length; i += 0x2000)
     chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x2000)));
-  }
   return btoa(chunks.join(""));
 }
 
@@ -54,9 +36,7 @@ export function pcm24kBase64ToFloat32(base64: string): Float32Array {
   for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
   const view = new DataView(bytes.buffer);
   const samples = new Float32Array(Math.floor(bytes.length / 2));
-  for (let i = 0; i < samples.length; i += 1) {
-    samples[i] = view.getInt16(i * 2, true) / 0x8000;
-  }
+  for (let i = 0; i < samples.length; i += 1) samples[i] = view.getInt16(i * 2, true) / 0x8000;
   return samples;
 }
 
@@ -68,53 +48,30 @@ type TurnPlayback = {
 };
 
 export function createDuplexAudioEngine(callbacks: DuplexAudioCallbacks): DuplexAudioEngine {
-  const AudioCtx = getAudioContextCtor();
+  const win =
+    typeof window !== "undefined"
+      ? (window as unknown as {
+          AudioContext?: typeof AudioContext;
+          webkitAudioContext?: typeof AudioContext;
+        })
+      : undefined;
+  const AudioCtx = win?.AudioContext ?? win?.webkitAudioContext;
   const ctx = AudioCtx ? new AudioCtx({ latencyHint: "interactive" }) : undefined;
 
   let destroyed = false;
   let micStream: MediaStream | undefined;
-  let workletHandle: PcmStreamCaptureHandle | undefined;
-
+  let worklet: PcmStreamCaptureHandle | undefined;
   let analyser: AnalyserNode | undefined;
   let analyserData: Uint8Array<ArrayBuffer> | undefined;
   let currentTurn: TurnPlayback | undefined;
   let nextPlayAt = 0;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
 
-  if (ctx) {
-    analyser = ctx.createAnalyser();
-    analyser.fftSize = 256;
-    analyserData = new Uint8Array(new ArrayBuffer(analyser.fftSize));
-    analyser.connect(ctx.destination);
-
-    if (ctx.state !== "running") void ctx.resume().catch(() => {});
-
-    ctx.onstatechange = () => {
-      if (destroyed) return;
-      if (ctx.state === "running") {
-        callbacks.onAudioBlocked?.(false);
-      } else if (ctx.state === "suspended" || (ctx.state as string) === "interrupted") {
-        void resume();
-      }
-    };
-  }
-
-  function ensureTurn(): TurnPlayback | undefined {
-    if (!ctx || !analyser || destroyed) return undefined;
-    if (!currentTurn || currentTurn.interrupted) {
-      const gain = ctx.createGain();
-      gain.gain.value = 1;
-      gain.connect(analyser);
-      currentTurn = { gain, sources: new Set(), started: false, interrupted: false };
-    }
-    return currentTurn;
-  }
-
-  function clearIdleTimer() {
+  const clearIdle = () => {
     if (!idleTimer) return;
     clearTimeout(idleTimer);
     idleTimer = undefined;
-  }
+  };
 
   async function resume(): Promise<boolean> {
     if (!ctx || destroyed) return false;
@@ -129,6 +86,30 @@ export function createDuplexAudioEngine(callbacks: DuplexAudioCallbacks): Duplex
     }
   }
 
+  if (ctx) {
+    analyser = ctx.createAnalyser();
+    analyser.fftSize = 256;
+    analyserData = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+    analyser.connect(ctx.destination);
+    if (ctx.state !== "running") void ctx.resume().catch(() => {});
+    ctx.onstatechange = () => {
+      if (destroyed) return;
+      if (ctx.state === "running") callbacks.onAudioBlocked?.(false);
+      else if (ctx.state === "suspended" || (ctx.state as string) === "interrupted") void resume();
+    };
+  }
+
+  function ensureTurn(): TurnPlayback | undefined {
+    if (!ctx || !analyser || destroyed) return undefined;
+    if (!currentTurn || currentTurn.interrupted) {
+      const gain = ctx.createGain();
+      gain.gain.value = 1;
+      gain.connect(analyser);
+      currentTurn = { gain, sources: new Set(), started: false, interrupted: false };
+    }
+    return currentTurn;
+  }
+
   async function attachMicrophone(stream: MediaStream): Promise<void> {
     if (destroyed || !ctx) {
       for (const tr of stream.getTracks()) tr.stop();
@@ -140,10 +121,8 @@ export function createDuplexAudioEngine(callbacks: DuplexAudioCallbacks): Duplex
         if (!destroyed) callbacks.onTrackEnded?.();
       };
     }
-
     await resume();
     if (destroyed) return;
-
     const handle = await attachPcmWorkletCapture(ctx, stream, {
       targetRate: 16_000,
       chunkMs: 32,
@@ -152,20 +131,16 @@ export function createDuplexAudioEngine(callbacks: DuplexAudioCallbacks): Duplex
       rmsFloor: 0,
       connectSilentOutput: false,
       onChunk: (pcm, levels) => {
-        if (!destroyed) {
+        if (!destroyed)
           callbacks.onMicPcmBase64(int16ToBase64(new Int16Array(pcm)), levels[0] ?? 0);
-        }
       },
     });
-    if (destroyed) {
-      handle.stop();
-      return;
-    }
-    workletHandle = handle;
+    if (destroyed) handle.stop();
+    else worklet = handle;
   }
 
   function interrupt(): void {
-    clearIdleTimer();
+    clearIdle();
     if (!ctx) return;
     const oldTurn = currentTurn;
     currentTurn = undefined;
@@ -193,18 +168,15 @@ export function createDuplexAudioEngine(callbacks: DuplexAudioCallbacks): Duplex
   function enqueuePcm24k(base64: string): void {
     if (!ctx || destroyed) return;
     if (ctx.state !== "running") void resume();
-    clearIdleTimer();
-
+    clearIdle();
     const samples = pcm24kBase64ToFloat32(base64);
     const turn = samples.length ? ensureTurn() : undefined;
     if (!turn) return;
-
     const buffer = ctx.createBuffer(1, samples.length, 24_000);
     buffer.getChannelData(0).set(samples);
     const src = ctx.createBufferSource();
     src.buffer = buffer;
     src.connect(turn.gain);
-
     const now = ctx.currentTime;
     if (!turn.started) {
       turn.started = true;
@@ -215,16 +187,14 @@ export function createDuplexAudioEngine(callbacks: DuplexAudioCallbacks): Duplex
     src.start(nextPlayAt);
     nextPlayAt += buffer.duration;
     turn.sources.add(src);
-
     src.onended = () => {
       turn.sources.delete(src);
       src.disconnect();
       if (!destroyed && currentTurn === turn && turn.sources.size === 0) {
-        clearIdleTimer();
+        clearIdle();
         idleTimer = setTimeout(() => {
-          if (!destroyed && currentTurn === turn && turn.sources.size === 0) {
+          if (!destroyed && currentTurn === turn && turn.sources.size === 0)
             callbacks.onPlaybackIdle();
-          }
         }, 220);
       }
     };
@@ -268,13 +238,11 @@ export function createDuplexAudioEngine(callbacks: DuplexAudioCallbacks): Duplex
   function destroy(): void {
     if (destroyed) return;
     destroyed = true;
-    clearIdleTimer();
+    clearIdle();
     interrupt();
-    workletHandle?.stop();
-    workletHandle = undefined;
-    tryIgnore(() => {
-      analyser?.disconnect();
-    });
+    worklet?.stop();
+    worklet = undefined;
+    tryIgnore(() => analyser?.disconnect());
     for (const tr of micStream?.getTracks() ?? []) tr.stop();
     if (ctx) {
       ctx.onstatechange = null;

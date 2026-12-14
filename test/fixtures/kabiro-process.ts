@@ -15,7 +15,7 @@ import {
   kubernetesCommand,
   kubernetesConnectionEnvironment,
 } from "../../scripts/kubernetes/config";
-import { spawnText } from "./integration-helpers";
+import { signInCookie, spawnText, withEnvSync } from "./integration-helpers";
 import {
   nativeLiveArtifacts,
   nativeLiveConfiguration,
@@ -141,11 +141,7 @@ export async function kabiroProcess(
   async function dispose() {
     await shutdown();
     if (commissionedNative && ownedDatabaseURL && migrated) {
-      const previousURL = process.env["DATABASE_URL"];
-      process.env["DATABASE_URL"] = ownedDatabaseURL;
-      const database = createDatabase(1);
-      if (previousURL === undefined) delete process.env["DATABASE_URL"];
-      else process.env["DATABASE_URL"] = previousURL;
+      const database = withEnvSync({ DATABASE_URL: ownedDatabaseURL }, () => createDatabase(1));
       try {
         await requireResetResourcesAbsent(
           await readResetResources(database),
@@ -352,16 +348,7 @@ export async function kabiroProcess(
       async pause() {
         await shutdown();
       },
-      connect(max = 10) {
-        const previousURL = process.env["DATABASE_URL"];
-        try {
-          process.env["DATABASE_URL"] = databaseURL;
-          return createDatabase(max);
-        } finally {
-          if (previousURL === undefined) delete process.env["DATABASE_URL"];
-          else process.env["DATABASE_URL"] = previousURL;
-        }
-      },
+      connect: (max = 10) => withEnvSync({ DATABASE_URL: databaseURL }, () => createDatabase(max)),
       async start(entrypoint = "apps/kabiro/src/server.ts", args: string[] = []) {
         const child = Bun.spawn(kabiroProcessCommand(entrypoint, args), {
           env: environment,
@@ -387,21 +374,8 @@ export async function kabiroProcess(
         );
         return child;
       },
-      async signIn() {
-        const response = await fetch(`${base}/api/auth/sign-in/email`, {
-          method: "POST",
-          headers: { "content-type": "application/json", origin: base },
-          body: JSON.stringify({
-            email: environment.KABIRO_ADMIN_EMAIL,
-            password: environment.KABIRO_ADMIN_PASSWORD,
-          }),
-        });
-        if (!response.ok) throw new Error(`Owned sign-in failed: ${response.status}`);
-        return response.headers
-          .getSetCookie()
-          .map((value) => value.split(";")[0])
-          .join("; ");
-      },
+      signIn: () =>
+        signInCookie(base, environment.KABIRO_ADMIN_EMAIL, environment.KABIRO_ADMIN_PASSWORD),
       async kill(child: ReturnType<typeof Bun.spawn>) {
         if (!processes.includes(child)) throw new Error("Kabiro process is not owned");
         child.kill("SIGKILL");

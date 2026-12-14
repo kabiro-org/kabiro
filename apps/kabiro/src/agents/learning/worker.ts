@@ -14,6 +14,7 @@ import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platfor
 import { assertSpendingBudgetIn, createUsageJournal } from "../../platform/usage/api";
 import { recordedMastraUsage } from "../../platform/usage/record-mastra";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 import {
   createDefaultModelConnections,
   type createModelConnections,
@@ -27,6 +28,7 @@ import { collectLearningCases, type LearningSourceCursor } from "./sources";
 import {
   eligiblePendingCasePredicate,
   hasRunningReview,
+  type LearningScope,
   learningAuthorityIn,
   learningEnabledIn,
   learningRejectionReason,
@@ -39,15 +41,22 @@ import {
 
 type Database = ReturnType<typeof createDatabase>;
 type WorkerDrizzle = ReturnType<typeof drizzleTransaction>;
-type Group = { projectId: string; ownerId: string | null; developerOnly: boolean };
 type PreparedInput = { digest: string; stored: unknown };
 type ReadyBatch = { cases: LearningCase[]; manager: boolean; candidates: string[] };
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
+const decodeMissingCases = async (
+  rows: readonly { id: string; snapshot: unknown }[],
+  decodedById: Map<string, LearningCase>,
+) =>
+  Promise.all(
+    rows.map(async (row) => decodedById.set(row.id, await readLearningCaseSnapshot(row.snapshot))),
+  );
+
 async function selectPendingCaseBatch(
   db: WorkerDrizzle,
-  scope: Group,
+  scope: LearningScope,
   decodedById: Map<string, LearningCase>,
   request: ReviewRequest | undefined,
   lock: boolean,
@@ -60,14 +69,10 @@ async function selectPendingCaseBatch(
     .limit(request?.cases ?? learningBatchSize);
   const rows = lock ? await query.for("update") : await query;
   if (!rows.length) return { status: "empty" as const };
-  const missing = rows.filter((row) => !decodedById.has(row.id));
+  const missing = rows.filter((r) => !decodedById.has(r.id));
   if (missing.length) {
     if (lock) return { status: "needs-decode" as const, missing };
-    await Promise.all(
-      missing.map(async (row) =>
-        decodedById.set(row.id, await readLearningCaseSnapshot(row.snapshot)),
-      ),
-    );
+    await decodeMissingCases(missing, decodedById);
   }
   const cases = rows.flatMap((row) => {
     const item = decodedById.get(row.id);
@@ -86,7 +91,7 @@ async function selectPendingCaseBatch(
 
 async function findAuthorizedActor(
   sql: Database["client"] | DatabaseTransaction,
-  scope: Group,
+  scope: LearningScope,
   candidates: readonly string[],
   managerOnly: boolean,
   lock: boolean,
@@ -98,9 +103,8 @@ async function findAuthorizedActor(
         await learningAuthorityIn(sql as DatabaseTransaction, candidate, { ...scope, managerOnly });
       } else {
         await projectAuthorityIn(sql, candidate, scope.projectId, managerOnly, false);
-        if (scope.developerOnly) {
+        if (scope.developerOnly)
           await projectDevelopmentAuthorityIn(sql, candidate, scope.projectId, false);
-        }
       }
       return candidate;
     } catch (cause) {
@@ -113,7 +117,7 @@ async function findAuthorizedActor(
 async function admitInTransaction(
   database: Database,
   sql: DatabaseTransaction,
-  scope: Group,
+  scope: LearningScope,
   preview: ReadyBatch,
   models: ReturnType<typeof createModelSettingsController>,
   connections: ReturnType<typeof createModelConnections>,
@@ -153,9 +157,8 @@ async function admitInTransaction(
   if (locked.status === "needs-decode") return { retry: { decode: locked.missing } } as const;
 
   const digest = hash(locked.cases);
-  if ((locked.manager && !preview.manager) || preparedInput.digest !== digest) {
+  if ((locked.manager && !preview.manager) || preparedInput.digest !== digest)
     return { retry: { preview: locked, digest } } as const;
-  }
 
   const id = crypto.randomUUID();
   const token = crypto.randomUUID();
@@ -198,22 +201,6 @@ async function admitInTransaction(
   };
 }
 
-async function expireRunningReviews(database: Database): Promise<boolean> {
-  const expired = await database.db
-    .update(learningReview)
-    .set({
-      state: "uncertain",
-      completedAt: typedSQL`now()`,
-      reason: "Review ownership expired. The paid call will not be repeated automatically.",
-    })
-    .where(
-      and(eq(learningReview.state, "running"), lt(learningReview.ownerExpiresAt, typedSQL`now()`)),
-    )
-    .returning({ id: learningReview.id });
-  for (const row of expired) await createUsageJournal(database).abandon(`learning:${row.id}`);
-  return expired.length > 0;
-}
-
 export function createLearningWorker(
   database: Database,
   input: { signingKey: string; review?: typeof reviewWork },
@@ -226,7 +213,7 @@ export function createLearningWorker(
   let groupCursor = "";
   let sourceCursor: LearningSourceCursor | null = null;
 
-  async function admit(scope: Group, request?: ReviewRequest) {
+  async function admit(scope: LearningScope, request?: ReviewRequest) {
     return serializeLearningGroup(scope, async () => {
       const decodedById = new Map<string, LearningCase>();
       const initial = await selectPendingCaseBatch(database.db, scope, decodedById, request, false);
@@ -265,20 +252,15 @@ export function createLearningWorker(
         );
         if (!outcome || !("retry" in outcome)) return outcome;
         if ("decode" in outcome.retry) {
-          await Promise.all(
-            outcome.retry.decode.map(async (row) =>
-              decodedById.set(row.id, await readLearningCaseSnapshot(row.snapshot)),
-            ),
-          );
+          await decodeMissingCases(outcome.retry.decode, decodedById);
           continue;
         }
         preview = outcome.retry.preview;
-        if (prepared.digest !== outcome.retry.digest) {
+        if (prepared.digest !== outcome.retry.digest)
           prepared = {
             digest: outcome.retry.digest,
             stored: await storeLearningReviewInput(preview.cases),
           };
-        }
       }
       return null;
     });
@@ -366,19 +348,18 @@ export function createLearningWorker(
       });
     } catch (cause) {
       const rejected = cause instanceof LearningResultRejected;
-      const state = knownModelRejection(cause) || rejected ? "failed" : "uncertain";
       await database.db
         .update(learningReview)
         .set({
-          state,
+          state: "failed",
           reason: rejected
             ? learningRejectionReason(
                 cause,
                 "The model's review did not match the evidence it was given, so it was discarded. It will not be repeated automatically.",
               )
-            : state === "failed"
+            : knownModelRejection(cause)
               ? "The model rejected this review."
-              : "Review outcome is unconfirmed. It will not be repeated automatically.",
+              : "The review did not complete. It will not be repeated automatically.",
           completedAt: typedSQL`now()`,
         })
         .where(
@@ -395,7 +376,7 @@ export function createLearningWorker(
     }
   }
 
-  async function tryRunGroup(scope: Group, request?: ReviewRequest): Promise<boolean> {
+  async function tryRunGroup(scope: LearningScope, request?: ReviewRequest): Promise<boolean> {
     try {
       const admitted = await admit(scope, request);
       if (!admitted) return false;
@@ -407,7 +388,11 @@ export function createLearningWorker(
     }
   }
 
-  async function runPendingGroups(): Promise<boolean> {
+  const MAX_SWEEP_GROUPS = 8;
+  const SWEEP_CONCURRENCY = 4;
+
+  async function runPendingGroups(maxGroups: number): Promise<number> {
+    if (maxGroups <= 0 || closed) return 0;
     const groupKey = typedSQL<string>`${caseTable.projectId}::text||':'||coalesce(${caseTable.ownerId}::text,'project')||':'||${caseTable.developerOnly}::text`;
     const load = (cursor: string) =>
       database.db
@@ -427,26 +412,59 @@ export function createLearningWorker(
       groupCursor = "";
       groups = await load("");
     }
-    for (const group of groups) {
-      if (closed) break;
-      groupCursor = group.key;
-      if (await tryRunGroup(group)) return true;
-    }
-    return false;
+    let completed = 0;
+    await runBounded(
+      groups,
+      Math.min(SWEEP_CONCURRENCY, maxGroups),
+      async (group) => {
+        if (closed || completed >= maxGroups) return;
+        groupCursor = group.key;
+        if (await tryRunGroup(group)) completed++;
+      },
+      { shouldStop: () => closed || completed >= maxGroups },
+    );
+    return completed;
   }
 
   async function sweep(): Promise<boolean> {
     if (closed || sweeping) return false;
     sweeping = true;
     try {
-      let didWork = await expireRunningReviews(database);
+      const expired = await database.db
+        .update(learningReview)
+        .set({
+          state: "failed",
+          completedAt: typedSQL`now()`,
+          reason: "Review timed out before completing. It will not be repeated automatically.",
+        })
+        .where(
+          and(
+            eq(learningReview.state, "running"),
+            lt(learningReview.ownerExpiresAt, typedSQL`now()`),
+          ),
+        )
+        .returning({ id: learningReview.id });
+      for (const row of expired) await createUsageJournal(database).abandon(`learning:${row.id}`);
+      let didWork = expired.length > 0;
       sourceCursor = await collectLearningCases(database, sourceCursor);
       if (sourceCursor !== null) didWork = true;
-      for (const req of await pendingReviewRequests(database.client)) {
-        if (closed) return didWork;
-        if (await tryRunGroup(req, req)) return true;
+      let remaining = MAX_SWEEP_GROUPS;
+      const requests = await pendingReviewRequests(database.client);
+      if (requests.length > 0 && !closed) {
+        await runBounded(
+          requests,
+          Math.min(SWEEP_CONCURRENCY, remaining),
+          async (req) => {
+            if (closed || remaining <= 0) return;
+            if (await tryRunGroup(req, req)) {
+              didWork = true;
+              remaining--;
+            }
+          },
+          { shouldStop: () => closed || remaining <= 0 },
+        );
       }
-      if (await runPendingGroups()) didWork = true;
+      if (!closed && remaining > 0 && (await runPendingGroups(remaining)) > 0) didWork = true;
       return didWork;
     } finally {
       sweeping = false;

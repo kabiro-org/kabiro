@@ -16,8 +16,15 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
+const (
+	processOutputFlushInterval = 30 * time.Millisecond
+	processOutputFlushBytes    = 16 << 10
+	processOutputMaxChunk      = 24 << 10
+)
+
 type managedProcess struct {
 	opMu            sync.Mutex
+	emitMu          sync.Mutex
 	spec            protocol.Process
 	command         *exec.Cmd
 	state           string
@@ -28,6 +35,9 @@ type managedProcess struct {
 	generation      uint64
 	restarts        int
 	startError      string
+	pendingOutput   []byte
+	pendingTimer    *time.Timer
+	pendingSeq      uint64
 }
 
 type Manager struct {
@@ -87,10 +97,7 @@ func (manager *Manager) State(name string) (state string, exitCode *int, done <-
 }
 
 func (writer managedProcessWriter) Write(data []byte) (int, error) {
-	for start := 0; start < len(data); start += 24 << 10 {
-		end := min(start+(24<<10), len(data))
-		writer.manager.WriteOutput(writer.name, data[start:end])
-	}
+	writer.manager.bufferOutput(writer.name, data)
 	return len(data), nil
 }
 
@@ -287,6 +294,7 @@ func (manager *Manager) startProcess(name string, kind processStartKind, failedG
 func (manager *Manager) wait(name string, generation uint64, command *exec.Cmd) {
 	err := command.Wait()
 	exitCode := command.ProcessState.ExitCode()
+	manager.flushOutput(name)
 	manager.mutex.Lock()
 	process := manager.processes[name]
 	if process == nil || process.generation != generation {
@@ -421,12 +429,31 @@ func (manager *Manager) Connect(conn *control.Connection) {
 	manager.mutex.Unlock()
 	for _, name := range names {
 		manager.emitState(name)
-		manager.mutex.Lock()
-		output := append([]byte(nil), manager.recent[name]...)
-		manager.mutex.Unlock()
-		if len(output) > 0 {
-			_ = conn.Write(protocol.Message{Type: "process-output", Process: name, Data: base64.StdEncoding.EncodeToString(output)})
-		}
+		manager.connectOutput(name, conn)
+	}
+}
+
+func (manager *Manager) connectOutput(name string, conn *control.Connection) {
+	manager.mutex.Lock()
+	process := manager.processes[name]
+	manager.mutex.Unlock()
+	if process != nil {
+		process.emitMu.Lock()
+		defer process.emitMu.Unlock()
+	}
+	manager.mutex.Lock()
+	var pending []byte
+	if process != nil {
+		pending = process.drainPendingLocked()
+	}
+	output := append([]byte(nil), manager.recent[name]...)
+	onMessage := manager.onMessage
+	manager.mutex.Unlock()
+	if len(pending) > 0 && onMessage != nil {
+		emitProcessOutput(name, pending, nil, onMessage)
+	}
+	if len(output) > 0 {
+		_ = conn.Write(protocol.Message{Type: "process-output", Process: name, Data: base64.StdEncoding.EncodeToString(output)})
 	}
 }
 
@@ -434,6 +461,7 @@ func (manager *Manager) emitState(name string) {
 	manager.mutex.Lock()
 	process := manager.processes[name]
 	conn := manager.control
+	onMessage := manager.onMessage
 	if process == nil {
 		manager.mutex.Unlock()
 		return
@@ -447,25 +475,8 @@ func (manager *Manager) emitState(name string) {
 		message.ExitCode = &code
 	}
 	manager.mutex.Unlock()
-	if manager.onMessage != nil {
-		manager.onMessage(message)
-	}
-	if conn != nil {
-		_ = conn.Write(message)
-	}
-}
-
-func (manager *Manager) WriteOutput(name string, data []byte) {
-	manager.mutex.Lock()
-	manager.recent[name] = append(manager.recent[name], data...)
-	if len(manager.recent[name]) > 32<<10 {
-		manager.recent[name] = append([]byte(nil), manager.recent[name][len(manager.recent[name])-(32<<10):]...)
-	}
-	conn := manager.control
-	manager.mutex.Unlock()
-	message := protocol.Message{Type: "process-output", Process: name, Data: base64.StdEncoding.EncodeToString(data)}
-	if manager.onMessage != nil {
-		manager.onMessage(message)
+	if onMessage != nil {
+		onMessage(message)
 	}
 	if conn != nil {
 		_ = conn.Write(message)

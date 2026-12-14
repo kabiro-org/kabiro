@@ -165,6 +165,11 @@ func TestGatewayEndToEndPublicKeyAuthExecPTYForwardAndRevocation(t *testing.T) {
 	if seenHostFP != gw.HostKeyFingerprint() {
 		t.Fatalf("host key mismatch: got %s want %s", seenHostFP, gw.HostKeyFingerprint())
 	}
+	ok, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+	must(t, err)
+	if !ok {
+		t.Fatal("expected keepalive global request through gateway to succeed")
+	}
 
 	sess, err := client.NewSession()
 	must(t, err)

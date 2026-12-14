@@ -22,13 +22,7 @@ const ReleaseSettings = lazy(() =>
   import("../releases/settings").then((m) => ({ default: m.ReleaseSettings })),
 );
 
-const OPEN_INCIDENT_STATUSES = new Set([
-  "queued",
-  "diagnosing",
-  "prepared",
-  "blocked",
-  "uncertain",
-]);
+const OPEN_INCIDENT_STATUSES = new Set(["queued", "diagnosing", "prepared", "blocked"]);
 const ROW_HOVER_CLASS = "hover:bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)]";
 
 function groupObservedByEnvironment(snapshot: SystemTopologySnapshot | null) {

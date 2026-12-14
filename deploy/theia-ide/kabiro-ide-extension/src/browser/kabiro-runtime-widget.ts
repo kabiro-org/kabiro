@@ -1,17 +1,10 @@
+import { QuickInputService, type QuickPickItem } from "@theia/core/lib/browser";
 import { AbstractViewContribution } from "@theia/core/lib/browser/shell/view-contribution";
 import { ThemeService } from "@theia/core/lib/browser/theming";
 import { BaseWidget, type Message } from "@theia/core/lib/browser/widgets/widget";
 import { inject, injectable, optional } from "@theia/core/shared/inversify";
 import { FileNavigatorContribution } from "@theia/navigator/lib/browser/navigator-contribution";
-import {
-  codicon,
-  consoleRow,
-  el,
-  iconBtn,
-  menuItem,
-  mountFloatingMenu,
-  mountInlineRename,
-} from "./kabiro-dom";
+import { codicon, consoleRow, el, iconBtn, mountInlineRename } from "./kabiro-dom";
 import {
   buildServiceActions,
   computeLifecycleAction,
@@ -109,10 +102,12 @@ export class KabiroRuntimeWidget extends BaseWidget {
   #renderedService: string | undefined;
   #actionError: string | undefined;
   #runtime: KabiroRuntimeReference | undefined;
-  #contextMenu: HTMLElement | undefined;
   readonly #subs: Array<{ dispose(): void } | undefined>;
 
-  constructor(@optional() @inject(ThemeService) private readonly themes?: ThemeService) {
+  constructor(
+    @optional() @inject(ThemeService) private readonly themes?: ThemeService,
+    @optional() @inject(QuickInputService) private readonly quickInput?: QuickInputService,
+  ) {
     super();
     this.id = kabiroRuntimeWidgetID;
     this.title.label = "Terminal";
@@ -184,7 +179,6 @@ export class KabiroRuntimeWidget extends BaseWidget {
     this.#terminals = next
       ? (this.#catalogue.get(next.attemptID) ?? readStoredTerminals(next))
       : [];
-    // Default to primary service logs on startup so no idle PTY blocks automatic Pause.
     this.#selection = { kind: "service", name: "app" };
     this.#render();
     if (computeFocused) {
@@ -239,7 +233,6 @@ export class KabiroRuntimeWidget extends BaseWidget {
   }
   override dispose(): void {
     kabiroProcessHub.detach(this);
-    this.#closeContextMenu();
     for (const sub of this.#subs) sub?.dispose();
     document.removeEventListener("visibilitychange", this.#visibility);
     this.#disconnect();
@@ -266,7 +259,6 @@ export class KabiroRuntimeWidget extends BaseWidget {
     else this.#output.focus({ preventScroll: true });
   }
   protected override onBeforeHide(msg: Message): void {
-    this.#closeContextMenu();
     this.#disconnect();
     super.onBeforeHide(msg);
   }
@@ -478,7 +470,7 @@ export class KabiroRuntimeWidget extends BaseWidget {
                 );
               return consoleRow(active, btn, actions, (e) => {
                 e.preventDefault();
-                this.#openServiceMenu(e.clientX, e.clientY, p, rt, canWrite);
+                void this.#openServiceMenu(p, rt, canWrite);
               });
             }),
           ]
@@ -597,40 +589,25 @@ export class KabiroRuntimeWidget extends BaseWidget {
         : output || `${sel ? processLabel(sel) : "Workspace"} has no output yet.`;
     this.#output.scrollTop = switched || atBottom ? this.#output.scrollHeight : prev;
   }
-  #openServiceMenu(
-    x: number,
-    y: number,
-    p: RuntimeProcess,
-    rt: KabiroRuntimeReference,
-    canWrite: boolean,
-  ) {
-    this.#closeContextMenu();
-    const item = (label: string, icon: string, disabled: boolean, fn: () => void) =>
-      menuItem(label, icon, disabled, () => {
-        this.#closeContextMenu();
-        fn();
-      });
-    this.#contextMenu = mountFloatingMenu(
-      el(
-        "div",
-        { class: "kabiro-console-menu", role: "menu" },
-        ...(p.name !== "setup"
-          ? this.#serviceActions(p, rt, canWrite).map((a) =>
-              item(a.menu, a.icon, a.disabled, a.run),
-            )
-          : []),
-        item("Clear output", "clear-all", false, () => {
+  async #openServiceMenu(p: RuntimeProcess, rt: KabiroRuntimeReference, canWrite: boolean) {
+    if (!this.quickInput) return;
+    type Pick = QuickPickItem & { run: () => void };
+    const items: Pick[] = [
+      ...(p.name !== "setup"
+        ? this.#serviceActions(p, rt, canWrite)
+            .filter((a) => !a.disabled)
+            .map((a) => ({ label: `$(${a.icon}) ${a.menu}`, run: a.run }))
+        : []),
+      {
+        label: "$(clear-all) Clear output",
+        run: () => {
           this.#clearedOutput.set(p.name, p.output);
           this.#render();
-        }),
-      ),
-      { x, y },
-      () => this.#closeContextMenu(),
-    );
-  }
-  #closeContextMenu() {
-    this.#contextMenu?.remove();
-    this.#contextMenu = undefined;
+        },
+      },
+    ];
+    const picked = await this.quickInput.showQuickPick(items, { placeholder: processLabel(p) });
+    picked?.run();
   }
   async #closeTerminal(id: string) {
     const view = this.#views.get(id);

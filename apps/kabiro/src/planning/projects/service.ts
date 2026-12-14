@@ -2,7 +2,6 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { type createDatabase, isUniqueViolation } from "#db/client";
 import { project } from "#db/schema";
 import { createRegisterProjectInput, type RegisterProjectInput } from "#domain/project";
-import { enqueueAccessRevocationIn } from "../../platform/access/api";
 import { requireActiveAccountIn, requireSystemManagerIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
@@ -46,8 +45,8 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
         await dependencies.onRegistered(project.id, project.userID, true);
     },
     async list(userID: string) {
-      await dependencies.database.client.begin((sql) => requireActiveAccountIn(sql, userID));
       const { db } = dependencies.database;
+      await requireActiveAccountIn(db, userID);
       const rows = await db
         .select(projectFields)
         .from(project)
@@ -57,52 +56,44 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
     },
     async register(userID: string, value: RegisterProjectInput) {
       try {
-        const id = crypto.randomUUID();
-        const admission = await dependencies.database.client.begin(async (client) => {
-          await requireSystemManagerIn(client, userID);
-          const input = registerProjectInput.parse(value);
-          let repository: ReturnType<typeof kabiroForgeSource>;
-          try {
-            repository = kabiroForgeSource(
-              input.repositoryUrl,
-              dependencies.localRepositoryOrigin,
-              dependencies.forgeOwner,
-              dependencies.publicRepositoryOrigin,
-            );
-          } catch {
-            throw new CommandError(
-              "invalid",
-              "Project source must belong to the configured Kabiro Forgejo.",
-            );
-          }
-          if (repository.name !== input.slug)
-            throw new CommandError("invalid", "Project repository name must match its slug.");
-          return { input, repository };
-        });
-        // Forge reads must not hold database transactions or row locks.
-        // Recheck authority before interpreting the result or writing.
+        await requireSystemManagerIn(dependencies.database.db, userID);
+        const input = registerProjectInput.parse(value);
+        let repository: ReturnType<typeof kabiroForgeSource>;
+        try {
+          repository = kabiroForgeSource(
+            input.repositoryUrl,
+            dependencies.localRepositoryOrigin,
+            dependencies.forgeOwner,
+            dependencies.publicRepositoryOrigin,
+          );
+        } catch {
+          throw new CommandError(
+            "invalid",
+            "Project source must belong to the configured Kabiro Forgejo.",
+          );
+        }
+        if (repository.name !== input.slug)
+          throw new CommandError("invalid", "Project repository name must match its slug.");
         let defaultBranch: string | undefined;
         try {
-          defaultBranch = await dependencies.readDefaultBranch(admission.repository);
+          defaultBranch = await dependencies.readDefaultBranch(repository);
         } catch {
           // An unconfirmed remote read never admits Project or background work.
         }
-        const { rows, skippedAdmins } = await dependencies.database.client.begin(async (client) => {
-          // Acquire FOR NO KEY UPDATE upfront so enqueueProjectAccessIn never upgrades FOR SHARE -> FOR NO KEY UPDATE.
-          await client`SELECT user_id FROM kabiro.account_access WHERE user_id = ${userID}::uuid FOR NO KEY UPDATE`;
-          if (!defaultBranch)
-            throw new CommandError(
-              "unavailable",
-              "Kabiro could not confirm the repository default branch. Check Forgejo access and try again.",
-            );
-          const { input } = admission;
-          if (defaultBranch !== input.defaultBranch)
-            throw new CommandError(
-              "invalid",
-              "Project branch must match the repository default branch.",
-            );
+        if (!defaultBranch)
+          throw new CommandError(
+            "unavailable",
+            "Kabiro could not confirm the repository default branch. Check Forgejo access and try again.",
+          );
+        if (defaultBranch !== input.defaultBranch)
+          throw new CommandError(
+            "invalid",
+            "Project branch must match the repository default branch.",
+          );
+        const id = crypto.randomUUID();
+        const rows = await dependencies.database.client.begin(async (client) => {
           const now = new Date().toISOString();
-          const { created, skippedAdmins: deferredAdmins } = await commitRegisteredProjectIn(
+          const { created } = await commitRegisteredProjectIn(
             client,
             {
               id,
@@ -132,15 +123,10 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
               },
             },
           );
-          return { rows: created, skippedAdmins: deferredAdmins };
+          return created;
         });
         const registered = rows[0];
         if (!registered) throw new Error("Project insert returned no row");
-        if (skippedAdmins.length > 0) {
-          void dependencies.database.client
-            .begin((sql) => enqueueAccessRevocationIn(sql, skippedAdmins, registered.id))
-            .catch(reportFailure("Project access reconciliation remains pending"));
-        }
         void dependencies
           .onRegistered(registered.id, userID, false)
           .catch(reportFailure("Registered Project preparation needs attention"));

@@ -1,6 +1,5 @@
 import type {
   epic,
-  KnowledgeRevisionRecord,
   knowledgePage,
   project,
   projectMembership,
@@ -19,7 +18,6 @@ import type {
   PlanningDependency,
   PlanningEpic,
   PlanningKnowledgePageOutline,
-  PlanningKnowledgeRevision,
   PlanningMembership,
   PlanningProject,
   PlanningTicket,
@@ -134,18 +132,3 @@ export const mapDependency = (
 export const mapKnowledgeOutline = (
   row: Pick<typeof knowledgePage.$inferSelect, keyof typeof knowledgeOutlineFields>,
 ): PlanningKnowledgePageOutline => mapTimestamps(row);
-
-export const mapKnowledgeRevision = (
-  pageId: string,
-  row: KnowledgeRevisionRecord,
-): PlanningKnowledgeRevision => {
-  const parsed = Date.parse(row.createdAt);
-  return {
-    id: row.id,
-    pageId,
-    ordinal: row.ordinal,
-    title: row.title,
-    body: row.body,
-    createdAt: Number.isNaN(parsed) ? 0 : parsed,
-  };
-};

@@ -1,5 +1,5 @@
 import { lookup } from "node:dns/promises";
-import { request as httpsRequest } from "node:https";
+import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import {
   Client,
@@ -9,12 +9,16 @@ import {
   resourceUrlFromServerUrl,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
+import { and, isNotNull } from "drizzle-orm";
+import { libraryItemWhere } from "#db/library-item";
+import { libraryItem } from "#db/schema";
 import { type MCPTool, mcpEndpoint, mcpTool, publicMCPAddress } from "#domain/skills-and-mcp";
 import { readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
-import { mcpDigest } from "./controller-library";
+import { mcpDigest, parseCurrentMCPRevision } from "./controller-library";
 import {
   assertConnectionActive,
+  type Material,
   type MCPConnectionContext,
   markConnectionReconnect,
   type OAuthFlowState,
@@ -24,46 +28,89 @@ import {
 
 export { publicMCPAddress };
 
+const DNS_CACHE_TTL_MS = 30_000;
+const MAX_DNS_CACHE_ENTRIES = 256;
+
+type PinnedAddress = { address: string; family: number };
+const dnsCache = new Map<string, { pinned: PinnedAddress; expiresAt: number }>();
+const mcpHttpsAgent = new HttpsAgent({
+  keepAlive: true,
+  maxSockets: 64,
+  keepAliveMsecs: 30_000,
+});
+
+async function resolvePinnedPublicAddress(hostname: string): Promise<PinnedAddress> {
+  const ipFamily = isIP(hostname);
+  if (ipFamily) {
+    if (!publicMCPAddress(hostname))
+      throw new Error("MCP endpoints cannot access private, local or reserved networks");
+    return { address: hostname, family: ipFamily };
+  }
+  const now = Date.now();
+  const cached = dnsCache.get(hostname);
+  if (cached && cached.expiresAt > now) {
+    dnsCache.delete(hostname);
+    dnsCache.set(hostname, cached);
+    return cached.pinned;
+  }
+  const addresses = await lookup(hostname, { all: true, verbatim: true });
+  if (!addresses.length || addresses.some((a) => !publicMCPAddress(a.address)))
+    throw new Error("MCP endpoints cannot access private, local or reserved networks");
+  const pinned = addresses.find((a) => a.family === 4) ?? addresses[0];
+  if (!pinned) throw new Error("MCP endpoint has no public address");
+  if (dnsCache.size >= MAX_DNS_CACHE_ENTRIES) {
+    for (const [key, entry] of dnsCache) if (entry.expiresAt <= now) dnsCache.delete(key);
+    while (dnsCache.size >= MAX_DNS_CACHE_ENTRIES) {
+      const oldest = dnsCache.keys().next().value;
+      if (oldest === undefined) break;
+      dnsCache.delete(oldest);
+    }
+  }
+  dnsCache.set(hostname, { pinned, expiresAt: now + DNS_CACHE_TTL_MS });
+  return pinned;
+}
+
 export const secureMCPFetch: FetchLike = async (input, init) => {
   const request = new Request(input instanceof URL ? input.href : input, init);
   const url = new URL(mcpEndpoint.parse(request.url));
   if (url.port && url.port !== "443") throw new Error("MCP endpoints must use HTTPS port 443");
   const hostname = url.hostname.replace(/^\[|\]$/g, "");
-  const addresses = isIP(hostname)
-    ? [{ address: hostname, family: isIP(hostname) }]
-    : await lookup(hostname, { all: true, verbatim: true });
-  if (!addresses.length || addresses.some((address) => !publicMCPAddress(address.address)))
-    throw new Error("MCP endpoints cannot access private, local or reserved networks");
-  const pinned = addresses.find((address) => address.family === 4) ?? addresses[0];
-  if (!pinned) throw new Error("MCP endpoint has no public address");
+  const pinned = await resolvePinnedPublicAddress(hostname);
   let body: Buffer | undefined;
   if (request.body) {
     const bounded = await readBoundedRequestBody(request, { maxBytes: 262_144, timeoutMs: 30_000 });
     if (!bounded.ok) {
       if (bounded.reason === "too-large") throw new Error("MCP request is too large");
       if (bounded.reason === "timeout") throw new Error("MCP request body timed out");
-    } else {
-      body = Buffer.from(bounded.bytes);
-    }
+    } else body = Buffer.from(bounded.bytes);
   }
   return new Promise<Response>((resolve, reject) => {
-    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]);
     const outgoing = httpsRequest(
       url,
       {
         method: request.method,
         headers: Object.fromEntries(request.headers),
-        agent: false,
+        agent: mcpHttpsAgent,
         family: pinned.family,
-        signal,
-        lookup: (_host, _options, callback) => callback(null, pinned.address, pinned.family),
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]),
+        lookup: (_host, options, cb) => {
+          if (typeof options === "object" && options !== null && options.all) {
+            (
+              cb as (
+                err: NodeJS.ErrnoException | null,
+                addresses: Array<{ address: string; family: number }>,
+              ) => void
+            )(null, [{ address: pinned.address, family: pinned.family }]);
+            return;
+          }
+          cb(null, pinned.address, pinned.family);
+        },
       },
       (incoming) => {
         const status = incoming.statusCode ?? 502;
         if (status >= 300 && status < 400) {
           incoming.destroy();
-          reject(new Error("MCP redirects are not allowed"));
-          return;
+          return reject(new Error("MCP redirects are not allowed"));
         }
         const headers = new Headers();
         for (const [name, value] of Object.entries(incoming.headers))
@@ -74,18 +121,14 @@ export const secureMCPFetch: FetchLike = async (input, init) => {
           start(controller) {
             incoming.on("data", (chunk: Buffer) => {
               bytes += chunk.length;
-              if (bytes > 2_097_152) {
-                incoming.destroy(new Error("MCP response is too large"));
-                return;
-              }
+              if (bytes > 2_097_152)
+                return void incoming.destroy(new Error("MCP response is too large"));
               controller.enqueue(new Uint8Array(chunk));
             });
             incoming.on("end", () => controller.close());
             incoming.on("error", (error) => controller.error(error));
           },
-          cancel() {
-            incoming.destroy();
-          },
+          cancel: () => void incoming.destroy(),
         });
         resolve(
           new Response([204, 205, 304].includes(status) ? null : stream, { status, headers }),
@@ -109,11 +152,10 @@ export function createRemoteMCP(
   const client = new Client({ name: "Kabiro", version: "1.0.0" });
   const transport = new StreamableHTTPClientTransport(new URL(endpoint), {
     ...(authentication ? { authProvider: authentication } : {}),
-    // OAuth discovery and renewal do not always use the transport's request signal.
     fetch: (input, init) => {
-      const signal = init?.signal ? AbortSignal.any([init.signal, cancellation]) : cancellation;
-      signal.throwIfAborted();
-      return fetcher(input, { ...init, signal });
+      const s = init?.signal ? AbortSignal.any([init.signal, cancellation]) : cancellation;
+      s.throwIfAborted();
+      return fetcher(input, { ...init, signal: s });
     },
     requestInit: { redirect: "error" },
     reconnectionOptions: {
@@ -137,9 +179,9 @@ export function createRemoteMCP(
     async tools(): Promise<MCPTool[]> {
       cancellation.throwIfAborted();
       const tools: MCPTool[] = [];
-      let cursor: string | undefined;
       const seen = new Set<string>();
       const catalogueDeadline = deadline();
+      let cursor: string | undefined;
       let pages = 0;
       do {
         if (++pages > 16) throw new Error("MCP catalogue pagination exceeds its limit");
@@ -174,25 +216,24 @@ export function createRemoteMCP(
   };
 }
 
-async function createOAuthProvider(
+function createOAuthProvider(
   ctx: MCPConnectionContext,
   id: string,
-  epoch: string,
+  initialData: Material,
   state?: string,
   flow?: OAuthFlowState,
 ) {
-  let data = await readMaterial(ctx, id, epoch);
+  let data = initialData;
   let redirect: string | undefined;
   let refreshing = false;
 
-  async function abandonRefresh() {
+  const abandonRefresh = async () => {
     if (!refreshing) return;
     refreshing = false;
-    await markConnectionReconnect(ctx.database.db, id, epoch);
-  }
-
+    await markConnectionReconnect(ctx.database.db, id);
+  };
   const redirectUrl = flow?.redirectUri ?? ctx.callback;
-  const save = async () => persistMaterial(ctx, id, data, epoch);
+  const save = () => persistMaterial(ctx, id, data);
   const provider: OAuthClientProvider = {
     redirectUrl,
     clientMetadata: {
@@ -220,21 +261,23 @@ async function createOAuthProvider(
         const incoming = (tokens.scope ?? "").split(/\s+/).filter(Boolean);
         if (granted.size === 0 || incoming.some((scope) => !granted.has(scope))) {
           refreshing = false;
-          await markConnectionReconnect(ctx.database.db, id, epoch);
+          await markConnectionReconnect(ctx.database.db, id);
           throw new CommandError(
             "forbidden",
             "OAuth permissions changed. Reconnect and review the connection in Settings",
           );
         }
       }
-      const nextTokens =
-        tokens.scope === undefined && data.tokens?.scope
-          ? { ...tokens, scope: data.tokens.scope }
-          : tokens;
-      data = { ...data, tokens: nextTokens };
+      data = {
+        ...data,
+        tokens:
+          tokens.scope === undefined && data.tokens?.scope
+            ? { ...tokens, scope: data.tokens.scope }
+            : tokens,
+      };
       delete data.verifier;
       const wasRefreshing = refreshing;
-      await persistMaterial(ctx, id, data, epoch, wasRefreshing);
+      await persistMaterial(ctx, id, data, wasRefreshing);
       refreshing = false;
     },
     redirectToAuthorization: (url) => {
@@ -285,36 +328,36 @@ async function createOAuthProvider(
       registrationEndpoint &&
       request.url === new URL(registrationEndpoint).href
     ) {
-      const registration: unknown = await request
+      const reg: unknown = await request
         .clone()
         .json()
         .catch(() => null);
       if (
-        registration &&
-        typeof registration === "object" &&
-        "client_name" in registration &&
-        registration.client_name === "Kabiro" &&
-        "redirect_uris" in registration
+        reg &&
+        typeof reg === "object" &&
+        "client_name" in reg &&
+        reg.client_name === "Kabiro" &&
+        "redirect_uris" in reg
       ) {
-        await markConnectionReconnect(ctx.database.db, id, epoch);
+        await markConnectionReconnect(ctx.database.db, id);
         throw new CommandError(
           "conflict",
           "OAuth client registration changed. Reconnect explicitly in Settings",
         );
       }
     }
-    if (request.method === "POST") {
-      const body = await request.clone().text();
-      if (new URLSearchParams(body).get("grant_type") === "refresh_token") {
-        const current = await ctx.database.client.begin((sql) => ctx.library.connectionIn(sql, id));
-        assertConnectionActive(current, epoch);
-        if (current.state === "reconnect")
-          throw new CommandError(
-            "conflict",
-            "MCP token renewal is pending or uncertain. Reconnect in Settings",
-          );
-        refreshing = true;
-      }
+    if (
+      request.method === "POST" &&
+      new URLSearchParams(await request.clone().text()).get("grant_type") === "refresh_token"
+    ) {
+      const current = await ctx.database.client.begin((sql) => ctx.library.connectionIn(sql, id));
+      assertConnectionActive(current);
+      if (current.state === "reconnect")
+        throw new CommandError(
+          "conflict",
+          "MCP token renewal is pending or uncertain. Reconnect in Settings",
+        );
+      refreshing = true;
     }
     try {
       const response = await ctx.fetcher(request.url, {
@@ -337,18 +380,32 @@ async function createOAuthProvider(
 export async function createRemoteConnection(
   ctx: MCPConnectionContext,
   id: string,
-  state: string | undefined,
-  expectedEpoch: string,
+  state?: string,
   signal?: AbortSignal,
   flow?: OAuthFlowState,
 ) {
-  const connection = await ctx.database.client.begin((sql) => ctx.library.connectionIn(sql, id));
-  assertConnectionActive(connection, expectedEpoch);
-  const revision = await ctx.database.client.begin((sql) =>
-    ctx.library.revisionIn(sql, connection.revisionId),
-  );
+  const [row] = await ctx.database.db
+    .select({
+      revisionId: libraryItem.connectionRevisionId,
+      state: libraryItem.connectionState,
+      secretKey: libraryItem.secretKey,
+      authorizedBy: libraryItem.authorizedBy,
+      currentRevisionId: libraryItem.currentRevisionId,
+      latestRevision: libraryItem.latestRevision,
+      currentContent: libraryItem.currentContent,
+      currentContentDigest: libraryItem.currentContentDigest,
+    })
+    .from(libraryItem)
+    .where(and(libraryItemWhere("mcp", id), isNotNull(libraryItem.connectionState)))
+    .limit(1);
+  if (!row?.state || !row.revisionId || !row.authorizedBy)
+    throw new CommandError("not-found", "MCP connection not found");
+  assertConnectionActive({ state: row.state });
+  const revision = row.currentRevisionId === row.revisionId ? parseCurrentMCPRevision(row) : null;
+  if (!revision) throw new CommandError("not-found", "MCP revision not found");
+  const data = await readMaterial(ctx, id, row.secretKey);
   if (revision.content.authentication === "oauth") {
-    const oauth = await createOAuthProvider(ctx, id, connection.credentialEpoch, state, flow);
+    const oauth = createOAuthProvider(ctx, id, data, state, flow);
     const client = createRemoteMCP(revision.content.endpoint, oauth.provider, oauth.fetch, signal);
     return {
       ...client,
@@ -362,7 +419,6 @@ export async function createRemoteConnection(
       redirect: oauth.redirect,
     };
   }
-  const data = await readMaterial(ctx, id, connection.credentialEpoch);
   return {
     ...createRemoteMCP(
       revision.content.endpoint,

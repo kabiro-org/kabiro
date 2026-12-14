@@ -1,5 +1,4 @@
-import { createEffect, createMemo, createSignal, createStore, For, Show, untrack } from "solid-js";
-import { z } from "zod";
+import { createMemo, createSignal, createStore, For, Show } from "solid-js";
 import {
   checkPasswordChange,
   identityConfiguration,
@@ -17,11 +16,17 @@ import { createLiveQuery } from "../../app/realtime/reads";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Input, Textarea } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
-import { SettingsCard, SettingsCardSkeleton } from "../../app/ui/settings-controls";
+import {
+  createSettingsDraftStore,
+  SettingsCard,
+  SettingsCardSkeleton,
+  SettingsConfirmInline,
+  SettingsErrorBanner,
+  SettingsField,
+} from "../../app/ui/settings-controls";
 import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
 import { createSettingsAction, readableSettingsError } from "../../shared/settings-action";
 import {
-  activateIdentityConfiguration,
   addSSHKey,
   changeOwnPassword,
   endOwnSessions,
@@ -36,41 +41,6 @@ import {
 import { FreshAuthentication } from "./fresh-authentication";
 import { ProfileSettings, type UserProfileSnapshot } from "./profile-settings";
 
-const patchStore =
-  <T extends object>(setter: (fn: (draft: T) => void) => void) =>
-  (patch: Partial<T>) =>
-    setter((draft) => {
-      Object.assign(draft, patch);
-    });
-
-function LanguageSettings() {
-  return (
-    <SettingsCard
-      title={t("common.languageLabel")}
-      description={t("settingsCore.preferencesLanguageDescription")}
-    >
-      <div class="control-field max-w-[18rem]">
-        <span id="settings-language-label" class="text-sm font-medium text-ink-soft">
-          {t("common.languageLabel")}
-        </span>
-        <ChoiceSelect
-          id="settings-language-select"
-          aria-labelledby="settings-language-label"
-          value={localePreference()}
-          options={[
-            { value: "system", label: t("common.system") },
-            { value: "en", label: t("common.languageEn") },
-            { value: "de", label: t("common.languageDe") },
-          ]}
-          onChange={(value) => {
-            if (isLocalePreference(value)) void setLocalePreference(value);
-          }}
-        />
-      </div>
-    </SettingsCard>
-  );
-}
-
 type PasswordChangeState =
   | { readonly kind: "closed" | "done" | "open" | "submitting" }
   | { readonly kind: "error"; readonly message: string };
@@ -80,11 +50,12 @@ function PasswordChange(props: { fresh: boolean }) {
   const open = () => state().kind !== "closed" && state().kind !== "done";
   const busy = () => state().kind === "submitting";
   const error = () => {
-    const current = state();
-    return current.kind === "error" ? current.message : "";
+    const cur = state();
+    return cur.kind === "error" ? cur.message : "";
   };
-  const done = () => state().kind === "done";
   const reasonID = "password-change-reason";
+  const policyVars = { min: passwordPolicy.minLength, max: passwordPolicy.maxLength };
+
   async function submit(form: HTMLFormElement) {
     const data = new FormData(form);
     const input = {
@@ -93,10 +64,7 @@ function PasswordChange(props: { fresh: boolean }) {
       confirmPassword: String(data.get("confirmPassword") ?? ""),
     };
     const refusal = checkPasswordChange(input);
-    if (refusal) {
-      setState({ kind: "error", message: passwordChangeMessage(refusal) });
-      return;
-    }
+    if (refusal) return setState({ kind: "error", message: passwordChangeMessage(refusal) });
     setState({ kind: "submitting" });
     try {
       await changeOwnPassword({ data: [input] });
@@ -110,6 +78,7 @@ function PasswordChange(props: { fresh: boolean }) {
       });
     }
   }
+
   return (
     <section class="settings-section" aria-label={t("settingsCore.passwordChangeTitle")}>
       <div class="settings-rows">
@@ -118,12 +87,7 @@ function PasswordChange(props: { fresh: boolean }) {
             <h3 class="m-0 text-md font-semibold tracking-[-0.01em]">
               {t("settingsCore.passwordChangeTitle")}
             </h3>
-            <small>
-              {t("settingsCore.passwordChangeHint", {
-                min: passwordPolicy.minLength,
-                max: passwordPolicy.maxLength,
-              })}
-            </small>
+            <small>{t("settingsCore.passwordChangeHint", policyVars)}</small>
             <Show when={!props.fresh}>
               <small id={reasonID}>{t("settingsCore.passwordChangeReauthRequired")}</small>
             </Show>
@@ -153,14 +117,11 @@ function PasswordChange(props: { fresh: boolean }) {
             }}
           >
             <p class="m-0 text-xs text-ink-muted">
-              {t("settingsCore.passwordChangeDialogSubtitle", {
-                min: passwordPolicy.minLength,
-                max: passwordPolicy.maxLength,
-              })}
+              {t("settingsCore.passwordChangeDialogSubtitle", policyVars)}
             </p>
-            <label class="control-field">
-              {t("settingsCore.passwordCurrentLabel")}
+            <SettingsField for="password-current" label={t("settingsCore.passwordCurrentLabel")}>
               <Input
+                id="password-current"
                 name="currentPassword"
                 type="password"
                 autocomplete="current-password"
@@ -168,32 +129,27 @@ function PasswordChange(props: { fresh: boolean }) {
                 maxlength={1024}
                 disabled={busy()}
               />
-            </label>
+            </SettingsField>
             <div class="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
-              <label class="control-field">
-                {t("settingsCore.passwordNewLabel")}
-                <Input
-                  name="newPassword"
-                  type="password"
-                  autocomplete="new-password"
-                  required
-                  minlength={passwordPolicy.minLength}
-                  maxlength={passwordPolicy.maxLength}
-                  disabled={busy()}
-                />
-              </label>
-              <label class="control-field">
-                {t("settingsCore.passwordConfirmLabel")}
-                <Input
-                  name="confirmPassword"
-                  type="password"
-                  autocomplete="new-password"
-                  required
-                  minlength={passwordPolicy.minLength}
-                  maxlength={passwordPolicy.maxLength}
-                  disabled={busy()}
-                />
-              </label>
+              {(
+                [
+                  ["newPassword", "settingsCore.passwordNewLabel"],
+                  ["confirmPassword", "settingsCore.passwordConfirmLabel"],
+                ] as const
+              ).map(([name, key]) => (
+                <SettingsField for={`password-${name}`} label={t(key)}>
+                  <Input
+                    id={`password-${name}`}
+                    name={name}
+                    type="password"
+                    autocomplete="new-password"
+                    required
+                    minlength={passwordPolicy.minLength}
+                    maxlength={passwordPolicy.maxLength}
+                    disabled={busy()}
+                  />
+                </SettingsField>
+              ))}
             </div>
             <Show when={error()}>
               <p role="alert" class="access-error mt-1 mb-0 mx-0 text-danger text-sm">
@@ -214,15 +170,17 @@ function PasswordChange(props: { fresh: boolean }) {
                 class="primary-button justify-self-start"
                 disabled={busy() || !props.fresh}
               >
-                {busy()
-                  ? t("settingsCore.passwordChangingButton")
-                  : t("settingsCore.passwordChangeTitle")}
+                {t(
+                  busy()
+                    ? "settingsCore.passwordChangingButton"
+                    : "settingsCore.passwordChangeTitle",
+                )}
               </button>
             </div>
           </form>
         </Show>
       </div>
-      <Show when={done()}>
+      <Show when={state().kind === "done"}>
         <p role="status" class="model-settings-note">
           {t("settingsCore.passwordChangeDone")}
         </p>
@@ -240,11 +198,9 @@ function SSHKeysSettings(props: { userKey: string }) {
     staleCacheKey: (key) => `security:ssh-keys:${key}`,
   });
   const keys = () => query.data() ?? [];
-  const loaded = () => query.data() !== undefined;
   const [draft, setDraft] = createStore({ adding: false, title: "", publicKey: "" });
-  const patchDraft = patchStore(setDraft);
+  const patch = (u: Partial<typeof draft>) => setDraft((s) => void Object.assign(s, u));
   const action = createSettingsAction();
-  const busy = action.busy;
   const error = () => action.error() || query.error();
 
   async function saveKey(event: SubmitEvent) {
@@ -257,7 +213,7 @@ function SSHKeysSettings(props: { userKey: string }) {
           data: [{ title: draft.title.trim() || undefined, publicKey: rawKey }],
         });
         query.mutate([saved, ...keys()]);
-        patchDraft({ title: "", publicKey: "", adding: false });
+        patch({ title: "", publicKey: "", adding: false });
       },
       { fallbackError: t("settingsCore.sshKeysSaveFailed") },
     );
@@ -281,10 +237,10 @@ function SSHKeysSettings(props: { userKey: string }) {
           <button
             type="button"
             class="quiet-button"
-            disabled={busy()}
+            disabled={action.busy()}
             onClick={() => {
               action.reset();
-              patchDraft({ adding: true });
+              patch({ adding: true });
             }}
           >
             {t("settingsCore.sshKeysAddToggle")}
@@ -298,42 +254,49 @@ function SSHKeysSettings(props: { userKey: string }) {
             {error()}
           </p>
         </Show>
-
         <Show when={draft.adding}>
           <form
             class="grid gap-3 rounded-md border border-line-subtle bg-metadata/40 p-3.5"
             onSubmit={(event) => void saveKey(event)}
           >
-            <label class="grid gap-1 text-xs font-medium text-ink">
-              <span>{t("settingsCore.sshKeysTitleLabel")}</span>
+            <SettingsField
+              for="ssh-key-title"
+              label={t("settingsCore.sshKeysTitleLabel")}
+              class="gap-1 text-xs font-medium text-ink"
+            >
               <Input
+                id="ssh-key-title"
                 type="text"
                 maxlength={80}
                 value={draft.title}
                 placeholder={t("settingsCore.sshKeysTitlePlaceholder")}
-                disabled={busy()}
-                onValueChange={(title) => patchDraft({ title })}
+                disabled={action.busy()}
+                onValueChange={(title) => patch({ title })}
               />
-            </label>
-            <label class="grid gap-1 text-xs font-medium text-ink">
-              <span>{t("settingsCore.sshKeysPublicKeyLabel")}</span>
+            </SettingsField>
+            <SettingsField
+              for="ssh-key-public"
+              label={t("settingsCore.sshKeysPublicKeyLabel")}
+              class="gap-1 text-xs font-medium text-ink"
+            >
               <Textarea
+                id="ssh-key-public"
                 rows={3}
                 required
                 value={draft.publicKey}
                 placeholder={t("settingsCore.sshKeysPublicKeyPlaceholder")}
-                disabled={busy()}
+                disabled={action.busy()}
                 class="font-mono text-xs"
-                onValueChange={(publicKey) => patchDraft({ publicKey })}
+                onValueChange={(publicKey) => patch({ publicKey })}
               />
-            </label>
+            </SettingsField>
             <div class="flex flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
                 class="quiet-button"
-                disabled={busy()}
+                disabled={action.busy()}
                 onClick={() => {
-                  patchDraft({ adding: false });
+                  patch({ adding: false });
                   action.reset();
                 }}
               >
@@ -342,18 +305,17 @@ function SSHKeysSettings(props: { userKey: string }) {
               <button
                 type="submit"
                 class="primary-button"
-                disabled={busy() || !draft.publicKey.trim()}
+                disabled={action.busy() || !draft.publicKey.trim()}
               >
-                {busy() ? t("settingsCore.sshKeysAdding") : t("settingsCore.sshKeysAddAction")}
+                {t(action.busy() ? "settingsCore.sshKeysAdding" : "settingsCore.sshKeysAddAction")}
               </button>
             </div>
           </form>
         </Show>
-
         <Show
           when={keys().length > 0}
           fallback={
-            <Show when={loaded()}>
+            <Show when={query.data() !== undefined}>
               <p class="model-settings-note m-0">{t("settingsCore.sshKeysEmpty")}</p>
             </Show>
           }
@@ -376,7 +338,7 @@ function SSHKeysSettings(props: { userKey: string }) {
                   <button
                     type="button"
                     class="quiet-button text-xs"
-                    disabled={busy()}
+                    disabled={action.busy()}
                     onClick={() => void deleteKey(item.id)}
                   >
                     {t("common.remove")}
@@ -395,7 +357,6 @@ type SecurityOverview = {
   readonly policy: Awaited<ReturnType<typeof getSecurityPolicy>>;
   readonly canChangePassword: boolean;
 };
-
 type IdentityConfigView = Awaited<ReturnType<typeof getIdentityConfiguration>>;
 
 export function SecuritySettings(props: {
@@ -405,9 +366,8 @@ export function SecuritySettings(props: {
   onProfileSaved?: ((profile: UserProfileSnapshot) => void) | undefined;
 }) {
   const userKey = () => props.profile?.id ?? "current";
-  const overviewScope = createMemo(() => (props.company ? undefined : userKey()));
   const overview = createLiveQuery<SecurityOverview, string>({
-    scope: overviewScope,
+    scope: createMemo(() => (props.company ? undefined : userKey())),
     readSource: () => null,
     fetch: async (_scope, signal) => {
       const opts = signal ? { signal } : {};
@@ -420,14 +380,10 @@ export function SecuritySettings(props: {
     fallbackError: t("settingsCore.securityLoadFailed"),
     staleCacheKey: (key) => `security:overview:${key}`,
   });
-  const policy = () => overview.data()?.policy;
-  const canChangePassword = () => overview.data()?.canChangePassword ?? false;
-  const loadError = overview.error;
   const sessionAction = createSettingsAction();
   const [confirm, setConfirm] = createSignal(false);
   const [fresh, setFresh] = createSignal(true);
-  const busy = sessionAction.busy;
-  const error = sessionAction.error;
+
   const endAll = () =>
     sessionAction.run(
       async () => {
@@ -446,24 +402,47 @@ export function SecuritySettings(props: {
       },
       { fallbackError: t("settingsCore.securitySignOutFailed") },
     );
+
   return (
     <section
       class="access-settings model-settings-body access-settings-body grid gap-5"
-      aria-label={
-        props.company ? t("settingsCore.navCompanySignIn") : t("settingsCore.navProfileSecurity")
-      }
+      aria-label={t(
+        props.company ? "settingsCore.navCompanySignIn" : "settingsCore.navProfileSecurity",
+      )}
     >
       <FreshAuthentication beforeCompanySignIn={props.beforeCompanySignIn} onFresh={setFresh} />
       <Show when={!props.company && props.profile}>
         {(profile) => <ProfileSettings profile={profile()} onProfileSaved={props.onProfileSaved} />}
       </Show>
       <Show when={!props.company}>
-        <LanguageSettings />
+        <SettingsCard
+          title={t("common.languageLabel")}
+          description={t("settingsCore.preferencesLanguageDescription")}
+        >
+          <div class="control-field max-w-[18rem]">
+            <span id="settings-language-label" class="text-sm font-medium text-ink-soft">
+              {t("common.languageLabel")}
+            </span>
+            <ChoiceSelect
+              id="settings-language-select"
+              aria-labelledby="settings-language-label"
+              value={localePreference()}
+              options={[
+                { value: "system", label: t("common.system") },
+                { value: "en", label: t("common.languageEn") },
+                { value: "de", label: t("common.languageDe") },
+              ]}
+              onChange={(value) => {
+                if (isLocalePreference(value)) void setLocalePreference(value);
+              }}
+            />
+          </div>
+        </SettingsCard>
       </Show>
       <Show
         when={props.company}
         fallback={
-          <Show when={policy()} fallback={<SettingsCardSkeleton rows={1} />}>
+          <Show when={overview.data()?.policy} fallback={<SettingsCardSkeleton rows={1} />}>
             {(value) => (
               <SettingsCard
                 title={t("settingsCore.securitySignInTitle")}
@@ -471,9 +450,11 @@ export function SecuritySettings(props: {
               >
                 <p class="model-settings-note">
                   {t("settingsCore.securityPolicySummary", {
-                    method: value().companySignIn
-                      ? t("settingsCore.securityCompanySso")
-                      : t("settingsCore.identityMethodLocal"),
+                    method: t(
+                      value().companySignIn
+                        ? "settingsCore.securityCompanySso"
+                        : "settingsCore.identityMethodLocal",
+                    ),
                     days: value().sessionDays,
                   })}
                 </p>
@@ -482,15 +463,13 @@ export function SecuritySettings(props: {
           </Show>
         }
       >
-        <IdentitySettings beforeCompanySignIn={props.beforeCompanySignIn} />
+        <IdentitySettings />
       </Show>
-      <Show when={!props.company && canChangePassword()}>
+      <Show when={!props.company && overview.data()?.canChangePassword}>
         <PasswordChange fresh={fresh()} />
       </Show>
       <Show when={!props.company}>
         <SSHKeysSettings userKey={userKey()} />
-      </Show>
-      <Show when={!props.company}>
         <SettingsCard
           title={t("settingsCore.securitySessionsTitle")}
           description={t("settingsCore.securitySessionsDescription")}
@@ -500,7 +479,7 @@ export function SecuritySettings(props: {
               <button
                 type="button"
                 class="quiet-button"
-                disabled={busy()}
+                disabled={sessionAction.busy()}
                 onClick={() => void signOut()}
               >
                 {t("settingsCore.securitySignOutHere")}
@@ -511,46 +490,34 @@ export function SecuritySettings(props: {
                   <button
                     type="button"
                     class="quiet-button"
-                    disabled={busy()}
+                    disabled={sessionAction.busy()}
                     onClick={() => setConfirm(true)}
                   >
                     {t("settingsCore.securityEndAllSessions")}
                   </button>
                 }
               >
-                <button
-                  type="button"
-                  class="quiet-button"
-                  disabled={busy()}
-                  onClick={() => setConfirm(false)}
-                >
-                  {t("settingsCore.securityKeepSessions")}
-                </button>
-                <button
-                  type="button"
-                  class="danger-button"
-                  disabled={busy()}
-                  onClick={() => void endAll()}
-                >
-                  {t("settingsCore.securityConfirmSignOutEverywhere")}
-                </button>
+                <SettingsConfirmInline
+                  cancelLabel={t("settingsCore.securityKeepSessions")}
+                  confirmLabel={t("settingsCore.securityConfirmSignOutEverywhere")}
+                  disabled={sessionAction.busy()}
+                  onCancel={() => setConfirm(false)}
+                  onConfirm={() => void endAll()}
+                />
               </Show>
             </div>
           }
         >
           <p class="model-settings-note">{t("settingsCore.securitySessionsBody")}</p>
         </SettingsCard>
-        <Show when={loadError()}>
-          <div class="model-settings-error">
-            <p role="alert">{loadError()}</p>
-            <button type="button" class="quiet-button" onClick={() => void overview.reload()}>
-              {t("settingsCore.securityReloadButton")}
-            </button>
-          </div>
-        </Show>
-        <Show when={error()}>
+        <SettingsErrorBanner
+          error={overview.error()}
+          retryLabel={t("settingsCore.securityReloadButton")}
+          onRetry={() => void overview.reload()}
+        />
+        <Show when={sessionAction.error()}>
           <p role="alert" class="error">
-            {error()}
+            {sessionAction.error()}
           </p>
         </Show>
       </Show>
@@ -560,7 +527,7 @@ export function SecuritySettings(props: {
 
 const browserOrigin = () => (typeof location === "undefined" ? "" : location.origin);
 
-function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefined }) {
+function IdentitySettings() {
   const query = createLiveQuery<IdentityConfigView, "system">({
     scope: () => "system",
     readSource: () => null,
@@ -570,58 +537,43 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
     staleCacheKey: () => "security:identity",
   });
   const current = query.data;
-  const initial = untrack(current);
-  const [form, setForm] = createStore({
-    mode: (initial?.mode ?? "local") as string,
-    issuer: initial?.issuer ?? "",
-    days: initial?.sessionDays ?? 7,
-    showDirectory: false,
-    formEdited: false,
+  const form = createSettingsDraftStore({
+    source: current,
+    toDraft: (view) => ({
+      mode: (view?.mode ?? "local") as string,
+      issuer: view?.issuer ?? "",
+      days: view?.sessionDays ?? 7,
+      showDirectory: false,
+      formEdited: false,
+    }),
+    isDirty: (draft, saved) =>
+      Boolean(
+        saved &&
+          (draft.formEdited ||
+            draft.mode !== saved.mode ||
+            draft.days !== saved.sessionDays ||
+            draft.issuer !== (saved.issuer ?? "") ||
+            draft.showDirectory),
+      ),
   });
-  const patchForm = patchStore(setForm);
+
   const action = createSettingsAction({ fallbackError: t("settingsCore.identityUpdateFailed") });
   const busy = () => action.busy() || query.loading();
-  const notice = action.notice;
   const error = () => action.error() || query.error();
-  let pendingCommandID = crypto.randomUUID();
-  let lastInput = "";
-  let hydrated = Boolean(initial);
-  const isDirty = () => {
-    const saved = current();
-    if (!saved) return false;
-    return (
-      form.formEdited ||
-      form.mode !== saved.mode ||
-      form.days !== saved.sessionDays ||
-      form.issuer !== (saved.issuer ?? "") ||
-      form.showDirectory
-    );
-  };
-  function syncFromView(view: IdentityConfigView) {
-    hydrated = true;
-    patchForm({
-      mode: view.mode,
-      issuer: view.issuer ?? "",
-      days: view.sessionDays,
-      formEdited: false,
-    });
+
+  function commitView(view: IdentityConfigView) {
+    query.mutate(view);
+    form.sync(view);
   }
-  createEffect(current, (view) => {
-    if (!view) return;
-    if (!hydrated || !untrack(isDirty)) syncFromView(view);
-  });
-  function act(operation: () => Promise<string | undefined>) {
-    if (busy()) return;
-    return action.run(operation, { notice: (message) => message });
-  }
+
   async function save(formElement: HTMLFormElement) {
     const values = new FormData(formElement);
     const configuration = identityConfiguration.parse({
-      mode: form.mode,
-      sessionDays: form.days,
-      ...(form.mode === "oidc"
+      mode: form.draft.mode,
+      sessionDays: form.draft.days,
+      ...(form.draft.mode === "oidc"
         ? {
-            issuer: form.issuer,
+            issuer: form.draft.issuer,
             clientID: values.get("clientID"),
             clientSecret: values.get("clientSecret"),
             domain: values.get("domain"),
@@ -632,49 +584,15 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
           }
         : {}),
     });
-    const input = JSON.stringify({ version: current()?.version ?? 0, configuration });
-    if (input !== lastInput) {
-      pendingCommandID = crypto.randomUUID();
-      lastInput = input;
-    }
     const result = await saveIdentityConfiguration({
-      data: [
-        {
-          commandID: pendingCommandID,
-          version: current()?.version ?? 0,
-          configuration,
-        },
-      ],
+      data: [{ commandID: crypto.randomUUID(), version: current()?.version ?? 0, configuration }],
     });
-    query.mutate(result);
-    syncFromView(result);
+    commitView(result);
     for (const field of formElement.querySelectorAll<HTMLInputElement>('input[type="password"]'))
       field.value = "";
-    lastInput = "";
-    return configuration.mode === "local"
-      ? t("settingsCore.identitySavedLocal")
-      : t("settingsCore.identitySavedOidc");
-  }
-  async function check(commandID: string) {
-    props.beforeCompanySignIn?.();
-    const result = await protocolRequest(z.object({ url: z.url() }), "/api/auth/sign-in/sso", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        setupCommandID: commandID,
-        providerId: "company",
-        callbackURL: location.origin,
-      }),
-    });
-    location.assign(result.url);
-    return undefined;
-  }
-  async function activate(commandID: string) {
-    const result = await activateIdentityConfiguration({ data: [commandID] });
-    query.mutate(result);
-    syncFromView(result);
     return t("settingsCore.identityActivated");
   }
+
   return (
     <section aria-label={t("settingsCore.identitySectionAria")} class="grid gap-4">
       <Show when={current()}>
@@ -685,55 +603,63 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
           >
             <form
               class="grid gap-3 min-w-0"
-              onInput={() => patchForm({ formEdited: true })}
+              onInput={() => form.patch({ formEdited: true })}
               onSubmit={(event) => {
                 event.preventDefault();
-                const formElement = event.currentTarget;
-                void act(() => save(formElement));
+                const el = event.currentTarget;
+                if (!busy()) void action.run(() => save(el), { notice: (msg) => msg });
               }}
             >
               <div class="control-field">
                 <span class="text-sm font-medium">{t("settingsCore.identityMethodLabel")}</span>
                 <ChoiceSelect
                   aria-label={t("settingsCore.identityMethodLabel")}
-                  value={form.mode}
+                  value={form.draft.mode}
                   disabled={busy()}
                   options={[
                     { value: "local", label: t("settingsCore.identityMethodLocal") },
                     { value: "oidc", label: t("settingsCore.identityMethodOidc") },
                   ]}
-                  onChange={(mode) => patchForm({ mode })}
+                  onChange={(mode) => form.patch({ mode })}
                 />
               </div>
-              <Show when={form.mode === "oidc"}>
-                <label class="control-field">
-                  {t("settingsCore.identityIssuerLabel")}
+              <Show when={form.draft.mode === "oidc"}>
+                <SettingsField
+                  for="identity-issuer"
+                  label={t("settingsCore.identityIssuerLabel")}
+                  hint={t("settingsCore.identityIssuerHint")}
+                >
                   <Input
+                    id="identity-issuer"
                     name="issuer"
                     type="url"
-                    value={form.issuer}
+                    value={form.draft.issuer}
                     required
                     disabled={busy()}
                     placeholder="https://login.microsoftonline.com/tenant-id/v2.0"
-                    onValueChange={(issuer) => patchForm({ issuer })}
+                    onValueChange={(issuer) => form.patch({ issuer })}
                   />
-                  <small class="text-ink-muted text-xs">
-                    {t("settingsCore.identityIssuerHint")}
-                  </small>
-                </label>
-                <label class="control-field">
-                  {t("settingsCore.identityClientIdLabel")}
+                </SettingsField>
+                <SettingsField
+                  for="identity-client-id"
+                  label={t("settingsCore.identityClientIdLabel")}
+                >
                   <Input
+                    id="identity-client-id"
                     name="clientID"
                     defaultValue={value().clientID ?? ""}
                     required
                     disabled={busy()}
                     autocomplete="off"
                   />
-                </label>
-                <label class="control-field">
-                  {t("settingsCore.identityClientSecretLabel")}
+                </SettingsField>
+                <SettingsField
+                  for="identity-client-secret"
+                  label={t("settingsCore.identityClientSecretLabel")}
+                  hint={t("settingsCore.identityClientSecretHint")}
+                >
                   <Input
+                    id="identity-client-secret"
                     name="clientSecret"
                     type="password"
                     required={value().mode !== "oidc"}
@@ -746,69 +672,77 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
                     }
                     autocomplete="new-password"
                   />
-                  <small class="text-ink-muted text-xs">
-                    {t("settingsCore.identityClientSecretHint")}
-                  </small>
-                </label>
-                <label class="control-field">
-                  {t("settingsCore.identityDomainLabel")}
+                </SettingsField>
+                <SettingsField for="identity-domain" label={t("settingsCore.identityDomainLabel")}>
                   <Input
+                    id="identity-domain"
                     name="domain"
                     defaultValue={value().domain ?? ""}
                     required
                     disabled={busy()}
                     placeholder={t("settingsCore.identityDomainPlaceholder")}
                   />
-                </label>
+                </SettingsField>
                 <p class="model-settings-note">
                   {t("settingsCore.identityCallbackLabel")}{" "}
                   <code class="wrap-anywhere">{browserOrigin()}/api/auth/sso/callback/company</code>
                 </p>
                 <label class="control-check">
                   <Checkbox
-                    checked={form.showDirectory}
+                    checked={form.draft.showDirectory}
                     disabled={busy()}
-                    onCheckedChange={(checked) => patchForm({ showDirectory: checked === true })}
+                    onCheckedChange={(checked) => form.patch({ showDirectory: checked === true })}
                   />
                   {t("settingsCore.identityScimToggle")}
                 </label>
-                <Show when={form.showDirectory}>
+                <Show when={form.draft.showDirectory}>
                   <div class="access-directory-fields grid gap-3 p-4 border border-line-subtle rounded-md bg-card shadow-card">
-                    <label class="control-field">
-                      {t("settingsCore.identityScimTokenLabel")}
+                    <SettingsField
+                      for="identity-scim-token"
+                      label={t("settingsCore.identityScimTokenLabel")}
+                    >
                       <Input
+                        id="identity-scim-token"
                         name="directoryToken"
                         type="password"
                         minlength={32}
                         disabled={busy()}
                         autocomplete="new-password"
                       />
-                    </label>
-                    <label class="control-field">
-                      {t("settingsCore.identityScimClaimLabel")}
-                      <Input name="directorySubjectClaim" defaultValue="oid" disabled={busy()} />
-                    </label>
+                    </SettingsField>
+                    <SettingsField
+                      for="identity-scim-claim"
+                      label={t("settingsCore.identityScimClaimLabel")}
+                    >
+                      <Input
+                        id="identity-scim-claim"
+                        name="directorySubjectClaim"
+                        defaultValue="oid"
+                        disabled={busy()}
+                      />
+                    </SettingsField>
                     <p class="model-settings-note">
                       {t("settingsCore.identityScimNote", { origin: browserOrigin() })}
                     </p>
                   </div>
                 </Show>
               </Show>
-              <label class="control-field">
-                {t("settingsCore.identitySessionDurationLabel")}
+              <SettingsField
+                for="identity-session-days"
+                label={t("settingsCore.identitySessionDurationLabel")}
+                hint={t("settingsCore.identitySessionDurationHint")}
+              >
                 <Input
+                  id="identity-session-days"
                   name="sessionDays"
                   type="number"
                   min={1}
                   max={30}
-                  value={String(form.days)}
-                  onValueChange={(next) => patchForm({ days: Number(next) })}
+                  value={String(form.draft.days)}
+                  onValueChange={(next) => form.patch({ days: Number(next) })}
                   disabled={busy()}
                 />
-                <small class="text-ink-muted text-xs">
-                  {t("settingsCore.identitySessionDurationHint")}
-                </small>
-              </label>
+              </SettingsField>
               <div class="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-line-subtle">
                 <Show when={!value().storeConfigured}>
                   <p class="model-settings-note me-auto">
@@ -818,79 +752,32 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
                 <button
                   type="submit"
                   class="primary-button"
-                  disabled={busy() || !value().storeConfigured || !isDirty()}
+                  disabled={busy() || !value().storeConfigured || !form.dirty()}
                 >
-                  {busy() ? t("common.saving") : t("settingsCore.identitySaveButton")}
+                  {t(busy() ? "common.saving" : "settingsCore.identitySaveButton")}
                 </button>
               </div>
             </form>
           </SettingsCard>
         )}
       </Show>
-      <For each={current()?.candidates}>
-        {(candidate) => (
-          <div class="access-list m-0 grid gap-2 py-3 px-4 border border-line-subtle rounded-md bg-card shadow-card">
-            <p>
-              {candidate.mode === "oidc"
-                ? candidate.issuer
-                : t("settingsCore.identityCandidateLocal")}
-            </p>
-            <Show
-              when={candidate.state === "saved"}
-              fallback={
-                <p class="model-settings-note">{t("settingsCore.identityCandidatePending")}</p>
-              }
-            >
-              <Show
-                when={candidate.mode === "oidc" && !candidate.tested}
-                fallback={
-                  <button
-                    type="button"
-                    class="primary-button"
-                    disabled={busy()}
-                    onClick={() => void act(() => activate(candidate.commandID))}
-                  >
-                    {t("settingsCore.identityActivateButton")}
-                  </button>
-                }
-              >
-                <button
-                  type="button"
-                  class="primary-button"
-                  disabled={busy()}
-                  onClick={() => void act(() => check(candidate.commandID))}
-                >
-                  {t("settingsCore.identityCheckButton")}
-                </button>
-              </Show>
-            </Show>
-          </div>
-        )}
-      </For>
-      <Show when={notice()}>
+      <Show when={action.notice()}>
         <p role="status" class="model-settings-note">
-          {notice()}
+          {action.notice()}
         </p>
       </Show>
-      <Show when={error()}>
-        <p role="alert" class="error">
-          {error()}
-        </p>
-        <button
-          type="button"
-          class="quiet-button mt-2"
-          disabled={busy()}
-          onClick={() => {
-            action.reset();
-            void query.reload().then(() => {
-              const fresh = query.data();
-              if (fresh && !query.error()) syncFromView(fresh);
-            });
-          }}
-        >
-          {t("settingsCore.identityReloadButton")}
-        </button>
-      </Show>
+      <SettingsErrorBanner
+        error={error()}
+        retryLabel={t("settingsCore.identityReloadButton")}
+        disabled={busy()}
+        onRetry={() => {
+          action.reset();
+          void query.reload().then(() => {
+            const freshView = query.data();
+            if (freshView && !query.error()) commitView(freshView);
+          });
+        }}
+      />
     </section>
   );
 }

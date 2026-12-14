@@ -7,8 +7,6 @@ import { agentViewSchema } from "./contracts";
 import type { createAgentController } from "./controller";
 import { navigationMessages } from "./message-projection";
 
-type ActivityAuthorization = { projectID: string; developer: boolean };
-
 export function createAgentService(options: {
   access: Pick<
     ReturnType<typeof createAccessController>,
@@ -20,21 +18,19 @@ export function createAgentService(options: {
   >;
 }) {
   const { access, controller } = options;
-  async function navigation(
-    userID: string,
-    projectID: string,
-    value: Awaited<ReturnType<typeof controller.get>>,
-    developer?: boolean,
-  ) {
-    const canDevelop = developer ?? (await access.canDevelop(userID, projectID));
+  function projectView(value: Awaited<ReturnType<typeof controller.get>>, developer: boolean) {
     return agentViewSchema.parse({
       ...value,
-      messages: navigationMessages(value.messages, canDevelop),
+      messages: navigationMessages(value.messages, developer),
     });
   }
   async function get(userID: string, changeID: string, history = true) {
     const projectID = await access.requireChange(userID, changeID);
-    return navigation(userID, projectID, await controller.get(changeID, undefined, history, true));
+    const [developer, view] = await Promise.all([
+      access.canDevelop(userID, projectID),
+      controller.get(changeID, undefined, history, true),
+    ]);
+    return projectView(view, developer);
   }
   async function sendPrompt(
     userID: string,
@@ -44,18 +40,11 @@ export function createAgentService(options: {
   ) {
     const projectID = await access.requireChange(userID, changeID);
     if (requireDeveloper) await access.requireDevelopment(userID, projectID);
-    return navigation(
-      userID,
-      projectID,
-      await controller.prompt(
-        changeID,
-        input.text,
-        userID,
-        input.commandId,
-        false,
-        input.contextId,
-      ),
-    );
+    const [developer, view] = await Promise.all([
+      requireDeveloper ? Promise.resolve(true) : access.canDevelop(userID, projectID),
+      controller.prompt(changeID, input.text, userID, input.commandId, false, input.contextId),
+    ]);
+    return projectView(view, developer);
   }
   return {
     get,
@@ -65,45 +54,20 @@ export function createAgentService(options: {
       signal: AbortSignal,
       currentSession: () => Promise<void>,
     ) {
-      const verifyAccess = async () => {
-        await currentSession();
-        return access.requireChange(userID, changeID);
-      };
-      const authorize = async (): Promise<ActivityAuthorization> => {
-        const projectID = await verifyAccess();
-        const developer = await access.canDevelop(userID, projectID);
-        return { projectID, developer };
-      };
-      let initialAuth: ActivityAuthorization | undefined = await authorize();
+      await currentSession();
+      const projectID = await access.requireChange(userID, changeID);
+      const developer = await access.canDevelop(userID, projectID);
       return agentActivityStream({
         signal,
-        authorize: async () => {
-          if (initialAuth) {
-            const verified = initialAuth;
-            initialAuth = undefined;
-            return verified;
-          }
-          return authorize();
-        },
-        reauthorize: async () => {
-          await verifyAccess();
-        },
-        read: async ({ projectID, developer }) =>
-          navigation(
-            userID,
-            projectID,
-            await controller.get(changeID, undefined, true, true),
-            developer,
-          ),
+        read: async () =>
+          projectView(await controller.get(changeID, undefined, true, developer), developer),
         subscribe: async (notify) => controller.subscribeActivity(changeID, notify),
       });
     },
     async start(userID: string, changeID: string, input: z.output<typeof changeAgentStartInput>) {
       const projectID = await access.requireChange(userID, changeID);
       await access.requireDevelopment(userID, projectID);
-      return navigation(
-        userID,
-        projectID,
+      return projectView(
         await controller.start(
           changeID,
           userID,
@@ -111,11 +75,16 @@ export function createAgentService(options: {
           input.codingReasoning,
           input.contextId,
         ),
+        true,
       );
     },
     async stop(userID: string, changeID: string) {
       const projectID = await access.requireChange(userID, changeID);
-      return navigation(userID, projectID, await controller.stop(changeID));
+      const [developer, view] = await Promise.all([
+        access.canDevelop(userID, projectID),
+        controller.stop(changeID),
+      ]);
+      return projectView(view, developer);
     },
     async newConversation(
       userID: string,

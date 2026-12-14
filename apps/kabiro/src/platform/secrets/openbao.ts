@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import type { z } from "zod";
 import { CommandError } from "../../shared/command-error";
 import { readBoundedJSON } from "../server/http";
@@ -41,34 +41,88 @@ export function createOpenBaoKV(input: OpenBaoOptions = openBaoEnvironment()) {
       "unavailable",
       "The secret store is unavailable. Ask a System Manager to check OpenBao.",
     );
+  const STAT_CACHE_TTL_MS = 5_000;
+  let cachedToken: { mtimeMs: number; size: number; value: string; checkedAt: number } | null =
+    null;
+  let cachedTls: { mtimeMs: number; size: number; tls: { ca: string }; checkedAt: number } | null =
+    null;
   async function token() {
     if (!input.tokenFile) throw unavailable();
+    const now = Date.now();
+    if (cachedToken && now - cachedToken.checkedAt < STAT_CACHE_TTL_MS) {
+      return cachedToken.value;
+    }
+    let info: Awaited<ReturnType<typeof stat>>;
+    try {
+      info = await stat(input.tokenFile);
+    } catch {
+      cachedToken = null;
+      throw unavailable();
+    }
+    if (cachedToken && cachedToken.mtimeMs === info.mtimeMs && cachedToken.size === info.size) {
+      cachedToken.checkedAt = now;
+      return cachedToken.value;
+    }
     const value = (await readFile(input.tokenFile, "utf8")).trim();
-    if (!value || /[\r\n]/.test(value)) throw unavailable();
+    if (!value || /[\r\n]/.test(value)) {
+      cachedToken = null;
+      throw unavailable();
+    }
+    cachedToken = { mtimeMs: info.mtimeMs, size: info.size, value, checkedAt: now };
     return value;
+  }
+  async function tlsOptions() {
+    if (!input.caFile) return undefined;
+    const now = Date.now();
+    if (cachedTls && now - cachedTls.checkedAt < STAT_CACHE_TTL_MS) {
+      return cachedTls.tls;
+    }
+    let info: Awaited<ReturnType<typeof stat>>;
+    try {
+      info = await stat(input.caFile);
+    } catch {
+      cachedTls = null;
+      throw unavailable();
+    }
+    if (cachedTls && cachedTls.mtimeMs === info.mtimeMs && cachedTls.size === info.size) {
+      cachedTls.checkedAt = now;
+      return cachedTls.tls;
+    }
+    const tls = { ca: await readFile(input.caFile, "utf8") };
+    cachedTls = { mtimeMs: info.mtimeMs, size: info.size, tls, checkedAt: now };
+    return tls;
+  }
+  function expireStatCache() {
+    if (cachedToken) cachedToken.checkedAt = 0;
+    if (cachedTls) cachedTls.checkedAt = 0;
+  }
+  async function sendRequest(path: string, method: "GET" | "POST", body?: unknown) {
+    const [vaultToken, tls] = await Promise.all([
+      token(),
+      input.fetch ? Promise.resolve(undefined) : tlsOptions(),
+    ]);
+    const options = {
+      method,
+      redirect: "error" as const,
+      signal: AbortSignal.timeout(10_000),
+      headers: { "X-Vault-Token": vaultToken, "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    };
+    const url = new URL(path, address);
+    return input.fetch
+      ? input.fetch(url, options)
+      : fetch(url, { ...options, ...(tls ? { tls } : {}) });
   }
   async function request(path: string, method: "GET" | "POST", body?: unknown) {
     if (!configured || !address) throw unavailable();
     try {
-      const options = {
-        method,
-        redirect: "error" as const,
-        signal: AbortSignal.timeout(10_000),
-        headers: { "X-Vault-Token": await token(), "content-type": "application/json" },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      };
-      const url = new URL(path, address);
-      const response = input.fetch
-        ? await input.fetch(url, options)
-        : await fetch(url, {
-            ...options,
-            ...(input.caFile ? { tls: { ca: await readFile(input.caFile, "utf8") } } : {}),
-          });
+      const response = await sendRequest(path, method, body);
       if (method === "GET" && response.status === 404) {
         await response.body?.cancel();
         return undefined;
       }
       if (!response.ok) {
+        if (response.status === 401 || response.status === 403) cachedToken = null;
         await response.body?.cancel();
         throw unavailable();
       }
@@ -80,6 +134,7 @@ export function createOpenBaoKV(input: OpenBaoOptions = openBaoEnvironment()) {
       if (!parsed.ok) throw unavailable();
       return parsed.value;
     } catch {
+      expireStatCache();
       throw unavailable();
     }
   }

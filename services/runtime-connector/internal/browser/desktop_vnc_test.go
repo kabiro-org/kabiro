@@ -28,9 +28,7 @@ var (
 
 func TestAgentDesktopDriverCommandMapping(t *testing.T) {
 	driver := newAgentDesktopDriver("qa-session")
-	if driver.Name() != "agent-desktop" {
-		t.Fatalf("unexpected driver name: %s", driver.Name())
-	}
+	check(t, driver.Name() == "agent-desktop", "unexpected driver name", driver.Name())
 	for _, tc := range []struct {
 		name, tool, raw string
 		want            []string
@@ -45,28 +43,44 @@ func TestAgentDesktopDriverCommandMapping(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := driver.commandArgsFor(driver.effectiveState(), tc.tool, json.RawMessage(tc.raw))
 			mustOK(t, err)
-			if !slices.Equal(got, tc.want) {
-				t.Fatalf("got %v, want %v", got, tc.want)
-			}
+			checkf(t, slices.Equal(got, tc.want), "got %v, want %v", got, tc.want)
 		})
 	}
 }
 
-func TestDesktopX11CaptureArgsDrawMouseAndFeedImage2Pipe(t *testing.T) {
-	grabArgs, encodeArgs := desktopX11CaptureArgs(":99")
+func TestDesktopX11CaptureArgsAndCompactRawRecording(t *testing.T) {
+	grabArgs, encodeArgs := desktopX11CaptureArgs(":99", 2)
 	grab, encode := strings.Join(grabArgs, " "), strings.Join(encodeArgs, " ")
-	if !strings.Contains(grab, "-f x11grab") || !strings.Contains(grab, "-draw_mouse 1") || !strings.Contains(grab, ":99.0") || !strings.Contains(grab, "-compression_level 0") {
-		t.Fatalf("expected low-CPU x11grab with visible cursor on :99.0, got: %s", grab)
-	}
-	if !strings.Contains(encode, "-f image2pipe") || !strings.Contains(encode, "-vcodec png") || !strings.Contains(encode, "-vcodec libvpx -deadline realtime -cpu-used 8") {
-		t.Fatalf("expected fast realtime VP8 encoder fed by PNG image2pipe, got: %s", encode)
-	}
+	check(t, strings.Contains(grab, "-f x11grab") && strings.Contains(grab, "-draw_mouse 1") && strings.Contains(grab, ":99.0") && strings.Contains(grab, "-pix_fmt yuv420p") && strings.Contains(grab, "-f rawvideo"), "unexpected grab args", grab)
+	check(t, strings.Contains(encode, "-threads 2 -filter_threads 2") && strings.Contains(encode, "-f rawvideo") && strings.Contains(encode, "-pix_fmt yuv420p") && strings.Contains(encode, "-video_size "+desktopGeometry) && strings.Contains(encode, "-vcodec libvpx -deadline realtime -cpu-used 8"), "unexpected encode args", encode)
 	xvnc := strings.Join(xvncArgs(":99", 5900), " ")
-	if !strings.Contains(xvnc, "-nolisten tcp") || !strings.Contains(xvnc, "-localhost") || !strings.Contains(xvnc, "-rfbport 5900") {
-		t.Fatalf("expected hardened Xvnc args with -nolisten tcp and -localhost, got: %s", xvnc)
+	check(t, strings.Contains(xvnc, "-nolisten tcp") && strings.Contains(xvnc, "-localhost") && strings.Contains(xvnc, "-rfbport 5900"), "unexpected Xvnc args", xvnc)
+	check(t, x11SocketPath(":99") == "/tmp/.X11-unix/X99" && x11LockPath(":99") == "/tmp/.X99-lock", "unexpected X11 paths")
+
+	rawFrame := func(fill byte) []byte { return bytes.Repeat([]byte{fill}, 24) }
+	first, changed := rawFrame(0x11), rawFrame(0x22)
+	var in, out bytes.Buffer
+	in.Write(bytes.Repeat(first, 300))
+	in.Write(changed)
+	in.Write(bytes.Repeat(first, 150))
+	var positions []int64
+	mustOK(t, compactRawRecording(&in, &out, len(first), func(p int64) { positions = append(positions, p) }))
+	want := append(append(bytes.Repeat(first, recordingMaxStillFrames), changed...), bytes.Repeat(first, recordingMaxStillFrames)...)
+	check(t, bytes.Equal(out.Bytes(), want), "compaction removed changed frame or kept idle duplicates")
+	for i, pos := range positions {
+		check(t, pos == int64(i+1)*1000/recordingFPS, "unexpected presentation position", positions)
 	}
-	if x11SocketPath(":99") != "/tmp/.X11-unix/X99" || x11LockPath(":99") != "/tmp/.X99-lock" {
-		t.Fatalf("unexpected X11 socket/lock paths: %q %q", x11SocketPath(":99"), x11LockPath(":99"))
+	for _, tc := range []struct {
+		name       string
+		in         []byte
+		frameBytes int
+	}{
+		{"zero", rawFrame(1), 0},
+		{"oversized", rawFrame(1), recordingMaxRawFrameBytes + 1},
+		{"truncated-first", rawFrame(1)[:10], 24},
+	} {
+		var bad bytes.Buffer
+		check(t, compactRawRecording(bytes.NewReader(tc.in), &bad, tc.frameBytes, nil) != nil && bad.Len() == 0, "accepted invalid frame input", tc.name)
 	}
 }
 
@@ -76,22 +90,17 @@ func TestWaitForXvncSocketReadyChecksBothSocketsAndEarlyExit(t *testing.T) {
 		exited <- errors.New("exit status 1")
 		start := time.Now()
 		err := waitForXvncSocketReady(context.Background(), "127.0.0.1:1", "/tmp/nonexistent-x11-sock", 2*time.Second, exited)
-		check(t, err != nil && strings.Contains(err.Error(), "exited before ready") && time.Since(start) < 500*time.Millisecond,
-			"expected immediate failure on early Xvnc exit", err, time.Since(start))
+		check(t, err != nil && strings.Contains(err.Error(), "exited before ready") && time.Since(start) < 500*time.Millisecond, "expected immediate failure on early Xvnc exit", err)
 	})
-
 	t.Run("requires-both-rfb-and-x11-sockets", func(t *testing.T) {
 		tcpLn, err := net.Listen("tcp", "127.0.0.1:0")
 		mustOK(t, err)
 		defer tcpLn.Close()
-		// Keep Unix socket path short so macOS 104-byte sun_path bind succeeds.
 		sockDir, err := os.MkdirTemp("/tmp", "kabiro-x11-")
 		mustOK(t, err)
 		t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
 		sockPath := filepath.Join(sockDir, "X99")
-		if err := waitForXvncSocketReady(context.Background(), tcpLn.Addr().String(), sockPath, 80*time.Millisecond, nil); err == nil {
-			t.Fatal("waitForXvncSocketReady succeeded without X11 unix socket")
-		}
+		check(t, waitForXvncSocketReady(context.Background(), tcpLn.Addr().String(), sockPath, 80*time.Millisecond, nil) != nil, "succeeded without X11 unix socket")
 		unixLn, err := net.Listen("unix", sockPath)
 		mustOK(t, err)
 		defer unixLn.Close()
@@ -104,21 +113,15 @@ func TestDesktopSessionStateAtomicPersistenceAndEnv(t *testing.T) {
 	want := desktopSessionState{Display: ":99", DBusAddress: "unix:path=/tmp/kabiro-dbus-session.sock", AgentSessionID: "run-12345", RFBAddress: "127.0.0.1:5900"}
 	mustOK(t, writeDesktopSessionState(path, want))
 	got, ok := readDesktopSessionState(path)
-	if !ok || got != want {
-		t.Fatalf("readDesktopSessionState = (%+v, %v), want (%+v, true)", got, ok, want)
-	}
+	check(t, ok && got == want, "session state mismatch", got)
 	env := got.env()
 	for _, entry := range []string{"DISPLAY=:99", "ACCESSIBILITY_ENABLED=1", "DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/kabiro-dbus-session.sock", "AGENT_DESKTOP_SESSION=run-12345"} {
-		if !slices.Contains(env, entry) {
-			t.Fatalf("desktopSessionState.env() missing %q: %v", entry, env)
-		}
+		check(t, slices.Contains(env, entry), "env missing", entry)
 	}
 	stateDriver := newAgentDesktopDriverFromState(got)
 	args, err := stateDriver.commandArgsFor(stateDriver.effectiveState(), "desktop_snapshot", nil)
 	mustOK(t, err)
-	if !slices.Contains(args, "run-12345") {
-		t.Fatalf("expected driver args to include persisted agentSessionId, got %v", args)
-	}
+	check(t, slices.Contains(args, "run-12345"), "missing persisted agentSessionId", args)
 }
 
 func TestDesktopSessionStateRejectsMalformedFieldsAndSymlinks(t *testing.T) {
@@ -126,9 +129,8 @@ func TestDesktopSessionStateRejectsMalformedFieldsAndSymlinks(t *testing.T) {
 	realFile, linkPath := filepath.Join(dir, "real.json"), filepath.Join(dir, "link.json")
 	mustOK(t, writeDesktopSessionState(realFile, desktopSessionState{Display: ":99", RFBAddress: "127.0.0.1:5900"}))
 	mustOK(t, os.Symlink(realFile, linkPath))
-	if _, ok := readDesktopSessionState(linkPath); ok {
-		t.Fatal("readDesktopSessionState followed a symlink")
-	}
+	_, ok := readDesktopSessionState(linkPath)
+	check(t, !ok, "followed symlink")
 	for _, tc := range []struct{ name, body string }{
 		{"invalid display host", `{"display":"evil:99","rfbAddress":"127.0.0.1:5900"}`},
 		{"display injection", `{"display":":99\nFOO=bar","rfbAddress":"127.0.0.1:5900"}`},
@@ -143,9 +145,8 @@ func TestDesktopSessionStateRejectsMalformedFieldsAndSymlinks(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "_")+".json")
 			mustOK(t, os.WriteFile(p, []byte(tc.body), 0600))
-			if _, ok := readDesktopSessionState(p); ok {
-				t.Fatalf("readDesktopSessionState accepted malformed state: %s", tc.body)
-			}
+			_, ok := readDesktopSessionState(p)
+			check(t, !ok, "accepted malformed state", tc.body)
 		})
 	}
 }
@@ -166,20 +167,16 @@ func TestAgentDesktopDriverRejectsFlagInjection(t *testing.T) {
 		{"launch app flag", "desktop_launch", `{"app":"--evil"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, err := driver.commandArgsFor(driver.effectiveState(), tc.tool, json.RawMessage(tc.raw)); err == nil {
-				t.Fatalf("expected flag injection to be rejected, got args %v", got)
-			}
+			_, err := driver.commandArgsFor(driver.effectiveState(), tc.tool, json.RawMessage(tc.raw))
+			check(t, err != nil, "flag injection accepted")
 		})
 	}
 	badDriver := newAgentDesktopDriver("--evil-session")
-	if got, err := badDriver.commandArgsFor(badDriver.effectiveState(), "desktop_snapshot", nil); err == nil {
-		t.Fatalf("expected invalid session ID to be rejected, got %v", got)
-	}
+	_, err := badDriver.commandArgsFor(badDriver.effectiveState(), "desktop_snapshot", nil)
+	check(t, err != nil, "invalid session ID accepted")
 	got, err := driver.commandArgsFor(driver.effectiveState(), "desktop_type", json.RawMessage(`{"ref":"@s1:e9","text":"--dash"}`))
 	mustOK(t, err)
-	if !slices.Equal(got, []string{"--headed", "--session", "qa-session", "type", "--", "@s1:e9", "--dash"}) {
-		t.Fatalf("got %v", got)
-	}
+	check(t, slices.Equal(got, []string{"--headed", "--session", "qa-session", "type", "--", "@s1:e9", "--dash"}), "unexpected dash type args", got)
 }
 
 func TestDesktopSubprocessesApplyPrepareHookAndCapOutput(t *testing.T) {
@@ -187,19 +184,16 @@ func TestDesktopSubprocessesApplyPrepareHookAndCapOutput(t *testing.T) {
 	t.Cleanup(func() { prepareDesktopProcess = origPrepare })
 	prepareCalled := 0
 	prepareDesktopProcess = func(*exec.Cmd) error { prepareCalled++; return errors.New("drop privilege failed") }
-	if _, err := runDisposableShellInDir(context.Background(), "", json.RawMessage(`{"command":"echo should-not-run"}`)); err == nil || prepareCalled != 1 {
-		t.Fatalf("runDisposableShellInDir must fail closed on prepare error: calls=%d", prepareCalled)
-	}
+	_, err := runDisposableShellInDir(context.Background(), "", json.RawMessage(`{"command":"echo should-not-run"}`))
+	check(t, err != nil && prepareCalled == 1, "shell did not fail closed")
 	fakeBin := filepath.Join(t.TempDir(), "fake-agent-desktop")
 	mustOK(t, os.WriteFile(fakeBin, []byte("#!/bin/sh\necho ok\n"), 0755))
 	driver := newAgentDesktopDriver("qa-session")
 	driver.binary = fakeBin
-	if _, err := driver.Execute(context.Background(), "desktop_snapshot", nil); err == nil || prepareCalled != 2 {
-		t.Fatalf("agentDesktopDriver.Execute must fail closed on prepare error: calls=%d", prepareCalled)
-	}
-	if err := newDesktopX11Recorder(":99", filepath.Join(t.TempDir(), "out.webm")).Start(context.Background()); err == nil || prepareCalled != 3 {
-		t.Fatalf("desktopX11Recorder.Start must fail closed on prepare error: calls=%d", prepareCalled)
-	}
+	_, err = driver.Execute(context.Background(), "desktop_snapshot", nil)
+	check(t, err != nil && prepareCalled == 2, "driver did not fail closed")
+	err = newDesktopX11Recorder(":99", filepath.Join(t.TempDir(), "out.webm")).Start(context.Background())
+	check(t, err != nil && prepareCalled == 3, "recorder did not fail closed")
 	prepareDesktopProcess = func(*exec.Cmd) error { prepareCalled++; return nil }
 	res, err := runDisposableShellInDir(context.Background(), "", json.RawMessage(`{"command":"dd if=/dev/zero bs=4096 count=128 2>/dev/null | tr '\\0' 'A'"}`))
 	mustOK(t, err)
@@ -208,19 +202,15 @@ func TestDesktopSubprocessesApplyPrepareHookAndCapOutput(t *testing.T) {
 		Output   string `json:"output"`
 	}
 	mustOK(t, json.Unmarshal([]byte(res), &parsed))
-	if !strings.HasSuffix(parsed.Output, "\n[output truncated]\n") || len(parsed.Output) > desktopShellMaxBytes+len("\n[output truncated]\n") {
-		t.Fatalf("unexpected runaway output: len=%d", len(parsed.Output))
-	}
+	check(t, strings.HasSuffix(parsed.Output, "\n[output truncated]\n") && len(parsed.Output) <= desktopShellMaxBytes+len("\n[output truncated]\n"), "unexpected runaway output", len(parsed.Output))
 	tmp := t.TempDir()
 	realDir, symDir := filepath.Join(tmp, "real"), filepath.Join(tmp, "sym")
 	mustOK(t, os.Mkdir(realDir, 0700))
 	mustOK(t, os.Symlink(realDir, symDir))
-	if _, err := runDisposableShellInDir(context.Background(), symDir, json.RawMessage(`{"command":"pwd"}`)); err == nil {
-		t.Fatal("runDisposableShellInDir followed a symlink sandbox directory")
-	}
-	if out, err := driver.Execute(context.Background(), "desktop_snapshot", nil); err != nil || strings.TrimSpace(string(out)) != "ok" {
-		t.Fatalf("agentDesktopDriver.Execute = (%q, %v)", string(out), err)
-	}
+	_, err = runDisposableShellInDir(context.Background(), symDir, json.RawMessage(`{"command":"pwd"}`))
+	check(t, err != nil, "followed symlink sandbox directory")
+	out, err := driver.Execute(context.Background(), "desktop_snapshot", nil)
+	check(t, err == nil && strings.TrimSpace(string(out)) == "ok", "driver execute failed", string(out), err)
 }
 
 func TestVNCRelayBridgesInteractiveStream(t *testing.T) {
@@ -229,13 +219,11 @@ func TestVNCRelayBridgesInteractiveStream(t *testing.T) {
 	serverSide, clientSide := net.Pipe()
 	defer serverSide.Close()
 	defer clientSide.Close()
-	ready := make(chan struct{}, 1)
-	dataCh := make(chan []byte, 4)
+	ready, dataCh := make(chan struct{}, 1), make(chan []byte, 4)
 	relay := newVNCRelay(ctx, "", func(frame nativeBrowserFrame) error {
-		switch frame.Type {
-		case "vnc-ready":
+		if frame.Type == "vnc-ready" {
 			ready <- struct{}{}
-		case "vnc-data":
+		} else if frame.Type == "vnc-data" {
 			decoded, _ := base64.StdEncoding.DecodeString(frame.Data)
 			dataCh <- decoded
 		}
@@ -244,33 +232,15 @@ func TestVNCRelayBridgesInteractiveStream(t *testing.T) {
 	relay.dial = func(context.Context) (net.Conn, error) { return clientSide, nil }
 	defer relay.closeAll()
 	mustOK(t, relay.dispatch(nativeBrowserFrame{Type: "vnc-open", ID: "stream-preview"}))
-	select {
-	case <-ready:
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for vnc-ready")
-	}
+	awaitSig(t, ready, time.Second, "timed out waiting for vnc-ready")
 	go func() { _, _ = serverSide.Write([]byte("RFB 003.008\n")) }()
-	select {
-	case got := <-dataCh:
-		if string(got) != "RFB 003.008\n" {
-			t.Fatalf("unexpected banner: %q", string(got))
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for vnc-data")
-	}
+	check(t, string(awaitChan(t, dataCh, "timed out waiting for vnc-data")) == "RFB 003.008\n", "unexpected banner")
 	fbu := []byte{3, 0, 0, 0, 0, 0, 0x05, 0x00, 0x02, 0xd0}
 	clientPayload := append(append(append([]byte("RFB 003.008\n"), 1, 1), []byte{5, 1, 0, 50, 0, 50}...), fbu...)
 	received := make(chan []byte, 1)
 	go func() { buf := make([]byte, len(clientPayload)); _, _ = serverSide.Read(buf); received <- buf }()
-	mustOK(t, relay.dispatch(nativeBrowserFrame{Type: "vnc-data", ID: "stream-preview", Data: base64.StdEncoding.EncodeToString(clientPayload)}))
-	select {
-	case got := <-received:
-		if !bytes.Equal(got, clientPayload) {
-			t.Fatalf("interactive relay altered client bytes:\ngot:  %x\nwant: %x", got, clientPayload)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for interactive client bytes")
-	}
+	mustOK(t, relay.dispatch(nativeBrowserFrame{Type: "vnc-data", ID: "stream-preview", Data: b64(clientPayload)}))
+	check(t, bytes.Equal(awaitChan(t, received, "timed out waiting for client bytes"), clientPayload), "client bytes altered")
 }
 
 func TestVNCRelayEnforcesMaxSessionsAndRapidCloseWithoutRace(t *testing.T) {
@@ -281,15 +251,12 @@ func TestVNCRelayEnforcesMaxSessionsAndRapidCloseWithoutRace(t *testing.T) {
 	var beforeCalls int
 	readyCh := make(chan string, vncMaxSessions)
 	relay := newVNCRelay(ctx, "", func(frame nativeBrowserFrame) error {
-		switch frame.Type {
-		case "vnc-ready":
+		if frame.Type == "vnc-ready" {
 			readyCh <- frame.ID
-		case "vnc-close":
-			if frame.Error != "" {
-				mu.Lock()
-				errorsSeen = append(errorsSeen, frame.Error)
-				mu.Unlock()
-			}
+		} else if frame.Type == "vnc-close" && frame.Error != "" {
+			mu.Lock()
+			errorsSeen = append(errorsSeen, frame.Error)
+			mu.Unlock()
 		}
 		return nil
 	})
@@ -312,26 +279,17 @@ func TestVNCRelayEnforcesMaxSessionsAndRapidCloseWithoutRace(t *testing.T) {
 	}
 	mustOK(t, relay.dispatch(nativeBrowserFrame{Type: "vnc-open", ID: "overflow"}))
 	for range vncMaxSessions {
-		select {
-		case <-readyCh:
-		case <-time.After(time.Second):
-			t.Fatal("timed out waiting for vnc-ready")
-		}
+		awaitChan(t, readyCh, "timed out waiting for vnc-ready")
 	}
 	mu.Lock()
 	gotErrors, gotBefore := append([]string(nil), errorsSeen...), beforeCalls
 	mu.Unlock()
-	if gotBefore != vncMaxSessions || len(gotErrors) != 1 || gotErrors[0] != "VNC viewer limit reached" {
-		t.Fatalf("limit enforcement mismatch: before=%d errors=%v", gotBefore, gotErrors)
-	}
+	checkf(t, gotBefore == vncMaxSessions && len(gotErrors) == 1 && gotErrors[0] == "VNC viewer limit reached", "limit mismatch: before=%d errors=%v", gotBefore, gotErrors)
 	var wg sync.WaitGroup
 	for i := range vncMaxSessions {
 		id := "s-" + string(rune('a'+i))
 		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			_ = relay.dispatch(nativeBrowserFrame{Type: "vnc-data", ID: id, Data: base64.StdEncoding.EncodeToString([]byte{3, 0, 0, 0, 0, 0, 0, 10, 0, 10})})
-		}()
+		go func() { defer wg.Done(); _ = relay.dispatch(nativeBrowserFrame{Type: "vnc-data", ID: id, Data: b64([]byte{3, 0, 0, 0, 0, 0, 0, 10, 0, 10})}) }()
 		go func() { defer wg.Done(); _ = relay.dispatch(nativeBrowserFrame{Type: "vnc-close", ID: id}) }()
 	}
 	wg.Wait()
@@ -363,31 +321,16 @@ func TestVNCRelayDispatchIsNonBlockingOrderedAndBoundsConcurrentOpens(t *testing
 	defer relay.closeAll()
 	mustOK(t, relay.dispatch(nativeBrowserFrame{Type: "vnc-open", ID: "ordered-1"}))
 	<-dialStarted
-	mustOK(t, relay.dispatch(nativeBrowserFrame{Type: "vnc-data", ID: "ordered-1", Data: base64.StdEncoding.EncodeToString([]byte("RFB 003.008\n"))}))
+	mustOK(t, relay.dispatch(nativeBrowserFrame{Type: "vnc-data", ID: "ordered-1", Data: b64([]byte("RFB 003.008\n"))}))
 	gotData := make(chan []byte, 1)
 	go func() { buf := make([]byte, 12); _, _ = serverSide.Read(buf); gotData <- buf }()
 	close(releaseDial)
-	select {
-	case id := <-readyCh:
-		if id != "ordered-1" {
-			t.Fatalf("unexpected ready id: %s", id)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for async vnc-ready")
-	}
-	select {
-	case b := <-gotData:
-		if string(b) != "RFB 003.008\n" {
-			t.Fatalf("ordered vnc-data lost or corrupted: %q", string(b))
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for ordered vnc-data")
-	}
+	check(t, awaitChan(t, readyCh, "timed out waiting for async vnc-ready") == "ordered-1", "unexpected ready id")
+	check(t, string(awaitChan(t, gotData, "timed out waiting for ordered vnc-data")) == "RFB 003.008\n", "ordered vnc-data mismatch")
 
 	raceCtx, raceCancel := context.WithCancel(context.Background())
 	defer raceCancel()
-	gate := make(chan struct{})
-	raceReady := make(chan string, vncMaxSessions+4)
+	gate, raceReady := make(chan struct{}), make(chan string, vncMaxSessions+4)
 	raceRelay := newVNCRelay(raceCtx, "", func(frame nativeBrowserFrame) error {
 		if frame.Type == "vnc-ready" {
 			raceReady <- frame.ID
@@ -410,16 +353,10 @@ func TestVNCRelayDispatchIsNonBlockingOrderedAndBoundsConcurrentOpens(t *testing
 	wg.Wait()
 	close(gate)
 	for range vncMaxSessions {
-		select {
-		case <-raceReady:
-		case <-time.After(2 * time.Second):
-			t.Fatal("timed out waiting for concurrent vnc-ready")
-		}
+		awaitChan(t, raceReady, "timed out waiting for concurrent vnc-ready")
 	}
 	raceRelay.mu.Lock()
 	active := len(raceRelay.sessions)
 	raceRelay.mu.Unlock()
-	if active != vncMaxSessions {
-		t.Fatalf("concurrent open exceeded vncMaxSessions: got %d, want %d", active, vncMaxSessions)
-	}
+	checkf(t, active == vncMaxSessions, "concurrent open exceeded vncMaxSessions: got %d", active)
 }

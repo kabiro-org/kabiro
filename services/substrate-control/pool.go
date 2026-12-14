@@ -1,38 +1,29 @@
 package main
 
 import (
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
+	"os"
 	"sync"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 )
 
-type pooledConn struct {
-	caHash  [32]byte
+type cachedConn struct {
+	key     string
+	caMtime time.Time
+	caSize  int64
 	conn    *grpc.ClientConn
-	active  int
+	refs    int
 	retired bool
 }
 
-type dialCall struct {
-	done chan struct{}
-	err  error
-}
-
-type connPool struct {
+type connCache struct {
 	mu      sync.Mutex
-	conns   map[string]*pooledConn
-	dialing map[string]*dialCall
-}
-
-func newConnPool() *connPool {
-	return &connPool{
-		conns:   make(map[string]*pooledConn),
-		dialing: make(map[string]*dialCall),
-	}
+	current *cachedConn
 }
 
 func dialSubstrateClient(endpoint, serverName string, ca []byte) (*grpc.ClientConn, error) {
@@ -45,112 +36,81 @@ func dialSubstrateClient(endpoint, serverName string, ca []byte) (*grpc.ClientCo
 	})), grpc.WithDisableRetry(), grpcKeepalive)
 }
 
-func (p *connPool) acquire(endpoint, serverName, caFile string, ca []byte) (*pooledConn, error) {
-	hash := sha256.Sum256(ca)
+func (c *connCache) acquire(endpoint, serverName, caFile string) (*grpc.ClientConn, func(), error) {
+	info, err := os.Stat(caFile)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read serving CA: %w", err)
+	}
 	key := endpoint + "\x00" + serverName + "\x00" + caFile
-	dialKey := key + "\x00" + string(hash[:])
-	for {
-		var retireNow *grpc.ClientConn
-		p.mu.Lock()
-		if existing, ok := p.conns[key]; ok {
-			if existing.caHash == hash {
-				existing.active++
-				p.mu.Unlock()
-				return existing, nil
-			}
-			// CA rotated on disk: retire the old entry from the pool without
-			// dropping in-flight RPCs; release() closes it once active hits 0.
-			delete(p.conns, key)
-			existing.retired = true
-			if existing.active == 0 {
-				retireNow = existing.conn
-			}
+	c.mu.Lock()
+	if cur := c.current; cur != nil && cur.key == key && cur.caMtime.Equal(info.ModTime()) && cur.caSize == info.Size() {
+		cur.refs++
+		conn := cur.conn
+		c.mu.Unlock()
+		return conn, c.releaser(cur), nil
+	}
+	ca, err := os.ReadFile(caFile)
+	if err != nil {
+		c.mu.Unlock()
+		return nil, nil, fmt.Errorf("read serving CA: %w", err)
+	}
+	conn, err := dialSubstrateClient(endpoint, serverName, ca)
+	if err != nil {
+		c.mu.Unlock()
+		return nil, nil, err
+	}
+	var toClose *grpc.ClientConn
+	if old := c.current; old != nil {
+		old.retired = true
+		if old.refs == 0 {
+			toClose = old.conn
 		}
-		if inflight, ok := p.dialing[dialKey]; ok {
-			p.mu.Unlock()
-			if retireNow != nil {
-				_ = retireNow.Close()
-			}
-			<-inflight.done
-			if inflight.err != nil {
-				return nil, inflight.err
-			}
-			continue
-		}
-		if p.dialing == nil {
-			p.dialing = make(map[string]*dialCall)
-		}
-		call := &dialCall{done: make(chan struct{})}
-		p.dialing[dialKey] = call
-		p.mu.Unlock()
-		if retireNow != nil {
-			_ = retireNow.Close()
-		}
+	}
+	entry := &cachedConn{
+		key:     key,
+		caMtime: info.ModTime(),
+		caSize:  info.Size(),
+		conn:    conn,
+		refs:    1,
+	}
+	c.current = entry
+	c.mu.Unlock()
+	if toClose != nil {
+		_ = toClose.Close()
+	}
+	return conn, c.releaser(entry), nil
+}
 
-		conn, err := dialSubstrateClient(endpoint, serverName, ca)
-		if err != nil {
-			p.mu.Lock()
-			call.err = err
-			delete(p.dialing, dialKey)
-			close(call.done)
-			p.mu.Unlock()
-			return nil, err
-		}
-
-		p.mu.Lock()
-		if existing, ok := p.conns[key]; ok && existing.caHash == hash {
-			existing.active++
-			delete(p.dialing, dialKey)
-			close(call.done)
-			p.mu.Unlock()
-			_ = conn.Close()
-			return existing, nil
-		}
-		var replaceClose *grpc.ClientConn
-		if existing, ok := p.conns[key]; ok {
-			delete(p.conns, key)
-			existing.retired = true
-			if existing.active == 0 {
-				replaceClose = existing.conn
+func (c *connCache) releaser(entry *cachedConn) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.mu.Lock()
+			entry.refs--
+			var toClose *grpc.ClientConn
+			if entry.retired && entry.refs == 0 {
+				toClose = entry.conn
 			}
-		}
-		entry := &pooledConn{caHash: hash, conn: conn, active: 1}
-		p.conns[key] = entry
-		delete(p.dialing, dialKey)
-		close(call.done)
-		p.mu.Unlock()
-		if replaceClose != nil {
-			_ = replaceClose.Close()
-		}
-		return entry, nil
+			c.mu.Unlock()
+			if toClose != nil {
+				_ = toClose.Close()
+			}
+		})
 	}
 }
 
-func (p *connPool) release(entry *pooledConn) {
-	var closeConn *grpc.ClientConn
-	p.mu.Lock()
-	entry.active--
-	if entry.active == 0 && entry.retired {
-		closeConn = entry.conn
-	}
-	p.mu.Unlock()
-	if closeConn != nil {
-		_ = closeConn.Close()
-	}
-}
-
-func (p *connPool) closeAll() {
-	var toClose []*grpc.ClientConn
-	p.mu.Lock()
-	for k, entry := range p.conns {
-		delete(p.conns, k)
-		entry.retired = true
-		if entry.active == 0 {
-			toClose = append(toClose, entry.conn)
+func (c *connCache) close() {
+	c.mu.Lock()
+	var toClose *grpc.ClientConn
+	if old := c.current; old != nil {
+		old.retired = true
+		c.current = nil
+		if old.refs == 0 {
+			toClose = old.conn
 		}
 	}
-	p.mu.Unlock()
-	for _, conn := range toClose {
-		_ = conn.Close()
+	c.mu.Unlock()
+	if toClose != nil {
+		_ = toClose.Close()
 	}
 }

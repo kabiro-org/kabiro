@@ -410,21 +410,19 @@ describe("monitoring sources, routes, candidate diff, and settings notice", () =
       projectId: "project",
       ownerId: null,
       editable: true,
-      revisions: [
-        {
-          id: "reviewed",
-          revision: 1,
-          digest: "a".repeat(64),
-          content: {
-            name: "Monitoring",
-            description: "",
-            endpoint: "https://source.example/mcp",
-            provider: "custom" as const,
-            authentication: "oauth" as const,
-            roles: ["planning" as const, "build" as const],
-          },
+      current: {
+        id: "reviewed",
+        revision: 1,
+        digest: "a".repeat(64),
+        content: {
+          name: "Monitoring",
+          description: "",
+          endpoint: "https://source.example/mcp",
+          provider: "custom" as const,
+          authentication: "oauth" as const,
+          roles: ["planning" as const, "build" as const],
         },
-      ],
+      },
       connection: {
         id: "source",
         revisionId: "reviewed",
@@ -436,7 +434,7 @@ describe("monitoring sources, routes, candidate diff, and settings notice", () =
         editable: true,
       },
     } satisfies MCPLibraryView["entries"][number];
-    const rev0 = fixtureValue(base.revisions[0], "rev0");
+    const rev0 = base.current;
     const planningOnly = { ...rev0, content: { ...rev0.content, roles: ["planning" as const] } };
     const shared = { ...base, scope: "system" as const, projectId: null };
 
@@ -471,20 +469,9 @@ describe("monitoring sources, routes, candidate diff, and settings notice", () =
       ),
     ).toBe(true);
     expect(
-      monitoringSourceAvailable(
-        { ...base, revisions: [{ ...rev0, id: "unconnected" }] },
-        "project",
-      ),
+      monitoringSourceAvailable({ ...base, current: { ...rev0, id: "unconnected" } }, "project"),
     ).toBe(false);
-    expect(monitoringSourceAvailable({ ...base, revisions: [planningOnly] }, "project")).toBe(
-      false,
-    );
-    expect(
-      monitoringSourceAvailable(
-        { ...base, revisions: [{ ...planningOnly, id: "newer", revision: 2 }, ...base.revisions] },
-        "project",
-      ),
-    ).toBe(true);
+    expect(monitoringSourceAvailable({ ...base, current: planningOnly }, "project")).toBe(false);
   });
 
   test("routes accept external webhook + hook-secret OTLP, reject browser Origin and settings paths", async () => {

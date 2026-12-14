@@ -10,13 +10,7 @@ import {
 
 export type DevelopmentWorkspaceKind = "personal" | "ticket";
 
-export type WorkspaceSourceState =
-  | "create-intended"
-  | "preparing"
-  | "ready"
-  | "paused"
-  | "failed"
-  | "stopped";
+export type WorkspaceSourceState = "preparing" | "ready" | "paused" | "failed" | "stopped";
 
 export const workspaceCommandInput = z.strictObject({
   requestID: z.uuid(),
@@ -108,7 +102,7 @@ export const personalGitStatus = z.strictObject({
     .optional(),
 });
 
-export type DeveloperIDEState = "create-intended" | "preparing" | "ready" | "failed" | "stopped";
+export type DeveloperIDEState = "preparing" | "ready" | "failed" | "stopped";
 
 const ALLOWED_SSH_KEY_TYPES = new Set([
   "ssh-ed25519",

@@ -48,9 +48,7 @@ describe("server function endpoint", () => {
     const pair = await Promise.all([ep(req("one")), ep(req("two"))]);
     expect(await pair[0]?.json()).toEqual({ actorID: "one" });
     expect(await pair[1]?.json()).toEqual({ actorID: "two" });
-    expect(pair.every((v) => v.headers.get("cache-control") === "no-store, no-transform")).toBe(
-      true,
-    );
+    expect(pair.every((v) => v.headers.get("cache-control") === "no-store")).toBe(true);
     expect(pair.every((v) => v.headers.get("x-accel-buffering") === "no")).toBe(true);
     expect((await ep(req("", origin))).status).toBe(401);
     expect((await ep(req("one", "https://foreign.invalid"))).status).toBe(403);
@@ -257,7 +255,7 @@ describe("shared-reads, result normalization, and client transport", () => {
       }),
     );
 
-  test("shared read transport deduplicates in-flight reads, invalidates across writes/versions, and ref-counts aborts", async () => {
+  test("shared read transport deduplicates in-flight reads and clears across writes/invalidations", async () => {
     expect(addressFunctionID("/_server/data/abc%2Fdef?args=1")).toBe("abc/def");
     expect(addressFunctionID("/_server/xyz")).toBe("xyz");
 
@@ -297,10 +295,6 @@ describe("shared-reads, result normalization, and client transport", () => {
     ]);
     for (const r of s2.requests) r.release();
     await Promise.all([before, write, during, again]);
-    const afterWrite = callRead(t2, "read-a", "[]");
-    expect(s2.requests).toHaveLength(5);
-    s2.requests[4]?.release();
-    await afterWrite;
 
     const s3 = fakeServer();
     const t3 = createSharedReadTransport({ isRead: () => true, send: s3.send });
@@ -312,27 +306,8 @@ describe("shared-reads, result normalization, and client transport", () => {
     for (const r of s3.requests) r.release();
     await Promise.all([older, newer, joined]);
 
-    const s4 = fakeServer();
-    const t4 = createSharedReadTransport({ isRead: () => true, send: s4.send });
-    const c1 = new AbortController();
-    const c2 = new AbortController();
-    const aborted = callRead(t4, "read-a", "[]", c1.signal);
-    const kept = callRead(t4, "read-a", "[]", c2.signal);
-    expect(s4.requests).toHaveLength(1);
-    c1.abort();
-    await expect(aborted).rejects.toThrow();
-    expect(s4.requests[0]?.signal?.aborted).toBe(false);
-    s4.requests[0]?.release();
-    expect(await (await kept).text()).toBe("answer-1");
-    const sole = new AbortController();
-    const lonely = callRead(t4, "read-a", "[]", sole.signal);
-    expect(s4.requests).toHaveLength(2);
-    sole.abort();
-    await expect(lonely).rejects.toThrow();
-    expect(s4.requests[1]?.signal?.aborted).toBe(true);
-
     const sent: string[] = [];
-    const t5 = createSharedReadTransport({
+    const t4 = createSharedReadTransport({
       isRead: () => true,
       send: async (addr) => {
         sent.push(addr);
@@ -340,13 +315,46 @@ describe("shared-reads, result normalization, and client transport", () => {
       },
     });
     const settled = await Promise.allSettled([
-      callRead(t5, "read-a", "[]"),
-      callRead(t5, "read-a", "[]"),
+      callRead(t4, "read-a", "[]"),
+      callRead(t4, "read-a", "[]"),
     ]);
     expect(settled.map((s) => s.status)).toEqual(["rejected", "rejected"]);
     expect(sent).toHaveLength(1);
-    await expect(callRead(t5, "read-a", "[]")).rejects.toThrow("offline");
+    await expect(callRead(t4, "read-a", "[]")).rejects.toThrow("offline");
     expect(sent).toHaveLength(2);
+  });
+
+  test("server function endpoint gzip-compresses JSON responses > 1 KiB when client accepts gzip", async () => {
+    const origin = "https://kabiro.example";
+    const bigPayload = { data: "x".repeat(2048) };
+    const ep = createServerFunctionEndpoint({
+      origin,
+      services: {} as KabiroServices,
+      session: async () => ({ user: { id: "actor" } }),
+      maintenance: async () => false,
+      requireFresh: async () => {},
+      handle: async () => Response.json(bigPayload),
+    });
+    const compressed = await ep(
+      new Request(`${origin}/_server/data/big`, {
+        method: "POST",
+        headers: { origin, "accept-encoding": "gzip, br" },
+      }),
+    );
+    expect(compressed.headers.get("content-encoding")).toBe("gzip");
+    expect(compressed.headers.get("vary")).toContain("Accept-Encoding");
+    expect(compressed.headers.get("cache-control")).toBe("no-store");
+    const decoded = JSON.parse(new TextDecoder().decode(Bun.gunzipSync(await compressed.bytes())));
+    expect(decoded).toEqual(bigPayload);
+
+    const uncompressed = await ep(
+      new Request(`${origin}/_server/data/big`, {
+        method: "POST",
+        headers: { origin, "accept-encoding": "gzip;q=0" },
+      }),
+    );
+    expect(uncompressed.headers.get("content-encoding")).toBeNull();
+    expect(await uncompressed.json()).toEqual(bigPayload);
   });
 
   test("serverCall normalizes errors without replay and configureKabiroFunctionClient forwards signal", async () => {

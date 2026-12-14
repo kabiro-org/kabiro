@@ -25,41 +25,44 @@ const CMD_ID = "kabiro.language-tools";
 const STATUS_ID = "kabiro-language-tools";
 const MARKER_OWNER = "kabiro-project-language";
 const CHANGE_DEBOUNCE_MS = 180;
-const converter = new ProtocolToMonacoConverter();
-const LANGUAGES = ["typescript", "typescriptreact", "javascript", "javascriptreact", "python"];
-
-const CK = monaco.languages.CompletionItemKind;
+const conv = new ProtocolToMonacoConverter();
+const SELECTORS = ["typescript", "typescriptreact", "javascript", "javascriptreact", "python"].map(
+  (language) => ({ scheme: workspaceScheme, language }),
+);
+// LSP CompletionItemKind (1..25) -> Monaco CompletionItemKind enum values.
 const COMPLETION_KINDS: readonly monaco.languages.CompletionItemKind[] = [
-  CK.Text,
-  CK.Method,
-  CK.Function,
-  CK.Constructor,
-  CK.Field,
-  CK.Variable,
-  CK.Class,
-  CK.Interface,
-  CK.Module,
-  CK.Property,
-  CK.Unit,
-  CK.Value,
-  CK.Enum,
-  CK.Keyword,
-  CK.Snippet,
-  CK.Color,
-  CK.File,
-  CK.Reference,
-  CK.Folder,
-  CK.EnumMember,
-  CK.Constant,
-  CK.Struct,
-  CK.Event,
-  CK.Operator,
-  CK.TypeParameter,
+  18, 0, 1, 2, 3, 4, 5, 7, 8, 9, 12, 13, 15, 17, 28, 19, 20, 21, 23, 16, 14, 6, 10, 11, 24,
 ];
+const DOC_FMT = ["markdown", "plaintext"];
+const LINK = { linkSupport: true };
+const CLIENT_CAPABILITIES = {
+  textDocument: {
+    synchronization: { didSave: false },
+    publishDiagnostics: { versionSupport: true },
+    completion: {
+      completionItem: {
+        snippetSupport: true,
+        documentationFormat: DOC_FMT,
+        resolveSupport: { properties: ["documentation", "detail", "additionalTextEdits"] },
+      },
+    },
+    hover: { contentFormat: DOC_FMT },
+    signatureHelp: { signatureInformation: { documentationFormat: DOC_FMT } },
+    definition: LINK,
+    typeDefinition: LINK,
+    implementation: LINK,
+    references: {},
+    documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+    documentHighlight: {},
+    foldingRange: {},
+    inlayHint: {},
+  },
+  workspace: { configuration: true },
+};
 
 interface ResolvedCompletionItem extends monaco.languages.CompletionItem {
-  _kabiroLspItem?: lsp.CompletionItem;
-  _kabiroPeer?: Peer;
+  _lsp?: lsp.CompletionItem;
+  _peer?: Peer;
 }
 interface Peer {
   readonly workspaceID: string;
@@ -71,39 +74,39 @@ interface Peer {
   ready: boolean;
 }
 
+const docOf = (m: monaco.editor.ITextModel) => ({ textDocument: { uri: m.uri.toString() } });
+const posOf = (m: monaco.editor.ITextModel, p: monaco.Position) => ({
+  ...docOf(m),
+  position: { line: p.lineNumber - 1, character: p.column - 1 },
+});
+
 function markdown(
-  value: lsp.MarkupContent | lsp.MarkedString | undefined,
+  v: lsp.MarkupContent | lsp.MarkedString | undefined,
 ): monaco.IMarkdownString | undefined {
-  if (!value) return undefined;
-  if (typeof value === "string") return { value, isTrusted: false, supportHtml: false };
-  if ("language" in value)
-    return { value: `\`\`\`${value.language}\n${value.value}\n\`\`\``, isTrusted: false };
+  if (!v) return undefined;
+  if (typeof v === "string") return { value: v, isTrusted: false, supportHtml: false };
+  if ("language" in v)
+    return { value: `\`\`\`${v.language}\n${v.value}\n\`\`\``, isTrusted: false };
   return {
-    value:
-      value.kind === "plaintext"
-        ? value.value.replace(/[\\`*_{}[\]()#+.!<>-]/g, "\\$&")
-        : value.value,
+    value: v.kind === "plaintext" ? v.value.replace(/[\\`*_{}[\]()#+.!<>-]/g, "\\$&") : v.value,
     isTrusted: false,
     supportHtml: false,
   };
 }
 
-function convertSymbol(
+function asSymbol(
   item: lsp.DocumentSymbol | lsp.SymbolInformation,
 ): monaco.languages.DocumentSymbol {
-  const hierarchical = "selectionRange" in item;
-  const range = converter.asRange(hierarchical ? item.range : item.location.range);
+  const tree = "selectionRange" in item;
+  const range = conv.asRange(tree ? item.range : item.location.range);
   return {
     name: item.name,
-    detail: (hierarchical ? item.detail : item.containerName) ?? "",
-    kind:
-      item.kind >= 1 && item.kind <= 26
-        ? ((item.kind - 1) as monaco.languages.SymbolKind)
-        : monaco.languages.SymbolKind.Variable,
+    detail: (tree ? item.detail : item.containerName) ?? "",
+    kind: (item.kind >= 1 && item.kind <= 26 ? item.kind - 1 : 12) as monaco.languages.SymbolKind,
     tags: item.deprecated ? [monaco.languages.SymbolTag.Deprecated] : [],
     range,
-    selectionRange: hierarchical ? converter.asRange(item.selectionRange) : range,
-    ...(hierarchical ? { children: item.children?.map(convertSymbol) } : {}),
+    selectionRange: tree ? conv.asRange(item.selectionRange) : range,
+    ...(tree ? { children: item.children?.map(asSymbol) } : {}),
   };
 }
 
@@ -116,49 +119,24 @@ function mapLocations(
     const uri = "targetUri" in v ? v.targetUri : v.uri;
     try {
       const res = new URI(uri);
-      if (res.scheme === "kabiro-language") {
-        if (
-          res.authority !== peer.workspaceID ||
-          !res.path.toString().startsWith(`/${peer.attemptID}/`)
-        )
-          return [];
-      } else if (workspaceResource(res).workspaceID !== peer.workspaceID) return [];
-      return [
-        {
-          uri: monaco.Uri.parse(uri),
-          range: converter.asRange("targetRange" in v ? v.targetSelectionRange : v.range),
-        },
-      ];
+      const ok =
+        res.scheme === "kabiro-language"
+          ? res.authority === peer.workspaceID &&
+            res.path.toString().startsWith(`/${peer.attemptID}/`)
+          : workspaceResource(res).workspaceID === peer.workspaceID;
+      return ok
+        ? [
+            {
+              uri: monaco.Uri.parse(uri),
+              range: conv.asRange("targetRange" in v ? v.targetSelectionRange : v.range),
+            },
+          ]
+        : [];
     } catch {
       return [];
     }
   });
 }
-
-const CLIENT_CAPABILITIES = {
-  textDocument: {
-    synchronization: { didSave: false },
-    publishDiagnostics: { versionSupport: true },
-    completion: {
-      completionItem: {
-        snippetSupport: true,
-        documentationFormat: ["markdown", "plaintext"],
-        resolveSupport: { properties: ["documentation", "detail", "additionalTextEdits"] },
-      },
-    },
-    hover: { contentFormat: ["markdown", "plaintext"] },
-    signatureHelp: { signatureInformation: { documentationFormat: ["markdown", "plaintext"] } },
-    definition: { linkSupport: true },
-    typeDefinition: { linkSupport: true },
-    implementation: { linkSupport: true },
-    references: {},
-    documentSymbol: { hierarchicalDocumentSymbolSupport: true },
-    documentHighlight: {},
-    foldingRange: {},
-    inlayHint: {},
-  },
-  workspace: { configuration: true },
-};
 
 @injectable()
 export class KabiroLanguageTools implements FrontendApplicationContribution, ResourceResolver {
@@ -171,9 +149,9 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
   private readonly manuallyDisabled = new Set<string>();
   private readonly peers = new Map<KabiroLanguage, Peer>();
   private readonly failures = new Map<KabiroLanguage, string>();
-  private workspaceID: string | undefined;
-  private lastReadyAttemptID: string | undefined;
-  private activeLanguage: KabiroLanguage | undefined;
+  private workspaceID?: string;
+  private lastReadyAttemptID?: string;
+  private activeLanguage?: KabiroLanguage;
   private busy = false;
 
   onStart() {
@@ -201,247 +179,228 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
       }),
       kabiroWriteContext.subscribe(() => this.reconcile()),
       monaco.editor.onDidCreateModel((m) => this.watch(m)),
+      ...this.registerProviders(),
     ]);
+    this.select();
+  }
 
-    const doc = (m: monaco.editor.ITextModel) => ({ textDocument: { uri: m.uri.toString() } });
-    const at = (m: monaco.editor.ITextModel, p: monaco.Position) => ({
-      ...doc(m),
-      position: { line: p.lineNumber - 1, character: p.column - 1 },
-    });
-    const locs = async (
+  private registerProviders(): monaco.IDisposable[] {
+    const ml = monaco.languages;
+    const ask = <T, R>(
       m: monaco.editor.ITextModel,
-      p: monaco.Position,
       method: string,
+      params: unknown,
       t: monaco.CancellationToken,
-      extra?: Record<string, unknown>,
-    ) => {
-      const r = await this.query<lsp.Location | lsp.Location[] | lsp.LocationLink[] | null>(
-        m,
-        method,
-        { ...at(m, p), ...extra },
-        t,
+      map: (res: NonNullable<T>, peer: Peer) => R,
+      timeout?: number,
+    ) =>
+      this.query<T>(m, `textDocument/${method}`, params, t, timeout).then((r) =>
+        r ? map(r.result, r.peer) : undefined,
       );
-      return r ? mapLocations(r.peer, r.result) : undefined;
-    };
-
-    const completion: monaco.languages.CompletionItemProvider = {
-      triggerCharacters: [".", '"', "'", "/", "@", "<"],
-      provideCompletionItems: async (model, pos, _ctx, token) => {
-        const reply = await this.query<lsp.CompletionList | lsp.CompletionItem[] | null>(
-          model,
-          "textDocument/completion",
-          at(model, pos),
-          token,
-        );
-        if (!reply) return undefined;
-        const word = model.getWordUntilPosition(pos);
-        const range = {
-          startLineNumber: pos.lineNumber,
-          endLineNumber: pos.lineNumber,
-          startColumn: word.startColumn,
-          endColumn: word.endColumn,
+    const loc =
+      (method: string, extra?: (ctx: { includeDeclaration: boolean }) => Record<string, unknown>) =>
+      (m: monaco.editor.ITextModel, p: monaco.Position, a: unknown, b?: unknown) => {
+        const token = (extra ? b : a) as monaco.CancellationToken;
+        const params = {
+          ...posOf(m, p),
+          ...(extra ? extra(a as { includeDeclaration: boolean }) : undefined),
         };
-        const items = Array.isArray(reply.result) ? reply.result : reply.result.items;
-        return {
-          incomplete: !Array.isArray(reply.result) && reply.result.isIncomplete,
-          suggestions: items.map(
-            (item): ResolvedCompletionItem => ({
-              label: item.label,
-              kind: COMPLETION_KINDS[(item.kind ?? 1) - 1] ?? CK.Text,
-              detail: item.detail,
-              documentation: markdown(item.documentation),
-              sortText: item.sortText,
-              filterText: item.filterText,
-              insertText: item.textEdit?.newText ?? item.insertText ?? item.label,
-              insertTextRules:
-                item.insertTextFormat === 2
-                  ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet
-                  : undefined,
-              range: item.textEdit
-                ? converter.asRange(
-                    "range" in item.textEdit ? item.textEdit.range : item.textEdit.insert,
-                  )
-                : range,
-              additionalTextEdits: converter.asTextEdits(item.additionalTextEdits),
-              _kabiroLspItem: item,
-              _kabiroPeer: reply.peer,
-            }),
-          ),
-        };
-      },
-      resolveCompletionItem: async (item, token) => {
-        const { _kabiroPeer: peer, _kabiroLspItem: raw } = item as ResolvedCompletionItem;
-        if (!peer || !raw || this.peers.get(peer.language) !== peer) return item;
-        try {
-          const next = await languageRequest<lsp.CompletionItem | null>(
-            peer.connection,
-            peer.socket,
-            "completionItem/resolve",
-            raw,
-            token,
-            5_000,
-          );
-          return next
-            ? {
-                ...item,
-                detail: next.detail ?? item.detail,
-                documentation: markdown(next.documentation) ?? item.documentation,
-                additionalTextEdits:
-                  converter.asTextEdits(next.additionalTextEdits) ?? item.additionalTextEdits,
-              }
-            : item;
-        } catch {
-          return item;
-        }
-      },
-    };
+        return ask<
+          lsp.Location | lsp.Location[] | lsp.LocationLink[] | null,
+          monaco.languages.Location[]
+        >(m, method, params, token, (res, peer) => mapLocations(peer, res));
+      };
 
-    const hover: monaco.languages.HoverProvider = {
-      provideHover: async (m, p, t) => {
-        const r = await this.query<lsp.Hover | null>(m, "textDocument/hover", at(m, p), t);
-        if (!r) return undefined;
-        const list = Array.isArray(r.result.contents) ? r.result.contents : [r.result.contents];
-        return {
-          range: converter.asRange(r.result.range),
-          contents: list.flatMap((v) => {
-            const md = markdown(v);
-            return md ? [md] : [];
-          }),
-        };
-      },
-    };
-
-    const signature: monaco.languages.SignatureHelpProvider = {
-      signatureHelpTriggerCharacters: ["(", ","],
-      signatureHelpRetriggerCharacters: [","],
-      provideSignatureHelp: async (m, p, t) => {
-        const r = await this.query<lsp.SignatureHelp | null>(
-          m,
-          "textDocument/signatureHelp",
-          at(m, p),
-          t,
-        );
-        if (!r?.result.signatures.length) return undefined;
-        return {
-          value: {
-            activeSignature: r.result.activeSignature ?? 0,
-            activeParameter: r.result.activeParameter ?? 0,
-            signatures: r.result.signatures.map((s) => ({
-              label: s.label,
-              documentation: markdown(s.documentation),
-              activeParameter: s.activeParameter,
-              parameters: (s.parameters ?? []).map((param) => ({
-                label: param.label,
-                documentation: markdown(param.documentation),
+    return [
+      ml.registerDefinitionProvider(SELECTORS, { provideDefinition: loc("definition") }),
+      ml.registerTypeDefinitionProvider(SELECTORS, {
+        provideTypeDefinition: loc("typeDefinition"),
+      }),
+      ml.registerImplementationProvider(SELECTORS, {
+        provideImplementation: loc("implementation"),
+      }),
+      ml.registerReferenceProvider(SELECTORS, {
+        provideReferences: loc("references", (ctx) => ({
+          context: { includeDeclaration: ctx.includeDeclaration },
+        })),
+      }),
+      ml.registerDocumentSymbolProvider(SELECTORS, {
+        provideDocumentSymbols: (m, t) =>
+          ask<
+            lsp.DocumentSymbol[] | lsp.SymbolInformation[] | null,
+            monaco.languages.DocumentSymbol[]
+          >(m, "documentSymbol", docOf(m), t, (res) => res.map(asSymbol)),
+      }),
+      ml.registerDocumentHighlightProvider(SELECTORS, {
+        provideDocumentHighlights: (m, p, t) =>
+          ask<lsp.DocumentHighlight[] | null, monaco.languages.DocumentHighlight[]>(
+            m,
+            "documentHighlight",
+            posOf(m, p),
+            t,
+            (res) =>
+              res.map((e) => ({
+                range: conv.asRange(e.range),
+                kind: ((e.kind ?? 1) - 1) as monaco.languages.DocumentHighlightKind,
               })),
-            })),
-          },
-          dispose() {},
-        };
-      },
-    };
-
-    const inlay: monaco.languages.InlayHintsProvider = {
-      provideInlayHints: async (m, range, t) => {
-        const r = await this.query<lsp.InlayHint[] | null>(
-          m,
-          "textDocument/inlayHint",
-          {
-            ...doc(m),
-            range: {
-              start: { line: range.startLineNumber - 1, character: range.startColumn - 1 },
-              end: { line: range.endLineNumber - 1, character: range.endColumn - 1 },
+          ),
+      }),
+      ml.registerFoldingRangeProvider(SELECTORS, {
+        provideFoldingRanges: (m, _ctx, t) =>
+          ask<lsp.FoldingRange[] | null, monaco.languages.FoldingRange[]>(
+            m,
+            "foldingRange",
+            docOf(m),
+            t,
+            (res) =>
+              res.map((e) => ({
+                start: e.startLine + 1,
+                end: e.endLine + 1,
+                kind: e.kind ? new ml.FoldingRangeKind(e.kind) : undefined,
+              })),
+          ),
+      }),
+      ml.registerHoverProvider(SELECTORS, {
+        provideHover: (m, p, t) =>
+          ask<lsp.Hover | null, monaco.languages.Hover>(m, "hover", posOf(m, p), t, (res) => ({
+            range: conv.asRange(res.range),
+            contents: (Array.isArray(res.contents) ? res.contents : [res.contents])
+              .map(markdown)
+              .filter((v): v is monaco.IMarkdownString => Boolean(v)),
+          })),
+      }),
+      ml.registerSignatureHelpProvider(SELECTORS, {
+        signatureHelpTriggerCharacters: ["(", ","],
+        signatureHelpRetriggerCharacters: [","],
+        provideSignatureHelp: (m, p, t) =>
+          ask<lsp.SignatureHelp | null, monaco.languages.SignatureHelpResult | undefined>(
+            m,
+            "signatureHelp",
+            posOf(m, p),
+            t,
+            (res) =>
+              res.signatures.length
+                ? {
+                    value: {
+                      activeSignature: res.activeSignature ?? 0,
+                      activeParameter: res.activeParameter ?? 0,
+                      signatures: res.signatures.map((s) => ({
+                        label: s.label,
+                        documentation: markdown(s.documentation),
+                        activeParameter: s.activeParameter,
+                        parameters: (s.parameters ?? []).map((x) => ({
+                          label: x.label,
+                          documentation: markdown(x.documentation),
+                        })),
+                      })),
+                    },
+                    dispose() {},
+                  }
+                : undefined,
+          ),
+      }),
+      ml.registerInlayHintsProvider(SELECTORS, {
+        provideInlayHints: (m, r, t) =>
+          ask<lsp.InlayHint[] | null, monaco.languages.InlayHintList>(
+            m,
+            "inlayHint",
+            {
+              ...docOf(m),
+              range: {
+                start: { line: r.startLineNumber - 1, character: r.startColumn - 1 },
+                end: { line: r.endLineNumber - 1, character: r.endColumn - 1 },
+              },
             },
-          },
-          t,
-          5_000,
-        );
-        return r
-          ? {
-              hints: r.result.map((h) => ({
-                position: converter.asPosition(h.position),
+            t,
+            (res) => ({
+              hints: res.map((h) => ({
+                position: conv.asPosition(h.position),
                 label:
                   typeof h.label === "string"
                     ? h.label
-                    : h.label.map((part) => ({
-                        label: part.value,
-                        tooltip: markdown(part.tooltip),
-                      })),
+                    : h.label.map((pt) => ({ label: pt.value, tooltip: markdown(pt.tooltip) })),
                 kind: h.kind as monaco.languages.InlayHintKind | undefined,
                 paddingLeft: h.paddingLeft,
                 paddingRight: h.paddingRight,
                 tooltip: markdown(h.tooltip),
               })),
               dispose() {},
-            }
-          : undefined;
-      },
-    };
-
-    const symbols: monaco.languages.DocumentSymbolProvider = {
-      provideDocumentSymbols: async (m, t) =>
-        (
-          await this.query<lsp.DocumentSymbol[] | lsp.SymbolInformation[] | null>(
-            m,
-            "textDocument/documentSymbol",
-            doc(m),
-            t,
-          )
-        )?.result.map(convertSymbol),
-    };
-    const highlights: monaco.languages.DocumentHighlightProvider = {
-      provideDocumentHighlights: async (m, p, t) =>
-        (
-          await this.query<lsp.DocumentHighlight[] | null>(
-            m,
-            "textDocument/documentHighlight",
-            at(m, p),
-            t,
-          )
-        )?.result.map((e) => ({
-          range: converter.asRange(e.range),
-          kind: ((e.kind ?? 1) - 1) as monaco.languages.DocumentHighlightKind,
-        })),
-    };
-    const folding: monaco.languages.FoldingRangeProvider = {
-      provideFoldingRanges: async (m, _ctx, t) =>
-        (
-          await this.query<lsp.FoldingRange[] | null>(m, "textDocument/foldingRange", doc(m), t)
-        )?.result.map((e) => ({
-          start: e.startLine + 1,
-          end: e.endLine + 1,
-          kind: e.kind ? new monaco.languages.FoldingRangeKind(e.kind) : undefined,
-        })),
-    };
-
-    for (const language of LANGUAGES) {
-      const sel = { scheme: workspaceScheme, language };
-      this.dispose.pushAll([
-        monaco.languages.registerCompletionItemProvider(sel, completion),
-        monaco.languages.registerHoverProvider(sel, hover),
-        monaco.languages.registerSignatureHelpProvider(sel, signature),
-        monaco.languages.registerDefinitionProvider(sel, {
-          provideDefinition: (m, p, t) => locs(m, p, "textDocument/definition", t),
-        }),
-        monaco.languages.registerTypeDefinitionProvider(sel, {
-          provideTypeDefinition: (m, p, t) => locs(m, p, "textDocument/typeDefinition", t),
-        }),
-        monaco.languages.registerImplementationProvider(sel, {
-          provideImplementation: (m, p, t) => locs(m, p, "textDocument/implementation", t),
-        }),
-        monaco.languages.registerReferenceProvider(sel, {
-          provideReferences: (m, p, ctx, t) =>
-            locs(m, p, "textDocument/references", t, {
-              context: { includeDeclaration: ctx.includeDeclaration },
             }),
-        }),
-        monaco.languages.registerDocumentSymbolProvider(sel, symbols),
-        monaco.languages.registerDocumentHighlightProvider(sel, highlights),
-        monaco.languages.registerFoldingRangeProvider(sel, folding),
-        monaco.languages.registerInlayHintsProvider(sel, inlay),
-      ]);
-    }
-    this.select();
+            5_000,
+          ),
+      }),
+      ml.registerCompletionItemProvider(SELECTORS, {
+        triggerCharacters: [".", '"', "'", "/", "@", "<"],
+        provideCompletionItems: (model, pos, _ctx, token) =>
+          ask<lsp.CompletionList | lsp.CompletionItem[] | null, monaco.languages.CompletionList>(
+            model,
+            "completion",
+            posOf(model, pos),
+            token,
+            (res, peer) => {
+              const word = model.getWordUntilPosition(pos);
+              const fallbackRange = {
+                startLineNumber: pos.lineNumber,
+                endLineNumber: pos.lineNumber,
+                startColumn: word.startColumn,
+                endColumn: word.endColumn,
+              };
+              const items = Array.isArray(res) ? res : res.items;
+              return {
+                incomplete: !Array.isArray(res) && res.isIncomplete,
+                suggestions: items.map(
+                  (item): ResolvedCompletionItem => ({
+                    label: item.label,
+                    kind: COMPLETION_KINDS[(item.kind ?? 1) - 1] ?? ml.CompletionItemKind.Text,
+                    detail: item.detail,
+                    documentation: markdown(item.documentation),
+                    sortText: item.sortText,
+                    filterText: item.filterText,
+                    insertText: item.textEdit?.newText ?? item.insertText ?? item.label,
+                    insertTextRules:
+                      item.insertTextFormat === 2
+                        ? ml.CompletionItemInsertTextRule.InsertAsSnippet
+                        : undefined,
+                    range: item.textEdit
+                      ? conv.asRange(
+                          "range" in item.textEdit ? item.textEdit.range : item.textEdit.insert,
+                        )
+                      : fallbackRange,
+                    additionalTextEdits: conv.asTextEdits(item.additionalTextEdits),
+                    _lsp: item,
+                    _peer: peer,
+                  }),
+                ),
+              };
+            },
+          ),
+        resolveCompletionItem: async (item, token) => {
+          const { _peer: peer, _lsp: raw } = item as ResolvedCompletionItem;
+          if (!peer || !raw || this.peers.get(peer.language) !== peer) return item;
+          try {
+            const next = await languageRequest<lsp.CompletionItem | null>(
+              peer.connection,
+              peer.socket,
+              "completionItem/resolve",
+              raw,
+              token,
+              5_000,
+            );
+            return next
+              ? {
+                  ...item,
+                  detail: next.detail ?? item.detail,
+                  documentation: markdown(next.documentation) ?? item.documentation,
+                  additionalTextEdits:
+                    conv.asTextEdits(next.additionalTextEdits) ?? item.additionalTextEdits,
+                }
+              : item;
+          } catch {
+            return item;
+          }
+        },
+      }),
+    ];
   }
 
   private select() {
@@ -450,20 +409,20 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
       if (this.editors.all.length === 0) this.closePeers();
       return this.renderStatus();
     }
-    let workspaceID: string | undefined;
+    let ws: string | undefined;
     try {
-      workspaceID =
+      ws =
         editor.uri.scheme === "kabiro-language"
           ? editor.uri.authority
           : workspaceResource(editor.uri).workspaceID;
     } catch {}
     this.activeLanguage = languagePreset(editor.document.languageId);
-    if (workspaceID !== this.workspaceID) {
+    if (ws !== this.workspaceID) {
       this.closePeers();
-      this.workspaceID = workspaceID;
+      this.workspaceID = ws;
       this.lastReadyAttemptID = undefined;
       this.failures.clear();
-      if (workspaceID) kabiroRuntimeContext.select(workspaceID);
+      if (ws) kabiroRuntimeContext.select(ws);
     }
     this.reconcile();
   }
@@ -505,14 +464,13 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
       this.closePeers();
       return this.renderStatus();
     }
-    for (const peer of this.peers.values())
-      if (peer.attemptID !== rt.attemptID) this.closePeer(peer);
-    for (const model of monaco.editor.getModels()) {
-      if (model.uri.scheme !== workspaceScheme || model.uri.authority !== rt.workspaceID) continue;
-      const language = languagePreset(model.getLanguageId());
-      if (language && !this.peers.has(language) && !this.failures.has(language))
-        this.connect(rt.workspaceID, rt.attemptID, language);
-      this.watch(model);
+    for (const p of this.peers.values()) if (p.attemptID !== rt.attemptID) this.closePeer(p);
+    for (const m of monaco.editor.getModels()) {
+      if (m.uri.scheme !== workspaceScheme || m.uri.authority !== rt.workspaceID) continue;
+      const lang = languagePreset(m.getLanguageId());
+      if (lang && !this.peers.has(lang) && !this.failures.has(lang))
+        this.connect(rt.workspaceID, rt.attemptID, lang);
+      this.watch(m);
     }
     this.renderStatus();
   }
@@ -592,10 +550,10 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
   }
 
   private watch(model: monaco.editor.ITextModel) {
-    const language = languagePreset(model.getLanguageId());
-    const peer = language ? this.peers.get(language) : undefined;
+    const lang = languagePreset(model.getLanguageId());
+    const peer = lang ? this.peers.get(lang) : undefined;
     if (
-      !language ||
+      !lang ||
       !peer?.ready ||
       model.uri.scheme !== workspaceScheme ||
       model.uri.authority !== peer.workspaceID ||
@@ -618,7 +576,7 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = undefined;
-        if (!model.isDisposed() && this.peers.get(language) === peer)
+        if (!model.isDisposed() && this.peers.get(lang) === peer)
           notify("textDocument/didChange", {
             textDocument: { uri, version: model.getVersionId() },
             contentChanges: [{ text: model.getValue() }],
@@ -663,10 +621,10 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
       : undefined;
   }
 
-  private peer(model: monaco.editor.ITextModel) {
-    const lang = languagePreset(model.getLanguageId());
+  private peer(m: monaco.editor.ITextModel) {
+    const lang = languagePreset(m.getLanguageId());
     const p = lang && this.peers.get(lang);
-    return p?.ready && p.workspaceID === model.uri.authority && model.uri.scheme === workspaceScheme
+    return p?.ready && p.workspaceID === m.uri.authority && m.uri.scheme === workspaceScheme
       ? p
       : undefined;
   }
@@ -676,10 +634,9 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
     this.peers.delete(peer.language);
     peer.connection.dispose();
     peer.socket.close();
-    for (const [model, d] of peer.buffers) {
+    for (const [m, d] of peer.buffers) {
       d.dispose();
-      if (!model.isDisposed())
-        this.problems.setMarkers(new URI(model.uri.toString()), MARKER_OWNER, []);
+      if (!m.isDisposed()) this.problems.setMarkers(new URI(m.uri.toString()), MARKER_OWNER, []);
     }
     peer.buffers.clear();
   }
@@ -719,8 +676,8 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
   }
 
   private renderStatus() {
-    const language = this.activeLanguage;
-    if (!this.workspaceID || !language) {
+    const lang = this.activeLanguage;
+    if (!this.workspaceID || !lang) {
       if (this.editors.currentEditor)
         void this.status.setElement(STATUS_ID, {
           name: "Language support",
@@ -733,10 +690,10 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
       else void this.status.removeElement(STATUS_ID);
       return;
     }
-    const name = language === "python" ? "Python" : "TypeScript";
-    const peer = this.peers.get(language);
+    const name = lang === "python" ? "Python" : "TypeScript";
+    const peer = this.peers.get(lang);
     const allowed = kabiroWriteContext.allows(this.workspaceID);
-    const failure = this.failures.get(language) ?? kabiroRuntimeContext.value?.failure;
+    const failure = this.failures.get(lang) ?? kabiroRuntimeContext.value?.failure;
     const working = this.busy || Boolean(peer && !peer.ready);
     void this.status.setElement(STATUS_ID, {
       name: "Project language tools",

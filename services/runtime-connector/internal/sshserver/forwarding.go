@@ -39,7 +39,13 @@ func handleDirectTCPIP(ctx context.Context, newChannel ssh.NewChannel) {
 		_ = target.Close()
 		return
 	}
-	go ssh.DiscardRequests(requests)
+	go func() {
+		for req := range requests {
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+		}
+	}()
 
 	done := make(chan struct{})
 	go func() {

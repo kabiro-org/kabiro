@@ -57,7 +57,7 @@ function attachmentImageDimensions(data: Uint8Array) {
   return webpImageDimensions(bytes);
 }
 
-export function validateAttachmentType(data: Uint8Array, mediaType: string) {
+function validateAttachmentType(data: Uint8Array, mediaType: string) {
   const first = Buffer.from(data.subarray(0, 16));
   const valid =
     mediaType === "image/png"
@@ -124,6 +124,8 @@ async function convertPdfAttachment(data: Uint8Array, result: ConvertedAttachmen
     if (pdf.numPages > 200)
       throw new Error("This PDF exceeds the 200-page processing limit. Attach a smaller document.");
     let derivedBytes = 0;
+    let textBytes = Buffer.byteLength(result.text);
+    const textParts: string[] = result.text ? [result.text] : [];
     for (let index = 1; index <= pdf.numPages; index++) {
       const page = await pdf.getPage(index);
       const raw = page.getViewport({ scale: 1 });
@@ -144,11 +146,14 @@ async function convertPdfAttachment(data: Uint8Array, result: ConvertedAttachmen
         );
       result.previews.push({ name: `Page ${index}`, mediaType: "image/jpeg", data: image });
       const text = await page.getTextContent();
-      result.text += `\n\n## Page ${index}\n${text.items.map((item) => ("str" in item ? item.str + (item.hasEOL ? "\n" : " ") : "")).join("")}`;
-      if (Buffer.byteLength(result.text) > maximumTextBytes)
+      const pageText = `\n\n## Page ${index}\n${text.items.map((item) => ("str" in item ? item.str + (item.hasEOL ? "\n" : " ") : "")).join("")}`;
+      textBytes += Buffer.byteLength(pageText);
+      if (textBytes > maximumTextBytes)
         throw new Error("Extracted text exceeds 1 MiB. Attach a smaller document.");
+      textParts.push(pageText);
       page.cleanup();
     }
+    result.text = textParts.join("");
   } finally {
     await task.destroy();
   }

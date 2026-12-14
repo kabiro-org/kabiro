@@ -42,11 +42,6 @@ import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
 import type { createAssistantPresentation } from "./assistant-presentation";
 import { createConversationCommands, type OrchestratorOpenViewHint } from "./conversation-commands";
-import {
-  clearProvisionalUserMessage,
-  markProvisionalUserMessageFailed,
-  publishProvisionalUserMessage,
-} from "./conversation-state";
 import { createDesktopSpaceActions, createRuntimeNavigation } from "./desktop-space-actions";
 import { resolvePersonalDraftOpen, type SplitPaneSlot } from "./desktop-space-state";
 import type { createKabiroAgentState } from "./kabiro-agent-state";
@@ -57,16 +52,6 @@ export interface ComposerRequest {
   readonly replace?: boolean | undefined;
   readonly focus: boolean;
   readonly nonce: number;
-}
-
-interface ComposerRequestController {
-  readonly composerRequest: Accessor<ComposerRequest | undefined>;
-  readonly requestComposer: (input: {
-    readonly text?: string | undefined;
-    readonly replace?: boolean | undefined;
-    readonly focus?: boolean | undefined;
-  }) => void;
-  readonly consumeComposerRequest: (nonce: number) => void;
 }
 
 export interface PendingInterviewAnswerState {
@@ -83,13 +68,13 @@ export interface KabiroWorkspaceCommandsDependencies {
   personalDraftKey: () => string;
 }
 
-function ignoreStorageError(action: () => void) {
+const ignoreStorageError = (action: () => void) => {
   try {
     action();
   } catch {
     /* Browser storage is best-effort; memory and server state remain authoritative. */
   }
-}
+};
 
 export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceCommandsDependencies) {
   const { core, agentState, presentation, controllers } = dependencies;
@@ -98,7 +83,15 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
 
   let nextNonce = 0;
   const [composerRequest, setComposerRequest] = createSignal<ComposerRequest | undefined>();
-  const composerRequests: ComposerRequestController = {
+  const composerRequests: {
+    readonly composerRequest: Accessor<ComposerRequest | undefined>;
+    readonly requestComposer: (input: {
+      readonly text?: string | undefined;
+      readonly replace?: boolean | undefined;
+      readonly focus?: boolean | undefined;
+    }) => void;
+    readonly consumeComposerRequest: (nonce: number) => void;
+  } = {
     composerRequest,
     requestComposer(input) {
       setComposerRequest({
@@ -108,9 +101,8 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
         nonce: ++nextNonce,
       });
     },
-    consumeComposerRequest(nonce) {
-      setComposerRequest((cur) => (cur?.nonce === nonce ? undefined : cur));
-    },
+    consumeComposerRequest: (nonce) =>
+      setComposerRequest((cur) => (cur?.nonce === nonce ? undefined : cur)),
   };
 
   const runtimeNavigation = createRuntimeNavigation({
@@ -229,7 +221,7 @@ function createCodingCommands(dependencies: KabiroWorkspaceCommandsDependencies)
       JSON.stringify({ changeID: changeId, text }),
       text,
     );
-    publishProvisionalUserMessage(targetKey, {
+    conversationState.publishProvisionalUserMessage(targetKey, {
       commandId,
       text,
       createdAt: new Date().toISOString(),
@@ -243,12 +235,12 @@ function createCodingCommands(dependencies: KabiroWorkspaceCommandsDependencies)
       });
     } catch (cause) {
       if (isPromptTargetActive(changeId, targetKey))
-        markProvisionalUserMessageFailed(targetKey, commandId);
-      else clearProvisionalUserMessage(targetKey, commandId);
+        conversationState.markProvisionalUserMessageFailed(targetKey, commandId);
+      else conversationState.clearProvisionalUserMessage(targetKey, commandId);
       throw cause;
     }
     agentState.acknowledgeCommand(scope, commandId);
-    clearProvisionalUserMessage(targetKey, commandId);
+    conversationState.clearProvisionalUserMessage(targetKey, commandId);
     if (isPromptTargetActive(changeId, targetKey)) {
       agentState.publishAgentView(changeId, value);
       const field = form?.elements.namedItem("message") as HTMLTextAreaElement | null;
@@ -379,7 +371,7 @@ function createProjectCommands(dependencies: KabiroWorkspaceCommandsDependencies
     },
     async assignTicketEpic(epicId: string | null) {
       const cur = signals.detail()?.ticket;
-      if (cur)
+      if (cur) {
         await runTicketPlanning(
           cur.projectId,
           cur.id,
@@ -391,6 +383,7 @@ function createProjectCommands(dependencies: KabiroWorkspaceCommandsDependencies
             epicId,
           }),
         );
+      }
     },
     async editDependency(kind: "add" | "remove", prerequisiteId: string) {
       const cur = signals.detail()?.ticket;
@@ -505,7 +498,7 @@ function createProjectCommands(dependencies: KabiroWorkspaceCommandsDependencies
   };
 }
 
-export function createTicketCommands(dependencies: {
+function createTicketCommands(dependencies: {
   core: Pick<
     DesktopCore,
     "signals" | "board" | "planning" | "permissions" | "windowState" | "mutate"
@@ -568,9 +561,8 @@ export function createTicketCommands(dependencies: {
     prepared: ReturnType<typeof presentation.preparingImplementation>,
   ) {
     if (signals.selectedProjectID() === projectID && signals.selectedTicketID() === ticketID) {
-      if (dependencies.openTicketThread) {
-        await dependencies.openTicketThread(ticketID);
-      } else {
+      if (dependencies.openTicketThread) await dependencies.openTicketThread(ticketID);
+      else {
         signals.setChatTarget({ kind: "ticket", ticketID });
         windowState.setAgentOpen(true);
         await reads.refreshConversation(projectID, ticketID).catch(() => undefined);
@@ -813,7 +805,7 @@ export function createTicketCommands(dependencies: {
       runDeliveryMutation(changeID, () => requestDeliveryApproval({ data: [changeID] }), true),
     async retryReview(changeID: string, explicitReviewID?: string) {
       const reviewId = explicitReviewID ?? deliveryFor(changeID)?.reviewId;
-      if (reviewId)
+      if (reviewId) {
         await runDeliveryMutation(changeID, () =>
           runIdempotent(
             agentState.agentCommandScope("retry-review", changeID),
@@ -821,6 +813,7 @@ export function createTicketCommands(dependencies: {
             (commandId) => retryCandidateReview({ data: [changeID, { commandId, reviewId }] }),
           ),
         );
+      }
     },
     async retryPromotion(changeID: string) {
       const target = deliveryFor(changeID);
@@ -834,10 +827,10 @@ export function createTicketCommands(dependencies: {
             { changeID, promotionId },
             async (commandId) => {
               if (
-                target?.mergeState === "succeeded" &&
-                target?.promotionState === "failed" &&
+                target.mergeState === "succeeded" &&
+                target.promotionState === "failed" &&
                 target.replacementRuntimeAttemptId &&
-                ["failed", "stopped", "stopping"].includes(target.replacementRuntimeState ?? "")
+                ["failed", "stopped"].includes(target.replacementRuntimeState ?? "")
               ) {
                 await stopRuntimeAttempt({ data: [target.replacementRuntimeAttemptId] });
               }

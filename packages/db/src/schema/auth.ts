@@ -69,6 +69,7 @@ export const authVerification = authSchema.table(
   },
   (table): PgTableExtraConfigValue[] => [
     index("auth_verification_identifier_idx").using("btree", table.identifier.asc().nullsLast()),
+    index("auth_verification_expires_at_idx").on(table.expiresAt),
   ],
 );
 

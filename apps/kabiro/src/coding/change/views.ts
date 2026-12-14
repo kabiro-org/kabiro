@@ -2,7 +2,6 @@ import {
   and,
   desc,
   eq,
-  exists,
   inArray,
   isNotNull,
   isNull,
@@ -11,18 +10,28 @@ import {
   or,
   sql as query,
   type SQL,
+  type SQLWrapper,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { createDatabase } from "#db/client";
-import {
-  accountAccess,
-  agentTurn,
-  change as changeTable,
-  projectMembership,
-  runtimeAttempt,
-  verification,
-} from "#db/schema";
-import { latestDeliveryApprovalAt } from "../delivery/api";
+import { agentTurn, change as changeTable, runtimeAttempt, verification } from "#db/schema";
+
+const CHANGE_VIEW_LIST_LIMIT = 200;
+
+function latestDeliveryApprovalAt(
+  changeRef: Pick<typeof changeTable, "deliveryApproval" | "meta">,
+  verificationId: SQLWrapper,
+  verificationCommitSha: SQLWrapper,
+) {
+  return query<Date | null>`CASE
+    WHEN ${changeRef.deliveryApproval}->>'verificationId' = ${verificationId}::text
+      AND (
+        CASE WHEN ${changeRef.meta}->'merge'->>'commitSha' = ${verificationCommitSha}
+          THEN ${changeRef.meta}->'merge'->>'approvalId' END IS NULL
+        OR ${changeRef.deliveryApproval}->>'id' = ${changeRef.meta}->'merge'->>'approvalId'
+      )
+    THEN (${changeRef.deliveryApproval}->>'approvedAt')::timestamptz ELSE NULL END`;
+}
 
 export type ChangeView = {
   id: string;
@@ -167,36 +176,18 @@ export async function getChangeView(
 export async function listChangeViews(
   database: Database,
   projectID: string | undefined,
-  userID: string,
+  _userID?: string,
 ): Promise<ChangeView[]> {
   const rows: ChangeView[] = await changeViewQuery(
     database.db,
-    and(
-      projectID === undefined || projectID === null
-        ? undefined
-        : eq(changeTable.projectId, projectID),
-      or(
-        exists(
-          database.db
-            .select({ userId: accountAccess.userId })
-            .from(accountAccess)
-            .where(
-              and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)),
-            ),
-        ),
-        exists(
-          database.db
-            .select({ userId: projectMembership.userId })
-            .from(projectMembership)
-            .where(
-              and(
-                eq(projectMembership.projectId, changeTable.projectId),
-                eq(projectMembership.userId, userID),
-              ),
-            ),
-        ),
-      ),
-    ),
-  ).orderBy(desc(changeTable.createdAt));
+    projectID === undefined || projectID === null
+      ? undefined
+      : eq(changeTable.projectId, projectID),
+  )
+    .orderBy(
+      query`CASE WHEN ${changeTable.state} IN ('starting', 'active', 'cancelling', 'delivering') THEN 0 ELSE 1 END`,
+      desc(changeTable.createdAt),
+    )
+    .limit(CHANGE_VIEW_LIST_LIMIT);
   return rows;
 }

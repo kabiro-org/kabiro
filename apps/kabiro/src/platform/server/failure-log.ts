@@ -64,7 +64,7 @@ function isJsonLogFormat(): boolean {
 }
 
 /** Redacts credentials, tokens, and sensitive header values from log text. */
-export function redactSecrets(text: string): string {
+function redactSecrets(text: string): string {
   let result = text;
   for (const [pattern, replacement] of secretPatterns)
     result = result.replace(pattern, replacement);
@@ -122,7 +122,7 @@ function emit(level: LogLevel, line: string): void {
 }
 
 /** A bounded, credential-free description of a failure that keeps its cause chain. */
-export function describeFailure(cause: unknown, depth = 0): string {
+function describeFailure(cause: unknown, depth = 0): string {
   if (depth > 3) return "…";
   let text: string;
   if (cause instanceof Error) {
@@ -151,11 +151,7 @@ export function describeFailure(cause: unknown, depth = 0): string {
 }
 
 /** Emits a bounded, credential-free structured JSON or human-readable log entry. */
-export function logEvent(
-  level: LogLevel,
-  event: string,
-  fields?: LogContext & { cause?: unknown },
-): void {
+function logEvent(level: LogLevel, event: string, fields?: LogContext & { cause?: unknown }): void {
   const safeEvent = sanitizeTextField(event, MAX_EVENT_LENGTH);
   const sanitized = sanitizeFields(fields);
   const causeText =

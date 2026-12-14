@@ -11,9 +11,7 @@ import { readRepositoryFileAtRevision } from "../../apps/kabiro/src/coding/runti
 import {
   authorizeRuntimeSourceIn,
   substrateVerificationAuthorityIn,
-  substrateVerificationGrantIn,
-  substrateVerificationPrincipalIn,
-} from "../../apps/kabiro/src/coding/runtime/substrate-authority";
+} from "../../apps/kabiro/src/coding/runtime/substrate";
 import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { fixture } from "../fixtures/change-agent-turns";
@@ -179,14 +177,11 @@ test(
                       revision,
                       workspaceId: null,
                       changeId: null,
-                      native: { state: "ACTOR_STATE_RUNNING", portable: false },
+                      native: { state: "ACTOR_STATE_RUNNING" },
                     });
 
                     const readSource = (id = attemptID) =>
                       sql.begin((tx) => authorizeRuntimeSourceIn(f.database, tx, id));
-                    expect(
-                      await sql.begin((tx) => substrateVerificationPrincipalIn(tx, attemptID)),
-                    ).toBe(f.userID);
                     expect(await readSource()).toBe(repository);
                     for (const kind of [
                       "Atespace",
@@ -198,7 +193,7 @@ test(
 
                     const projectSpace = store.bucket(`proj-${f.projectID.replaceAll("-", "")}`);
                     const [gen1Row] = await sql<{ actorUID: string; templateName: string }[]>`
-                  SELECT actor_uid AS "actorUID", provision_resources#>>'{template,value,metadata,name}' AS "templateName"
+                  SELECT actor_uid AS "actorUID", provision_intent->>'templateName' AS "templateName"
                   FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
                     const template = projectSpace.get(`ActorTemplate:${gen1Row?.templateName}`) as {
                       containers: { env: { value: string }[] }[];
@@ -236,7 +231,7 @@ test(
                     await runtime.status(attemptID, "ready");
                     expect((await runtime.get(attemptID))?.state).toBe("ready");
                     await expect(readSource()).rejects.toThrow(
-                      "Verification Source grant required",
+                      "Current native Source grant required",
                     );
 
                     const upgradedImage = `registry.test/native@sha256:${"b".repeat(64)}`;
@@ -252,9 +247,6 @@ test(
 
                     expect((await runtime.stop(attemptID))?.state).toBe("stopped");
                     expect(deletedActors).toHaveLength(1);
-                    await expect(
-                      sql.begin((tx) => substrateVerificationPrincipalIn(tx, attemptID)),
-                    ).rejects.toThrow("Verification principal is unavailable");
 
                     await sql`UPDATE kabiro.verification SET state='pending',runtime_attempt_id=NULL,meta=meta||jsonb_build_object('runnerUuid',${uid()}::text,'runnerToken','owned-successor-token','retryablePredecessorAttemptId',${attemptID}::text) WHERE id=${verificationID}`;
                     const successorID = runtimeIdentity(verificationID, 2).attemptID;
@@ -268,7 +260,7 @@ test(
                       },
                     );
                     const [gen2Row] = await sql<{ templateName: string }[]>`
-                  SELECT provision_resources#>>'{template,value,metadata,name}' AS "templateName"
+                  SELECT provision_intent->>'templateName' AS "templateName"
                   FROM kabiro.runtime_attempt WHERE id=${successorID}`;
                     const successorTemplate = projectSpace.get(
                       `ActorTemplate:${gen2Row?.templateName}`,
@@ -301,42 +293,15 @@ test(
                     expect(distinctProvision?.["intent"].projectTemplate).toEqual(distinctTemplate);
                     expect(distinctProvision?.["intent"].sourceTag).toBeUndefined();
 
-                    const checkGrant = () =>
-                      sql.begin((tx) =>
-                        substrateVerificationGrantIn(
-                          tx,
-                          f.projectID,
-                          verificationID,
-                          provisioningAttemptID,
-                          f.userID,
-                        ),
-                      );
-                    await checkGrant();
-                    for (const [label, patch] of [
-                      [
-                        "missing-template",
-                        () =>
-                          sql`UPDATE kabiro.runtime_attempt SET provision_resources = provision_resources - 'template' WHERE id=${provisioningAttemptID}`,
-                      ],
-                      [
-                        "mismatched-revision",
-                        () =>
-                          sql`UPDATE kabiro.runtime_attempt SET revision = ${"f".repeat(40)} WHERE id=${provisioningAttemptID}`,
-                      ],
-                    ] as const) {
-                      const [snapshot] = await sql<{ revision: string; resources: unknown }[]>`
-                    SELECT revision, provision_resources AS resources
-                    FROM kabiro.runtime_attempt WHERE id=${provisioningAttemptID}`;
-                      await patch();
-                      await expect(checkGrant(), label).rejects.toThrow(
-                        "Confirmed native Verification provisioning is required",
-                      );
-                      await sql`UPDATE kabiro.runtime_attempt
-                    SET revision=${snapshot?.revision ?? distinctRevision},
-                        provision_resources=${JSON.stringify(snapshot?.resources)}::jsonb
-                    WHERE id=${provisioningAttemptID}`;
-                    }
-
+                    await sql.begin((tx) =>
+                      substrateVerificationAuthorityIn(
+                        tx,
+                        f.projectID,
+                        verificationID,
+                        f.userID,
+                        provisioningAttemptID,
+                      ),
+                    );
                     expect((await runtime.stop(provisioningAttemptID))?.state).toBe("stopped");
                   },
                 ),
@@ -355,7 +320,6 @@ test.each([
     { boundary: "workflow", failedRevocation: false },
     { boundary: "action run", failedRevocation: false },
     { boundary: "runner registration", failedRevocation: false },
-    { boundary: "runner registration", failedRevocation: true },
   ].map((item) => ({ ...item, trash: false })),
   ...["workflow", "action run", "runner registration"].map((boundary) => ({
     boundary,

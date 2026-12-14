@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
@@ -91,7 +92,6 @@ type RegisterExternalTool = <T extends z.ZodObject>(
 
 export type ExternalToolContext = {
   services: ExternalMCPServices;
-  request: Request;
   tool: RegisterExternalTool;
 };
 
@@ -104,23 +104,15 @@ const KABIRO_MCP_INSTRUCTIONS = [
 ].join(" ");
 
 function formatToolError(cause: unknown): { code: string; message: string } {
-  if (cause instanceof CommandError) {
-    return { code: cause.code, message: cause.message };
-  }
+  if (cause instanceof CommandError) return { code: cause.code, message: cause.message };
   if (cause instanceof z.ZodError) {
     const issue = cause.issues[0];
     const path = issue?.path?.length ? `${issue.path.join(".")}: ` : "";
     return { code: "invalid", message: `${path}${issue?.message ?? "Invalid input"}` };
   }
-  if (
-    cause &&
-    typeof cause === "object" &&
-    "status" in cause &&
-    ((cause as { status?: unknown }).status === "UNAUTHORIZED" ||
-      (cause as { status?: unknown }).status === 401)
-  ) {
+  const status = cause && typeof cause === "object" && "status" in cause ? cause.status : undefined;
+  if (status === "UNAUTHORIZED" || status === 401)
     return { code: "forbidden", message: "MCP authentication expired or revoked" };
-  }
   return {
     code: "unavailable",
     message:
@@ -132,6 +124,67 @@ function formatToolError(cause: unknown): { code: string; message: string } {
 export function createExternalKabiroMCP(services: ExternalMCPServices) {
   const { database, kabiroAuth, kabiroOrigin, runtimeController } = services;
   const lifecycle = createWorkspaceLifecycle(database, runtimeController);
+  const callStore = new AsyncLocalStorage<ExternalCallContext>();
+  const registeredTools: Array<{
+    name: string;
+    description: string;
+    schema: z.ZodObject;
+    annotations: { readOnlyHint: boolean; destructiveHint?: boolean };
+    execute: (value: unknown, call: ExternalCallContext) => Promise<unknown>;
+  }> = [];
+  const collectTool: RegisterExternalTool = (name, description, schema, annotations, execute) => {
+    registeredTools.push({
+      name,
+      description,
+      schema,
+      annotations,
+      execute: (value, call) => execute(value as z.output<typeof schema>, call),
+    });
+  };
+  const context: ExternalToolContext = { services, tool: collectTool };
+  registerFactoryTools(context);
+  registerWorkspaceControlTools(context, lifecycle);
+
+  const handler = createMcpHandler(
+    () => {
+      const call = callStore.getStore();
+      if (!call) throw new Error("Missing external MCP call context");
+      const server = new McpServer(
+        { name: "kabiro", version: "2.0.0" },
+        { instructions: KABIRO_MCP_INSTRUCTIONS },
+      );
+      for (const entry of registeredTools) {
+        server.registerTool(
+          entry.name,
+          {
+            description: entry.description,
+            inputSchema: entry.schema.shape,
+            annotations: entry.annotations,
+          },
+          async (args) => {
+            try {
+              const result = await entry.execute(entry.schema.parse(args), call);
+              return {
+                content: [{ type: "text" as const, text: JSON.stringify(result ?? null) }],
+              };
+            } catch (cause) {
+              return {
+                isError: true,
+                content: [
+                  {
+                    type: "text" as const,
+                    text: JSON.stringify({ error: formatToolError(cause) }),
+                  },
+                ],
+              };
+            }
+          },
+        );
+      }
+      return server;
+    },
+    { responseMode: "json", maxRequestBodySize: 256 << 10 },
+  );
 
   return async (request: Request): Promise<Response> => {
     if (request.headers.has("origin") && request.headers.get("origin") !== kabiroOrigin)
@@ -149,69 +202,17 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
       userID: actor.userID,
       scopes: actor.scopes,
       requireWorkScope() {
-        if (!actor.scopes.includes("kabiro:work")) {
+        if (!actor.scopes.includes("kabiro:work"))
           throw new CommandError(
             "forbidden",
             "This action requires Kabiro development scope (kabiro:work)",
           );
-        }
       },
     };
-    const handler = createMcpHandler(
-      () => {
-        const server = new McpServer(
-          { name: "kabiro", version: "2.0.0" },
-          { instructions: KABIRO_MCP_INSTRUCTIONS },
-        );
-        const tool: RegisterExternalTool = <T extends z.ZodObject>(
-          name: string,
-          description: string,
-          schema: T,
-          annotations: { readOnlyHint: boolean; destructiveHint?: boolean },
-          execute: (value: z.output<T>, call: ExternalCallContext) => Promise<unknown>,
-        ) => {
-          server.registerTool(
-            name,
-            {
-              description,
-              inputSchema: schema.shape,
-              annotations,
-            },
-            async (args) => {
-              try {
-                const result = await execute(schema.parse(args), call);
-                return {
-                  content: [{ type: "text" as const, text: JSON.stringify(result ?? null) }],
-                };
-              } catch (cause) {
-                return {
-                  isError: true,
-                  content: [
-                    {
-                      type: "text" as const,
-                      text: JSON.stringify({ error: formatToolError(cause) }),
-                    },
-                  ],
-                };
-              }
-            },
-          );
-        };
-        const context: ExternalToolContext = { services, request, tool };
-        registerFactoryTools(context);
-        registerWorkspaceControlTools(context, lifecycle);
-        return server;
-      },
-      { responseMode: "json", maxRequestBodySize: 256 << 10 },
-    );
-    try {
-      const response = await handler.fetch(request);
-      return new Response(response.body ? await response.arrayBuffer() : null, {
-        status: response.status,
-        headers: response.headers,
-      });
-    } finally {
-      await handler.close();
-    }
+    const response = await callStore.run(call, () => handler.fetch(request));
+    return new Response(response.body ? await response.arrayBuffer() : null, {
+      status: response.status,
+      headers: response.headers,
+    });
   };
 }

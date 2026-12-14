@@ -10,19 +10,16 @@ import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import type { AppPreview, RuntimeAttempt } from "./contracts";
 import { AttachedRuntimeFrame, type RuntimeReviewContext } from "./runtime-workspace-preview";
 import {
-  boundedCause,
   buildPreviewVncURL,
   createAutoRetry,
   previewStatus,
-  restoreUnknownDetail,
-  restoreUnknownHeadline,
   retryableMainPreview,
   runtimeReconnecting,
   runtimeWorkspaceURL,
 } from "./runtime-workspace-state";
 
 const VncStage = lazy(() => import("../review/vnc-stage").then((m) => ({ default: m.VncStage })));
-const STARTING_STATES = new Set(["create-intended", "starting", "pausing", "paused", "resuming"]);
+const STARTING_STATES = new Set(["starting", "paused"]);
 const isStartingPreview = (attempt: RuntimeAttempt | undefined) =>
   STARTING_STATES.has(attempt?.state ?? "") && !attempt?.computeWait;
 
@@ -34,7 +31,6 @@ function runtimeTabStatus(p: {
   pending: boolean;
 }): string {
   const { attempt, app, reconnecting, waited, pending } = p;
-  if (attempt?.state === "resuming" && attempt.failure) return restoreUnknownHeadline;
   if (reconnecting) return t("workspace.runtimeReconnecting");
   if (attempt?.runtimeKind === "staging" && attempt.state === "failed")
     return t("workspace.runtimeMainPreviewFailed");
@@ -46,13 +42,10 @@ function runtimeTabStatus(p: {
 }
 
 function runtimeTabLoadingDetail(attempt: RuntimeAttempt | undefined, waited: number) {
-  if (attempt?.state === "resuming" && attempt.failure) return restoreUnknownDetail;
   if (!isStartingPreview(attempt) || waited < 5_000) return undefined;
   const elapsed = waitLabel(waited);
   return t(
-    attempt?.state === "starting" || attempt?.state === "create-intended"
-      ? "workspace.runtimeStartingFor"
-      : "workspace.runtimeResumingFor",
+    attempt?.state === "starting" ? "workspace.runtimeStartingFor" : "workspace.runtimeResumingFor",
     { elapsed },
   );
 }
@@ -111,9 +104,7 @@ function RuntimeWorkspaceTabItem(props: {
   const prewarmingHidden = () => !active() && Boolean(props.prewarm && url());
   const failure = () => {
     if (reconnecting()) return undefined;
-    const a = attempt();
-    if (a?.state === "resuming" && a.failure) return boundedCause(a.failure);
-    const raw = a?.failure ?? props.tab.preparationFailure;
+    const raw = attempt()?.failure ?? props.tab.preparationFailure;
     return raw === undefined ? undefined : plainErrorMessage(raw);
   };
 

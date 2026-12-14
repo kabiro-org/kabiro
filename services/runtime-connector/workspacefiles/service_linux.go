@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -173,12 +172,18 @@ func (service *Service) events(response http.ResponseWriter, request *http.Reque
 		sourceError(response, http.StatusServiceUnavailable, "Source events are unavailable")
 		return
 	}
+	send := func(frame []byte) bool {
+		if _, err := response.Write(frame); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
 	response.Header().Set("Content-Type", "text/event-stream")
 	response.WriteHeader(http.StatusOK)
-	if _, err := io.WriteString(response, "data: {\"kind\":\"resync\",\"path\":\"\"}\n\n"); err != nil {
+	if !send([]byte("data: {\"kind\":\"resync\",\"path\":\"\"}\n\n")) {
 		return
 	}
-	flusher.Flush()
 	heartbeat := time.NewTicker(25 * time.Second)
 	defer heartbeat.Stop()
 	for {
@@ -186,22 +191,17 @@ func (service *Service) events(response http.ResponseWriter, request *http.Reque
 		case <-ctx.Done():
 			return
 		case <-heartbeat.C:
-			if _, err := io.WriteString(response, ": source\n\n"); err != nil {
+			if !send([]byte(": source\n\n")) {
 				return
 			}
-			flusher.Flush()
 		case change, open := <-stream:
 			if !open {
 				return
 			}
 			encoded, err := json.Marshal(change)
-			if err != nil {
+			if err != nil || !send(append(append([]byte("data: "), encoded...), '\n', '\n')) {
 				return
 			}
-			if _, err := response.Write(append(append([]byte("data: "), encoded...), '\n', '\n')); err != nil {
-				return
-			}
-			flusher.Flush()
 		}
 	}
 }

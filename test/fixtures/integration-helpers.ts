@@ -6,11 +6,16 @@ import type postgres from "postgres";
 import type { TicketState } from "#db/schema";
 import type { DesktopBackgroundKey } from "#domain/interface";
 import type { AgentTurnRecord } from "../../apps/kabiro/src/agents/agent/turn-record";
+import type { createAttachmentStore } from "../../apps/kabiro/src/planning/attachments/store";
+import type { AttachmentObjects } from "../../apps/kabiro/src/planning/attachments/store-context";
 import type {
   createReadInvalidationHub,
   ReadInvalidationEvent,
 } from "../../apps/kabiro/src/platform/server/invalidation-hub";
+import type { ServerResult } from "../../apps/kabiro/src/platform/server-functions/result";
 import type { kabiroProcess } from "./kabiro-process";
+import type { createCompiledCaller } from "./server-functions";
+import { fixtureValue } from "./value";
 
 type DisposableResource = {
   dispose(): Promise<void> | void;
@@ -86,41 +91,6 @@ export async function waitBlockedBy(
     await Bun.sleep(50);
   }
   throw new Error(label);
-}
-
-/** Open a PostgreSQL transaction, execute `lockWork`, and hold the lock until `release()`/`abort()`. */
-export async function holdTxLock(
-  db: Pick<TestDb, "client">,
-  lockWork: (sql: SqlExecutor) => Promise<void>,
-) {
-  const [held, release] = [Promise.withResolvers<number>(), Promise.withResolvers<void>()];
-  const writer = db.client
-    .begin(async (sql) => {
-      await lockWork(sql);
-      held.resolve(
-        (await sql<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`)[0]?.pid ?? 0,
-      );
-      await release.promise;
-    })
-    .catch((cause: unknown) => {
-      held.reject(cause);
-      throw cause;
-    });
-  void writer.catch(() => {});
-  const pid = await held.promise;
-  return {
-    pid,
-    waitBlocked: (label?: string, timeoutMs?: number) =>
-      waitBlockedBy(db.client, pid, label, timeoutMs ? { timeoutMs } : undefined),
-    release: async () => {
-      release.resolve();
-      await writer;
-    },
-    abort: () => {
-      release.resolve();
-      return writer.catch(() => {});
-    },
-  };
 }
 
 /** Insert a kabiro.ticket_revision requirement row and return its ID. */
@@ -687,7 +657,8 @@ export async function admitTestTurn(
   if (opts.claimAndDispatch) {
     const claimed = await store.claimPending(admitted.turn.id);
     if (!claimed?.ownerToken) throw new Error("Owned turn missing");
-    await store.beginDispatch(admitted.turn.id, claimed.ownerToken);
+    if (!(await store.beginDispatch(admitted.turn.id, claimed.ownerToken)))
+      throw new Error("Owned turn dispatch failed");
     owner = claimed as AgentTurnRecord & { ownerToken: string };
   }
   return { ...admitted, command, conversation, owner };
@@ -768,4 +739,348 @@ export async function seedProjectGraph(
     ...(ticketIds[0] ? { ticketId: ticketIds[0] } : {}),
     ticketIds,
   };
+}
+
+/** Insert a kabiro.knowledge_page row and return its ID. */
+export async function seedKnowledgePage(
+  sql: SqlExecutor,
+  projectId: string,
+  createdBy: string,
+  slug: string,
+  title: string,
+  body: string,
+  opts: {
+    id?: string;
+    generatedBody?: string;
+    commitSha?: string;
+    state?: "active" | "archived";
+    parentId?: string | null;
+    sortOrder?: number;
+    icon?: string | null;
+    version?: number;
+    revisionId?: string | null;
+  } = {},
+): Promise<string> {
+  const id = opts.id ?? uid();
+  await sql`INSERT INTO kabiro.knowledge_page(
+    id,project_id,slug,title,state,parent_id,sort_order,icon,current_revision_id,
+    current_body,generated_body,version,source_commit_sha,created_by
+  ) VALUES(
+    ${id},${projectId},${slug},${title},${opts.state ?? "active"},${opts.parentId ?? null},
+    ${opts.sortOrder ?? 0},${opts.icon ?? "knowledge"},${opts.revisionId ?? null},${body},
+    ${opts.generatedBody ?? body},${opts.version ?? 1},${opts.commitSha ?? sha("a")},${createdBy}
+  )`;
+  return id;
+}
+
+/** Append a generation entry onto kabiro.project.knowledge_state->'generations'. */
+export async function seedWikiGeneration(
+  sql: SqlExecutor,
+  projectId: string,
+  createdBy: string,
+  opts: {
+    id?: string;
+    state: "pending" | "running" | "succeeded" | "failed";
+    sourceCommitSha?: string;
+    pageCount?: number | null;
+    failure?: string | null;
+    modelId?: string | null;
+    attemptId?: string | null;
+  },
+): Promise<string> {
+  const id = opts.id ?? uid();
+  const now = new Date().toISOString();
+  const entry = {
+    id,
+    projectId,
+    state: opts.state,
+    sourceCommitSha: opts.sourceCommitSha ?? sha("a"),
+    pageCount: opts.pageCount ?? null,
+    failure: opts.failure ?? null,
+    createdBy,
+    modelId: opts.modelId ?? null,
+    attemptId: opts.attemptId ?? null,
+    modelConnectionId: null,
+    modelConnectionVersion: null,
+    progress: null,
+    createdAt: now,
+    updatedAt: now,
+    completedAt: opts.state === "succeeded" || opts.state === "failed" ? now : null,
+  };
+  await sql`UPDATE kabiro.project
+    SET knowledge_state = jsonb_set(knowledge_state, '{generations}',
+      COALESCE(knowledge_state->'generations', '[]'::jsonb) || ${JSON.stringify([entry])}::jsonb)
+    WHERE id=${projectId}`;
+  return id;
+}
+
+/** Build a JSON string for a kabiro.project.setup_readiness task entry. */
+function setupReadinessEntryJson(
+  task: string,
+  state: string,
+  createdBy: string,
+  result: unknown = null,
+): string {
+  const now = new Date().toISOString();
+  return JSON.stringify({
+    id: uid(),
+    state,
+    payload: { task, commandId: uid() },
+    result,
+    error: null,
+    createdBy,
+    createdAt: now,
+    updatedAt: now,
+    completedAt: state === "ready" ? now : null,
+  });
+}
+
+/** Stamp a single task entry into kabiro.project.setup_readiness. */
+export function seedSetupReadinessTask(
+  sql: SqlExecutor,
+  projectId: string,
+  createdBy: string,
+  task: string,
+  state: string,
+  result: unknown = null,
+) {
+  return sql`UPDATE kabiro.project
+    SET setup_readiness = jsonb_set(setup_readiness, ${`{${task}}`}::text[], ${setupReadinessEntryJson(task, state, createdBy, result)}::jsonb)
+    WHERE id=${projectId}`;
+}
+
+/** Insert a kabiro.verification row and return its ID. */
+export async function seedVerification(
+  sql: SqlExecutor,
+  changeId: string,
+  commitSha: string,
+  createdBy: string,
+  opts: {
+    id?: string;
+    state?: "pending" | "running" | "succeeded" | "failed";
+    pullRequestNumber?: number;
+    actionRunId?: number;
+    summary?: string | null;
+    meta?: Record<string, unknown>;
+  } = {},
+): Promise<string> {
+  const id = opts.id ?? uid();
+  const state = opts.state ?? "succeeded";
+  const completed = state === "succeeded" || state === "failed";
+  await sql`INSERT INTO kabiro.verification(
+    id,change_id,commit_sha,pull_request_number,action_run_id,state,summary,created_by,completed_at,meta
+  ) VALUES(
+    ${id},${changeId},${commitSha},${opts.pullRequestNumber ?? 1},${opts.actionRunId ?? 1},${state},
+    ${opts.summary ?? null},${createdBy},${completed ? sql`now()` : null},${JSON.stringify(opts.meta ?? {})}::jsonb
+  )`;
+  return id;
+}
+
+/** Build a JSON string for kabiro.change.staging_promotion. */
+export function deliveryPromotionJson(spec: {
+  id: string;
+  changeID: string;
+  commitSha: string;
+  userID: string;
+  state: "pending" | "succeeded" | "failed";
+  previousRuntimeAttemptId?: string | null;
+  activeKey?: string | null;
+}): string {
+  const now = new Date().toISOString();
+  return JSON.stringify({
+    id: spec.id,
+    ordinal: 1,
+    commitSha: spec.commitSha,
+    previousRuntimeAttemptId: spec.previousRuntimeAttemptId ?? null,
+    replacementRuntimeAttemptId: null,
+    supersedesId: null,
+    retryCommandId: null,
+    state: spec.state,
+    lastError: null,
+    activeKey: spec.activeKey ?? null,
+    idempotencyKey: `delivery.promotion:${spec.changeID}:1`,
+    createdBy: spec.userID,
+    requestedAt: now,
+    updatedAt: now,
+    completedAt: spec.state === "pending" ? null : now,
+  });
+}
+
+/** Stamp delivery_approval + merge metadata onto kabiro.change. */
+export async function seedApprovalAndMerge(
+  sql: SqlExecutor,
+  opts: {
+    changeID: string;
+    verificationID: string;
+    commitSha: string;
+    baseSha?: string;
+    userID: string;
+    candidateReviewID?: string | null;
+    mergeState: "pending" | "succeeded";
+    changeState?: "delivering" | "delivered";
+    stagingPromotion?: string;
+  },
+): Promise<string> {
+  const approvalID = uid();
+  await sql`UPDATE kabiro.change
+    SET delivery_approval = ${JSON.stringify({
+      id: approvalID,
+      verificationId: opts.verificationID,
+      commitSha: opts.commitSha,
+      approvedBy: opts.userID,
+      approvedAt: new Date().toISOString(),
+      candidateReviewId: opts.candidateReviewID ?? null,
+    })}::jsonb,
+      meta = meta || jsonb_build_object('merge', jsonb_build_object(
+        'id', ${uid()}::text, 'state', ${opts.mergeState}::text, 'approvalId', ${approvalID}::text,
+        'commitSha', ${opts.commitSha}::text, 'baseSha', ${opts.baseSha ?? sha("a")}::text, 'pullRequestNumber', 1,
+        'mergeSha', CASE WHEN ${opts.mergeState}='succeeded' THEN ${opts.commitSha}::text ELSE NULL::text END,
+        'error', NULL::text, 'createdBy', ${opts.userID}::text, 'createdAt', now()::text, 'updatedAt', now()::text,
+        'completedAt', CASE WHEN ${opts.mergeState}='succeeded' THEN now()::text ELSE NULL::text END
+      ))
+    WHERE id=${opts.changeID}`;
+  if (opts.changeState && opts.stagingPromotion) {
+    await sql`UPDATE kabiro.change SET state=${opts.changeState}, staging_promotion=${opts.stagingPromotion}::jsonb WHERE id=${opts.changeID}`;
+  } else if (opts.changeState) {
+    await sql`UPDATE kabiro.change SET state=${opts.changeState} WHERE id=${opts.changeID}`;
+  } else if (opts.stagingPromotion) {
+    await sql`UPDATE kabiro.change SET staging_promotion=${opts.stagingPromotion}::jsonb WHERE id=${opts.changeID}`;
+  }
+  return approvalID;
+}
+
+/** Create a compiled server-function caller that unwraps ServerResult via serverCall. */
+export async function createNativeServerCaller(
+  options: Parameters<typeof createCompiledCaller>[0],
+  defaultActor?: string,
+  resultLabel = "Server function result",
+) {
+  const [{ createCompiledCaller: makeCaller }, { serverCall }] = await Promise.all([
+    import("./server-functions"),
+    import("../../apps/kabiro/src/platform/server-functions/result"),
+  ]);
+  const invoke = await makeCaller(options);
+  return async (name: string, args: unknown[], actor = defaultActor) =>
+    serverCall(
+      Promise.resolve(
+        fixtureValue(
+          await invoke<ServerResult<unknown>>(
+            name,
+            args,
+            actor !== undefined ? { "x-owned-actor": actor } : undefined,
+          ),
+          resultLabel,
+        ),
+      ),
+    );
+}
+
+/** Create an in-memory secret store compatible with ModelSecrets / MCPSecrets. */
+export function createMemorySecrets<T>(
+  stored: Map<string, T> = new Map(),
+  hooks: {
+    onRead?: (() => void) | undefined;
+    onCreate?: (() => Promise<void> | void) | undefined;
+  } = {},
+) {
+  return {
+    configured: true as const,
+    read: async (k: string) => {
+      hooks.onRead?.();
+      return stored.get(k);
+    },
+    create: async (k: string, v: T) => {
+      stored.set(k, v);
+      await hooks.onCreate?.();
+    },
+  };
+}
+
+/** Copy the seeded admin credential password onto `userId` and return their sign-in Cookie header. */
+export async function signInWithAdminPassword(
+  sql: SqlExecutor,
+  base: string,
+  userId: string,
+  email: string,
+  adminId = "01994a7d-0000-7000-8000-000000000001",
+): Promise<string> {
+  await sql`INSERT INTO auth.account(id, account_id, provider_id, user_id, password)
+    SELECT ${uid()}, ${userId}, 'credential', ${userId}, password FROM auth.account WHERE user_id = ${adminId} AND provider_id = 'credential'`;
+  return signInCookie(base, email, "owned-process-password-not-a-secret");
+}
+
+/** Claim a pending turn, optionally run prep work, and transition it to dispatching. */
+export async function claimAndDispatchTurn(
+  db: TestDb,
+  turnId: string,
+  opts: { leaseMs?: number | undefined; onPrep?: ((id: string) => Promise<void>) | undefined } = {},
+) {
+  const { createAgentTurnStore } = await import("../../apps/kabiro/src/agents/agent/turn-store");
+  const turns = createAgentTurnStore(db);
+  const owner = await turns.claimPending(turnId, opts.leaseMs);
+  if (!owner?.ownerToken) throw new Error("Owned turn lease missing");
+  if (opts.onPrep) await opts.onPrep(owner.id);
+  if (!(await turns.beginDispatch(owner.id, owner.ownerToken)))
+    throw new Error("Owned turn dispatch failed");
+  return { id: owner.id, ownerToken: owner.ownerToken, turns };
+}
+
+/** Create an in-memory AttachmentObjects store backed by a Map. */
+export function createMemoryAttachmentObjects() {
+  const blobs = new Map<string, Uint8Array>();
+  const objects: AttachmentObjects = {
+    put: async (k, b) => void blobs.set(k, new Uint8Array(b)),
+    read: async (k) => {
+      const b = blobs.get(k);
+      if (!b) throw new Error("Owned object absent");
+      return b;
+    },
+    remove: async (k) => void blobs.delete(k),
+  };
+  return { blobs, objects };
+}
+
+/** Query total reserved attachment bytes for a project. */
+export async function reservedAttachmentBytes(
+  sql: SqlExecutor,
+  projectID: string,
+): Promise<number> {
+  const [row] = await sql<
+    { used: number }[]
+  >`SELECT COALESCE(sum(reserved_bytes),0)::float8 AS used FROM kabiro.attachment WHERE project_id=${projectID} AND state<>'deleted'`;
+  return row?.used ?? 0;
+}
+
+/** Build an attachment begin() input descriptor from raw bytes. */
+export function makeAttachmentInput(
+  projectId: string,
+  name: string,
+  bytes: Uint8Array,
+  mediaType: "text/plain" | "image/jpeg" = "text/plain",
+  extra: { id?: string; draftId?: string } = {},
+) {
+  return {
+    id: extra.id ?? uid(),
+    projectId,
+    name,
+    mediaType,
+    bytes: bytes.byteLength,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    ...(extra.draftId ? { draftId: extra.draftId } : {}),
+  };
+}
+
+/** Begin and upload an attachment in one step. */
+export async function uploadAttachment(
+  store: ReturnType<typeof createAttachmentStore>,
+  projectId: string,
+  userId: string,
+  name: string,
+  bytes: Uint8Array,
+  mediaType: "text/plain" | "image/jpeg" = "text/plain",
+) {
+  const input = makeAttachmentInput(projectId, name, bytes, mediaType);
+  await store.begin(userId, input);
+  await store.upload(userId, input.id, bytes);
+  return input;
 }

@@ -101,16 +101,13 @@ export function createRuntimeProtocol(services: RuntimeServices) {
       params;
     const asset = reviewAssetResponse(request, suffix);
     if (asset) return asset;
+    if (typeof runtimeAccess.has === "function" && !runtimeAccess.has(accessToken))
+      throw new CommandError("forbidden", "Runtime access revoked");
     const response = await runtimeHub.request(
       attemptID,
       appChannel,
       request,
       `${suffix || "/"}${url.search}`,
-      async (send) => {
-        if (!runtimeAccess.has(accessToken))
-          throw new CommandError("forbidden", "Runtime access revoked");
-        send();
-      },
       accessToken,
       originScoped,
     );

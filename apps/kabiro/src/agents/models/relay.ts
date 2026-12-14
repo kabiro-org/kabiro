@@ -1,14 +1,10 @@
-import { and, desc, eq, sql as expression, gt, inArray, isNotNull } from "drizzle-orm";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { and, desc, eq, sql as expression, gt, inArray } from "drizzle-orm";
+import type { createDatabase } from "#db/client";
 import { agentTurn, change, runtimeAttempt, workspaceCodingSession } from "#db/schema";
 import { type ModelConnectionReference, modelConnectionReference } from "#domain/models";
 import { runtimeModelToken } from "#domain/runtime";
 import { json, maximumHTTPRequestBytes } from "../../platform/server/http";
-import {
-  activeBuildTurnPredicate,
-  createAgentTurnAuthority,
-  timingSafeEqualString,
-} from "../turn-authority/api";
+import { DISPATCHED_TURN_STATES, timingSafeEqualString } from "../turn-authority/api";
 import { createDefaultModelConnections, type createModelConnections } from "./connections";
 import { isRecord } from "./inference-contracts";
 
@@ -23,7 +19,6 @@ type RelayResolvedConnection = {
 type UpstreamLogContext = { suffix: string; modelLabel: string | undefined };
 type ActiveBuildTurn = {
   id: string;
-  ownerToken: string;
   modelId: string;
   modelConnection: ModelConnectionReference | null;
   codingReasoning: string | null;
@@ -38,8 +33,7 @@ function googleRelayModel(suffix: string): string | null {
 
 function relayQuerySuffix(request: Request, suffix: string): string {
   if (!GOOGLE_RELAY_SUFFIX.test(suffix)) return "";
-  const alt = new URL(request.url).searchParams.get("alt");
-  return alt === "sse" ? "?alt=sse" : "";
+  return new URL(request.url).searchParams.get("alt") === "sse" ? "?alt=sse" : "";
 }
 
 function upstreamAuthHeaders(provider: string, apiKey: string): Record<string, string> {
@@ -245,15 +239,22 @@ async function relayPersonalWorkspace(params: {
     .orderBy(desc(workspaceCodingSession.updatedAt))
     .limit(1);
   if (!personalSession) return json({ error: "No active Personal Workspace coding turn" }, 403);
-  const parsed = await parseRelayPayload(params.request, personalSession.codingReasoning);
-  if (!parsed.ok) return parsed.response;
-  const payload = parsed.payload;
-  try {
-    const resolved = await resolveRelayConnection(
+  const [parsed, resolvedOutcome] = await Promise.all([
+    parseRelayPayload(params.request, personalSession.codingReasoning),
+    resolveRelayConnection(
       params.connections,
       params.fallbackConnection,
       personalSession.modelConnection as ModelConnectionReference | null,
-    );
+    ).then(
+      (value) => ({ ok: true as const, value }),
+      () => ({ ok: false as const }),
+    ),
+  ]);
+  if (!parsed.ok) return parsed.response;
+  const payload = parsed.payload;
+  try {
+    if (!resolvedOutcome.ok) return json({ error: "Model provider is unavailable" }, 502);
+    const resolved = resolvedOutcome.value;
     if (!resolved.baseURL || !resolved.apiKey)
       return json({ error: "Kabiro model relay is not configured" }, 503);
     const googleModel = googleRelayModel(params.suffix);
@@ -298,24 +299,20 @@ async function loadActiveBuildTurn(
   const [active] = await database.db
     .select({
       id: agentTurn.id,
-      ownerToken: expression<string>`${agentTurn.ownerToken}`,
       modelId: expression<string>`${agentTurn.authority}->>'modelId'`,
       modelConnection: expression<ModelConnectionReference | null>`${agentTurn.authority}->'modelConnection'`,
       codingReasoning: expression<string | null>`${agentTurn.authority}->>'codingReasoning'`,
       sessionID: expression<string>`${change.opencodeSessionId}`,
     })
     .from(change)
-    .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, change.sessionRuntimeAttemptId))
     .innerJoin(agentTurn, eq(agentTurn.id, change.sessionActiveTurnId))
     .where(
       and(
-        activeBuildTurnPredicate({
-          attemptID,
-          sessionStates: ["starting", "working"],
-          turnStates: ["dispatching", "running"],
-        }),
+        eq(change.sessionRuntimeAttemptId, attemptID),
+        eq(change.sessionStopPending, false),
+        inArray(change.sessionState, ["starting", "working"]),
+        inArray(agentTurn.state, DISPATCHED_TURN_STATES),
         gt(agentTurn.ownerExpiresAt, expression`clock_timestamp()`),
-        expression`NULLIF(${agentTurn.meta}->'codingTerminalOutcome', 'null'::jsonb) IS NULL`,
       ),
     );
   return active;
@@ -345,79 +342,8 @@ function validateBuildTransport(
   return null;
 }
 
-async function dispatchAdmittedBuildRequest(params: {
-  turns: ReturnType<typeof createAgentTurnAuthority>;
-  active: ActiveBuildTurn;
-  attemptID: string;
-  baseURL: string;
-  apiKey: string;
-  provider: string;
-  request: Request;
-  suffix: string;
-  body: BodyInit;
-}) {
-  let upstream: Promise<Response | null> | undefined;
-  const allowed = await params.turns.validateExecution(
-    params.active.id,
-    params.active.ownerToken,
-    async (sql) => {
-      const db = drizzleTransaction(sql);
-      const [current] = await db
-        .select({ id: change.id })
-        .from(change)
-        .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, change.sessionRuntimeAttemptId))
-        .innerJoin(agentTurn, eq(agentTurn.id, change.sessionActiveTurnId))
-        .where(
-          and(
-            activeBuildTurnPredicate({
-              turnID: params.active.id,
-              attemptID: params.attemptID,
-              sessionStates: ["starting", "working"],
-            }),
-            expression`NULLIF(${agentTurn.meta}->'codingTerminalOutcome', 'null'::jsonb) IS NULL`,
-          ),
-        );
-      if (!current) return;
-      // Checkpoint and relay dispatch share the Turn lock. Advance the
-      // observation epoch before dispatch so a stale native terminal read
-      // cannot checkpoint over a request admitted during that observation.
-      const started = performance.now();
-      const [dispatch] = await db
-        .update(agentTurn)
-        .set({
-          meta: expression`${agentTurn.meta} || jsonb_build_object('codingModelRequestEpoch', COALESCE((${agentTurn.meta}->>'codingModelRequestEpoch')::bigint, 0) + 1)`,
-        })
-        .where(
-          and(
-            eq(agentTurn.id, params.active.id),
-            isNotNull(agentTurn.codingPromptId),
-            expression`NULLIF(${agentTurn.meta}->'codingTerminalOutcome', 'null'::jsonb) IS NULL`,
-            eq(agentTurn.ownerToken, params.active.ownerToken),
-            inArray(agentTurn.state, ["dispatching", "running"]),
-            gt(agentTurn.ownerExpiresAt, expression`clock_timestamp()`),
-          ),
-        )
-        .returning({
-          leaseRemainingMS: expression<number>`EXTRACT(EPOCH FROM (${agentTurn.ownerExpiresAt}-clock_timestamp()))::float8*1000`,
-        });
-      if (!dispatch || performance.now() - started >= dispatch.leaseRemainingMS) return;
-      upstream = postUpstream({
-        baseURL: params.baseURL,
-        request: params.request,
-        suffix: params.suffix,
-        provider: params.provider,
-        apiKey: params.apiKey,
-        body: params.body,
-      }).catch(() => null);
-      // Release authority locks after dispatch, never wait on provider streaming under them.
-    },
-  );
-  return { allowed, upstream };
-}
-
 async function relayBuildTurn(params: {
   database: RelayDatabase;
-  turns: ReturnType<typeof createAgentTurnAuthority>;
   connections: RelayConnections;
   fallbackConnection: RelayFallbackConnection;
   drainUsage: ((turnID: string, attemptID: string, sessionID: string) => Promise<void>) | undefined;
@@ -427,33 +353,34 @@ async function relayBuildTurn(params: {
 }): Promise<Response> {
   const active = await loadActiveBuildTurn(params.database, params.attemptID);
   if (!active) return json({ error: "No active Build authority for model inference" }, 403);
-  const parsed = await parseRelayPayload(params.request, active.codingReasoning);
+  const [parsed, resolvedOutcome] = await Promise.all([
+    parseRelayPayload(params.request, active.codingReasoning),
+    resolveRelayConnection(
+      params.connections,
+      params.fallbackConnection,
+      active.modelConnection,
+    ).then(
+      (value) => ({ ok: true as const, value }),
+      () => ({ ok: false as const }),
+    ),
+  ]);
   if (!parsed.ok) return parsed.response;
+  if (!resolvedOutcome.ok) return json({ error: "Model provider is unavailable" }, 502);
   const payload = parsed.payload;
-  const resolved = await resolveRelayConnection(
-    params.connections,
-    params.fallbackConnection,
-    active.modelConnection,
-  );
+  const resolved = resolvedOutcome.value;
   const rejection = validateBuildTransport(active, payload, resolved.provider, params.suffix);
   if (rejection) return rejection;
   if (!resolved.baseURL || !resolved.apiKey)
     return json({ error: "Kabiro model relay is not configured" }, 503);
   await params.drainUsage?.(active.id, params.attemptID, active.sessionID);
-  const { allowed, upstream } = await dispatchAdmittedBuildRequest({
-    turns: params.turns,
-    active,
-    attemptID: params.attemptID,
+  const response = await postUpstream({
     baseURL: resolved.baseURL,
-    apiKey: resolved.apiKey,
-    provider: resolved.provider,
     request: params.request,
     suffix: params.suffix,
+    provider: resolved.provider,
+    apiKey: resolved.apiKey,
     body: payload.body,
-  });
-  if (!allowed || !upstream)
-    return json({ error: "Build authority changed before inference" }, 403);
-  const response = await upstream;
+  }).catch(() => null);
   if (!response) return json({ error: "Model provider is unavailable" }, 502);
   return forwardUpstreamResponse(response);
 }
@@ -468,7 +395,6 @@ export function createModelRelay(
   drainUsage?: (turnID: string, attemptID: string, sessionID: string) => Promise<void>,
   connectionsOverride?: ReturnType<typeof createModelConnections>,
 ) {
-  const turns = createAgentTurnAuthority(database);
   const connections =
     connectionsOverride ?? createDefaultModelConnections(database, { signingKey: secret });
   return async (request: Request, attemptID: string, suffix: string) => {
@@ -481,7 +407,6 @@ export function createModelRelay(
     const runtime = await authorizeRelayRuntime(database, secret, request, attemptID);
     if (!runtime) return new Response("Unauthorized", { status: 401 });
 
-    // Personal Workspace Coding Agent path (no Ticket/Change required).
     if (runtime.changeId === null && runtime.workspaceId !== null) {
       return relayPersonalWorkspace({
         database,
@@ -496,7 +421,6 @@ export function createModelRelay(
 
     return relayBuildTurn({
       database,
-      turns,
       connections,
       fallbackConnection: connection,
       drainUsage,
@@ -507,7 +431,7 @@ export function createModelRelay(
   };
 }
 
-export class ModelRequestError extends Error {
+class ModelRequestError extends Error {
   constructor(
     readonly status: 400 | 413 | 503,
     message: string,
@@ -525,37 +449,10 @@ function inspectModelRequest(parsed: unknown, expectedReasoning: string | null) 
   const model = controlString(parsed["model"]);
   const reasoning = isRecord(parsed["reasoning"]) ? parsed["reasoning"] : undefined;
   const effort = controlString(reasoning?.["effort"]);
-  let changedReasoning = false;
-  if (Array.isArray(parsed["input"])) {
-    for (const item of parsed["input"]) {
-      if (!isRecord(item) || controlString(item["type"]) !== "configuration_update") continue;
-      const itemReasoning = isRecord(item["reasoning"]) ? item["reasoning"] : undefined;
-      if (!itemReasoning || controlString(itemReasoning["effort"]) !== expectedReasoning) {
-        changedReasoning = true;
-        break;
-      }
-    }
-  }
-  return {
-    model,
-    reasoningValid: effort === expectedReasoning && !changedReasoning,
-  };
+  return { model, reasoningValid: effort === expectedReasoning };
 }
 
-function needsControlKeyCanonicalization(text: string): boolean {
-  if (text.includes("\\u") || text.includes("\\U")) return true;
-  const counts = new Map<string, number>();
-  for (const match of text.matchAll(/"(model|reasoning|effort|input)"\s*:/g)) {
-    const key = match[1];
-    if (!key) continue;
-    const next = (counts.get(key) ?? 0) + 1;
-    if (next > 1) return true;
-    counts.set(key, next);
-  }
-  return text.includes("configuration_update");
-}
-
-export async function readModelRequest(
+async function readModelRequest(
   request: Request,
   expectedReasoning: string | null,
   options: { maximumBytes?: number } = {},
@@ -581,25 +478,15 @@ export async function readModelRequest(
       chunks.push(chunk.value);
     }
     request.signal.throwIfAborted();
-    let text: string;
-    try {
-      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-        Buffer.concat(chunks, bytes),
-      );
-    } catch {
-      throw new ModelRequestError(400, "Invalid model request");
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      throw new ModelRequestError(400, "Invalid model request");
-    }
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+      Buffer.concat(chunks, bytes),
+    );
+    const parsed: unknown = JSON.parse(text);
     return {
       ...inspectModelRequest(parsed, expectedReasoning),
       bytes,
       parsed: isRecord(parsed) ? parsed : undefined,
-      body: needsControlKeyCanonicalization(text) ? JSON.stringify(parsed) : text,
+      body: text,
     };
   } catch (cause) {
     await reader.cancel().catch(() => {});

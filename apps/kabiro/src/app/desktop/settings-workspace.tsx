@@ -69,16 +69,6 @@ const PANELS = {
   ),
 };
 
-export function prefetchDefaultSettingsPanel(
-  category: "models" | "monitoring" | "security" | "people" = "models",
-) {
-  PANELS[category].preload();
-  if (category === "models") {
-    PANELS.security.preload();
-    PANELS.people.preload();
-  }
-}
-
 export function SettingsWorkspace(props: {
   active?: boolean;
   userID: string;
@@ -123,6 +113,7 @@ export function SettingsWorkspace(props: {
     (prev) => incomingSelection() ?? prev ?? initialSelection,
   );
   const visited = createMemo<ReadonlySet<Category>>((prev) => {
+    if (props.active === false) return prev ?? new Set<Category>();
     const cat = selection().category;
     return prev?.has(cat) ? prev : new Set([...(prev ?? []), cat]);
   });
@@ -174,28 +165,28 @@ export function SettingsWorkspace(props: {
   const registry: ReadonlyArray<{
     readonly id: Category;
     readonly hostClass?: string;
+    readonly supportsActive?: boolean;
     readonly label: (scope: Scope) => string;
     readonly available: () => boolean;
     readonly render: () => JSX.Element;
   }> = [
     {
       id: "repositories",
+      supportsActive: true,
       label: () => t("common.repositoryMirrors"),
       available: () => props.systemManager,
       render: () => (
-        <PANELS.repositories.View
-          active={tabActive("repositories")}
-          projectID={props.project?.id}
-        />
+        <PANELS.repositories active={tabActive("repositories")} projectID={props.project?.id} />
       ),
     },
     {
       id: "models",
       hostClass: "settings-configuration-host",
+      supportsActive: true,
       label: () => t("settingsCore.navModels"),
       available: canSeeModels,
       render: () => (
-        <PANELS.models.View
+        <PANELS.models
           active={tabActive("models")}
           project={props.project}
           systemManager={props.systemManager}
@@ -208,10 +199,11 @@ export function SettingsWorkspace(props: {
     {
       id: "skills",
       hostClass: "settings-configuration-host",
+      supportsActive: true,
       label: () => t("common.skills"),
       available: () => true,
       render: () => (
-        <PANELS.skills.View
+        <PANELS.skills
           navigation={navigationTitle()}
           projectId={props.project?.id}
           projectName={props.project?.name}
@@ -223,10 +215,11 @@ export function SettingsWorkspace(props: {
     {
       id: "mcp",
       hostClass: "settings-configuration-host",
+      supportsActive: true,
       label: () => t("common.mcpConnections"),
       available: () => true,
       render: () => (
-        <PANELS.mcp.View
+        <PANELS.mcp
           navigation={navigationTitle()}
           active={tabActive("mcp")}
           projectId={props.project?.id}
@@ -250,10 +243,11 @@ export function SettingsWorkspace(props: {
     {
       id: "monitoring",
       hostClass: "settings-configuration-host",
+      supportsActive: true,
       label: () => t("common.inputsAndPublishing"),
       available: () => true,
       render: () => (
-        <PANELS.monitoring.View
+        <PANELS.monitoring
           navigation={navigationTitle()}
           active={tabActive("monitoring")}
           project={props.project}
@@ -279,7 +273,7 @@ export function SettingsWorkspace(props: {
           : t("settingsCore.navProfileSecurity"),
       available: () => true,
       render: () => (
-        <PANELS.security.View
+        <PANELS.security
           company={selection().scope === "system"}
           beforeCompanySignIn={beforeCompanySignIn}
           profile={props.userProfile}
@@ -292,7 +286,7 @@ export function SettingsWorkspace(props: {
       label: () => t("settingsCore.navSelfLearning"),
       available: () => Boolean(props.project || props.systemManager),
       render: () => (
-        <PANELS.usage.View
+        <PANELS.usage
           project={props.project}
           systemManager={props.systemManager}
           onOpenTicket={props.onOpenTicket}
@@ -301,10 +295,11 @@ export function SettingsWorkspace(props: {
     },
     {
       id: "limits",
+      supportsActive: true,
       label: () => (canManage() ? t("settingsCore.navUsageLimits") : t("settingsCore.navMyUsage")),
       available: () => Boolean(props.project || props.systemManager),
       render: () => (
-        <PANELS.limits.View
+        <PANELS.limits
           active={tabActive("limits")}
           project={props.project}
           systemManager={props.systemManager}
@@ -316,18 +311,16 @@ export function SettingsWorkspace(props: {
       label: () => t("settingsCore.navEnvironments"),
       available: () => Boolean((props.developer || canManage()) && props.project),
       render: () => (
-        <PANELS.environment.View
-          projectID={props.project?.id ?? ""}
-          navigation={navigationTitle()}
-        />
+        <PANELS.environment projectID={props.project?.id ?? ""} navigation={navigationTitle()} />
       ),
     },
     {
       id: "setup",
+      supportsActive: true,
       label: () => t("settingsCore.navSetup"),
       available: () => Boolean((props.developer || canManage()) && props.project),
       render: () => (
-        <PANELS.setup.View
+        <PANELS.setup
           active={tabActive("setup")}
           projectID={props.project?.id ?? ""}
           userID={props.userID}
@@ -341,7 +334,7 @@ export function SettingsWorkspace(props: {
         scope === "system" ? t("settingsCore.navAccounts") : t("settingsCore.navMembers"),
       available: canManage,
       render: () => (
-        <PANELS.people.View
+        <PANELS.people
           userID={props.userID}
           project={selection().scope === "project" ? props.project : undefined}
           systemManager={props.systemManager}
@@ -454,8 +447,6 @@ export function SettingsWorkspace(props: {
                         type="button"
                         class="min-h-[var(--control-height)] w-full scroll-my-1 rounded-xs border-0 bg-transparent px-2 py-1.5 text-left font-sans text-sm font-medium leading-[var(--leading-label)] text-ink-muted shadow-none transition-[background-color,color] duration-[var(--duration-fast)] ease-standard aria-[current=page]:bg-accent aria-[current=page]:font-semibold aria-[current=page]:text-river-deep [&:hover:not([aria-current='page'])]:bg-code [&:hover:not([aria-current='page'])]:text-ink max-[760px]:min-h-11 pointer-coarse:min-h-[var(--touch-target)]"
                         aria-current={isCurrentItem(group().scope, value) ? "page" : undefined}
-                        onPointerEnter={() => PANELS[value].preload()}
-                        onFocus={() => PANELS[value].preload()}
                         onClick={() => {
                           if (value === "mcp") setMonitoringSetup(undefined);
                           setSelection({ scope: group().scope, category: value });
@@ -496,7 +487,12 @@ export function SettingsWorkspace(props: {
           </Show>
           <For each={registry} keyed={(entry) => entry.id}>
             {(entry) => (
-              <Show when={visited().has(entry().id) && entry().available()}>
+              <Show
+                when={
+                  entry().available() &&
+                  (entry().supportsActive ? visited().has(entry().id) : tabActive(entry().id))
+                }
+              >
                 <div class={entry().hostClass} hidden={category() !== entry().id}>
                   <PaneBoundary loading={panelLoading()}>{entry().render()}</PaneBoundary>
                 </div>

@@ -9,8 +9,6 @@ import { requirementDigest } from "#domain/digests";
 import { parseInitialRequirementMarkdown } from "#domain/requirement";
 import { createTicketInput } from "#domain/ticket";
 
-export { parseInitialRequirementMarkdown };
-
 // Server-side product authoring. The caller owns the transaction and authorization.
 type Database = ReturnType<typeof createDatabase>["db"];
 type DocumentAuthor = {

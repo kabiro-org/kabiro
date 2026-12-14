@@ -41,15 +41,13 @@ import {
   hashSkillContent,
 } from "./library-controller";
 import {
-  insertSkillInvocation,
-  matchesSkill,
   resolveManagementScope,
   resolveSkillScope,
   type SkillFilters,
   skillAvailability,
   skillCover,
-  skillInvocationQuery,
   skillSummary,
+  visibleSkillEntries,
 } from "./library-state";
 import { starterSkills } from "./starters";
 
@@ -306,9 +304,14 @@ describe("skill library, gallery, native input, service, chat invocation, and co
       [buildChoices, { availability: "enabled" as const }, true],
       [buildChoices, { availability: "disabled" as const }, false],
     ] as const) {
-      expect(matchesSkill(entry, [...choices], "personal", { ...filters, ...patch })).toBe(
-        expected,
-      );
+      expect(
+        visibleSkillEntries(
+          { entries: [entry], choices: [...choices] } as SkillLibraryView,
+          false,
+          "personal",
+          { ...filters, ...patch },
+        ).length === 1,
+      ).toBe(expected);
     }
   });
 
@@ -407,34 +410,6 @@ describe("skill library, gallery, native input, service, chat invocation, and co
     });
     cause = new CommandError("forbidden", "Account is disabled");
     await expect(importService.previewImport(crypto.randomUUID(), importInput)).rejects.toBe(cause);
-
-    expect(skillInvocationQuery("/", 1)).toBe("");
-    expect(skillInvocationQuery("Please /rev", 11)).toBe("rev");
-    expect(skillInvocationQuery("Please /rev later", 11)).toBe("rev");
-    for (const [text, start, end] of [
-      ["/review-ui ", 11, undefined],
-      ["https://", 8, undefined],
-      ["src/view", 8, undefined],
-      ["/rev", 0, 4],
-    ] as const)
-      expect(skillInvocationQuery(text, start, end)).toBeNull();
-    expect(insertSkillInvocation("Inspect this", 12, 12, "review-ui")).toEqual({
-      text: "Inspect this /review-ui ",
-      cursor: 24,
-    });
-    expect(insertSkillInvocation("Use /rev please", 8, 8, "review-ui")).toEqual({
-      text: "Use /review-ui  please",
-      cursor: 15,
-    });
-    expect(insertSkillInvocation("Replace this selection.", 8, 12, "review-ui")).toEqual({
-      text: "Replace /review-ui  selection.",
-      cursor: 19,
-    });
-    const refText = "Read [reference](/api/attachments/owned) first.";
-    expect(insertSkillInvocation(refText, 0, 0, "reference-review").text).toBe(
-      `/reference-review ${refText}`,
-    );
-    expect(() => insertSkillInvocation("", 0, 0, "../shell")).toThrow("Invalid Skill");
 
     expect(new Set(starterSkills.map((s) => skillCover(s.id))).size).toBe(7);
     for (const s of starterSkills) {

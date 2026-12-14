@@ -45,10 +45,8 @@ export function createSkillController(database: ReturnType<typeof createDatabase
           context.personal !== false,
         );
         return {
-          revisionIds: assignments.map((item) => item.revisionId),
-          requiredRevisionIds: assignments
-            .filter((item) => item.required)
-            .map((item) => item.revisionId),
+          revisionIds: assignments.map((i) => i.revisionId),
+          requiredRevisionIds: assignments.filter((i) => i.required).map((i) => i.revisionId),
         };
       } catch (error) {
         throw new CommandError(
@@ -74,13 +72,13 @@ export function createSkillController(database: ReturnType<typeof createDatabase
         (await Promise.all(rows.map((row) => parseSkillRevisionRow(row)))).map((r) => [r.id, r]),
       );
       return ids.map((id) => {
-        const revision = byId.get(id);
-        if (!revision)
+        const rev = byId.get(id);
+        if (!rev)
           throw new CommandError(
             "unavailable",
             "The exact admitted Skill content could not be loaded",
           );
-        return revision;
+        return rev;
       });
     },
     async invocations(projectID: string, userID: string, role: SkillRole, changeID?: string) {
@@ -129,10 +127,10 @@ export const nativeSkillId = (revision: SkillRevision) => `kabiro-${revision.id}
 
 export function invokedSkills(prompt: string, revisions: SkillRevision[]) {
   const keys = [...prompt.matchAll(/(?:^|\s)\/([a-z][a-z0-9-]{1,63})(?=\s|$|[.,!?])/g)].map(
-    (match) => match[1],
+    (m) => m[1],
   );
   return [...new Set(keys)].flatMap((key) => {
-    const matches = revisions.filter((revision) => revision.content.key === key);
+    const matches = revisions.filter((r) => r.content.key === key);
     if (matches.length > 1)
       throw new Error(`/${key} matches multiple enabled skills. Rename one before invoking it.`);
     return matches;
@@ -145,12 +143,11 @@ export function nativeInputSkills(
   requiredRevisionIDs: readonly string[],
 ) {
   const required = revisions.filter(
-    (revision) => requiredRevisionIDs.includes(revision.id) && revision.content.manualOnly !== true,
+    (r) => requiredRevisionIDs.includes(r.id) && r.content.manualOnly !== true,
   );
-  const selected = new Map(
-    [...required, ...invokedSkills(prompt, revisions)].map((revision) => [revision.id, revision]),
-  );
-  return [...selected.values()].map((revision) => ({ id: nativeSkillId(revision) }));
+  return [
+    ...new Map([...required, ...invokedSkills(prompt, revisions)].map((r) => [r.id, r])).values(),
+  ].map((r) => ({ id: nativeSkillId(r) }));
 }
 
 export function nativeSkillManifest(revisions: SkillRevision[]) {
@@ -159,7 +156,7 @@ export function nativeSkillManifest(revisions: SkillRevision[]) {
     const frontmatter = `---\nname: ${JSON.stringify(c.name)}\ndescription: ${JSON.stringify(c.description)}\ndisable-model-invocation: ${c.manualOnly ? "true" : "false"}\n---\n${c.instructions}\n`;
     return [
       { path: "SKILL.md", body: frontmatter, encoding: "utf8" as const },
-      ...c.references.map((file) => ({ ...file, encoding: "utf8" as const })),
+      ...c.references.map((f) => ({ ...f, encoding: "utf8" as const })),
       ...(c.files ?? []),
     ].map((file) => {
       const bytes = Buffer.from(file.body, file.encoding === "base64" ? "base64" : "utf8");
@@ -185,40 +182,39 @@ export const skillAdvertisement = (revisions: SkillRevision[]) =>
     )
     .join("\n");
 
+const msgHeader = z.object({ id: z.string(), type: z.string() }).loose();
+const resolvedSkill = z.object({ id: z.string(), text: z.string().trim().min(1) });
+const skillEvent = z.object({ type: z.literal("skill"), skill: z.string() });
+const assistantMsg = z.object({ type: z.literal("assistant"), content: z.array(z.unknown()) });
+const skillTool = z.object({
+  type: z.literal("tool"),
+  name: z.literal("skill"),
+  state: z.object({ status: z.literal("completed"), input: z.object({ id: z.string() }) }),
+});
+
 export function observedNativeSkillIds(
   messages: readonly unknown[],
   promptId: string,
   admitted: readonly string[],
 ) {
-  const header = z.object({ id: z.string(), type: z.string() }).loose();
-  const parsed = messages.map((m) => header.parse(m));
+  const parsed = messages.map((m) => msgHeader.parse(m));
   const boundary = parsed.findIndex((m) => m.id === promptId && m.type === "user");
   if (boundary < 0) return [];
   const loaded = new Set<string>();
-  const resolvedSkill = z.object({ id: z.string(), text: z.string().trim().min(1) });
-  const skillEvent = z.object({ type: z.literal("skill"), skill: z.string() });
-  const assistantMsg = z.object({ type: z.literal("assistant"), content: z.array(z.unknown()) });
-  const skillTool = z.object({
-    type: z.literal("tool"),
-    name: z.literal("skill"),
-    state: z.object({ status: z.literal("completed"), input: z.object({ id: z.string() }) }),
-  });
-
-  const input = z.object({ skills: z.array(z.unknown()).nullish() }).parse(parsed[boundary]);
-  for (const value of input.skills ?? []) {
+  for (const value of z.object({ skills: z.array(z.unknown()).nullish() }).parse(parsed[boundary])
+    .skills ?? []) {
     const resolved = resolvedSkill.safeParse(value);
     if (resolved.success) loaded.add(resolved.data.id);
   }
   for (const message of parsed.slice(0, boundary)) {
-    const skill = skillEvent.safeParse(message);
-    if (skill.success) loaded.add(skill.data.skill);
-    const assistant = assistantMsg.safeParse(message);
-    if (assistant.success) {
-      for (const part of assistant.data.content) {
+    const ev = skillEvent.safeParse(message);
+    if (ev.success) loaded.add(ev.data.skill);
+    const asst = assistantMsg.safeParse(message);
+    if (asst.success)
+      for (const part of asst.data.content) {
         const tool = skillTool.safeParse(part);
         if (tool.success) loaded.add(tool.data.state.input.id);
       }
-    }
   }
   return admitted.filter((id) => loaded.has(`kabiro-${id}`));
 }
@@ -227,7 +223,7 @@ export function createSkillService(
   skills: ReturnType<typeof createSkillController>,
   access: Pick<ReturnType<typeof createAccessController>, "requireProject">,
 ) {
-  async function preview(userID: string, input: unknown, repository: boolean) {
+  const preview = async (userID: string, input: unknown, repository: boolean) => {
     try {
       return await skills.library.preview(input, userID, repository);
     } catch (cause) {
@@ -237,7 +233,7 @@ export function createSkillService(
         cause instanceof Error ? cause.message : "Could not preview this package",
       );
     }
-  }
+  };
   return {
     library: (userID: string, projectID?: string) => skills.getLibrary(userID, projectID),
     async invocations(

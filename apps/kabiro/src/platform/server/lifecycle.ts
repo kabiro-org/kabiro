@@ -27,7 +27,6 @@ type LifecycleServices = Pick<
   | "releaseController"
   | "reviewMedia"
   | "runtimeAccess"
-  | "runtimeController"
   | "wikiSourceUpdates"
   | "accessRevocation"
   | "workspaceCommands"
@@ -97,14 +96,7 @@ export function startKabiroLifecycle(
           () => app.buildBrowserController.reconcileCleanup(),
         ],
         ["Wiki event admission failed", () => app.wikiSourceUpdates.drain()],
-        [
-          "Recorded runtime Stop cleanup is unavailable",
-          () => app.runtimeController.reconcileStops(),
-          15_000,
-        ],
         ["Release observation is unavailable", () => app.releaseController.recover(), 15_000],
-        // Observe admitted creates. Never repeat an unconfirmed external repository write.
-        ["Project setup observation is unavailable", () => app.projectSetup.recover(), 15_000],
       ],
     ],
     [
@@ -116,10 +108,6 @@ export function startKabiroLifecycle(
         ],
         ["Access revocation remains pending", () => app.accessRevocation.drain()],
         ["Editor access refresh failed", () => app.developerIDEEdge.sweep()],
-        [
-          "Project preparation recovery is unavailable",
-          async () => (await app.setupReadiness.recover?.()) ?? false,
-        ],
         ["Runtime access refresh failed", () => app.runtimeAccess.sweep(), MINUTE],
         [
           "Desktop VNC access refresh failed",
@@ -134,11 +122,6 @@ export function startKabiroLifecycle(
         ["Work review is unavailable", () => app.learningWorker.sweep(), MINUTE],
         ["Review media retention is unavailable", () => app.reviewMedia.sweep(), MINUTE],
         ["Attachment cleanup is unavailable", () => app.attachmentStore.sweep(), MINUTE],
-        [
-          "Worker watchdog check failed",
-          async () => app.agentController?.sweepWatchdog?.(),
-          2 * MINUTE,
-        ],
       ],
     ],
     [
@@ -240,7 +223,7 @@ function isActiveSweepOutcome(outcome: unknown): boolean {
 // One process owns these observations. Skipped ticks are not queued or replayed.
 // Clean idle sweeps back off smoothly up to maxIdleDelayMs (default 60s) and snap
 // immediately back to the fast base cadence on active work or failures.
-export function createBackgroundJobs(ready: () => Promise<boolean> = async () => true) {
+function createBackgroundJobs(ready: () => Promise<boolean> = async () => true) {
   const cancelTimers = new Set<() => void>();
   const running = new Set<Promise<void>>();
   const immediateRunners = new Set<() => void>();

@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -81,9 +79,6 @@ func TestBrowserColdReadHeaderAllowanceDoesNotExtendOrReplayWrites(t *testing.T)
 	proxy := testBrowserProxy(t, context.Background(), app)
 	tr := proxy.transport.(*browserHTTPTransport)
 	check(t, tr.ordinary.ResponseHeaderTimeout == 5*time.Second && tr.read.ResponseHeaderTimeout == 20*time.Second, "read/write deadlines not bounded")
-	_, bridge := newBrowserLoopbackBridge(filepath.Join(t.TempDir(), "app.sock"))
-	defer bridge.CloseIdleConnections()
-	check(t, bridge.ordinary.ResponseHeaderTimeout == 6*time.Second && bridge.read.ResponseHeaderTimeout == 21*time.Second, "Unix bridge deadline mismatch")
 	tr.ordinary.ResponseHeaderTimeout, tr.read.ResponseHeaderTimeout = 20*time.Millisecond, 2*time.Second
 	for _, tc := range []struct {
 		method string
@@ -260,40 +255,6 @@ func TestBrowserProxyRefusesInvalidOrAmbiguousChannels(t *testing.T) {
 		_, err := newBrowserAppProxy(context.Background(), ch, nil)
 		check(t, err != nil, "accepted invalid or ambiguous App channels")
 	}
-}
-
-func TestBrowserLoopbackBridgeRetainsOriginAndUsesOnlyAssignedUnixSocket(t *testing.T) {
-	var hits atomic.Int32
-	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits.Add(1)
-		io.WriteString(w, "declared App through Unix")
-	}))
-	defer app.Close()
-	dir, err := os.MkdirTemp("", "fbp-")
-	mustOK(t, err)
-	socket := filepath.Join(dir, "proxy.sock")
-	t.Cleanup(func() { os.Remove(socket); os.Remove(dir) })
-	ln, err := net.Listen("unix", socket)
-	mustOK(t, err)
-	outer := &http.Server{Handler: testBrowserProxy(t, context.Background(), app), ReadHeaderTimeout: time.Second}
-	go outer.Serve(ln)
-	defer outer.Close()
-	handler, tr := newBrowserLoopbackBridge(socket)
-	defer tr.CloseIdleConnections()
-	bridge := httptest.NewServer(handler)
-	defer bridge.Close()
-	bridgeURL, _ := url.Parse(bridge.URL)
-	browserTr := &http.Transport{Proxy: http.ProxyURL(bridgeURL)}
-	defer browserTr.CloseIdleConnections()
-	client := &http.Client{Transport: browserTr, Timeout: time.Second}
-	for target, status := range map[string]int{"http://web.kabiro.invalid/": 200, "http://127.0.0.1:15100/": 403, "http://169.254.169.254/metadata/": 403, "http://other.kabiro.invalid/": 403} {
-		resp, err := client.Get(target)
-		mustOK(t, err)
-		io.Copy(io.Discard, resp.Body)
-		resp.Body.Close()
-		checkf(t, resp.StatusCode == status, "Unix bridge %s got %d want %d", target, resp.StatusCode, status)
-	}
-	check(t, hits.Load() == 1, "Unix bridge dialled undeclared App")
 }
 
 func TestBrowserProxyAllowsEightAppsAndNamesTheLimitInApps(t *testing.T) {

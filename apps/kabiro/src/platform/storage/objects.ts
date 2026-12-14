@@ -85,7 +85,7 @@ type S3ClientConfig = {
 const S3_CLIENT_CACHE_MAX = 16;
 const s3ClientCache = new Map<string, InstanceType<typeof Bun.S3Client>>();
 
-export function resolveS3Client(config: S3ClientConfig): InstanceType<typeof Bun.S3Client> {
+function resolveS3Client(config: S3ClientConfig): InstanceType<typeof Bun.S3Client> {
   const signature = JSON.stringify([
     config.endpoint,
     config.bucket,

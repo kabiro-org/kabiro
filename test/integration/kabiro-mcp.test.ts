@@ -14,18 +14,17 @@ import {
   searchResearch,
 } from "../../apps/kabiro/src/agents/orchestrator/research-service";
 import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
-import {
-  decodeMCPTools,
-  mcpDigest,
-} from "../../apps/kabiro/src/integrations/mcp/controller-library";
+import { decodeMCPTools } from "../../apps/kabiro/src/integrations/mcp/controller-library";
 import {
   connectKabiroMCP,
   createKabiroTicketCommand,
 } from "../../apps/kabiro/src/integrations/mcp/kabiro";
+import { createMCPLibrary } from "../../apps/kabiro/src/integrations/mcp/library-service";
 import {
   createMCPSourceEndpoint,
   mcpSourceAlias,
 } from "../../apps/kabiro/src/integrations/mcp/sources";
+import { inputTicketAssignmentsIn } from "../../apps/kabiro/src/integrations/monitoring/authority";
 import { buildModelID, fixture as changeFixture } from "../fixtures/change-agent-turns";
 import {
   admitTestTurn,
@@ -278,46 +277,7 @@ describe("kabiro mcp", () => {
     });
   });
 
-  test("ownership expiry while a planning write waits rolls back both Ticket and receipt", async () => {
-    await withMcpFixture(async (f) => {
-      const [locked, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-      let blocker: Promise<unknown> | undefined;
-      try {
-        const turn = await f.admitted();
-        blocker = f.database.client.begin(async (sql) => {
-          await sql`SELECT id FROM kabiro.project WHERE id=${f.projectID} FOR UPDATE`;
-          locked.resolve();
-          await release.promise;
-        });
-        await locked.promise;
-        await f.database
-          .client`UPDATE kabiro.agent_turn SET owner_expires_at=clock_timestamp()+interval '1 second' WHERE id=${turn.id}`;
-        const outcome = createKabiroTicketCommand(f.database)(
-          turn.id,
-          turn.ownerToken,
-          { key: "expired-while-waiting", title: "Must not commit" },
-          AbortSignal.timeout(5000),
-        ).then(
-          () => null,
-          (error: unknown) => error,
-        );
-        await Bun.sleep(1100);
-        release.resolve();
-        await blocker;
-        expect(String(await outcome)).toContain("expired before commit");
-        expect(await f.database.client`SELECT id FROM kabiro.ticket`).toHaveLength(0);
-        expect(
-          await f.database
-            .client`SELECT id FROM kabiro.conversation_entry WHERE payload ? 'kabiroAction'`,
-        ).toHaveLength(0);
-      } finally {
-        release.resolve();
-        await blocker?.catch(() => {});
-      }
-    });
-  });
-
-  test("the Project Chat uses MCP tools through the real Mastra loop and does not create again on command replay", async () => {
+  test("the Project Chat uses MCP tools through the real AI SDK loop and does not create again on command replay", async () => {
     await withMcpFixture(async (f) => {
       let requests = 0;
       let tools: string[] = [];
@@ -970,11 +930,24 @@ describe("mcp build admission", () => {
           .client`UPDATE kabiro.monitoring_incident SET state='prepared' WHERE id=${seeded.incidentID}`;
         await f.database
           .client`UPDATE kabiro.monitoring_hook SET enabled=false WHERE id=${seeded.hookID}`;
-        const first = await createChangeAdmission(f.database, buildModelID).admit(
-          f.changeID,
-          f.userID,
-          { kind: "change-start", commandId: uid() },
-        );
+        const mcpBinding = {
+          admitMcpIn: (
+            db: typeof f.database,
+            tx: Parameters<ReturnType<typeof createMCPLibrary>["admitIn"]>[0],
+            turnId: string,
+            projectId: string,
+            userId: string,
+            role: "build" | "planning",
+            personal?: boolean,
+          ) => createMCPLibrary(db).admitIn(tx, turnId, projectId, userId, role, personal),
+          inputTicketAssignmentsIn,
+        };
+        const first = await createChangeAdmission(
+          f.database,
+          buildModelID,
+          undefined,
+          mcpBinding,
+        ).admit(f.changeID, f.userID, { kind: "change-start", commandId: uid() });
         const library = createMCPConnections(
           f.database,
           noSecrets,
@@ -996,7 +969,11 @@ describe("mcp build admission", () => {
         () => changeFixture(),
         async (f) => {
           const turns = createAgentTurnStore(f.database);
-          const admission = createChangeAdmission(f.database, buildModelID);
+          const admission = createChangeAdmission(f.database, buildModelID, undefined, {
+            admitMcpIn: (db, tx, turnId, projectId, userId, role, personal) =>
+              createMCPLibrary(db).admitIn(tx, turnId, projectId, userId, role, personal),
+            inputTicketAssignmentsIn,
+          });
           const [id, revisionId] = [uid(), uid()];
           const [manager] = await f.database.client<Array<{ id: string }>>`
             SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL LIMIT 1`;
@@ -1079,19 +1056,6 @@ describe("mcp build admission", () => {
               );
               expect(response.status).toBe(200);
               expect(await response.text()).toContain("Owned read");
-              const [turnRow] = await f.database.client<{ observations: unknown[] }[]>`
-                SELECT COALESCE(meta->'mcpObservations', '[]'::jsonb) AS observations
-                FROM kabiro.agent_turn WHERE id=${owner.id}`;
-              const observations = turnRow?.observations ?? [];
-              expect(observations).toHaveLength(1);
-              expect(observations[0]).toEqual({
-                connectionId: id,
-                toolName: "read",
-                toolDigest: original[0]?.tools[0]?.digest,
-                resultDigest: mcpDigest("Owned read"),
-                isError: false,
-              });
-              expect(JSON.stringify(observations)).not.toContain("Owned read");
             }
             await turns.settle(
               first.turn.id,

@@ -1,5 +1,5 @@
 import { and, asc, eq, sql as query } from "drizzle-orm";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, attachment, attachmentReference } from "#db/schema";
 import type { BuildBrowserResult } from "#domain/agent-execution";
 import {
@@ -7,7 +7,6 @@ import {
   attachmentToolCallInput,
   attachmentToolCatalogue,
 } from "#domain/conversation";
-import { createAgentTurnAuthority } from "../../agents/turn-authority/api";
 import { type BlobRef, readJsonBlob, readTextBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { createAttachmentStore, readableAttachmentIn } from "./store";
@@ -16,6 +15,14 @@ import {
   formatAttachmentContext,
   requireReadyProjectAttachmentIn,
 } from "./store-context";
+
+export type AttachmentTurnAuthority = {
+  validateExecution: (
+    id: string,
+    ownerToken: string,
+    forward?: (sql: DatabaseTransaction) => Promise<void>,
+  ) => Promise<boolean>;
+};
 
 type TurnCommandScope = {
   createdBy: string;
@@ -33,9 +40,9 @@ function parseTurnCommandScope(input: unknown): TurnCommandScope | null {
 
 export function createAttachmentTools(
   database: ReturnType<typeof createDatabase>,
+  turns: AttachmentTurnAuthority,
   store = createAttachmentStore(database),
 ) {
-  const turns = createAgentTurnAuthority(database);
   return {
     tools: () => attachmentToolCatalogue,
     async discover(turnID: string, token: string, content: string) {

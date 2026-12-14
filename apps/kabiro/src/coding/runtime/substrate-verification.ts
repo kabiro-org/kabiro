@@ -1,25 +1,24 @@
 import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
-import { runtimeIdentity, substrateRepositoryCloneURL } from "#domain/runtime";
+import { substrateRepositoryCloneURL } from "#domain/runtime";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { createCodingRuntimeShutdown } from "../../agents/agent/api";
 import type { RuntimeHub } from "./hub";
-import type { SubstrateVerificationConfiguration } from "./substrate";
-import { substrateVerificationAuthorityIn, withRuntimeSingleflight } from "./substrate-authority";
-import type {
-  FrozenProjectTemplate,
-  ProjectConfigurationReader,
-  SubstrateWorkspaceConfiguration,
-} from "./substrate-configuration";
+import type { IdlePreemptHandler } from "./idle";
 import {
-  createSubstrateOwner,
-  provisionOwnedSubstrateAttempt,
+  type SubstrateVerificationConfiguration,
+  substrateVerificationAuthorityIn,
+  withRuntimeSingleflight,
+} from "./substrate";
+import {
+  type FrozenProjectTemplate,
+  type ProjectConfigurationReader,
   renderOwnedProjectTemplate,
-  type SavedProvisionRow,
-} from "./substrate-provisioning";
+  type SubstrateWorkspaceConfiguration,
+} from "./substrate-configuration";
+import { createSubstrateOwner, startOwnedSubstrateAttempt } from "./substrate-workspaces";
 
-type Database = ReturnType<typeof createDatabase>;
 type VerificationIntent = {
   configuration: SubstrateWorkspaceConfiguration;
   revision: string;
@@ -28,12 +27,13 @@ type VerificationIntent = {
   projectTemplate: FrozenProjectTemplate;
   runnerUUID: string;
   jobHandle: string;
+  templateName?: string;
   templateSHA256: string;
   environment: { version: number; secretKey: string | null };
 };
 
 export function createSubstrateVerification(
-  database: Database,
+  database: ReturnType<typeof createDatabase>,
   hub: RuntimeHub,
   secret: string,
   input: SubstrateWorkspaceConfiguration,
@@ -41,6 +41,7 @@ export function createSubstrateVerification(
   provisionerCall?: SubstrateCall,
   shutdownCoding = createCodingRuntimeShutdown(database, hub),
   readConfiguration?: ProjectConfigurationReader,
+  preemptIdle?: IdlePreemptHandler,
 ) {
   const runtime = createSubstrateOwner<VerificationIntent, SubstrateVerificationConfiguration>({
     database,
@@ -49,12 +50,9 @@ export function createSubstrateVerification(
     input,
     editorCall,
     provisionerCall,
+    preemptIdle,
     shutdownCoding,
     savedErrorMessage: "Native Verification configuration or identity differs from saved intent",
-    unconfirmedMessage: "Native Verification provisioning outcome is unconfirmed",
-    verifySaved: (r) =>
-      Boolean(r.runtimeAttemptId) &&
-      runtimeIdentity(r.ownerId, r.generation).attemptID === r.runtimeAttemptId,
     attemptWhere: and(
       eq(runtimeAttempt.isolatedKind, "verification"),
       isNotNull(runtimeAttempt.verificationId),
@@ -68,22 +66,14 @@ export function createSubstrateVerification(
     bindExtra: (row) => ({ verificationID: row.ownerId, environment: row.intent.environment }),
   });
 
-  const verificationIdentity = (verificationID: string, attemptID: string) =>
-    and(
-      eq(runtimeAttempt.id, attemptID),
-      eq(runtimeAttempt.verificationId, verificationID),
-      eq(runtimeAttempt.isolatedKind, "verification"),
-    );
-
   return {
     forAttempt: (attemptID: string) => runtime.forAttempt(attemptID),
     recover: runtime.recover,
-    async start(verificationID: string, userID: string) {
-      const row = await withRuntimeSingleflight(`native-verification:${verificationID}`, () =>
-        provisionOwnedSubstrateAttempt<
+    start(verificationID: string, userID: string) {
+      return withRuntimeSingleflight(`native-verification:${verificationID}`, () =>
+        startOwnedSubstrateAttempt<
           VerificationIntent,
-          Awaited<ReturnType<typeof substrateVerificationAuthorityIn>>,
-          SavedProvisionRow<VerificationIntent>
+          Awaited<ReturnType<typeof substrateVerificationAuthorityIn>>
         >(database.client, {
           config: runtime.config,
           ownerID: verificationID,
@@ -132,17 +122,16 @@ export function createSubstrateVerification(
                 projectTemplate: rendered.projectTemplate,
                 runnerUUID: scope.runnerUUID,
                 jobHandle: scope.jobHandle,
+                templateName: rendered.template.metadata.name,
                 templateSHA256: rendered.templateSHA256,
                 environment: priorIntent?.environment ??
                   rendered.envRow ?? { version: 0, secretKey: null },
               },
             };
           },
-          identity: (attemptID) => verificationIdentity(verificationID, attemptID),
-          read: (attemptID) => runtime.loadByWhere(verificationIdentity(verificationID, attemptID)),
+          executionFor: runtime.execution,
         }),
       );
-      return runtime.execution(row).start(userID);
     },
   };
 }

@@ -115,3 +115,49 @@ func TestTerminalAttachReleasesMutexBeforeClosingReplacedStream(t *testing.T) {
 		t.Fatal("replacement Attach did not finish")
 	}
 }
+
+func TestTerminalBinaryFrameRoundTrip(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan struct{}, 1)
+	chunks := make(chan []byte, 64)
+	mgr := NewManager(ctx, protocol.Assignment{WorkspaceFolder: t.TempDir()}, func(m protocol.Message) error {
+		if m.Type == "websocket-ready" {
+			select {
+			case ready <- struct{}{}:
+			default:
+			}
+		} else if m.Type == "websocket-message" {
+			t.Error("unexpected JSON websocket-message when binary sender is configured")
+		}
+		return nil
+	})
+	t.Cleanup(func() { cancel(); mgr.CloseAll() })
+	mgr.SetBinarySender(func(opcode, flags byte, id string, payload []byte) error {
+		if opcode != protocol.BinaryOpWebSocketMessage || flags != protocol.BinaryFlagWSBinary || id != "bin-term" {
+			t.Errorf("unexpected binary terminal frame: op=0x%02x flags=0x%02x id=%q", opcode, flags, id)
+		}
+		chunks <- append([]byte(nil), payload...)
+		return nil
+	})
+	mgr.Attach(protocol.Message{StreamID: "bin-term", Path: "/bin-session"})
+	select {
+	case <-ready:
+	case <-time.After(3 * time.Second):
+		t.Fatal("terminal did not become ready")
+	}
+	handled, err := mgr.Write(protocol.Message{StreamID: "bin-term", MessageType: 2, RawData: []byte("printf 'term-bin-%s\\n' ok\n")})
+	if !handled || err != nil {
+		t.Fatalf("RawData terminal Write failed: handled=%v err=%v", handled, err)
+	}
+	var out strings.Builder
+	deadline := time.After(5 * time.Second)
+	for !strings.Contains(out.String(), "term-bin-ok") {
+		select {
+		case c := <-chunks:
+			out.Write(c)
+		case <-deadline:
+			t.Fatalf("timed out waiting for binary terminal output, got %q", out.String())
+		}
+	}
+}

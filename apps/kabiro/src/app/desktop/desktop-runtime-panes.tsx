@@ -5,21 +5,17 @@ import { ticketReference } from "../../planning/projects/contracts";
 import { plainErrorMessage } from "../../shared/command-error";
 import { type WorkspaceTab, workspaceTabRuntimeURL } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
-import { createChangeEffect } from "../realtime/reads";
 import { PaneBoundary } from "../ui/feedback";
 import { Icon } from "../ui/icon";
 import {
   LazyDeveloperIDEWorkspace as DeveloperIDEWorkspace,
-  prefetchDeveloperWorkspaceChunks,
   LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs,
 } from "./desktop-space-actions";
 import {
-  browserWarmupEnvironment,
   type RuntimeContextOption,
   type RuntimeContextStatusTone,
   type RuntimeContextSubOption,
   type SplitPaneSlot,
-  scheduleWarmup,
   setActiveIDEFile,
 } from "./desktop-space-state";
 import { useDesktopWorkspace } from "./kabiro-view-models";
@@ -251,79 +247,11 @@ export function DesktopRuntimePanes(props: {
     { id: string; process?: string | undefined } | undefined
   >();
 
-  const [idleWarm, setIdleWarm] = createSignal(false);
-  createChangeEffect(
-    () => ({ developer: permissions.canDevelopProject(), warm: idleWarm() }),
-    ({ developer, warm }) => {
-      if (!developer || warm) return;
-      return scheduleWarmup({
-        prefetch: prefetchDeveloperWorkspaceChunks,
-        warm: () => setIdleWarm(true),
-        environment: browserWarmupEnvironment(),
-      });
-    },
-  );
-
   const ideMount = createStickyMount(
-    () =>
-      props.paneVisible("ide") ||
-      workspaces.tabs().some((tab) => tab.view === "ide") ||
-      (idleWarm() && permissions.canDevelopProject()),
+    () => props.paneVisible("ide") || workspaces.tabs().some((tab) => tab.view === "ide"),
   );
   const hasMountedPreview = () => workspaces.tabs().some((tab) => tab.view === "preview");
   const previewMount = createStickyMount(() => props.paneVisible("preview") || hasMountedPreview());
-
-  // Pre-warm an already-running Main Preview iframe silently after the page's first idle tick so
-  // clicking Preview reveals an already-hydrated page immediately (never starts stopped runtimes).
-  const prewarmedPreviewKeys = new Set<string>();
-  createChangeEffect(
-    () =>
-      [
-        idleWarm(),
-        signals.selectedProjectID(),
-        signals.attempts(),
-        agentState.previewTargets(),
-      ] as const,
-    ([warm, projectID, attempts, targets]) => {
-      if (!warm || !projectID) return;
-      const readyStaging = attempts.find(
-        (attempt) =>
-          attempt.projectId === projectID &&
-          attempt.runtimeKind === "staging" &&
-          attempt.currentStaging &&
-          attempt.state === "ready",
-      );
-      if (!readyStaging) return;
-      const key = `${projectID}:${readyStaging.id}`;
-      if (prewarmedPreviewKeys.has(key)) return;
-      const stagingTargets = targets.filter(
-        (candidate) =>
-          candidate.attemptId === readyStaging.id && candidate.id.startsWith("staging:"),
-      );
-      const target =
-        stagingTargets.find((candidate) => !candidate.appChannel) ??
-        stagingTargets.find((candidate) => candidate.appChannel === "app") ??
-        stagingTargets[0];
-      if (!target) return;
-      prewarmedPreviewKeys.add(key);
-      void runtimeNavigation.openPreviewTarget(target, { activate: false });
-    },
-  );
-
-  // Only attach a workspace during background IDE shell warmup if that personal workspace is
-  // already ready — never race with a paused/resuming gVisor snapshot.
-  const prewarmIDEWorkspaceID = () => {
-    const projectID = signals.selectedProjectID();
-    return signals
-      .attempts()
-      .find(
-        (attempt) =>
-          attempt.projectId === projectID &&
-          attempt.runtimeKind === "personal" &&
-          attempt.state === "ready" &&
-          Boolean(attempt.workspaceId),
-      )?.workspaceId;
-  };
 
   // Unified IDE & Preview tab resolution: explicit pane context pick -> active tab -> Ticket context -> Project default.
   const resolvedIDETab = createMemo(() => {
@@ -566,9 +494,7 @@ export function DesktopRuntimePanes(props: {
           projectID={signals.selectedProjectID()}
           allowed={permissions.canDevelopProject()}
           preparingSelection={windowState.projectMenuOpen()}
-          workspaceID={
-            resolvedIDETab()?.workspaceID ?? (idleWarm() ? prewarmIDEWorkspaceID() : undefined)
-          }
+          workspaceID={resolvedIDETab()?.workspaceID}
           preparationFailure={resolvedIDETab()?.preparationFailure}
           onRetrySelection={() => {
             const tab = resolvedIDETab();
@@ -645,7 +571,7 @@ export function DesktopRuntimePanes(props: {
           projectID={signals.selectedProjectID() ?? ""}
           tabs={workspaces.tabs()}
           activeTabID={props.paneVisible("preview") ? resolvedPreviewTab()?.id : undefined}
-          prewarm={idleWarm()}
+          prewarm={false}
           attempts={signals.attempts()}
           previews={signals.appPreviews()}
           pending={pending()}

@@ -93,32 +93,40 @@ export const attachmentSummaryFromRow = (row: AttachmentRow) =>
   });
 
 export async function readableAttachmentIn(
-  sql: DatabaseTransaction,
+  sql: DatabaseTransaction | AttachmentDatabase["db"],
   userID: string,
   id: string,
   write = false,
 ) {
-  const db = drizzleTransaction(sql);
-  const [scope] = await db
-    .select({ projectId: attachment.projectId })
-    .from(attachment)
-    .where(eq(attachment.id, z.uuid().parse(id)));
-  if (!scope) throw new CommandError("not-found", "Attachment not found");
-  await projectAuthorityIn(sql, userID, scope.projectId);
-  const [row] = await db
+  const db = "select" in sql ? sql : drizzleTransaction(sql);
+  const parsedId = z.uuid().parse(id);
+  const [initial] = await db
     .select(attachmentFields)
     .from(attachment)
-    .where(eq(attachment.id, id))
-    .for(write ? "update" : "share");
+    .where(eq(attachment.id, parsedId));
+  if (!initial) throw new CommandError("not-found", "Attachment not found");
+  await projectAuthorityIn(sql, userID, initial.projectId);
+  const row = write
+    ? (
+        await db
+          .select(attachmentFields)
+          .from(attachment)
+          .where(eq(attachment.id, parsedId))
+          .for("update")
+      )[0]
+    : initial;
   if (!row || row.state === "deleted" || row.state === "deleting")
     throw new CommandError("not-found", "Attachment not found");
-  const [shared] = await db
-    .select({ attachmentId: attachmentReference.attachmentId })
-    .from(attachmentReference)
-    .where(and(eq(attachmentReference.attachmentId, id), eq(attachmentReference.shared, true)))
-    .limit(1);
-  if (row.ownerId !== userID && !shared)
-    throw new CommandError("not-found", "Attachment not found");
+  if (row.ownerId !== userID) {
+    const [shared] = await db
+      .select({ attachmentId: attachmentReference.attachmentId })
+      .from(attachmentReference)
+      .where(
+        and(eq(attachmentReference.attachmentId, parsedId), eq(attachmentReference.shared, true)),
+      )
+      .limit(1);
+    if (!shared) throw new CommandError("not-found", "Attachment not found");
+  }
   return row;
 }
 

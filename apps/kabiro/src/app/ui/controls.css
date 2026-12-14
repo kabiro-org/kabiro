@@ -16,12 +16,12 @@
   }
   button {
     min-height: var(--control-height);
-    padding: var(--space-1-5) var(--space-3);
-    border: 1px solid var(--glass-border, var(--line-default));
+    padding: 0;
+    border: 0;
     border-radius: var(--radius-control);
-    background: var(--material-chrome);
-    color: var(--color-ink);
-    box-shadow: var(--shadow-control);
+    background: transparent;
+    color: inherit;
+    box-shadow: none;
     font-weight: var(--weight-medium);
     cursor: pointer;
     transition:
@@ -30,37 +30,6 @@
       box-shadow var(--duration-fast) var(--ease-standard),
       color var(--duration-fast) var(--ease-standard),
       transform var(--duration-fast) var(--ease-pop);
-  }
-  /* Unclassified desktop chrome stays quiet. Named action variants retain appearance everywhere. */
-  :where(.kabiro-desktop)
-    button:where(
-      :not(
-        .workspace-action,
-        .quiet-button,
-        .primary-button,
-        .danger-button,
-        .kabiro-select-trigger,
-        .kabiro-checkbox
-      )
-    ) {
-    border: 0;
-    color: inherit;
-    background: none;
-    box-shadow: none;
-    padding: 0;
-  }
-  button:where(
-    :not(
-      :disabled,
-      .workspace-action,
-      .quiet-button,
-      .primary-button,
-      .danger-button,
-      .kabiro-select-trigger,
-      .kabiro-checkbox
-    )
-  ):hover {
-    background-color: var(--material-chrome-hover);
   }
   input:where(
     :not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"])
@@ -173,6 +142,9 @@
     align-items: center;
     justify-content: center;
     gap: var(--space-1-5);
+    padding: var(--space-1-5) var(--space-3);
+    border: 1px solid var(--glass-border, var(--line-default));
+    color: var(--color-ink);
   }
   .quiet-button {
     border-color: var(--glass-border, var(--line-default));

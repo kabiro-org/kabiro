@@ -1,8 +1,18 @@
 import { describe, expect, mock, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
 import type { createDatabase } from "#db/client";
-import { CommandError } from "../../shared/command-error";
-import { type EvalImportParseResult, parseEvalImportText } from "./agent-detail-helpers";
+import {
+  authUser,
+  monitoringHook,
+  monitoringIncident,
+  project,
+  projectAgent,
+  projectAgentEval,
+  projectAgentRun,
+  projectRelease,
+} from "#db/schema";
+import type { createForgejoClient } from "#forge/forge";
+import { createSystemTopologyController } from "../../coding/system-topology/controller";
 import {
   type AgentVoiceLiveSocketData,
   createAgentVoiceLiveHandler,
@@ -14,12 +24,15 @@ import {
   MAX_AGENT_VOICE_SESSIONS_PER_USER,
   resolveVertexVoiceRegion,
   resolveVoiceModelId,
-} from "./agent-voice-live";
+} from "../../integrations/voice/live";
+import { CommandError } from "../../shared/command-error";
+import { type EvalImportParseResult, parseEvalImportText } from "./agent-detail-helpers";
 import {
   findAwakeWorkspaceID,
   parseWorkspaceAgentStdout,
   type WorkspaceAgentExecutionResult,
 } from "./agent-workspace-exec";
+import { createProjectAgentsController } from "./controller";
 import {
   requireContributorOrHigherAuthority,
   requireDeveloperOrManagerAuthority,
@@ -770,5 +783,155 @@ describe("Agents Studio security hardening", () => {
         expect(resolveCompatibleModelId(preferred, provider, fallback)).toBe(expected);
       },
     );
+  });
+
+  describe("System topology & Agents Studio read caching and transaction-free reads", () => {
+    function createTableDispatchDb(tables: Map<unknown, unknown[]>) {
+      let beginCalls = 0;
+      const makeChain = (rows: unknown[]) => {
+        const promise = Promise.resolve(rows);
+        const chain = Object.assign(promise, {
+          innerJoin: () => chain,
+          leftJoin: () => chain,
+          where: () => chain,
+          orderBy: () => chain,
+          limit: () => promise,
+        });
+        return chain;
+      };
+      const database = {
+        db: {
+          select: () => ({
+            from: (table: unknown) => makeChain(tables.get(table) ?? []),
+          }),
+        },
+        client: {
+          begin: async () => {
+            beginCalls += 1;
+            throw new Error("Pure read should not open a transaction via client.begin()");
+          },
+        },
+      } as unknown as ReturnType<typeof createDatabase>;
+      return { database, getBeginCalls: () => beginCalls };
+    }
+
+    test("system-topology caches repo scan by headSha with LRU eviction and avoids begin()", async () => {
+      const incidents = Array.from({ length: 12 }, (_, idx) => ({
+        id: `inc-${idx}`,
+        title: `Incident ${idx}`,
+        status: "queued" as const,
+        context: JSON.stringify({ service: "api", route: `/r/${idx}` }),
+        ticketId: null,
+        createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 60 - idx)),
+      }));
+      const tables = new Map<unknown, unknown[]>([
+        [
+          authUser,
+          [
+            {
+              disabledAt: null,
+              directoryDisabledAt: null,
+              administratorSince: null,
+              projectId: "proj-1",
+              role: "developer",
+              manageProject: false,
+            },
+          ],
+        ],
+        [
+          project,
+          [
+            {
+              id: "proj-1",
+              name: "Demo",
+              repositoryUrl: "https://forge.local/acme/demo.git",
+              otelTopology: {},
+            },
+          ],
+        ],
+        [monitoringHook, []],
+        [projectAgent, []],
+        [projectAgentRun, []],
+        [monitoringIncident, incidents],
+        [projectRelease, []],
+      ]);
+      const { database, getBeginCalls } = createTableDispatchDb(tables);
+
+      let headSha = "sha-a";
+      let listFilesCalls = 0;
+      let getOptionalFileCalls = 0;
+      const forge = {
+        getDefaultBranchCached: async () => ({ name: "main", headSha }),
+        listFiles: async () => {
+          listFilesCalls += 1;
+          return [{ path: ".kabiro/system.json", size: 64 }];
+        },
+        getOptionalFile: async () => {
+          getOptionalFileCalls += 1;
+          return JSON.stringify({ components: [] });
+        },
+      } as unknown as ReturnType<typeof createForgejoClient>;
+
+      const controller = createSystemTopologyController({
+        database,
+        forge,
+        forgeOwner: "acme",
+      });
+
+      const first = await controller.snapshot("user-1", "proj-1");
+      const second = await controller.snapshot("user-1", "proj-1");
+      expect(listFilesCalls).toBe(1);
+      expect(getOptionalFileCalls).toBe(1);
+      expect(first.recentIncidents.map((i) => i.id)).toEqual(incidents.map((i) => i.id));
+      expect(second.recentIncidents.map((i) => i.id)).toEqual(incidents.map((i) => i.id));
+
+      // Advancing headSha misses cache and re-scans once.
+      headSha = "sha-b";
+      await controller.snapshot("user-1", "proj-1");
+      expect(listFilesCalls).toBe(2);
+      expect(getOptionalFileCalls).toBe(2);
+
+      // Filling beyond 64 distinct SHAs evicts the oldest entry (sha-a).
+      for (let i = 0; i < 64; i += 1) {
+        headSha = `sha-fill-${i}`;
+        await controller.snapshot("user-1", "proj-1");
+      }
+      const callsBeforeEvictedLookup = listFilesCalls;
+      headSha = "sha-a";
+      await controller.snapshot("user-1", "proj-1");
+      expect(listFilesCalls).toBe(callsBeforeEvictedLookup + 1);
+      expect(getBeginCalls()).toBe(0);
+    });
+
+    test("agents studio controller requireMember reads membership without client.begin()", async () => {
+      const tables = new Map<unknown, unknown[]>([
+        [
+          authUser,
+          [
+            {
+              disabledAt: null,
+              directoryDisabledAt: null,
+              administratorSince: null,
+              projectId: "proj-1",
+              role: "developer",
+              manageProject: false,
+            },
+          ],
+        ],
+        [projectAgent, []],
+        [projectAgentEval, []],
+        [monitoringHook, []],
+        [project, [{ environments: {} }]],
+      ]);
+      const { database, getBeginCalls } = createTableDispatchDb(tables);
+      const controller = createProjectAgentsController({ database });
+      const snap = await controller.snapshot("user-1", "proj-1", {
+        includeRepo: false,
+        includeRuns: false,
+      });
+      expect(snap.projectId).toBe("proj-1");
+      expect(snap.agents).toEqual([]);
+      expect(getBeginCalls()).toBe(0);
+    });
   });
 });

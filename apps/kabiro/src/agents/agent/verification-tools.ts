@@ -10,23 +10,35 @@ import {
 import type { createForgejoClient } from "#forge/forge";
 import { CommandError } from "../../shared/command-error";
 import {
-  boundForgeRepositoryFromURL,
   createEnvForgeClient,
   forgeRepositoryFromURL,
   readForgeEnvBinding,
+  boundForgeRepositoryFromURL,
 } from "./candidate-review-tools";
-import { createAgentTurnStore } from "./turn-store";
 
 export function createVerificationTools(
   database: ReturnType<typeof createDatabase>,
   forgeOverride?: ReturnType<typeof createForgejoClient>,
 ) {
-  const turns = createAgentTurnStore(database);
   const binding = readForgeEnvBinding();
   const forge = forgeOverride ?? createEnvForgeClient(binding);
-  async function scope(turnID: string, token: string) {
-    const turn = await turns.get(turnID);
-    if (turn?.command.kind !== "change-repair" || !(await turns.validateExecution(turnID, token)))
+  async function scope(turnID: string) {
+    const [active] = await database.db
+      .select({
+        commandId: agentTurn.commandId,
+        changeId: agentTurn.changeId,
+        kind: query<string>`${agentTurn.input}->>'kind'`,
+      })
+      .from(agentTurn)
+      .innerJoin(change, eq(change.id, agentTurn.changeId))
+      .where(
+        and(
+          eq(agentTurn.id, turnID),
+          eq(change.sessionActiveTurnId, turnID),
+          eq(change.sessionStopPending, false),
+        ),
+      );
+    if (!active || active.kind !== "change-repair" || !active.changeId)
       throw new CommandError("forbidden", "Verification evidence no longer owns this correction.");
     const [current] = await database.db
       .select({
@@ -41,8 +53,8 @@ export function createVerificationTools(
       .innerJoin(project, eq(project.id, change.projectId))
       .where(
         and(
-          eq(verification.id, turn.command.commandId),
-          eq(verification.changeId, turn.command.changeId),
+          eq(verification.id, active.commandId),
+          eq(verification.changeId, active.changeId),
           eq(verification.state, "failed"),
           isNotNull(verification.actionRunId),
         ),
@@ -74,9 +86,9 @@ export function createVerificationTools(
         );
       return bound ? verificationToolCatalogue : [];
     },
-    async call(turnID: string, token: string, raw: unknown): Promise<BuildBrowserResult> {
+    async call(turnID: string, _token: string, raw: unknown): Promise<BuildBrowserResult> {
       const { arguments: args } = verificationToolCallInput.parse(raw);
-      const current = await scope(turnID, token);
+      const current = await scope(turnID);
       const diagnosis = verificationDiagnosisInput.parse(current.diagnosis);
       if (
         current.id !== args.verificationId ||
@@ -114,7 +126,6 @@ export function createVerificationTools(
             "The exact failed-step log is unavailable or its attempt changed. No action was replayed.",
         };
       }
-      await scope(turnID, token);
       return { content: [{ type: "text", text: JSON.stringify(result) }] };
     },
   };

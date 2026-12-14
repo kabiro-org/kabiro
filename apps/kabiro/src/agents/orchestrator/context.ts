@@ -99,27 +99,39 @@ export function buildProjectModelContext(input: {
         : {}),
     },
   };
-  const serialize = () => JSON.stringify(data);
-  if (Buffer.byteLength(serialize()) > projectContextByteLimit) {
+  const baseJson = JSON.stringify(data);
+  let bytes = Buffer.byteLength(baseJson);
+  if (bytes > projectContextByteLimit) {
     throw new ProjectContextLimitError();
   }
+  let added = false;
   for (const entry of earlier
     .filter((e) => !core.has(e.id))
     .slice(-8)
     .reverse()) {
-    data.conversation.push(content(entry));
-    data.omittedBackgroundEntries--;
-    if (Buffer.byteLength(serialize()) > projectContextByteLimit) {
-      data.conversation.pop();
-      data.omittedBackgroundEntries++;
-    } else {
+    const item = content(entry);
+    const itemBytes = Buffer.byteLength(JSON.stringify(item));
+    const omittedDelta =
+      String(data.omittedBackgroundEntries - 1).length -
+      String(data.omittedBackgroundEntries).length;
+    const nextBytes = bytes + (data.conversation.length > 0 ? 1 : 0) + itemBytes + omittedDelta;
+    if (nextBytes <= projectContextByteLimit) {
+      data.conversation.push(item);
+      data.omittedBackgroundEntries--;
+      bytes = nextBytes;
       includedIds.add(entry.id);
+      added = true;
     }
   }
-  data.conversation.sort((a, b) => a.ordinal - b.ordinal);
+  if (added) data.conversation.sort((a, b) => a.ordinal - b.ordinal);
+  let serialized = added ? undefined : baseJson;
   return {
     envelope: data as Record<string, unknown>,
-    json: serialize(),
+    bytes,
+    get json() {
+      serialized ??= JSON.stringify(data);
+      return serialized;
+    },
     omittedBackground: earlier.filter((e) => !includedIds.has(e.id)),
   };
 }

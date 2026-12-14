@@ -29,8 +29,10 @@ import {
   initGitRepo,
   type SqlExecutor,
   seedUser as seedBaseUser,
+  seedKnowledgePage,
   seedProjectGraph,
   seedMember as seedProjectMember,
+  seedSetupReadinessTask,
   sha,
   signInCookie,
   uid,
@@ -293,13 +295,8 @@ const seedTicketWorkspace = (f: McpFixture) =>
   ) SELECT ${f.workspaceID}, project_id, 'ticket', ticket_id, id, branch_name, base_sha, created_by
     FROM kabiro.change WHERE id=${f.changeID}`;
 
-async function seedWikiPage(f: McpFixture, slug: string, title: string, body: string) {
-  const pageID = uid();
-  await f.sql`INSERT INTO kabiro.knowledge_page(
-    id, project_id, slug, title, state, version, current_body, generated_body, source_commit_sha, citations, created_by
-  ) VALUES (${pageID}, ${f.projectID}, ${slug}, ${title}, 'active', 1, ${body}, ${body}, ${sha("a")}, '[]'::jsonb, ${f.userID})`;
-  return pageID;
-}
+const seedWikiPage = (f: McpFixture, slug: string, title: string, body: string) =>
+  seedKnowledgePage(f.sql, f.projectID, f.userID, slug, title, body);
 
 test.each(["project", "workspace", "unopened project"])(
   "MCP %s Start rejects an invalid native-template without dispatching Substrate resources",
@@ -363,19 +360,7 @@ test.each<[string, (f: McpFixture) => Promise<void>]>([
         f.attemptID,
       );
       expect(probe.creates.get("Actor")).toBe(1);
-      const now = new Date().toISOString();
-      await sql`UPDATE kabiro.project
-        SET setup_readiness = jsonb_set(setup_readiness, '{configuration}', ${JSON.stringify({
-          id: uid(),
-          state: "pending",
-          payload: { task: "configuration", commandId: uid() },
-          result: null,
-          error: null,
-          createdBy: f.userID,
-          createdAt: now,
-          updatedAt: now,
-          completedAt: null,
-        })}::jsonb) WHERE id=${f.projectID}`;
+      await seedSetupReadinessTask(sql, f.projectID, f.userID, "configuration", "pending");
       const beforeBlocked = probe.calls.length;
       expect((await ws(client, "start", { projectID: f.projectID, requestID: uid() })).id).toBe(
         f.attemptID,
@@ -443,7 +428,7 @@ test.each<[string, (f: McpFixture) => Promise<void>]>([
       await ws(f.client, "open", { projectID: f.projectID });
       expect(f.probe.calls).toHaveLength(before);
       expect(
-        await f.sql`SELECT id FROM kabiro.runtime_attempt WHERE state <> 'provisioning'`,
+        await f.sql`SELECT id FROM kabiro.runtime_attempt WHERE actor_uid IS NOT NULL`,
       ).toHaveLength(0);
       expect((await ws(f.client, "start", { projectID: f.projectID, requestID: uid() })).id).toBe(
         f.attemptID,

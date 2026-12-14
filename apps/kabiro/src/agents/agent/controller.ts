@@ -10,8 +10,9 @@ import {
   type createModelConnections,
   createModelSettingsController,
 } from "../models/api";
+import { createAgentTurnStore, type TurnMcpBinding } from "../turn-authority/api";
 import { createAgentCandidates } from "./candidate-agent";
-import { createChangeAdmission } from "./change-admission";
+import { createChangeAdmission, createReviewAdmission } from "./change-admission";
 import { createAgentDispatcher } from "./controller-dispatch";
 import { createAgentMonitor } from "./controller-monitor";
 import { createAgentRecovery, createStopReconciler } from "./controller-recovery";
@@ -25,15 +26,15 @@ import {
 } from "./controller-types";
 import { createAgentViews } from "./controller-views";
 import { createOpenCodeEvents } from "./opencode-events";
-import { createReviewAdmission } from "./review-admission";
 import { createSessionArchives } from "./session-archive";
 import { createChangeAgentStop } from "./stop";
-import { createAgentTurnStore } from "./turn-store";
-import { createWorkerWatchdog } from "./watchdog";
 
 type ActivityListener = { notify(): void; attemptID?: string; detach?: () => void };
 
-function createAgentActivity(hub: RuntimeHub, browser: AgentBrowser | undefined): AgentActivity {
+function createAgentActivity(
+  hub: RuntimeHub,
+  browser: AgentBrowser | undefined,
+): AgentActivity & { run(work: Promise<void>, changeID?: string): void } {
   const observationController = new AbortController();
   const nativeEvents = createOpenCodeEvents((attemptID) => opencode(hub, attemptID));
   const activityListeners = new Map<string, Set<ActivityListener>>();
@@ -41,8 +42,12 @@ function createAgentActivity(hub: RuntimeHub, browser: AgentBrowser | undefined)
   let closed = false;
 
   const notifyActivity = (changeID?: string) => {
-    for (const [id, listeners] of activityListeners)
-      if (!changeID || id === changeID) for (const listener of listeners) listener.notify();
+    if (changeID) {
+      for (const listener of activityListeners.get(changeID) ?? []) listener.notify();
+      return;
+    }
+    for (const listeners of activityListeners.values())
+      for (const listener of listeners) listener.notify();
   };
 
   return {
@@ -74,11 +79,11 @@ function createAgentActivity(hub: RuntimeHub, browser: AgentBrowser | undefined)
       };
     },
     subscribeAttemptEvents: (attemptID, listener) => nativeEvents.subscribe(attemptID, listener),
-    run(work: Promise<void>) {
+    run(work: Promise<void>, changeID?: string) {
       background.add(work);
       void work.catch(reportFailure("Background agent work")).finally(() => {
         background.delete(work);
-        notifyActivity();
+        if (changeID) notifyActivity(changeID);
       });
     },
     // Stop observing and join owned work before its database/transport is
@@ -103,9 +108,10 @@ export function createAgentController(
     connections?: ReturnType<typeof createModelConnections>;
     allowedOrigins?: readonly string[];
   },
+  mcpBinding?: TurnMcpBinding,
 ) {
   const activity = createAgentActivity(hub, browser);
-  const turns = createAgentTurnStore(database);
+  const turns = createAgentTurnStore(database, mcpBinding);
   const usageJournal = createRecordedOpenCodeUsage(database);
   const archives = createSessionArchives(database, (attemptID) => opencode(hub, attemptID));
   const modelSettings = models?.settings ?? createModelSettingsController(database);
@@ -118,6 +124,7 @@ export function createAgentController(
     database,
     (sql, context) => modelSettings.resolve("build", sql, context),
     (sql) => modelConnections.reference("build", sql),
+    mcpBinding,
   );
   const stop = createChangeAgentStop(database, hub);
   const admitReview = createReviewAdmission(database, async (sql, context) => {
@@ -168,12 +175,6 @@ export function createAgentController(
     isStarting: dispatcher.isStarting,
   });
   const views = createAgentViews({ database, hub, archives, activity });
-  const watchdog = createWorkerWatchdog({
-    database,
-    retainedMessages: views.retainedMessages,
-    isClosed: activity.isClosed,
-    signal: activity.signal,
-  });
 
   async function admitAndDispatch(
     changeID: string,
@@ -181,14 +182,14 @@ export function createAgentController(
   ) {
     if (activity.isClosed()) throw new Error("Agent controller is closed");
     const accepted = await admit();
-    if (!accepted.replayed) activity.run(dispatcher.execute(accepted.turn.id));
+    if (!accepted.replayed) activity.run(dispatcher.execute(accepted.turn.id), changeID);
     return views.get(changeID, accepted.turn.id);
   }
 
   return {
     shutdown: activity.shutdown,
     subscribeActivity: activity.subscribeActivity,
-    runtimeActivityChanged: () => activity.notifyActivity(),
+    runtimeActivityChanged: (changeID?: string) => activity.notifyActivity(changeID),
     recover: recovery.recover,
     recoverRuntimeWork: recovery.recoverRuntimeWork,
     dispatchRuntimePending: recovery.dispatchRuntimePending,
@@ -236,7 +237,7 @@ export function createAgentController(
             eq(agentTurn.state, "pending"),
           ),
         );
-      for (const turn of pending) activity.run(dispatcher.execute(turn.id));
+      for (const turn of pending) activity.run(dispatcher.execute(turn.id), changeID);
     },
 
     prompt: (
@@ -280,9 +281,9 @@ export function createAgentController(
       activity.notifyActivity(changeID);
       await browser?.closeChange(changeID);
       try {
-        if (!(await stop.confirm(changeID))) activity.run(reconcileStop(changeID));
+        if (!(await stop.confirm(changeID))) activity.run(reconcileStop(changeID), changeID);
       } catch {
-        activity.run(reconcileStop(changeID));
+        activity.run(reconcileStop(changeID), changeID);
       }
       return views.get(changeID);
     },
@@ -290,6 +291,5 @@ export function createAgentController(
     retainedMessages: views.retainedMessages,
     newConversation: views.newConversation,
     get: views.get,
-    sweepWatchdog: watchdog.sweep,
   };
 }

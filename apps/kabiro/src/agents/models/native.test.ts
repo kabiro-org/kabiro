@@ -5,8 +5,10 @@ import { createTool } from "@mastra/core/tools";
 import ts from "typescript";
 import { z } from "zod";
 import { type ModelConnectionView, modelProvider } from "#domain/models";
+import { runtimeModelToken } from "#domain/runtime";
 import { fakeResponsesOutput } from "../../../../../test/support/fake-openai-responses";
 import { t } from "../../app/i18n/client";
+import { maximumHTTPRequestBytes } from "../../platform/server/http";
 import {
   type Catalogue,
   connectionLabel,
@@ -17,22 +19,23 @@ import {
 } from "./connection-state";
 import { modelEnvironment } from "./controller";
 import {
+  type AiSdkLanguageModel,
   knownModelRejection,
   ModelExecutionBoundError,
   modelExecutionBound,
   nativeAgentPolicy,
   nativeInputSize,
   nativeStepGuard,
+  runAiSdkLoop,
 } from "./execution-policy";
 import {
   modelProviderOptions,
-  nativeEndpoints,
   nativeModel,
   providerCatalogue,
   validateModelEndpoint,
 } from "./native";
 import { modelProbeFailure, reportedModelLimits } from "./probe-result";
-import { ModelRequestError, readModelRequest } from "./relay";
+import { createModelRelay } from "./relay";
 import { installationPlanningConnection } from "./resolver";
 
 const servers: ReturnType<typeof Bun.serve>[] = [];
@@ -166,7 +169,7 @@ describe("native model catalogue, routing & transports", () => {
     ).toBeUndefined();
 
     expect(validateModelEndpoint({ provider: "anthropic", endpoint: null })).toBe(
-      nativeEndpoints.anthropic,
+      "https://api.anthropic.com/v1",
     );
     for (const endpoint of [
       "http://provider.test/v1",
@@ -664,42 +667,128 @@ describe("execution policy bounds", () => {
       }),
     ).rejects.toBeInstanceOf(ModelExecutionBoundError);
   });
+
+  test("runAiSdkLoop cancels leaked streams on error and feeds malformed tool JSON back to model", async () => {
+    let streamCancelled = false;
+    const errorStreamModel = {
+      doStream: async () => ({
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: "error", error: new Error("upstream stream broke") });
+          },
+          cancel() {
+            streamCancelled = true;
+          },
+        }),
+      }),
+    } as unknown as AiSdkLanguageModel;
+
+    await expect(
+      runAiSdkLoop({
+        model: errorStreamModel,
+        system: "sys",
+        prompt: "hi",
+        maxSteps: 1,
+        stream: true,
+        abortSignal: sig(),
+      }),
+    ).rejects.toThrow("upstream stream broke");
+    expect(streamCancelled).toBe(true);
+
+    let step = 0;
+    let executed = 0;
+    const seenPrompts: unknown[] = [];
+    const malformedToolModel = {
+      doGenerate: async (opts: { prompt: unknown }) => {
+        seenPrompts.push(opts.prompt);
+        step++;
+        if (step === 1) {
+          return {
+            content: [{ type: "tool-call", toolCallId: "tc-1", toolName: "echo", input: "{bad" }],
+            finishReason: "tool-calls",
+            usage: {},
+          };
+        }
+        return {
+          content: [{ type: "text", text: "recovered" }],
+          finishReason: "stop",
+          usage: {},
+        };
+      },
+    } as unknown as AiSdkLanguageModel;
+
+    const out = await runAiSdkLoop({
+      model: malformedToolModel,
+      system: "sys",
+      prompt: "hi",
+      maxSteps: 3,
+      abortSignal: sig(),
+      tools: {
+        echo: {
+          description: "echo",
+          inputSchema: z.object({ text: z.string() }),
+          execute: async () => {
+            executed++;
+            return "ok";
+          },
+        },
+      },
+    });
+    expect(out.text).toBe("recovered");
+    expect(executed).toBe(0);
+    expect(out.steps[0]?.toolResults[0]).toMatchObject({
+      toolCallId: "tc-1",
+      toolName: "echo",
+      isError: true,
+    });
+    expect(String(out.steps[0]?.toolResults[0]?.result)).toContain("Invalid JSON");
+  });
 });
 
 describe("model request relay validation", () => {
   const post = (body: BodyInit, options?: { signal?: AbortSignal; headers?: HeadersInit }) =>
     new Request("http://owned.invalid", { method: "POST", body, ...options });
 
+  function makeRelay() {
+    const secret = "s".repeat(40);
+    const attemptID = crypto.randomUUID();
+    const token = runtimeModelToken(secret, attemptID, 1);
+    const relay = createModelRelay(
+      {
+        db: {
+          select: () => ({
+            from: () => ({
+              where: async () => [{ generation: 1, changeId: "chg-1", workspaceId: null }],
+              innerJoin: () => ({
+                where: async () => [
+                  {
+                    id: "turn-1",
+                    modelId: "owned",
+                    modelConnection: null,
+                    codingReasoning: "medium",
+                    sessionID: "sess-1",
+                  },
+                ],
+              }),
+            }),
+          }),
+        },
+      } as never,
+      secret,
+      { baseURL: undefined, apiKey: undefined },
+    );
+    return { attemptID, token, relay };
+  }
+
   test.each([
-    [
-      '{"model":"owned","reasoning":{"effort":"medium"},"input":[{"type":"message","reasoning":{"effort":"low"}}]}',
-      true,
-    ],
-    [
-      '{"reasoning":{"effort":"medium"},"input":[{"reasoning":{"effort":"medium"},"type":"configuration_update"}],"model":"owned"}',
-      true,
-    ],
-    [
-      '{"model":"owned","reasoning":{"effort":"medium"},"input":[{"reasoning":{"effort":"low"},"type":"configuration_update"}]}',
-      false,
-    ],
-    [
-      '{"model":"owned","reasoning":{"effort":"medium"},"input":[{"type":"configuration_update","reasoning":null}]}',
-      false,
-    ],
-    [
-      '{"model":"owned","reasoning":{"effort":"medium"},"input":[{"type":"configuration_update"}]}',
-      false,
-    ],
+    ['{"model":"owned","reasoning":{"effort":"medium"}}', true],
+    ['{"model":"owned","reasoning":{"effort":"low"}}', false],
     ['{"model":"owned","reasoning":{"effort":null}}', false],
     ['{"model":"owned","reasoning":"medium"}', false],
-    [
-      '{"model":"owned","reasoning":{"effort":"medium"},"input":{"type":"configuration_update","reasoning":{"effort":"low"}}}',
-      true,
-    ],
   ] as const)(
     "streamed model controls retain native semantics: %#",
     async (body, reasoningValid) => {
+      const { attemptID, token, relay } = makeRelay();
       const bytes = new TextEncoder().encode(body);
       let i = 0;
       const req = post(
@@ -709,37 +798,10 @@ describe("model request relay validation", () => {
             else c.enqueue(bytes.subarray(i, ++i));
           },
         }),
+        { headers: { authorization: `Bearer ${token}` } },
       );
-      const res = await readModelRequest(req, "medium");
-      expect(res).toMatchObject({ model: "owned", reasoningValid, bytes: bytes.byteLength });
-      expect(res.body).toBe(body);
-    },
-  );
-
-  test.each([
-    [
-      '{"model":"other","model":"owned","reasoning":{"effort":"medium"}}',
-      '{"model":"owned","reasoning":{"effort":"medium"}}',
-      true,
-    ],
-    [
-      '{"model":"owned","reasoning":{"effort":"low","effort":"medium"}}',
-      '{"model":"owned","reasoning":{"effort":"medium"}}',
-      true,
-    ],
-    [
-      '{"model":"owned","input":[],"input":[{"type":"configuration_update","reasoning":{"effort":"low"}}]}',
-      '{"model":"owned","input":[{"type":"configuration_update","reasoning":{"effort":"low"}}]}',
-      false,
-    ],
-  ] as const)(
-    "duplicate control keys are canonicalized so upstream sees only validated values: %#",
-    async (raw, expectedBody, reasoningValid) => {
-      expect(await readModelRequest(post(raw), "medium")).toMatchObject({
-        model: "owned",
-        reasoningValid,
-        body: expectedBody,
-      });
+      const res = await relay(req, attemptID, "responses");
+      expect(res.status).toBe(reasoningValid ? 503 : 403);
     },
   );
 
@@ -750,31 +812,55 @@ describe("model request relay validation", () => {
     "[",
     new Uint8Array([0x7b, 0x22, 0xff, 0x22, 0x3a, 0x31, 0x7d]),
   ])("invalid native JSON or UTF-8 is rejected with 400: %#", async (body) => {
-    await expect(readModelRequest(post(body), "medium")).rejects.toMatchObject({ status: 400 });
+    const { attemptID, token, relay } = makeRelay();
+    const res = await relay(
+      post(body, { headers: { authorization: `Bearer ${token}` } }),
+      attemptID,
+      "responses",
+    );
+    expect(res.status).toBe(400);
   });
 
   test("HTTP byte overflow, content-length guard, missing body, and cancellation", async () => {
-    await expect(
-      readModelRequest(new Request("http://owned.invalid", { method: "POST" }), "medium"),
-    ).rejects.toMatchObject({ status: 400 });
-    await expect(
-      readModelRequest(
-        post('{"model":"owned"}', { headers: { "content-length": "999" } }),
-        "medium",
-        {
-          maximumBytes: 100,
-        },
-      ),
-    ).rejects.toMatchObject({ status: 413 });
-    const body = JSON.stringify({ model: "owned", content: "Übung 👋".repeat(8) });
-    await expect(
-      readModelRequest(post(body), "medium", { maximumBytes: body.length }),
-    ).rejects.toMatchObject({ status: 413 });
+    const { attemptID, token, relay } = makeRelay();
+    const auth = { authorization: `Bearer ${token}` };
+    expect(
+      (
+        await relay(
+          new Request("http://owned.invalid", { method: "POST", headers: auth }),
+          attemptID,
+          "responses",
+        )
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await relay(
+          post('{"model":"owned"}', {
+            headers: { ...auth, "content-length": String(maximumHTTPRequestBytes + 1) },
+          }),
+          attemptID,
+          "responses",
+        )
+      ).status,
+    ).toBe(413);
+    const chunk = new Uint8Array(1024 * 1024);
+    let sent = 0;
+    const oversizedStream = new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (sent > maximumHTTPRequestBytes) return c.close();
+        sent += chunk.byteLength;
+        c.enqueue(chunk);
+      },
+    });
+    expect(
+      (await relay(post(oversizedStream, { headers: auth }), attemptID, "responses")).status,
+    ).toBe(413);
 
     const abort = new AbortController();
     const started = Promise.withResolvers<void>();
     let cancelled = false;
-    const reading = readModelRequest(
+    const reading = relay(
       post(
         new ReadableStream({
           start(c) {
@@ -785,14 +871,58 @@ describe("model request relay validation", () => {
             cancelled = true;
           },
         }),
-        { signal: abort.signal },
+        { headers: auth, signal: abort.signal },
       ),
-      "medium",
+      attemptID,
+      "responses",
     );
     await started.promise;
     abort.abort();
-    await expect(reading).rejects.toBeInstanceOf(ModelRequestError);
+    expect((await reading).status).toBe(400);
     expect(cancelled).toBe(true);
+  });
+
+  test("build-turn relay returns 502 when model connection resolution fails", async () => {
+    const secret = "s".repeat(40);
+    const attemptID = crypto.randomUUID();
+    const token = runtimeModelToken(secret, attemptID, 1);
+    const relay = createModelRelay(
+      {
+        db: {
+          select: () => ({
+            from: () => ({
+              where: async () => [{ generation: 1, changeId: "chg-1", workspaceId: null }],
+              innerJoin: () => ({
+                where: async () => [
+                  {
+                    id: "turn-1",
+                    modelId: "owned",
+                    modelConnection: { connectionID: crypto.randomUUID(), version: 1 },
+                    codingReasoning: null,
+                    sessionID: "sess-1",
+                  },
+                ],
+              }),
+            }),
+          }),
+        },
+      } as never,
+      secret,
+      { baseURL: undefined, apiKey: undefined },
+      undefined,
+      {
+        resolve: async () => {
+          throw new Error("vault unavailable");
+        },
+      } as never,
+    );
+    const res = await relay(
+      post('{"model":"owned"}', { headers: { authorization: `Bearer ${token}` } }),
+      attemptID,
+      "chat/completions",
+    );
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "Model provider is unavailable" });
   });
 });
 

@@ -11,50 +11,44 @@ import {
 
 export type KabiroLanguage = "typescript" | "python";
 
-export function languagePreset(languageID: string): KabiroLanguage | undefined {
-  if (["typescript", "typescriptreact", "javascript", "javascriptreact"].includes(languageID))
-    return "typescript";
-  return languageID === "python" ? "python" : undefined;
-}
+const TS_LANGS = new Set(["typescript", "typescriptreact", "javascript", "javascriptreact"]);
+const MAX_BYTES = 1 << 20;
+const encoder = new TextEncoder();
 
-const maxMessageBytes = 1 << 20;
+export const languagePreset = (id: string): KabiroLanguage | undefined =>
+  TS_LANGS.has(id) ? "typescript" : id === "python" ? "python" : undefined;
 
 class SocketReader extends AbstractMessageReader {
-  private detach: (() => void) | undefined;
+  #detach: (() => void) | undefined;
   constructor(private readonly socket: WebSocket) {
     super();
   }
-  listen(callback: DataCallback): Disposable {
-    const message = (event: MessageEvent<unknown>) => {
+  listen(cb: DataCallback): Disposable {
+    const onMsg = (e: MessageEvent<unknown>) => {
       try {
-        if (typeof event.data !== "string" || event.data.length > maxMessageBytes)
+        if (typeof e.data !== "string" || e.data.length > MAX_BYTES)
           throw new Error("Language response is too large.");
-        const value: unknown = JSON.parse(event.data);
-        if (!value || typeof value !== "object" || !("jsonrpc" in value) || value.jsonrpc !== "2.0")
+        const v: unknown = JSON.parse(e.data);
+        if (!v || typeof v !== "object" || (v as { jsonrpc?: unknown }).jsonrpc !== "2.0")
           throw new Error("Language response is invalid.");
-        callback(value as Message);
-      } catch (cause) {
-        this.fireError(cause);
+        cb(v as Message);
+      } catch (err) {
+        this.fireError(err);
         this.socket.close(1002);
       }
     };
-    const close = () => this.fireClose();
-    this.socket.addEventListener("message", message);
-    this.socket.addEventListener("close", close);
-    this.detach = () => {
-      this.socket.removeEventListener("message", message);
-      this.socket.removeEventListener("close", close);
+    const onClose = () => this.fireClose();
+    this.socket.addEventListener("message", onMsg);
+    this.socket.addEventListener("close", onClose);
+    this.#detach = () => {
+      this.socket.removeEventListener("message", onMsg);
+      this.socket.removeEventListener("close", onClose);
+      this.#detach = undefined;
     };
-    return {
-      dispose: () => {
-        this.detach?.();
-        this.detach = undefined;
-      },
-    };
+    return { dispose: () => this.#detach?.() };
   }
   override dispose() {
-    this.detach?.();
-    this.detach = undefined;
+    this.#detach?.();
     super.dispose();
   }
 }
@@ -63,12 +57,12 @@ class SocketWriter extends AbstractMessageWriter {
   constructor(private readonly socket: WebSocket) {
     super();
   }
-  async write(message: Message) {
-    const body = JSON.stringify(message);
+  async write(msg: Message) {
+    const body = JSON.stringify(msg);
     if (
       this.socket.readyState !== WebSocket.OPEN ||
-      new TextEncoder().encode(body).byteLength > maxMessageBytes ||
-      this.socket.bufferedAmount > maxMessageBytes
+      encoder.encode(body).byteLength > MAX_BYTES ||
+      this.socket.bufferedAmount > MAX_BYTES
     ) {
       this.socket.close(1009, "Language connection is unavailable.");
       throw new Error("Language connection is unavailable.");
@@ -80,41 +74,36 @@ class SocketWriter extends AbstractMessageWriter {
   }
 }
 
-// Use Microsoft's JSON-RPC implementation for request ordering, cancellation,
-// response matching and disposal. A reconnect creates a new connection and
-// reopens buffers; it never replays an old request.
 export function languageConnection(socket: WebSocket) {
   const reader = new SocketReader(socket);
   const writer = new SocketWriter(socket);
-  const connection = createMessageConnection(reader, writer);
-  connection.onDispose(() => {
+  const conn = createMessageConnection(reader, writer);
+  conn.onDispose(() => {
     reader.dispose();
     writer.dispose();
     socket.close();
   });
-  connection.listen();
-  return connection;
+  conn.listen();
+  return conn;
 }
 
-// A successful handshake does not prove that the analysis worker is healthy.
-// Bound reads too, close an unresponsive connection, and never replay it.
 export function languageRequest<T>(
-  connection: MessageConnection,
+  conn: MessageConnection,
   socket: WebSocket,
   method: string,
   params: unknown,
   token?: CancellationToken,
   timeoutMS = 20_000,
 ): Promise<T> {
-  let timeout: ReturnType<typeof setTimeout>;
-  const deadline = new Promise<never>((_resolve, reject) => {
-    timeout = setTimeout(() => {
+  let timer: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
       socket.close(1011, "Language server did not respond.");
       reject(new Error("Language server did not respond. Reconnect project tools to retry."));
     }, timeoutMS);
   });
-  const response = token
-    ? connection.sendRequest<T>(method, params, token)
-    : connection.sendRequest<T>(method, params);
-  return Promise.race([response, deadline]).finally(() => clearTimeout(timeout));
+  const req = token
+    ? conn.sendRequest<T>(method, params, token)
+    : conn.sendRequest<T>(method, params);
+  return Promise.race([req, deadline]).finally(() => clearTimeout(timer));
 }

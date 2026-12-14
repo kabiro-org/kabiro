@@ -48,7 +48,6 @@ function configuredRepository(repositoryURL: string, forgeConfig?: RuntimeForgeC
     return {
       apiURL,
       token,
-      publicURL,
       ...boundForgeRepositoryFromURL(repositoryURL, { apiURL, owner, publicURL }),
     };
   } catch {
@@ -142,19 +141,73 @@ const matchesGitService = (
   (suffix === "/info/refs" && method === "GET" && search === `?service=${service}`) ||
   (suffix === `/${service}` && method === "POST" && search === "");
 
-async function proxyForgeGitRepository(
+async function serveFileGitCgi(request: Request, repoPath: string, suffix: string, search: string) {
+  const body = request.method === "GET" ? undefined : await request.arrayBuffer();
+  const child = Bun.spawn(["git", "http-backend"], {
+    env: {
+      PATH: process.env["PATH"],
+      HOME: process.env["HOME"],
+      GIT_PROJECT_ROOT: dirname(repoPath),
+      GIT_HTTP_EXPORT_ALL: "1",
+      PATH_INFO: `/${repoPath.split("/").at(-1)}${suffix || "/"}`,
+      QUERY_STRING: search.slice(1),
+      REQUEST_METHOD: request.method,
+      CONTENT_TYPE: request.headers.get("content-type") ?? "",
+      CONTENT_LENGTH: body ? String(body.byteLength) : "0",
+      REMOTE_USER: "kabiro-runtime",
+    },
+    stdin: body ? new Uint8Array(body) : "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [output, error, exitCode] = await Promise.all([
+    new Response(child.stdout).arrayBuffer(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  if (exitCode !== 0) throw new Error(`Git HTTP backend failed: ${error}`);
+  const bytes = new Uint8Array(output);
+  const divider = Buffer.from(bytes).indexOf("\r\n\r\n");
+  if (divider < 0) throw new Error("Git HTTP backend returned no CGI headers");
+  const headers = new Headers();
+  let status = 200;
+  for (const line of Buffer.from(bytes.subarray(0, divider)).toString().split("\r\n")) {
+    const sep = line.indexOf(":");
+    if (sep < 0) continue;
+    const [name, value] = [line.slice(0, sep), line.slice(sep + 1).trim()];
+    if (name.toLowerCase() === "status") status = Number(value.split(" ")[0]);
+    else headers.append(name, value);
+  }
+  return new Response(bytes.subarray(divider + 4), { status, headers });
+}
+
+export async function serveRuntimeRepository(
   request: Request,
   repositoryURL: string,
-  requestedSuffix: string,
-  search: string,
-  forgeConfig?: RuntimeForgeConfig,
+  prefix: string,
+  options?: { allowPush?: boolean; forgeConfig?: RuntimeForgeConfig },
 ) {
-  const cfg = configuredRepository(repositoryURL, forgeConfig);
+  const repository = new URL(repositoryURL);
+  const requestURL = new URL(request.url);
+  const suffix = requestURL.pathname.slice(prefix.length);
+  const allowed =
+    matchesGitService(request.method, suffix, requestURL.search, "git-upload-pack") ||
+    (Boolean(options?.allowPush) &&
+      matchesGitService(request.method, suffix, requestURL.search, "git-receive-pack"));
+  if (!allowed) return new Response(null, { status: 403 });
+  if (repository.protocol === "file:")
+    return serveFileGitCgi(
+      request,
+      decodeURIComponent(repository.pathname),
+      suffix,
+      requestURL.search,
+    );
+
+  const cfg = configuredRepository(repositoryURL, options?.forgeConfig);
   const target = new URL(
-    `/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.name)}.git${requestedSuffix}`,
+    `/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.name)}.git${suffix}${requestURL.search}`,
     new URL(cfg.apiURL).origin,
   );
-  target.search = search;
   const contentEncoding = request.headers.get("content-encoding");
   const gitProtocol = request.headers.get("git-protocol");
   const response = await fetch(target, {
@@ -180,71 +233,4 @@ async function proxyForgeGitRepository(
       "cache-control": "no-store",
     },
   });
-}
-
-function parseGitCgiResponse(output: ArrayBuffer) {
-  const bytes = new Uint8Array(output);
-  const divider = Buffer.from(bytes).indexOf("\r\n\r\n");
-  if (divider < 0) throw new Error("Git HTTP backend returned no CGI headers");
-  const headers = new Headers();
-  let status = 200;
-  for (const line of Buffer.from(bytes.subarray(0, divider)).toString().split("\r\n")) {
-    const sep = line.indexOf(":");
-    if (sep < 0) continue;
-    const name = line.slice(0, sep);
-    const value = line.slice(sep + 1).trim();
-    if (name.toLowerCase() === "status") status = Number(value.split(" ")[0]);
-    else headers.append(name, value);
-  }
-  return new Response(bytes.subarray(divider + 4), { status, headers });
-}
-
-export async function serveRuntimeRepository(
-  request: Request,
-  repositoryURL: string,
-  prefix: string,
-  options?: { allowPush?: boolean; forgeConfig?: RuntimeForgeConfig },
-) {
-  const repository = new URL(repositoryURL);
-  const requestURL = new URL(request.url);
-  const requestedSuffix = requestURL.pathname.slice(prefix.length);
-  const allowed =
-    matchesGitService(request.method, requestedSuffix, requestURL.search, "git-upload-pack") ||
-    (Boolean(options?.allowPush) &&
-      matchesGitService(request.method, requestedSuffix, requestURL.search, "git-receive-pack"));
-  if (!allowed) return new Response(null, { status: 403 });
-  if (repository.protocol !== "file:")
-    return proxyForgeGitRepository(
-      request,
-      repositoryURL,
-      requestedSuffix,
-      requestURL.search,
-      options?.forgeConfig,
-    );
-  const repositoryPath = decodeURIComponent(repository.pathname);
-  const body = request.method === "GET" ? undefined : await request.arrayBuffer();
-  const child = Bun.spawn(["git", "http-backend"], {
-    env: {
-      PATH: process.env["PATH"],
-      HOME: process.env["HOME"],
-      GIT_PROJECT_ROOT: dirname(repositoryPath),
-      GIT_HTTP_EXPORT_ALL: "1",
-      PATH_INFO: `/${repositoryPath.split("/").at(-1)}${requestedSuffix || "/"}`,
-      QUERY_STRING: requestURL.search.slice(1),
-      REQUEST_METHOD: request.method,
-      CONTENT_TYPE: request.headers.get("content-type") ?? "",
-      CONTENT_LENGTH: body ? String(body.byteLength) : "0",
-      REMOTE_USER: "kabiro-runtime",
-    },
-    stdin: body ? new Uint8Array(body) : "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [output, error, exitCode] = await Promise.all([
-    new Response(child.stdout).arrayBuffer(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  if (exitCode !== 0) throw new Error(`Git HTTP backend failed: ${error}`);
-  return parseGitCgiResponse(output);
 }

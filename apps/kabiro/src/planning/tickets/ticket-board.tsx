@@ -15,8 +15,8 @@ import {
   EpicFolderDialog,
   emptyRootEpics,
   formatLocalizedBoardStatus,
+  groupStageTickets,
   indexNeedsYouByTicketID,
-  sortStageTickets,
   TicketBoardCard,
 } from "./ticket-board-cards";
 
@@ -63,11 +63,14 @@ export function TicketBoardContents(props: {
   });
   createBoardKeyboardTriage({ historyOpen: () => props.historyOpen, board: () => board });
 
-  const selected = () => props.epics.find((e) => e.id === props.epicID);
-  const family = () => epicFamilyIds(props.epics, props.epicID);
-  const members = () => props.tickets.filter((t) => t.epicId && family().has(t.epicId));
+  const selected = createMemo(() => props.epics.find((e) => e.id === props.epicID));
+  const family = createMemo(() => epicFamilyIds(props.epics, props.epicID));
+  const members = createMemo(() => props.tickets.filter((t) => t.epicId && family().has(t.epicId)));
   const needsYou = createMemo(() => indexNeedsYouByTicketID(props.needsYouItems));
-  const emptyRoots = () => emptyRootEpics(props.epics, props.tickets);
+  const emptyRoots = createMemo(() => emptyRootEpics(props.epics, props.tickets));
+  const ticketsByStage = createMemo(() =>
+    groupStageTickets(props.tickets, (tk) => props.stage(tk), needsYou()),
+  );
 
   const closeEpic = () => props.onEpic("");
   const openEpic = (id: string, el: HTMLElement) => {
@@ -152,8 +155,8 @@ export function TicketBoardContents(props: {
         >
           <For each={boardStages}>
             {(stage) => {
-              const stageTickets = () =>
-                sortStageTickets(props.tickets, stage.id, (tk) => props.stage(tk), needsYou());
+              const stageTickets = () => ticketsByStage()[stage.id];
+              const groups = createMemo(() => boardGroups(stageTickets(), props.epics));
               return (
                 <section
                   class="lane flex min-h-0 min-w-0 flex-col overflow-visible rounded-lg border border-transparent bg-transparent p-1.5 shadow-none backdrop-blur-none transition-[background,border-color,box-shadow] duration-[var(--duration-fast)] ease-standard max-[760px]:snap-start max-[760px]:snap-always"
@@ -195,7 +198,7 @@ export function TicketBoardContents(props: {
                   </span>
                   <div class="lane-tickets -mx-4 my-0 min-h-0 flex-1 overflow-y-auto [overscroll-behavior-block:contain] px-4 pt-1.5 pb-6">
                     <For
-                      each={boardGroups(stageTickets(), props.epics)}
+                      each={groups()}
                       keyed={(g) =>
                         g.kind === "epic" ? `epic:${g.epic.id}` : `ticket:${g.ticket.id}`
                       }

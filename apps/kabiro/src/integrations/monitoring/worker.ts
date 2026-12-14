@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, lt, lte, sql as query, type SQL } from "drizzle-orm";
+import { and, asc, eq, lt, sql as query } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { monitoringIncident, projectAgentRun } from "#db/schema";
@@ -55,7 +55,6 @@ export function createMonitoringWorker(
   let closed = false;
   let closing: Promise<void> | undefined;
   let sweeping = false;
-  let sweepCursor: string | undefined;
 
   async function runProject(projectId: string) {
     if (closed || running.has(projectId)) return;
@@ -94,14 +93,6 @@ export function createMonitoringWorker(
     return task;
   }
 
-  const selectSweepProjects = (cursorCondition: SQL | undefined, limit: number) =>
-    database.db
-      .selectDistinct({ id: monitoringIncident.projectId })
-      .from(monitoringIncident)
-      .where(and(eq(monitoringIncident.state, "queued"), cursorCondition))
-      .orderBy(asc(monitoringIncident.projectId))
-      .limit(limit);
-
   async function sweep(): Promise<boolean> {
     if (closed) return false;
     if (sweeping) return true;
@@ -110,9 +101,8 @@ export function createMonitoringWorker(
       const expired = await database.db
         .update(monitoringIncident)
         .set({
-          state: "uncertain",
-          reason:
-            "Diagnosis ownership expired. The provider outcome is unknown; no automatic retry was started.",
+          state: "blocked",
+          reason: "Diagnosis timed out before completing. No automatic retry was started.",
           ownerToken: null,
           ownerExpiresAt: null,
           settledAt: query<Date>`now()`,
@@ -120,7 +110,7 @@ export function createMonitoringWorker(
         .where(
           and(
             eq(monitoringIncident.state, "diagnosing"),
-            lt(monitoringIncident.ownerExpiresAt, query`now()`),
+            lt(monitoringIncident.startedAt, query`now() - interval '10 minutes'`),
           ),
         )
         .returning({ id: monitoringIncident.id, projectId: monitoringIncident.projectId });
@@ -136,19 +126,12 @@ export function createMonitoringWorker(
         const journal = createUsageJournal(database);
         for (const item of expired) await journal.abandon(monitoringUsageId(item.id));
       }
-      const projects = await selectSweepProjects(
-        sweepCursor ? gt(monitoringIncident.projectId, sweepCursor) : undefined,
-        50,
-      );
-      if (sweepCursor && projects.length < 50) {
-        projects.push(
-          ...(await selectSweepProjects(
-            lte(monitoringIncident.projectId, sweepCursor),
-            50 - projects.length,
-          )),
-        );
-      }
-      sweepCursor = projects.at(-1)?.id;
+      const projects = await database.db
+        .selectDistinct({ id: monitoringIncident.projectId })
+        .from(monitoringIncident)
+        .where(eq(monitoringIncident.state, "queued"))
+        .orderBy(asc(monitoringIncident.projectId))
+        .limit(50);
       for (const row of projects) {
         void project(row.id).catch(reportFailure("Monitoring project sweep"));
       }

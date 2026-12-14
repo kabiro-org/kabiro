@@ -212,13 +212,7 @@ function overlayObservedEdges(
   }
 }
 
-const OPEN_INCIDENT_STATUSES = new Set([
-  "queued",
-  "diagnosing",
-  "prepared",
-  "blocked",
-  "uncertain",
-]);
+const OPEN_INCIDENT_STATUSES = new Set(["queued", "diagnosing", "prepared", "blocked"]);
 
 function overlayIncidents(
   builder: TopologyGraphBuilder,

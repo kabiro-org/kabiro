@@ -16,7 +16,7 @@ import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { generateProjectResponse } from "./adapter";
 import { readResearch, searchResearch } from "./research-service";
 
-export const inputClarification = monitoringDiagnosis.extend({
+const inputClarification = monitoringDiagnosis.extend({
   outcome: z.enum(["ticket", "fix", "insufficient-context", "not-application-defect"]),
   explanation: z.string().trim().min(1).max(16_000),
 });

@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
 import type { SystemTopologySnapshot } from "#domain/system-topology-discovery";
 import { t } from "../../app/i18n/client";
@@ -50,6 +50,8 @@ const TABS: ReadonlyArray<{
   { id: "signals", icon: "signal", labelKey: "desktop.systemNavSignals" },
 ];
 
+const OTLP_REFRESH_COALESCE_MS = 1_500;
+
 export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
   const [activeTab, setActiveTab] = createSignal<SystemStudioTab>(
     untrack(() => props.initialTab ?? "topology"),
@@ -63,29 +65,82 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
     { defer: true },
   );
 
-  // SSE reactivity: instant updates whenever OTLP topology, releases, incidents, or agents change.
+  const isActive = () => Boolean(props.projectID && props.active !== false);
+  let lastFetchedProjectID = "";
+  let lastFetchAt = 0;
+  let pendingRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const clearPendingRefresh = () => {
+    if (pendingRefreshTimer !== undefined) {
+      clearTimeout(pendingRefreshTimer);
+      pendingRefreshTimer = undefined;
+    }
+  };
+
+  onCleanup(clearPendingRefresh);
+
+  createChangeEffect(
+    () => (isActive() ? props.projectID : undefined),
+    (activeProjectID) => {
+      clearPendingRefresh();
+      if (!activeProjectID || activeProjectID !== lastFetchedProjectID) {
+        lastFetchedProjectID = "";
+        lastFetchAt = 0;
+      }
+    },
+    { defer: true },
+  );
+
+  // SSE reactivity: updates when OTLP topology, releases, incidents, or agents change,
+  // gated on active visibility and coalescing rapid OTLP refresh bursts cleanly.
   const studioQuery: LiveQuery<SystemTopologySnapshot | null> =
     createLiveQuery<SystemTopologySnapshot | null>({
-      scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
+      scope: () => (isActive() ? props.projectID : undefined),
       readSource: (projectId) => ({ projectId, scope: "system", resourceId: projectId }),
       staleCacheKey: (projectId) => `system-studio:${projectId}`,
+      shouldRefresh: () => {
+        if (!isActive()) return false;
+        const currentProjectID = untrack(() => props.projectID);
+        if (lastFetchedProjectID !== currentProjectID) return true;
+        const elapsed = Date.now() - lastFetchAt;
+        if (elapsed >= OTLP_REFRESH_COALESCE_MS) return true;
+        if (pendingRefreshTimer === undefined) {
+          pendingRefreshTimer = setTimeout(() => {
+            pendingRefreshTimer = undefined;
+            if (!untrack(isActive) || untrack(() => props.projectID) !== currentProjectID) return;
+            void studioQuery.reload();
+          }, OTLP_REFRESH_COALESCE_MS - elapsed);
+        }
+        return false;
+      },
       fetch: async (projectID, signal): Promise<SystemTopologySnapshot | null> => {
-        const topo = await getProjectSystemTopology({
-          data: [projectID, { includeRepo: true }],
-          ...(signal ? { signal } : {}),
-        }).catch(() => null);
-        const previous = untrack(studioQuery.data);
-        return topo ?? (previous?.projectId === projectID ? previous : null);
+        clearPendingRefresh();
+        lastFetchedProjectID = projectID;
+        lastFetchAt = Date.now();
+        try {
+          const topo = await getProjectSystemTopology({
+            data: [projectID, { includeRepo: true }],
+            ...(signal ? { signal } : {}),
+          }).catch(() => null);
+          const previous = untrack(studioQuery.data);
+          return topo ?? (previous?.projectId === projectID ? previous : null);
+        } finally {
+          if (!signal?.aborted) {
+            lastFetchedProjectID = projectID;
+            lastFetchAt = Date.now();
+          }
+        }
       },
       fallbackError: "",
     });
 
-  const refresh = () => studioQuery.reload();
+  const refresh = () => {
+    clearPendingRefresh();
+    return studioQuery.reload();
+  };
 
   const topology = () => studioQuery.data() ?? null;
-  const loading = () =>
-    studioQuery.loading() ||
-    (Boolean(props.projectID && props.active !== false) && studioQuery.data() === undefined);
+  const loading = () => studioQuery.loading() || (isActive() && studioQuery.data() === undefined);
 
   const counts = createMemo(() => ({
     openIncidents: topology()?.summary.openIncidents ?? 0,

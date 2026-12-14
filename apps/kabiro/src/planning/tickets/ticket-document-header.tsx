@@ -11,15 +11,7 @@ import { DocumentEditor, DocumentTitle } from "../editor/markdown-editor";
 import { formatLocalizedBoardStatus } from "./ticket-board-cards";
 import { TicketBuildStatusCard, TicketRecoveryAlert } from "./ticket-build-status";
 import { TicketSecondaryActions } from "./ticket-secondary-menu";
-import {
-  effectiveOpenReviewThreads,
-  resolveBuildStatus,
-  resolveHeaderPlanningBadges,
-  resolveTicketProgressBanner,
-  resolveTicketRecoveryAction,
-  resolveTicketSaveFeedback,
-  resolveTicketTechnicalBadge,
-} from "./ticket-section-state";
+import { effectiveOpenReviewThreads, resolveTicketStatusView } from "./ticket-section-state";
 import type { TicketWorkspaceActionsController } from "./ticket-workspace-actions";
 import { resolveTicketWorkflowSteps, type TicketDraftController } from "./ticket-workspace-draft";
 import type { RequirementRevisionView, TicketWorkspaceProps } from "./ticket-workspace-types";
@@ -30,9 +22,6 @@ const META_ACCENT_PILL_CLASS =
   "ticket-meta-accent inline-flex min-h-[28px] items-center whitespace-nowrap rounded-pill border border-line-accent bg-accent px-2 py-1 text-xs font-medium leading-[var(--leading-label)] text-river-deep";
 const RELATED_LINK_CLASS =
   "ticket-related-link m-0 block min-h-0 bg-transparent text-left text-xs text-ink-muted hover:bg-transparent hover:underline";
-
-const isBannerActionable = (kind: string) =>
-  kind === "technical-dirty" || kind === "proposal-review" || kind === "incomplete";
 
 export function TicketDocumentHeader(props: {
   workspace: TicketWorkspaceProps;
@@ -61,42 +50,24 @@ export function TicketDocumentHeader(props: {
       props.openReviewThreads,
       props.workspace.delivery?.openReviewThreads,
     );
-  const saveFeedback = () =>
-    resolveTicketSaveFeedback({
+  const status = () =>
+    resolveTicketStatusView({
+      workspace: props.workspace,
       hasProposal: Boolean(props.draft.proposal()),
       editing: props.draft.editing(),
       hasChanges: props.draft.hasChanges(),
       saving: props.draft.saving(),
       editorError: props.draft.editorError(),
       savedDocument: props.draft.savedDocument(),
-    });
-  const planningBadges = () =>
-    resolveHeaderPlanningBadges({
-      technicalBadge: resolveTicketTechnicalBadge({
-        workspace: props.workspace,
-        hasProposal: Boolean(props.draft.proposal()),
-        technical: props.technical,
-        technicalDirty: props.technicalDirty,
-      }),
-      hasChange: Boolean(props.workspace.change),
-      hasProposal: Boolean(props.draft.proposal()),
-      technicalPlanningPending: Boolean(props.workspace.current.technicalPlanningPending),
-      planningBusy: Boolean(props.workspace.planningBusy),
-      canInterview: props.actions.canInterview(),
-      clarificationAction: props.workspace.clarificationAction,
-    });
-  const actionableBanner = () => {
-    const banner = resolveTicketProgressBanner({
-      workspace: props.workspace,
-      hasProposal: Boolean(props.draft.proposal()),
+      technical: props.technical,
       technicalDirty: props.technicalDirty,
+      canInterview: props.actions.canInterview(),
+      implementationBusy: props.actions.implementationBusy(),
+      canDeliver: props.actions.canDeliver(),
       requirementsIncomplete: props.actions.requirementsIncomplete(),
       incompleteReason: props.actions.incompleteReason,
+      visibleDisabledReason: props.actions.visibleDisabledReason(),
     });
-    if (banner.kind === "hidden") return undefined;
-    if (isBannerActionable(banner.kind)) return banner;
-    return banner.hasActionReasonId && !props.actions.visibleDisabledReason() ? banner : undefined;
-  };
   const workflowSteps = () =>
     resolveTicketWorkflowSteps({
       workspace: props.workspace,
@@ -112,36 +83,11 @@ export function TicketDocumentHeader(props: {
     props.workspace.epics.find((e) => e.id === props.workspace.current.ticket.epicId);
   const activeBlockers = () =>
     props.workspace.dependencies.prerequisites.filter((item) => !item.delivered);
-  const buildStatus = () =>
-    resolveBuildStatus({
-      change: props.workspace.change,
-      delivery: props.workspace.delivery,
-      implementationBusy: props.actions.implementationBusy(),
-      computeWait: props.workspace.computeWait,
-      trashed: Boolean(props.workspace.current.ticket.trashedAt),
-      buildTodos: props.workspace.buildTodos,
-      buildActivity: props.workspace.buildActivity,
-    });
-  const visibleRecovery = () => {
-    const recovery = resolveTicketRecoveryAction({
-      workspace: props.workspace,
-      implementationBusy: props.actions.implementationBusy(),
-      canDeliver: props.actions.canDeliver(),
-    });
-    if (!recovery) return undefined;
-    if (!buildStatus()) return recovery;
-    return recovery.kind === "checks-alert" &&
-      props.workspace.delivery?.verificationPreparationFailure
-      ? recovery
-      : undefined;
-  };
   const hasFlowStatus = () =>
     Boolean(
       (props.workspace.change && (openThreads() ?? 0) > 0) ||
         (!props.workspace.change &&
-          (planningBadges().technicalBadge ||
-            props.draft.proposal() ||
-            planningBadges().clarificationStatus)),
+          (status().technicalBadge || props.draft.proposal() || status().clarificationStatus)),
     );
 
   return (
@@ -201,7 +147,7 @@ export function TicketDocumentHeader(props: {
           </div>
           <div class="ticket-eyebrow-right ms-auto flex min-w-0 flex-none items-center justify-end gap-2 [&_.save-feedback]:min-w-0 [&_.save-feedback]:bg-transparent [&_.save-feedback]:p-0 [&_.save-feedback]:text-xs [&_.save-feedback]:font-normal [&_.save-feedback]:leading-[var(--leading-label)] [&_.save-feedback]:text-ink-faint [&>.save-feedback:has(>span:last-child:empty)]:hidden [&_.workspace-menu-trigger]:size-[28px] [&_.workspace-menu-trigger]:min-h-[28px] [&_.workspace-menu-trigger]:rounded-xs [&_.workspace-menu-trigger]:p-1 [&_.workspace-menu-trigger]:text-ink-muted pointer-coarse:[&_.workspace-menu-trigger]:size-[var(--touch-target)] pointer-coarse:[&_.workspace-menu-trigger]:min-h-[var(--touch-target)] pointer-coarse:[&_.workspace-menu-trigger]:min-w-[var(--touch-target)]">
             <Switch>
-              <Match when={saveFeedback().kind === "proposal-private"}>
+              <Match when={status().saveFeedback === "proposal-private"}>
                 <Feedback
                   class="save-feedback"
                   state="idle"
@@ -210,8 +156,8 @@ export function TicketDocumentHeader(props: {
               </Match>
               <Match
                 when={(() => {
-                  const fb = saveFeedback();
-                  return fb.kind === "standard" ? fb.state : undefined;
+                  const fb = status().saveFeedback;
+                  return fb !== "proposal-private" ? fb : undefined;
                 })()}
               >
                 {(state) => <SaveFeedback state={state()} />}
@@ -331,7 +277,7 @@ export function TicketDocumentHeader(props: {
                 <Show when={props.workspace.change && (openThreads() ?? 0) > 0}>
                   <ReviewThreadStatus count={openThreads() ?? 0} />
                 </Show>
-                <Show when={!props.workspace.change ? planningBadges().technicalBadge : undefined}>
+                <Show when={!props.workspace.change ? status().technicalBadge : undefined}>
                   {(badge) => (
                     <span class={META_ACCENT_PILL_CLASS} role={badge().live ? "status" : undefined}>
                       {t(badge().labelKey)}
@@ -341,9 +287,7 @@ export function TicketDocumentHeader(props: {
                 <Show when={!props.workspace.change && props.draft.proposal()}>
                   <span class={META_ACCENT_PILL_CLASS}>{t("tickets.reviewProposalPill")}</span>
                 </Show>
-                <Show
-                  when={!props.workspace.change ? planningBadges().clarificationStatus : undefined}
-                >
+                <Show when={!props.workspace.change ? status().clarificationStatus : undefined}>
                   {(label) => (
                     <span
                       class="clarification-status inline-flex min-h-[28px] min-w-0 items-center whitespace-normal rounded-pill border border-line-accent bg-accent px-2 py-1 text-xs font-medium leading-[var(--leading-label)] text-river-deep"
@@ -357,25 +301,25 @@ export function TicketDocumentHeader(props: {
             </Show>
           </div>
         </Show>
-        <Show when={buildStatus()}>
-          {(status) => (
+        <Show when={status().buildStatus}>
+          {(bs) => (
             <TicketBuildStatusCard
-              status={status()}
+              status={bs()}
               pending={props.workspace.pending}
               onStop={props.workspace.onStopImplementation}
             />
           )}
         </Show>
-        <Show when={visibleRecovery()}>
+        <Show when={status().recovery}>
           {(recovery) => (
             <TicketRecoveryAlert recovery={recovery()} pending={props.workspace.pending} />
           )}
         </Show>
-        <Show when={actionableBanner()}>
+        <Show when={status().banner}>
           {(banner) => (
             <p
               class={PROGRESS_BANNER_CLASS}
-              data-actionable={isBannerActionable(banner().kind) ? "true" : undefined}
+              data-actionable={banner().actionable ? "true" : undefined}
               role="status"
               aria-label={t("tickets.ticketProgressAria")}
             >
@@ -387,7 +331,7 @@ export function TicketDocumentHeader(props: {
         </Show>
         <Show
           when={
-            !actionableBanner()?.hasActionReasonId &&
+            !status().banner?.hasActionReasonId &&
             props.actions.canImplement() &&
             !props.workspace.codingOptionsOpen &&
             props.actions.visibleDisabledReason()
@@ -417,7 +361,7 @@ export function TicketDocumentHeader(props: {
           </span>
         </Show>
       </div>
-      <Show when={props.workspace.computeWait && !buildStatus()}>
+      <Show when={props.workspace.computeWait && !status().buildStatus}>
         <p class="agent-activity-notice m-0 py-1.5 px-0 text-xs text-ink-muted" role="status">
           {t("tickets.buildActivityComputeWait")}
         </p>

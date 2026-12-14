@@ -45,7 +45,7 @@ export function kabiroForgeIssuer(
             context.path === "/mcp/register" ||
             context.path === "/token",
           handler: createAuthMiddleware(async (context) => {
-            if (policy.setupCommandID || policy.emergencyOnly) throw new APIError("NOT_FOUND");
+            if (policy.emergencyOnly) throw new APIError("NOT_FOUND");
             if (context.path === "/token") throw new APIError("NOT_FOUND");
             if (context.path.startsWith("/admin/oauth2/")) {
               // Native client creation is server-only. No client-administration product API.

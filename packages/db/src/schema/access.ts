@@ -10,16 +10,8 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import type { DesktopBackgroundKey } from "#domain/interface";
-import type { MemberSpendingCapRecord } from "#domain/usage";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
-
-export type AccountAccessRevocationRecord = {
-  state: "pending" | "processed";
-  version: number;
-  processedVersion: number;
-  updatedAt: string;
-};
 
 export type AccountExternalIdentityRecord = {
   id: string;
@@ -54,19 +46,14 @@ export const accountAccess = kabiroSchema.table(
     disabledBy: uuid("disabled_by"),
     administratorSince: timestamp("administrator_since", { withTimezone: true }),
     setupDraft: jsonb("setup_draft").$type<ProjectSetupDraftRecord | null>(),
-    revocation: jsonb("revocation").$type<AccountAccessRevocationRecord | null>(),
     externalIdentities: jsonb("external_identities")
       .$type<AccountExternalIdentityRecord[]>()
       .default([])
       .notNull(),
     desktopBackgroundKey: text("desktop_background_key").$type<DesktopBackgroundKey>(),
-    spendingCap: jsonb("spending_cap").$type<MemberSpendingCapRecord | null>(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
-    index("account_access_revocation_idx")
-      .on(table.userId)
-      .where(sql`(${table.revocation}->>'state') = 'pending'::text`),
     index("account_access_open_setup_draft_idx")
       .on(table.userId)
       .where(

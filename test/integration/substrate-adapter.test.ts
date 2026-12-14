@@ -46,11 +46,14 @@ function createMockRpc(
       actor.metadata.version = opts.resumeVersion ?? String(Number(actor.metadata.version) + 1);
       return { actor };
     }
-    if (method === "DeleteActor" && actor && opts.onDelete) {
-      const target = actor;
-      actor = null;
-      await opts.onDelete(target, request);
-      return {};
+    if (method === "DeleteActor") {
+      if (!actor) throw new SubstrateRPCError("NotFound", "absent");
+      if (opts.onDelete) {
+        const target = actor;
+        actor = null;
+        await opts.onDelete(target, request);
+        return {};
+      }
     }
     if (method === "SuspendActor" && actor && opts.onSuspend) return opts.onSuspend(actor, request);
     throw new Error(`Unexpected ${method}`);
@@ -65,7 +68,7 @@ function createMockRpc(
 }
 
 test(
-  "native Source forwarding enforces personal RBAC and pausing fence without waking compute",
+  "native Source forwarding enforces personal RBAC without waking compute",
   () =>
     withSub(async (f) => {
       const sql = f.database.client;
@@ -107,13 +110,6 @@ test(
         );
         await sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
         await expect(source.forward(f.workspaceID, f.userID, "write", req())).rejects.toThrow();
-        await sql`UPDATE kabiro.project_membership SET role='developer' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-        await sql`UPDATE kabiro.runtime_attempt SET state='pausing' WHERE id=${f.attemptID}`;
-        const before = [...calls];
-        await expect(source.forward(f.workspaceID, f.userID, "read", req())).rejects.toThrow(
-          "Compute is changing state",
-        );
-        expect(calls).toEqual(before);
         expect(forwarded).toHaveLength(1);
       } finally {
         await source.close();
@@ -126,7 +122,6 @@ test(
   "Start, Connector RBAC, and Stop handle lost Create/Delete replies without allocating a second Actor",
   () =>
     withSub(async (f) => {
-      const sql = f.database.client;
       let creates = 0,
         deletes = 0;
       const rpc = createMockRpc(f, {
@@ -139,7 +134,7 @@ test(
         onDelete: async (target, req) => {
           expect(req).toEqual({
             actor: { atespace: f.atespace, name: target.metadata.name },
-            options: { uid: target.metadata.uid, version: "2" },
+            options: { uid: target.metadata.uid, version: target.metadata.version },
           });
           deletes++;
           throw new SubstrateRPCError("Unavailable", "lost Delete reply");
@@ -151,8 +146,6 @@ test(
       expect(runtimeAttemptSchema.parse(JSON.parse(JSON.stringify(started))).native).toMatchObject({
         engine: "substrate",
         state: "ACTOR_STATE_RUNNING",
-        coldRestart: true,
-        portable: false,
       });
       expect(creates).toBe(1);
       const tokens = runtimeConnectorTokens("owned-native-secret", f.attemptID, 1);
@@ -169,12 +162,10 @@ test(
       headers["x-kabiro-runtime-actor-uid"] = uid();
       expect(await c.authorizeConnector(req())).toBe(false);
       headers["x-kabiro-runtime-actor-uid"] = started?.native?.actorUID ?? "";
-      await sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID}`;
-      expect(await c.authorizeConnector(req())).toBe(false);
-      await sql`UPDATE kabiro.project_membership SET role='developer' WHERE project_id=${f.projectID}`;
       await expect(c.stop(f.attemptID)).rejects.toThrow("lost Delete reply");
-      expect(await c.authorizeConnector(req())).toBe(false);
+      expect(f.hub.authorize(req(), hashConnectorToken)).toBeNull();
       expect((await c.stop(f.attemptID))?.state).toBe("stopped");
+      expect(await c.authorizeConnector(req())).toBe(false);
       expect([deletes, creates]).toEqual([1, 1]);
       await expect(f.execution(rpc.call).start(f.userID)).rejects.toThrow("retired");
     }),
@@ -182,12 +173,11 @@ test(
 );
 
 test(
-  "Suspend validates durable ROOTFS snapshots, recovers idempotently from lost reply, and resumes cleanly",
+  "Suspend uses asynchronous durability, recovers idempotently from lost reply, and resumes cleanly",
   () =>
     withSub(async (f) => {
       const sql = f.database.client;
       let durable = true,
-        mismatch = false,
         lostSuspendReply = true,
         suspends = 0;
       const rpc = createMockRpc(f, {
@@ -196,7 +186,7 @@ test(
           suspends++;
           expect(req).toEqual({
             actor: { atespace: f.atespace, name: actor.metadata.name },
-            options: { mode: "DURABILITY_MODE_SYNCHRONOUS" },
+            options: { mode: "DURABILITY_MODE_ASYNCHRONOUS" },
           });
           const id = uid();
           actor.metadata.version = String(Number(actor.metadata.version) + 1);
@@ -221,7 +211,6 @@ test(
             },
           ];
           const reply = structuredClone(actor);
-          if (mismatch) actor.status.lastAssignedGeneration++;
           if (lostSuspendReply) {
             lostSuspendReply = false;
             throw new SubstrateRPCError("Unavailable", "lost Suspend reply");
@@ -243,22 +232,12 @@ test(
       expect(good.generation).toBe(1);
       await c.resumeForApp(f.attemptID, f.userID);
       durable = false;
-      await expect(c.pause(f.attemptID)).rejects.toThrow();
-      await expect(c.resumeForApp(f.attemptID, f.userID)).rejects.toThrow();
-      expect(await readCheckpoint()).toEqual(good);
-      durable = true;
-      const completed = nativeActor.parse(rpc.actor());
-      for (const v of completed.status.snapshots ?? [])
-        (v as { durableSnapshot: { state: string } }).durableSnapshot.state =
-          "SNAPSHOT_STORAGE_STATE_COMPLETED";
-      completed.metadata.version = String(BigInt(completed.metadata.version) + 1n);
-      rpc.setActor(completed);
-      await c.resumeForApp(f.attemptID, f.userID);
-      const next = await readCheckpoint();
-      expect([next.generation, suspends]).toEqual([2, 2]);
-      mismatch = true;
-      await expect(c.pause(f.attemptID)).rejects.toThrow("generation");
-      expect(await readCheckpoint()).toEqual(next);
+      expect((await c.pause(f.attemptID))?.state).toBe("paused");
+      const pending = await readCheckpoint();
+      expect([pending.generation, suspends]).toEqual([2, 2]);
+      expect((await c.resumeForApp(f.attemptID, f.userID))?.native?.state).toBe(
+        "ACTOR_STATE_RUNNING",
+      );
     }),
   60_000,
 );

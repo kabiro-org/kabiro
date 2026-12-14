@@ -1,4 +1,4 @@
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, Show, untrack } from "solid-js";
 import { type ConversationEntry, studioFocusInput } from "#domain/conversation";
 import { StudioFocusChip } from "../../app/desktop/studio-focus-chip";
 import { formatTime, t } from "../../app/i18n/client";
@@ -79,9 +79,21 @@ export function ConversationMessageBubble(props: {
   onCitation(citation: ConversationEntry["citations"][number]): void;
 }) {
   const entry = () => props.entry;
-  const rendered = createMemo(() =>
-    markdownHTML(entry().body, false, conversationCitationRefs(entry().citations)),
+  const body = createMemo(() => entry().body);
+  const citationKey = createMemo(() =>
+    entry()
+      .citations.map((citation, index) => `${citation.reference ?? index + 1}\0${citation.label}`)
+      .join("\x1f"),
   );
+  const rendered = createMemo(() => {
+    const currentBody = body();
+    const key = citationKey();
+    return markdownHTML(
+      currentBody,
+      false,
+      key ? conversationCitationRefs(untrack(() => entry().citations)) : [],
+    );
+  });
   const clock = () => formatChatClock(entry().createdAt);
   const parsedFocus = createMemo(() =>
     studioFocusInput.safeParse(entry().payload?.["studioFocus"]),

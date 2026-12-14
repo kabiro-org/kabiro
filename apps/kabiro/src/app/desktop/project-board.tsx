@@ -6,145 +6,15 @@ import { TextareaAttachments } from "../../planning/attachments/ui";
 import { ticketReference } from "../../planning/projects/contracts";
 import { TicketBoardContents } from "../../planning/tickets/ticket-board";
 import { t } from "../i18n/client";
-import { Dialog, DialogBackdrop, DialogContent } from "../ui/dialog";
 import { Icon } from "../ui/icon";
 import { Textarea } from "../ui/input";
 import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../ui/menu";
 import { notify } from "../ui/toast";
 import { DesktopEmpty } from "../ui/workspace-chrome";
-import type { DesktopBackground } from "./artworks";
-import { dictateIntoTextarea } from "./assistant-composer-shared";
-import { composerKeyDown, resizeComposer } from "./assistant-interaction";
+import { composerKeyDown, dictateIntoTextarea, resizeComposer } from "./assistant-composer-shared";
 import { useDesktopWorkspace } from "./kabiro-view-models";
 import { RunningTasksFooter } from "./orchestrator-chrome";
 import { writeDockDragPayload } from "./top-dock";
-
-function WallpaperOptionBody(props: { background: DesktopBackground | undefined }) {
-  return (
-    <>
-      <span
-        class="background-preview h-[2.8rem] w-[4.5rem] rounded-sm border border-[var(--line-inverse)] bg-cover bg-center shadow-card"
-        style={{
-          "background-image": props.background?.key
-            ? `url("/art/${props.background.key}-thumb.jpg")`
-            : undefined,
-        }}
-        aria-hidden="true"
-      />
-      <span class="background-copy grid min-w-0 gap-1">
-        <strong class="overflow-hidden leading-[1.05] font-medium whitespace-normal">
-          {props.background?.title}
-        </strong>
-        <small class="leading-[1.35] whitespace-normal">
-          {props.background?.artist}, {props.background?.date}
-        </small>
-      </span>
-    </>
-  );
-}
-
-function WallpaperPickerPopover() {
-  const {
-    core: { windowState, signals, board, permissions },
-  } = useDesktopWorkspace();
-  const open = () => windowState.activeMenu() === "wallpaper-menu";
-  const saving = () => Boolean(windowState.backgroundSaves()[signals.selectedProjectID() ?? ""]);
-
-  return (
-    <Dialog
-      open={open()}
-      onOpenChange={(next) => {
-        if (!next) windowState.setActiveMenu("none");
-      }}
-    >
-      <DialogBackdrop />
-      <DialogContent
-        class="floating-menu settings-menu wallpaper-menu grid max-h-[calc(100dvh-6rem)] w-[min(var(--menu-settings-width),calc(100vw-2rem))] gap-2 overflow-y-auto p-3"
-        id="wallpaper-popover"
-        aria-label={t("desktop.projectBackground")}
-      >
-        <Show when={open() ? board.selectedProject() : undefined}>
-          {(project) => (
-            <fieldset
-              class="background-picker m-0 grid min-w-0 gap-2 border-0 p-0"
-              aria-busy={saving() ? "true" : "false"}
-            >
-              <legend class="mb-1 px-1 font-mono text-xs font-medium tracking-[var(--tracking-label)] text-ink-muted uppercase">
-                {t("desktop.projectBackground")}
-              </legend>
-              <p class="background-hint m-0 mb-1.5 px-1 text-xs leading-[1.6] text-ink-muted">
-                {t("desktop.backgroundSharedWith", { project: project().name })}
-                <Show when={!permissions.canManageProject()}>
-                  {" "}
-                  {t("desktop.backgroundManagersOnly")}
-                </Show>
-              </p>
-              <div class="background-options grid gap-1.5" id="background-options">
-                <For each={windowState.backgroundChoices()}>
-                  {(background, index) => (
-                    <button
-                      type="button"
-                      class={`background-option background-${background.key} group grid min-h-[3.25rem] w-full grid-cols-[4.5rem_minmax(0,1fr)_auto] items-center gap-2 rounded-popover-item border border-transparent p-1.5 text-left transition-[translate,scale,color,border-color,background-color,box-shadow] duration-150 ease-standard hover:not-disabled:not-aria-disabled:border-line-accent hover:not-disabled:not-aria-disabled:bg-accent aria-pressed:border-line-accent aria-pressed:bg-accent [&[hidden]]:hidden`}
-                      hidden={!windowState.backgroundPickerExpanded() && index() >= 2}
-                      aria-pressed={
-                        windowState.desktopBackgroundKey() === background.key ? "true" : "false"
-                      }
-                      disabled={!permissions.canManageProject()}
-                      aria-disabled={saving() ? "true" : undefined}
-                      onClick={() => void windowState.chooseDesktopBackground(background.key)}
-                    >
-                      <WallpaperOptionBody background={background} />
-                      <span
-                        class="background-selection size-2 rounded-full border border-line-strong group-aria-pressed:border-river-deep group-aria-pressed:bg-river-deep group-aria-pressed:shadow-[var(--shadow-accent-ring)]"
-                        aria-hidden="true"
-                      />
-                    </button>
-                  )}
-                </For>
-              </div>
-              <button
-                type="button"
-                class="background-expand group w-full rounded-popover-item bg-transparent p-0 text-left hover:bg-transparent aria-expanded:[&_svg]:rotate-180"
-                aria-expanded={windowState.backgroundPickerExpanded() ? "true" : "false"}
-                aria-controls="background-options"
-                onClick={() => windowState.setBackgroundPickerExpanded((expanded) => !expanded)}
-              >
-                <Show when={!windowState.backgroundPickerExpanded()}>
-                  <span
-                    class="background-peek block h-8 overflow-hidden [mask-image:linear-gradient(#000,transparent)]"
-                    aria-hidden="true"
-                  >
-                    <span
-                      class={`background-option background-${windowState.backgroundChoices()[2]?.key} grid min-h-[3.25rem] w-full grid-cols-[4.5rem_minmax(0,1fr)_auto] items-center gap-2 rounded-popover-item border border-transparent p-1.5 text-left`}
-                    >
-                      <WallpaperOptionBody background={windowState.backgroundChoices()[2]} />
-                    </span>
-                  </span>
-                </Show>
-                <span class="background-expand-label flex min-h-9 items-center justify-center gap-2 rounded-popover-item p-1.5 font-medium group-hover:bg-accent">
-                  {windowState.backgroundPickerExpanded()
-                    ? t("desktop.showFewerBackgrounds")
-                    : t("desktop.showAllBackgrounds", {
-                        count: windowState.backgroundChoices().length,
-                      })}
-                  <Icon name="chevron" />
-                </span>
-              </button>
-              <Show when={saving()}>
-                <p
-                  class="background-hint m-0 mb-1.5 px-1 text-xs leading-[1.6] text-ink-muted"
-                  role="status"
-                >
-                  {t("desktop.savingProjectBackground")}
-                </p>
-              </Show>
-            </fieldset>
-          )}
-        </Show>
-      </DialogContent>
-    </Dialog>
-  );
-}
 
 export function ProjectBoard(props: { visible?: boolean }) {
   const {
@@ -158,17 +28,17 @@ export function ProjectBoard(props: { visible?: boolean }) {
 
   async function trashWithHitstop(ticket: Ticket) {
     if (exitingTicketIDs().has(ticket.id)) return;
-    setExitingTicketIDs((previous) => new Set([...previous, ticket.id]));
-    const reducedMotion =
+    setExitingTicketIDs((prev) => new Set([...prev, ticket.id]));
+    const reduced =
       typeof window !== "undefined" &&
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     try {
-      await new Promise<void>((resolve) => setTimeout(resolve, reducedMotion ? 1 : 110));
+      await new Promise<void>((resolve) => setTimeout(resolve, reduced ? 1 : 110));
       await ticketCommands.ticketTrashCommand(ticket.id, "trash");
     } finally {
-      setExitingTicketIDs((previous) => {
-        if (!previous.has(ticket.id)) return previous;
-        const next = new Set(previous);
+      setExitingTicketIDs((prev) => {
+        if (!prev.has(ticket.id)) return prev;
+        const next = new Set(prev);
         next.delete(ticket.id);
         return next;
       });
@@ -176,39 +46,29 @@ export function ProjectBoard(props: { visible?: boolean }) {
   }
 
   function copyWithFeedback(text: string, label: string) {
-    const toastOptions = { id: "kabiro:copy-feedback", duration: 1_800 } as const;
-    if (!navigator.clipboard?.writeText) {
-      notify.error(t("common.copyFailed"), toastOptions);
-      return;
-    }
+    const opts = { id: "kabiro:copy-feedback", duration: 1_800 } as const;
+    if (!navigator.clipboard?.writeText) return notify.error(t("common.copyFailed"), opts);
     void navigator.clipboard.writeText(text).then(
-      () => notify.info(`${t("common.copied")} · ${label}`, toastOptions),
-      () => notify.error(t("common.copyFailed"), toastOptions),
+      () => notify.info(`${t("common.copied")} · ${label}`, opts),
+      () => notify.error(t("common.copyFailed"), opts),
     );
   }
 
   const isVisible = () =>
     props.visible !== undefined ? props.visible : !windowState.workspaceVisible();
 
-  // Quiet keyboard shortcut "N" on Home to open the Blank Living Ticket Canvas without AI.
-  useShortcut(
-    "n",
-    () => {
-      projectCommands.openTicketDraft();
-    },
-    {
-      allowInInput: false,
-      when: () =>
-        isVisible() &&
-        Boolean(board.selectedProject()) &&
-        windowState.activeMenu() === "none" &&
-        !document.querySelector('dialog[open], [role="dialog"]'),
-    },
-  );
+  useShortcut("n", () => projectCommands.openTicketDraft(), {
+    allowInInput: false,
+    when: () =>
+      isVisible() &&
+      Boolean(board.selectedProject()) &&
+      windowState.activeMenu() === "none" &&
+      !document.querySelector('dialog[open], [role="dialog"]'),
+  });
 
   function openCanvasContextMenu(event: MouseEvent) {
-    if (!board.selectedProject()) return;
     if (
+      !board.selectedProject() ||
       (event.target as HTMLElement | null)?.closest(
         ".ticket-card, .home-brain-dump, .home-spotlight-matches, .home-history-bar, .home-wallpaper-anchor, button, input, textarea, a",
       )
@@ -218,9 +78,9 @@ export function ProjectBoard(props: { visible?: boolean }) {
       {
         kind: "action",
         id: "toggle-history",
-        label: signals.boardHistoryOpen()
-          ? t("desktop.paletteShowActiveWork")
-          : t("desktop.showHistory"),
+        label: t(
+          signals.boardHistoryOpen() ? "desktop.paletteShowActiveWork" : "desktop.showHistory",
+        ),
         icon: "history",
         onSelect: () => signals.setBoardHistoryOpen((open) => !open),
       },
@@ -229,7 +89,7 @@ export function ProjectBoard(props: { visible?: boolean }) {
         id: "wallpaper",
         label: t("desktop.paletteChangeWallpaper"),
         icon: "preview",
-        onSelect: () => windowState.setActiveMenu("wallpaper-menu"),
+        onSelect: () => windowState.setActiveMenu("profile-menu"),
       },
       { kind: "separator", id: "sep-trash" },
       {
@@ -280,33 +140,35 @@ export function ProjectBoard(props: { visible?: boolean }) {
         icon: "ticket",
         onSelect: () => copyWithFeedback(ref, ref),
       },
+      ...(projectID
+        ? [
+            {
+              kind: "action" as const,
+              id: "copy-link",
+              label: t("desktop.copyLink"),
+              icon: "link" as const,
+              onSelect: () =>
+                copyWithFeedback(
+                  `${location.origin}/projects/${encodeURIComponent(projectID)}/tickets/${encodeURIComponent(ticket.id)}`,
+                  ref,
+                ),
+            },
+          ]
+        : []),
+      ...(!ticket.trashedAt
+        ? [
+            { kind: "separator" as const, id: "sep-trash" },
+            {
+              kind: "action" as const,
+              id: "move-to-trash",
+              label: t("common.moveToTrash"),
+              icon: "trash" as const,
+              danger: true,
+              onSelect: () => void trashWithHitstop(ticket),
+            },
+          ]
+        : []),
     ];
-    if (projectID) {
-      items.push({
-        kind: "action",
-        id: "copy-link",
-        label: t("desktop.copyLink"),
-        icon: "link",
-        onSelect: () =>
-          copyWithFeedback(
-            `${location.origin}/projects/${encodeURIComponent(projectID)}/tickets/${encodeURIComponent(ticket.id)}`,
-            ref,
-          ),
-      });
-    }
-    if (!ticket.trashedAt) {
-      items.push(
-        { kind: "separator", id: "sep-trash" },
-        {
-          kind: "action",
-          id: "move-to-trash",
-          label: t("common.moveToTrash"),
-          icon: "trash",
-          danger: true,
-          onSelect: () => void trashWithHitstop(ticket),
-        },
-      );
-    }
     contextMenu.open(event, t("desktop.ticketActionsAria", { ref }), items);
   }
 
@@ -327,10 +189,6 @@ export function ProjectBoard(props: { visible?: boolean }) {
           )
         }
       >
-        {/* WallpaperPicker triggered from canvas right-click or ⌘K */}
-        <WallpaperPickerPopover />
-
-        {/* Whisper-quiet History Pill Bar (only when viewing History) */}
         <Show when={signals.boardHistoryOpen()}>
           <div class="home-history-bar-wrap flex justify-center px-4 pt-2">
             <div
@@ -353,7 +211,6 @@ export function ProjectBoard(props: { visible?: boolean }) {
           </div>
         </Show>
 
-        {/* 1. 4-Column Floating Translucent Board Overview — 100% free wallpaper from top */}
         <TicketBoardContents
           tickets={board.scopedTickets()}
           epics={board.epicList()}
@@ -391,7 +248,6 @@ export function ProjectBoard(props: { visible?: boolean }) {
           exitingTicketIDs={exitingTicketIDs()}
         />
 
-        {/* 2. Bottom-Center Floating Composer (NEVER rendered when Chat is open — zero double inputs) */}
         <Show when={!windowState.agentOpen()}>
           <div class="home-bottom-composer-dock pointer-events-none fixed bottom-4 left-1/2 z-12 w-[min(600px,calc(100vw-var(--space-8)))] -translate-x-1/2 animate-[window-in_var(--duration-normal)_var(--ease-spring)] max-[720px]:bottom-3 max-[720px]:w-[calc(100vw-var(--space-4))]">
             <HomeBrainDump
@@ -400,27 +256,28 @@ export function ProjectBoard(props: { visible?: boolean }) {
               busy={pending()}
               tickets={board.scopedTickets()}
               changes={signals.changes()}
-              onOpenTicket={(ticketID, beside) => {
-                if (beside) derived.openTicketBeside(ticketID);
-                else workspaceActions.selectTicket(ticketID);
-              }}
+              onOpenTicket={(ticketID, beside) =>
+                beside
+                  ? derived.openTicketBeside(ticketID)
+                  : workspaceActions.selectTicket(ticketID)
+              }
               onOpenThread={(ticketID) => void spaceActions.openTicketThread(ticketID)}
               onAskOrchestrator={derived.askFromHome}
             />
           </div>
         </Show>
 
-        {/* Subtle Load-More Footer (only when boardHasMore is true) */}
         <Show when={board.boardHasMore()}>
           <div class="home-board-more flex justify-center pt-2 pb-4">
             <button
               type="button"
               class="home-board-more-button quiet-button"
               disabled={board.boardPageLoading()}
-              onClick={() => {
-                if (signals.boardHistoryOpen()) planning.setHistoryLimit((limit) => limit + 50);
-                else planning.setTicketLimit((limit) => limit + 200);
-              }}
+              onClick={() =>
+                signals.boardHistoryOpen()
+                  ? planning.setHistoryLimit((l) => l + 50)
+                  : planning.setTicketLimit((l) => l + 200)
+              }
             >
               {board.boardPageLabel()}
             </button>
@@ -432,7 +289,7 @@ export function ProjectBoard(props: { visible?: boolean }) {
   );
 }
 
-interface HomeBrainDumpProps {
+function HomeBrainDump(props: {
   projectID: string | undefined;
   projectName: string | undefined;
   busy: boolean;
@@ -441,14 +298,7 @@ interface HomeBrainDumpProps {
   onOpenTicket: (ticketID: string, beside?: boolean) => void;
   onOpenThread?: ((ticketID: string) => void) | undefined;
   onAskOrchestrator: (message: string) => Promise<void>;
-}
-
-/**
- * Spatial-continuity Home Composer (bottom-center):
- * Rests calmly at the bottom of the Home Board when Chat is closed and hands off
- * directly into the Left Chat Side Panel's bottom composer on submit — zero double inputs.
- */
-function HomeBrainDump(props: HomeBrainDumpProps) {
+}) {
   const [text, setText] = createSignal("");
   const [submitting, setSubmitting] = createSignal(false);
   const [multiline, setMultiline] = createSignal(false);
@@ -457,60 +307,34 @@ function HomeBrainDump(props: HomeBrainDumpProps) {
   let textareaRef: HTMLTextAreaElement | undefined;
   let textareaResizeObserver: ResizeObserver | undefined;
 
-  function bindTextareaRef(element: HTMLTextAreaElement) {
-    textareaRef = element;
-    textareaResizeObserver?.disconnect();
-    if (typeof ResizeObserver !== "undefined") {
-      textareaResizeObserver = new ResizeObserver(() => {
-        syncHeight(element);
-      });
-      textareaResizeObserver.observe(element);
-    }
-  }
-
-  onSettled(() => () => {
-    textareaResizeObserver?.disconnect();
-  });
-
-  function syncHeight(el?: HTMLTextAreaElement) {
-    const target = el ?? textareaRef;
-    if (!target) return;
-    if (!target.value) {
-      target.style.height = "36px";
-      target.style.overflowY = "hidden";
+  function syncHeight(el = textareaRef) {
+    if (!el) return;
+    if (!el.value) {
+      el.style.height = "36px";
+      el.style.overflowY = "hidden";
       setMultiline(false);
       return;
     }
-    resizeComposer(target);
-    const measured = target.scrollHeight;
+    resizeComposer(el);
+    const measured = el.scrollHeight;
     const nextHeight = Math.min(200, Math.max(36, measured));
-    target.style.height = `${nextHeight}px`;
-    target.style.overflowY = measured > 200 ? "auto" : "hidden";
-    setMultiline(nextHeight > 44 || target.value.includes("\n"));
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = measured > 200 ? "auto" : "hidden";
+    setMultiline(nextHeight > 44 || el.value.includes("\n"));
   }
 
-  function handleVoiceTranscript(transcript: string) {
-    setInterimTranscript("");
-    dictateIntoTextarea(textareaRef, transcript, {
-      fallback: text(),
-      onValue: (next) => {
-        setText(next);
-        syncHeight(textareaRef);
-      },
-    });
-  }
+  onSettled(() => () => textareaResizeObserver?.disconnect());
 
   function resetInput() {
     setText("");
     setInterimTranscript("");
     setMultiline(false);
-    if (textareaRef) {
-      textareaRef.value = "";
-      textareaRef.dispatchEvent(new Event("input", { bubbles: true }));
-      textareaRef.form?.reset();
-      textareaRef.style.height = "36px";
-      textareaRef.style.overflowY = "hidden";
-    }
+    if (!textareaRef) return;
+    textareaRef.value = "";
+    textareaRef.dispatchEvent(new Event("input", { bubbles: true }));
+    textareaRef.form?.reset();
+    textareaRef.style.height = "36px";
+    textareaRef.style.overflowY = "hidden";
   }
 
   async function submitToOrchestrator(event?: SubmitEvent) {
@@ -526,31 +350,32 @@ function HomeBrainDump(props: HomeBrainDumpProps) {
     }
   }
 
-  const hasContent = () => Boolean(text().trim());
   const isBusy = () => submitting() || props.busy || !props.projectID;
+
+  const rankTicket = (ticket: Ticket, needle: string): number => {
+    const ref = ticketReference(ticket.id).toLowerCase();
+    if (ref === needle) return 0;
+    if (ref.includes(needle)) return 1;
+    const title = ticket.title.toLowerCase();
+    if (title.startsWith(needle)) return 2;
+    return title.includes(needle) ? 3 : -1;
+  };
 
   const spotlightMatches = createMemo(() => {
     const raw = text();
-    if (raw.includes("\n")) return [];
     const query = raw.trim();
-    if (query.length < 2 || query.length > 80) return [];
+    if (raw.includes("\n") || query.length < 2 || query.length > 80) return [];
     const needle = query.toLowerCase();
-    const ranked: Array<{ ticket: Ticket; score: number }> = [];
-    for (const ticket of props.tickets) {
-      const ref = ticketReference(ticket.id).toLowerCase();
-      const title = ticket.title.toLowerCase();
-      if (ref === needle) ranked.push({ ticket, score: 0 });
-      else if (ref.includes(needle)) ranked.push({ ticket, score: 1 });
-      else if (title.startsWith(needle)) ranked.push({ ticket, score: 2 });
-      else if (title.includes(needle)) ranked.push({ ticket, score: 3 });
-    }
-    ranked.sort((a, b) => a.score - b.score);
-    return ranked.slice(0, 4).map((entry) => entry.ticket);
+    return props.tickets
+      .map((ticket) => ({ ticket, score: rankTicket(ticket, needle) }))
+      .filter((entry) => entry.score >= 0)
+      .sort((a, b) => a.score - b.score)
+      .slice(0, 4)
+      .map((e) => e.ticket);
   });
 
   return (
     <div class="home-brain-dump-shell pointer-events-auto flex w-full min-w-0 flex-col items-center gap-2">
-      {/* Upward-floating Spotlight Ticket match bar */}
       <Show when={spotlightMatches().length > 0}>
         <section
           class="home-dump-spotlight flex w-full items-center gap-2 overflow-x-auto rounded-md border border-glass-border bg-window px-2.5 py-1.5 shadow-float [backdrop-filter:var(--backdrop-window)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
@@ -577,9 +402,7 @@ function HomeBrainDump(props: HomeBrainDumpProps) {
                   <span class="home-dump-spotlight-ref flex-none font-mono font-semibold text-river-deep">
                     {ticketReference(ticket().id)}
                   </span>
-                  <span class="home-dump-spotlight-title overflow-hidden text-ellipsis whitespace-nowrap">
-                    {ticket().title}
-                  </span>
+                  <span class="home-dump-spotlight-title truncate">{ticket().title}</span>
                 </button>
               )}
             </For>
@@ -611,7 +434,14 @@ function HomeBrainDump(props: HomeBrainDumpProps) {
             scopeKey={`home-dump:${props.projectID ?? "none"}`}
           >
             <Textarea
-              ref={bindTextareaRef}
+              ref={(el) => {
+                textareaRef = el;
+                textareaResizeObserver?.disconnect();
+                if (typeof ResizeObserver !== "undefined") {
+                  textareaResizeObserver = new ResizeObserver(() => syncHeight(el));
+                  textareaResizeObserver.observe(el);
+                }
+              }}
               rows={1}
               name="brain-dump"
               class="block h-9 max-h-[200px] min-h-9 w-full resize-none overflow-hidden border-0 bg-transparent px-0 py-2 font-sans text-md leading-[1.45] font-normal text-ink shadow-none outline-none placeholder:text-ink-faint focus-visible:outline-none"
@@ -625,7 +455,7 @@ function HomeBrainDump(props: HomeBrainDumpProps) {
               value={text()}
               onValueChange={(next) => {
                 setText(next);
-                if (textareaRef) syncHeight(textareaRef);
+                syncHeight();
               }}
               onKeyDown={composerKeyDown}
             />
@@ -640,10 +470,17 @@ function HomeBrainDump(props: HomeBrainDumpProps) {
                   ? t("voice.contextHintProject", { project: props.projectName })
                   : t("voice.contextHintDefault")
               }
-              onTranscript={handleVoiceTranscript}
-              onInterim={(preview) => {
-                setInterimTranscript(preview);
+              onTranscript={(transcript) => {
+                setInterimTranscript("");
+                dictateIntoTextarea(textareaRef, transcript, {
+                  fallback: text(),
+                  onValue: (next) => {
+                    setText(next);
+                    syncHeight();
+                  },
+                });
               }}
+              onInterim={setInterimTranscript}
               onStateChange={(active) => {
                 setListening(active);
                 if (typeof requestAnimationFrame === "function")
@@ -657,7 +494,7 @@ function HomeBrainDump(props: HomeBrainDumpProps) {
               class="home-dump-send inline-grid size-[34px] min-h-[34px] min-w-[34px] flex-none cursor-pointer place-items-center rounded-full border border-[color-mix(in_srgb,var(--color-river-deep)_64%,white_36%)] bg-river-deep [background-image:var(--material-primary-sheen)] p-0 text-ink-inverse shadow-primary hover:not-disabled:[background-image:var(--material-primary-sheen-hover)] disabled:cursor-default disabled:opacity-35 [&_svg]:size-4"
               aria-label={t("desktop.sendToOrchestratorAria")}
               title={t("desktop.sendEnterTitle")}
-              disabled={isBusy() || !hasContent()}
+              disabled={isBusy() || !text().trim()}
             >
               <Icon name="send" />
             </button>
@@ -670,10 +507,7 @@ function HomeBrainDump(props: HomeBrainDumpProps) {
           changes={props.changes ?? []}
           tickets={props.tickets}
           variant="home"
-          onOpenThread={(ticketID) => {
-            if (props.onOpenThread) props.onOpenThread(ticketID);
-            else props.onOpenTicket(ticketID);
-          }}
+          onOpenThread={(ticketID) => (props.onOpenThread ?? props.onOpenTicket)(ticketID)}
         />
       </Show>
     </div>

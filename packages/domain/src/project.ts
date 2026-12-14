@@ -241,15 +241,7 @@ type ReleaseView = {
   id: string;
   version: string;
   commitSHA: string;
-  state:
-    | "pending"
-    | "dispatching"
-    | "running"
-    | "checking"
-    | "publishing"
-    | "published"
-    | "failed"
-    | "uncertain";
+  state: "pending" | "dispatching" | "running" | "checking" | "publishing" | "published" | "failed";
   notes: string;
   createdAt: string;
   publishedAt: string | null;
@@ -283,7 +275,7 @@ export type ReleaseSettingsView = {
     id: string;
     name: string;
     scope: "git" | "packages";
-    state: "pending" | "active" | "revoking" | "revoked" | "uncertain";
+    state: "pending" | "active" | "revoking" | "revoked";
     createdAt: string;
     username: string;
   }>;
@@ -434,8 +426,6 @@ export const setupFile = z.strictObject({
     },
   ),
 });
-
-export const setupFeedbackKey = "$feedback";
 
 export const setupInspectionOutput = z.strictObject({
   purpose: nonEmpty(1000),

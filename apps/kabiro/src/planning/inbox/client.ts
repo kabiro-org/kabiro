@@ -77,10 +77,9 @@ export function createInboxClient() {
       [item.id]: { eventId: item.eventId, action },
     }));
     inbox.reset();
-    let succeeded = false;
+    let failed = false;
     try {
       await markInboxItem({ data: [{ itemId: item.id, eventId: item.eventId, action }] });
-      succeeded = true;
       const base = !disposed ? untrack(inbox.data) : undefined;
       if (base) {
         inbox.mutate(
@@ -92,10 +91,11 @@ export function createInboxClient() {
         );
       }
     } catch (cause) {
+      failed = true;
       setActionError(failureMessage(cause, t("knowledge.inboxWriteFailed")));
     } finally {
       clearPending(item.id);
-      if (succeeded && !disposed && !busy()) void inbox.reload();
+      if (failed && !disposed && !busy()) void inbox.reload();
     }
   }
   onSettled(() => {

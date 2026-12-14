@@ -67,19 +67,6 @@ export const knowledgeGenerationSchema = z.object({
 
 export type KnowledgeGeneration = z.infer<typeof knowledgeGenerationSchema>;
 
-const knowledgeRevisionSchema = z.object({
-  id: z.string(),
-  ordinal: z.coerce.number(),
-  kind: z.enum(["generated", "human"]),
-  title: z.string(),
-  body: z.string(),
-  sourceCommitSha: z.string().optional(),
-  createdAt: z.string(),
-  author: optionalString,
-});
-
-export type KnowledgeRevision = z.infer<typeof knowledgeRevisionSchema>;
-
 export const knowledgeSourcesSchema = z.object({
   citations: z.array(z.object({ path: z.string(), commitSha: z.string() })),
 });
@@ -88,8 +75,6 @@ export const repositoryDocumentsSchema = z.object({
   commitSha: z.string(),
   documents: z.array(repositoryDocumentSchema),
 });
-
-export const knowledgeHistorySchema = z.object({ revisions: z.array(knowledgeRevisionSchema) });
 
 const knowledgeSearchResultSchema = z.object({
   id: z.string(),

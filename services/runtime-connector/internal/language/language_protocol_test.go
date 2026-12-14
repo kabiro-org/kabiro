@@ -133,6 +133,25 @@ func TestLanguageClientCannotChooseExecutablesRootsPluginsOrApplyChanges(t *test
 		!strings.Contains(string(body), "file:///workspace") || !strings.Contains(string(body), `"disableAutomaticTypingAcquisition":true`) {
 		t.Fatalf("unsafe initialization: %s", body)
 	}
+	// Verify RawData binary frame input avoids base64 and SetBinarySender emits 0x02 text frames.
+	rawHover, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 9, "method": "textDocument/hover", "params": map[string]any{"textDocument": map[string]any{"uri": "kabiro-workspace://workspace-a/app.ts"}}})
+	if ok, wErr := mgr.Write(protocol.Message{StreamID: "owned", MessageType: 1, RawData: rawHover}); !ok || wErr != nil {
+		t.Fatalf("RawData language Write failed: handled=%v err=%v", ok, wErr)
+	}
+	<-sess.writes
+	dep := filepath.Join(t.TempDir(), "bin.py")
+	must(t, os.WriteFile(dep, []byte("x = 42\n"), 0600))
+	sess.documents = map[string]string{"kabiro-language://workspace-a/a/python" + dep: dep}
+	var gotOp, gotFlags byte
+	var gotPayload []byte
+	mgr.SetBinarySender(func(op, flags byte, id string, payload []byte) error {
+		gotOp, gotFlags, gotPayload = op, flags, append([]byte(nil), payload...)
+		return nil
+	})
+	must(t, mgr.readDocument("owned", sess, map[string]any{"jsonrpc": "2.0", "id": 10, "params": map[string]any{"uri": "kabiro-language://workspace-a/a/python" + dep}}))
+	if gotOp != protocol.BinaryOpWebSocketMessage || gotFlags != protocol.BinaryFlagWSText || !strings.Contains(string(gotPayload), "x = 42") {
+		t.Fatalf("unexpected binary language frame: op=0x%02x flags=0x%02x payload=%q", gotOp, gotFlags, string(gotPayload))
+	}
 	for _, m := range []string{"workspace/executeCommand", "workspace/applyEdit", "workspace/didChangeConfiguration", "client/registerCapability", "unknown"} {
 		if _, err := send(map[string]any{"jsonrpc": "2.0", "id": 2, "method": m}); err == nil {
 			t.Fatalf("accepted %s", m)

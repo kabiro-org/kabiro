@@ -3,10 +3,10 @@ import {
   children,
   createMemo,
   createSignal,
+  createStore,
   createUniqueId,
   onSettled,
   Show,
-  untrack,
 } from "solid-js";
 import type {
   EnvironmentSettingsView,
@@ -14,8 +14,8 @@ import type {
   ProjectEnvironment,
 } from "#domain/project";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
-import { SettingsCardSkeleton } from "../../app/ui/settings-controls";
+import { createLiveQuery } from "../../app/realtime/reads";
+import { createSettingsDraftStore, SettingsCardSkeleton } from "../../app/ui/settings-controls";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { getEnvironment, saveEnvironment } from "../../platform/server-functions/coding";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -65,16 +65,8 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
       cause instanceof Error ? plainErrorMessage(cause.message) : t("settingsCore.envLoadError"),
   });
   const view = query.data;
-  const initialView = untrack(view);
-  const [variables, setVariables] = createSignal<EnvironmentVariable[]>(
-    initialView ? initialView.variables.map((item) => ({ ...item })) : [],
-  );
   const saveAction = createSettingsAction({ fallbackError: t("settingsCore.envSaveError") });
-  const [importState, setImportState] = createSignal<EnvImportState>({ kind: "closed" });
-  const [filters, setFilters] = createSignal<VariableFilters>(defaultVariableFilters());
-  const [editor, setEditor] = createSignal<VariableEditorState>({ kind: "idle" });
-  const [pendingSwitch, setPendingSwitch] = createSignal<ProjectEnvironment | undefined>();
-  const [menuState, setMenuState] = createSignal<ActionMenuState>({
+  const [menuState, setMenuState] = createStore<ActionMenuState>({
     open: false,
     index: undefined,
   });
@@ -87,39 +79,78 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
   let menuHandle: EnvironmentActionsMenuHandle | undefined;
   let importButton: HTMLButtonElement | undefined;
   let generation = 0;
-  let lastSyncedScope = initialView
-    ? `${untrack(() => props.projectID)}:${untrack(environment)}`
-    : "";
-  let lastSyncedView: EnvironmentSettingsView | undefined = initialView;
 
   onSettled(() => () => {
     generation += 1;
   });
 
+  const form = createSettingsDraftStore({
+    scope: queryScope,
+    source: view,
+    toDraft: (
+      next,
+    ): {
+      variables: EnvironmentVariable[];
+      importState: EnvImportState;
+      filters: VariableFilters;
+      editor: VariableEditorState;
+      pendingSwitch: ProjectEnvironment | undefined;
+    } => ({
+      variables: next ? next.variables.map((item) => ({ ...item })) : [],
+      importState: { kind: "closed" },
+      filters: defaultVariableFilters(false),
+      editor: { kind: "idle" },
+      pendingSwitch: undefined,
+    }),
+    isDirty: (draft, baseline) =>
+      saveAction.busy() ||
+      draft.editor.kind === "editing" ||
+      draft.importState.kind === "open" ||
+      draft.filters.open ||
+      draft.filters.search !== "" ||
+      draft.filters.usage !== "all" ||
+      draft.filters.state !== "all" ||
+      isEnvironmentDirty(draft.variables, baseline),
+    onScopeChange: () => {
+      ++generation;
+      saveAction.reset();
+      menuHandle?.close();
+    },
+  });
+
   const busy = () => saveAction.busy() || query.loading();
   const error = () => saveAction.error() || query.error();
-  const notice = saveAction.notice;
   const editable = () => view()?.canManage === true && view()?.storeConfigured === true && !busy();
-  const dirty = () => isEnvironmentDirty(variables(), view());
+  const dirty = () => isEnvironmentDirty(form.draft.variables, view());
   const visibleVariables = () =>
-    filterAndSortVariables(variables(), view(), filters(), sort(), editor());
-
-  const clearFilters = () => setFilters((current) => defaultVariableFilters(current.open));
+    filterAndSortVariables(
+      form.draft.variables,
+      view(),
+      form.draft.filters,
+      sort(),
+      form.draft.editor,
+    );
+  const clearFilters = () =>
+    form.patch({ filters: defaultVariableFilters(form.draft.filters.open) });
 
   function editVariable(index: number) {
-    const variable = variables()[index];
+    const variable = form.draft.variables[index];
     if (!editable() || !variable) return;
-    setEditor({
-      kind: "editing",
-      index,
-      sortAnchor: { name: variable.name, changed: isVariableChanged(variable, view()) },
+    form.patch({
+      editor: {
+        kind: "editing",
+        index,
+        sortAnchor: { name: variable.name, changed: isVariableChanged(variable, view()) },
+      },
     });
   }
 
   function quickAddVariable(name: string, value: string) {
     if (!editable()) return;
     menuHandle?.close();
-    setVariables((items) => mergeImportedVariables(items, [{ name, value }]));
+    form.update((d) => {
+      d.variables = mergeImportedVariables(d.variables, [{ name, value }]);
+    });
     saveAction.setNotice("");
   }
 
@@ -138,7 +169,9 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
     )
       return false;
     const entries = preview.result.entries;
-    setVariables((items) => mergeImportedVariables(items, entries));
+    form.update((d) => {
+      d.variables = mergeImportedVariables(d.variables, entries);
+    });
     saveAction.setNotice(t("settingsCore.envQuickPastedNotice", { count: entries.length }));
     return true;
   }
@@ -146,25 +179,25 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
   function removeVariable(index: number) {
     if (!editable()) return;
     menuHandle?.close();
-    setEditor({ kind: "idle" });
-    setVariables((items) => items.filter((_, position) => position !== index));
+    form.update((d) => {
+      d.editor = { kind: "idle" };
+      d.variables = d.variables.filter((_, position) => position !== index);
+    });
     saveAction.setNotice(t("settingsCore.envVariableRemovedNotice"));
   }
 
   function changeVariable(index: number, patch: Partial<EnvironmentVariable>) {
-    setVariables((items) =>
-      items.map((item, position) => (position === index ? { ...item, ...patch } : item)),
-    );
+    form.update((d) => {
+      const target = d.variables[index];
+      if (target) Object.assign(target, patch);
+    });
     saveAction.setNotice("");
   }
 
   function publish(value: EnvironmentSettingsView) {
     menuHandle?.close();
-    setEditor({ kind: "idle" });
-    lastSyncedScope = `${untrack(() => props.projectID)}:${untrack(environment)}`;
-    lastSyncedView = value;
     query.mutate(value);
-    setVariables(value.variables.map((item) => ({ ...item })));
+    form.sync(value);
   }
 
   async function save(event: SubmitEvent) {
@@ -177,7 +210,7 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
     const input: EnvironmentWrite = {
       commandID: crypto.randomUUID(),
       version: current.version,
-      variables: variables(),
+      variables: form.snapshot().variables,
     };
     await saveAction.run(
       async () => {
@@ -193,64 +226,25 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
             .then((latest) => {
               if (isCurrent()) query.mutate(latest);
             })
-            .catch(() => {
-              // Best-effort refresh of latest server state after a save conflict/failure.
-            });
+            .catch(() => undefined);
         },
       },
     );
   }
 
   function closeImport() {
-    setImportState({ kind: "closed" });
+    form.patch({ importState: { kind: "closed" } });
     importButton?.focus({ preventScroll: true });
   }
 
   function applyImport(entries: Array<{ name: string; value: string }>) {
-    setVariables((items) => mergeImportedVariables(items, entries));
+    form.update((d) => {
+      d.variables = mergeImportedVariables(d.variables, entries);
+    });
     closeImport();
     clearFilters();
     saveAction.setNotice(t("settingsCore.envVariablesAddedNotice"));
   }
-
-  createChangeEffect(
-    () => [props.projectID, environment()] as const,
-    () => {
-      ++generation;
-      lastSyncedScope = "";
-      lastSyncedView = undefined;
-      saveAction.reset();
-      setImportState({ kind: "closed" });
-      setFilters(defaultVariableFilters(false));
-      setEditor({ kind: "idle" });
-      setPendingSwitch(undefined);
-      menuHandle?.close();
-    },
-    { defer: true },
-  );
-
-  createChangeEffect(
-    () => [props.projectID, environment(), view()] as const,
-    ([projectID, env, next]) => {
-      const scopeKey = `${projectID}:${env}`;
-      if (!next) {
-        if (lastSyncedScope !== scopeKey) {
-          setVariables([]);
-          lastSyncedView = undefined;
-        }
-        return;
-      }
-      const hasDraftEdits =
-        lastSyncedScope === scopeKey &&
-        (untrack(saveAction.busy) ||
-          untrack(editor).kind === "editing" ||
-          isEnvironmentDirty(untrack(variables), lastSyncedView));
-      if (hasDraftEdits) return;
-      lastSyncedScope = scopeKey;
-      lastSyncedView = next;
-      setVariables(next.variables.map((item) => ({ ...item })));
-    },
-  );
 
   return (
     <section
@@ -265,15 +259,17 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
         canEditDraft={editable()}
         busy={busy()}
         importID={importID}
-        importOpen={importState().kind === "open"}
+        importOpen={form.draft.importState.kind === "open"}
         importButtonRef={(button) => {
           importButton = button;
         }}
         onOpenImport={() =>
-          setImportState({ kind: "open", text: "", shown: false, result: { kind: "idle" } })
+          form.patch({
+            importState: { kind: "open", text: "", shown: false, result: { kind: "idle" } },
+          })
         }
         onEnvironmentChange={(next) => {
-          if (next !== environment() && dirty()) setPendingSwitch(next);
+          if (next !== environment() && dirty()) form.patch({ pendingSwitch: next });
           else setEnvironment(next);
         }}
       />
@@ -321,51 +317,66 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
             </Show>
             <EnvironmentFilterToolbar
               filtersID={filtersID}
-              filters={filters()}
+              filters={form.draft.filters}
               sort={sort()}
-              onFiltersChange={setFilters}
+              onFiltersChange={(updater) =>
+                form.update((d) => {
+                  d.filters = typeof updater === "function" ? updater(d.filters) : updater;
+                })
+              }
               onSortChange={setSort}
             />
             <form class="grid gap-3" onSubmit={(event) => void save(event)}>
               <EnvironmentImportPanel
                 id={importID}
-                open={current().canManage && importState().kind === "open"}
+                open={current().canManage && form.draft.importState.kind === "open"}
                 state={
-                  importState().kind === "open"
-                    ? (importState() as Extract<EnvImportState, { kind: "open" }>)
+                  form.draft.importState.kind === "open"
+                    ? (form.draft.importState as Extract<EnvImportState, { kind: "open" }>)
                     : undefined
                 }
                 canEditDraft={editable()}
                 onTextChange={(text) =>
-                  setImportState((s) =>
-                    s.kind === "open" ? { ...s, text, result: { kind: "idle" } } : s,
-                  )
+                  form.update((d) => {
+                    if (d.importState.kind === "open") {
+                      d.importState.text = text;
+                      d.importState.result = { kind: "idle" };
+                    }
+                  })
                 }
                 onShownChange={(shown) =>
-                  setImportState((s) => (s.kind === "open" ? { ...s, shown } : s))
+                  form.update((d) => {
+                    if (d.importState.kind === "open") d.importState.shown = shown;
+                  })
                 }
-                onPreview={() => setImportState(previewEnvironmentImport)}
+                onPreview={() =>
+                  form.update((d) => {
+                    d.importState = previewEnvironmentImport(d.importState);
+                  })
+                }
                 onApply={applyImport}
                 onClose={closeImport}
               />
               <EnvironmentVariableList
                 environment={environment()}
                 current={current()}
-                totalCount={variables().length}
+                totalCount={form.draft.variables.length}
                 visibleVariables={visibleVariables()}
-                editor={editor()}
-                menuState={menuState()}
+                editor={form.draft.editor}
+                menuState={menuState}
                 canEditDraft={editable()}
                 variableAccessID={variableAccessID}
                 onQuickAdd={quickAddVariable}
                 onPasteEnv={pasteEnvInline}
                 onOpenMenu={(index, button) => {
-                  setMenuState((m) => ({ ...m, index }));
+                  setMenuState((m) => {
+                    m.index = index;
+                  });
                   menuHandle?.open(button);
                 }}
                 onOpenEdit={editVariable}
                 onChangeVariable={changeVariable}
-                onDoneEditing={() => setEditor({ kind: "idle" })}
+                onDoneEditing={() => form.patch({ editor: { kind: "idle" } })}
                 onClearFilters={clearFilters}
               />
               <Show when={current().canManage && dirty()}>
@@ -389,40 +400,48 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
           {error()}
         </p>
       </Show>
-      <Show when={notice()}>
-        <p role="status">{notice()}</p>
+      <Show when={saveAction.notice()}>
+        <p role="status">{saveAction.notice()}</p>
       </Show>
       <EnvironmentActionsMenu
-        open={menuState().open}
+        open={menuState.open}
         canEditDraft={editable()}
         ref={(handle) => {
           menuHandle = handle;
         }}
-        onToggle={(open) => setMenuState((m) => ({ ...m, open }))}
+        onToggle={(open) =>
+          setMenuState((m) => {
+            m.open = open;
+          })
+        }
         onEdit={() => {
-          const index = menuState().index;
+          const index = menuState.index;
           if (index !== undefined) editVariable(index);
         }}
         onRemove={() => {
-          const index = menuState().index;
+          const index = menuState.index;
           if (index !== undefined) removeVariable(index);
         }}
       />
       <SettingsDialog
-        open={Boolean(pendingSwitch())}
+        open={Boolean(form.draft.pendingSwitch)}
         title={t("settingsCore.envConfirmSwitchTitle")}
-        onClose={() => setPendingSwitch(undefined)}
+        onClose={() => form.patch({ pendingSwitch: undefined })}
         footer={
           <>
-            <button type="button" class="quiet-button" onClick={() => setPendingSwitch(undefined)}>
+            <button
+              type="button"
+              class="quiet-button"
+              onClick={() => form.patch({ pendingSwitch: undefined })}
+            >
               {t("common.cancel")}
             </button>
             <button
               type="button"
               class="danger-button"
               onClick={() => {
-                const next = pendingSwitch();
-                setPendingSwitch(undefined);
+                const next = form.draft.pendingSwitch;
+                form.patch({ pendingSwitch: undefined });
                 if (next) setEnvironment(next);
               }}
             >

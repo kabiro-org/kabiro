@@ -16,9 +16,13 @@ import type { RuntimeAttemptView } from "./types";
 type Database = ReturnType<typeof createDatabase>;
 type ForgeClient = ReturnType<typeof createForgejoClient>;
 type ForgeBinding = { apiURL: string; publicURL: string | undefined; owner: string };
+export type ProcessActionOptions = {
+  waitForReady?: boolean;
+  signal?: AbortSignal;
+};
 
 export function createProjectRepositoryReader(forge: ForgeClient, forgeOwner: string) {
-  async function readWorkspaceFile(
+  async function readFile(
     repositoryURL: string,
     revision: string,
     path: string,
@@ -26,25 +30,17 @@ export function createProjectRepositoryReader(forge: ForgeClient, forgeOwner: st
     try {
       if (repositoryURL.startsWith("file://")) {
         if (!/^[0-9a-f]{40,64}$/.test(revision)) throw new Error("Project revision is invalid");
-        const tree = Bun.spawn(
-          [
-            "git",
-            "-C",
-            decodeURIComponent(new URL(repositoryURL).pathname),
-            "ls-tree",
-            "-z",
-            revision,
-            "--",
-            path,
-          ],
-          { stdout: "pipe", stderr: "pipe" },
-        );
-        const [entries, error, exitCode] = await Promise.all([
+        const repoPath = decodeURIComponent(new URL(repositoryURL).pathname);
+        const tree = Bun.spawn(["git", "-C", repoPath, "ls-tree", "-z", revision, "--", path], {
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const [entries, stderr, code] = await Promise.all([
           new Response(tree.stdout).text(),
           new Response(tree.stderr).text(),
           tree.exited,
         ]);
-        if (exitCode !== 0) throw new Error(error.trim() || "Project revision is unavailable");
+        if (code !== 0) throw new Error(stderr.trim() || "Project revision is unavailable");
         return entries ? await readRepositoryFileAtRevision(repositoryURL, revision, path) : null;
       }
       const repository = forgeRepositoryFromURL(
@@ -61,7 +57,7 @@ export function createProjectRepositoryReader(forge: ForgeClient, forgeOwner: st
   }
 
   const readWorkspaceContract = async (repositoryURL: string, revision: string) => {
-    const content = await readWorkspaceFile(repositoryURL, revision, ".kabiro/system.json");
+    const content = await readFile(repositoryURL, revision, ".kabiro/system.json");
     return content === null ? null : parseSystemContract(content);
   };
 
@@ -73,7 +69,7 @@ export function createProjectRepositoryReader(forge: ForgeClient, forgeOwner: st
     ) {
       const [systemContract, content] = await Promise.all([
         readWorkspaceContract(repositoryURL, revision),
-        readWorkspaceFile(repositoryURL, revision, actorTemplatePath),
+        readFile(repositoryURL, revision, actorTemplatePath),
       ]);
       return {
         systemContract,
@@ -104,8 +100,7 @@ export async function resolveVerificationJobHandle(
 ) {
   const [row] = await database.client<
     { handle: string | null; runID: string | null; commit: string; repository: string }[]
-  >`
-    SELECT v.meta->>'runnerJobHandle' AS handle, v.action_run_id::text AS "runID", v.commit_sha AS commit, p.repository_url AS repository
+  >`SELECT v.meta->>'runnerJobHandle' AS handle, v.action_run_id::text AS "runID", v.commit_sha AS commit, p.repository_url AS repository
     FROM kabiro.verification v JOIN kabiro.change c ON c.id=v.change_id JOIN kabiro.project p ON p.id=c.project_id
     WHERE v.id=${verificationID}`;
   if (!row) return undefined;
@@ -130,9 +125,9 @@ const OBSERVED_PHASE_KIND: Record<string, "ready" | "failed" | "reconnecting"> =
   disconnected: "reconnecting",
   reconnecting: "reconnecting",
 };
-const RECONNECT_WAITING_MESSAGE = "Waiting for runtime connectors";
+const RECONNECT_MSG = "Waiting for runtime connectors";
 
-function resolveObservedAttemptPatch(
+function buildObservedPatch(
   hub: RuntimeHub,
   attemptID: string,
   phase: string,
@@ -154,10 +149,10 @@ function resolveObservedAttemptPatch(
   const failure = ready
     ? null
     : reconnecting && phase === "disconnected" && observedState === "ACTOR_STATE_RUNNING"
-      ? RECONNECT_WAITING_MESSAGE
+      ? RECONNECT_MSG
       : (error ??
         (reconnecting
-          ? RECONNECT_WAITING_MESSAGE
+          ? RECONNECT_MSG
           : `Native observation: ${observedState}; Connector ${phase}`));
   return {
     ready,
@@ -196,7 +191,6 @@ export function createStatusObserver(
       .catch(reportFailure("App readiness timestamp is unavailable"));
   });
 
-  // Disconnect follow-up timing is owned by RuntimeChannelState (hub-channels.ts).
   return async function status(attemptID: string, phase: string, error?: string) {
     const native = await execution(attemptID);
     if (phase === "source-ready") return native.recover();
@@ -204,7 +198,7 @@ export function createStatusObserver(
     if (!kind || (kind === "reconnecting" && hub.ready(attemptID))) return;
     const observed = await native.get();
     if (kind === "reconnecting" && hub.ready(attemptID)) return;
-    const { ready, values } = resolveObservedAttemptPatch(
+    const { ready, values } = buildObservedPatch(
       hub,
       attemptID,
       phase,
@@ -212,14 +206,14 @@ export function createStatusObserver(
       observed.state,
       error,
     );
-    const changed = await database.db
+    const [changed] = await database.db
       .update(runtimeAttempt)
       .set(values)
       .where(
         and(eq(runtimeAttempt.id, attemptID), inArray(runtimeAttempt.state, ["starting", "ready"])),
       )
       .returning({ id: runtimeAttempt.id });
-    if (changed.length !== 1) return;
+    if (!changed) return;
     await notifyRuntimeAttemptById(database.db, attemptID);
     if (ready) {
       const activated = await database.db
@@ -249,14 +243,13 @@ export async function getRuntimeAttempt<Native extends { state: string }>(
   attemptID: string,
 ) {
   const [attempt] = await database.client<Omit<RuntimeAttemptView, "native">[]>`
-    ${INVENTORY_SELECT(database.client)} WHERE a.id=${attemptID} AND a.state<>'provisioning'`;
+    ${INVENTORY_SELECT(database.client)} WHERE a.id=${attemptID}`;
   if (!attempt) return null;
   const observation = await observeNative(attempt.id);
   if (observation.state !== "ACTOR_STATE_CRASHED") return { ...attempt, native: observation };
   const [recorded] = await database.client<
     { state: RuntimeAttemptView["state"]; failure: string | null; updatedAt: string }[]
-  >`
-    SELECT state, failure, updated_at AS "updatedAt" FROM kabiro.runtime_attempt WHERE id=${attempt.id}`;
+  >`SELECT state, failure, updated_at AS "updatedAt" FROM kabiro.runtime_attempt WHERE id=${attempt.id}`;
   if (!recorded) throw new Error("Recorded runtime outcome is unavailable");
   return { ...attempt, ...recorded, native: observation };
 }
@@ -269,7 +262,7 @@ export async function listRuntimeAttempts(
   const sql = database.client;
   const attempts = await sql<Omit<RuntimeAttemptView, "native">[]>`
     ${INVENTORY_SELECT(sql)}
-    WHERE a.state<>'provisioning'
+    WHERE TRUE
       ${projectID === undefined ? sql`` : sql`AND a.project_id=${projectID}`}
       AND (w.kind IS DISTINCT FROM 'personal' OR w.owner_user_id=${userID})
       AND (EXISTS(SELECT 1 FROM kabiro.account_access aa WHERE aa.user_id=${userID} AND aa.administrator_since IS NOT NULL)
@@ -279,7 +272,7 @@ export async function listRuntimeAttempts(
           ? sql``
           : sql`AND (a.state NOT IN ('stopped','failed') OR (p.staging_preview->>'runtimeAttemptId')::uuid=a.id
               OR a.id IN (SELECT DISTINCT ON (COALESCE(h.workspace_id::text, h.isolated_kind::text || ':' || COALESCE(h.change_id::text, h.project_id::text))) h.id
-                FROM kabiro.runtime_attempt h WHERE h.project_id=${projectID} AND h.state<>'provisioning'
+                FROM kabiro.runtime_attempt h WHERE h.project_id=${projectID}
                 ORDER BY COALESCE(h.workspace_id::text, h.isolated_kind::text || ':' || COALESCE(h.change_id::text, h.project_id::text)), h.generation DESC, h.created_at DESC))`
       }
     ORDER BY a.created_at DESC`;
@@ -287,9 +280,8 @@ export async function listRuntimeAttempts(
 }
 
 export async function readProcessOutput(database: Database, hub: RuntimeHub, attemptID: string) {
-  const [attempt] = await database.client<
-    { state: string }[]
-  >`SELECT state FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
+  const [attempt] = await database.client<{ state: string }[]>`
+    SELECT state FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
   if (!attempt) throw new CommandError("not-found", "Runtime Attempt not found");
   if (!["starting", "ready"].includes(attempt.state))
     return { processes: [{ name: "app", state: attempt.state, output: "" }] };
@@ -300,12 +292,6 @@ export async function readProcessOutput(database: Database, hub: RuntimeHub, att
       : [{ name: "app", state: attempt.state === "ready" ? "running" : "starting", output: "" }],
   };
 }
-
-type ProcessActionOptions = {
-  beforeSend?: (send: () => void) => Promise<void>;
-  waitForReady?: boolean;
-  signal?: AbortSignal;
-};
 
 async function requireReadyWorkspaceAttempt(database: Database, attemptID: string) {
   const [attempt] = await database.client<
@@ -346,7 +332,6 @@ async function waitForDeclaredAppReadiness(
         process,
         new Request(`http://kabiro-runtime.internal${healthPath}`, { signal }),
         healthPath,
-        options?.beforeSend,
       );
       await response.body?.cancel();
       if (response.status >= 200 && response.status < 400) return;
@@ -379,20 +364,11 @@ export async function runProcessAction(
     healthPath = matched.healthPath;
   }
   options?.signal?.throwIfAborted();
-  await hub.childRequest(
-    attemptID,
-    { operationId: crypto.randomUUID(), action: `process-${action}`, process },
-    options
-      ? async (send) => {
-          const forward = () => {
-            options.signal?.throwIfAborted();
-            send();
-          };
-          if (options.beforeSend) await options.beforeSend(forward);
-          else forward();
-        }
-      : undefined,
-  );
+  await hub.childRequest(attemptID, {
+    operationId: crypto.randomUUID(),
+    action: `process-${action}`,
+    process,
+  });
   if (healthPath) await waitForDeclaredAppReadiness(hub, attemptID, process, healthPath, options);
   return readProcessOutput(database, hub, attemptID);
 }

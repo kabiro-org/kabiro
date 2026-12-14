@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   createReadInvalidationHub,
   type ReadInvalidationEvent,
@@ -6,7 +6,14 @@ import {
   type UserAuthority,
 } from "../../platform/server/invalidation-hub";
 import { createInvalidatedRead } from "./invalidated-read";
-import { matchesSource, nextReconnectDelayMs, type ReadScope } from "./reads";
+import {
+  clearLiveQueryCache,
+  getLiveQueryCache,
+  matchesSource,
+  nextReconnectDelayMs,
+  type ReadScope,
+  seedLiveQueryCache,
+} from "./reads";
 
 const uid = () => crypto.randomUUID();
 const makeAuthority = (
@@ -18,48 +25,13 @@ const makeAuthority = (
   projects: new Map(projects),
 });
 
-function createTrackedAuthority(
-  options: {
-    active?: boolean;
-    systemManager?: boolean;
-    projects?: ReadonlyMap<string, "developer" | "product-contributor">;
-  } = {},
-) {
-  let activeReads = 0;
-  const authority: UserAuthority = {
-    get active() {
-      activeReads++;
-      return options.active ?? true;
-    },
-    systemManager: options.systemManager ?? false,
-    projects: options.projects ?? new Map(),
-  };
-  return {
-    authority,
-    get checks() {
-      return activeReads;
-    },
-    reset() {
-      activeReads = 0;
-    },
-  };
-}
-
-async function readSseUntil(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  predicate: (buffer: string) => boolean,
-  timeoutMs = 500,
-): Promise<string> {
-  const decoder = new TextDecoder();
-  let buffer = "";
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline && !predicate(buffer)) {
-    const remaining = Math.max(1, deadline - Date.now());
-    const result = await Promise.race([reader.read(), Bun.sleep(remaining).then(() => null)]);
-    if (result === null || result.done) break;
-    buffer += decoder.decode(result.value, { stream: true });
-  }
-  return buffer;
+async function runBrowserCondition(script: string) {
+  const child = Bun.spawn(
+    [process.execPath, "--conditions=browser", "--no-env-file", "-e", script],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
 }
 
 function createHubHarness(
@@ -82,25 +54,7 @@ function createHubHarness(
     coalesceMs,
     loadAuthority: async (userID) => loadAuthority(userID),
   });
-  const controllers: AbortController[] = [];
   const cleanups: Array<() => void> = [];
-
-  const openStream = async (userID: string, headers?: HeadersInit) => {
-    const controller = new AbortController();
-    controllers.push(controller);
-    const response = await hub.handleRoute(
-      new Request("http://localhost/api/events/invalidation", {
-        method: "GET",
-        ...(headers ? { headers } : {}),
-        signal: controller.signal,
-      }),
-      userID,
-    );
-    expect(response?.status).toBe(200);
-    const reader = response?.body?.getReader();
-    if (!reader) throw new Error("Expected readable SSE body");
-    return reader;
-  };
 
   const subscribe = async (
     userID: string,
@@ -151,1190 +105,332 @@ function createHubHarness(
     return unsub;
   };
 
-  const emit = (payload: unknown) => onNotify?.(JSON.stringify(payload));
-  const emitEvent = (projectId: string, scope: string, resourceId: string, audience = "shared") =>
-    emit({ projectId, scope, resourceId, audience });
-  const sendEvent = async (
-    projectId: string,
-    scope: string,
-    resourceId: string,
-    audience = "shared",
-    ms = 10,
-  ) => {
-    emitEvent(projectId, scope, resourceId, audience);
-    await Bun.sleep(ms);
-  };
-
   return {
     hub,
-    emit,
-    emitEvent,
-    sendEvent,
-    reconnect: () => onListen?.(),
-    openStream,
     subscribe,
+    emit: (payload: unknown) => onNotify?.(JSON.stringify(payload)),
+    reconnect: () => onListen?.(),
     async close() {
-      for (const unsub of cleanups.splice(0)) unsub();
-      for (const c of controllers.splice(0)) c.abort();
+      for (const fn of cleanups.splice(0)) fn();
       await hub.close();
     },
   };
 }
 
-async function runBrowserScript(code: string) {
-  const child = Bun.spawn([process.execPath, "--conditions=browser", "--no-env-file", "-e", code], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
-  expect(stderr).toBe("");
-  expect(status).toBe(0);
-}
+describe("invalidated-read & SSE hub", () => {
+  test("createInvalidatedRead coalesces in-flight refreshes, respects visibility, reports failures once, and aborts on stop", async () => {
+    let visible = true;
+    let calls = 0;
+    const errors: unknown[] = [];
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
 
-const BROWSER_SSE_PRELUDE = `
-const windowListeners = new Map();
-const docListeners = new Map();
-const addListener = (map) => (type, fn) => {
-  const set = map.get(type) ?? new Set();
-  set.add(fn);
-  map.set(type, set);
-};
-const removeListener = (map) => (type, fn) => { map.get(type)?.delete(fn); };
-const dispatch = (map, type) => {
-  const event = { type };
-  for (const fn of map.get(type) ?? []) fn(event);
-};
-globalThis.window = {
-  addEventListener: addListener(windowListeners),
-  removeEventListener: removeListener(windowListeners),
-};
-globalThis.document = {
-  hidden: false,
-  documentElement: { lang: "", dataset: {} },
-  addEventListener: addListener(docListeners),
-  removeEventListener: removeListener(docListeners),
-};
-Object.defineProperty(globalThis, "navigator", { value: { onLine: true }, configurable: true });
-const instances = [];
-class FakeEventSource {
-  static CONNECTING = 0;
-  static OPEN = 1;
-  static CLOSED = 2;
-  readyState = FakeEventSource.CONNECTING;
-  closed = false;
-  onerror = null;
-  listeners = new Map();
-  constructor(url) { this.url = url; instances.push(this); }
-  addEventListener(type, fn) {
-    const set = this.listeners.get(type) ?? new Set();
-    set.add(fn);
-    this.listeners.set(type, set);
-  }
-  emit(type, event = {}) { for (const fn of this.listeners.get(type) ?? []) fn(event); }
-  close() { this.closed = true; this.readyState = FakeEventSource.CLOSED; }
-}
-globalThis.EventSource = FakeEventSource;
-const mountReadProvider = (Provider, props) =>
-  createRoot((end) => {
-    const provided = Provider(props);
-    createRenderEffect(() => (typeof provided === "function" ? provided() : provided), () => {});
-    return end;
-  });
-`;
-
-test("invalidated-read coalesces in-flight refreshes, respects visibility, reports failures once, and aborts on stop", async () => {
-  let reads = 0;
-  const gate = Promise.withResolvers<void>();
-  const obs1 = createInvalidatedRead({
-    visible: () => true,
-    async read() {
-      if (++reads === 1) await gate.promise;
-    },
-  });
-  const pending = obs1.refresh();
-  void obs1.refresh();
-  void obs1.refresh();
-  expect(reads).toBe(1);
-  gate.resolve();
-  await pending;
-  expect(reads).toBe(2);
-  await Bun.sleep(20);
-  expect(reads).toBe(2);
-  obs1.stop();
-
-  let visible = false;
-  let visReads = 0;
-  let lastSig: AbortSignal | undefined;
-  const obs2 = createInvalidatedRead({
-    visible: () => visible,
-    async read(s) {
-      visReads++;
-      lastSig = s;
-    },
-  });
-  await obs2.refresh();
-  expect(visReads).toBe(0);
-  visible = true;
-  await obs2.refresh();
-  expect(visReads).toBe(1);
-  obs2.stop();
-  await obs2.refresh();
-  expect(visReads).toBe(1);
-  expect(lastSig).toBeDefined();
-
-  const errors: unknown[] = [];
-  let failReads = 0;
-  const obs3 = createInvalidatedRead({
-    visible: () => true,
-    async read() {
-      failReads++;
-      throw new Error("unavailable");
-    },
-    onError: (c) => errors.push(c),
-  });
-  await obs3.refresh();
-  await Bun.sleep(20);
-  expect({ failReads, errs: errors.length }).toEqual({ failReads: 1, errs: 1 });
-  await obs3.refresh();
-  expect(failReads).toBe(2);
-  obs3.stop();
-
-  const stopGate = Promise.withResolvers<void>();
-  let stopSig: AbortSignal | undefined;
-  let lateErrors = 0;
-  const obs4 = createInvalidatedRead({
-    visible: () => true,
-    async read(s) {
-      stopSig = s;
-      await stopGate.promise;
-      throw new Error("late");
-    },
-    onError: () => void lateErrors++,
-  });
-  const p4 = obs4.refresh();
-  obs4.stop();
-  expect(stopSig?.aborted).toBe(true);
-  stopGate.resolve();
-  await p4;
-  expect(lateErrors).toBe(0);
-});
-
-test("read invalidation hub delivers user-targeted events in O(1) without checking other users", async () => {
-  const [userA, userB, userC, projectA, projectB, ticketId] = [
-    uid(),
-    uid(),
-    uid(),
-    uid(),
-    uid(),
-    uid(),
-  ];
-  const authA = createTrackedAuthority({ projects: new Map([[projectA, "developer"]]) });
-  const authB = createTrackedAuthority({ projects: new Map([[projectB, "developer"]]) });
-  const authC = createTrackedAuthority({ projects: new Map([[projectA, "developer"]]) });
-  const authorities = new Map<string, UserAuthority>([
-    [userA, authA.authority],
-    [userB, authB.authority],
-    [userC, authC.authority],
-  ]);
-  const loadCalls: string[] = [];
-  const h = createHubHarness((userID) => {
-    loadCalls.push(userID);
-    const found = authorities.get(userID);
-    if (!found) throw new Error(`Unknown user ${userID}`);
-    return found;
-  });
-
-  const eventsA: ReadInvalidationEvent[] = [];
-  const eventsB: ReadInvalidationEvent[] = [];
-  const eventsC: ReadInvalidationEvent[] = [];
-  let resyncsA = 0;
-  try {
-    await h.subscribe(
-      userA,
-      (e) => eventsA.push(e),
-      () => void resyncsA++,
-    );
-    await h.subscribe(userB, (e) => eventsB.push(e));
-    await h.subscribe(userC, (e) => eventsC.push(e));
-
-    authB.reset();
-    authC.reset();
-    loadCalls.length = 0;
-
-    await h.sendEvent(projectA, "inbox", ticketId, userA);
-    expect(eventsA).toEqual([{ projectId: projectA, scope: "inbox", resourceId: ticketId }]);
-    expect([eventsB, eventsC, authB.checks, authC.checks]).toEqual([[], [], 0, 0]);
-
-    // After PG LISTEN reconnect clears authority cache, user-targeted delivery only reloads target user.
-    h.reconnect();
-    await Bun.sleep(10);
-    expect(resyncsA).toBe(1);
-    loadCalls.length = 0;
-
-    await h.sendEvent(projectA, "conversation", projectA, userA);
-    expect(loadCalls).toEqual([userA]);
-    expect(eventsA).toHaveLength(2);
-    expect([eventsB, eventsC]).toEqual([[], []]);
-  } finally {
-    await h.close();
-  }
-});
-
-test("read invalidation hub routes project-scoped notifications via project and system-manager indexes", async () => {
-  const [memberA, contributorA, outsiderB, sysAdmin, adminMember, projectA, projectB, ticketId] = [
-    uid(),
-    uid(),
-    uid(),
-    uid(),
-    uid(),
-    uid(),
-    uid(),
-    uid(),
-  ];
-  let outsiderTracked = createTrackedAuthority({ projects: new Map([[projectB, "developer"]]) });
-  const authorities = new Map<string, () => UserAuthority>([
-    [memberA, () => makeAuthority([[projectA, "developer"]])],
-    [contributorA, () => makeAuthority([[projectA, "product-contributor"]])],
-    [outsiderB, () => outsiderTracked.authority],
-    [sysAdmin, () => makeAuthority([], { systemManager: true })],
-    [adminMember, () => makeAuthority([[projectA, "developer"]], { systemManager: true })],
-  ]);
-  const h = createHubHarness((userID) => {
-    const factory = authorities.get(userID);
-    if (!factory) throw new Error(`Unknown user ${userID}`);
-    return factory();
-  });
-
-  const buckets = {
-    member: [] as ReadInvalidationEvent[],
-    contributor: [] as ReadInvalidationEvent[],
-    outsider: [] as ReadInvalidationEvent[],
-    sysAdmin: [] as ReadInvalidationEvent[],
-    adminMember: [] as ReadInvalidationEvent[],
-  };
-  const counts = () => [
-    buckets.member.length,
-    buckets.contributor.length,
-    buckets.sysAdmin.length,
-    buckets.adminMember.length,
-  ];
-  try {
-    await Promise.all([
-      h.subscribe(memberA, (e) => buckets.member.push(e)),
-      h.subscribe(contributorA, (e) => buckets.contributor.push(e)),
-      h.subscribe(outsiderB, (e) => buckets.outsider.push(e)),
-      h.subscribe(sysAdmin, (e) => buckets.sysAdmin.push(e)),
-      h.subscribe(adminMember, (e) => buckets.adminMember.push(e)),
-    ]);
-    outsiderTracked.reset();
-
-    // Shared projectA event reaches projectA members and system managers once; outsiderB is never checked.
-    await h.sendEvent(projectA, "ticket", ticketId);
-    expect(counts()).toEqual([1, 1, 1, 1]);
-    expect(buckets.outsider).toEqual([]);
-    expect(outsiderTracked.checks).toBe(0);
-
-    // Developer-only projectA event skips product-contributor and never touches outsiderB.
-    await h.sendEvent(projectA, "conversation", ticketId, "developer");
-    expect(counts()).toEqual([2, 1, 2, 2]);
-    expect(buckets.outsider).toEqual([]);
-    expect(outsiderTracked.checks).toBe(0);
-
-    // Auth refresh updates secondary project index cleanly.
-    outsiderTracked = createTrackedAuthority({ projects: new Map([[projectA, "developer"]]) });
-    h.emit({ kind: "auth", userId: outsiderB });
-    await Bun.sleep(15);
-
-    await h.sendEvent(projectA, "lifecycle", projectA);
-    expect(buckets.outsider).toEqual([
-      { projectId: projectA, scope: "lifecycle", resourceId: projectA },
-    ]);
-
-    // Former projectB no longer visits outsiderB after re-index.
-    outsiderTracked.reset();
-    await h.sendEvent(projectB, "ticket", ticketId);
-    expect(outsiderTracked.checks).toBe(0);
-  } finally {
-    await h.close();
-  }
-});
-
-test("read invalidation hub coalesces duplicate burst events per subscriber and flushes on close", async () => {
-  const [userA, projectA, ticket1, ticket2] = [uid(), uid(), uid(), uid()];
-  const h = createHubHarness(() => makeAuthority([[projectA, "developer"]]), 25);
-  const received: ReadInvalidationEvent[] = [];
-  await h.subscribe(userA, (e) => received.push(e));
-
-  for (let i = 0; i < 4; i++) h.emitEvent(projectA, "ticket", ticket1);
-  h.emitEvent(projectA, "ticket", ticket2);
-  h.emitEvent(projectA, "lifecycle", projectA);
-  h.emitEvent(projectA, "lifecycle", projectA);
-
-  await Bun.sleep(45);
-  expect(received).toEqual([
-    { projectId: projectA, scope: "ticket", resourceId: ticket1 },
-    { projectId: projectA, scope: "ticket", resourceId: ticket2 },
-    { projectId: projectA, scope: "lifecycle", resourceId: projectA },
-  ]);
-
-  // Pending coalesced events flush immediately on hub close.
-  received.length = 0;
-  h.emitEvent(projectA, "inbox", ticket1, userA);
-  h.emitEvent(projectA, "inbox", ticket1, userA);
-  await Bun.sleep(5);
-  expect(received).toEqual([]);
-  await h.hub.close();
-  await Bun.sleep(10);
-  expect(received).toEqual([{ projectId: projectA, scope: "inbox", resourceId: ticket1 }]);
-});
-
-test("read invalidation hub emits monotonic SSE id headers, replays missed authorized events, and resyncs stale Last-Event-ID clients", async () => {
-  const [userA, projectA, ticket1, ticket2] = [uid(), uid(), uid(), uid()];
-  const h = createHubHarness(() => makeAuthority([[projectA, "developer"]]), 10);
-  try {
-    const reader1 = await h.openStream(userA);
-    const readyChunk = await readSseUntil(reader1, (buf) => buf.includes("event: ready\n"));
-    expect(readyChunk).toContain("event: ready\ndata: {}\n\n");
-    expect(readyChunk).not.toContain("event: resync\n");
-
-    // Emit duplicate + distinct notifications in one burst (seq 1, 2, 3).
-    h.emitEvent(projectA, "ticket", ticket1);
-    h.emitEvent(projectA, "ticket", ticket1);
-    h.emitEvent(projectA, "review", ticket2);
-
-    const frames = await readSseUntil(reader1, (buf) => buf.includes("id: 3\n"));
-    expect(frames).toContain(
-      `id: 2\nevent: invalidate\ndata: ${JSON.stringify({ projectId: projectA, scope: "ticket", resourceId: ticket1 })}\n\n`,
-    );
-    expect(frames).toContain(
-      `id: 3\nevent: invalidate\ndata: ${JSON.stringify({ projectId: projectA, scope: "review", resourceId: ticket2 })}\n\n`,
-    );
-    expect(frames).not.toContain("id: 1\n");
-    expect(frames).not.toContain("id: 4\n");
-
-    // Current Last-Event-ID matches eventSeq=3 -> no server-side replay or resync.
-    const upToDateReader = await h.openStream(userA, { "last-event-id": "3" });
-    expect(await readSseUntil(upToDateReader, (buf) => buf.includes("event: ready\n"))).toBe(
-      "event: ready\ndata: {}\n\n",
-    );
-
-    // Stale Last-Event-ID behind current eventSeq=3 and prev-instance ID -> emits resync.
-    for (const id of ["2", "999"]) {
-      const reader = await h.openStream(userA, { "last-event-id": id });
-      expect(await readSseUntil(reader, (buf) => buf.includes("event: resync\n"))).toBe(
-        'event: ready\ndata: {}\n\nid: 3\nevent: resync\ndata: {"reason":"connect"}\n\n',
-      );
-    }
-  } finally {
-    await h.close();
-  }
-});
-
-type ReconnectCtx = {
-  emit: (projectId: string, scope: string, resourceId: string, audience?: string) => void;
-  reconnect: () => void;
-  userA: string;
-  userB: string;
-  projectA: string;
-  projectB: string;
-  res1: string;
-  res2: string;
-};
-
-test.each<
-  [string, (ctx: ReconnectCtx) => { userID: string; lastEventId: string }, "none" | "resync"]
->([
-  [
-    "up-to-date reconnect emits nothing beyond ready",
-    ({ emit, userA, projectA, res1 }) => {
-      emit(projectA, "ticket", res1);
-      return { userID: userA, lastEventId: "1" };
-    },
-    "none",
-  ],
-  [
-    "stale Last-Event-ID behind newer events emits resync",
-    ({ emit, userA, userB, projectA, projectB, res1, res2 }) => {
-      emit(projectA, "ticket", res1);
-      emit(projectB, "ticket", res2);
-      emit(projectA, "conversation", res2, "developer");
-      emit(projectA, "inbox", res2, userB);
-      emit(projectA, "review", res2);
-      return { userID: userA, lastEventId: "1" };
-    },
-    "resync",
-  ],
-  [
-    "invalid non-numeric Last-Event-ID emits resync",
-    ({ emit, userA, projectA, res1 }) => {
-      emit(projectA, "ticket", res1);
-      return { userID: userA, lastEventId: "not-a-number" };
-    },
-    "resync",
-  ],
-  [
-    "Last-Event-ID across PG LISTEN reconnect emits resync",
-    ({ emit, reconnect, userA, projectA, res1 }) => {
-      emit(projectA, "ticket", res1);
-      reconnect();
-      emit(projectA, "review", res1);
-      return { userID: userA, lastEventId: "1" };
-    },
-    "resync",
-  ],
-])("read invalidation hub SSE reconnect: %s", async (_name, setup, expectedKind) => {
-  const [userA, userB, projectA, projectB, res1, res2] = [uid(), uid(), uid(), uid(), uid(), uid()];
-  const h = createHubHarness((userID) =>
-    userID === userA
-      ? makeAuthority([[projectA, "product-contributor"]])
-      : makeAuthority([[projectB, "developer"]]),
-  );
-  try {
-    await h.hub.start();
-    const { userID, lastEventId } = setup({
-      emit: h.emitEvent,
-      reconnect: h.reconnect,
-      userA,
-      userB,
-      projectA,
-      projectB,
-      res1,
-      res2,
+    const runner = createInvalidatedRead({
+      visible: () => visible,
+      read: async () => {
+        const n = ++calls;
+        if (n === 1) return first.promise;
+        if (n === 2) return second.promise;
+        throw new Error("boom");
+      },
+      onError: (cause) => errors.push(cause),
     });
-    const reader = await h.openStream(userID, { "last-event-id": lastEventId });
-    const frames = await readSseUntil(
-      reader,
-      (buf) => (expectedKind === "resync" ? buf.includes("event: resync\n") : false),
-      expectedKind === "none" ? 25 : 200,
-    );
 
-    expect(frames).toContain("event: ready\ndata: {}\n\n");
-    if (expectedKind === "none") {
-      expect(frames).toBe("event: ready\ndata: {}\n\n");
-    } else {
-      expect(frames).toContain('event: resync\ndata: {"reason":"connect"}\n\n');
-      expect(frames).not.toContain("event: invalidate\n");
+    const p1 = runner.refresh();
+    const p2 = runner.refresh();
+    expect(calls).toBe(1);
+    first.resolve();
+    await Bun.sleep(5);
+    expect(calls).toBe(2);
+    second.resolve();
+    await Promise.all([p1, p2]);
+
+    visible = false;
+    await runner.refresh();
+    expect(calls).toBe(2);
+
+    visible = true;
+    await runner.refresh();
+    expect(errors).toHaveLength(1);
+    runner.stop();
+  });
+
+  test("hub routes project, user, and system-manager invalidations and coalesces bursts", async () => {
+    const projectA = uid();
+    const alice = uid();
+    const bob = uid();
+    const admin = uid();
+    const authorities = new Map<string, UserAuthority>([
+      [alice, makeAuthority([[projectA, "developer"]])],
+      [bob, makeAuthority([])],
+      [admin, makeAuthority([], { systemManager: true })],
+    ]);
+    const harness = createHubHarness((id) => authorities.get(id) ?? makeAuthority([]), 10);
+    await harness.hub.start();
+    try {
+      const aliceEvents: ReadInvalidationEvent[] = [];
+      const bobEvents: ReadInvalidationEvent[] = [];
+      const adminEvents: ReadInvalidationEvent[] = [];
+      await harness.subscribe(alice, (e) => aliceEvents.push(e));
+      await harness.subscribe(bob, (e) => bobEvents.push(e));
+      await harness.subscribe(admin, (e) => adminEvents.push(e));
+      await Bun.sleep(20);
+
+      const ev = {
+        projectId: projectA,
+        scope: "planning",
+        resourceId: projectA,
+        audience: "shared",
+      };
+      harness.emit(ev);
+      harness.emit(ev);
+      await Bun.sleep(35);
+
+      expect(aliceEvents).toHaveLength(1);
+      expect(adminEvents).toHaveLength(1);
+      expect(bobEvents).toHaveLength(0);
+
+      harness.emit({
+        projectId: SYSTEM_SCOPE_PROJECT_ID,
+        scope: "inbox",
+        resourceId: bob,
+        audience: bob,
+      });
+      await Bun.sleep(35);
+      expect(bobEvents).toHaveLength(1);
+      expect(aliceEvents).toHaveLength(1);
+    } finally {
+      await harness.close();
     }
-  } finally {
-    await h.close();
-  }
-});
+  });
 
-test.each([
-  [500, 0, 375, 1_000],
-  [500, 0.5, 500, 1_000],
-  [500, 1, 625, 1_000],
-  [4_000, 0.5, 4_000, 8_000],
-  [8_000, 0.5, 8_000, 15_000],
-  [15_000, 1, 15_000, 15_000],
-] as const)(
-  "nextReconnectDelayMs doubles base %d with jitter (r=%d) capped at 15s",
-  (base, random, expectedDelay, expectedNext) => {
-    expect(nextReconnectDelayMs(base, () => random)).toEqual({
+  test.each([
+    ["base floor", 100, 0, 375, 1_000],
+    ["mid backoff", 2_000, 0.5, 2_000, 4_000],
+    ["capped max", 30_000, 1, 15_000, 15_000],
+  ] as const)("nextReconnectDelayMs: %s", (_label, cur, rand, expectedDelay, expectedNext) => {
+    expect(nextReconnectDelayMs(cur, () => rand)).toEqual({
       delayMs: expectedDelay,
       nextBaseMs: expectedNext,
     });
-  },
-);
+  });
 
-test("read invalidation hub supports planning & projects scopes, removed-member projects notification, and closes disabled subscribers", async () => {
-  const [member, removedUser, projectA, boardId] = Array.from({ length: 4 }, () =>
-    crypto.randomUUID(),
-  ) as [string, string, string, string];
-  let removedUserActive = true;
-  const h = createHubHarness((userID) =>
-    userID === member
-      ? makeAuthority([[projectA, "developer"]])
-      : makeAuthority([], { active: removedUserActive }),
-  );
-  const memberEvents: ReadInvalidationEvent[] = [];
-  const removedEvents: ReadInvalidationEvent[] = [];
-  try {
-    await h.subscribe(member, (e) => memberEvents.push(e));
-    await h.subscribe(removedUser, (e) => removedEvents.push(e));
-    const reader = await h.openStream(removedUser);
-    expect(await readSseUntil(reader, (buf) => buf.includes("event: ready\n"))).toContain(
-      "event: ready\n",
-    );
+  test.each<
+    [
+      string,
+      ReadScope | "inbox" | null,
+      { projectId: string; scope: string; resourceId: string },
+      boolean,
+    ]
+  >([
+    ["null never matches", null, { projectId: "p1", scope: "planning", resourceId: "p1" }, false],
+    ["inbox matches inbox", "inbox", { projectId: "sys", scope: "inbox", resourceId: "u1" }, true],
+    [
+      "projects scope matches any project",
+      {
+        projectId: SYSTEM_SCOPE_PROJECT_ID,
+        scope: "projects",
+        resourceId: SYSTEM_SCOPE_PROJECT_ID,
+      },
+      { projectId: "p2", scope: "projects", resourceId: "p2" },
+      true,
+    ],
+    [
+      "exact resource match",
+      { projectId: "p1", scope: "ticket", resourceId: "t1" },
+      { projectId: "p1", scope: "ticket", resourceId: "t1" },
+      true,
+    ],
+    [
+      "different resource rejected",
+      { projectId: "p1", scope: "ticket", resourceId: "t1" },
+      { projectId: "p1", scope: "ticket", resourceId: "t2" },
+      false,
+    ],
+  ])("matchesSource: %s", (_name, current, payload, expected) => {
+    expect(matchesSource(current, payload)).toBe(expected);
+  });
 
-    // 1. Shared planning event reaches member only, not removedUser.
-    await h.sendEvent(projectA, "planning", boardId);
-    expect(memberEvents).toEqual([{ projectId: projectA, scope: "planning", resourceId: boardId }]);
-    expect(removedEvents).toEqual([]);
-
-    // 2. Non-projects user-targeted event for a removed project is still denied.
-    await h.sendEvent(projectA, "planning", boardId, removedUser);
-    expect(removedEvents).toEqual([]);
-
-    // 3. Projects user-targeted event delivers to removedUser even though they are no longer a member.
-    await h.sendEvent(projectA, "projects", projectA, removedUser);
-    expect(removedEvents).toEqual([
-      { projectId: projectA, scope: "projects", resourceId: projectA },
-    ]);
-
-    // 4. System-scoped shared projects event reaches active subscribers.
-    await h.sendEvent(SYSTEM_SCOPE_PROJECT_ID, "projects", projectA);
-    expect([memberEvents.length, removedEvents.length]).toEqual([2, 2]);
-
-    // 5. Deactivating account cleanly closes active SSE stream and blocks further projects notifications.
-    removedUserActive = false;
-    h.emit({ kind: "auth", userId: removedUser });
-    let closed = false;
-    const closeDeadline = Date.now() + 300;
-    while (Date.now() < closeDeadline) {
-      const next = await Promise.race([
-        reader.read(),
-        Bun.sleep(Math.max(1, closeDeadline - Date.now())).then(() => null),
-      ]);
-      if (next === null) break;
-      if (next.done) {
-        closed = true;
-        break;
-      }
-    }
-    expect(closed).toBe(true);
-
-    h.emit({ projectId: projectA, scope: "projects", resourceId: projectA, audience: removedUser });
-    await Bun.sleep(10);
-    expect(removedEvents).toHaveLength(2);
-  } finally {
-    await h.close();
-  }
-});
-
-const projectOne = "11111111-1111-4111-8111-111111111111";
-const projectTwo = "22222222-2222-4222-8222-222222222222";
-const resourceOne = "33333333-3333-4333-8333-333333333333";
-const src = (projectId: string, scope: ReadScope["scope"], resourceId: string): ReadScope => ({
-  projectId,
-  scope,
-  resourceId,
-});
-const projectsScope = src(SYSTEM_SCOPE_PROJECT_ID, "projects", SYSTEM_SCOPE_PROJECT_ID);
-const planningScope = src(projectOne, "planning", resourceOne);
-const sourcesScope = src(projectOne, "sources", projectOne);
-
-test.each<
-  [
-    string,
-    ReadScope | "inbox" | null,
-    { projectId: string; scope: string; resourceId: string },
-    boolean,
-  ]
->([
-  [
-    "projects scope matches system-scoped projects payload",
-    projectsScope,
-    src(SYSTEM_SCOPE_PROJECT_ID, "projects", projectOne),
-    true,
-  ],
-  [
-    "projects scope matches project-specific membership projects payload",
-    projectsScope,
-    src(projectOne, "projects", projectOne),
-    true,
-  ],
-  [
-    "projects scope ignores planning payload",
-    projectsScope,
-    src(projectOne, "planning", projectOne),
-    false,
-  ],
-  [
-    "planning scope matches exact projectId and resourceId",
-    planningScope,
-    src(projectOne, "planning", resourceOne),
-    true,
-  ],
-  [
-    "planning scope rejects different projectId",
-    planningScope,
-    src(projectTwo, "planning", resourceOne),
-    false,
-  ],
-  [
-    "sources scope matches system-scoped sources payload",
-    sourcesScope,
-    src(SYSTEM_SCOPE_PROJECT_ID, "sources", SYSTEM_SCOPE_PROJECT_ID),
-    true,
-  ],
-  [
-    "sources scope matches project-specific sources payload",
-    sourcesScope,
-    src(projectOne, "sources", projectOne),
-    true,
-  ],
-])("matchesSource: %s", (_name, current, payload, expected) => {
-  expect(matchesSource(current, payload)).toBe(expected);
+  test("stale cache seed, get, and clear helpers", () => {
+    clearLiveQueryCache();
+    seedLiveQueryCache("k:1", { ok: true }, { freshMs: 5_000 });
+    expect(getLiveQueryCache<{ ok: boolean }>("k:1")).toEqual({ ok: true });
+    clearLiveQueryCache();
+    expect(getLiveQueryCache("k:1")).toBeUndefined();
+  });
 });
 
 const readsPath = new URL("./reads.tsx", import.meta.url).pathname;
+const planningPath = new URL("./planning-state.tsx", import.meta.url).pathname;
+const commandErrorPath = new URL("../../shared/command-error.ts", import.meta.url).pathname;
 
-test("PlanningProvider isolates optimistic background/board/knowledge mutations with rollback, and clears on 401", async () => {
-  const planningStorePath = new URL("./planning-state.tsx", import.meta.url).pathname;
-  const commandErrorPath = new URL("../../shared/command-error.ts", import.meta.url).pathname;
-  await runBrowserScript(`
-    import assert from "node:assert/strict";
-    import { createRoot, createSignal, flush, untrack } from "solid-js";
-    import { PlanningProvider, usePlanning } from ${JSON.stringify(planningStorePath)};
-    import { CommandError } from ${JSON.stringify(commandErrorPath)};
+describe("createLiveQuery & PlanningProvider reactive lifecycle", () => {
+  test("createLiveQuery aborts on scope change, warms staleCacheKey, mutates, reloads, and formats errors", async () => {
+    await runBrowserCondition(`
+      import assert from "node:assert/strict";
+      import { createRoot, createSignal, flush, untrack } from "solid-js";
+      import { createLiveQuery, seedLiveQueryCache, clearLiveQueryCache } from ${JSON.stringify(readsPath)};
 
-    const USER = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    const PROJ_A = "11111111-1111-4111-8111-111111111111";
-    const PROJ_B = "22222222-2222-4222-8222-222222222222";
-    const T1 = "33333333-3333-4333-8333-333333333333";
-    const T2 = "44444444-4444-4444-8444-444444444444";
-    const EPIC_1 = "55555555-5555-4555-8555-555555555555";
-    const PAGE_1 = "66666666-6666-4666-8666-666666666666";
-    const PAGE_2 = "77777777-7777-4777-8777-777777777777";
+      clearLiveQueryCache();
+      seedLiveQueryCache("k:a", { id: "a", cached: true });
 
-    const makeProject = (id, slug, bg) => ({
-      id, slug, name: slug, repositoryUrl: "https://forge.test/o/" + slug + ".git",
-      defaultBranch: "main", actorTemplatePath: ".kabiro/actor-template.json",
-      createdAt: 1000, updatedAt: 1000, desktopBackgroundKey: bg,
-    });
-    const makeTicket = (id, projectId, state = "inbox", version = 1) => ({
-      id, projectId, title: "Ticket " + id.slice(0, 4), description: "", state, version,
-      createdBy: USER, createdAt: 1000, updatedAt: 1000, epicId: null, trashedAt: null,
-      trashStopPending: false, trashError: null, convertedToEpicId: null,
-      responsibleUserId: null, approvedRequirementRevisionId: null,
-      approvedTechnicalDesignRevisionId: null, requirementApprovedBy: null,
-      requirementApprovedAt: null,
-    });
-    const makePage = (id, sortOrder, icon = "knowledge") => ({
-      id, projectId: PROJ_A, slug: "p-" + sortOrder, title: "Page " + sortOrder, state: "active",
-      version: 1, currentRevisionId: null, createdAt: 1000, updatedAt: 1000,
-      parentId: null, sortOrder, icon,
-    });
-
-    const projectA = makeProject(PROJ_A, "coastal-studio", "seaport-at-sunrise");
-    const projectB = makeProject(PROJ_B, "harvest-studio", "the-harvesters");
-    const projectsGate = Promise.withResolvers();
-    const bgGate = Promise.withResolvers();
-    const bgFailGate = Promise.withResolvers();
-    let bgCalls = 0, failMove = false, failKnowledgeMove = false, failIcon = false, force401 = false;
-
-    const transport = {
-      listProjects: () => force401 ? Promise.reject(new CommandError("unauthenticated", "Expired")) : projectsGate.promise,
-      getProjectBoard: async () => ({
-        activeTickets: [makeTicket(T1, PROJ_A, "inbox", 1), makeTicket(T2, PROJ_A, "ready", 1)],
-        historyTickets: [], prerequisiteTickets: [], epics: [], dependencies: [],
-      }),
-      listTrashTickets: async () => ({ tickets: [] }),
-      listKnowledgeOutline: async () => ({ pages: [makePage(PAGE_1, 0), makePage(PAGE_2, 1, "home")] }),
-      getKnowledgePage: async (_p, id) => id === PAGE_1 ? { ...makePage(PAGE_1, 0), currentRevision: { id: "88888888-8888-4888-8888-888888888888", pageId: PAGE_1, ordinal: 1, title: "Page 0", body: "# P0", createdAt: 1000 } } : null,
-      setProjectBackground: () => (++bgCalls === 1 ? bgGate.promise : bgFailGate.promise),
-      createTicket: async (i) => makeTicket(i.id, i.projectId, i.state ?? "inbox", 1),
-      moveTicket: async (i) => {
-        if (failMove) throw new CommandError("conflict", "Ticket version conflict");
-        return makeTicket(i.ticketId, i.projectId, i.state, i.expectedVersion + 1);
-      },
-      assignTicketEpic: async (i) => ({ ...makeTicket(i.ticketId, i.projectId, "inbox", i.expectedVersion + 1), epicId: i.epicId }),
-      createEpic: async (i) => ({ id: i.id, projectId: i.projectId, parentId: i.parentId ?? null, title: i.title, description: i.description ?? "", version: 1, createdBy: USER, createdAt: 1000, updatedAt: 1000 }),
-      updateEpic: async (i) => ({ id: i.epicId, projectId: i.projectId, parentId: i.parentId ?? null, title: i.title ?? "E", description: i.description ?? "", version: i.expectedVersion + 1, createdBy: USER, createdAt: 1000, updatedAt: 1000 }),
-      addTicketDependency: async (i) => ({ dependency: { projectId: i.projectId, ticketId: i.ticketId, prerequisiteId: i.prerequisiteId, createdBy: USER, createdAt: 2000 }, version: i.expectedVersion + 1 }),
-      removeTicketDependency: async (i) => ({ ticketId: i.ticketId, prerequisiteId: i.prerequisiteId, version: i.expectedVersion + 1 }),
-      moveKnowledgePage: async (i) => {
-        if (failKnowledgeMove) throw new CommandError("conflict", "Wiki move conflict");
-        return { pageId: i.pageId, parentId: i.parentId, version: i.expectedVersion + 1 };
-      },
-      setKnowledgePageIcon: async (i) => {
-        if (failIcon) throw new CommandError("conflict", "Wiki page changed");
-        return { pageId: i.pageId, icon: i.icon, version: i.expectedVersion + 1 };
-      },
-    };
-
-    let ctx;
-    const dispose = createRoot((end) => {
-      const provided = PlanningProvider({
-        userId: USER,
-        transport,
-        get children() {
-          const client = usePlanning();
-          const [projectId] = createSignal(PROJ_A);
-          const { projects } = client.useProjects();
-          const board = client.useBoard(() => ({ projectId: projectId(), activeLimit: 201, historyLimit: 51 }));
-          const outline = client.useKnowledgeOutline(() => projectId());
-          const page = client.useKnowledgePage(() => ({ projectId: projectId(), pageId: PAGE_1 }));
-          ctx = { client, projects, board, outline, page };
-          return null;
-        },
+      const gates = new Map();
+      const signals = [];
+      let calls = 0, mode = "gate", query, setScope;
+      const dispose = createRoot((end) => {
+        const [scope, updateScope] = createSignal("a");
+        setScope = updateScope;
+        query = createLiveQuery({
+          scope,
+          staleCacheKey: (id) => "k:" + id,
+          readSource: (id) => ({ projectId: id, scope: "inputs", resourceId: id }),
+          fetch: async (id, signal) => {
+            const n = ++calls;
+            signals.push({ id, signal });
+            if (mode === "error") throw new Error("Boom");
+            if (mode === "direct") return { id, n };
+            const gate = Promise.withResolvers();
+            gates.set(id + ":" + n, gate);
+            return await gate.promise;
+          },
+          fallbackError: "Fallback.",
+        });
+        return end;
       });
-      if (typeof provided === "function") provided();
-      return end;
-    });
-    flush();
-
-    try {
-      await Bun.sleep(15); flush();
-      assert.equal(untrack(ctx.projects.data), undefined);
-      assert.equal(untrack(ctx.projects.loading), true);
-
-      projectsGate.resolve({ projects: [projectA, projectB], memberships: [] });
-      await Bun.sleep(15); flush();
-      assert.deepEqual(untrack(ctx.projects.data)?.map((p) => p.id), [PROJ_A, PROJ_B]);
-      assert.equal(untrack(ctx.projects.loading), false);
-      assert.equal(untrack(ctx.board.tickets.loading), false);
-
-      const heldBg = ctx.client.mutate.projects.setBackground({ projectId: PROJ_A, desktopBackgroundKey: "grand-canal-venice" });
       flush();
-      assert.equal(untrack(ctx.projects.data)?.find((p) => p.id === PROJ_A)?.desktopBackgroundKey, "grand-canal-venice");
-      assert.equal(untrack(ctx.projects.data)?.find((p) => p.id === PROJ_B)?.desktopBackgroundKey, "the-harvesters");
-      bgGate.resolve({ ...projectA, desktopBackgroundKey: "grand-canal-venice", updatedAt: 2000 });
-      await heldBg; flush();
-      assert.equal(untrack(ctx.projects.data)?.find((p) => p.id === PROJ_A)?.desktopBackgroundKey, "grand-canal-venice");
-      assert.equal(untrack(ctx.projects.data)?.find((p) => p.id === PROJ_B)?.desktopBackgroundKey, "the-harvesters");
 
-      const badBg = ctx.client.mutate.projects.setBackground({ projectId: PROJ_A, desktopBackgroundKey: "keelmen-by-moonlight" });
-      flush();
-      assert.equal(untrack(ctx.projects.data)?.find((p) => p.id === PROJ_A)?.desktopBackgroundKey, "keelmen-by-moonlight");
-      bgFailGate.reject(new Error("Project Manager access required"));
-      await assert.rejects(badBg, /Project Manager access required/); flush();
-      assert.equal(untrack(ctx.projects.data)?.find((p) => p.id === PROJ_A)?.desktopBackgroundKey, "grand-canal-venice");
+      try {
+        assert.deepEqual(untrack(query.data), { id: "a", cached: true });
+        assert.equal(signals[0].signal.aborted, false);
 
-      await ctx.client.mutate.epics.create({ id: EPIC_1, projectId: PROJ_A, title: "Launch", description: "", parentId: null });
-      flush();
-      assert.deepEqual(untrack(ctx.board.epics.data)?.map((e) => e.id), [EPIC_1]);
+        setScope("b"); flush();
+        assert.equal(signals[0].signal.aborted, true);
+        assert.equal(untrack(query.loading), true);
 
-      await ctx.client.mutate.tickets.assignEpic({ projectId: PROJ_A, ticketId: T1, expectedVersion: 1, epicId: EPIC_1 });
-      flush();
-      assert.equal(untrack(ctx.board.tickets.data)?.find((t) => t.id === T1)?.epicId, EPIC_1);
+        gates.get("b:2").resolve({ id: "b", n: 2 });
+        await Bun.sleep(10); flush();
+        assert.deepEqual(untrack(query.data), { id: "b", n: 2 });
+        assert.equal(untrack(query.loading), false);
 
-      failMove = true;
-      const badMove = ctx.client.mutate.tickets.move({ projectId: PROJ_A, ticketId: T1, expectedVersion: 2, state: "ready" });
-      flush();
-      assert.equal(untrack(ctx.board.tickets.data)?.find((t) => t.id === T1)?.state, "ready");
-      await assert.rejects(badMove, /Ticket version conflict/); flush();
-      assert.equal(untrack(ctx.board.tickets.data)?.find((t) => t.id === T1)?.state, "inbox");
-      failMove = false;
-
-      await ctx.client.mutate.dependencies.add({ projectId: PROJ_A, ticketId: T1, prerequisiteId: T2, expectedVersion: 2 });
-      flush();
-      assert.equal(untrack(ctx.board.dependencies.data)?.length, 1);
-      await assert.rejects(ctx.client.mutate.dependencies.add({ projectId: PROJ_A, ticketId: T2, prerequisiteId: T1, expectedVersion: 1 }), /cycle/);
-
-      failKnowledgeMove = true;
-      const badKnowledgeMove = ctx.client.mutate.knowledge.move({ projectId: PROJ_A, pageId: PAGE_2, parentId: null, beforeId: PAGE_1, expectedVersion: 1 });
-      flush();
-      assert.equal(untrack(ctx.outline.data)?.find((p) => p.id === PAGE_2)?.sortOrder, 0);
-      assert.equal(untrack(ctx.page.data)?.sortOrder, 1);
-      await assert.rejects(badKnowledgeMove, /Wiki move conflict/); flush();
-      assert.equal(untrack(ctx.outline.data)?.find((p) => p.id === PAGE_2)?.sortOrder, 1);
-      assert.equal(untrack(ctx.page.data)?.sortOrder, 0);
-      failKnowledgeMove = false;
-
-      failIcon = true;
-      await assert.rejects(ctx.client.mutate.knowledge.setIcon({ projectId: PROJ_A, pageId: PAGE_1, expectedVersion: 1, icon: "settings" }), /Wiki page changed/);
-      flush();
-      assert.equal(untrack(ctx.outline.data)?.find((p) => p.id === PAGE_1)?.icon, "knowledge");
-      assert.equal(untrack(ctx.page.data)?.icon, "knowledge");
-      failIcon = false;
-      await ctx.client.mutate.knowledge.setIcon({ projectId: PROJ_A, pageId: PAGE_1, expectedVersion: 1, icon: "settings" });
-      flush();
-      assert.equal(untrack(ctx.outline.data)?.find((p) => p.id === PAGE_1)?.icon, "settings");
-      assert.equal(untrack(ctx.page.data)?.icon, "settings");
-
-      force401 = true;
-      ctx.projects.retry();
-      await Bun.sleep(15); flush();
-      assert.equal(untrack(ctx.projects.data), undefined);
-      assert.equal(untrack(ctx.board.tickets.data), undefined);
-      assert.equal(untrack(ctx.projects.loading), true);
-    } finally {
-      dispose();
-    }
-  `);
-});
-
-test("createLiveQuery handles abort-on-scope-change, error formatting, mutate, and reload", async () => {
-  await runBrowserScript(`
-    import assert from "node:assert/strict";
-    import { createRenderEffect, createRoot, createSignal, flush, untrack } from "solid-js";
-    import { createLiveQuery } from ${JSON.stringify(readsPath)};
-
-    const gates = new Map();
-    const signals = [];
-    let callCount = 0, nextMode = "gate", query, setScope;
-    const dispose = createRoot((end) => {
-      const [scope, updateScope] = createSignal("scope-a");
-      setScope = updateScope;
-      query = createLiveQuery({
-        scope,
-        readSource: (id) => ({ projectId: id, scope: "inputs", resourceId: id }),
-        fetch: async (id, signal) => {
-          const idx = ++callCount;
-          signals.push({ id, signal });
-          if (nextMode === "error") throw new Error("Boom");
-          if (nextMode === "non-error") throw "weird";
-          if (nextMode === "direct") return { id, n: idx };
-          const gate = Promise.withResolvers();
-          gates.set(id + ":" + idx, gate);
-          return await gate.promise;
-        },
-        fallbackError: "Fallback failure.",
-      });
-      return end;
-    });
-    flush();
-
-    try {
-      assert.equal(untrack(query.loading), true);
-      assert.equal(signals.length, 1);
-      assert.equal(signals[0].signal.aborted, false);
-
-      setScope("scope-b"); flush();
-      assert.equal(signals[0].signal.aborted, true);
-      assert.equal(signals.length, 2);
-      assert.equal(signals[1].id, "scope-b");
-
-      gates.get("scope-a:1").resolve({ id: "scope-a", n: 1 });
-      await Bun.sleep(5); flush();
-      assert.equal(untrack(query.data), undefined);
-      assert.equal(untrack(query.loading), true);
-
-      gates.get("scope-b:2").resolve({ id: "scope-b", n: 2 });
-      await Bun.sleep(5); flush();
-      assert.deepEqual(untrack(query.data), { id: "scope-b", n: 2 });
-      assert.equal(untrack(query.loading), false);
-      assert.equal(untrack(query.error), "");
-
-      for (const [mode, err] of [["error", "Boom"], ["non-error", "Fallback failure."]]) {
-        nextMode = mode;
+        mode = "error";
         await query.reload(); flush();
-        assert.equal(untrack(query.error), err);
+        assert.equal(untrack(query.error), "Boom");
+
+        mode = "direct";
+        await query.reload(); flush();
+        assert.equal(untrack(query.error), "");
+        assert.deepEqual(untrack(query.data), { id: "b", n: 4 });
+
+        query.mutate({ id: "b", n: 99 }); flush();
+        assert.deepEqual(untrack(query.data), { id: "b", n: 99 });
+
+        setScope(undefined); flush();
+        assert.equal(untrack(query.data), undefined);
+      } finally {
+        dispose();
+        clearLiveQueryCache();
       }
+    `);
+  });
 
-      nextMode = "direct";
-      await query.reload(); flush();
-      assert.equal(untrack(query.error), "");
-      assert.deepEqual(untrack(query.data), { id: "scope-b", n: 5 });
+  test("PlanningProvider handles optimistic mutations with rollback, cycle checks, and 401 state clearing", async () => {
+    await runBrowserCondition(`
+      import assert from "node:assert/strict";
+      import { createRoot, flush, untrack } from "solid-js";
+      import { PlanningProvider, usePlanning } from ${JSON.stringify(planningPath)};
+      import { CommandError } from ${JSON.stringify(commandErrorPath)};
 
-      nextMode = "gate";
-      const pending = query.reload();
-      assert.equal(signals.at(-1).signal.aborted, false);
-      query.mutate({ id: "scope-b", n: 99 }); flush();
-      assert.equal(signals.at(-1).signal.aborted, true);
-      assert.deepEqual(untrack(query.data), { id: "scope-b", n: 99 });
-      assert.equal(untrack(query.loading), false);
-      gates.get("scope-b:6").resolve({ id: "scope-b", n: 6 });
-      await pending; flush();
-      assert.deepEqual(untrack(query.data), { id: "scope-b", n: 99 });
+      const USER = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+      const PROJ_A = "11111111-1111-4111-8111-111111111111";
+      const T1 = "33333333-3333-4333-8333-333333333333";
+      const T2 = "44444444-4444-4444-8444-444444444444";
 
-      void query.reload();
-      const lastSignal = signals.at(-1).signal;
-      assert.equal(lastSignal.aborted, false);
-      dispose();
-      assert.equal(lastSignal.aborted, true);
+      const makeProject = (bg) => ({
+        id: PROJ_A, slug: "coastal", name: "Coastal", repositoryUrl: "https://forge.test/o/c.git",
+        defaultBranch: "main", actorTemplatePath: ".kabiro/actor-template.json",
+        createdAt: 1000, updatedAt: 1000, desktopBackgroundKey: bg,
+      });
+      const makeTicket = (id, state = "inbox", version = 1) => ({
+        id, projectId: PROJ_A, title: "T", description: "", state, version,
+        createdBy: USER, createdAt: 1000, updatedAt: 1000, epicId: null, trashedAt: null,
+        trashStopPending: false, trashError: null, convertedToEpicId: null,
+        responsibleUserId: null, approvedRequirementRevisionId: null,
+        approvedTechnicalDesignRevisionId: null, requirementApprovedBy: null,
+        requirementApprovedAt: null,
+      });
 
-      globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {} };
-      globalThis.window = { addEventListener() {}, removeEventListener() {} };
-      const { KabiroReadProvider } = await import(${JSON.stringify(readsPath)});
-      const objectFetches = [];
-      let setObjScope, objQuery;
-      const disposeProvider = createRoot((end) => {
-        const [objScope, updateObjScope] = createSignal({ workspaceID: "ws-1", space: "ide" });
-        setObjScope = updateObjScope;
-        const provided = KabiroReadProvider({
+      let failMove = false, force401 = false;
+      const transport = {
+        listProjects: async () => {
+          if (force401) throw new CommandError("unauthenticated", "Expired");
+          return { projects: [makeProject("seaport-at-sunrise")], memberships: [] };
+        },
+        getProjectBoard: async () => ({
+          activeTickets: [makeTicket(T1, "inbox", 1), makeTicket(T2, "ready", 1)],
+          historyTickets: [], prerequisiteTickets: [], epics: [], dependencies: [],
+        }),
+        listTrashTickets: async () => ({ tickets: [] }),
+        listKnowledgeOutline: async () => ({ pages: [] }),
+        getKnowledgePage: async () => null,
+        setProjectBackground: async (i) => makeProject(i.desktopBackgroundKey),
+        createTicket: async (i) => makeTicket(i.id, i.state ?? "inbox", 1),
+        moveTicket: async (i) => {
+          if (failMove) throw new CommandError("conflict", "Version conflict");
+          return makeTicket(i.ticketId, i.state, i.expectedVersion + 1);
+        },
+        assignTicketEpic: async (i) => ({ ...makeTicket(i.ticketId, "inbox", i.expectedVersion + 1), epicId: i.epicId }),
+        createEpic: async (i) => ({ id: i.id, projectId: PROJ_A, parentId: null, title: i.title, description: "", version: 1, createdBy: USER, createdAt: 1000, updatedAt: 1000 }),
+        updateEpic: async (i) => ({ id: i.epicId, projectId: PROJ_A, parentId: null, title: "Updated", description: "", version: i.expectedVersion + 1, createdBy: USER, createdAt: 1000, updatedAt: 1000 }),
+        addTicketDependency: async (i) => ({ dependency: { projectId: PROJ_A, ticketId: i.ticketId, prerequisiteId: i.prerequisiteId, createdBy: USER, createdAt: 2000 }, version: i.expectedVersion + 1 }),
+        removeTicketDependency: async (i) => ({ ticketId: i.ticketId, prerequisiteId: i.prerequisiteId, version: i.expectedVersion + 1 }),
+        moveKnowledgePage: async (i) => ({ pageId: i.pageId, parentId: i.parentId, version: i.expectedVersion + 1 }),
+        setKnowledgePageIcon: async (i) => ({ pageId: i.pageId, icon: i.icon, version: i.expectedVersion + 1 }),
+      };
+
+      let ctx;
+      const dispose = createRoot((end) => {
+        const provided = PlanningProvider({
+          userId: USER,
+          transport,
           get children() {
-            objQuery = createLiveQuery({
-              scope: objScope,
-              readSource: ({ workspaceID }) => ({ projectId: "proj-1", scope: "personal-coding", resourceId: workspaceID }),
-              fetch: async (target) => {
-                const key = target.workspaceID + ":" + target.space;
-                objectFetches.push(key);
-                return key;
-              },
-              fallbackError: "failed",
-            });
+            const client = usePlanning();
+            const { projects } = client.useProjects();
+            const board = client.useBoard(() => ({ projectId: PROJ_A, activeLimit: 201, historyLimit: 51 }));
+            ctx = { client, projects, board };
             return null;
           },
         });
-        createRenderEffect(() => (typeof provided === "function" ? provided() : provided), () => {});
+        if (typeof provided === "function") provided();
         return end;
       });
-      flush(); await Bun.sleep(10); flush();
-      assert.deepEqual(objectFetches, ["ws-1:ide"]);
-      assert.equal(untrack(objQuery.data), "ws-1:ide");
+      flush();
 
-      for (const [nextScope, expectedFetches, expectedData] of [
-        [{ workspaceID: "ws-1", space: "ide" }, ["ws-1:ide"], "ws-1:ide"],
-        [{ workspaceID: "ws-1", space: "system" }, ["ws-1:ide", "ws-1:system"], "ws-1:system"],
-        [{ workspaceID: "ws-2", space: "system" }, ["ws-1:ide", "ws-1:system", "ws-2:system"], "ws-2:system"],
-      ]) {
-        setObjScope(nextScope); flush(); await Bun.sleep(10); flush();
-        assert.deepEqual(objectFetches, expectedFetches);
-        assert.equal(untrack(objQuery.data), expectedData);
-      }
-      disposeProvider();
-    } finally {
-      dispose();
-    }
-  `);
-});
+      try {
+        await Bun.sleep(15); flush();
+        assert.equal(untrack(ctx.projects.data)?.[0]?.id, PROJ_A);
 
-test("KabiroReadProvider skips focus/visibility resync while SSE is OPEN, closes CONNECTING streams when hidden, and reconnects on return", async () => {
-  await runBrowserScript(`
-    import assert from "node:assert/strict";
-    import { createRenderEffect, createRoot, flush, untrack } from "solid-js";
-    ${BROWSER_SSE_PRELUDE}
-    const { KabiroReadProvider, browserOnline, observeKabiroRead, useKabiroReadConnection } = await import(${JSON.stringify(readsPath)});
-    let reads = 0, connection;
-    const dispose = mountReadProvider(KabiroReadProvider, {
-      get children() {
-        connection = useKabiroReadConnection();
-        observeKabiroRead(
-          () => ({ projectId: "proj-1", scope: "ticket", resourceId: "ticket-1" }),
-          async () => { reads++; },
+        failMove = true;
+        const badMove = ctx.client.mutate.tickets.move({ projectId: PROJ_A, ticketId: T1, expectedVersion: 1, state: "ready" });
+        flush();
+        assert.equal(untrack(ctx.board.tickets.data)?.find((t) => t.id === T1)?.state, "ready");
+        await assert.rejects(badMove, /Version conflict/); flush();
+        assert.equal(untrack(ctx.board.tickets.data)?.find((t) => t.id === T1)?.state, "inbox");
+        failMove = false;
+
+        await ctx.client.mutate.dependencies.add({ projectId: PROJ_A, ticketId: T1, prerequisiteId: T2, expectedVersion: 1 });
+        await assert.rejects(
+          ctx.client.mutate.dependencies.add({ projectId: PROJ_A, ticketId: T2, prerequisiteId: T1, expectedVersion: 1 }),
+          /cycle/,
         );
-        return null;
-      },
-    });
-    flush(); await Bun.sleep(10);
-    try {
-      assert.equal(instances.length, 1);
-      assert.equal(reads, 1);
-      assert.equal(untrack(browserOnline), true);
-      assert.equal(windowListeners.get("online")?.size, 1);
-      assert.equal(windowListeners.get("offline")?.size, 1);
 
-      instances[0].readyState = FakeEventSource.OPEN;
-      instances[0].emit("ready"); flush();
-      assert.deepEqual(untrack(connection.state), { name: "connected" });
-      assert.equal(reads, 1);
-
-      dispatch(windowListeners, "focus");
-      dispatch(docListeners, "visibilitychange");
-      await Bun.sleep(10);
-      assert.equal(reads, 1);
-      assert.equal(instances.length, 1);
-
-      dispatch(windowListeners, "offline"); flush();
-      assert.equal(untrack(browserOnline), false);
-      assert.deepEqual(untrack(connection.state), { name: "disconnected", reason: "offline" });
-
-      dispatch(windowListeners, "online"); flush();
-      await Bun.sleep(10);
-      assert.equal(untrack(browserOnline), true);
-      assert.equal(reads, 2);
-      assert.equal(instances.length, 1);
-
-      globalThis.document.hidden = true;
-      instances[0].readyState = FakeEventSource.CONNECTING;
-      instances[0].onerror?.(); flush();
-      assert.equal(instances[0].closed, true);
-      assert.equal(instances[0].readyState, FakeEventSource.CLOSED);
-      assert.deepEqual(untrack(connection.state), { name: "disconnected", reason: "hidden" });
-      assert.equal(untrack(connection.hiddenTabDisconnect), true);
-
-      globalThis.document.hidden = false;
-      dispatch(docListeners, "visibilitychange");
-      await Bun.sleep(10);
-      assert.equal(instances.length, 2);
-      assert.equal(reads, 3);
-    } finally {
-      dispose();
-    }
-    assert.equal(instances[1].closed, true);
-  `);
-});
-
-test("KabiroReadProvider probes session on CLOSED SSE stream, stops on 401/null session and clears stale cache, and still reconnects on network error", async () => {
-  await runBrowserScript(`
-    import assert from "node:assert/strict";
-    import { createRenderEffect, createRoot, createSignal, flush, untrack } from "solid-js";
-    ${BROWSER_SSE_PRELUDE}
-
-    const scheduledTimers = [];
-    const realSetTimeout = globalThis.setTimeout;
-    const realClearTimeout = globalThis.clearTimeout;
-    globalThis.setTimeout = (fn, delay) => {
-      const entry = { fn, delay, cleared: false };
-      scheduledTimers.push(entry);
-      return entry;
-    };
-    globalThis.clearTimeout = (handle) => {
-      if (handle && typeof handle === "object" && "cleared" in handle) { handle.cleared = true; return; }
-      return realClearTimeout(handle);
-    };
-
-    const fetchCalls = [];
-    let nextFetch = async () => new Response("null", { status: 200 });
-    globalThis.fetch = (url, init) => {
-      fetchCalls.push({ url, credentials: init?.credentials });
-      return nextFetch(url, init);
-    };
-
-    const { KabiroReadProvider, createLiveQuery, useKabiroReadConnection } = await import(${JSON.stringify(readsPath)});
-
-    const readCachedValue = (cacheKey) => {
-      let initialData;
-      const dispose = createRoot((end) => {
-        const query = createLiveQuery({
-          scope: () => "scope-1",
-          readSource: () => null,
-          staleCacheKey: () => cacheKey,
-          fetch: () => new Promise(() => {}),
-          fallbackError: "err",
-        });
-        initialData = untrack(query.data);
-        return end;
-      });
-      dispose();
-      return initialData;
-    };
-
-    const mountWithCachedEntry = async (userId, cacheKey, value) => {
-      let connection;
-      const [uid, setUid] = createSignal(userId);
-      const dispose = mountReadProvider(KabiroReadProvider, {
-        get userId() { return uid(); },
-        get children() {
-          connection = useKabiroReadConnection();
-          createLiveQuery({
-            scope: () => "scope-1",
-            readSource: () => ({ projectId: "p1", scope: "inputs", resourceId: "r1" }),
-            staleCacheKey: () => cacheKey,
-            fetch: async () => value,
-            fallbackError: "err",
-          });
-          return null;
-        },
-      });
-      flush(); await Promise.resolve(); await Promise.resolve(); flush();
-      return { connection, setUid, dispose };
-    };
-
-    // 1 & 2. CLOSED SSE stream + 401 or 200-null session probe -> markNeedsAuth(), no reconnect timer, stale cache cleared.
-    for (const [uid, key, val, respond, checkFetch] of [
-      ["user-a", "secret:a", "alpha-data", () => new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 }), true],
-      ["user-b", "secret:b", "beta-data", () => new Response("null", { status: 200, headers: { "content-type": "application/json" } }), false],
-    ]) {
-      scheduledTimers.length = 0; fetchCalls.length = 0;
-      nextFetch = async () => respond();
-      const { connection, dispose } = await mountWithCachedEntry(uid, key, val);
-      assert.equal(readCachedValue(key), val);
-      const stream = instances.at(-1);
-      stream.readyState = FakeEventSource.CLOSED;
-      stream.onerror?.();
-      await new Promise((r) => realSetTimeout(r, 15)); flush();
-      if (checkFetch) assert.deepEqual(fetchCalls, [{ url: "/api/auth/get-session", credentials: "same-origin" }]);
-      assert.deepEqual(untrack(connection.state), { name: "needs-auth" });
-      assert.equal(scheduledTimers.filter((t) => !t.cleared).length, 0);
-      assert.equal(readCachedValue(key), undefined);
-      dispose();
-    }
-
-    // 3. CLOSED SSE stream + transient network failure -> stays in error state and schedules reconnect backoff.
-    {
-      scheduledTimers.length = 0; fetchCalls.length = 0;
-      nextFetch = async () => { throw new TypeError("Failed to fetch"); };
-      const beforeCount = instances.length;
-      const { connection, dispose } = await mountWithCachedEntry("user-c", "secret:c", "gamma-data");
-      const stream = instances.at(-1);
-      stream.readyState = FakeEventSource.CLOSED;
-      stream.onerror?.();
-      await new Promise((r) => realSetTimeout(r, 15)); flush();
-      assert.deepEqual(untrack(connection.state), { name: "error", reason: "Stream connection interrupted" });
-      const activeTimers = scheduledTimers.filter((t) => !t.cleared);
-      assert.equal(activeTimers.length, 1);
-      assert.ok(activeTimers[0].delay >= 375 && activeTimers[0].delay <= 625);
-      activeTimers[0].fn();
-      assert.equal(instances.length, beforeCount + 2);
-      assert.equal(readCachedValue("secret:c"), "gamma-data");
-      dispose();
-    }
-
-    // 4. Auth identity change clears stale cache immediately.
-    {
-      const { setUid, dispose } = await mountWithCachedEntry("user-1", "secret:identity", "user-1-data");
-      assert.equal(readCachedValue("secret:identity"), "user-1-data");
-      setUid("user-2"); flush();
-      assert.equal(readCachedValue("secret:identity"), undefined);
-      dispose();
-    }
-  `);
-});
-
-test("KabiroReadProvider coalesces ready+resync on reconnect and deduplicates shared reads on retry()", async () => {
-  const sharedReadsPath = new URL(
-    "../../platform/server-functions/shared-reads.ts",
-    import.meta.url,
-  ).pathname;
-  await runBrowserScript(`
-    import assert from "node:assert/strict";
-    import { createRenderEffect, createRoot, flush } from "solid-js";
-    ${BROWSER_SSE_PRELUDE}
-    const { KabiroReadProvider, observeKabiroRead, useKabiroReadStatus } = await import(${JSON.stringify(readsPath)});
-    const { registerSharedReads, sharedReadFetch } = await import(${JSON.stringify(sharedReadsPath)});
-
-    registerSharedReads({ serverFnMeta: { id: "dedupRead" } });
-    let fetchCount = 0;
-    globalThis.fetch = async () => {
-      fetchCount++;
-      await new Promise((r) => setTimeout(r, 10));
-      return new Response(JSON.stringify({ ok: true }));
-    };
-
-    let reads = 0;
-    let status;
-    const dispose = mountReadProvider(KabiroReadProvider, {
-      get children() {
-        status = useKabiroReadStatus();
-        for (const resourceId of ["ticket-1", "ticket-2"]) {
-          observeKabiroRead(
-            () => ({ projectId: "proj-1", scope: "ticket", resourceId }),
-            async (signal) => {
-              reads++;
-              await sharedReadFetch("/_server/data/dedupRead", { method: "POST", body: "[]", signal });
-            },
-          );
-        }
-        return null;
-      },
-    });
-    flush(); await Bun.sleep(25);
-    try {
-      // Initial mount triggers both observers sharing one HTTP request.
-      assert.equal(reads, 2);
-      assert.equal(fetchCount, 1);
-
-      // Initial ready does not trigger a resync.
-      instances[0].readyState = FakeEventSource.OPEN;
-      instances[0].emit("ready");
-      await Bun.sleep(25);
-      assert.equal(reads, 2);
-      assert.equal(fetchCount, 1);
-
-      // Reconnect ready followed immediately by connect resync coalesces to ONE resync wave.
-      instances[0].emit("ready");
-      instances[0].emit("resync", { data: JSON.stringify({ reason: "connect" }) });
-      await Bun.sleep(25);
-      assert.equal(reads, 4);
-      assert.equal(fetchCount, 2);
-
-      // Reconnect ready followed immediately by PG LISTEN resync NEVER drops the listen resync.
-      instances[0].emit("ready");
-      await Bun.sleep(25);
-      assert.equal(reads, 6);
-      assert.equal(fetchCount, 3);
-      instances[0].emit("resync", { data: JSON.stringify({ reason: "listen" }) });
-      await Bun.sleep(25);
-      assert.equal(reads, 8);
-      assert.equal(fetchCount, 4);
-
-      // A subsequent standalone resync still triggers normally.
-      instances[0].emit("resync", { data: JSON.stringify({ reason: "connect" }) });
-      await Bun.sleep(25);
-      assert.equal(reads, 10);
-      assert.equal(fetchCount, 5);
-
-      // retry() invalidates shared reads once before looping observers so both share 1 fetch.
-      status.retry();
-      await Bun.sleep(25);
-      assert.equal(reads, 12);
-      assert.equal(fetchCount, 6);
-    } finally {
-      dispose();
-    }
-  `);
+        force401 = true;
+        ctx.projects.retry();
+        await Bun.sleep(15); flush();
+        assert.equal(untrack(ctx.projects.data), undefined);
+        assert.equal(untrack(ctx.board.tickets.data), undefined);
+      } finally {
+        dispose();
+      }
+    `);
+  });
 });

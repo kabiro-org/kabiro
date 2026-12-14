@@ -2,22 +2,22 @@
 package workspacefiles
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path"
 	"strings"
 	"sync"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
 
 const MaxFileBytes = 2 << 20
-const maxDirectoryEntries = 10_000
 const savePrefix = ".kabiro-save-"
 
 var (
@@ -41,7 +41,8 @@ type File struct {
 }
 
 type Source struct {
-	root     *os.File
+	root     *os.Root
+	rootDev  uint64
 	life     sync.RWMutex
 	writes   sync.Mutex
 	closed   chan struct{}
@@ -49,11 +50,28 @@ type Source struct {
 }
 
 func Open(checkout string) (*Source, error) {
-	fd, err := unix.Open(checkout, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	info, err := os.Lstat(checkout)
 	if err != nil {
 		return nil, err
 	}
-	return &Source{root: os.NewFile(uintptr(fd), checkout), closed: make(chan struct{})}, nil
+	if !info.IsDir() {
+		return nil, ErrPath
+	}
+	root, err := os.OpenRoot(checkout)
+	if err != nil {
+		return nil, err
+	}
+	rootInfo, err := root.Stat(".")
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	st, ok := rootInfo.Sys().(*syscall.Stat_t)
+	if !ok {
+		_ = root.Close()
+		return nil, ErrPath
+	}
+	return &Source{root: root, rootDev: uint64(st.Dev), closed: make(chan struct{})}, nil
 }
 
 func (source *Source) Close() error {
@@ -72,7 +90,7 @@ func (source *Source) Close() error {
 }
 
 func validPath(name string) bool {
-	if len(name) > 4096 || strings.ContainsAny(name, "\x00\\") || strings.HasPrefix(name, "/") {
+	if len(name) > maxPathBytes || strings.ContainsAny(name, "\x00\\") || strings.HasPrefix(name, "/") {
 		return false
 	}
 	if name == "" {
@@ -89,8 +107,45 @@ func validPath(name string) bool {
 	return true
 }
 
-// The kernel resolves every component beneath the pinned checkout directory.
-// No symlink, magic link or nested mount is followed, including during rename races.
+func (source *Source) checkStat(stat unix.Stat_t) error {
+	if uint64(stat.Dev) != source.rootDev {
+		return ErrPath
+	}
+	kind := stat.Mode & unix.S_IFMT
+	if kind != unix.S_IFDIR && (kind != unix.S_IFREG || stat.Nlink != 1) {
+		return ErrPath
+	}
+	return nil
+}
+
+// rejectSymlinkAncestors denies symlinks inside the root (e.g. metadata -> .git)
+// in addition to os.Root's confinement against escaping the root.
+func (source *Source) rejectSymlinkAncestors(rel string) error {
+	for i := 0; i < len(rel); i++ {
+		if rel[i] != '/' {
+			continue
+		}
+		info, err := source.root.Lstat(rel[:i])
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return ErrPath
+		}
+	}
+	return nil
+}
+
+func mapRootErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) || strings.Contains(err.Error(), "escapes from parent") {
+		return ErrPath
+	}
+	return err
+}
+
 func (source *Source) descriptor(name string) (*os.File, unix.Stat_t, error) {
 	if source.root == nil {
 		return nil, unix.Stat_t{}, os.ErrClosed
@@ -98,26 +153,30 @@ func (source *Source) descriptor(name string) (*os.File, unix.Stat_t, error) {
 	if !validPath(name) {
 		return nil, unix.Stat_t{}, ErrPath
 	}
-	if name == "" {
-		name = "."
+	rel := name
+	if rel == "" {
+		rel = "."
 	}
-	fd, err := unix.Openat2(int(source.root.Fd()), name, &unix.OpenHow{
-		Flags:   unix.O_PATH | unix.O_CLOEXEC,
-		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV,
-	})
+	if err := source.rejectSymlinkAncestors(rel); err != nil {
+		return nil, unix.Stat_t{}, mapRootErr(err)
+	}
+	if info, err := source.root.Lstat(rel); err != nil {
+		return nil, unix.Stat_t{}, mapRootErr(err)
+	} else if info.Mode()&os.ModeSymlink != 0 {
+		return nil, unix.Stat_t{}, ErrPath
+	}
+	file, err := source.root.OpenFile(rel, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
 	if err != nil {
-		return nil, unix.Stat_t{}, err
+		return nil, unix.Stat_t{}, mapRootErr(err)
 	}
-	file := os.NewFile(uintptr(fd), name)
 	var stat unix.Stat_t
-	if err := unix.Fstat(fd, &stat); err != nil {
+	if err := unix.Fstat(int(file.Fd()), &stat); err != nil {
 		file.Close()
 		return nil, stat, err
 	}
-	kind := stat.Mode & unix.S_IFMT
-	if kind != unix.S_IFDIR && (kind != unix.S_IFREG || stat.Nlink != 1) {
+	if err := source.checkStat(stat); err != nil {
 		file.Close()
-		return nil, stat, ErrPath
+		return nil, stat, err
 	}
 	return file, stat, nil
 }
@@ -128,14 +187,6 @@ func metadata(stat unix.Stat_t) Metadata {
 		kind = "directory"
 	}
 	return Metadata{Kind: kind, Size: stat.Size, Mtime: stat.Mtim.Nano() / 1e6, Ctime: stat.Ctim.Nano() / 1e6}
-}
-
-func reopen(file *os.File, flags int) (*os.File, error) {
-	fd, err := unix.Open(fmt.Sprintf("/proc/self/fd/%d", file.Fd()), flags|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
-	}
-	return os.NewFile(uintptr(fd), file.Name()), nil
 }
 
 func (source *Source) Stat(name string) (Metadata, error) {
@@ -149,6 +200,32 @@ func (source *Source) Stat(name string) (Metadata, error) {
 	return metadata(stat), nil
 }
 
+func validEntryName(parent, entryName string) bool {
+	if entryName == "" || entryName == "." || entryName == ".." || entryName == ".git" || strings.HasPrefix(entryName, savePrefix) || strings.ContainsAny(entryName, "\x00\\/") {
+		return false
+	}
+	fullLen := len(entryName)
+	if parent != "" {
+		fullLen += len(parent) + 1
+	}
+	return fullLen <= maxPathBytes
+}
+
+func (source *Source) statEntryAt(directory *os.File, entryName string) (unix.Stat_t, error) {
+	var stat unix.Stat_t
+	if err := unix.Fstatat(int(directory.Fd()), entryName, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return unix.Stat_t{}, err
+	}
+	if err := source.checkStat(stat); err != nil {
+		return unix.Stat_t{}, err
+	}
+	return stat, nil
+}
+
+func sameStat(a, b unix.Stat_t) bool {
+	return statKeyFromUnix(a) == statKeyFromUnix(b) && a.Nlink == b.Nlink
+}
+
 func (source *Source) Read(name string) (File, error) {
 	source.life.RLock()
 	defer source.life.RUnlock()
@@ -156,38 +233,66 @@ func (source *Source) Read(name string) (File, error) {
 }
 
 func (source *Source) read(name string) (File, error) {
+	file, _, err := source.readWithStat(name)
+	return file, err
+}
+
+func (source *Source) readRegular(name string, verifyStable bool) ([]byte, unix.Stat_t, error) {
 	file, stat, err := source.descriptor(name)
 	if err != nil {
-		return File{}, err
+		return nil, unix.Stat_t{}, err
 	}
 	defer file.Close()
 	if stat.Mode&unix.S_IFMT != unix.S_IFREG {
-		return File{}, unix.EISDIR
+		return nil, unix.Stat_t{}, unix.EISDIR
 	}
 	if stat.Size > MaxFileBytes {
-		return File{}, ErrTooLarge
+		return nil, unix.Stat_t{}, ErrTooLarge
 	}
-	reader, err := reopen(file, unix.O_RDONLY)
-	if err != nil {
-		return File{}, err
+	var buf bytes.Buffer
+	buf.Grow(int(stat.Size) + 1)
+	if _, err := io.Copy(&buf, io.LimitReader(file, MaxFileBytes+1)); err != nil {
+		return nil, unix.Stat_t{}, err
 	}
-	defer reader.Close()
-	before := stat
-	content, err := io.ReadAll(io.LimitReader(reader, MaxFileBytes+1))
-	if err != nil {
-		return File{}, err
-	}
+	content := buf.Bytes()
 	if len(content) > MaxFileBytes {
-		return File{}, ErrTooLarge
+		return nil, unix.Stat_t{}, ErrTooLarge
 	}
-	if err := unix.Fstat(int(reader.Fd()), &stat); err != nil {
-		return File{}, err
+	if !verifyStable {
+		return content, stat, nil
 	}
-	if before.Size != stat.Size || before.Mtim != stat.Mtim || before.Ctim != stat.Ctim || stat.Size != int64(len(content)) || stat.Nlink != 1 {
-		return File{}, ErrConflict
+	before := stat
+	if err := unix.Fstat(int(file.Fd()), &stat); err != nil {
+		return nil, unix.Stat_t{}, err
+	}
+	if !sameStat(before, stat) || stat.Size != int64(len(content)) {
+		return nil, unix.Stat_t{}, ErrConflict
+	}
+	return content, stat, nil
+}
+
+func (source *Source) readWithStat(name string) (File, unix.Stat_t, error) {
+	content, stat, err := source.readRegular(name, true)
+	if err != nil {
+		return File{}, unix.Stat_t{}, err
 	}
 	digest := sha256.Sum256(content)
-	return File{Metadata: metadata(stat), Content: content, Version: hex.EncodeToString(digest[:])}, nil
+	return File{Metadata: metadata(stat), Content: content, Version: hex.EncodeToString(digest[:])}, stat, nil
+}
+
+func (source *Source) readRaw(name string) ([]byte, error) {
+	source.life.RLock()
+	defer source.life.RUnlock()
+	content, _, err := source.readRegular(name, false)
+	return content, err
+}
+
+func readDirBounded(directory *os.File) ([]os.DirEntry, error) {
+	entries, err := readDirEntriesBounded(directory)
+	if errors.Is(err, errDirEntriesExceeded) {
+		return nil, ErrTooLarge
+	}
+	return entries, err
 }
 
 func (source *Source) List(name string) ([]Metadata, error) {
@@ -201,27 +306,22 @@ func (source *Source) List(name string) ([]Metadata, error) {
 	if stat.Mode&unix.S_IFMT != unix.S_IFDIR {
 		return nil, unix.ENOTDIR
 	}
-	directory, err := reopen(file, unix.O_RDONLY|unix.O_DIRECTORY)
+	entries, err := readDirBounded(file)
 	if err != nil {
 		return nil, err
 	}
-	defer directory.Close()
-	entries, err := directory.ReadDir(maxDirectoryEntries + 1)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, err
-	}
-	if len(entries) > maxDirectoryEntries {
-		return nil, ErrTooLarge
-	}
 	result := make([]Metadata, 0, len(entries))
 	for _, entry := range entries {
-		child, childStat, err := source.descriptor(path.Join(name, entry.Name()))
+		entryName := entry.Name()
+		if !validEntryName(name, entryName) {
+			continue
+		}
+		childStat, err := source.statEntryAt(file, entryName)
 		if err != nil {
 			continue // Protected metadata, links and concurrently removed entries are not source.
 		}
-		child.Close()
 		item := metadata(childStat)
-		item.Name = entry.Name()
+		item.Name = entryName
 		result = append(result, item)
 	}
 	return result, nil
@@ -240,78 +340,95 @@ func (source *Source) Write(name string, content []byte, observed string) (File,
 	if name == "" || !validPath(name) {
 		return File{}, ErrPath
 	}
-	directory, _, err := source.descriptor(parentPath(name))
+	parent := parentPath(name)
+	directory, _, err := source.descriptor(parent)
 	if err != nil {
 		return File{}, err
 	}
 	defer directory.Close()
-	mode := uint32(0644)
-	current, err := source.read(name)
-	if err == nil {
-		requested := sha256.Sum256(content)
-		if current.Version == hex.EncodeToString(requested[:]) {
-			return current, nil // An identical save can recover a lost acknowledgement without another write.
-		}
-		if observed == "" || current.Version != observed {
+	requestedDigest := sha256.Sum256(content)
+	requestedVersion := hex.EncodeToString(requestedDigest[:])
+	mode := os.FileMode(0644)
+	var initialStat unix.Stat_t
+	if observed != "" {
+		current, existingStat, err := source.readWithStat(name)
+		if err == nil {
+			if current.Version == requestedVersion {
+				return current, nil // An identical save can recover a lost acknowledgement without another write.
+			}
+			if current.Version != observed {
+				return File{}, ErrConflict
+			}
+			mode = os.FileMode(existingStat.Mode & 0777)
+			initialStat = existingStat
+		} else if errors.Is(err, unix.ENOENT) {
 			return File{}, ErrConflict
-		}
-		existing, stat, err := source.descriptor(name)
-		if err != nil {
+		} else {
 			return File{}, err
 		}
-		existing.Close()
-		mode = stat.Mode & 0777
-	} else if !errors.Is(err, unix.ENOENT) {
-		return File{}, err
-	} else if observed != "" {
-		return File{}, ErrConflict
 	}
 	var random [16]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return File{}, err
 	}
-	temporary := savePrefix + hex.EncodeToString(random[:])
-	fd, err := unix.Openat(int(directory.Fd()), temporary, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
+	tempPath := path.Join(parent, savePrefix+hex.EncodeToString(random[:]))
+	output, err := source.root.OpenFile(tempPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0600)
 	if err != nil {
 		return File{}, err
 	}
-	defer func() { _ = unix.Unlinkat(int(directory.Fd()), temporary, 0) }()
-	output := os.NewFile(uintptr(fd), temporary)
+	keepTemp := false
+	defer func() {
+		if !keepTemp {
+			_ = source.root.Remove(tempPath)
+		}
+	}()
 	defer output.Close()
 	if _, err := output.Write(content); err != nil {
 		return File{}, err
 	}
-	if err := unix.Fchmod(fd, mode); err != nil {
+	if err := output.Chmod(mode); err != nil {
 		return File{}, err
 	}
-	if err := output.Sync(); err != nil {
-		return File{}, err
-	}
-	// Catch known runtime edits during preparation. There remains a shell-write
-	// race after this check; writer coordination is a separate lifecycle requirement.
-	latest, err := source.read(name)
-	if observed == "" {
-		if err == nil {
+	base := path.Base(name)
+	if observed != "" {
+		latestStat, err := source.statEntryAt(directory, base)
+		if err != nil {
 			return File{}, ErrConflict
 		}
-		if !errors.Is(err, unix.ENOENT) {
+		if !sameStat(initialStat, latestStat) {
+			latest, readErr := source.read(name)
+			if readErr != nil || latest.Version != observed {
+				return File{}, ErrConflict
+			}
+		}
+		if err := source.root.Rename(tempPath, name); err != nil {
 			return File{}, err
 		}
-	} else if err != nil || latest.Version != observed {
-		return File{}, ErrConflict
-	}
-	flags := uint(0)
-	if observed == "" {
-		flags = unix.RENAME_NOREPLACE
-	}
-	if err := unix.Renameat2(int(directory.Fd()), temporary, int(directory.Fd()), path.Base(name), flags); err != nil {
-		if errors.Is(err, unix.EEXIST) {
-			return File{}, ErrConflict
+		keepTemp = true
+	} else {
+		if err := source.root.Link(tempPath, name); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				current, _, readErr := source.readWithStat(name)
+				if readErr == nil {
+					if current.Version == requestedVersion {
+						return current, nil // An identical create can recover a lost acknowledgement without another write.
+					}
+					return File{}, ErrConflict
+				}
+				return File{}, readErr
+			}
+			return File{}, err
 		}
+		_ = source.root.Remove(tempPath)
+		keepTemp = true
+	}
+	var writtenStat unix.Stat_t
+	if err := unix.Fstat(int(output.Fd()), &writtenStat); err != nil {
 		return File{}, err
 	}
-	if err := syncDirectory(directory); err != nil {
-		return File{}, err
-	}
-	return source.read(name)
+	return File{
+		Metadata: metadata(writtenStat),
+		Content:  append([]byte{}, content...),
+		Version:  requestedVersion,
+	}, nil
 }

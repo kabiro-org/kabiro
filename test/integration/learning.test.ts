@@ -23,6 +23,8 @@ import { fixture } from "../fixtures/change-agent-turns";
 import {
   seedDeveloper,
   seedMember,
+  seedVerification,
+  seedWikiGeneration,
   type TestDb,
   uid,
   withEnv,
@@ -149,9 +151,9 @@ const addSkill = (
   scope: "personal" | "project",
   content: Record<string, unknown>,
 ) =>
-  db.client`INSERT INTO kabiro.library_item(id,kind,scope,owner_id,project_id,latest_revision,revisions)
+  db.client`INSERT INTO kabiro.library_item(id,kind,scope,owner_id,project_id,latest_revision,current_revision_id,current_content,current_content_digest,current_created_by,current_created_at)
     VALUES(${uid()},'skill',${scope},${scope === "personal" ? o.userID : null},${scope === "project" ? o.projectID : null},1,
-      ${JSON.stringify([{ id, revision: 1, content, contentDigest: "a".repeat(64), published: true, createdBy: o.userID, createdAt: new Date().toISOString() }])}::jsonb)`;
+      ${id},${JSON.stringify(content)}::jsonb,${"a".repeat(64)},${o.userID},now())`;
 
 const learningModelEnv = {
   KABIRO_MODEL_BASE_URL: "https://owned.invalid/v1",
@@ -421,11 +423,16 @@ describe("learning", () => {
         must(receipt.jobs[0]).attempt = 2;
         must(receipt.jobs[0]?.steps[0]).status = "skipped";
         must(receipt.changes).tests = true;
-        await db.client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,state,summary,created_by,completed_at,meta)
-          VALUES(${verification},${o.changeID},${"b".repeat(40)},1,1,'succeeded','Owned exact-commit workflow passed',${o.userID},now(),${JSON.stringify({ diagnosis: { receipt } })}::jsonb)`;
+        await seedVerification(db.client, o.changeID, "b".repeat(40), o.userID, {
+          id: verification,
+          summary: "Owned exact-commit workflow passed",
+          meta: { diagnosis: { receipt } },
+        });
         await addCommit(cleanTurn, "c".repeat(40));
-        await db.client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,state,summary,created_by,completed_at,meta)
-          VALUES(${uid()},${o.changeID},${"c".repeat(40)},1,2,'succeeded',${o.userID},now(),${JSON.stringify({ diagnosis: { receipt: verificationReceipt("c".repeat(40), { runId: 2 }) } })}::jsonb)`;
+        await seedVerification(db.client, o.changeID, "c".repeat(40), o.userID, {
+          actionRunId: 2,
+          meta: { diagnosis: { receipt: verificationReceipt("c".repeat(40), { runId: 2 }) } },
+        });
         await collectLearningCases(db);
         const rows = await db.client<
           { id: string; owner: string | null; snapshot: LearningCase; selected: boolean }[]
@@ -517,9 +524,25 @@ describe("learning", () => {
         await db.client`UPDATE kabiro.agent_turn SET state='completed',owner_token=NULL,owner_expires_at=NULL,
           meta = meta || jsonb_build_object('committedSha', ${commit}::text, 'parentSha', ${"a".repeat(40)}::text, 'committedAt', now()::text) WHERE id=${turn}`;
         await db.client`UPDATE kabiro.change SET head_sha = ${commit} WHERE id = ${o.changeID}`;
-        await db.client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,state,summary,created_by,completed_at,meta)
-          VALUES(${verification},${o.changeID},${commit},1,1,'failed','The exact candidate failed its approved check.',${o.userID},now(),
-            ${JSON.stringify({ diagnosis: { kind: "check-failed", summary: "The approved check failed.", jobs: [{ id: 1, attempt: 1, name: "Approved check", output: "Expected the approved behavior. ".repeat(60) }] } })}::jsonb)`;
+        await seedVerification(db.client, o.changeID, commit, o.userID, {
+          id: verification,
+          state: "failed",
+          summary: "The exact candidate failed its approved check.",
+          meta: {
+            diagnosis: {
+              kind: "check-failed",
+              summary: "The approved check failed.",
+              jobs: [
+                {
+                  id: 1,
+                  attempt: 1,
+                  name: "Approved check",
+                  output: "Expected the approved behavior. ".repeat(60),
+                },
+              ],
+            },
+          },
+        });
         await addUsage(db, o, `turn:${turn}`, "coding", "opencode", true);
         await collectLearningCases(db);
         const [saved] = await db.client<
@@ -796,27 +819,13 @@ describe("learning", () => {
           id: string,
           state: "running" | "succeeded" | "failed",
           failure: string | null = null,
-        ) => {
-          const now = new Date().toISOString();
-          const rec = {
+        ) =>
+          seedWikiGeneration(db.client, o.projectID, o.userID, {
             id,
-            projectId: o.projectID,
             state,
             sourceCommitSha: commit,
-            pageCount: null,
             failure,
-            createdBy: o.userID,
-            modelId: null,
-            attemptId: null,
-            modelConnectionId: null,
-            modelConnectionVersion: null,
-            progress: null,
-            createdAt: now,
-            updatedAt: now,
-            completedAt: state === "running" ? null : now,
-          };
-          return db.client`UPDATE kabiro.project SET knowledge_state = jsonb_set(knowledge_state, '{generations}', COALESCE(knowledge_state->'generations', '[]'::jsonb) || ${JSON.stringify([rec])}::jsonb) WHERE id=${o.projectID}`;
-        };
+          });
         const okId = uid();
         await appendWikiGen(okId, "running");
         await addCalls(okId, 4);
@@ -903,7 +912,7 @@ describe("learning", () => {
           ).toEqual([personal]);
           const addRev = (scope: typeof shared, eq = false) =>
             sql`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,rubric,model_id,state,input,owner_token,owner_expires_at,created_at)
-              VALUES(${uid()},${scope.projectId},${scope.ownerId},${scope.developerOnly},${o.userID},'work-review/v1','owned','uncertain','[]'::jsonb,${uid()},now(),
+              VALUES(${uid()},${scope.projectId},${scope.ownerId},${scope.developerOnly},${o.userID},'work-review/v1','owned','failed','[]'::jsonb,${uid()},now(),
                 CASE WHEN ${eq} THEN (SELECT (elem->>'requestedAt')::timestamptz FROM kabiro.project p, jsonb_array_elements(p.learning_review_requests) AS elem WHERE p.id=${scope.projectId} AND elem->>'id'=${scope.id}) ELSE now()-interval '1 second' END)`;
           await addRev(shared, true);
           for (const s of [dev, otherPersonal, otherProject]) await addRev(s);
@@ -937,10 +946,10 @@ describe("learning", () => {
       },
     ],
     [
-      "an uncertain paid review is never replayed, and private proposals require release of the displayed content",
+      "a failed paid review is never replayed, and private proposals require release of the displayed content",
       { modelEnv: true },
       async ({ db, o, svc, makeWorker, fresh, get }: OwnedLearningCtx) => {
-        const src = await fresh("owned:uncertain", o.userID, 25 * 60 * 60_000);
+        const src = await fresh("owned:failed", o.userID, 25 * 60 * 60_000);
         let calls = 0;
         const worker = makeWorker(async (input) => {
           calls++;
@@ -949,14 +958,14 @@ describe("learning", () => {
         }, "owned");
         await sweep(worker, 4);
         expect(calls).toBe(1);
-        const [uncertain] = await db.client<
+        const [failed] = await db.client<
           { id: string; state: string }[]
         >`SELECT id,state FROM kabiro.learning_review`;
-        expect(uncertain?.state).toBe("uncertain");
+        expect(failed?.state).toBe("failed");
         expect(await db.client`SELECT id FROM kabiro.learning_proposal`).toHaveLength(0);
         expect(
           (
-            await db.client`SELECT outcome FROM kabiro.usage_operation WHERE id=${`learning:${must(uncertain).id}`}`
+            await db.client`SELECT outcome FROM kabiro.usage_operation WHERE id=${`learning:${must(failed).id}`}`
           )[0]?.["outcome"],
         ).toBe("unknown");
 
@@ -1211,7 +1220,7 @@ describe("learning", () => {
           const [review] = await db.client<
             { id: string; state: string; result: unknown }[]
           >`SELECT id,state,result FROM kabiro.learning_review`;
-          expect(review).toMatchObject({ state: "uncertain", result: null });
+          expect(review).toMatchObject({ state: "failed", result: null });
           const [src] = await db.client<
             { batch: string; snapshot: LearningCase }[]
           >`SELECT batch_id AS batch,snapshot FROM kabiro.learning_case WHERE id='rollback:work-review'`;
@@ -1586,10 +1595,10 @@ describe("learning application", () => {
           expect(
             (
               await db.client<
-                { latest: number; count: number }[]
-              >`SELECT latest_revision::int AS latest, jsonb_array_length(revisions)::int AS count FROM kabiro.library_item WHERE kind='skill' AND id=${v.libraryId}`
+                { latest: number; hasCurrent: boolean }[]
+              >`SELECT latest_revision::int AS latest, current_revision_id IS NOT NULL AS "hasCurrent" FROM kabiro.library_item WHERE kind='skill' AND id=${v.libraryId}`
             )[0],
-          ).toEqual({ latest: 2, count: 1 });
+          ).toEqual({ latest: 2, hasCurrent: true });
           expect(
             (
               await db.client<
@@ -1725,22 +1734,8 @@ describe("learning application", () => {
         const o = await fixture(undefined, undefined, db);
         const [page, base] = [uid(), uid()];
         const body = `${before}\n\nHuman note: preserve this paragraph.`;
-        const initialRevisions = JSON.stringify([
-          {
-            id: base,
-            ordinal: 1,
-            kind: "human",
-            title: "  Owned guide  ",
-            body,
-            sourceCommitSha: "a".repeat(40),
-            citations: [],
-            generationId: null,
-            createdBy: o.userID,
-            createdAt: new Date().toISOString(),
-          },
-        ]);
-        await db.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_revision_id,current_body,generated_body,source_commit_sha,revisions,created_by)
-          VALUES(${page},${o.projectID},'owned-guide','  Owned guide  ',${base},${body},${before},${"a".repeat(40)},${initialRevisions}::jsonb,${o.userID})`;
+        await db.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_revision_id,current_body,generated_body,version,source_commit_sha,created_by)
+          VALUES(${page},${o.projectID},'owned-guide','  Owned guide  ',${base},${body},${before},1,${"a".repeat(40)},${o.userID})`;
         const edit: LearningEdit = {
           target: { kind: "knowledge", id: page, revisionId: base, version: 1, field: "body" },
           before,
@@ -1762,18 +1757,15 @@ describe("learning application", () => {
         };
         expect(
           (
-            await db.client`SELECT title,current_body,generated_body,version FROM kabiro.knowledge_page WHERE id=${page}`
+            await db.client`SELECT title,current_body,generated_body,version,current_revision_id FROM kabiro.knowledge_page WHERE id=${page}`
           )[0],
         ).toMatchObject({
           title: "  Owned guide  ",
           current_body: body.replace(before, after),
           generated_body: before,
+          version: "2",
+          current_revision_id: applied.revisionId,
         });
-        expect(
-          (
-            await db.client`SELECT jsonb_array_length(revisions)::int AS count FROM kabiro.knowledge_page WHERE id=${page}`
-          )[0]?.["count"],
-        ).toBe(2);
         const rollback = (await undo(svc, o.userID, applied)) as { revisionId: string };
         expect(rollback.revisionId).not.toBe(base);
         expect(

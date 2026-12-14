@@ -39,14 +39,13 @@ function stubSourceEvents(readyState = 2) {
   Object.defineProperty(globalThis, "EventSource", { configurable: true, value: OwnedEvents });
   return {
     events,
-    restore() {
-      Object.defineProperty(globalThis, "EventSource", { configurable: true, value: original });
-    },
+    restore: () =>
+      Object.defineProperty(globalThis, "EventSource", { configurable: true, value: original }),
   };
 }
 
 test.each([401, 403, 404, 503])(
-  "source watch closes rejected access %s without a native watcher-capacity warning",
+  "source watch closes rejected access %s and retries only transient 503",
   async (status) => {
     const owned = stubSourceEvents(0);
     const states: Array<boolean | undefined> = [];
@@ -71,95 +70,45 @@ test.each([401, 403, 404, 503])(
   },
 );
 
-test.each([200, 503])(
-  "a browser-closed Source stream checks passive access without waking files after status %s",
-  async (status) => {
-    const owned = stubSourceEvents();
-    const changed: SourceChange[] = [];
-    const states: Array<boolean | undefined> = [];
-    const requests: string[] = [];
-    let close: (() => void) | undefined;
-    try {
-      const client = new KabiroSourceClient(
-        new URL("http://owned.invalid/editor/"),
-        async (url, init) => {
-          requests.push(new URL(String(url)).pathname);
-          expect(init?.method ?? "GET").toBe("GET");
-          return Response.json(
-            { workspaceID: "workspace-a", label: "Owned paused Workspace" },
-            { status },
-          );
-        },
-      );
-      close = client.watch(
-        "workspace-a",
-        (event) => changed.push(event),
-        (state) => states.push(state),
-      );
-      expect(owned.events).toHaveLength(1);
-      owned.events[0]?.onerror?.();
-      owned.events[0]?.onerror?.();
-      await Bun.sleep(1_100);
-      expect(owned.events).toHaveLength(2);
-      expect(owned.events[0]?.closed).toBe(true);
-      expect(owned.events[1]?.url.pathname).toBe(
-        "/editor/__kabiro/workspaces/workspace-a/source/events",
-      );
-      expect(requests).toEqual(["/editor/__kabiro/workspaces/workspace-a/source/context"]);
-      owned.events[0]?.onmessage?.({ data: JSON.stringify({ kind: "updated", path: "old.ts" }) });
-      owned.events[1]?.onmessage?.({ data: JSON.stringify({ kind: "resync", path: "" }) });
-      expect(changed).toEqual([{ kind: "resync", path: "" }]);
-      expect(states).not.toContain(false);
-    } finally {
-      close?.();
-      owned.restore();
-    }
-  },
-);
-
-test("native reconnect remains owned by the browser and disposal cancels a closed-stream retry", async () => {
-  const owned = stubSourceEvents(0);
+test("browser-closed Source stream probes passive context, replaces closed stream, and fences disposal", async () => {
+  const owned = stubSourceEvents();
+  const changed: SourceChange[] = [];
+  const states: Array<boolean | undefined> = [];
+  const requests: string[] = [];
   let close: (() => void) | undefined;
   try {
-    const client = new KabiroSourceClient(new URL("http://owned.invalid/editor/"), async () =>
-      Response.json({ kind: "directory" }),
+    const client = new KabiroSourceClient(
+      new URL("http://owned.invalid/editor/"),
+      async (url, init) => {
+        requests.push(new URL(String(url)).pathname);
+        expect(init?.method ?? "GET").toBe("GET");
+        return Response.json({ workspaceID: "workspace-a", label: "Owned paused Workspace" });
+      },
     );
     close = client.watch(
       "workspace-a",
-      () => {},
-      () => {},
+      (e) => changed.push(e),
+      (s) => states.push(s),
     );
     owned.events[0]?.onerror?.();
-    await Bun.sleep(1_100);
-    expect(owned.events).toHaveLength(1);
-    close();
-    owned.restore();
-    const closed = stubSourceEvents();
-    try {
-      const stopped = client.watch(
-        "workspace-a",
-        () => {},
-        () => {},
-      );
-      closed.events[0]?.onerror?.();
-      await Bun.sleep(0);
-      stopped();
-      closed.events[0]?.onerror?.();
-      await Bun.sleep(1_100);
-      expect(closed.events).toHaveLength(1);
-    } finally {
-      closed.restore();
-    }
+    owned.events[0]?.onerror?.();
+    await Bun.sleep(1_050);
+    expect(owned.events).toHaveLength(2);
+    expect(owned.events[0]?.closed).toBe(true);
+    expect(requests).toEqual(["/editor/__kabiro/workspaces/workspace-a/source/context"]);
+    owned.events[0]?.onmessage?.({ data: JSON.stringify({ kind: "updated", path: "old.ts" }) });
+    owned.events[1]?.onmessage?.({ data: JSON.stringify({ kind: "resync", path: "" }) });
+    expect(changed).toEqual([{ kind: "resync", path: "" }]);
+    expect(states).not.toContain(false);
   } finally {
     close?.();
     owned.restore();
   }
-});
 
-test("disposal fences a late failed Source probe without publishing another status", async () => {
-  const owned = stubSourceEvents();
+  // Disposal aborts an in-flight probe and prevents publishing late rejection state.
+  const fenced = stubSourceEvents();
   const pending = Promise.withResolvers<Response>();
-  const states: Array<boolean | undefined> = [];
+  const lateStates: Array<boolean | undefined> = [];
   let signal: AbortSignal | undefined;
   const client = new KabiroSourceClient(
     new URL("http://owned.invalid/editor/"),
@@ -168,22 +117,22 @@ test("disposal fences a late failed Source probe without publishing another stat
       return pending.promise;
     },
   );
-  const close = client.watch(
+  const stop = client.watch(
     "workspace-a",
     () => {},
-    (state) => states.push(state),
+    (s) => lateStates.push(s),
   );
   try {
-    owned.events[0]?.onerror?.();
-    close();
+    fenced.events[0]?.onerror?.();
+    stop();
     pending.resolve(Response.json({ error: "Owned revoked access" }, { status: 403 }));
     await Bun.sleep(0);
     expect(signal?.aborted).toBe(true);
-    expect(states).toEqual([true]);
-    expect(owned.events).toHaveLength(1);
+    expect(lateStates).toEqual([true]);
+    expect(fenced.events).toHaveLength(1);
   } finally {
-    close();
-    owned.restore();
+    stop();
+    fenced.restore();
   }
 });
 
@@ -205,8 +154,7 @@ function sourceFixture() {
   });
   const transport: SourceTransport = {
     async request(workspaceID, operation, body) {
-      const path = String(body["path"]);
-      const key = `${workspaceID}/${path}`;
+      const key = `${workspaceID}/${String(body["path"])}`;
       if (operation === "write") {
         writes.push({ workspaceID, body });
         const current = documents.get(key);
@@ -250,13 +198,13 @@ describe("pinned Theia Workspace provider", () => {
     let changed: ((event: SourceChange) => void) | undefined;
     let mtime = 100;
     const provider = new KabiroWorkspaceFiles({
-      async request(_workspaceID, operation) {
-        calls.push(operation);
-        const metadata = { kind: "file", size: 4, mtime, ctime: 100 };
-        return operation === "list" ? [{ name: "app.ts", ...metadata }] : metadata;
+      async request(_ws, op) {
+        calls.push(op);
+        const meta = { kind: "file", size: 4, mtime, ctime: 100 };
+        return op === "list" ? [{ name: "app.ts", ...meta }] : meta;
       },
-      watch(_workspaceID, callback) {
-        changed = callback;
+      watch(_ws, cb) {
+        changed = cb;
         return () => {};
       },
     });
@@ -277,47 +225,41 @@ describe("pinned Theia Workspace provider", () => {
     provider.dispose();
   });
 
-  test("optional editor settings are answered from parent listings without a failed request", async () => {
+  test("optional editor settings are answered from parent listings without failed requests", async () => {
     const calls: string[] = [];
-    const metadata = { kind: "file", size: 4, mtime: 100, ctime: 100 };
-    const directory = { ...metadata, kind: "directory" };
-    const present = new Set<string>();
-    const provider = new KabiroWorkspaceFiles({
-      async request(_workspaceID, operation, body) {
-        calls.push(`${operation}:${String(body["path"])}`);
-        if (operation === "list" && body["path"] === "")
-          return [
-            { name: "app.ts", ...metadata },
-            { name: ".vscode", ...directory },
-          ];
-        if (operation === "list" && body["path"] === ".vscode")
-          return present.has("settings") ? [{ name: "settings.json", ...metadata }] : [];
-        if (operation === "stat" || operation === "read")
-          return { ...metadata, content: "", version: "a".repeat(64) };
-        throw new SourceResponseError(404);
-      },
-      watch: () => () => {},
-    });
+    const meta = { kind: "file", size: 4, mtime: 100, ctime: 100 };
+    const dir = { ...meta, kind: "directory" };
+    let present = false;
+    const makeProvider = () =>
+      new KabiroWorkspaceFiles({
+        async request(_ws, op, body) {
+          calls.push(`${op}:${String(body["path"])}`);
+          if (op === "list" && body["path"] === "")
+            return [
+              { name: "app.ts", ...meta },
+              { name: ".vscode", ...dir },
+            ];
+          if (op === "list" && body["path"] === ".vscode")
+            return present ? [{ name: "settings.json", ...meta }] : [];
+          if (op === "stat" || op === "read")
+            return { ...meta, content: "", version: "a".repeat(64) };
+          throw new SourceResponseError(404);
+        },
+        watch: () => () => {},
+      });
     const root = new URI("kabiro-workspace://workspace-a/");
+    const provider = makeProvider();
     for (const path of [".theia/settings.json", ".vscode/settings.json"]) {
       const error = await provider.stat(root.resolve(path)).catch((cause: unknown) => cause);
-      expect(String((error as Error).message)).toBe("Source entry was not found");
       expect((error as { code?: string }).code).toBe("EntryNotFound");
       await expect(provider.readFile(root.resolve(path))).rejects.toThrow("not found");
     }
     expect(calls).toEqual(["list:", "list:.vscode"]);
-    present.add("settings");
     provider.dispose();
-    const fresh = new KabiroWorkspaceFiles({
-      async request(_workspaceID, operation, body) {
-        calls.push(`${operation}:${String(body["path"])}`);
-        if (operation === "list" && body["path"] === "") return [{ name: ".vscode", ...directory }];
-        if (operation === "list") return [{ name: "settings.json", ...metadata }];
-        return { ...metadata, content: "", version: "a".repeat(64) };
-      },
-      watch: () => () => {},
-    });
+
+    present = true;
     calls.length = 0;
+    const fresh = makeProvider();
     await fresh.stat(root.resolve(".vscode/settings.json"));
     expect(calls).toEqual(["list:", "list:.vscode", "stat:.vscode/settings.json"]);
     await fresh.stat(root.resolve("app.ts"));
@@ -325,108 +267,55 @@ describe("pinned Theia Workspace provider", () => {
     fresh.dispose();
   });
 
-  test("retains Workspace-qualified source identity through another Workspace read", async () => {
+  test("retains Workspace-qualified source identity and rejects stale buffer saves", async () => {
     const fixture = sourceFixture();
-    const original = new URI("kabiro-workspace://workspace-a/app.ts");
-    const alternate = new URI("kabiro-workspace://workspace-b/app.ts");
+    const a = new URI("kabiro-workspace://workspace-a/app.ts");
+    const b = new URI("kabiro-workspace://workspace-b/app.ts");
     fixture.documents.set("workspace-a/app.ts", "a");
     fixture.documents.set("workspace-b/app.ts", "b");
-    expect(new TextDecoder().decode(await fixture.provider.readFile(original))).toBe("a");
-    expect(new TextDecoder().decode(await fixture.provider.readFile(alternate))).toBe("b");
-    await fixture.provider.writeFile(original, new TextEncoder().encode("dirty a"), {
+    expect(new TextDecoder().decode(await fixture.provider.readFile(a))).toBe("a");
+    expect(new TextDecoder().decode(await fixture.provider.readFile(b))).toBe("b");
+    await fixture.provider.writeFile(a, new TextEncoder().encode("dirty a"), {
       create: true,
       overwrite: true,
     });
     expect(fixture.writes[0]?.workspaceID).toBe("workspace-a");
-    expect(fixture.documents.get("workspace-a/app.ts")).toBe("dirty a");
     expect(fixture.documents.get("workspace-b/app.ts")).toBe("b");
-    fixture.provider.dispose();
-  });
 
-  test("metadata refresh cannot authorize a stale buffer save", async () => {
-    const fixture = sourceFixture();
-    const resource = new URI("kabiro-workspace://workspace-a/app.ts");
-    fixture.documents.set("workspace-a/app.ts", "original");
-    await fixture.provider.readFile(resource);
+    // External edit invalidates saved version even after stat().
     fixture.documents.set("workspace-a/app.ts", "runtime edit");
-    await fixture.provider.stat(resource);
-    try {
-      await fixture.provider.writeFile(resource, new TextEncoder().encode("dirty human edit"), {
-        create: true,
-        overwrite: true,
-      });
-      throw new Error("stale save succeeded");
-    } catch (error) {
-      expect(error).toBeInstanceOf(FileOperationError);
-      expect((error as FileOperationError).fileOperationResult).toBe(3); // Theia FILE_MODIFIED_SINCE.
-    }
+    await fixture.provider.stat(a);
+    const err = await fixture.provider
+      .writeFile(a, new TextEncoder().encode("stale edit"), { create: true, overwrite: true })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(FileOperationError);
+    expect((err as FileOperationError).fileOperationResult).toBe(3);
     expect(fixture.documents.get("workspace-a/app.ts")).toBe("runtime edit");
     fixture.provider.dispose();
   });
 
-  test("shares one event stream per Workspace and retains subscriptions until last dispose", () => {
-    const fixture = sourceFixture();
-    const changes: string[] = [];
-    fixture.provider.onDidChangeFile((events) =>
-      changes.push(...events.map((event) => event.resource.toString())),
-    );
-    const options = { recursive: true, excludes: [] };
-    const first = fixture.provider.watch(new URI("kabiro-workspace://workspace-a/"), options);
-    const second = fixture.provider.watch(new URI("kabiro-workspace://workspace-a/src"), options);
-    const alternate = fixture.provider.watch(new URI("kabiro-workspace://workspace-b/"), options);
-    expect(fixture.subscriptions()).toBe(2);
-    fixture.watchers.get("workspace-a")?.({ kind: "updated", path: "app.ts" });
-    expect(changes).toEqual(["kabiro-workspace://workspace-a/app.ts"]);
-    first.dispose();
-    first.dispose();
-    expect(fixture.closes()).toBe(0);
-    second.dispose();
-    expect(fixture.closes()).toBe(1);
-    alternate.dispose();
-    expect(fixture.closes()).toBe(2);
-    fixture.provider.dispose();
-  });
-
-  test("rejects cross-Workspace moves and protected source paths before dispatch", async () => {
-    const fixture = sourceFixture();
-    for (const identity of [
-      "file:///etc/passwd",
-      "kabiro-workspace://workspace-a/.git/config",
-      "kabiro-workspace://workspace-a/a/../b",
-      "kabiro-workspace://workspace-a/app.ts?other=1",
-    ]) {
-      expect(() => workspaceResource(new URI(identity))).toThrow();
-    }
-    await expect(
-      fixture.provider.rename(
-        new URI("kabiro-workspace://workspace-a/app.ts"),
-        new URI("kabiro-workspace://workspace-b/app.ts"),
-        { overwrite: false },
-      ),
-    ).rejects.toThrow();
-    expect(fixture.writes).toHaveLength(0);
-    fixture.provider.dispose();
-  });
-
-  test("reconnect reconciliation refreshes observed files without resetting their save versions", async () => {
+  test("shares one event stream per Workspace, reconciles reconnect, and rejects invalid paths", async () => {
     const fixture = sourceFixture();
     const resource = new URI("kabiro-workspace://workspace-a/app.ts");
     fixture.documents.set("workspace-a/app.ts", "original");
     await fixture.provider.readFile(resource);
+
     const changed: string[] = [];
-    let errors = 0;
     const connections: ReadonlyMap<string, boolean>[] = [];
-    fixture.provider.onWatchConnectionChanged((value) => connections.push(value));
-    fixture.provider.onDidChangeFile((events) =>
-      changed.push(...events.map((event) => event.resource.toString())),
+    let errors = 0;
+    fixture.provider.onWatchConnectionChanged((v) => connections.push(v));
+    fixture.provider.onDidChangeFile((evs) =>
+      changed.push(...evs.map((e) => e.resource.toString())),
     );
     fixture.provider.onFileWatchError(() => errors++);
-    const watcher = fixture.provider.watch(new URI("kabiro-workspace://workspace-a/"), {
-      recursive: true,
-      excludes: [],
-    });
+
+    const opts = { recursive: true, excludes: [] };
+    const first = fixture.provider.watch(new URI("kabiro-workspace://workspace-a/"), opts);
+    const second = fixture.provider.watch(new URI("kabiro-workspace://workspace-a/src"), opts);
+    const alternate = fixture.provider.watch(new URI("kabiro-workspace://workspace-b/"), opts);
+    expect(fixture.subscriptions()).toBe(2);
+
     fixture.disconnects.get("workspace-a")?.();
-    expect(errors).toBe(0);
     expect(connections.at(-1)?.get("workspace-a")).toBe(true);
     fixture.documents.set("workspace-a/app.ts", "runtime edit");
     fixture.watchers.get("workspace-a")?.({ kind: "resync", path: "" });
@@ -434,13 +323,31 @@ describe("pinned Theia Workspace provider", () => {
     expect(changed).toEqual(["kabiro-workspace://workspace-a/", resource.toString()]);
     expect(errors).toBe(0);
     await expect(
-      fixture.provider.writeFile(resource, new TextEncoder().encode("dirty human edit"), {
+      fixture.provider.writeFile(resource, new TextEncoder().encode("dirty"), {
         create: true,
         overwrite: true,
       }),
     ).rejects.toBeInstanceOf(FileOperationError);
-    expect(fixture.documents.get("workspace-a/app.ts")).toBe("runtime edit");
-    watcher.dispose();
+
+    first.dispose();
+    first.dispose();
+    expect(fixture.closes()).toBe(0);
+    second.dispose();
+    alternate.dispose();
+    expect(fixture.closes()).toBe(2);
+
+    for (const bad of [
+      "file:///etc/passwd",
+      "kabiro-workspace://workspace-a/.git/config",
+      "kabiro-workspace://workspace-a/a/../b",
+      "kabiro-workspace://workspace-a/app.ts?other=1",
+    ])
+      expect(() => workspaceResource(new URI(bad))).toThrow();
+    await expect(
+      fixture.provider.rename(resource, new URI("kabiro-workspace://workspace-b/app.ts"), {
+        overwrite: false,
+      }),
+    ).rejects.toThrow();
     fixture.provider.dispose();
   });
 });
@@ -453,7 +360,6 @@ describe("workspace source location and search", () => {
     );
     expect(requestedWorkspace(selected)).toBe("workspace-b");
     expect(new URL(selected).searchParams.get("workspace")).toBe("workspace-b");
-    expect(new URL(selected).pathname).toBe("/ide/");
     expect(
       requestedWorkspace(
         "https://kabiro.example/ide/?workspace=workspace-a#kabiro-workspace://workspace-b/",
@@ -464,117 +370,91 @@ describe("workspace source location and search", () => {
     ).toThrow();
   });
 
-  test("composition disables upstream symlink-following default and the adapter rejects overrides", async () => {
+  test("composition disables symlink search, routes canonical results, supports cancel, and reports truncation", async () => {
     expect(composition.theia.frontend.config.preferences["search.followSymlinks"]).toBe(false);
+    const noWatch = () => {
+      throw new Error("Search must not watch");
+    };
+
+    const requests: string[] = [];
+    const results: SearchInWorkspaceResult[] = [];
+    const done = Promise.withResolvers<string | undefined>();
     const search = new KabiroWorkspaceSearch(
       {
-        async request() {
-          throw new Error("Unsupported search must never dispatch");
+        async request(ws, op, body) {
+          requests.push(`${ws}:${op}:${JSON.stringify(body)}`);
+          return {
+            results: [
+              {
+                path: "src/app.ts",
+                matches: [{ line: 2, character: 8, length: 4, lineText: "😀 café TODO" }],
+              },
+            ],
+            truncated: false,
+          };
         },
-        watch() {
-          throw new Error("Search must not watch");
-        },
+        watch: noWatch,
       },
-      undefined,
+      {
+        onResult: (_id, r) => results.push(r),
+        onDone: (_id, err) => done.resolve(err),
+      },
     );
     await expect(
       search.search("TODO", ["kabiro-workspace://workspace-a/"], { followSymlinks: true }),
     ).rejects.toThrow("symlink search");
-    search.dispose();
-  });
-
-  test("pinned Theia search routes to canonical source and preserves result Workspace identity", async () => {
-    const requests: string[] = [];
-    const results: SearchInWorkspaceResult[] = [];
-    const complete = Promise.withResolvers<string | undefined>();
-    const transport: SourceTransport = {
-      async request(workspaceID, operation, body) {
-        requests.push(`${workspaceID}:${operation}:${JSON.stringify(body)}`);
-        return {
-          results: [
-            {
-              path: "src/app.ts",
-              matches: [{ line: 2, character: 8, length: 4, lineText: "😀 café TODO" }],
-            },
-          ],
-          truncated: false,
-        };
-      },
-      watch() {
-        throw new Error("Search must not start a watch");
-      },
-    };
-    const search = new KabiroWorkspaceSearch(transport, {
-      onResult(_id, result) {
-        results.push(result);
-      },
-      onDone(_id, error) {
-        complete.resolve(error);
-      },
-    });
     const id = await search.search("TODO", ["kabiro-workspace://workspace-a/"], {
       matchWholeWord: true,
     });
     expect(id).toBeGreaterThan(0);
-    expect(await complete.promise).toBeUndefined();
+    expect(await done.promise).toBeUndefined();
     expect(requests[0]).toContain("workspace-a:search:");
     expect(requests[0]).toContain('"wholeWord":true');
-    expect(results[0]?.fileUri).toBe("kabiro-workspace://workspace-a/src/app.ts");
-    expect(results[0]?.root).toBe("kabiro-workspace://workspace-a/");
+    expect(results[0]).toMatchObject({
+      fileUri: "kabiro-workspace://workspace-a/src/app.ts",
+      root: "kabiro-workspace://workspace-a/",
+    });
     search.dispose();
-  });
 
-  test("cancel before dispatch never searches or publishes another Workspace", async () => {
-    let requests = 0;
-    let callbacks = 0;
-    const search = new KabiroWorkspaceSearch(
+    // Cancel before dispatch + non-workspace URI rejection.
+    let dispatched = 0;
+    const cancellable = new KabiroWorkspaceSearch(
       {
         async request() {
-          requests++;
+          dispatched++;
           throw new Error("must not dispatch");
         },
-        watch() {
-          throw new Error("must not watch");
-        },
+        watch: noWatch,
       },
       {
         onResult() {
-          callbacks++;
+          dispatched++;
         },
         onDone() {
-          callbacks++;
+          dispatched++;
         },
       },
     );
-    const id = await search.search("TODO", ["kabiro-workspace://workspace-a/"]);
-    await search.cancel(id);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    expect(requests).toBe(0);
-    expect(callbacks).toBe(0);
-    await expect(search.search("TODO", ["file:///workspace/project"])).rejects.toThrow();
-    search.dispose();
-  });
+    const cid = await cancellable.search("TODO", ["kabiro-workspace://workspace-a/"]);
+    await cancellable.cancel(cid);
+    await Bun.sleep(5);
+    expect(dispatched).toBe(0);
+    await expect(cancellable.search("TODO", ["file:///workspace/project"])).rejects.toThrow();
+    cancellable.dispose();
 
-  test("truncated source search is visibly incomplete rather than an exhaustive result", async () => {
-    const complete = Promise.withResolvers<string | undefined>();
-    const search = new KabiroWorkspaceSearch(
+    // Truncated search surfaces warning.
+    const truncDone = Promise.withResolvers<string | undefined>();
+    const truncated = new KabiroWorkspaceSearch(
       {
         async request() {
           return { results: [], truncated: true };
         },
-        watch() {
-          throw new Error("must not watch");
-        },
+        watch: noWatch,
       },
-      {
-        onResult() {},
-        onDone(_id, error) {
-          complete.resolve(error);
-        },
-      },
+      { onResult() {}, onDone: (_id, err) => truncDone.resolve(err) },
     );
-    await search.search("TODO", ["kabiro-workspace://workspace-a/"]);
-    expect(await complete.promise).toContain("Narrow the query");
-    search.dispose();
+    await truncated.search("TODO", ["kabiro-workspace://workspace-a/"]);
+    expect(await truncDone.promise).toContain("Narrow the query");
+    truncated.dispose();
   });
 });

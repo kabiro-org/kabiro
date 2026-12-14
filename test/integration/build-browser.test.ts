@@ -63,14 +63,8 @@ async function setup() {
   expect(await turns.beginDispatch(turn.id, ownerToken)).not.toBeNull();
 
   const frames: Parameters<RuntimeHub["parentOperation"]>[1][] = [];
-  owned.hub.parentOperation = async (_attempt, payload, beforeSend) => {
-    let sent = !beforeSend;
-    await beforeSend?.(() => {
-      sent = true;
-      frames.push(payload);
-    });
-    if (!beforeSend) frames.push(payload);
-    if (!sent) throw new Error("Browser frame was not admitted");
+  owned.hub.parentOperation = async (_attempt, payload) => {
+    frames.push(payload);
     if (payload.action === "browser-close") return {};
     const { sessionId } = JSON.parse(String(payload["data"])) as { sessionId: string };
     return browserObservation(sessionId, turn.id, owned.attemptID, "a".repeat(40));
@@ -163,8 +157,7 @@ test("independent review browser recording starts once with native timestamp and
       try {
         const turn = await owned.activeReview();
         turnID = turn.id;
-        owned.hub.parentOperation = async (_attempt, payload, beforeSend) => {
-          await beforeSend?.(() => {});
+        owned.hub.parentOperation = async (_attempt, payload) => {
           effects.push(payload.action);
           if (payload.action === "browser-close") return {};
           if (payload.action === "browser-recording-start")
@@ -285,8 +278,8 @@ test("element interaction failure requires a fresh browser_snapshot before retry
     const active = await scope.browser.authorize(scope.grant.sessionID, scope.authorization);
     if (!active) throw new Error("Active fixture browser missing");
     let failFill = true;
-    scope.owned.hub.parentOperation = async (attempt, payload, beforeSend) => {
-      const output = await forward(attempt, payload, beforeSend);
+    scope.owned.hub.parentOperation = async (attempt, payload) => {
+      const output = await forward(attempt, payload);
       if (failFill && payload.action === "browser-call") {
         failFill = false;
         return {
@@ -318,20 +311,14 @@ test.each(["Stop", "membership", "owner"] as const)(
   (boundary) =>
     withSetup(async (scope) => {
       const { owned } = scope;
-      const forward = owned.hub.parentOperation.bind(owned.hub);
-      owned.hub.parentOperation = async (attempt, payload, beforeSend) => {
-        if (payload.action === "browser-call") {
-          if (boundary === "Stop")
-            await createChangeAgentStop(owned.database, owned.hub).persist(owned.changeID);
-          if (boundary === "membership")
-            await owned.database
-              .client`DELETE FROM kabiro.project_membership WHERE project_id = ${owned.projectID} AND user_id = ${owned.userID}`;
-          if (boundary === "owner")
-            await owned.database
-              .client`UPDATE kabiro.agent_turn SET owner_expires_at = clock_timestamp() - interval '1 second' WHERE id = ${scope.turn.id}`;
-        }
-        return forward(attempt, payload, beforeSend);
-      };
+      if (boundary === "Stop")
+        await createChangeAgentStop(owned.database, owned.hub).persist(owned.changeID);
+      if (boundary === "membership")
+        await owned.database
+          .client`DELETE FROM kabiro.project_membership WHERE project_id = ${owned.projectID} AND user_id = ${owned.userID}`;
+      if (boundary === "owner")
+        await owned.database
+          .client`UPDATE kabiro.agent_turn SET owner_expires_at = clock_timestamp() - interval '1 second' WHERE id = ${scope.turn.id}`;
       await expect(
         scope.browser.call(
           scope.authorized.session,
@@ -348,10 +335,10 @@ test.each(["Stop", "membership", "owner"] as const)(
 test("browser failure hides raw internal secrets and closes the session", () =>
   withSetup(async (scope) => {
     const forward = scope.owned.hub.parentOperation.bind(scope.owned.hub);
-    scope.owned.hub.parentOperation = async (attempt, payload, beforeSend) => {
+    scope.owned.hub.parentOperation = async (attempt, payload) => {
       if (payload.action === "browser-call")
         throw new Error("Unexpected registry credential: owned-secret-do-not-publish");
-      return forward(attempt, payload, beforeSend);
+      return forward(attempt, payload);
     };
     const body = await (
       await scope.rpc("tools/call", { name: "browser_open", arguments: { app: "app" } })
@@ -379,9 +366,8 @@ test.each(["Stop", "completion"] as const)(
           return originalRequest(...args);
         };
         const originalOperation = owned.hub.parentOperation.bind(owned.hub);
-        owned.hub.parentOperation = async (attempt, payload, beforeSend) => {
-          if (payload.action !== "browser-close")
-            return originalOperation(attempt, payload, beforeSend);
+        owned.hub.parentOperation = async (attempt, payload) => {
+          if (payload.action !== "browser-close") return originalOperation(attempt, payload);
           frames.push(payload.action);
           return {};
         };

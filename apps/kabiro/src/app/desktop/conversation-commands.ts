@@ -19,18 +19,12 @@ import {
 import { plainErrorMessage } from "../../shared/command-error";
 import { resolvedLocale, type TranslationKey, t } from "../i18n/client";
 import type { createAssistantPresentation } from "./assistant-presentation";
-import {
-  clearProvisionalUserMessage,
-  markProvisionalUserMessageFailed,
-  publishProvisionalUserMessage,
-} from "./conversation-state";
 import type { createKabiroAgentState } from "./kabiro-agent-state";
 import type { DesktopControllers, DesktopCore } from "./kabiro-workspace-state";
 
 const TURN_NOTICE_KEYS: Record<string, TranslationKey> = {
   failed: "desktop.errSavedAgentFailed",
   stopped: "desktop.errSavedAgentStopped",
-  uncertain: "desktop.errSavedAgentUncertain",
   pending: "desktop.errSavedAgentWorking",
   dispatching: "desktop.errSavedAgentWorking",
   running: "desktop.errSavedAgentWorking",
@@ -214,7 +208,7 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
     clearSubmittedDraft: () => void,
   ): Promise<boolean> {
     if (!contextIsCurrent()) {
-      if (commandId) clearProvisionalUserMessage(streamKey, commandId);
+      if (commandId) conversationState.clearProvisionalUserMessage(streamKey, commandId);
       return false;
     }
     const refreshed = await getConversation({
@@ -222,8 +216,9 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
     }).catch(() => null);
     if (!refreshed || !contextIsCurrent()) {
       if (commandId) {
-        if (contextIsCurrent()) markProvisionalUserMessageFailed(streamKey, commandId);
-        else clearProvisionalUserMessage(streamKey, commandId);
+        if (contextIsCurrent())
+          conversationState.markProvisionalUserMessageFailed(streamKey, commandId);
+        else conversationState.clearProvisionalUserMessage(streamKey, commandId);
       }
       return false;
     }
@@ -235,10 +230,10 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
         ),
     );
     if (!admitted || !commandId) {
-      if (commandId) markProvisionalUserMessageFailed(streamKey, commandId);
+      if (commandId) conversationState.markProvisionalUserMessageFailed(streamKey, commandId);
       return false;
     }
-    clearProvisionalUserMessage(streamKey, commandId);
+    conversationState.clearProvisionalUserMessage(streamKey, commandId);
     try {
       clearSubmittedDraft();
       setError(savedResponseNotice(refreshed.turn, commandId));
@@ -315,7 +310,7 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
           text,
         );
         if (!intent) {
-          publishProvisionalUserMessage(streamKey, {
+          conversationState.publishProvisionalUserMessage(streamKey, {
             commandId,
             text,
             createdAt: new Date().toISOString(),
@@ -338,7 +333,7 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
           handleStreamEvent,
         ).finally(detachStream);
         clearSubmittedDraft();
-        if (commandId) clearProvisionalUserMessage(streamKey, commandId);
+        if (commandId) conversationState.clearProvisionalUserMessage(streamKey, commandId);
         if (contextIsCurrent()) await publishConversationAndTicket(value, streamTurnId);
       },
       contextIsCurrent,
@@ -347,7 +342,7 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
 
     conversationState.clearProvisional(streamKey, streamTurnId);
     if (result.ok) {
-      if (commandId) clearProvisionalUserMessage(streamKey, commandId);
+      if (commandId) conversationState.clearProvisionalUserMessage(streamKey, commandId);
       return true;
     }
     return recoverFailedMessage(

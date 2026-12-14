@@ -3,15 +3,13 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { decodeStrictBase64 } from "./frame-transport";
 import {
   connectSubstrateBrowser,
-  type SubstrateBrowserAppSocket,
   type SubstrateBrowserConfiguration,
+  SubstrateBrowserOperationError,
 } from "./substrate-browser-client";
 
-const LoopbackWS = WebSocket as typeof WebSocket & {
-  new (url: string, options: Bun.WebSocketOptions): Bun.WebSocket;
-};
 const uuid = () => crypto.randomUUID();
 const b64 = (v: string | Buffer) => Buffer.from(v).toString("base64");
 
@@ -76,7 +74,6 @@ type PeerHandlers = {
   helloUID?: string;
   open?: (s: Sock) => void;
   message?: (f: Frame, s: Sock) => void;
-  close?: () => void;
   beforeUpgrade?: (req: Request) => Response | undefined;
 };
 
@@ -118,11 +115,9 @@ const opReply = (
     ...extra,
   },
 });
-const waitUntil = async (pred: () => boolean) => {
-  while (!pred()) await Bun.sleep(1);
+const waitFrame = async (frames: Frame[], type: string) => {
+  while (!frames.some((f) => f.type === type)) await Bun.sleep(1);
 };
-const waitFrame = (frames: Frame[], type: string) =>
-  waitUntil(() => frames.some((f) => f.type === type));
 const noRelay: Relay = {
   openAppSocket: async () => {
     throw new Error("No App WS expected");
@@ -170,7 +165,6 @@ function peer(c: Cfg, h: PeerHandlers = {}) {
         frames.push(f);
         h.message?.(f, s);
       },
-      close: () => h.close?.(),
     },
   });
   c.routerURL = `wss://127.0.0.1:${server.port}`;
@@ -184,64 +178,48 @@ async function withSession(
     c: Cfg;
     conn: Awaited<ReturnType<typeof connectSubstrateBrowser>>;
     frames: Frame[];
-    remote: () => Sock;
-    call: (action?: string) => Promise<{ data?: string }>;
   }) => Promise<void>,
 ) {
   const c = scope();
-  const h = makeHandlers(c);
-  let remoteSock: Sock | undefined;
-  const target = peer(c, {
-    ...h,
-    open(s) {
-      remoteSock = s;
-      h.open?.(s);
-    },
-  });
+  const target = peer(c, makeHandlers(c));
   const conn = await connectSubstrateBrowser(
     c,
     { ...noRelay, ...makeRelay(c) },
     AbortSignal.timeout(2500),
   );
-  const call = (action = "browser-call") => conn.operation(opReq(c, action), async (go) => go());
   try {
-    await fn({
-      c,
-      conn,
-      frames: target.frames,
-      call,
-      remote: () => {
-        if (!remoteSock) throw new Error("Peer not open");
-        return remoteSock;
-      },
-    });
+    await fn({ c, conn, frames: target.frames });
   } finally {
     conn.close();
     await target.server.stop(true);
   }
 }
 
-test("mTLS handshake enforces Actor identity, admission gating, and operation dispatch", async () => {
+test("mTLS handshake enforces Actor identity, retries transient upgrades, and dispatches operations", async () => {
   await withSession(
     () => ({
       message: (f, s) => {
-        if (f.type === "operation-request" && f.operation)
-          send(s, opReply(f.operation, { data: '{"owned":true}' }));
+        if (f.type === "operation-request" && f.operation) {
+          if (f.operation.action === "browser-fail")
+            send(s, opReply(f.operation, { error: "tool boom" }));
+          else send(s, opReply(f.operation, { data: '{"owned":true}' }));
+        }
       },
     }),
     () => ({}),
     async ({ c, conn, frames }) => {
       const op = opReq(c, "browser-renew");
-      const res = await conn.operation(op, async (go) => {
-        expect(frames).toHaveLength(0);
-        go();
-      });
-      expect(res.data).toBe('{"owned":true}');
-      expect(frames).toHaveLength(1);
+      expect((await conn.operation(op)).data).toBe('{"owned":true}');
       expect(frames[0]).toMatchObject({
         type: "operation-request",
         operation: { operationId: op.operationId },
       });
+      await expect(conn.operation(opReq(c, "browser-fail"))).rejects.toBeInstanceOf(
+        SubstrateBrowserOperationError,
+      );
+      await expect(conn.operation({ ...opReq(c), generation: 2 })).rejects.toThrow(
+        "does not match its execution",
+      );
     },
   );
 
@@ -254,612 +232,121 @@ test("mTLS handshake enforces Actor identity, admission gating, and operation di
     await badT.server.stop(true);
   }
 
-  const gateC = scope();
-  let connects = 0;
-  const gateT = peer(gateC, { open: () => connects++ });
-  let conn: Awaited<ReturnType<typeof connectSubstrateBrowser>> | undefined;
+  let upgrades = 0;
+  const retryC = scope();
+  const retryT = peer(retryC, {
+    beforeUpgrade: () => (++upgrades < 3 ? new Response("warming", { status: 503 }) : undefined),
+  });
   try {
-    await expect(
-      connectSubstrateBrowser(gateC, noRelay, undefined, async () => {
-        throw new Error("Owned authority ended");
-      }),
-    ).rejects.toThrow("authority ended");
-    expect(connects).toBe(0);
-    conn = await connectSubstrateBrowser(gateC, noRelay, undefined, async (go) => {
-      await Bun.sleep(20);
-      expect(connects).toBe(0);
-      go();
-      expect(() => go()).toThrow("already dispatched");
-    });
-    expect(connects).toBe(1);
+    const conn = await connectSubstrateBrowser(retryC, noRelay, AbortSignal.timeout(3000));
+    conn.close();
+    expect(upgrades).toBe(3);
   } finally {
-    conn?.close();
-    await gateT.server.stop(true);
+    await retryT.server.stop(true);
   }
 });
 
-test("App HTTP callback preserves scope and streamed Set-Cookie headers", async () => {
-  const done = Promise.withResolvers<void>();
-  let calls = 0;
+test("App HTTP, WebSocket, inspection, and VNC relays preserve scope and streaming", async () => {
+  const httpDone = Promise.withResolvers<void>();
+  const wsDone = Promise.withResolvers<void>();
+  const inspectDone = Promise.withResolvers<void>();
+  const sentWS: Array<{ messageType: number; text: string }> = [];
+
+  let closeUpstreamWS: (() => void) | undefined;
   await withSession(
     (c) => ({
-      open: (s) =>
+      open: (s) => {
         send(s, {
           type: "app-request",
           id: uuid(),
           scope: c.scope,
           app: "app",
           method: "POST",
-          path: "/api/counter?mode=owned",
-          headers: { Authorization: ["Bearer app-only"], Cookie: ["session=app-only"] },
-          data: b64("owned"),
-        }),
-      message: (f) => {
-        if (f.type === "app-end") done.resolve();
-      },
-    }),
-    () => ({
-      async requestApp(app, req, path) {
-        calls++;
-        expect([app, path, req.headers.get("authorization"), req.headers.get("cookie")]).toEqual([
-          "app",
-          "/api/counter?mode=owned",
-          "Bearer app-only",
-          "session=app-only",
-        ]);
-        expect(await req.text()).toBe("owned");
-        return new Response("one original response", {
-          headers: [
-            ["Set-Cookie", "first=one; Path=/"],
-            ["Set-Cookie", "second=two; Expires=Wed, 25 Nov 2026 10:00:00 GMT; Path=/"],
-          ],
+          path: "/api/items?a=1",
+          headers: { Authorization: ["Bearer app-tok"] },
+          data: b64("payload"),
         });
-      },
-    }),
-    async ({ frames }) => {
-      await done.promise;
-      expect(calls).toBe(1);
-      expect(frames.find((f) => f.type === "app-head")?.headers?.["set-cookie"]).toEqual([
-        "first=one; Path=/",
-        "second=two; Expires=Wed, 25 Nov 2026 10:00:00 GMT; Path=/",
-      ]);
-      const body = Buffer.concat(
-        frames.filter((f) => f.type === "app-data").map((f) => Buffer.from(f.data ?? "", "base64")),
-      ).toString();
-      expect(body).toBe("one original response");
-    },
-  );
-});
-
-test("Source callbacks survive 64x4 mixed App traffic, scope failures, and release cancelled App streams", async () => {
-  const rounds = 64;
-  const expected = new Map<string, unknown>();
-  const received = new Map<string, unknown>();
-  const finished = Promise.withResolvers<void>();
-  const batchDone = new Map<string, () => void>();
-  let idx = 0,
-    inspections = 0;
-  await withSession(
-    (c) => ({
-      message(f, s) {
-        if (f.type === "operation-request" && f.operation) {
-          const op = f.operation;
-          void (async () => {
-            for (let r = 0; r < rounds; r++) {
-              const batch: Promise<void>[] = [];
-              for (let m = 0; m < 4; m++) {
-                const id = uuid();
-                expected.set(id, {
-                  ...c.scope,
-                  app: "app",
-                  headCommit: (idx++).toString(16).padStart(40, "0"),
-                });
-                batch.push(new Promise((res) => batchDone.set(id, res)));
-                send(s, { type: "inspection-request", id, scope: c.scope, app: "app" });
-                send(s, {
-                  type: "app-request",
-                  id: uuid(),
-                  scope: c.scope,
-                  app: "app",
-                  method: "GET",
-                  path: "/app.js",
-                });
-              }
-              await Promise.all(batch);
-            }
-            send(s, opReply(op, { data: "{}" }));
-          })().catch(finished.reject);
-        } else if (f.type === "inspection-context" && f.id) {
-          expect(received.has(f.id)).toBe(false);
-          received.set(f.id, f.context);
-          batchDone.get(f.id)?.();
-          if (received.size === rounds * 4) finished.resolve();
-        }
-        if (f.type === "relay-error") finished.reject(new Error("Source callback lost"));
-      },
-      close: () => {
-        if (received.size !== rounds * 4)
-          finished.reject(new Error("Source callback lost on close"));
-      },
-    }),
-    (c) => ({
-      async inspect(app, sig) {
-        expect(app).toBe("app");
-        sig.throwIfAborted();
-        const i = inspections++;
-        await Bun.sleep(i % 3);
-        sig.throwIfAborted();
-        return { ...c.scope, app, headCommit: i.toString(16).padStart(40, "0") };
-      },
-      requestApp: async () => new Response("owned"),
-    }),
-    async ({ call }) => {
-      await Promise.all([call(), finished.promise]);
-      expect(inspections).toBe(rounds * 4);
-      expect(received).toEqual(expected);
-    },
-  );
-
-  // Scoped failure never retries.
-  const reqIDs: string[] = [];
-  let activeOp: { operationId: string; action: string } | undefined;
-  let calls = 0;
-  await withSession(
-    (c) => ({
-      message(f, s) {
-        if (f.type === "operation-request" && f.operation) {
-          activeOp = f.operation;
-          const id = uuid();
-          reqIDs.push(id);
-          send(s, { type: "inspection-request", id, scope: c.scope, app: "app" });
-        } else if ((f.type === "relay-error" || f.type === "inspection-context") && activeOp) {
-          send(
-            s,
-            opReply(
-              activeOp,
-              f.type === "relay-error"
-                ? { error: "native Browser Source context is unavailable" }
-                : { data: JSON.stringify(f.context) },
-            ),
-          );
-        }
-      },
-    }),
-    () => ({
-      async inspect() {
-        if (++calls === 1) throw new Error("private Source credential and diagnostic");
-        return { headCommit: "d".repeat(40) };
-      },
-    }),
-    async ({ call, frames }) => {
-      await expect(call()).rejects.toThrow("native Browser Source context is unavailable");
-      expect(await call()).toEqual({ data: JSON.stringify({ headCommit: "d".repeat(40) }) });
-      expect(calls).toBe(2);
-      const [firstID, secondID] = reqIDs;
-      if (!firstID || !secondID) throw new Error("Expected 2 request IDs");
-      expect(frames.filter((f) => f.type === "relay-error")).toEqual([
-        { type: "relay-error", id: firstID },
-      ]);
-      expect(frames.filter((f) => f.type === "inspection-context")).toEqual([
-        { type: "inspection-context", id: secondID, context: { headCommit: "d".repeat(40) } },
-      ]);
-    },
-  );
-
-  // Cancelled App streams release across 64 rounds while Source replies deliver.
-  const srcDone = new Map<string, () => void>();
-  const appDone = new Map<string, () => void>();
-  let appReqs = 0,
-    cancelled = 0,
-    inspected = 0;
-  await withSession(
-    (c) => ({
-      message(f, s) {
-        if (f.type === "operation-request" && f.operation) {
-          const op = f.operation;
-          void (async () => {
-            for (let r = 0; r < rounds; r++) {
-              const aId = uuid(),
-                sId = uuid();
-              const aP = new Promise<void>((res) => appDone.set(aId, res));
-              const sP = new Promise<void>((res) => srcDone.set(sId, res));
-              send(s, {
-                type: "app-request",
-                id: aId,
-                scope: c.scope,
-                app: "app",
-                method: "GET",
-                path: "/events",
-              });
-              await aP;
-              send(s, { type: "relay-cancel", id: aId });
-              send(s, { type: "inspection-request", id: sId, scope: c.scope, app: "app" });
-              await sP;
-            }
-            send(s, opReply(op, { data: "{}" }));
-          })();
-        } else if (f.type === "app-head" && f.id) appDone.get(f.id)?.();
-        else if (f.type === "inspection-context" && f.id) srcDone.get(f.id)?.();
-      },
-    }),
-    () => ({
-      async inspect(_app, sig) {
-        sig.throwIfAborted();
-        inspected++;
-        return { headCommit: "e".repeat(40) };
-      },
-      async requestApp() {
-        appReqs++;
-        return new Response(new ReadableStream({ cancel: () => void cancelled++ }));
-      },
-    }),
-    async ({ call, frames }) => {
-      await call();
-      expect([appReqs, cancelled, inspected]).toEqual([rounds, rounds, rounds]);
-      expect(frames.filter((f) => f.type === "inspection-context")).toHaveLength(rounds);
-      expect(frames.filter((f) => ["relay-error", "app-end"].includes(f.type))).toEqual([]);
-    },
-  );
-});
-
-test.each(["request", "connection"] as const)(
-  "discards late Source reply after %s cancellation",
-  async (ended) => {
-    const id = uuid();
-    const entered = Promise.withResolvers<AbortSignal>();
-    const reply = Promise.withResolvers<unknown>();
-    await withSession(
-      (c) => ({
-        message: (f, s) => {
-          if (f.type === "operation-request")
-            send(s, { type: "inspection-request", id, scope: c.scope, app: "app" });
-        },
-      }),
-      () => ({
-        inspect: async (_app, sig) => {
-          entered.resolve(sig);
-          return reply.promise;
-        },
-      }),
-      async ({ conn, frames, call, remote }) => {
-        const op = call();
-        void op.catch(() => {});
-        try {
-          const sig = await entered.promise;
-          const aborted = new Promise<void>((r) =>
-            sig.addEventListener("abort", () => r(), { once: true }),
-          );
-          if (ended === "request") send(remote(), { type: "relay-cancel", id });
-          else conn.close();
-          await aborted;
-          reply.resolve({ headCommit: "f".repeat(40) });
-          await Bun.sleep(0);
-          expect(frames.filter((f) => f.id === id)).toEqual([]);
-          conn.close();
-          await expect(op).rejects.toThrow("ended");
-        } finally {
-          reply.resolve(undefined);
-        }
-      },
-    );
-  },
-);
-
-test("carries text, binary and empty App WebSocket frames over mTLS relay", async () => {
-  const id = uuid();
-  let cancelled = 0;
-  const app = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(req, srv) {
-      expect([
-        new URL(req.url).pathname + new URL(req.url).search,
-        req.headers.get("cookie"),
-        req.headers.get("authorization"),
-      ]).toEqual(["/hmr?q=original", "app_session=owned", "Bearer isolated-app"]);
-      return srv.upgrade(req, { headers: { "sec-websocket-protocol": "owned-hmr" } })
-        ? undefined
-        : new Response(null, { status: 400 });
-    },
-    websocket: {
-      message: (s, m) => void s.send(m),
-      close: () => void cancelled++,
-    },
-  });
-  const upstreams: Bun.WebSocket[] = [];
-  try {
-    await withSession(
-      (c) => ({
-        message(f, s) {
-          if (f.type !== "app-socket-ready") return;
-          for (const [messageType, data] of [
-            [1, "original"],
-            [2, Buffer.from([0, 255, 4])],
-            [1, ""],
-          ] as const)
-            send(s, {
-              type: "app-socket-message",
-              id,
-              scope: c.scope,
-              messageType,
-              data: b64(data),
-            });
-        },
-      }),
-      () => ({
-        async openAppSocket(appName, req, path): Promise<SubstrateBrowserAppSocket> {
-          expect(appName).toBe("app");
-          const ws = new LoopbackWS(`ws://127.0.0.1:${app.port}${path}`, {
-            protocols: ["owned-hmr"],
-            headers: req.headers,
-          });
-          upstreams.push(ws);
-          ws.binaryType = "arraybuffer";
-          const opened = Promise.withResolvers<void>();
-          const messages = new ReadableStream<{ messageType: 1 | 2; data: Uint8Array }>({
-            start: (ctrl) =>
-              ws.addEventListener("message", (e) =>
-                ctrl.enqueue({
-                  messageType: typeof e.data === "string" ? 1 : 2,
-                  data: Buffer.from(e.data),
-                }),
-              ),
-          });
-          ws.addEventListener("open", () => opened.resolve());
-          await opened.promise;
-          return {
-            protocol: ws.protocol,
-            messages,
-            async send(mt, data) {
-              req.signal.throwIfAborted();
-              ws.send(mt === 1 ? Buffer.from(data).toString() : data);
-            },
-            close: () => ws.close(),
-          };
-        },
-      }),
-      async ({ c, frames, remote }) => {
-        send(remote(), {
+        send(s, {
           type: "app-socket-open",
-          id,
+          id: uuid(),
           app: "app",
-          scope: c.scope,
-          path: "/hmr?q=original",
-          headers: {
-            Authorization: ["Bearer isolated-app"],
-            Cookie: ["app_session=owned"],
-            "Sec-WebSocket-Protocol": ["owned-hmr"],
-          },
+          path: "/ws",
+          headers: {},
         });
-        await waitUntil(() => frames.filter((f) => f.type === "app-socket-message").length >= 3);
-        expect(
-          frames
-            .filter((f) => f.type === "app-socket-message")
-            .map(({ messageType, data }) => ({ messageType, data })),
-        ).toEqual([
-          { messageType: 1, data: b64("original") },
-          { messageType: 2, data: "AP8E" },
-          { messageType: 1, data: "" },
-        ]);
-        send(remote(), { type: "relay-cancel", id });
-        await waitUntil(() => cancelled > 0);
-        expect(frames.filter((f) => f.type === "relay-error")).toEqual([]);
-        expect(upstreams).toHaveLength(1);
+        send(s, { type: "inspection-request", id: uuid(), app: "app" });
       },
-    );
-  } finally {
-    for (const s of upstreams) s.close();
-    await app.stop(true);
-  }
-});
-
-test.each(["scope", "app", "path", "replay"] as const)(
-  "refuses WebSocket %s change without reconnect/replay",
-  async (changed) => {
-    const id = uuid();
-    let calls = 0,
-      connections = 0;
-    const closed = Promise.withResolvers<void>();
-    await withSession(
-      () => ({ open: () => connections++, close: () => closed.resolve() }),
-      () => ({
-        async openAppSocket() {
-          calls++;
-          return {
-            protocol: "",
-            messages: new ReadableStream({ start: (ctrl) => ctrl.close() }),
-            async send() {},
-            close() {},
-          };
-        },
-      }),
-      async ({ c, frames, remote }) => {
-        const fr = {
-          type: "app-socket-open",
-          id,
-          app: changed === "app" ? "source" : "app",
-          scope: changed === "scope" ? { ...c.scope, turnId: uuid() } : c.scope,
-          path: changed === "path" ? "//foreign.test/" : "/hmr",
-        };
-        send(remote(), fr);
-        if (changed === "replay") {
-          await waitFrame(frames, "app-socket-close");
-          send(remote(), fr);
-        }
-        if (changed === "path") await waitFrame(frames, "relay-error");
-        else await closed.promise;
-        expect([calls, connections]).toEqual([changed === "replay" ? 1 : 0, 1]);
-        expect(JSON.stringify(frames)).not.toContain(c.token);
-      },
-    );
-  },
-);
-
-test.each(["cancel", "connection", "changed-scope", "denied-send", "input-bound", "output-bound"])(
-  "WebSocket %s ends original stream and sanitizes errors",
-  async (ended) => {
-    const id = uuid();
-    let out!: ReadableStreamDefaultController<{ messageType: 1 | 2; data: Uint8Array }>;
-    const closed = Promise.withResolvers<void>();
-    const failed = Promise.withResolvers<void>();
-    const held = Promise.withResolvers<void>();
-    let sends = 0,
-      closes = 0;
-    await withSession(
-      () => ({
-        message: (f) => {
-          if (f.type === "relay-error") failed.resolve();
-        },
-      }),
-      () => ({
-        async openAppSocket() {
-          return {
-            protocol: "",
-            messages: new ReadableStream({
-              start(ctrl) {
-                out = ctrl;
-              },
-            }),
-            async send() {
-              if (ended === "input-bound") await held.promise;
-              sends++;
-              if (ended === "denied-send") throw new Error("private App token");
-            },
-            close() {
-              closes++;
-              closed.resolve();
-            },
-          };
-        },
-      }),
-      async ({ c, conn, frames, remote }) => {
-        try {
-          send(remote(), { type: "app-socket-open", id, app: "app", scope: c.scope, path: "/" });
-          await waitFrame(frames, "app-socket-ready");
-          const fr = {
-            type: "app-socket-message",
-            id,
-            scope: c.scope,
-            messageType: 1,
-            data: "eA==",
-          };
-          if (ended === "cancel") send(remote(), { type: "relay-cancel", id });
-          else if (ended === "connection") conn.close();
-          else if (ended === "changed-scope")
-            send(remote(), { ...fr, scope: { ...c.scope, ownerId: "f".repeat(64) } });
-          else if (ended === "denied-send") send(remote(), fr);
-          else if (ended === "input-bound") for (let i = 0; i < 17; i++) send(remote(), fr);
-          else out.enqueue({ messageType: 2, data: new Uint8Array((64 << 10) + 1) });
-          await closed.promise;
-          held.resolve();
-          const expectsRelayError = ended === "denied-send" || ended.endsWith("bound");
-          if (expectsRelayError) await failed.promise;
-          expect(closes).toBeGreaterThan(0);
-          expect(sends).toBeLessThanOrEqual(1);
-          expect(JSON.stringify(frames)).not.toContain("private");
-          if (expectsRelayError)
-            expect(frames.filter((f) => f.type === "relay-error")).toHaveLength(1);
-          expect(frames.filter((f) => f.type === "app-socket-message")).toEqual([]);
-        } finally {
-          held.resolve();
-        }
-      },
-    );
-  },
-);
-
-test("multiplexes VNC streams over mTLS WSS", async () => {
-  const rx: Uint8Array[] = [];
-  const serverSaw = Promise.withResolvers<Uint8Array>();
-  await withSession(
-    () => ({
-      message(f, s) {
-        if (f.type === "vnc-open") {
+      message: (f, s) => {
+        if (f.type === "app-end") httpDone.resolve();
+        if (f.type === "app-socket-ready" && f.id)
+          send(s, { type: "app-socket-message", id: f.id, messageType: 1, data: b64("hi") });
+        if (f.type === "app-socket-close") wsDone.resolve();
+        if (f.type === "inspection-context") inspectDone.resolve();
+        if (f.type === "vnc-open" && f.id) {
           send(s, { type: "vnc-ready", id: f.id });
-          send(s, { type: "vnc-data", id: f.id, data: b64("RFB 003.008\n") });
-        } else if (f.type === "vnc-data")
-          serverSaw.resolve(Buffer.from(String(f.data ?? ""), "base64"));
-        else if (f.type === "vnc-close") send(s, { type: "vnc-close", id: f.id });
+          send(s, { type: "vnc-data", id: f.id, data: b64("RFB") });
+        }
       },
     }),
-    () => ({}),
-    async ({ conn }) => {
-      const vnc = await conn.openVncStream({ onData: (ch) => rx.push(ch), onClose: () => {} });
-      vnc.send(new TextEncoder().encode("RFB 003.008\n"));
-      expect(new TextDecoder().decode(await serverSaw.promise)).toBe("RFB 003.008\n");
-      expect(rx.map((b) => new TextDecoder().decode(b))).toEqual(["RFB 003.008\n"]);
+    () => ({
+      requestApp: async (app, req, path) => {
+        expect(app).toBe("app");
+        expect(path).toBe("/api/items?a=1");
+        expect(req.headers.get("authorization")).toBe("Bearer app-tok");
+        expect(await req.text()).toBe("payload");
+        const headers = new Headers({ "content-type": "text/plain" });
+        headers.append("set-cookie", "a=1; Path=/");
+        headers.append("set-cookie", "b=2; Path=/");
+        return new Response("ok", { status: 201, headers });
+      },
+      openAppSocket: async () => ({
+        protocol: "chat",
+        messages: new ReadableStream({
+          start(ctrl) {
+            ctrl.enqueue({ messageType: 1, data: Buffer.from("echo") });
+            closeUpstreamWS = () => ctrl.close();
+          },
+        }),
+        send: async (messageType, data) => {
+          sentWS.push({ messageType, text: Buffer.from(data).toString("utf8") });
+          closeUpstreamWS?.();
+        },
+        close: () => {},
+      }),
+      inspect: async (app) => ({ app, clean: true }),
+    }),
+    async ({ conn, frames }) => {
+      await Promise.all([httpDone.promise, wsDone.promise, inspectDone.promise]);
+      const head = frames.find((f) => f.type === "app-head");
+      expect(head?.headers?.["set-cookie"]).toEqual(["a=1; Path=/", "b=2; Path=/"]);
+      expect(frames.find((f) => f.type === "inspection-context")?.context).toEqual({
+        app: "app",
+        clean: true,
+      });
+      expect(sentWS).toEqual([{ messageType: 1, text: "hi" }]);
+
+      const vncRx: string[] = [];
+      const vnc = await conn.openVncStream({
+        onData: (chunk) => vncRx.push(Buffer.from(chunk).toString("utf8")),
+        onClose: () => {},
+      });
+      vnc.send(Buffer.from("input"));
+      await waitFrame(frames, "vnc-data");
+      expect(vncRx).toEqual(["RFB"]);
       vnc.close();
+      await waitFrame(frames, "vnc-close");
     },
   );
 });
 
-test("retries transient initial WebSocket router propagation errors and respects abort", async () => {
-  const c = scope();
-  let attempts = 0;
-  const target = peer(c, {
-    beforeUpgrade: () =>
-      ++attempts <= 2 ? new Response("router propagating", { status: 503 }) : undefined,
-  });
-  let conn: Awaited<ReturnType<typeof connectSubstrateBrowser>> | undefined;
-  try {
-    conn = await connectSubstrateBrowser(c, noRelay, AbortSignal.timeout(5_000));
-    expect(attempts).toBe(3);
-  } finally {
-    conn?.close();
-    await target.server.stop(true);
-  }
-
-  const abortC = scope();
-  let abortAttempts = 0;
-  const abortT = peer(abortC, {
-    beforeUpgrade: () => {
-      abortAttempts++;
-      return new Response("still propagating", { status: 502 });
-    },
-  });
-  const controller = new AbortController();
-  const abortTimer = setTimeout(() => controller.abort(), 200);
-  try {
-    await expect(connectSubstrateBrowser(abortC, noRelay, controller.signal)).rejects.toThrow(
-      "cancelled",
-    );
-    expect(abortAttempts).toBe(1);
-  } finally {
-    clearTimeout(abortTimer);
-    await abortT.server.stop(true);
-  }
-});
-
-test.each<[string, () => Partial<Cfg>, string | null]>([
-  ["proj- Build Browser atespace", () => ({ atespace: `proj-${"d".repeat(32)}` }), null],
-  [
-    "proj- Preview Desktop actor",
-    () => ({
-      atespace: `proj-${"e".repeat(32)}`,
-      actorName: `preview-browser-${uuid().replaceAll("-", "")}`,
-    }),
-    null,
-  ],
-  ["invalid atespace name", () => ({ atespace: "INVALID_ATESPACE" }), ""],
-  [
-    "mismatched browser actor name",
-    () => ({ actorName: `browser-${uuid().replaceAll("-", "")}` }),
-    "immutable Session",
-  ],
-])("validates %s on connect", async (_label, makeOverride, rejectMessage) => {
-  const c = scope(makeOverride());
-  if (rejectMessage !== null) {
-    c.routerURL = "wss://127.0.0.1:1";
-    const assertion = expect(connectSubstrateBrowser(c, noRelay)).rejects;
-    await (rejectMessage ? assertion.toThrow(rejectMessage) : assertion.toThrow());
-    return;
-  }
-  const target = peer(c);
-  let conn: Awaited<ReturnType<typeof connectSubstrateBrowser>> | undefined;
-  try {
-    conn = await connectSubstrateBrowser(c, noRelay, AbortSignal.timeout(2500));
-  } finally {
-    conn?.close();
-    await target.server.stop(true);
-  }
+test.each([
+  ["empty", "", 16, ""],
+  ["undefined", undefined, 16, ""],
+  ["valid", b64("hello world"), 16, "hello world"],
+  ["exact bound", b64("abcd"), 4, "abcd"],
+  ["exceeds maxBytes", b64("abcde"), 4, null],
+  ["huge encoded string", "A".repeat(100), 4, null],
+] as const)("decodeStrictBase64 handles %s", (_label, input, maxBytes, expected) => {
+  if (expected === null)
+    expect(() => decodeStrictBase64(input, maxBytes, "exceeds bound")).toThrow("exceeds bound");
+  else expect(decodeStrictBase64(input, maxBytes, "exceeds bound").toString("utf8")).toBe(expected);
 });

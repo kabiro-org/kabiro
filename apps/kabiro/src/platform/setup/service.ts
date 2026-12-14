@@ -40,7 +40,6 @@ export function createSetupService(options: {
     draft: options.drafts.view,
     create: async (userID: string, input: z.output<typeof projectSetupCreate>) =>
       confirmed(await options.drafts.create(userID, input)),
-    check: async (userID: string, id: string) => confirmed(await options.drafts.check(userID, id)),
     retry: async (userID: string, input: z.output<typeof projectSetupRetry>) =>
       confirmed(await options.drafts.retry(userID, input)),
     reset: (userID: string, id?: string) => options.drafts.reset(userID, id),
@@ -51,10 +50,6 @@ export function createSetupService(options: {
       id: string,
       continuation: Parameters<typeof options.inspection.start>[3],
     ) => confirmed(await options.inspection.start(projectID, userID, id, continuation)),
-    confirm: async (userID: string, projectID: string, id: string) =>
-      confirmed(await options.inspection.confirm(projectID, userID, id)),
-    stop: async (userID: string, projectID: string, id: string) =>
-      confirmed(await options.inspection.stop(projectID, userID, id)),
     readiness: async (userID: string, projectID: string) =>
       setupReadiness.parse(await options.readiness.status(projectID, userID)),
     scanAdoption: scanRepositoryAdoption,

@@ -1,4 +1,3 @@
-import type { ProcessLLMRequestArgs, Processor } from "@mastra/core/processors";
 import {
   and,
   asc,
@@ -15,7 +14,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import type { createDatabase } from "#db/client";
 import {
   accountAccess,
   epic,
@@ -31,7 +30,11 @@ import { codeReadInput } from "../../planning/knowledge/contracts";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { nativeInputSize, nativeStepGuard } from "../models/execution-policy";
+import {
+  type AiSdkPrompt,
+  ModelExecutionBoundError,
+  nativeInputSize,
+} from "../models/execution-policy";
 import { projectReadInput, projectSearchInput, researchSource } from "./contracts";
 
 export { projectReadInput, projectSearchInput, researchSource };
@@ -308,141 +311,139 @@ export async function readResearch(
   expectedVersion?: number,
 ) {
   z.number().int().min(0).max(2_000_000).parse(offset);
-  return database.client.begin(async (tx) => {
-    await projectAuthorityIn(tx, userID, projectID);
-    const db = drizzleTransaction(tx);
-    const ticketScope = activeTicketWhere(projectID);
-    const latestRev = (kind: "document" | "requirement") =>
-      db
-        .select({ body: ticketRevision.canonicalContent })
-        .from(ticketRevision)
-        .where(and(eq(ticketRevision.ticketId, ticket.id), eq(ticketRevision.kind, kind)))
-        .orderBy(desc(ticketRevision.ordinal))
-        .limit(1);
-    const [row] =
-      source === "ticket"
+  await projectAuthorityIn(database.db, userID, projectID);
+  const db = database.db;
+  const ticketScope = activeTicketWhere(projectID);
+  const latestRev = (kind: "document" | "requirement") =>
+    db
+      .select({ body: ticketRevision.canonicalContent })
+      .from(ticketRevision)
+      .where(and(eq(ticketRevision.ticketId, ticket.id), eq(ticketRevision.kind, kind)))
+      .orderBy(desc(ticketRevision.ordinal))
+      .limit(1);
+  const [row] =
+    source === "ticket"
+      ? await db
+          .select({
+            id: ticket.id,
+            label: ticket.title,
+            version: ticket.version,
+            body: sql<string>`${ticket.description} || E'\n' || coalesce((${latestRev("document")}),(${latestRev("requirement")}),'')`,
+          })
+          .from(ticket)
+          .where(and(eq(ticket.id, id), ticketScope))
+      : source === "epic"
         ? await db
             .select({
-              id: ticket.id,
-              label: ticket.title,
-              version: ticket.version,
-              body: sql<string>`${ticket.description} || E'\n' || coalesce((${latestRev("document")}),(${latestRev("requirement")}),'')`,
-            })
-            .from(ticket)
-            .where(and(eq(ticket.id, id), ticketScope))
-        : source === "epic"
-          ? await db
-              .select({
-                id: epic.id,
-                label: epic.title,
-                version: epic.version,
-                body: epic.description,
-              })
-              .from(epic)
-              .where(and(eq(epic.id, id), eq(epic.projectId, projectID)))
-          : await db
-              .select({
-                id: knowledgePage.id,
-                label: knowledgePage.title,
-                version: knowledgePage.version,
-                body: knowledgePage.currentBody,
-              })
-              .from(knowledgePage)
-              .where(
-                and(
-                  eq(knowledgePage.id, id),
-                  eq(knowledgePage.projectId, projectID),
-                  eq(knowledgePage.state, "active"),
-                ),
-              );
-    if (!row) throw new CommandError("not-found", "Project source is unavailable");
-    if (expectedVersion !== undefined && row.version !== expectedVersion) {
-      throw new CommandError("conflict", "Project source changed. Read its current first page");
-    }
-    const parent = alias(knowledgePage, "parent");
-    const relations =
-      source === "ticket"
-        ? await db
-            .select({
-              source: sql<string>`'epic'::text`,
               id: epic.id,
               label: epic.title,
-              relationship: sql<string>`'parent-epic'::text`,
+              version: epic.version,
+              body: epic.description,
             })
             .from(epic)
-            .innerJoin(ticket, eq(ticket.epicId, epic.id))
-            .where(and(eq(ticket.id, id), eq(ticket.projectId, projectID)))
-            .unionAll(
-              db
-                .select({
-                  source: sql<string>`'ticket'::text`,
-                  id: ticket.id,
-                  label: ticket.title,
-                  relationship: sql<string>`CASE WHEN ${ticketDependency.ticketId}=${id} THEN 'prerequisite' ELSE 'dependent' END`,
-                })
-                .from(ticketDependency)
-                .innerJoin(
-                  ticket,
-                  sql<boolean>`${ticket.id}=CASE WHEN ${ticketDependency.ticketId}=${id} THEN ${ticketDependency.prerequisiteId} ELSE ${ticketDependency.ticketId} END`,
-                )
-                .where(
-                  and(
-                    eq(ticketDependency.projectId, projectID),
-                    or(eq(ticketDependency.ticketId, id), eq(ticketDependency.prerequisiteId, id)),
-                    isNull(ticket.trashedAt),
-                    ne(ticket.state, "cancelled"),
-                    isNull(ticket.convertedToEpicId),
-                  ),
-                ),
-            )
-            .limit(40)
-        : source === "epic"
-          ? await db
+            .where(and(eq(epic.id, id), eq(epic.projectId, projectID)))
+        : await db
+            .select({
+              id: knowledgePage.id,
+              label: knowledgePage.title,
+              version: knowledgePage.version,
+              body: knowledgePage.currentBody,
+            })
+            .from(knowledgePage)
+            .where(
+              and(
+                eq(knowledgePage.id, id),
+                eq(knowledgePage.projectId, projectID),
+                eq(knowledgePage.state, "active"),
+              ),
+            );
+  if (!row) throw new CommandError("not-found", "Project source is unavailable");
+  if (expectedVersion !== undefined && row.version !== expectedVersion) {
+    throw new CommandError("conflict", "Project source changed. Read its current first page");
+  }
+  const parent = alias(knowledgePage, "parent");
+  const relations =
+    source === "ticket"
+      ? await db
+          .select({
+            source: sql<string>`'epic'::text`,
+            id: epic.id,
+            label: epic.title,
+            relationship: sql<string>`'parent-epic'::text`,
+          })
+          .from(epic)
+          .innerJoin(ticket, eq(ticket.epicId, epic.id))
+          .where(and(eq(ticket.id, id), eq(ticket.projectId, projectID)))
+          .unionAll(
+            db
               .select({
                 source: sql<string>`'ticket'::text`,
                 id: ticket.id,
                 label: ticket.title,
-                relationship: sql<string>`'member-ticket'::text`,
+                relationship: sql<string>`CASE WHEN ${ticketDependency.ticketId}=${id} THEN 'prerequisite' ELSE 'dependent' END`,
               })
-              .from(ticket)
-              .where(and(ticketScope, eq(ticket.epicId, id)))
-              .orderBy(asc(ticket.createdAt))
-              .limit(40)
-          : await db
-              .select({
-                source: sql<string>`'knowledge'::text`,
-                id: knowledgePage.id,
-                label: knowledgePage.title,
-                relationship: sql<string>`CASE WHEN ${knowledgePage.parentId}=${id} THEN 'child-page' ELSE 'parent-page' END`,
-              })
-              .from(knowledgePage)
+              .from(ticketDependency)
+              .innerJoin(
+                ticket,
+                sql<boolean>`${ticket.id}=CASE WHEN ${ticketDependency.ticketId}=${id} THEN ${ticketDependency.prerequisiteId} ELSE ${ticketDependency.ticketId} END`,
+              )
               .where(
                 and(
-                  eq(knowledgePage.projectId, projectID),
-                  eq(knowledgePage.state, "active"),
-                  or(
-                    eq(knowledgePage.parentId, id),
-                    eq(
-                      knowledgePage.id,
-                      db
-                        .select({ id: parent.parentId })
-                        .from(parent)
-                        .where(and(eq(parent.id, id), eq(parent.projectId, projectID))),
-                    ),
+                  eq(ticketDependency.projectId, projectID),
+                  or(eq(ticketDependency.ticketId, id), eq(ticketDependency.prerequisiteId, id)),
+                  isNull(ticket.trashedAt),
+                  ne(ticket.state, "cancelled"),
+                  isNull(ticket.convertedToEpicId),
+                ),
+              ),
+          )
+          .limit(40)
+      : source === "epic"
+        ? await db
+            .select({
+              source: sql<string>`'ticket'::text`,
+              id: ticket.id,
+              label: ticket.title,
+              relationship: sql<string>`'member-ticket'::text`,
+            })
+            .from(ticket)
+            .where(and(ticketScope, eq(ticket.epicId, id)))
+            .orderBy(asc(ticket.createdAt))
+            .limit(40)
+        : await db
+            .select({
+              source: sql<string>`'knowledge'::text`,
+              id: knowledgePage.id,
+              label: knowledgePage.title,
+              relationship: sql<string>`CASE WHEN ${knowledgePage.parentId}=${id} THEN 'child-page' ELSE 'parent-page' END`,
+            })
+            .from(knowledgePage)
+            .where(
+              and(
+                eq(knowledgePage.projectId, projectID),
+                eq(knowledgePage.state, "active"),
+                or(
+                  eq(knowledgePage.parentId, id),
+                  eq(
+                    knowledgePage.id,
+                    db
+                      .select({ id: parent.parentId })
+                      .from(parent)
+                      .where(and(eq(parent.id, id), eq(parent.projectId, projectID))),
                   ),
                 ),
-              )
-              .limit(40);
-    return researchDocument.parse({
-      ...row,
-      source,
-      excerpt: row.body.slice(0, 1200),
-      body: row.body.slice(offset, offset + 16000),
-      attachments: attachmentIDs(row.body),
-      truncated: row.body.length > offset + 16000,
-      nextOffset: row.body.length > offset + 16000 ? offset + 16000 : null,
-      relationships: relations,
-    });
+              ),
+            )
+            .limit(40);
+  return researchDocument.parse({
+    ...row,
+    source,
+    excerpt: row.body.slice(0, 1200),
+    body: row.body.slice(offset, offset + 16000),
+    attachments: attachmentIDs(row.body),
+    truncated: row.body.length > offset + 16000,
+    nextOffset: row.body.length > offset + 16000 ? offset + 16000 : null,
+    relationships: relations,
   });
 }
 
@@ -514,9 +515,10 @@ export function projectResearchTools(
   ];
 }
 
-type Prompt = ProcessLLMRequestArgs["prompt"];
+type Prompt = AiSdkPrompt;
 type ToolMessage = Extract<Prompt[number], { role: "tool" }>;
-type JsonToolOutput = Extract<ToolMessage["content"][number]["output"], { type: "json" }>["value"];
+type ToolResultPart = Extract<ToolMessage["content"][number], { type: "tool-result" }>;
+type JsonToolOutput = Extract<ToolResultPart["output"], { type: "json" }>["value"];
 const maximumInputBytes = 256 * 1024;
 const maximumMediaBytes = 16 * 1024 * 1024;
 const COMPACTABLE_READ_TOOLS = new Set([
@@ -601,7 +603,13 @@ function runCompactionPass(
     let content: ToolMessage["content"] | undefined;
     for (let p = 0; p < msg.content.length && bytes > maximumInputBytes; p++) {
       const part = msg.content[p];
-      if (!part || latestCalls.has(part.toolCallId) || part.output.type !== "json") continue;
+      if (
+        !part ||
+        part.type !== "tool-result" ||
+        latestCalls.has(part.toolCallId) ||
+        part.output.type !== "json"
+      )
+        continue;
       const call = calls.get(part.toolCallId);
       if (call?.toolName !== part.toolName) continue;
       const out = compactToolOutput(part.toolName, part.output.value, call.input, codeOnly);
@@ -619,14 +627,16 @@ function runCompactionPass(
   return bytes;
 }
 
-/** Project only older immutable reads; never change retained messages or tool execution. */
-export function compactResearchPrompt(prompt: Prompt): Prompt {
-  const bytes = nativeInputSize({
+function compactResearchPromptWithSize(prompt: Prompt): {
+  prompt: Prompt;
+  size?: { textBytes: number; mediaBytes: number };
+} {
+  const size = nativeInputSize({
     messages: prompt,
     systemMessages: [],
     maxMediaBytes: maximumMediaBytes,
-  }).textBytes;
-  if (bytes <= maximumInputBytes) return prompt;
+  });
+  if (size.textBytes <= maximumInputBytes) return { prompt, size };
   const calls = new Map<string, { toolName: string; input: unknown }>();
   let latestCalls = new Set<string>();
   for (const message of prompt) {
@@ -639,28 +649,28 @@ export function compactResearchPrompt(prompt: Prompt): Prompt {
     }
   }
   const projected = [...prompt];
-  const afterCode = runCompactionPass(projected, bytes, latestCalls, calls, true);
-  if (afterCode > maximumInputBytes) {
-    runCompactionPass(projected, afterCode, latestCalls, calls, false);
-  }
-  return projected;
+  const afterCode = runCompactionPass(projected, size.textBytes, latestCalls, calls, true);
+  const afterAll =
+    afterCode > maximumInputBytes
+      ? runCompactionPass(projected, afterCode, latestCalls, calls, false)
+      : afterCode;
+  if (afterAll === size.textBytes) return { prompt, size };
+  return { prompt: projected };
 }
 
-export function createResearchContextProcessor(input: {
-  signal: AbortSignal;
-  authorize?: (() => Promise<void>) | undefined;
-}) {
-  const guard = nativeStepGuard({
-    ...input,
-    maxInputBytes: maximumInputBytes,
-    maxMediaBytes: maximumMediaBytes,
-  });
-  return {
-    id: "kabiro-project-research-context",
-    async processLLMRequest({ prompt }) {
-      const projected = compactResearchPrompt(prompt);
-      await guard({ messages: projected, systemMessages: [] });
-      return { prompt: projected };
-    },
-  } satisfies Processor;
+/** Project only older immutable reads; never change retained messages or tool execution. */
+export function compactResearchPrompt(prompt: Prompt): Prompt {
+  return compactResearchPromptWithSize(prompt).prompt;
+}
+
+export function prepareResearchPrompt(prompt: Prompt, signal: AbortSignal): Prompt {
+  signal.throwIfAborted();
+  const { prompt: projected, size } = compactResearchPromptWithSize(prompt);
+  const finalSize =
+    size ??
+    nativeInputSize({ messages: projected, systemMessages: [], maxMediaBytes: maximumMediaBytes });
+  if (finalSize.textBytes > maximumInputBytes || finalSize.mediaBytes > maximumMediaBytes) {
+    throw new ModelExecutionBoundError("input");
+  }
+  return projected;
 }

@@ -19,6 +19,7 @@ import { fixture } from "../fixtures/change-agent-turns";
 import {
   type SqlExecutor,
   seedProjectGraph,
+  seedSetupReadinessTask,
   seedUser,
   type TestDb,
   uid,
@@ -66,21 +67,8 @@ const seedForgeConnection = (
         observedAt: new Date().toISOString(),
       })}::jsonb)`;
 
-const seedConfigReady = (sql: SqlExecutor, projectID: string, userID: string) => {
-  const now = new Date().toISOString();
-  return sql`UPDATE kabiro.project
-    SET setup_readiness = jsonb_set(setup_readiness, '{configuration}', ${JSON.stringify({
-      id: uid(),
-      state: "ready",
-      payload: { task: "configuration", commandId: uid() },
-      result: null,
-      error: null,
-      createdBy: userID,
-      createdAt: now,
-      updatedAt: now,
-      completedAt: now,
-    })}::jsonb) WHERE id=${projectID}`;
-};
+const seedConfigReady = (sql: SqlExecutor, projectID: string, userID: string) =>
+  seedSetupReadinessTask(sql, projectID, userID, "configuration", "ready");
 
 const withHostFixture = <T>(
   fn: (owned: Awaited<ReturnType<typeof fixture>>, database: TestDb) => Promise<T>,

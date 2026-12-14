@@ -4,7 +4,6 @@ import { createInterface } from "node:readline";
 import { test as base, expect, type Page } from "@playwright/test";
 import { z } from "zod";
 import { verificationEnvironment } from "../../scripts/testing/test-prerequisites";
-import { withOwnedResource } from "./integration-helpers";
 
 // Keep native development diagnostics enabled and fail on structural reactivity errors.
 const reactivityError =
@@ -174,16 +173,6 @@ export async function ownedBrowserHost(
     throw cause;
   }
 }
-
-export const browserHostTest = test.extend<{ browserHost: BrowserHost }>({
-  browserHost: [
-    async ({ browser }, use) => {
-      if (!browser.isConnected()) throw new Error("Owned browser is disconnected");
-      await withOwnedResource(() => ownedBrowserHost({ readinessTimeoutMS: 110_000 }), use);
-    },
-    { timeout: 120_000 },
-  ],
-});
 
 if (import.meta.main) {
   const [{ kabiroProcess }, { ownedPostgresServer }] = await Promise.all([

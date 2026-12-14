@@ -40,8 +40,6 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
     "Das Ticket wurde inzwischen geändert. Sende eine neue Nachricht, um mit dem aktuellen Stand weiterzumachen.",
   agentTurnStoppedNotice:
     "Antwort gestoppt. Sende eine neue Nachricht, sobald du weitermachen möchtest.",
-  agentTurnUncertainNotice:
-    "Es konnte nicht bestätigt werden, ob diese Antwort abgeschlossen wurde. Sende eine neue Nachricht für einen neuen Versuch.",
   agentTurnFailedNotice:
     "Der Assistent konnte diese Antwort nicht abschließen. Sende eine neue Nachricht für einen neuen Versuch.",
 
@@ -90,8 +88,6 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
     "Noch keine Antwort von {{ app }}. Sie startet möglicherweise noch oder der Health-Check schlägt fehl.",
   previewRefused: "Vorschau nicht erreichbar. Lade die Ansicht neu oder öffne sie erneut.",
   previewCouldNotOpen: "Vorschau konnte nicht geöffnet werden.",
-  previewRestoreUnknownDetail:
-    "Wir konnten nicht bestätigen, ob die pausierte Vorschau aufgewacht ist, und haben sie unverändert gelassen. Deine Dateien sind sicher.",
   previewReloadCrashDetail:
     "Lade die Ansicht gleich neu. Die Live-App startet automatisch neu — im persönlichen Workspace kannst du sie in der IDE neu starten.",
   previewReloadRetryDetail: "Versuche es mit „Ansicht neu laden“ erneut.",

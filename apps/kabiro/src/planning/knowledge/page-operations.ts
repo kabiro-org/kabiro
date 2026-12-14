@@ -1,20 +1,22 @@
-import { and, asc, desc, eq, sql as expression, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, sql as expression } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
-import { authUser, knowledgePage, project as projectTable } from "#db/schema";
+import { knowledgePage, project as projectTable } from "#db/schema";
 import type { knowledgeEditInput } from "#domain/knowledge";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
-import { editKnowledge, readKnowledgeRevisions } from "./edit";
+import { editKnowledge } from "./edit";
 import {
-  createBoundedAsyncCache,
+  createAsyncCache,
   isMarkdownDocument,
   type KnowledgeDatabase,
   type KnowledgeRepository,
   repositoryTitle,
 } from "./repository-source";
+
+const STOP_WORDS = new Set(["about", "from", "have", "that", "this", "what", "which"]);
 
 export function searchExpression(value: string) {
   const terms = [
@@ -22,46 +24,46 @@ export function searchExpression(value: string) {
       value
         .toLocaleLowerCase()
         .match(/[\p{L}\p{N}]{3,}/gu)
-        ?.filter(
-          (term) => !["about", "from", "have", "that", "this", "what", "which"].includes(term),
-        ) ?? [],
+        ?.filter((term) => !STOP_WORDS.has(term)) ?? [],
     ),
   ].slice(0, 12);
   return terms.length ? terms.join(" | ") : value.replaceAll(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
-export function searchSnippet(body: string, terms: readonly string[]) {
+function searchSnippet(body: string, terms: readonly string[]) {
   const text = body
     .replaceAll(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replaceAll(/[#*`>|]+/g, " ")
     .replaceAll(/\s+/g, " ")
     .trim();
   const lower = text.toLocaleLowerCase();
-  const positions = terms.map((term) => lower.indexOf(term)).filter((position) => position >= 0);
+  const positions = terms.map((term) => lower.indexOf(term)).filter((p) => p >= 0);
   const start = Math.max(0, (positions.length ? Math.min(...positions) : 0) - 50);
   const excerpt = text.slice(start, start + 180);
   return `${start ? "…" : ""}${excerpt}${start + excerpt.length < text.length ? "…" : ""}`;
 }
 
 type SearchCacheEntry = { path: string; sha: string; title: string; body: string };
+const loweredIndex = new WeakMap<SearchCacheEntry, { heading: string; full: string }>();
+const indexedText = (doc: SearchCacheEntry) => {
+  let cached = loweredIndex.get(doc);
+  if (!cached) {
+    const heading = `${doc.path} ${doc.title}`.toLocaleLowerCase();
+    cached = { heading, full: `${heading} ${doc.body.toLocaleLowerCase()}` };
+    loweredIndex.set(doc, cached);
+  }
+  return cached;
+};
 
-export function createDocumentSearchCache() {
-  const cache = createBoundedAsyncCache<SearchCacheEntry[]>({
-    maxEntries: 8,
-    maxTotalBytes: 32 * 1024 * 1024,
-    measureBytes: (documents) =>
-      documents.reduce(
-        (total, document) => total + new TextEncoder().encode(document.body).byteLength,
-        0,
-      ),
-  });
+function createDocumentSearchCache() {
+  const cache = createAsyncCache<SearchCacheEntry[]>(32, 32 * 1024 * 1024);
   return {
-    get(key: string, load: () => Promise<SearchCacheEntry[]>) {
-      return cache.get(key, load, {
-        bytes: 16 * 1024 * 1024,
+    get: (key: string, load: () => Promise<SearchCacheEntry[]>) =>
+      cache(key, load, {
+        bytes: (docs) => docs.reduce((total, doc) => total + Buffer.byteLength(doc.body), 0),
+        limit: 16 * 1024 * 1024,
         error: "Repository documents exceed the full-text search size limit.",
-      });
-    },
+      }),
   };
 }
 
@@ -77,18 +79,25 @@ export function createKnowledgePages(
 ) {
   const access = providedAccess ?? createAccessController(database);
   const documentSearchCache = createDocumentSearchCache();
+  const edit = (pageID: string, input: KnowledgeEdit, userID: string) =>
+    editKnowledge(database, pageID, input, userID);
 
-  function edit(pageID: string, input: KnowledgeEdit, userID: string, restoring = false) {
-    return editKnowledge(database, pageID, input, userID, restoring);
+  async function requirePage(pageID: string) {
+    const [page] = await database.db
+      .select({
+        projectId: knowledgePage.projectId,
+        citations: knowledgePage.citations,
+      })
+      .from(knowledgePage)
+      .where(eq(knowledgePage.id, pageID));
+    if (!page) throw new CommandError("not-found", "Wiki page not found");
+    return page;
   }
 
   async function searchDocuments(projectID: string, terms: string[]) {
     const current = await repository.inventory(projectID);
     const files = current.files.filter(isMarkdownDocument);
-    if (
-      files.length > 2_000 ||
-      files.reduce((total, file) => total + file.size, 0) > 16 * 1024 * 1024
-    )
+    if (files.length > 2_000 || files.reduce((t, f) => t + f.size, 0) > 16 * 1024 * 1024)
       throw new CommandError(
         "unavailable",
         "Repository documents exceed the full-text search size limit.",
@@ -96,59 +105,41 @@ export function createKnowledgePages(
     const corpus = await documentSearchCache.get(
       `${current.project.repositoryURL}:${current.commitSha}`,
       async () => {
-        const read: Array<{ path: string; sha: string; title: string; body: string }> = [];
-        // Coalesce full-text indexing, bound concurrent reads and reuse unchanged blobs across commits.
-        await runBounded(files, 4, async (file) => {
+        const read: SearchCacheEntry[] = [];
+        await runBounded(files, 16, async (file) => {
           const { body } = await repository.documentContent(current, file.path);
           read.push({ path: file.path, sha: file.sha, title: repositoryTitle(file.path), body });
         });
-        return read.sort((left, right) => left.path.localeCompare(right.path));
+        return read.sort((a, b) => a.path.localeCompare(b.path));
       },
     );
-    const documents: Array<{
-      id: string;
-      kind: "document";
-      title: string;
-      path: string;
-      snippet: string;
-      rank: number;
-    }> = [];
-    for (const { path, title, body } of corpus) {
-      const heading = `${path} ${title}`.toLocaleLowerCase();
-      const full = `${heading} ${body.toLocaleLowerCase()}`;
-      if (!terms.every((term) => full.includes(term))) continue;
-      documents.push({
-        id: `document:${path}`,
-        kind: "document",
-        title,
-        path,
-        snippet: searchSnippet(body, terms),
-        rank: terms.every((term) => heading.includes(term)) ? 2 : 0.5,
-      });
-    }
-    return documents;
-  }
-
-  async function requirePage(pageID: string) {
-    const [page] = await database.db
-      .select({ projectId: knowledgePage.projectId, citations: knowledgePage.citations })
-      .from(knowledgePage)
-      .where(eq(knowledgePage.id, pageID));
-    if (!page) throw new CommandError("not-found", "Wiki page not found");
-    return page;
+    return corpus.flatMap((doc) => {
+      const idx = indexedText(doc);
+      if (!terms.every((t) => idx.full.includes(t))) return [];
+      return [
+        {
+          id: `document:${doc.path}`,
+          kind: "document" as const,
+          title: doc.title,
+          path: doc.path,
+          snippet: searchSnippet(doc.body, terms),
+          rank: terms.every((t) => idx.heading.includes(t)) ? 2 : 0.5,
+        },
+      ];
+    });
   }
 
   return {
     edit,
     async archive(pageID: string, expectedVersion: number, userID: string) {
-      return database.client.begin(async (transaction) => {
-        const db = drizzleTransaction(transaction);
+      return database.client.begin(async (tx) => {
+        const db = drizzleTransaction(tx);
         const [scope] = await db
           .select({ projectId: knowledgePage.projectId })
           .from(knowledgePage)
           .where(and(eq(knowledgePage.id, pageID), eq(knowledgePage.state, "active")));
         if (!scope) throw new CommandError("not-found", "Wiki page not found");
-        await projectAuthorityIn(transaction, userID, scope.projectId);
+        await projectAuthorityIn(tx, userID, scope.projectId);
         await db
           .select({ id: projectTable.id })
           .from(projectTable)
@@ -166,83 +157,29 @@ export function createKnowledgePages(
           .for("update");
         if (!page)
           throw new CommandError("conflict", "Wiki page changed. Refresh before archiving.");
+        const bump = {
+          version: expression`${knowledgePage.version}+1`,
+          updatedAt: expression`now()`,
+        };
         await db
           .update(knowledgePage)
-          .set({
-            parentId: page.parentId,
-            version: expression`${knowledgePage.version}+1`,
-            updatedAt: expression`now()`,
-          })
+          .set({ parentId: page.parentId, ...bump })
           .where(and(eq(knowledgePage.parentId, pageID), eq(knowledgePage.state, "active")));
-        const rows = await db
+        const [archived] = await db
           .update(knowledgePage)
-          .set({
-            state: "archived",
-            version: expression`${knowledgePage.version}+1`,
-            updatedAt: expression`now()`,
-          })
+          .set({ state: "archived", ...bump })
           .where(activeAtVersion)
           .returning({ id: knowledgePage.id });
-        if (!rows[0])
+        if (!archived)
           throw new CommandError("conflict", "Wiki page changed. Refresh before archiving.");
         await notifyInvalidation(db, { projectId: scope.projectId, scope: "knowledge" });
-        return rows[0];
+        return archived;
       });
-    },
-    async restore(pageID: string, revisionID: string, expectedVersion: number, userID: string) {
-      const [page] = await database.db
-        .select({ revisions: knowledgePage.revisions })
-        .from(knowledgePage)
-        .where(eq(knowledgePage.id, pageID));
-      const revision = (await readKnowledgeRevisions(page?.revisions)).find(
-        (entry) => entry.id === revisionID,
-      );
-      if (!page || !revision) throw new CommandError("not-found", "Revision not found");
-      return edit(
-        pageID,
-        { expectedVersion, title: revision.title, body: revision.body },
-        userID,
-        true,
-      );
     },
     async sources(pageID: string, userID: string) {
       const page = await requirePage(pageID);
       await access.requireDevelopment(userID, page.projectId);
       return { citations: page.citations };
-    },
-    async history(pageID: string, userID: string) {
-      const [page] = await database.db
-        .select({ projectId: knowledgePage.projectId, revisions: knowledgePage.revisions })
-        .from(knowledgePage)
-        .where(eq(knowledgePage.id, pageID));
-      if (!page) throw new CommandError("not-found", "Wiki page not found");
-      const develop = await access.canDevelop(userID, page.projectId);
-      const revisions = await readKnowledgeRevisions(page.revisions);
-      const authorIds = [
-        ...new Set(revisions.map((revision) => revision.createdBy).filter(Boolean)),
-      ];
-      const authors = authorIds.length
-        ? new Map(
-            (
-              await database.db
-                .select({ id: authUser.id, name: authUser.name })
-                .from(authUser)
-                .where(inArray(authUser.id, authorIds))
-            ).map((user) => [user.id, user.name]),
-          )
-        : new Map<string, string | null>();
-      return [...revisions]
-        .sort((left, right) => right.ordinal - left.ordinal)
-        .map((revision) => ({
-          id: revision.id,
-          ordinal: revision.ordinal,
-          kind: revision.kind,
-          title: revision.title,
-          body: revision.body,
-          ...(develop ? { sourceCommitSha: revision.sourceCommitSha } : {}),
-          createdAt: revision.createdAt,
-          author: authors.get(revision.createdBy) ?? null,
-        }));
     },
     async search(projectID: string, query: string, userID: string) {
       const develop = await access.canDevelop(userID, projectID);
@@ -271,25 +208,23 @@ export function createKnowledgePages(
         .orderBy(desc(rank), asc(knowledgePage.title), asc(knowledgePage.id))
         .limit(30);
       const terms = text.toLocaleLowerCase().split(/\s+/).filter(Boolean);
-      const results = pages.map((page) => ({
-        id: page.id,
+      const results = pages.map((p) => ({
+        id: p.id,
         kind: "page" as const,
-        title: page.title,
-        path: page.slug,
-        snippet: searchSnippet(page.currentBody, terms),
-        rank: Number(page.rank),
+        title: p.title,
+        path: p.slug,
+        snippet: searchSnippet(p.currentBody, terms),
+        rank: Number(p.rank),
       }));
       if (!develop) return results;
       const documents = await searchDocuments(projectID, terms);
-      // Wiki pages come first. Their ts_rank scale is far below the document scores,
-      // so a shared rank sort would push every Wiki match behind the repository files.
       return [...results, ...documents]
         .sort(
-          (left, right) =>
-            Number(right.kind === "page") - Number(left.kind === "page") ||
-            right.rank - left.rank ||
-            left.title.localeCompare(right.title) ||
-            left.id.localeCompare(right.id),
+          (a, b) =>
+            Number(b.kind === "page") - Number(a.kind === "page") ||
+            b.rank - a.rank ||
+            a.title.localeCompare(b.title) ||
+            a.id.localeCompare(b.id),
         )
         .slice(0, 50);
     },

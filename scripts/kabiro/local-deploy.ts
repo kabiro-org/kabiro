@@ -15,7 +15,7 @@ import {
 const platform =
   process.env["KABIRO_LOCAL_PLATFORM"] ??
   (process.arch === "arm64" ? "linux/arm64" : "linux/amd64");
-const skipPrecompress = process.env["KABIRO_SKIP_PRECOMPRESS"] ?? "1";
+const skipPrecompress = process.env["KABIRO_SKIP_PRECOMPRESS"] ?? "0";
 
 function stripTagOrDigest(image: string) {
   const withoutDigest = image.split("@")[0] ?? image;

@@ -235,8 +235,7 @@ export async function admittedProjectContext(
           (row) =>
             row.reviewState === "passed" ||
             row.changeState === "failed" ||
-            row.turnState === "failed" ||
-            row.turnState === "uncertain",
+            row.turnState === "failed",
         )
         .slice(0, 8)
         .map((row) => ({

@@ -49,12 +49,10 @@ const SECTION_COPY: Record<
   ],
 };
 
-const INBOX_TEXT_KEYS: Readonly<Record<string, TranslationKey>> = {
-  "Confirm proposed requirements": "common.inboxConfirmRequirements",
-  "Answer the Agent’s question": "common.inboxAnswerQuestion",
-  "Review the technical design": "common.inboxReviewDesign",
-  "Technical planning is complete. Review the design before approving implementation.":
-    "common.inboxReviewDesignPreview",
+const INBOX_KIND_TITLE_KEYS: Partial<Record<NonNullable<InboxItem["kind"]>, TranslationKey>> = {
+  requirement: "common.inboxConfirmRequirements",
+  question: "common.inboxAnswerQuestion",
+  design: "common.inboxReviewDesign",
 };
 
 const SHORTCUTS: ReadonlyArray<readonly [keys: readonly string[], labelKey: TranslationKey]> = [
@@ -64,10 +62,13 @@ const SHORTCUTS: ReadonlyArray<readonly [keys: readonly string[], labelKey: Tran
   [["U"], "knowledge.inboxShortcutToggleRead"],
 ];
 
-const localizeInboxText = (value: string) => {
-  const key = INBOX_TEXT_KEYS[value.trim()];
-  return key ? t(key) : value;
+const localizedInboxTitle = (item: InboxItem) => {
+  const key = item.kind ? INBOX_KIND_TITLE_KEYS[item.kind] : undefined;
+  return key ? t(key) : item.title;
 };
+
+const localizedInboxPreview = (item: InboxItem) =>
+  item.kind === "design" ? t("common.inboxReviewDesignPreview") : item.preview;
 
 function shouldIgnoreInboxKeydown(e: KeyboardEvent): boolean {
   return (
@@ -153,7 +154,7 @@ function InboxListRow(props: {
             </time>
           </span>
           <span class="inbox-preview line-clamp-2 [overflow-wrap:anywhere] max-w-[72ch] text-sm leading-[var(--leading-body)] text-ink-muted">
-            {localizeInboxText(props.item.preview).replace(
+            {localizedInboxPreview(props.item).replace(
               /\[@([^\]]+)\]\(kabiro-person:[^)]+\)/g,
               "@$1",
             )}
@@ -161,9 +162,9 @@ function InboxListRow(props: {
           <span class="inbox-item-meta flex items-center gap-x-3 gap-y-1 min-w-0 text-xs leading-[var(--leading-body)] text-ink-muted tabular-nums max-[600px]:group-data-[needs-action=false]/item:min-h-11 max-[600px]:group-data-[needs-action=false]/item:pe-[calc(2*var(--touch-target)+var(--space-3))]">
             <span
               class="inbox-item-context flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-xs leading-[var(--leading-body)] text-ink-muted"
-              title={`${props.item.projectName} · ${localizeInboxText(props.item.title)}`}
+              title={`${props.item.projectName} · ${localizedInboxTitle(props.item)}`}
             >
-              {props.item.projectName} · {localizeInboxText(props.item.title)}
+              {props.item.projectName} · {localizedInboxTitle(props.item)}
             </span>
             <Show when={props.item.updates > 1}>
               <span class="flex-none whitespace-nowrap">

@@ -72,11 +72,6 @@ test.each<[BoardIn, Stage, string | undefined]>([
     "Review needs attention",
   ],
   [
-    act({ buildTurnState: "uncertain", implementationState: "working" }),
-    "implementation",
-    "Needs attention",
-  ],
-  [
     act({ buildTurnState: "failed", implementationState: "working" }),
     "implementation",
     "Implementation paused",
@@ -108,7 +103,7 @@ test("ticket board review/turn precedence, groups, backgrounds, and assistant co
     if (s === "completed") expect(ticketBoardStatus(inp)).toBe("Verified");
     expect(ticketBoardStatus(inp)).not.toBe("Implementation");
   }
-  for (const ts of ["pending", "dispatching", "running", "uncertain"]) {
+  for (const ts of ["pending", "dispatching", "running"]) {
     const inp = act({ verificationState: "succeeded", buildTurnState: ts });
     expect(ticketBoardStage(inp)).toBe("implementation");
     expect(ticketBoardStatus(inp)).not.toBe("Verified");
@@ -186,15 +181,11 @@ test.each<[PresenceIn, string]>([
     { changeState: "cancelled", runtimeState: "starting", connectionInterrupted: true },
     "Change cancelled",
   ],
-  [{ changeState: "active", runtimeState: "create-intended" }, "Workspace starting"],
   [{ changeState: "active", runtimeState: "starting" }, "Workspace starting"],
   [{ changeState: "active", runtimeState: "ready" }, "Workspace ready"],
   [{ changeState: "active", runtimeState: "failed" }, "Workspace failed"],
-  [{ changeState: "active", runtimeState: "stopping" }, "Workspace stopping"],
   [{ changeState: "active", runtimeState: "stopped" }, "Workspace stopped"],
-  [{ changeState: "active", runtimeState: "pausing" }, "Workspace pausing"],
   [{ changeState: "active", runtimeState: "paused" }, "Workspace paused"],
-  [{ changeState: "active", runtimeState: "resuming" }, "Workspace resuming"],
   [
     { changeState: "active", runtimeState: "stopped", implementationState: "working" },
     "Workspace stopped",

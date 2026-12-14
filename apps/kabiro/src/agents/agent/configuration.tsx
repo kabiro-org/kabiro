@@ -10,16 +10,13 @@ import { getProjectModels, getSkillLibrary } from "../../platform/server-functio
 function resolveTurnNotice(
   turn: Pick<TurnObservation, "id" | "state" | "summary">,
 ): { id: string; message: string; tone: "neutral" | "danger" } | undefined {
-  if (!["uncertain", "failed", "stopped"].includes(turn.state)) return undefined;
+  if (!["failed", "stopped"].includes(turn.state)) return undefined;
   const summary = turn.summary?.trim();
   if (summary && /^The Ticket changed\b/i.test(summary)) {
     return { id: turn.id, message: t("workspace.agentTurnStaleTicketNotice"), tone: "neutral" };
   }
   if (turn.state === "stopped") {
     return { id: turn.id, message: t("workspace.agentTurnStoppedNotice"), tone: "neutral" };
-  }
-  if (turn.state === "uncertain") {
-    return { id: turn.id, message: t("workspace.agentTurnUncertainNotice"), tone: "danger" };
   }
   return {
     id: turn.id,

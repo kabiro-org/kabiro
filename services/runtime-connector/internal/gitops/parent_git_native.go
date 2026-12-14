@@ -4,14 +4,16 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"strings"
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 // Network credentials never enter a process that reads Project Git config,
-// attributes, filters or hooks. Only this new Parent-private bare repository
-// receives them. It is not retained Source and contains no Project configuration.
+// attributes, filters or hooks. Only this Parent-private ephemeral bare
+// repository receives them. It is not retained Source and contains no Project
+// configuration.
 func nativeRemoteRepository(ctx context.Context) (string, func(), error) {
 	directory, err := os.MkdirTemp("", "kabiro-native-remote-*")
 	if err != nil {
@@ -29,6 +31,17 @@ func nativeRemoteRepository(ctx context.Context) (string, func(), error) {
 	return directory, cleanup, nil
 }
 
+func nativeTransferCommand(ctx context.Context, directory string, isWorkspace bool, args ...string) *exec.Cmd {
+	if isWorkspace {
+		return WorkspaceGitCommand(ctx, directory, args...)
+	}
+	return HardenedGitCommand(ctx, directory, nil, args...)
+}
+
+func hasNativeCommit(ctx context.Context, directory string, isWorkspace bool, sha string) bool {
+	return nativeTransferCommand(ctx, directory, isWorkspace, "cat-file", "-e", sha+"^{commit}").Run() == nil
+}
+
 // Transfer one exact commit and its reachable objects, never config, refs,
 // credentials or working files. The process touching Source runs as its normal
 // development user. The Parent only interprets pack data in its private repo.
@@ -36,14 +49,17 @@ func transferNativeCommit(ctx context.Context, workspace, private, sha string, i
 	if !protocol.ValidCommitSHA(sha) {
 		return errors.New("native Git transfer requires an exact commit")
 	}
+	src, srcIsWorkspace, dst, dstIsWorkspace := workspace, true, private, false
+	if intoSource {
+		src, srcIsWorkspace, dst, dstIsWorkspace = private, false, workspace, true
+	}
+	if hasNativeCommit(ctx, dst, dstIsWorkspace, sha) {
+		return nil
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	pack := WorkspaceGitCommand(ctx, workspace, "pack-objects", "--stdout", "--revs")
-	index := HardenedGitCommand(ctx, private, nil, "index-pack", "--stdin", "--strict")
-	if intoSource {
-		pack = HardenedGitCommand(ctx, private, nil, "pack-objects", "--stdout", "--revs")
-		index = WorkspaceGitCommand(ctx, workspace, "index-pack", "--stdin", "--strict")
-	}
+	pack := nativeTransferCommand(ctx, src, srcIsWorkspace, "pack-objects", "--stdout", "--revs")
+	index := nativeTransferCommand(ctx, dst, dstIsWorkspace, "index-pack", "--stdin", "--strict")
 	pack.Stdin = strings.NewReader(sha + "\n")
 	reader, writer, err := os.Pipe()
 	if err != nil {
@@ -51,8 +67,7 @@ func transferNativeCommit(ctx context.Context, workspace, private, sha string, i
 	}
 	defer reader.Close()
 	defer writer.Close()
-	pack.Stdout = writer
-	index.Stdin = reader
+	pack.Stdout, index.Stdin = writer, reader
 	if err := index.Start(); err != nil {
 		return errors.New("native Git object import could not start")
 	}
@@ -68,8 +83,7 @@ func transferNativeCommit(ctx context.Context, workspace, private, sha string, i
 	if exported != nil {
 		cancel()
 	}
-	imported := index.Wait()
-	if exported != nil || imported != nil {
+	if imported := index.Wait(); exported != nil || imported != nil {
 		return errors.New("native Git object transfer was not confirmed")
 	}
 	return nil
@@ -86,7 +100,7 @@ func fetchNativeIntegration(ctx context.Context, workspace string, message proto
 		return errors.New("private native Git credentials are unavailable")
 	}
 	defer cleanCredentials()
-	fetch := HardenedGitCommand(ctx, private, nil, "fetch", "--no-tags", "--", message.RepositoryURL, message.MergeParentSHA)
+	fetch := HardenedGitCommand(ctx, private, []string{"-c", "http.followRedirects=false"}, "fetch", "--no-tags", "--", message.RepositoryURL, message.MergeParentSHA)
 	fetch.Env = environment
 	if err := fetch.Run(); err != nil {
 		return errors.New("integration source could not be fetched")
@@ -103,6 +117,20 @@ func lsRemoteSHA(ctx context.Context, private string, environment []string, dest
 		return fields[0], nil
 	}
 	return "", nil
+}
+
+func porcelainPushConfirmed(output, ref string) bool {
+	target := ":" + ref + "\t"
+	for _, line := range strings.Split(output, "\n") {
+		if len(line) == 0 || !strings.Contains(line, target) {
+			continue
+		}
+		switch line[0] {
+		case ' ', '\t', '=', '*':
+			return true
+		}
+	}
+	return false
 }
 
 func pushNativeCommit(ctx context.Context, workspace string, message protocol.Message) (string, error) {
@@ -124,8 +152,29 @@ func pushNativeCommit(ctx context.Context, workspace string, message protocol.Me
 	defer cleanupCreds()
 	ref := "refs/heads/" + message.Branch
 	destination := message.RepositoryURL
-	remoteSHA, err := lsRemoteSHA(ctx, private, environment, destination, ref)
-	if err != nil {
+	// Verify fast-forward ancestry locally before using --force-with-lease so the
+	// lease acts strictly as an atomic remote CAS and never force-pushes history.
+	if err := HardenedGitCommand(ctx, private, nil, "merge-base", "--is-ancestor", message.ExpectedSHA, message.CommitSHA).Run(); err != nil {
+		remoteSHA, lsErr := lsRemoteSHA(ctx, private, environment, destination, ref)
+		if lsErr != nil {
+			return "", errors.New("remote branch could not be observed")
+		}
+		if remoteSHA == message.CommitSHA {
+			return remoteSHA, nil
+		}
+		return "", errors.New("remote branch no longer matches the push intent")
+	}
+	out, pushErr := hardenedGitOutputWithEnv(
+		ctx, private, environment,
+		"push", "--porcelain", "--force-with-lease="+ref+":"+message.ExpectedSHA, "--", destination, message.CommitSHA+":"+ref,
+	)
+	if pushErr == nil && porcelainPushConfirmed(out, ref) {
+		return message.CommitSHA, nil
+	}
+	// On push failure or unconfirmed porcelain output, observe the remote ref once
+	// to distinguish idempotent push recovery, concurrent remote drift, or transport errors.
+	remoteSHA, lsErr := lsRemoteSHA(ctx, private, environment, destination, ref)
+	if lsErr != nil {
 		return "", errors.New("remote branch could not be observed")
 	}
 	if remoteSHA == message.CommitSHA {
@@ -134,15 +183,8 @@ func pushNativeCommit(ctx context.Context, workspace string, message protocol.Me
 	if remoteSHA != message.ExpectedSHA {
 		return "", errors.New("remote branch no longer matches the push intent")
 	}
-	if _, err := hardenedGitOutputWithEnv(ctx, private, environment, "push", "--porcelain", "--", destination, message.CommitSHA+":"+ref); err != nil {
-		return "", err
+	if pushErr != nil {
+		return "", pushErr
 	}
-	observedSHA, err := lsRemoteSHA(ctx, private, environment, destination, ref)
-	if err != nil {
-		return "", err
-	}
-	if observedSHA != message.CommitSHA {
-		return "", errors.New("pushed commit was not observed on the remote branch")
-	}
-	return observedSHA, nil
+	return "", errors.New("pushed commit was not observed on the remote branch")
 }

@@ -476,7 +476,6 @@ const agentTurnStates = [
   "completed",
   "failed",
   "stopped",
-  "uncertain",
 ] as const;
 export type AgentTurnState = (typeof agentTurnStates)[number];
 

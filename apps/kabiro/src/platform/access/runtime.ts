@@ -1,20 +1,8 @@
-import {
-  and,
-  desc,
-  eq,
-  exists,
-  sql as expression,
-  gt,
-  inArray,
-  isNotNull,
-  isNull,
-  ne,
-  or,
-} from "drizzle-orm";
+import { and, desc, eq, exists, sql as expression, gt, inArray, isNull, ne, or } from "drizzle-orm";
 import { z } from "zod";
 import { emergencyAdministratorID } from "#auth/policy";
-import { hasActivePolicySession } from "#auth/session-access";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { activeSessionPolicyWhere } from "#auth/session-access";
+import type { createDatabase } from "#db/client";
 import {
   accountAccess,
   authSession,
@@ -84,49 +72,6 @@ export function buildGrantRedeemResponse(options: {
   return new Response(null, { status: 302, headers });
 }
 
-export function createGrantValidationCache<TGrant extends { expires: number }, TMeta = undefined>(
-  onRevoke: (token: string) => void,
-  options?: { now?: () => number; validationCacheTTLMS?: number },
-) {
-  const now = options?.now ?? Date.now;
-  const entries = new Map<string, { grant: TGrant; meta?: TMeta }>();
-  const forget = (token: string) => {
-    entries.delete(token);
-    onRevoke(token);
-  };
-  return {
-    now,
-    entries,
-    epoch: () => 0,
-    get: (token: string) => entries.get(token)?.grant,
-    set: (token: string, grant: TGrant) => entries.set(token, { grant }),
-    markValidated: (token: string, grant: TGrant, _meta?: TMeta) => {
-      entries.set(token, { grant });
-    },
-    forget,
-    invalidate: (_predicate?: (grant: TGrant, token: string) => boolean) => {},
-    has: (token: string) => {
-      const grant = entries.get(token)?.grant;
-      return Boolean(grant && grant.expires > now());
-    },
-    readCached: (
-      _token: string,
-      _request: Request,
-      _url?: URL,
-    ): { grant: TGrant; meta?: TMeta } | undefined => undefined,
-    deleteUnrevoked: (token: string) => entries.delete(token),
-    prune(maxGrants: number) {
-      const t = now();
-      for (const [token, entry] of entries) if (entry.grant.expires <= t) entries.delete(token);
-      while (entries.size >= maxGrants) {
-        const oldest = entries.keys().next().value;
-        if (oldest === undefined) break;
-        forget(oldest);
-      }
-    },
-  };
-}
-
 function matchesGrantScope(
   grant: Grant | undefined,
   attemptID: string,
@@ -163,7 +108,6 @@ export type RuntimeIdentityPolicyReader = () =>
 
 export interface RuntimeAccessOptions {
   now?: () => number;
-  validationCacheTTLMS?: number;
   policy?: RuntimeIdentityPolicyReader;
 }
 
@@ -172,77 +116,110 @@ export function createRuntimeAccess(
   onRevoke: (token: string) => void,
   options?: RuntimeAccessOptions,
 ) {
-  const access = createAccessController(database);
-  const now = options?.now ?? Date.now;
   const grants = new Map<string, Grant>();
-  function revoke(token: string) {
+  const now = options?.now ?? Date.now;
+  const MAX_GRANTS = 4_096;
+
+  const revoke = (token: string) => {
     grants.delete(token);
     onRevoke(token);
-  }
-  function prune(maxGrants: number) {
+  };
+
+  function prune() {
     const t = now();
     for (const [token, grant] of grants) if (grant.expires <= t) grants.delete(token);
-    while (grants.size >= maxGrants) {
+    while (grants.size >= MAX_GRANTS) {
       const oldest = grants.keys().next().value;
       if (oldest === undefined) break;
       revoke(oldest);
     }
   }
 
-  async function validCredential(
+  async function isGrantValid(
     grant: Grant,
-    currentPolicy: RuntimeIdentityPolicy | undefined,
+    resolvedPolicy?: RuntimeIdentityPolicy,
   ): Promise<boolean> {
+    if (grant.expires <= now()) return false;
+    const currentPolicy = resolvedPolicy ?? (await options?.policy?.());
+    if (currentPolicy?.emergencyOnly && grant.userID !== emergencyAdministratorID) return false;
+    if (!grant.sshKeyID && !grant.sessionID) return false;
     const restricted =
       Boolean(currentPolicy?.companySignIn) && grant.userID !== emergencyAdministratorID;
-    const db = drizzleTransaction(database.client);
-    if (grant.sshKeyID) {
-      const keys = await db
-        .select({ id: userSSHKey.id })
-        .from(userSSHKey)
-        .where(and(eq(userSSHKey.id, grant.sshKeyID), eq(userSSHKey.userId, grant.userID)))
-        .limit(1);
-      if (!keys.length) return false;
-      if (!restricted) return true;
-      const ssoSessions = await db
-        .select({ id: authSession.id })
-        .from(authSession)
-        .where(
-          and(
-            eq(authSession.userId, grant.userID),
-            gt(authSession.expiresAt, expression`now()`),
-            eq(authSession.loginMethod, "sso"),
-            gt(authSession.authenticatedAt, expression`now()-interval '24 hours'`),
+    const db = database.db;
+    const credentialExists = grant.sshKeyID
+      ? and(
+          exists(
+            db
+              .select({ id: userSSHKey.id })
+              .from(userSSHKey)
+              .where(and(eq(userSSHKey.id, grant.sshKeyID), eq(userSSHKey.userId, grant.userID))),
           ),
+          ...(restricted
+            ? [
+                exists(
+                  db
+                    .select({ id: authSession.id })
+                    .from(authSession)
+                    .where(
+                      and(
+                        eq(authSession.userId, grant.userID),
+                        gt(authSession.expiresAt, expression`now()`),
+                        eq(authSession.loginMethod, "sso"),
+                        gt(authSession.authenticatedAt, expression`now()-interval '24 hours'`),
+                      ),
+                    ),
+                ),
+              ]
+            : []),
         )
-        .limit(1);
-      return ssoSessions.length > 0;
+      : exists(
+          db
+            .select({ id: authSession.id })
+            .from(authSession)
+            .where(activeSessionPolicyWhere(grant.userID, currentPolicy, grant.sessionID)),
+        );
+    const [row] = await db
+      .select({
+        administratorSince: accountAccess.administratorSince,
+        role: projectMembership.role,
+        workspaceKind: developmentWorkspace.kind,
+        workspaceOwnerId: developmentWorkspace.ownerUserId,
+      })
+      .from(runtimeAttempt)
+      .innerJoin(project, eq(project.id, runtimeAttempt.projectId))
+      .innerJoin(authUser, eq(authUser.id, grant.userID))
+      .innerJoin(accountAccess, eq(accountAccess.userId, authUser.id))
+      .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
+      .leftJoin(
+        projectMembership,
+        and(
+          eq(projectMembership.projectId, runtimeAttempt.projectId),
+          eq(projectMembership.userId, authUser.id),
+        ),
+      )
+      .where(
+        and(
+          eq(runtimeAttempt.id, grant.attemptID),
+          isNull(accountAccess.disabledAt),
+          isNull(accountAccess.directoryDisabledAt),
+          credentialExists,
+        ),
+      )
+      .limit(1);
+    if (!row) return false;
+    const isAdmin = Boolean(row.administratorSince);
+    const canDevelop = isAdmin || row.role === "developer";
+    if (row.workspaceKind === "personal") {
+      return canDevelop && row.workspaceOwnerId === grant.userID;
     }
-    if (!grant.sessionID) return false;
-    return hasActivePolicySession(database.db, {
-      userId: grant.userID,
-      sessionId: grant.sessionID,
-      policy: currentPolicy,
-    });
+    return grant.channel === "ide" ? canDevelop : isAdmin || row.role !== null;
   }
-  async function valid(grant: Grant) {
-    if (grant.expires <= now()) return false;
-    const currentPolicy = await options?.policy?.();
-    if (currentPolicy?.emergencyOnly && grant.userID !== emergencyAdministratorID) return false;
-    if (!(await validCredential(grant, currentPolicy))) return false;
-    try {
-      await access.requireRuntime(grant.userID, grant.attemptID, grant.channel);
-      return true;
-    } catch (cause) {
-      if (cause instanceof CommandError) return false;
-      throw cause;
-    }
-  }
-  const MAX_GRANTS = 4_096;
+
   return {
     async issue(grant: Grant) {
-      if (!(await valid(grant))) throw new CommandError("forbidden", "Runtime access required");
-      prune(MAX_GRANTS);
+      if (!(await isGrantValid(grant)))
+        throw new CommandError("forbidden", "Runtime access required");
+      prune();
       const token = crypto.randomUUID();
       grants.set(token, grant);
       return token;
@@ -256,7 +233,7 @@ export function createRuntimeAccess(
       for (const token of readGrantCookies(request, "kabiro_runtime_access")) {
         const grant = grants.get(token);
         if (!matchesGrantScope(grant, attemptID, channel, appChannel)) continue;
-        if (!(await valid(grant)) || grants.get(token) !== grant) {
+        if (!(await isGrantValid(grant)) || grants.get(token) !== grant) {
           revoke(token);
           continue;
         }
@@ -274,7 +251,7 @@ export function createRuntimeAccess(
       const token = url.searchParams.get("kabiro-grant");
       const grant = token ? grants.get(token) : undefined;
       if (!token || !matchesGrantScope(grant, attemptID, channel, appChannel)) return undefined;
-      if (!(await valid(grant)) || grants.get(token) !== grant) {
+      if (!(await isGrantValid(grant)) || grants.get(token) !== grant) {
         revoke(token);
         return undefined;
       }
@@ -303,35 +280,37 @@ export function createRuntimeAccess(
     },
     async user(token: string) {
       const grant = grants.get(token);
-      if (!grant || !(await valid(grant)) || grants.get(token) !== grant)
+      if (!grant || !(await isGrantValid(grant)) || grants.get(token) !== grant)
         throw new CommandError("forbidden", "Runtime access revoked");
       return grant.userID;
     },
     revoke,
     revokeAttempt(attemptID: string) {
-      for (const [token, grant] of grants) {
+      for (const [token, grant] of [...grants]) {
         if (grant.attemptID === attemptID) revoke(token);
       }
     },
     async revokeMember(projectID: string, userID: string) {
-      const attempts = await drizzleTransaction(database.client)
+      const attempts = await database.db
         .select({ id: runtimeAttempt.id })
         .from(runtimeAttempt)
         .where(eq(runtimeAttempt.projectId, projectID));
       const ids = new Set(attempts.map((attempt) => attempt.id));
-      for (const [token, grant] of grants) {
+      for (const [token, grant] of [...grants]) {
         if (grant.userID === userID && ids.has(grant.attemptID)) revoke(token);
       }
     },
     async sweep(): Promise<boolean> {
       if (grants.size === 0) return false;
+      const currentPolicy = await options?.policy?.();
       let revoked = false;
-      for (const [token, grant] of grants) {
-        if (!(await valid(grant))) {
+      await runBounded([...grants], 8, async ([token, grant]) => {
+        if (grants.get(token) !== grant) return;
+        if (!(await isGrantValid(grant, currentPolicy)) && grants.get(token) === grant) {
           revoke(token);
           revoked = true;
         }
-      }
+      });
       return revoked;
     },
   };
@@ -345,9 +324,10 @@ export function createProjectAppPreviews(
   database: ReturnType<typeof createDatabase>,
   channels: (attemptID: string) => readonly string[],
   processes: (attemptID: string, channel: string) => PreviewProcess | undefined = () => undefined,
+  options?: { forge?: ReturnType<typeof createForgejoClient> },
 ) {
   const access = createAccessController(database);
-  const contracts = new Map<string, Promise<{ channel: string; label: string; port: number }[]>>();
+
   function source(repositoryURL: string) {
     const apiURL = process.env["KABIRO_FORGEJO_API_URL"];
     const owner = process.env["KABIRO_FORGEJO_OWNER"];
@@ -363,128 +343,90 @@ export function createProjectAppPreviews(
             "Project source must belong to the configured Kabiro Forgejo.",
           ),
       ),
-      forge: createForgejoClient({ apiURL, token }),
+      forge: options?.forge ?? createForgejoClient({ apiURL, token }),
     };
   }
-  function contractApps(repositoryURL: string, revision: string) {
-    const key = `${repositoryURL}:${revision}`;
-    const retained = contracts.get(key);
-    if (retained) return retained;
-    const read = (async () => {
-      const { repository, forge } = source(repositoryURL);
-      const contract = parseSystemContract(
-        await forge.getFile(repository, ".kabiro/system.json", revision),
-      );
-      return contract.apps.map((app) => ({
-        channel: app.id === contract.primaryApp ? "app" : `app-${app.id}`,
-        label: app.label,
-        port: app.port,
-      }));
-    })();
-    contracts.set(key, read);
-    if (contracts.size > 64) {
-      const oldest = contracts.keys().next().value;
-      if (oldest) contracts.delete(oldest);
-    }
-    void read.catch(() => {
-      if (contracts.get(key) === read) contracts.delete(key);
-    });
-    return read;
+
+  async function contractApps(repositoryURL: string, revision: string) {
+    const { repository, forge } = source(repositoryURL);
+    const contract = parseSystemContract(
+      await forge.getFile(repository, ".kabiro/system.json", revision),
+    );
+    return contract.apps.map((app) => ({
+      channel: app.id === contract.primaryApp ? "app" : `app-${app.id}`,
+      label: app.label,
+      port: app.port,
+    }));
   }
+
   return async (projectID: string, userID: string) => {
-    await access.requireProject(userID, projectID);
-    const db = drizzleTransaction(database.client);
-    const [staging] = await db
-      .select({
-        repositoryURL: project.repositoryUrl,
-        defaultBranch: project.defaultBranch,
-        revision: expression<string | null>`${project.stagingPreview}->>'revision'`,
-        attemptID: runtimeAttempt.id,
-        state: runtimeAttempt.state,
-      })
-      .from(project)
-      .leftJoin(
-        runtimeAttempt,
-        eq(
-          runtimeAttempt.id,
-          expression<string>`(${project.stagingPreview}->>'runtimeAttemptId')::uuid`,
-        ),
-      )
-      .where(
-        and(
-          eq(project.id, projectID),
-          or(
-            expression<boolean>`(${project.stagingPreview}->>'runtimeAttemptId') IS NOT NULL`,
-            expression<boolean>`${project.setupReadiness}->'configuration'->>'state' = 'ready'`,
+    const canDevelop = await access.canDevelop(userID, projectID);
+    const db = database.db;
+    const nonPersonalCondition = and(
+      ne(developmentWorkspace.kind, "personal"),
+      eq(change.runtimeAttemptId, runtimeAttempt.id),
+      isNull(ticket.trashedAt),
+    );
+    const [[staging], attempts] = await Promise.all([
+      db
+        .select({
+          repositoryURL: project.repositoryUrl,
+          defaultBranch: project.defaultBranch,
+          revision: expression<string | null>`${project.stagingPreview}->>'revision'`,
+          attemptID: runtimeAttempt.id,
+          state: runtimeAttempt.state,
+        })
+        .from(project)
+        .leftJoin(
+          runtimeAttempt,
+          eq(
+            runtimeAttempt.id,
+            expression<string>`(${project.stagingPreview}->>'runtimeAttemptId')::uuid`,
           ),
-        ),
-      );
-    const attempts = await db
-      .select({
-        id: runtimeAttempt.id,
-        owner: authUser.name,
-        title: ticket.title,
-        apps: runtimeAttempt.declaredApps,
-        state: runtimeAttempt.state,
-        revision: runtimeAttempt.revision,
-        repositoryURL: project.repositoryUrl,
-      })
-      .from(runtimeAttempt)
-      .innerJoin(project, eq(project.id, runtimeAttempt.projectId))
-      .innerJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
-      .leftJoin(authUser, eq(authUser.id, developmentWorkspace.ownerUserId))
-      .leftJoin(change, eq(change.id, developmentWorkspace.changeId))
-      .leftJoin(ticket, eq(ticket.id, change.ticketId))
-      .where(
-        and(
-          eq(runtimeAttempt.projectId, projectID),
-          inArray(runtimeAttempt.state, [
-            "create-intended",
-            "ready",
-            "pausing",
-            "paused",
-            "resuming",
-            "starting",
-          ]),
-          or(
-            eq(developmentWorkspace.kind, "personal"),
-            and(eq(change.runtimeAttemptId, runtimeAttempt.id), isNull(ticket.trashedAt)),
-          ),
-          or(
-            ne(developmentWorkspace.kind, "personal"),
-            and(
-              or(
-                exists(
-                  db
-                    .select({ userID: accountAccess.userId })
-                    .from(accountAccess)
-                    .where(
-                      and(
-                        eq(accountAccess.userId, userID),
-                        isNotNull(accountAccess.administratorSince),
-                      ),
-                    ),
-                ),
-                exists(
-                  db
-                    .select({ userID: projectMembership.userId })
-                    .from(projectMembership)
-                    .where(
-                      and(
-                        eq(projectMembership.projectId, projectID),
-                        eq(projectMembership.userId, userID),
-                        eq(projectMembership.role, "developer"),
-                      ),
-                    ),
-                ),
-              ),
-              eq(developmentWorkspace.ownerUserId, userID),
+        )
+        .where(
+          and(
+            eq(project.id, projectID),
+            or(
+              expression<boolean>`(${project.stagingPreview}->>'runtimeAttemptId') IS NOT NULL`,
+              expression<boolean>`${project.setupReadiness}->'configuration'->>'state' = 'ready'`,
             ),
           ),
         ),
-      )
-      .orderBy(desc(runtimeAttempt.createdAt))
-      .limit(100);
+      db
+        .select({
+          id: runtimeAttempt.id,
+          owner: authUser.name,
+          title: ticket.title,
+          apps: runtimeAttempt.declaredApps,
+          state: runtimeAttempt.state,
+          revision: runtimeAttempt.revision,
+          repositoryURL: project.repositoryUrl,
+        })
+        .from(runtimeAttempt)
+        .innerJoin(project, eq(project.id, runtimeAttempt.projectId))
+        .innerJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
+        .leftJoin(authUser, eq(authUser.id, developmentWorkspace.ownerUserId))
+        .leftJoin(change, eq(change.id, developmentWorkspace.changeId))
+        .leftJoin(ticket, eq(ticket.id, change.ticketId))
+        .where(
+          and(
+            eq(runtimeAttempt.projectId, projectID),
+            inArray(runtimeAttempt.state, ["starting", "ready", "paused"]),
+            canDevelop
+              ? or(
+                  and(
+                    eq(developmentWorkspace.kind, "personal"),
+                    eq(developmentWorkspace.ownerUserId, userID),
+                  ),
+                  nonPersonalCondition,
+                )
+              : nonPersonalCondition,
+          ),
+        )
+        .orderBy(desc(runtimeAttempt.createdAt))
+        .limit(100),
+    ]);
     const development: {
       attemptID: string;
       projectID: string;
@@ -494,14 +436,16 @@ export function createProjectAppPreviews(
       port?: number;
       process?: PreviewProcess;
     }[] = [];
-    // The Staging branch and contract reads share nothing with the development
-    // reads below. Start them first so one Forge round trip is not added after.
     const stagingRead = staging
       ? (async () => {
           let revision = staging.revision;
           if (!revision) {
             const { repository, forge } = source(staging.repositoryURL);
-            const branch = await forge.getBranch(repository, staging.defaultBranch);
+            const defaultBranch = await forge.getDefaultBranchCached(repository);
+            const branch =
+              defaultBranch.name === staging.defaultBranch
+                ? defaultBranch
+                : await forge.getBranch(repository, staging.defaultBranch);
             if (!branch) throw new Error("Project Preview source branch is unavailable");
             revision = branch.headSha;
           }
@@ -515,9 +459,6 @@ export function createProjectAppPreviews(
       const retained = declaredApps.parse(attempt.apps);
       const visible = retained.length ? retained : channels(attempt.id);
       if (!visible.length) return;
-      // The exact execution revision owns names, not the current branch or
-      // mutable checkout. Coalesce failures within this read as well, while
-      // allowing a later observation to recover from a temporary Forge outage.
       const key = `${attempt.repositoryURL}:${attempt.revision}`;
       let names = nameReads.get(key);
       if (!names) {
@@ -544,16 +485,7 @@ export function createProjectAppPreviews(
     for (const entries of grouped) development.push(...entries);
     if (!staging || !stagingRead) return development;
     const apps = await stagingRead;
-    const usable = [
-      "create-intended",
-      "starting",
-      "ready",
-      "pausing",
-      "paused",
-      "resuming",
-    ].includes(staging.state ?? "");
-    // Discovering declared Apps is a read. Only an explicit selection may
-    // commission their compute; terminal attempts are not live access targets.
+    const usable = ["starting", "ready", "paused"].includes(staging.state ?? "");
     return [
       ...apps.map(({ channel, label, port }) => {
         const process =

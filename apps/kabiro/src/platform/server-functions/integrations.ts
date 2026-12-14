@@ -14,7 +14,7 @@ import {
   mcpSaveInput,
 } from "#domain/skills-and-mcp";
 import { mcpGrantInput } from "../../integrations/mcp/commands";
-import { freshWriteMiddleware, idArg, noArgs, writeMiddleware, zodArgs } from "./context";
+import { idArg, noArgs, writeMiddleware, zodArgs } from "./context";
 import { registerSharedReads } from "./shared-reads";
 
 // --- MCP ---
@@ -94,7 +94,7 @@ export const disableProjectMonitoring = createServerFn({ method: "POST" })
   );
 
 export const rotateProjectMonitoring = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), z.uuid(), monitoringChange))
   .handler(({ data: [projectID, id, input], context: { kabiro } }) =>
     kabiro.monitoring.rotate(kabiro.actorID, projectID, id, input),
@@ -113,21 +113,21 @@ export const getRepositoryMirrors = createServerFn({ method: "POST" })
   );
 
 export const createRepositoryMirror = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), repositoryMirrorCreate))
   .handler(({ data: [projectID, input], context: { kabiro } }) =>
     kabiro.repositoryMirrors.create(kabiro.actorID, projectID, input),
   );
 
 export const removeRepositoryMirror = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), repositoryMirrorRemove))
   .handler(({ data: [projectID, input], context: { kabiro } }) =>
     kabiro.repositoryMirrors.remove(kabiro.actorID, projectID, input),
   );
 
 export const syncRepositoryMirrors = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), repositoryMirrorCommand))
   .handler(({ data: [projectID, input], context: { kabiro } }) =>
     kabiro.repositoryMirrors.sync(kabiro.actorID, projectID, input.commandID),

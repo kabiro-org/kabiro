@@ -14,6 +14,11 @@ import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import { Menu, MenuContent, MenuItem, MenuItemIcon, MenuTrigger } from "../../app/ui/menu";
 import { ChoiceSelect } from "../../app/ui/select";
+import {
+  SettingsConfirmInline,
+  SettingsErrorBanner,
+  SettingsField,
+} from "../../app/ui/settings-controls";
 import { createSettingsAction } from "../../shared/settings-action";
 import {
   createAccount,
@@ -29,15 +34,28 @@ import { memberInput } from "./commands";
 import { FreshAuthentication } from "./fresh-authentication";
 
 type Member = Awaited<ReturnType<typeof getProjectMembers>>["members"][number];
-type AccessScope = {
-  readonly projectID: string | undefined;
-  readonly systemManager: boolean;
-};
+type AccessScope = { readonly projectID: string | undefined; readonly systemManager: boolean };
 type AccessData = {
   readonly members: Member[];
   readonly users: Awaited<ReturnType<typeof getAccounts>>["users"];
   readonly companySignIn: boolean;
 };
+type AccessUiState =
+  | { kind: "idle" }
+  | { kind: "add-account" }
+  | { kind: "add-member" }
+  | { kind: "remove-member"; id: string }
+  | { kind: "account-action"; id: string; action: "disable" | "sessions" };
+
+const roleOptions = () => [
+  { value: "developer", label: t("common.roleDeveloper") },
+  { value: "product-contributor", label: t("settingsCore.accessRoleContributor") },
+];
+
+const LIST_CLASS =
+  "access-list list-none p-0 m-0 border border-line-subtle rounded-md bg-card shadow-card [&>li+li]:border-t [&>li+li]:border-line-subtle";
+const FORM_PANEL_CLASS =
+  "grid gap-3! rounded-md border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-4 mb-3 min-w-0";
 
 function AccountActions(props: {
   name: string;
@@ -49,19 +67,17 @@ function AccountActions(props: {
   onEnable(): void;
 }) {
   const reasonID = `account-actions-reason-${createUniqueId()}`;
+  const label = () => t("settingsCore.accessActionsFor", { name: props.name });
   return (
     <div class="access-account-actions relative ml-auto">
       <Menu>
-        <MenuTrigger
-          class="bare-icon size-8 p-1! pointer-coarse:size-11"
-          aria-label={t("settingsCore.accessActionsFor", { name: props.name })}
-        >
+        <MenuTrigger class="bare-icon size-8 p-1! pointer-coarse:size-11" aria-label={label()}>
           <Icon name="more" />
         </MenuTrigger>
         <MenuContent
           class="access-account-menu w-[min(17rem,calc(100vw-var(--space-12)))] gap-1"
           align="end"
-          aria-label={t("settingsCore.accessActionsFor", { name: props.name })}
+          aria-label={label()}
         >
           <MenuItem value="sessions" disabled={props.busy} onSelect={props.onSessions}>
             <MenuItemIcon>
@@ -79,9 +95,11 @@ function AccountActions(props: {
               <Icon name={props.disabled ? "check" : "stop"} />
             </MenuItemIcon>
             <span>
-              {props.disabled
-                ? t("settingsCore.accessEnableAccount")
-                : t("settingsCore.accessDisableAccount")}
+              {t(
+                props.disabled
+                  ? "settingsCore.accessEnableAccount"
+                  : "settingsCore.accessDisableAccount",
+              )}
             </span>
           </MenuItem>
           <Show when={!props.disabled && props.protectedReason}>
@@ -129,104 +147,53 @@ export function AccessSettings(props: {
     staleCacheKey: ({ projectID, systemManager }) =>
       projectID ? `access:project:${projectID}` : systemManager ? "access:system" : "access:viewer",
   });
-  const members = () => query.data()?.members ?? [];
-  const users = () => query.data()?.users ?? [];
-  const companySignIn = () => query.data()?.companySignIn ?? false;
-  const loaded = () => query.data() !== undefined;
   const [pendingManagement, setPendingManagement] = createOptimistic<Record<string, boolean>>({});
   const settingsAction = createSettingsAction({
     fallbackError: t("settingsCore.accessUpdateFailed"),
   });
-  const [removing, setRemoving] = createSignal<string>();
-  const [addAccountOpen, setAddAccountOpen] = createSignal(false);
-  const [addMemberOpen, setAddMemberOpen] = createSignal(false);
+  const [ui, setUi] = createSignal<AccessUiState>({ kind: "idle" });
   const [inviteRole, setInviteRole] = createSignal("developer");
-  const [accountAction, setAccountAction] = createSignal<{
-    id: string;
-    kind: "disable" | "sessions";
-  }>();
   const busy = () => settingsAction.busy() || query.loading();
   const error = () => settingsAction.error() || query.error();
-  const notice = settingsAction.notice;
-  const setNotice = settingsAction.setNotice;
 
-  async function act(operation: () => Promise<void>) {
-    if (busy()) return;
-    await settingsAction.run(operation);
-  }
-  const toggleManageProject = action(async function* (member: Member, checked: boolean) {
-    setPendingManagement((current) => ({ ...current, [member.userId]: checked }));
-    yield setMember(member.email, member.role, checked);
-  });
-  async function addAccount(form: HTMLFormElement) {
-    const data = new FormData(form);
-    await createAccount({
-      data: [
-        {
-          name: String(data.get("name") ?? ""),
-          email: String(data.get("email") ?? ""),
-          password: String(data.get("password") ?? ""),
-        },
-      ],
-    });
-    if (settingsAction.disposed()) return;
-    form.reset();
-    setAddAccountOpen(false);
-    await query.reload();
-    if (!settingsAction.disposed() && !query.error())
-      setNotice(t("settingsCore.accessAccountCreated"));
-  }
-  async function setMember(email: string, role: Member["role"], manageProject = false) {
-    const projectID = props.project?.id;
-    if (!projectID) return;
-    await saveProjectMember({ data: [projectID, { email, role, manageProject }] });
-    await query.reload();
-    if (!settingsAction.disposed() && !query.error())
-      setNotice(t("settingsCore.accessProjectSaved"));
-  }
-  async function removeMember(member: Member) {
-    const projectID = props.project?.id;
-    if (!projectID) return;
-    await removeProjectMember({ data: [projectID, member.userId] });
-    if (settingsAction.disposed()) return;
-    setRemoving(undefined);
-    await query.reload();
-    if (!settingsAction.disposed() && !query.error())
-      setNotice(t("settingsCore.accessMemberRemoved", { name: member.name }));
-  }
-  async function changeAccount(userID: string, kind: "access" | "sessions", disabled = true) {
-    await (kind === "access"
-      ? setAccountAccess({ data: [userID, disabled] })
-      : endAccountSessions({ data: [userID] }));
-    if (settingsAction.disposed()) return;
-    setAccountAction(undefined);
-    await query.reload();
-    if (!settingsAction.disposed() && !query.error()) {
-      setNotice(
-        kind === "sessions"
-          ? t("settingsCore.accessSessionsEnded")
-          : disabled
-            ? t("settingsCore.accessAccountDisabled")
-            : t("settingsCore.accessAccountEnabled"),
-      );
-    }
-  }
   createChangeEffect(
-    () => [props.project?.id, props.systemManager] as const,
+    scope,
     () => {
-      setRemoving(undefined);
-      setAccountAction(undefined);
-      setAddAccountOpen(false);
-      setAddMemberOpen(false);
       settingsAction.reset();
+      setUi({ kind: "idle" });
     },
     { defer: true },
   );
 
+  const act = (operation: () => Promise<void>) =>
+    busy() ? Promise.resolve() : settingsAction.run(operation);
+
+  async function finishAction(message: string, closeUi = false) {
+    if (closeUi && !settingsAction.disposed()) setUi({ kind: "idle" });
+    await query.reload();
+    if (!settingsAction.disposed() && !query.error()) settingsAction.setNotice(message);
+  }
+
+  async function setMember(email: string, role: Member["role"], manageProject = false) {
+    const projectID = props.project?.id;
+    if (!projectID) return;
+    await saveProjectMember({ data: [projectID, { email, role, manageProject }] });
+    await finishAction(t("settingsCore.accessProjectSaved"));
+  }
+
+  const toggleManageProject = action(async function* (member: Member, checked: boolean) {
+    setPendingManagement((current) => ({ ...current, [member.userId]: checked }));
+    yield setMember(member.email, member.role, checked);
+  });
+
+  const members = () => query.data()?.members ?? [];
+  const users = () => query.data()?.users ?? [];
+  const companySignIn = () => query.data()?.companySignIn ?? false;
+
   return (
     <section
       class="access-settings"
-      aria-label={props.project ? t("settingsCore.navMembers") : t("settingsCore.navAccounts")}
+      aria-label={t(props.project ? "settingsCore.navMembers" : "settingsCore.navAccounts")}
     >
       <div
         class="model-settings-body access-settings-body grid gap-5"
@@ -251,7 +218,7 @@ export function AccessSettings(props: {
                   <p class="model-settings-note">{t("settingsCore.accessDirectoryManagedNote")}</p>
                 }
               >
-                <Show when={!addAccountOpen()}>
+                <Show when={ui().kind !== "add-account"}>
                   <div class="settings-section-actions">
                     <button
                       type="button"
@@ -259,7 +226,7 @@ export function AccessSettings(props: {
                       disabled={busy()}
                       onClick={() => {
                         settingsAction.clearError();
-                        setAddAccountOpen(true);
+                        setUi({ kind: "add-account" });
                       }}
                     >
                       {t("settingsCore.accessAddAccount")}
@@ -268,29 +235,43 @@ export function AccessSettings(props: {
                 </Show>
               </Show>
             </div>
-            <Show when={addAccountOpen() && !companySignIn()}>
+            <Show when={ui().kind === "add-account" && !companySignIn()}>
               <form
-                class="grid gap-3! rounded-md border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-4 mb-3 min-w-0"
+                class={FORM_PANEL_CLASS}
                 onSubmit={(event) => {
                   event.preventDefault();
                   const form = event.currentTarget;
-                  void act(() => addAccount(form));
+                  const data = new FormData(form);
+                  void act(async () => {
+                    await createAccount({
+                      data: [
+                        {
+                          name: String(data.get("name") ?? ""),
+                          email: String(data.get("email") ?? ""),
+                          password: String(data.get("password") ?? ""),
+                        },
+                      ],
+                    });
+                    if (settingsAction.disposed()) return;
+                    form.reset();
+                    await finishAction(t("settingsCore.accessAccountCreated"), true);
+                  });
                 }}
               >
                 <div class="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
-                  <label class="control-field">
-                    {t("common.name")}
+                  <SettingsField for="account-name" label={t("common.name")}>
                     <Input
+                      id="account-name"
                       name="name"
                       required
                       maxlength={200}
                       autocomplete="name"
                       disabled={busy()}
                     />
-                  </label>
-                  <label class="control-field">
-                    {t("common.email")}
+                  </SettingsField>
+                  <SettingsField for="account-email" label={t("common.email")}>
                     <Input
+                      id="account-email"
                       name="email"
                       type="email"
                       required
@@ -298,11 +279,15 @@ export function AccessSettings(props: {
                       autocomplete="email"
                       disabled={busy()}
                     />
-                  </label>
+                  </SettingsField>
                 </div>
-                <label class="control-field">
-                  {t("settingsCore.accessInitialPasswordLabel")}
+                <SettingsField
+                  for="account-password"
+                  label={t("settingsCore.accessInitialPasswordLabel")}
+                  hint={t("settingsCore.accessInitialPasswordHint")}
+                >
                   <Input
+                    id="account-password"
                     name="password"
                     type="password"
                     required
@@ -311,16 +296,13 @@ export function AccessSettings(props: {
                     autocomplete="new-password"
                     disabled={busy()}
                   />
-                  <small class="text-ink-muted text-xs">
-                    {t("settingsCore.accessInitialPasswordHint")}
-                  </small>
-                </label>
+                </SettingsField>
                 <div class="control-actions">
                   <button
                     type="button"
                     class="quiet-button"
                     disabled={busy()}
-                    onClick={() => setAddAccountOpen(false)}
+                    onClick={() => setUi({ kind: "idle" })}
                   >
                     {t("common.cancel")}
                   </button>
@@ -330,76 +312,92 @@ export function AccessSettings(props: {
                 </div>
               </form>
             </Show>
-            <ul class="access-list list-none p-0 m-0 border border-line-subtle rounded-md bg-card shadow-card [&>li+li]:border-t [&>li+li]:border-line-subtle">
+            <ul class={LIST_CLASS}>
               <For each={users()}>
-                {(user) => (
-                  <li class="flex items-center flex-wrap gap-y-2 gap-x-3 py-3 px-4">
-                    <div class="access-person flex-1 min-w-0 max-[480px]:basis-full">
-                      <strong class="block wrap-anywhere text-sm font-medium">{user.name}</strong>
-                      <span class="block wrap-anywhere text-ink-muted text-xs">{user.email}</span>
-                    </div>
-                    <small class="text-ink-muted text-xs">
-                      {user.directoryDisabled
-                        ? t("settingsCore.accessStatusDirectoryDisabled")
-                        : user.disabled
-                          ? t("common.disabled")
-                          : user.systemManager
-                            ? t("settingsCore.accessStatusSystemManager")
-                            : t("common.account")}
-                    </small>
-                    <Show
-                      when={accountAction()?.id === user.id}
-                      fallback={
-                        <AccountActions
-                          name={user.name}
-                          disabled={user.disabled}
-                          busy={busy()}
-                          protectedReason={
-                            user.id === props.userID
-                              ? t("settingsCore.accessProtectedOwnAccount")
-                              : user.emergency
-                                ? t("settingsCore.accessProtectedEmergencyAdmin")
-                                : undefined
-                          }
-                          onSessions={() => setAccountAction({ id: user.id, kind: "sessions" })}
-                          onDisable={() => setAccountAction({ id: user.id, kind: "disable" })}
-                          onEnable={() => void act(() => changeAccount(user.id, "access", false))}
-                        />
-                      }
-                    >
-                      <div class="access-confirm flex flex-wrap gap-2 items-center text-sm">
-                        <span>
-                          {accountAction()?.kind === "disable"
-                            ? t("settingsCore.accessConfirmDisable")
-                            : t("settingsCore.accessConfirmEndSessions")}
-                        </span>
-                        <button
-                          type="button"
-                          class="quiet-button"
-                          disabled={busy()}
-                          onClick={() => setAccountAction(undefined)}
-                        >
-                          {t("common.keepAccess")}
-                        </button>
-                        <button
-                          type="button"
-                          class="danger-button"
-                          disabled={busy()}
-                          onClick={() =>
-                            void act(() =>
-                              changeAccount(
-                                user.id,
-                                accountAction()?.kind === "disable" ? "access" : "sessions",
-                              ),
-                            )
-                          }
-                        >
-                          {t("common.confirm")}
-                        </button>
+                {(user) => {
+                  const pendingAction = () => {
+                    const cur = ui();
+                    return cur.kind === "account-action" && cur.id === user.id
+                      ? cur.action
+                      : undefined;
+                  };
+                  const runAccountChange = (kind: "access" | "sessions", disabled = true) =>
+                    act(async () => {
+                      await (kind === "access"
+                        ? setAccountAccess({ data: [user.id, disabled] })
+                        : endAccountSessions({ data: [user.id] }));
+                      await finishAction(
+                        t(
+                          kind === "sessions"
+                            ? "settingsCore.accessSessionsEnded"
+                            : disabled
+                              ? "settingsCore.accessAccountDisabled"
+                              : "settingsCore.accessAccountEnabled",
+                        ),
+                        true,
+                      );
+                    });
+                  return (
+                    <li class="flex items-center flex-wrap gap-y-2 gap-x-3 py-3 px-4">
+                      <div class="access-person flex-1 min-w-0 max-[480px]:basis-full">
+                        <strong class="block wrap-anywhere text-sm font-medium">{user.name}</strong>
+                        <span class="block wrap-anywhere text-ink-muted text-xs">{user.email}</span>
                       </div>
-                    </Show>
-                  </li>
-                )}
+                      <small class="text-ink-muted text-xs">
+                        {t(
+                          user.directoryDisabled
+                            ? "settingsCore.accessStatusDirectoryDisabled"
+                            : user.disabled
+                              ? "common.disabled"
+                              : user.systemManager
+                                ? "settingsCore.accessStatusSystemManager"
+                                : "common.account",
+                        )}
+                      </small>
+                      <Show
+                        when={pendingAction()}
+                        fallback={
+                          <AccountActions
+                            name={user.name}
+                            disabled={user.disabled}
+                            busy={busy()}
+                            protectedReason={
+                              user.id === props.userID
+                                ? t("settingsCore.accessProtectedOwnAccount")
+                                : user.emergency
+                                  ? t("settingsCore.accessProtectedEmergencyAdmin")
+                                  : undefined
+                            }
+                            onSessions={() =>
+                              setUi({ kind: "account-action", id: user.id, action: "sessions" })
+                            }
+                            onDisable={() =>
+                              setUi({ kind: "account-action", id: user.id, action: "disable" })
+                            }
+                            onEnable={() => void runAccountChange("access", false)}
+                          />
+                        }
+                      >
+                        {(kind) => (
+                          <SettingsConfirmInline
+                            prompt={t(
+                              kind() === "disable"
+                                ? "settingsCore.accessConfirmDisable"
+                                : "settingsCore.accessConfirmEndSessions",
+                            )}
+                            cancelLabel={t("common.keepAccess")}
+                            confirmLabel={t("common.confirm")}
+                            disabled={busy()}
+                            onCancel={() => setUi({ kind: "idle" })}
+                            onConfirm={() =>
+                              void runAccountChange(kind() === "disable" ? "access" : "sessions")
+                            }
+                          />
+                        )}
+                      </Show>
+                    </li>
+                  );
+                }}
               </For>
             </ul>
           </section>
@@ -416,7 +414,7 @@ export function AccessSettings(props: {
                 </h3>
                 <p>{t("settingsCore.accessProjectMembersDescription")}</p>
               </div>
-              <Show when={!addMemberOpen()}>
+              <Show when={ui().kind !== "add-member"}>
                 <div class="settings-section-actions">
                   <button
                     type="button"
@@ -424,7 +422,7 @@ export function AccessSettings(props: {
                     disabled={busy()}
                     onClick={() => {
                       settingsAction.clearError();
-                      setAddMemberOpen(true);
+                      setUi({ kind: "add-member" });
                     }}
                   >
                     {t("settingsCore.accessAddMember")}
@@ -432,9 +430,9 @@ export function AccessSettings(props: {
                 </div>
               </Show>
             </div>
-            <Show when={addMemberOpen()}>
+            <Show when={ui().kind === "add-member"}>
               <form
-                class="access-add-member grid gap-3! rounded-md border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-4 mb-3 min-w-0"
+                class={`access-add-member ${FORM_PANEL_CLASS}`}
                 onSubmit={(event) => {
                   event.preventDefault();
                   const form = event.currentTarget;
@@ -447,15 +445,18 @@ export function AccessSettings(props: {
                     );
                     if (!settingsAction.disposed()) {
                       form.reset();
-                      setAddMemberOpen(false);
+                      setUi({ kind: "idle" });
                     }
                   });
                 }}
               >
                 <div class="grid grid-cols-[minmax(0,1.2fr)_minmax(10rem,0.8fr)] gap-3 max-[640px]:grid-cols-1">
-                  <label class="control-field">
-                    {t("settingsCore.accessMemberEmailLabel")}
+                  <SettingsField
+                    for="member-email"
+                    label={t("settingsCore.accessMemberEmailLabel")}
+                  >
                     <Input
+                      id="member-email"
                       name="email"
                       type="email"
                       required
@@ -463,7 +464,7 @@ export function AccessSettings(props: {
                       placeholder={t("settingsCore.accessMemberEmailPlaceholder")}
                       disabled={busy()}
                     />
-                  </label>
+                  </SettingsField>
                   <div class="control-field">
                     <span class="text-sm font-medium">{t("settingsCore.accessRoleLabel")}</span>
                     <ChoiceSelect
@@ -471,13 +472,7 @@ export function AccessSettings(props: {
                       aria-label={t("settingsCore.accessRoleLabel")}
                       value={inviteRole()}
                       disabled={busy()}
-                      options={[
-                        { value: "developer", label: t("common.roleDeveloper") },
-                        {
-                          value: "product-contributor",
-                          label: t("settingsCore.accessRoleContributor"),
-                        },
-                      ]}
+                      options={roleOptions()}
                       onChange={setInviteRole}
                     />
                   </div>
@@ -492,7 +487,7 @@ export function AccessSettings(props: {
                       type="button"
                       class="quiet-button"
                       disabled={busy()}
-                      onClick={() => setAddMemberOpen(false)}
+                      onClick={() => setUi({ kind: "idle" })}
                     >
                       {t("common.cancel")}
                     </button>
@@ -503,7 +498,7 @@ export function AccessSettings(props: {
                 </div>
               </form>
             </Show>
-            <ul class="access-list list-none p-0 m-0 border border-line-subtle rounded-md bg-card shadow-card [&>li+li]:border-t [&>li+li]:border-line-subtle">
+            <ul class={LIST_CLASS}>
               <For each={members()}>
                 {(member) => (
                   <li class="flex items-center flex-wrap gap-y-2 gap-x-3 py-3 px-4">
@@ -512,29 +507,26 @@ export function AccessSettings(props: {
                       <span class="block wrap-anywhere text-ink-muted text-xs">{member.email}</span>
                     </div>
                     <Show
-                      when={removing() === member.userId}
+                      when={
+                        ui().kind === "remove-member" &&
+                        (ui() as { id: string }).id === member.userId
+                      }
                       fallback={
                         <>
                           <ChoiceSelect
-                            aria-label={t("settingsCore.accessRoleForAria", {
-                              name: member.name,
-                            })}
+                            aria-label={t("settingsCore.accessRoleForAria", { name: member.name })}
                             value={member.role}
                             disabled={busy()}
-                            options={[
-                              {
-                                value: "developer",
-                                label: t("common.roleDeveloper"),
-                              },
-                              {
-                                value: "product-contributor",
-                                label: t("settingsCore.accessRoleContributor"),
-                              },
-                            ]}
-                            onChange={(value) => {
-                              const role = memberInput.shape.role.parse(value);
-                              void act(() => setMember(member.email, role, member.manageProject));
-                            }}
+                            options={roleOptions()}
+                            onChange={(value) =>
+                              void act(() =>
+                                setMember(
+                                  member.email,
+                                  memberInput.shape.role.parse(value),
+                                  member.manageProject,
+                                ),
+                              )
+                            }
                           />
                           <label class="control-check access-permission items-center whitespace-nowrap">
                             <Checkbox
@@ -543,9 +535,9 @@ export function AccessSettings(props: {
                               })}
                               checked={pendingManagement()[member.userId] ?? member.manageProject}
                               disabled={busy()}
-                              onCheckedChange={(next) => {
-                                void act(() => toggleManageProject(member, next === true));
-                              }}
+                              onCheckedChange={(next) =>
+                                void act(() => toggleManageProject(member, next === true))
+                              }
                             />
                             {t("settingsCore.accessManageProject")}
                           </label>
@@ -556,63 +548,57 @@ export function AccessSettings(props: {
                               name: member.name,
                             })}
                             disabled={busy()}
-                            onClick={() => setRemoving(member.userId)}
+                            onClick={() => setUi({ kind: "remove-member", id: member.userId })}
                           >
                             {t("common.remove")}
                           </button>
                         </>
                       }
                     >
-                      <div class="access-confirm flex flex-wrap gap-2 items-center text-sm">
-                        <span>{t("settingsCore.accessConfirmRemove")}</span>
-                        <button
-                          type="button"
-                          class="quiet-button"
-                          disabled={busy()}
-                          onClick={() => setRemoving(undefined)}
-                        >
-                          {t("common.keepAccess")}
-                        </button>
-                        <button
-                          type="button"
-                          class="danger-button"
-                          disabled={busy()}
-                          onClick={() => void act(() => removeMember(member))}
-                        >
-                          {t("common.confirmRemoval")}
-                        </button>
-                      </div>
+                      <SettingsConfirmInline
+                        prompt={t("settingsCore.accessConfirmRemove")}
+                        cancelLabel={t("common.keepAccess")}
+                        confirmLabel={t("common.confirmRemoval")}
+                        disabled={busy()}
+                        onCancel={() => setUi({ kind: "idle" })}
+                        onConfirm={() =>
+                          void act(async () => {
+                            const projectID = props.project?.id;
+                            if (!projectID) return;
+                            await removeProjectMember({ data: [projectID, member.userId] });
+                            await finishAction(
+                              t("settingsCore.accessMemberRemoved", { name: member.name }),
+                              true,
+                            );
+                          })
+                        }
+                      />
                     </Show>
                   </li>
                 )}
               </For>
             </ul>
-            <Show when={loaded() && !busy() && members().length === 0}>
+            <Show when={query.data() !== undefined && !busy() && members().length === 0}>
               <p class="model-settings-note">{t("settingsCore.accessNoMembers")}</p>
             </Show>
           </section>
         </Show>
-        <Show when={notice()}>
+        <Show when={settingsAction.notice()}>
           <p role="status" class="model-settings-note">
-            {notice()}
+            {settingsAction.notice()}
           </p>
         </Show>
-        <Show when={error() && !addAccountOpen() && !addMemberOpen()}>
-          <div class="model-settings-error">
-            <p role="alert">{error()}</p>
-            <button
-              type="button"
-              class="quiet-button"
-              disabled={busy()}
-              onClick={() => {
-                settingsAction.clearError();
-                void query.reload();
-              }}
-            >
-              {t("settingsCore.accessReloadButton")}
-            </button>
-          </div>
-        </Show>
+        <SettingsErrorBanner
+          error={
+            error() && ui().kind !== "add-account" && ui().kind !== "add-member" ? error() : ""
+          }
+          retryLabel={t("settingsCore.accessReloadButton")}
+          disabled={busy()}
+          onRetry={() => {
+            settingsAction.clearError();
+            void query.reload();
+          }}
+        />
       </div>
     </section>
   );

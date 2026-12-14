@@ -1,21 +1,16 @@
 package sshserver
 
 import (
-	"encoding/base64"
 	"io"
 	"net"
 	"sync"
 	"time"
-
-	"github.com/gorilla/websocket"
-
-	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 // streamConn adapts runtime-connector's message-framed WebSocket stream to net.Conn.
 type streamConn struct {
 	streamID string
-	send     func(protocol.Message) error
+	send     func([]byte) error
 
 	incoming chan []byte
 	done     chan struct{}
@@ -25,7 +20,7 @@ type streamConn struct {
 	pending  []byte
 }
 
-func newStreamConn(streamID string, send func(protocol.Message) error) *streamConn {
+func newStreamConn(streamID string, send func([]byte) error) *streamConn {
 	return &streamConn{
 		streamID: streamID,
 		send:     send,
@@ -82,12 +77,7 @@ func (conn *streamConn) Write(p []byte) (int, error) {
 		if len(chunk) > sshWriteChunkBytes {
 			chunk = p[:sshWriteChunkBytes]
 		}
-		if err := conn.send(protocol.Message{
-			Type:        "websocket-message",
-			StreamID:    conn.streamID,
-			MessageType: websocket.BinaryMessage,
-			Data:        base64.StdEncoding.EncodeToString(chunk),
-		}); err != nil {
+		if err := conn.send(chunk); err != nil {
 			return written, err
 		}
 		written += len(chunk)

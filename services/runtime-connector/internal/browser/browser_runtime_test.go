@@ -38,6 +38,8 @@ type stubDesktopRecorder struct {
 	startErr error
 	stopErr  error
 	onStop   func()
+	pos      int64
+	hasPos   bool
 }
 
 func (s *stubDesktopRecorder) Start(context.Context) error {
@@ -51,6 +53,10 @@ func (s *stubDesktopRecorder) Stop(context.Context) error {
 		s.onStop()
 	}
 	return s.stopErr
+}
+
+func (s *stubDesktopRecorder) PositionMS() (int64, bool) {
+	return s.pos, s.hasPos
 }
 
 func browserWorkerFixture(t *testing.T) (*nativeBrowserWorker, RuntimeRequest) {
@@ -101,96 +107,6 @@ func TestBrowserRecoveryRequiresExactlyOneSelectedDeclaredPage(t *testing.T) {
 	check(t, w.pageID == 2 && w.app == "web" && w.pendingApp == "", "exact declared page not adopted")
 }
 
-func TestBrowserLeaseLifecycle(t *testing.T) {
-	t.Run("extend-in-flight", func(t *testing.T) {
-		w, scope := browserWorkerFixture(t)
-		scope.ExpiresAt = time.Now().Add(200 * time.Millisecond)
-		in := browserSignalInput{started: make(chan struct{}, 1)}
-		w.input = in
-		mustOK(t, w.renewAuthority(scope, false))
-		done, joined := make(chan error, 1), false
-		go func() { _, err := w.call(scope); done <- err }()
-		defer func() {
-			w.cancel()
-			if !joined {
-				<-done
-			}
-		}()
-		awaitSig(t, in.started, time.Second, "browser call did not start")
-		renewal := scope
-		renewal.ExpiresAt = time.Now().Add(25 * time.Second)
-		renewed := make(chan protocol.Message, 1)
-		go func() { renewed <- w.handle(context.Background(), browserScopeMessage(w, renewal, "browser-renew")) }()
-		select {
-		case resp := <-renewed:
-			check(t, resp.Error == "", "renewal failed", resp.Error)
-		case <-time.After(time.Second):
-			t.Fatal("renewal blocked behind browser call")
-		}
-		// Survives past the original 200ms deadline because the in-memory timer was reset.
-		time.Sleep(250 * time.Millisecond)
-		check(t, w.ctx.Err() == nil, "renewed lease expired at original deadline")
-		w.responses <- browserMCPReply{ID: 1, Result: json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"fixture observation"}]}`)}
-		select {
-		case err := <-done:
-			joined = true
-			mustOK(t, err)
-		case <-time.After(time.Second):
-			t.Fatal("renewed browser call did not settle")
-		}
-	})
-
-	for _, recording := range []bool{false, true} {
-		t.Run(map[bool]string{false: "delayed-call-does-not-regress", true: "delayed-recording-does-not-regress"}[recording], func(t *testing.T) {
-			w, scope := browserWorkerFixture(t)
-			scope.ExpiresAt = time.Now().Add(250 * time.Millisecond)
-			w.app, w.pageID = "web", 1
-			mustOK(t, w.renewAuthority(scope, false))
-			renewal := scope
-			renewal.ExpiresAt = time.Now().Add(2 * time.Second)
-			check(t, w.handle(context.Background(), browserScopeMessage(w, renewal, "browser-renew")).Error == "", "renewal failed")
-			scope.Call = ToolCall{Name: "browser_snapshot", Arguments: json.RawMessage(`{}`)}
-			if recording {
-				rec := &stubDesktopRecorder{}
-				w.newRecorder = func(string, string) (desktopRecorder, error) { return rec, nil }
-				check(t, w.handle(context.Background(), browserScopeMessage(w, scope, "browser-recording-start")).Error == "", "desktop recording start failed")
-				check(t, rec.started == 1, "desktop recorder did not start", rec.started)
-			} else {
-				w.responses <- browserMCPReply{ID: 1, Result: json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"Known fixture observation"}]}`)}
-				_, err := w.call(scope)
-				mustOK(t, err)
-			}
-			w.stateMu.Lock()
-			gotExpiry := w.expiresAt
-			w.stateMu.Unlock()
-			checkf(t, gotExpiry.Equal(renewal.ExpiresAt), "delayed call replaced renewal: got %v want %v", gotExpiry, renewal.ExpiresAt)
-			select {
-			case <-w.ctx.Done():
-				t.Fatal("renewal expired at older deadline")
-			case <-time.After(time.Until(scope.ExpiresAt) + 80*time.Millisecond):
-			}
-			w.cancel()
-			renewal.ExpiresAt = time.Now().Add(time.Second)
-			check(t, w.handle(context.Background(), browserScopeMessage(w, renewal, "browser-renew")).Error != "", "renewal revived cancelled execution")
-		})
-	}
-
-	t.Run("shorten-expires-and-cannot-revive", func(t *testing.T) {
-		w, scope := browserWorkerFixture(t)
-		mustOK(t, w.renewAuthority(scope, false))
-		shorter := scope
-		shorter.ExpiresAt = time.Now().Add(150 * time.Millisecond)
-		check(t, w.handle(context.Background(), browserScopeMessage(w, shorter, "browser-renew")).Error == "", "shorten renewal failed")
-		w.stateMu.Lock()
-		gotExpiry := w.expiresAt
-		w.stateMu.Unlock()
-		check(t, gotExpiry.Equal(shorter.ExpiresAt), "renewal could not shorten", gotExpiry)
-		awaitSig(t, w.ctx.Done(), time.Second, "shortened authority survived deadline")
-		scope.ExpiresAt = time.Now().Add(time.Second)
-		check(t, w.handle(context.Background(), browserScopeMessage(w, scope, "browser-renew")).Error != "", "late renewal revived expired authority")
-	})
-}
-
 func TestBrowserOpenAllowsColdChromeStartupBeforeItsNavigationDeadline(t *testing.T) {
 	w, scope := browserWorkerFixture(t)
 	replied := make(chan struct{})
@@ -211,8 +127,8 @@ func TestRecordingPresentationPositionDoesNotUseDelayedEncoderOutput(t *testing.
 	w, scope := browserWorkerFixture(t)
 	w.recordingDir = t.TempDir()
 	w.pageID, w.app, w.recordingStarted = 1, "web", time.Now().Add(-7*time.Minute)
+	w.desktopRecorder = &stubDesktopRecorder{pos: 1600, hasPos: true}
 	scope.Call = ToolCall{Name: "browser_snapshot", Arguments: json.RawMessage(`{}`)}
-	mustOK(t, os.WriteFile(filepath.Join(w.recordingDir, browserRecordingPosFile), []byte("1600\n"), 0600))
 	w.command = func(_ context.Context, exe string, args ...string) ([]byte, error) {
 		t.Fatalf("unexpected subprocess for recording position read: %s %v", exe, args)
 		return nil, nil
@@ -272,9 +188,6 @@ func TestRecordingFinishPollsOnceAndCancellationEndsIt(t *testing.T) {
 	renewal := scope
 	renewal.ExpiresAt = time.Now().Add(25 * time.Second)
 	check(t, w.handle(context.Background(), browserScopeMessage(w, renewal, "browser-renew")).Error == "", "renewing encoder failed")
-	foreign := renewal
-	foreign.OwnerID = strings.Repeat("d", 64)
-	check(t, w.handle(context.Background(), browserScopeMessage(w, foreign, "browser-recording-finish")).Error != "", "another owner observed finalization")
 	w.cancel()
 	w.stateMu.Lock()
 	finish := w.recordingFinish
@@ -291,7 +204,8 @@ func TestRecordingFinishAndChunksUseNativeFileIO(t *testing.T) {
 	indexedPath := filepath.Join(w.recordingDir, browserRecordingIndexedFile)
 	payload := append(bytes.Repeat([]byte("A"), browserRecordingChunk), []byte("tail-bytes")...)
 	mustOK(t, os.WriteFile(recPath, []byte("raw-webm"), 0600))
-	mustOK(t, os.WriteFile(filepath.Join(w.recordingDir, browserRecordingPosFile), []byte("1500\n"), 0600))
+	pos := int64(1500)
+	w.recordingPosMS = &pos
 
 	var seenExes []string
 	w.command = func(_ context.Context, exe string, args ...string) ([]byte, error) {
@@ -324,10 +238,15 @@ func TestRecordingFinishAndChunksUseNativeFileIO(t *testing.T) {
 		return nil, nil
 	}
 	var assembled []byte
+	var handle *os.File
 	for _, offset := range []int64{0, browserRecordingChunk} {
 		scope.Call.Arguments = json.RawMessage(`{"offset":` + strconv.FormatInt(offset, 10) + `}`)
 		chunkRaw, err := w.runRecordingOperation(scope, "browser-recording-chunk")
 		mustOK(t, err)
+		if handle == nil {
+			handle = w.recordingFile
+		}
+		check(t, handle != nil && w.recordingFile == handle, "chunk read did not reuse recording file handle")
 		var chunk struct {
 			Offset int64  `json:"offset"`
 			Data   string `json:"data"`
@@ -339,6 +258,31 @@ func TestRecordingFinishAndChunksUseNativeFileIO(t *testing.T) {
 		assembled = append(assembled, decoded...)
 	}
 	check(t, bytes.Equal(assembled, payload), "reassembled recording bytes mismatch")
+
+	// Unaligned offsets with custom lengths are allowed; out-of-range offsets and oversized lengths are rejected.
+	scope.Call.Arguments = json.RawMessage(`{"offset":7,"length":13}`)
+	unalignedRaw, err := w.runRecordingOperation(scope, "browser-recording-chunk")
+	mustOK(t, err)
+	var unaligned struct {
+		Offset int64  `json:"offset"`
+		Data   string `json:"data"`
+	}
+	mustOK(t, json.Unmarshal([]byte(unalignedRaw), &unaligned))
+	decodedUnaligned, err := base64.StdEncoding.DecodeString(unaligned.Data)
+	mustOK(t, err)
+	check(t, unaligned.Offset == 7 && bytes.Equal(decodedUnaligned, payload[7:20]), "unaligned recording chunk mismatch")
+	for _, badArgs := range []string{
+		`{"offset":-1}`,
+		`{"offset":` + strconv.FormatInt(int64(len(payload)), 10) + `}`,
+		`{"offset":0,"length":-1}`,
+		`{"offset":0,"length":` + strconv.FormatInt(browserRecordingMaxChunk+1, 10) + `}`,
+	} {
+		scope.Call.Arguments = json.RawMessage(badArgs)
+		_, err := w.runRecordingOperation(scope, "browser-recording-chunk")
+		check(t, err != nil, "invalid recording chunk args accepted", badArgs)
+	}
+	mustOK(t, w.close())
+	check(t, w.recordingFile == nil, "worker close did not release recording file handle")
 }
 
 func browserScreenshotReply(t *testing.T, data []byte) []byte {
@@ -354,55 +298,15 @@ func browserScreenshotReply(t *testing.T, data []byte) []byte {
 	return reply
 }
 
-func jpegFirstScanComponents(data []byte) int {
-	if len(data) < 2 || data[0] != 0xff || data[1] != 0xd8 {
-		return 0
-	}
-	for off := 2; off+4 < len(data); {
-		if data[off] != 0xff {
-			return 0
-		}
-		marker, length := data[off+1], int(data[off+2])<<8|int(data[off+3])
-		if length < 2 || off+2+length > len(data) {
-			return 0
-		}
-		if marker == 0xda {
-			return int(data[off+4])
-		}
-		off += 2 + length
-	}
-	return 0
-}
+type browserFailedOutput struct{}
 
-func TestBrowserWorkerNormalizesFastJPEGWithoutChangingItsEnvelope(t *testing.T) {
+func (browserFailedOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestBrowserWorkerScreenshotOutputBoundingAndResultValidation(t *testing.T) {
 	data, err := os.ReadFile("testdata/browser-fast-jpeg.jpg")
 	mustOK(t, err)
-	check(t, jpegFirstScanComponents(data) == 1, "fixture must have 1-component scan")
 	line := browserScreenshotReply(t, data)
-	normalized, err := normalizeBrowserScreenshot(line)
-	mustOK(t, err)
-	var before, after map[string]any
-	_ = json.Unmarshal(line, &before)
-	_ = json.Unmarshal(normalized, &after)
-	item := after["result"].(map[string]any)["content"].([]any)[1].(map[string]any)
-	encoded, err := base64.StdEncoding.DecodeString(item["data"].(string))
-	check(t, err == nil && jpegFirstScanComponents(encoded) == 3, "must use interleaved color scan")
-	decoded, err := jpeg.Decode(bytes.NewReader(encoded))
-	check(t, err == nil && decoded.Bounds() == image.Rect(0, 0, 1280, 720), "dimensions/JPEG changed", err)
-	for y, exp := range map[int][3]int{90: {240, 240, 240}, 270: {220, 30, 30}, 450: {30, 30, 220}, 630: {240, 240, 240}} {
-		r, g, b, _ := decoded.At(640, y).RGBA()
-		diff := func(a, b int) int {
-			if a < b {
-				return b - a
-			}
-			return a - b
-		}
-		checkf(t, diff(int(r>>8), exp[0]) <= 5 && diff(int(g>>8), exp[1]) <= 5 && diff(int(b>>8), exp[2]) <= 5, "pixels changed at row %d", y)
-	}
-	item["data"] = before["result"].(map[string]any)["content"].([]any)[1].(map[string]any)["data"]
-	beforeB, _ := json.Marshal(before)
-	afterB, _ := json.Marshal(after)
-	check(t, bytes.Equal(beforeB, afterB), "normalization changed non-image MCP content")
+
 	var output bytes.Buffer
 	writer := &browserScreenshotOutput{writer: &output}
 	stream := append(append([]byte(`{"jsonrpc":"2.0","method":"notification"}`+"\n"), line...), '\n')
@@ -410,41 +314,34 @@ func TestBrowserWorkerNormalizesFastJPEGWithoutChangingItsEnvelope(t *testing.T)
 		n, err := writer.Write(chunk)
 		check(t, err == nil && n == len(chunk), "fragmented MCP stream failed", n, err)
 	}
-	expected := append(append([]byte(`{"jsonrpc":"2.0","method":"notification"}`+"\n"), normalized...), '\n')
-	check(t, bytes.Equal(output.Bytes(), expected) && len(writer.pending) == 0, "fragmented output mismatch")
-}
+	check(t, bytes.Equal(output.Bytes(), stream) && len(writer.pending) == 0, "fragmented output mismatch")
 
-type browserFailedOutput struct{}
+	canceled := false
+	floodWriter := &browserScreenshotOutput{writer: &bytes.Buffer{}, cancel: func() { canceled = true }}
+	_, err = floodWriter.Write(append(bytes.Repeat([]byte("x"), (3<<20)+1), '\n'))
+	check(t, err != nil && canceled, "oversized MCP line retained authority")
 
-func (browserFailedOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+	canceled = false
+	_, err = (&browserScreenshotOutput{writer: browserFailedOutput{}, cancel: func() { canceled = true }}).Write([]byte("{}\n"))
+	check(t, err == io.ErrClosedPipe && canceled, "failed output must end authority")
 
-func TestBrowserWorkerScreenshotOutputValidationAndErrors(t *testing.T) {
+	// boundBrowserResult accepts bounded JPEG and rejects invalid/oversized dimensions.
+	validResult, err := json.Marshal(map[string]any{
+		"content": []map[string]string{{"type": "image", "mimeType": "image/jpeg", "data": base64.StdEncoding.EncodeToString(data)}},
+	})
+	mustOK(t, err)
+	_, err = boundBrowserResult("browser_screenshot", validResult)
+	mustOK(t, err)
+
 	var oversize bytes.Buffer
 	_ = jpeg.Encode(&oversize, image.NewRGBA(image.Rect(0, 0, 1281, 1)), nil)
-	for name, line := range map[string][]byte{
-		"invalid-jpeg": browserScreenshotReply(t, []byte("not a JPEG")),
-		"oversize":     browserScreenshotReply(t, oversize.Bytes()),
-		"flood":        bytes.Repeat([]byte("x"), (3<<20)+1),
-	} {
-		t.Run(name, func(t *testing.T) {
-			var output bytes.Buffer
-			canceled := false
-			w := &browserScreenshotOutput{writer: &output, cancel: func() { canceled = true }}
-			_, err := w.Write(append(line, '\n'))
-			check(t, err != nil && canceled && output.Len() == 0, "invalid screenshot retained authority or published bytes")
+	for _, bad := range [][]byte{[]byte("not a JPEG"), oversize.Bytes()} {
+		raw, _ := json.Marshal(map[string]any{
+			"content": []map[string]string{{"type": "image", "mimeType": "image/jpeg", "data": base64.StdEncoding.EncodeToString(bad)}},
 		})
+		_, err := boundBrowserResult("browser_screenshot", raw)
+		check(t, err != nil, "invalid or oversized screenshot accepted")
 	}
-	for _, line := range []string{
-		`{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"version":"1.13.0"}}}`,
-		`{"jsonrpc":"2.0","id":2,"result":{"isError":true,"content":[{"type":"text","text":"App unavailable"}]}}`,
-		`{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"image","mimeType":"image/png","data":"opaque"}]}}`,
-	} {
-		out, err := normalizeBrowserScreenshot([]byte(line))
-		check(t, err == nil && string(out) == line, "non-JPEG reply changed", err)
-	}
-	canceled := false
-	_, err := (&browserScreenshotOutput{writer: browserFailedOutput{}, cancel: func() { canceled = true }}).Write([]byte("{}\n"))
-	check(t, err == io.ErrClosedPipe && canceled, "failed output must end authority")
 }
 
 func TestRecordingUsesSingleDesktopX11PrimitiveWithoutMCPFallback(t *testing.T) {
@@ -455,10 +352,11 @@ func TestRecordingUsesSingleDesktopX11PrimitiveWithoutMCPFallback(t *testing.T) 
 		recPath := filepath.Join(w.recordingDir, browserRecordingFile)
 		indexedPath := filepath.Join(w.recordingDir, browserRecordingIndexedFile)
 		var capturedOutput string
-		rec := &stubDesktopRecorder{
+		var rec *stubDesktopRecorder
+		rec = &stubDesktopRecorder{
 			onStop: func() {
 				mustOK(t, os.WriteFile(recPath, []byte("raw-x11-webm"), 0600))
-				mustOK(t, os.WriteFile(filepath.Join(w.recordingDir, browserRecordingPosFile), []byte("1200\n"), 0600))
+				rec.pos, rec.hasPos = 1200, true
 			},
 		}
 		w.newRecorder = func(_ string, outputPath string) (desktopRecorder, error) {

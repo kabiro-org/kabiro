@@ -14,7 +14,7 @@ import {
   resolvePaneLayout,
   type SplitPaneSlot,
 } from "./desktop-space-state";
-import { DocumentWindowPanels, prefetchTicketWorkspace } from "./document-window-panels";
+import { DocumentWindowPanels } from "./document-window-panels";
 import { useDesktopWorkspace } from "./kabiro-view-models";
 import { ProjectBoard } from "./project-board";
 import { DOCK_DRAG_MIME, readDockDragPayload, writeDockDragPayload } from "./top-dock";
@@ -31,7 +31,6 @@ const SettingsWorkspace = lazy(async () => {
   return { default: mod.SettingsWorkspace };
 });
 
-const IDLE_PREFETCH_DELAY_MS = 1_200;
 const SPLIT_HYSTERESIS_PX = 32;
 const DRAG_LEAVE_GRACE_MS = 90;
 
@@ -74,14 +73,6 @@ export function DesktopStage() {
   const [dropSide, setDropSide] = createSignal<"left" | "right" | null>(null);
   const [dockDragActive, setDockDragActive] = createSignal(false);
   let dragLeaveTimer: ReturnType<typeof setTimeout> | undefined;
-  let panesWarmed = false;
-
-  const warmDesktopPanes = () => {
-    if (panesWarmed) return;
-    panesWarmed = true;
-    prefetchTicketWorkspace();
-    void AssistantPanel.preload().catch(() => {});
-  };
   const clearDragLeaveTimer = () => {
     if (dragLeaveTimer !== undefined) {
       clearTimeout(dragLeaveTimer);
@@ -97,16 +88,6 @@ export function DesktopStage() {
   onSettled(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    let idleHandle: number | undefined;
-    const idleTimer = setTimeout(() => {
-      if (typeof window.requestIdleCallback === "function") {
-        idleHandle = window.requestIdleCallback(warmDesktopPanes, {
-          timeout: IDLE_PREFETCH_DELAY_MS,
-        });
-      } else {
-        warmDesktopPanes();
-      }
-    }, IDLE_PREFETCH_DELAY_MS);
     window.addEventListener("dragstart", (e) => isDockDrag(e) && setDockDragActive(true), {
       capture: true,
       signal,
@@ -124,10 +105,6 @@ export function DesktopStage() {
     );
     return () => {
       controller.abort();
-      clearTimeout(idleTimer);
-      if (idleHandle !== undefined && typeof window.cancelIdleCallback === "function") {
-        window.cancelIdleCallback(idleHandle);
-      }
       clearDragLeaveTimer();
     };
   });
@@ -424,7 +401,6 @@ export function DesktopStage() {
           data-slot={slotFor("board")}
           hidden={!paneVisible("board")}
           inert={!paneVisible("board")}
-          onPointerEnter={warmDesktopPanes}
         >
           <Show when={!isBoardTransparent() && paneVisible("board")}>
             <WindowHeader

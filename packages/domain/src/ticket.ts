@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { desktopBackgroundKeys } from "./interface";
 import { posInt, trimmed, UUID_PATTERN } from "./schema-primitives";
 
 export type TicketState = "inbox" | "backlog" | "ready" | "in-progress" | "cancelled" | "done";
@@ -9,6 +10,22 @@ export const createTicketInput = z.strictObject({
   title: trimmed(200),
   description: z.string().max(10_000).default(""),
   state: z.enum(["inbox", "ready"]).optional(),
+});
+
+export const projectBackgroundInput = z.strictObject({
+  projectId: z.uuid(),
+  desktopBackgroundKey: z.enum(desktopBackgroundKeys, {
+    error: "Choose a background from the Project artwork collection",
+  }),
+});
+
+export const moveTicketInput = z.strictObject({
+  projectId: z.uuid(),
+  ticketId: z.uuid(),
+  expectedVersion: posInt,
+  state: z.enum(["inbox", "backlog", "ready", "cancelled"], {
+    error: "Ticket planning state is unsupported",
+  }),
 });
 
 export function canPlanTicket(current: TicketState, next: TicketState) {

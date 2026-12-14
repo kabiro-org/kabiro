@@ -14,8 +14,15 @@ export async function waitForBuildSandbox(
   attemptID: string,
   observe: () => Promise<BuildSandboxObservation>,
   closed: () => boolean,
-  wait: () => Promise<unknown> = () => Bun.sleep(1_000),
+  wait:
+    | (() => Promise<unknown>)
+    | { hub: Pick<RuntimeHub, "waitForUpdate">; signal?: AbortSignal; timeoutMS?: number } = () =>
+    Bun.sleep(1_000),
 ) {
+  const waitOnce =
+    typeof wait === "function"
+      ? wait
+      : () => wait.hub.waitForUpdate(attemptID, wait.timeoutMS ?? 1_000, wait.signal);
   // Runtime creation owns its bounded preparation operations. A second,
   // unrelated poll limit must not fail a still-progressing cold Sandbox.
   // No OpenCode mutation or inference is admitted while this wait continues.
@@ -31,7 +38,7 @@ export async function waitForBuildSandbox(
       return { runtimeAttemptID: attemptID, runtimeState: "ready" as const };
     if (["failed", "stopped"].includes(current.runtimeState ?? ""))
       throw new Error("Ticket Sandbox failed before OpenCode became ready");
-    await wait();
+    await waitOnce();
   }
   throw new CommandError("conflict", "Implementation startup was stopped");
 }

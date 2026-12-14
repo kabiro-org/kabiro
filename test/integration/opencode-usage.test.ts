@@ -107,9 +107,8 @@ const readOp = async (db: Db, id: string) =>
         cache_read_tokens: string;
         known_nano_usd: string;
         has_unknown: boolean;
-        active_event_ids: Record<string, string>;
       }>
-    >`SELECT outcome,steps,input_tokens::text,output_tokens::text,cache_read_tokens::text,known_nano_usd::text,has_unknown,active_event_ids
+    >`SELECT outcome,steps,input_tokens::text,output_tokens::text,cache_read_tokens::text,known_nano_usd::text,has_unknown
       FROM kabiro.usage_operation WHERE id=${id}`
   )[0];
 
@@ -154,18 +153,15 @@ test("recorded usage keeps native microsecond operation ordering, inclusive curs
     const review = await owned.activeReview();
     const [initialID, nextID] = [`turn:${owned.initial.id}`, `turn:${review.id}`];
     await owned.database.client`INSERT INTO kabiro.usage_operation(
-      id,project_id,user_id,purpose,engine,provider,model,created_at,replay_cursors)
+      id,project_id,user_id,purpose,engine,provider,model,created_at)
       SELECT 'turn:'||id,project_id,created_by,'coding','opencode','openai',authority->>'modelId',
-        CASE WHEN id=${owned.initial.id} THEN '2026-11-20T12:34:56.123456Z'::timestamptz ELSE '2026-11-20T12:34:56.123457Z'::timestamptz END,
-        CASE WHEN id=${owned.initial.id} THEN ${JSON.stringify({ [owned.sessionID]: { sequence: 5, startSequence: 5 } })}::jsonb
-          ELSE ${JSON.stringify({ [owned.sessionID]: { sequence: 10, startSequence: 10 } })}::jsonb END
+        CASE WHEN id=${owned.initial.id} THEN '2026-11-20T12:34:56.123456Z'::timestamptz ELSE '2026-11-20T12:34:56.123457Z'::timestamptz END
       FROM kabiro.agent_turn WHERE id IN (${owned.initial.id},${review.id})`;
     await recorder.prepare(owned.initial.id, client, owned.sessionID);
     await recorder.prepare(review.id, client, review.sessionID);
     observing = true;
     await recorder.drain(owned.initial.id, client, owned.sessionID, [owned.sessionID]);
-    expect(await createUsageJournal(owned.database).cursor(initialID, owned.sessionID)).toBe(10);
-    const expected = { steps: 2, input_tokens: "14", output_tokens: "6" };
+    const expected = { steps: 3, input_tokens: "21", output_tokens: "9" };
     expect(await readOp(owned.database, initialID)).toMatchObject(expected);
     await recorder.drain(owned.initial.id, client, owned.sessionID, [owned.sessionID]);
     expect(await readOp(owned.database, initialID)).toMatchObject(expected);
@@ -175,13 +171,12 @@ test("recorded usage keeps native microsecond operation ordering, inclusive curs
     await recorder.markUnavailable(owned.attemptID);
     const initialAfter = await readOp(owned.database, initialID);
     const nextAfter = await readOp(owned.database, nextID);
-    expect(initialAfter).toMatchObject({ ...expected, has_unknown: true, active_event_ids: {} });
+    expect(initialAfter).toMatchObject({ ...expected, has_unknown: true });
     expect(nextAfter).toMatchObject({
       steps: 0,
       input_tokens: "0",
       output_tokens: "0",
       has_unknown: true,
-      active_event_ids: {},
     });
     await recorder.markUnavailable(owned.attemptID);
     expect(await readOp(owned.database, initialID)).toEqual(initialAfter);
@@ -456,7 +451,6 @@ test(
         outcome: "interrupted",
         input_tokens: "0",
         has_unknown: true,
-        active_event_ids: {},
       });
       await createRecordedOpenCodeUsage(database).settle(turnID, "interrupted");
       expect(await readOp(database, `turn:${turnID}`)).toEqual(interrupted);
@@ -527,7 +521,6 @@ test(
         expect(before?.steps).toBeGreaterThan(0);
         expect(Number(before?.input_tokens ?? 0)).toBeGreaterThanOrEqual(70);
         expect(Number(before?.output_tokens ?? 0)).toBeGreaterThanOrEqual(20);
-        expect(before?.active_event_ids).toEqual({});
         const calls = (await native.control()).providerRequests;
         await expect(
           controller.prompt(owned.changeID, "Continue work", owned.userID, crypto.randomUUID()),
@@ -569,7 +562,6 @@ test(
           "Follow-up native usage did not settle",
         );
         expect(followUpUsage?.steps).toBe(1);
-        expect(followUpUsage?.active_event_ids).toEqual({});
 
         const afterResume = (await native.control()).providerRequests;
         await native.client.session.compact({ sessionID: owned.sessionID });
@@ -605,9 +597,8 @@ test(
               steps: number;
               input_tokens: string;
               has_unknown: boolean;
-              active_event_ids: Record<string, string>;
             }>
-          >`SELECT id,steps,input_tokens::text,has_unknown,active_event_ids FROM kabiro.usage_operation WHERE project_id=${owned.projectID} ORDER BY created_at,id`),
+          >`SELECT id,steps,input_tokens::text,has_unknown FROM kabiro.usage_operation WHERE project_id=${owned.projectID} ORDER BY created_at,id`),
         ];
         const beforeDrainSteps = (await consumption()).reduce((s, r) => s + r.steps, 0);
         const recorded = createRecordedOpenCodeUsage(database);
@@ -624,9 +615,7 @@ test(
         await recorded.markUnavailable(owned.attemptID);
         const unavailable = await consumption();
         expect(unavailable).toHaveLength(2);
-        expect(
-          unavailable.every((r) => r.has_unknown && Object.keys(r.active_event_ids).length === 0),
-        ).toBe(true);
+        expect(unavailable.every((r) => r.has_unknown)).toBe(true);
         expect(
           unavailable.map((r) => ({ id: r.id, steps: r.steps, input_tokens: r.input_tokens })),
         ).toEqual(drained.map((r) => ({ id: r.id, steps: r.steps, input_tokens: r.input_tokens })));

@@ -560,10 +560,6 @@ describe("interview intent, locale & turn admission", () => {
       [free, [], "Product contributors", true],
       [choice, ["dev"], "", true],
       [choice, [], "External customers", false],
-      [free, [], "Actually, public customers, not developers", false],
-      [free, [], "Correction: no login", false],
-      [free, [], "Stattdessen machen wir nur einen Export", false],
-      [free, [], "Eigentlich soll das Projekt etwas anderes tun", false],
     ] as const)
       expect(
         canAdvanceInterviewRound(q, { selectedOptionIds: [...selectedOptionIds], customText }),

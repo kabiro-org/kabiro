@@ -17,21 +17,15 @@ type Owned = Awaited<ReturnType<typeof fixture>>;
 const attemptMeta = (id: string) =>
   JSON.stringify({
     parentConnectorTokenHash: "b".repeat(64),
-    createIntendedAt: new Date().toISOString(),
     actorName: `runtime-${id.replaceAll("-", "")}`,
     bindingIntent: {},
   });
 
-async function seedStagingAttempt(
-  db: Db,
-  owned: Owned,
-  state: "ready" | "pausing" = "ready",
-  ageSeconds = 300,
-) {
+async function seedStagingAttempt(db: Db, owned: Owned, ageSeconds = 300) {
   const id = crypto.randomUUID();
   await db.client`INSERT INTO kabiro.runtime_attempt(
     id,project_id,isolated_owner_id,isolated_kind,generation,revision,state,created_by,updated_at,atespace,meta)
-    VALUES(${id},${owned.projectID},${crypto.randomUUID()},'staging',1,${"a".repeat(40)},${state},${owned.userID},
+    VALUES(${id},${owned.projectID},${crypto.randomUUID()},'staging',1,${"a".repeat(40)},'ready',${owned.userID},
       now() - make_interval(secs => ${ageSeconds}),${`fa-${id.replaceAll("-", "")}`},${attemptMeta(id)}::jsonb)`;
   return id;
 }
@@ -65,7 +59,7 @@ async function withIdleHost<T>(
 }
 
 test(
-  "idle compute records Pause before execution and leaves Workspace source/approval intact",
+  "idle compute pauses ready workspaces under singleflight, paginates fairly, and leaves Workspace source/approval intact",
   () =>
     withIdleHost(async ({ database, owned, track }) => {
       let pauses = 0;
@@ -76,9 +70,7 @@ test(
           {
             async pause(attemptID) {
               expect(attemptID).toBe(owned.attemptID);
-              const [intent] = await database.client<Array<{ state: string; stopped: boolean }>>`
-              SELECT state,state IN ('stopping','stopped') AS stopped FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
-              expect(intent).toEqual({ state: "pausing", stopped: false });
+              await database.client`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${attemptID}`;
               pauses++;
             },
           },
@@ -118,11 +110,10 @@ test(
       FROM workspaces JOIN users ON users.id=workspaces.owner_user_id
     )
     INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,created_by,updated_at,atespace,meta)
-      SELECT id,${owned.projectID},workspace_id,1,${"a".repeat(40)},'create-intended',${owned.userID},
+      SELECT id,${owned.projectID},workspace_id,1,${"a".repeat(40)},'ready',${owned.userID},
         updated_at,'fa-' || replace(id::text,'-',''),
-        jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName','runtime-' || replace(id::text,'-',''),'bindingIntent','{}'::jsonb)
+        jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'actorName','runtime-' || replace(id::text,'-',''),'bindingIntent','{}'::jsonb)
       FROM prepared`;
-      await database.client`UPDATE kabiro.runtime_attempt SET state='ready' WHERE project_id=${owned.projectID} AND id<>${owned.attemptID}`;
       await idle.close();
       const checked = new Set<string>();
       idle = track(
@@ -154,96 +145,23 @@ test(
 );
 
 test(
-  "idle Pause waits for Build admission and retains pending, working and uncertain work",
+  "idle Pause retains pending, working and uncertain work",
   () =>
     withIdleHost(async ({ database, owned, track }) => {
-      const [admitted, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-      let admission: Promise<unknown> | undefined;
-      try {
-        let claims = 0;
-        const idle = track(
-          createIdleCompute(
-            database,
-            {
-              claimIdle: () => {
-                claims++;
-                return true;
-              },
-              releaseIdle: () => {},
-            },
-            {
-              async pause() {
-                throw new Error("Active work must not stop");
-              },
-            },
-            1,
-            1,
-            0,
-          ),
-        );
-        await database.client`UPDATE kabiro.change SET session_state='working' WHERE id=${owned.changeID}`;
-        await idle.sweep();
-        expect(claims).toBe(0);
-        await database.client`UPDATE kabiro.change SET session_state='committed' WHERE id=${owned.changeID}`;
-        const commandId = crypto.randomUUID();
-        admission = database.client.begin(async (sql) => {
-          await createChangeAdmission(database, buildModelID).admitIn(
-            sql,
-            owned.changeID,
-            owned.userID,
-            {
-              kind: "change-prompt",
-              commandId,
-              text: "Owned retained background implementation",
-            },
-          );
-          admitted.resolve();
-          await release.promise;
-        });
-        await admitted.promise;
-        const sweep = idle.sweep();
-        await Bun.sleep(50);
-        expect(claims).toBe(0);
-        release.resolve();
-        await admission;
-        await sweep;
-        expect(claims).toBe(0);
-        await database.client`UPDATE kabiro.agent_turn SET state='dispatching',owner_token=${crypto.randomUUID()},owner_expires_at=now()+interval '1 minute' WHERE command_id=${commandId}`;
-        await database.client`UPDATE kabiro.agent_turn SET state='uncertain',owner_token=NULL,owner_expires_at=NULL WHERE command_id=${commandId}`;
-        await idle.sweep();
-        expect(claims).toBe(0);
-        const [attempt] = await database.client<
-          Array<{ state: string }>
-        >`SELECT state FROM kabiro.runtime_attempt WHERE id=${owned.attemptID}`;
-        expect(attempt?.state).toBe("ready");
-      } finally {
-        release.resolve();
-        await admission?.catch(() => undefined);
-      }
-    }),
-  30_000,
-);
-
-test(
-  "failed idle intent rolls back and releases its ephemeral dispatch gate",
-  () =>
-    withIdleHost(async ({ database, owned, track }) => {
-      await database.client.unsafe(
-        "CREATE FUNCTION kabiro.owned_idle_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned idle intent failure'; END $$; CREATE TRIGGER owned_idle_failure BEFORE UPDATE OF state ON kabiro.runtime_attempt FOR EACH ROW EXECUTE FUNCTION kabiro.owned_idle_failure()",
-      );
-      let released = 0;
+      let claims = 0;
       const idle = track(
         createIdleCompute(
           database,
           {
-            claimIdle: () => true,
-            releaseIdle: () => {
-              released++;
+            claimIdle: () => {
+              claims++;
+              return true;
             },
+            releaseIdle: () => {},
           },
           {
             async pause() {
-              throw new Error("Uncommitted intent cannot stop compute");
+              throw new Error("Active work must not stop");
             },
           },
           1,
@@ -251,13 +169,26 @@ test(
           0,
         ),
       );
-      await expect(idle.sweep()).rejects.toMatchObject({
-        cause: { message: "Owned idle intent failure" },
+      await database.client`UPDATE kabiro.change SET session_state='working' WHERE id=${owned.changeID}`;
+      await idle.sweep();
+      expect(claims).toBe(0);
+      await database.client`UPDATE kabiro.change SET session_state='committed' WHERE id=${owned.changeID}`;
+      const commandId = crypto.randomUUID();
+      await createChangeAdmission(database, buildModelID).admit(owned.changeID, owned.userID, {
+        kind: "change-prompt",
+        commandId,
+        text: "Owned retained background implementation",
       });
-      expect(released).toBe(1);
-      const [attempt] = await database.client<Array<{ state: string; stopped: boolean }>>`
-      SELECT state,state IN ('stopping','stopped') AS stopped FROM kabiro.runtime_attempt WHERE id=${owned.attemptID}`;
-      expect(attempt).toEqual({ state: "ready", stopped: false });
+      await idle.sweep();
+      expect(claims).toBe(0);
+      await database.client`UPDATE kabiro.agent_turn SET state='dispatching',owner_token=${crypto.randomUUID()},owner_expires_at=now()+interval '1 minute' WHERE command_id=${commandId}`;
+      await database.client`UPDATE kabiro.agent_turn SET state='uncertain',owner_token=NULL,owner_expires_at=NULL WHERE command_id=${commandId}`;
+      await idle.sweep();
+      expect(claims).toBe(0);
+      const [attempt] = await database.client<
+        Array<{ state: string }>
+      >`SELECT state FROM kabiro.runtime_attempt WHERE id=${owned.attemptID}`;
+      expect(attempt?.state).toBe("ready");
     }),
   30_000,
 );
@@ -286,16 +217,14 @@ test.each([
         const [atespaceUID, templateUID] = [crypto.randomUUID(), crypto.randomUUID()];
         await database.client.begin(async (sql) => {
           await sql`INSERT INTO kabiro.runtime_attempt(
-            id,project_id,generation,revision,state,created_by,isolated_kind,verification_id,atespace,meta,provision_intent,provision_resources)
-            VALUES(${attemptID},${owned.projectID},1,${"a".repeat(40)},'create-intended',
+            id,project_id,generation,revision,state,created_by,isolated_kind,verification_id,atespace,meta,provision_intent)
+            VALUES(${attemptID},${owned.projectID},1,${"a".repeat(40)},'starting',
               ${owned.userID},'verification',${verificationID},${`fa-${attemptID.replaceAll("-", "")}`},
-              jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,
+              jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,
+                'computeWaitReason',${kind === "capacity-wait" ? "compute-capacity" : "accounting-incomplete"}::text,
                 'bindingIntent',${JSON.stringify({ projectID: owned.projectID, generation: 1, verificationID, atespaceUID, templateUID, templateVersion: "1", templateSHA256: "d".repeat(64) })}::jsonb),
-              jsonb_build_object('configuration',jsonb_build_object('projectID',${owned.projectID}::text,'database',current_database()),'revision',${"a".repeat(40)}::text,'runnerUUID',${runnerUUID}::text,'jobHandle',${jobHandle}::text,'templateSHA256',${"d".repeat(64)}::text),
-              jsonb_build_object('atespace',jsonb_build_object('attemptedAt',to_jsonb(now()),'value',${JSON.stringify({ metadata: { uid: atespaceUID } })}::text::jsonb),'policy',jsonb_build_object('attemptedAt',to_jsonb(now()),'value','{}'::jsonb),'template',jsonb_build_object('attemptedAt',to_jsonb(now()),'value',${JSON.stringify({ metadata: { uid: templateUID, version: "1" } })}::text::jsonb)))`;
+              jsonb_build_object('configuration',jsonb_build_object('projectID',${owned.projectID}::text,'database',current_database()),'revision',${"a".repeat(40)}::text,'runnerUUID',${runnerUUID}::text,'jobHandle',${jobHandle}::text,'templateSHA256',${"d".repeat(64)}::text))`;
           await sql`UPDATE kabiro.verification SET runtime_attempt_id=${attemptID} WHERE id=${verificationID}`;
-          await sql`UPDATE kabiro.runtime_attempt SET state='starting',
-            meta=meta || jsonb_build_object('computeWaitReason',${kind === "capacity-wait" ? "compute-capacity" : "accounting-incomplete"}::text) WHERE id=${attemptID}`;
         });
       }
       let claims = 0;
@@ -314,9 +243,6 @@ test.each([
           {
             pause: async (id) => {
               expect(id).toBe(owned.attemptID);
-              const [intent] =
-                await database.client`SELECT state FROM kabiro.runtime_attempt WHERE id=${id}`;
-              expect(intent).toEqual({ state: "pausing" });
               pauses++;
             },
           },
@@ -343,43 +269,6 @@ test.each([
       expect(pauses).toBe(pausesWhenIdle ? 1 : 0);
     }),
   15_000,
-);
-
-test.each([
-  { kind: "workspace" as const, ageSeconds: 240, expectRetry: true },
-  { kind: "staging" as const, ageSeconds: 240, expectRetry: true },
-  { kind: "workspace" as const, ageSeconds: 60, expectRetry: false },
-])(
-  "idle sweep reconciles stalled pausing attempts only after 180s ($kind, age=$ageSeconds s)",
-  ({ kind, ageSeconds, expectRetry }) =>
-    withIdleHost(async ({ database, owned, track }) => {
-      const targetID =
-        kind === "staging"
-          ? await seedStagingAttempt(database, owned, "pausing", ageSeconds)
-          : owned.attemptID;
-      if (kind !== "staging") {
-        await database.client`UPDATE kabiro.runtime_attempt SET state='pausing', updated_at=now() - make_interval(secs => ${ageSeconds}) WHERE id=${owned.attemptID}`;
-      }
-      const retried: string[] = [];
-      const idle = track(
-        createIdleCompute(
-          database,
-          { claimIdle: () => false, releaseIdle: () => {} },
-          {
-            pause: async () => {},
-            recoverAttempt: async (id) => {
-              retried.push(id);
-              await database.client`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${id}`;
-            },
-          },
-          60_000,
-          60_000,
-        ),
-      );
-      await idle.sweep();
-      expect(retried).toEqual(expectRetry ? [targetID] : []);
-    }),
-  25_000,
 );
 
 test(
@@ -441,10 +330,9 @@ test.each([
   "staging-claim-rejected",
   "staging-delivering",
   "staging-promotion-starting",
-  "rollback-clears-failure",
-  "rollback-releases-on-flicker",
+  "pause-error-releases-claim",
 ] as const)(
-  "preemptIdleAttemptForCapacity enforces connector, staging promotion, and rollback safety: %s",
+  "preemptIdleAttemptForCapacity enforces connector, staging promotion, and error release safety: %s",
   (scenario) =>
     withIdleHost(async ({ database, owned }) => {
       const excludeID = crypto.randomUUID();
@@ -505,21 +393,18 @@ test.each([
         return;
       }
 
-      let connected = true;
       let released = 0;
       const result = await preemptIdleAttemptForCapacity(
         database,
         {
-          async pause(id) {
-            await database.client`UPDATE kabiro.runtime_attempt SET failure='transient pause error' WHERE id=${id}`;
-            if (scenario === "rollback-releases-on-flicker") connected = false;
+          async pause() {
             throw new Error("transient pause error");
           },
         },
         excludeID,
         {
           hub: {
-            connected: () => connected,
+            connected: () => true,
             claimIdle: () => true,
             releaseIdle: () => {
               released++;
@@ -531,9 +416,7 @@ test.each([
       expect(released).toBe(1);
       const [row] = await database.client<Array<{ state: string; failure: string | null }>>`
         SELECT state, failure FROM kabiro.runtime_attempt WHERE id=${owned.attemptID}`;
-      if (scenario === "rollback-clears-failure")
-        expect(row).toEqual({ state: "ready", failure: null });
-      else expect(row?.state).toBe("pausing");
+      expect(row).toEqual({ state: "ready", failure: null });
     }),
   30_000,
 );

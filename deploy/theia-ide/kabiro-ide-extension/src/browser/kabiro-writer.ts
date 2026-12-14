@@ -10,147 +10,127 @@ import {
 } from "./kabiro-write-context";
 
 const STATUS_BAR_ID = "kabiro-writing";
-
-function observeKabiroRuntimeUse(target: Document, use: () => void | Promise<void>) {
-  const listener = (event: Event) => {
-    if (event.isTrusted && !target.hidden) void use();
-  };
-  // Lumino tabs stop propagation at their widget. Observe genuine use before
-  // those handlers, without cancelling the widget's normal interaction.
-  const options = { passive: true, capture: true };
-  const events = ["pointerdown", "wheel", "keydown"] as const;
-  for (const event of events) target.addEventListener(event, listener, options);
-  return {
-    dispose() {
-      for (const event of events) target.removeEventListener(event, listener, options);
-    },
-  };
-}
+const ACTIVITY_EVENTS = ["pointerdown", "wheel", "keydown"] as const;
+const WRITER_STATES = new Set<KabiroWriterState>(["human", "agent", "unavailable"]);
 
 function parseWriterStatus(
   value: unknown,
 ): { state: KabiroWriterState; canWrite: boolean } | undefined {
-  if (!value || typeof value !== "object") return undefined;
-  if (!("canWrite" in value) || typeof value.canWrite !== "boolean") return undefined;
-  if (
-    !("state" in value) ||
-    (value.state !== "human" && value.state !== "agent" && value.state !== "unavailable")
-  )
-    return undefined;
-  return { state: value.state, canWrite: value.canWrite };
+  const v = value as Record<string, unknown> | null;
+  return v &&
+    typeof v === "object" &&
+    typeof v["canWrite"] === "boolean" &&
+    typeof v["state"] === "string" &&
+    WRITER_STATES.has(v["state"] as KabiroWriterState)
+    ? { state: v["state"] as KabiroWriterState, canWrite: v["canWrite"] }
+    : undefined;
 }
 
-function isRefreshMessage(value: unknown): boolean {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "type" in value &&
-    (value.type === "kabiro:refresh-writer" || value.type === "kabiro:refresh-runtime")
-  );
-}
-
-// Read-only status bar contribution reflecting workspace editing availability.
+/** Read-only status bar contribution reflecting workspace editing availability. */
 @injectable()
 export class KabiroWriterContribution implements FrontendApplicationContribution {
   #workspaceID: string | undefined;
   #runtimeState: string | undefined;
   #busy = false;
-  #subscription: { dispose(): void } | undefined;
-  #runtimeUse: { dispose(): void } | undefined;
-  #unbindParentMessages: (() => void) | undefined;
-  #readCancellation = new AbortController();
+  #cleanups: Array<() => void> = [];
+  #abort = new AbortController();
 
+  readonly #refresh = () => {
+    if (!this.#workspaceID) return;
+    void this.#read();
+    void kabiroRuntimeContext.observe();
+  };
   readonly #refreshVisible = () => {
-    if (document.visibilityState === "visible" && this.#workspaceID) {
-      void this.#read();
-      void kabiroRuntimeContext.observe();
-    }
+    if (document.visibilityState === "visible") this.#refresh();
   };
 
   constructor(@inject(StatusBar) private readonly statusBar: StatusBar) {}
 
   onDidInitializeLayout() {
-    this.#runtimeUse = observeKabiroRuntimeUse(document, () => kabiroRuntimeContext.use());
+    const opts = { passive: true, capture: true };
+    const onUse = (e: Event) => {
+      if (e.isTrusted && !document.hidden) void kabiroRuntimeContext.use();
+    };
+    for (const ev of ACTIVITY_EVENTS) document.addEventListener(ev, onUse, opts);
     document.addEventListener("visibilitychange", this.#refreshVisible);
     window.addEventListener("focus", this.#refreshVisible);
-    this.#bindParentMessages();
-    this.#subscription = kabiroRuntimeContext.subscribe((state) => {
-      const sameWorkspace = state?.workspaceID === this.#workspaceID;
-      const nextState = state?.state;
-      if (sameWorkspace) {
-        if (nextState !== this.#runtimeState) {
-          this.#runtimeState = nextState;
+
+    const unbindParent = listenKabiroParentMessages(
+      (data) => {
+        const type = (data as { type?: unknown } | null)?.type;
+        if (type === "kabiro:refresh-writer" || type === "kabiro:refresh-runtime") this.#refresh();
+      },
+      { bufferEarly: true },
+    );
+    const sub = kabiroRuntimeContext.subscribe((state) => {
+      if (state?.workspaceID === this.#workspaceID) {
+        if (state?.state !== this.#runtimeState) {
+          this.#runtimeState = state?.state;
           if (this.#workspaceID) void this.#read();
         }
         return;
       }
       this.#workspaceID = state?.workspaceID;
-      this.#runtimeState = nextState;
-      this.#readCancellation.abort();
-      this.#readCancellation = new AbortController();
+      this.#runtimeState = state?.state;
+      this.#abort.abort();
+      this.#abort = new AbortController();
       kabiroWriteContext.select(this.#workspaceID);
       void this.statusBar.removeElement(STATUS_BAR_ID);
       void this.#read();
-      if (this.#workspaceID) void kabiroRuntimeContext.observe();
+    });
+
+    this.#cleanups = [
+      () => {
+        for (const ev of ACTIVITY_EVENTS) document.removeEventListener(ev, onUse, opts);
+      },
+      () => document.removeEventListener("visibilitychange", this.#refreshVisible),
+      () => window.removeEventListener("focus", this.#refreshVisible),
+      unbindParent,
+      () => sub.dispose(),
+    ];
+  }
+
+  #publish(workspaceID: string, canWrite: boolean, agent: boolean, text: string, tooltip = text) {
+    kabiroWriteContext.confirm(workspaceID, canWrite, agent);
+    kabiroRuntimeContext.setWritable(workspaceID, canWrite);
+    void this.statusBar.setElement(STATUS_BAR_ID, {
+      text,
+      tooltip,
+      alignment: StatusBarAlignment.LEFT,
+      priority: 97,
     });
   }
 
-  #bindParentMessages() {
-    this.#unbindParentMessages = listenKabiroParentMessages(
-      (data) => {
-        if (isRefreshMessage(data) && this.#workspaceID) {
-          void this.#read();
-          void kabiroRuntimeContext.observe();
-        }
-      },
-      { bufferEarly: true },
-    );
-  }
-
   async #read() {
-    const workspaceID = this.#workspaceID;
-    if (!workspaceID || this.#busy) return;
-    const cancellation = this.#readCancellation;
+    const ws = this.#workspaceID;
+    if (!ws || this.#busy) return;
+    const { signal } = this.#abort;
     this.#busy = true;
     try {
-      const endpoint = kabiroWorkspaceRuntimePath(workspaceID).replace(/\/runtime$/, "/writer");
-      const response = await fetch(endpoint, {
+      const res = await fetch(kabiroWorkspaceRuntimePath(ws).replace(/\/runtime$/, "/writer"), {
         method: "GET",
         credentials: "same-origin",
         cache: "no-store",
-        signal: AbortSignal.any([cancellation.signal, AbortSignal.timeout(8_000)]),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
       });
-      const value: unknown = await response.json();
-      if (this.#workspaceID !== workspaceID || cancellation.signal.aborted) return;
-      if (!response.ok) {
-        const message =
-          value && typeof value === "object" && "error" in value && typeof value.error === "string"
-            ? value.error
-            : "Editing status is unavailable.";
-        throw new Error(message);
+      const val: unknown = await res.json();
+      if (this.#workspaceID !== ws || signal.aborted) return;
+      if (!res.ok) {
+        const err = (val as { error?: unknown } | null)?.error;
+        throw new Error(typeof err === "string" ? err : "Editing status is unavailable.");
       }
-      const status = parseWriterStatus(value);
+      const status = parseWriterStatus(val);
       if (!status) throw new Error("Editing status is unavailable.");
-      kabiroWriteContext.confirm(workspaceID, status.canWrite, status.state === "agent");
-      kabiroRuntimeContext.setWritable(workspaceID, status.canWrite);
-      const label = kabiroWriterLabel(status);
-      void this.statusBar.setElement(STATUS_BAR_ID, {
-        text: label,
-        tooltip: label,
-        alignment: StatusBarAlignment.LEFT,
-        priority: 97,
-      });
+      this.#publish(ws, status.canWrite, status.state === "agent", kabiroWriterLabel(status));
     } catch (cause) {
-      if (this.#workspaceID === workspaceID && !cancellation.signal.aborted) {
-        kabiroWriteContext.confirm(workspaceID, false, false);
-        kabiroRuntimeContext.setWritable(workspaceID, false);
-        const tooltip = cause instanceof Error ? cause.message : "Editing status is unavailable.";
-        void this.statusBar.setElement(STATUS_BAR_ID, {
-          text: "Editing status unavailable",
-          tooltip,
-          alignment: StatusBarAlignment.LEFT,
-          priority: 97,
-        });
+      if (this.#workspaceID === ws && !signal.aborted) {
+        this.#publish(
+          ws,
+          false,
+          false,
+          "Editing status unavailable",
+          cause instanceof Error ? cause.message : "Editing status is unavailable.",
+        );
       }
     } finally {
       this.#busy = false;
@@ -158,12 +138,9 @@ export class KabiroWriterContribution implements FrontendApplicationContribution
   }
 
   onStop() {
-    this.#readCancellation.abort();
-    document.removeEventListener("visibilitychange", this.#refreshVisible);
-    window.removeEventListener("focus", this.#refreshVisible);
-    this.#unbindParentMessages?.();
-    this.#runtimeUse?.dispose();
-    this.#subscription?.dispose();
+    this.#abort.abort();
+    for (const fn of this.#cleanups) fn();
+    this.#cleanups = [];
     void this.statusBar.removeElement(STATUS_BAR_ID);
   }
 }

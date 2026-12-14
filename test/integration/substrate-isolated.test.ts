@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hashConnectorToken, runtimeConnectorTokens, runtimeIdentity } from "#domain/runtime";
 import { parseSystemContract } from "#domain/system-contract";
-import { defaultExecutionPolicy } from "#domain/usage";
 import {
   type NativeActor,
   nativeActor,
@@ -22,17 +21,13 @@ import {
 } from "../../apps/kabiro/src/coding/runtime/git-http";
 import {
   authorizeRuntimeSourceIn,
-  substrateIsolatedGrantIn,
-  substrateIsolatedPrincipalIn,
   substrateStagingOwner,
-} from "../../apps/kabiro/src/coding/runtime/substrate-authority";
+} from "../../apps/kabiro/src/coding/runtime/substrate";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
-import { createUsagePolicy } from "../../apps/kabiro/src/platform/usage/policy";
 import { envForgejoClient } from "../fixtures/forge";
 import {
   initGitRepo,
   seedDeveloper,
-  seedMember,
   seedUser,
   sha,
   sha256,
@@ -309,7 +304,7 @@ test(
   60_000,
 );
 
-test.each(["unavailable", "Stop intent", "ready"] as const)(
+test.each(["unavailable", "stopped", "ready"] as const)(
   "Staging does not infer capacity failure from %s",
   (scenario) =>
     withIsolated(async (owned) => {
@@ -320,14 +315,14 @@ test.each(["unavailable", "Stop intent", "ready"] as const)(
           ? new SubstrateRPCError("Unavailable", "lost reply")
           : new SubstrateRPCError("ResourceExhausted", "capacity");
       owned.failResume(failure, async () => {
-        if (scenario === "Stop intent")
-          await sql`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${attemptID}`;
+        if (scenario === "stopped")
+          await sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${attemptID}`;
         if (scenario === "ready")
           await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${attemptID}`;
       });
       await expect(owned.controller().ensureStaging(f.projectID, f.userID)).rejects.toBe(failure);
       const expected =
-        scenario === "Stop intent" ? "stopping" : scenario === "ready" ? "ready" : "starting";
+        scenario === "stopped" ? "stopped" : scenario === "ready" ? "ready" : "starting";
       expect(
         (await sql`SELECT state,failure FROM kabiro.runtime_attempt WHERE id=${attemptID}`)[0],
       ).toEqual({ state: expected, failure: null });
@@ -335,7 +330,7 @@ test.each(["unavailable", "Stop intent", "ready"] as const)(
   60_000,
 );
 
-test.each(["admitted", "revoked Project authority", "new Stop intent"] as const)(
+test.each(["admitted", "stopped"] as const)(
   "cold Parent handshake during held Resume: %s",
   (scenario) =>
     withIsolated(async (owned) => {
@@ -351,10 +346,8 @@ test.each(["admitted", "revoked Project authority", "new Stop intent"] as const)
         originalActor = nativeActor.parse(owned.objects(attemptID).get("Actor"));
         const request = parentConnectReq(attemptID, originalActor.metadata.uid);
         expect(f.hub.authorize(request, hashConnectorToken)).not.toBeNull();
-        if (scenario === "revoked Project authority") {
-          await sql`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-        } else if (scenario === "new Stop intent") {
-          await sql`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${attemptID}`;
+        if (scenario === "stopped") {
+          await sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${attemptID}`;
         }
         authorization = runtime.authorizeConnector(request);
         expect(
@@ -390,11 +383,6 @@ test(
       expect(await sql.begin((tx) => authorizeRuntimeSourceIn(f.database, tx, attemptID))).toBe(
         `file://${owned.repo}`,
       );
-      await sql`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-      await expect(
-        sql.begin((tx) => authorizeRuntimeSourceIn(f.database, tx, attemptID)),
-      ).rejects.toThrow();
-      await seedMember(sql, f.projectID, f.userID);
       owned.config.workloadImage = `registry.test/native@sha256:${"b".repeat(64)}`;
       owned.config.connectorURL = "wss://rotated.kabiro.test/internal/runtime-connect";
       expect((await owned.controller().get(attemptID))?.native?.actorUID).toBe(
@@ -412,9 +400,9 @@ test(
       await expect(runtime.resumeForApp(attemptID, nonMemberID)).rejects.toThrow();
       expect((await runtime.resumeForApp(attemptID, otherMemberID))?.state).toBe("starting");
       expect((await runtime.stop(attemptID))?.state).toBe("stopped");
-      await expect(sql.begin((tx) => substrateIsolatedPrincipalIn(tx, attemptID))).rejects.toThrow(
-        "isolated execution principal is unavailable",
-      );
+      await expect(
+        sql.begin((tx) => authorizeRuntimeSourceIn(f.database, tx, attemptID)),
+      ).rejects.toThrow();
       expect((await owned.controller().ensureStaging(f.projectID, f.userID))?.id).toBe(
         runtimeIdentity(substrateStagingOwner(f.projectID), 2).attemptID,
       );
@@ -461,11 +449,10 @@ test(
             await sql`SELECT provision_intent AS intent FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
           expect(JSON.stringify(provision)).not.toContain("secret-pub-token");
           expect(JSON.stringify(provision)).not.toContain("parentToken");
-          await sql`UPDATE kabiro.project_release SET attempt = attempt || '{"state":"succeeded"}'::jsonb WHERE attempt->>'id'=${publicationID}`;
+          expect((await runtime.stop(attemptID))?.state).toBe("stopped");
           await expect(
             sql.begin((tx) => authorizeRuntimeSourceIn(f.database, tx, attemptID)),
           ).rejects.toThrow();
-          expect((await runtime.stop(attemptID))?.state).toBe("stopped");
         },
       );
     }),
@@ -534,231 +521,6 @@ test.each(["unmerged", "passed", "capacity-refused"] as const)(
       expect(await previewAttemptID(owned)).toBe(replacement.id);
       expect((await runtime.get(original.id))?.state).toBe("stopped");
       expect(promote.retiredBranches()).toBe(1);
-    }),
-  60_000,
-);
-
-test.each<[string, boolean]>([
-  ["warm-ready-sync-deliver", true],
-  ["warm-paused", true],
-  ["cold-template-changed", false],
-  ["cold-env-changed", false],
-  ["cold-tier-changed", false],
-  ["cold-egress-changed", false],
-  ["cold-image-changed", false],
-  ["cold-selector-changed", false],
-  ["cold-disconnected", false],
-  ["cold-reload-rollback-ok", false],
-  ["cold-reload-rollback-failed", false],
-])(
-  "Staging promotion warm in-place update vs rollback & automatic cold fallback: %s",
-  (scenario, expectWarm) =>
-    withIsolated(async (owned) => {
-      const { f, sql } = owned;
-      const runtime = owned.controller();
-      const original = await runtime.ensureStaging(f.projectID, f.userID);
-      if (!original) throw new Error("Original Staging missing");
-
-      owned.markReady();
-      await runtime.status(original.id, "ready");
-      expect((await runtime.get(original.id))?.state).toBe("ready");
-
-      await writeFile(join(owned.repo, "README"), `updated for ${scenario}\n`);
-      if (scenario === "cold-template-changed")
-        await writeFile(
-          join(owned.repo, nativeProjectTemplate.path),
-          `${nativeProjectTemplate.content}\n`,
-        );
-      await Bun.$`git -C ${owned.repo} add .`.quiet();
-      await Bun.$`git -C ${owned.repo} -c user.name=Owned -c user.email=owned@example.invalid commit -m ${scenario}`.quiet();
-      const newRevision = (await Bun.$`git -C ${owned.repo} rev-parse HEAD`.text()).trim();
-
-      if (scenario === "cold-env-changed")
-        await sql`UPDATE kabiro.project SET environments = jsonb_set(environments, '{main-preview}', '{"version":1,"secretKey":"k1"}'::jsonb, true) WHERE id=${f.projectID}`;
-      if (scenario === "cold-tier-changed" || scenario === "cold-egress-changed") {
-        await sql`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${f.userID}`;
-        await createUsagePolicy(f.database).set(f.userID, f.projectID, {
-          commandID: uid(),
-          version: 0,
-          policy: {
-            ...defaultExecutionPolicy(),
-            ...(scenario === "cold-tier-changed"
-              ? { computeTier: "medium" as const }
-              : { egressHosts: ["api.drifted.example"] }),
-          },
-        });
-      }
-      let activeRuntime = runtime;
-      if (scenario === "cold-image-changed")
-        activeRuntime = owned.controller(undefined, {
-          ...owned.config,
-          workloadImage: `registry.test/native@sha256:${"c".repeat(64)}`,
-        });
-      if (scenario === "cold-selector-changed")
-        activeRuntime = owned.controller(undefined, {
-          ...owned.config,
-          workerSelector: { ...owned.config.workerSelector, "kabiro.dev/pool": "drifted" },
-        });
-      if (scenario === "warm-paused") {
-        const actor = nativeActor.parse(owned.objects(original.id).get("Actor"));
-        actor.status.state = "ACTOR_STATE_SUSPENDED";
-        owned.objects(original.id).set("Actor", actor);
-        await sql`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${original.id}`;
-      }
-
-      const promotionID = await seedStagingPromotion(owned, {
-        previousAttemptID: original.id,
-        commitSha: newRevision,
-        baseSha: owned.revision,
-        prNumber: 2,
-      });
-
-      const parentOps: Array<Record<string, unknown>> = [];
-      const childOps: Array<Record<string, unknown>> = [];
-      const childTimeouts: Array<number | undefined> = [];
-      const isConnected = scenario !== "cold-disconnected";
-      f.hub.connected = (id) => id === original.id && isConnected;
-      f.hub.parentConnected = (id) => id === original.id && isConnected;
-      f.hub.parentOperation = async (id, op) => {
-        parentOps.push({ id, ...op });
-        expect(await sql.begin((tx) => authorizeRuntimeSourceIn(f.database, tx, id))).toBe(
-          `file://${owned.repo}`,
-        );
-        return {
-          commitSHA: String(op["expectedSha"] ?? newRevision),
-          data: JSON.stringify({ lockfileHash: "sha256:lock1" }),
-        };
-      };
-      f.hub.childOperation = async (id, op, timeoutMS) => {
-        childOps.push({ id, ...op });
-        childTimeouts.push(timeoutMS);
-        const isRollback = String(op["operationId"] ?? "").endsWith(":rollback");
-        if (scenario === "cold-reload-rollback-ok" && !isRollback)
-          throw new Error("Simulated forward reload failure");
-        if (scenario === "cold-reload-rollback-failed")
-          throw new Error("Simulated forward & rollback reload failure");
-      };
-
-      const promote = makePromotionHarness(owned, activeRuntime);
-      if (scenario === "warm-ready-sync-deliver") {
-        await promote.run();
-        const [changeRow] = await sql<{ state: string }[]>`
-          SELECT state FROM kabiro.change WHERE id=${f.changeID}`;
-        expect(changeRow?.state).toBe("delivered");
-        expect(await previewAttemptID(owned)).toBe(original.id);
-        expect((await activeRuntime.get(original.id))?.state).toBe("ready");
-        expect((await activeRuntime.get(original.id))?.revision).toBe(newRevision);
-        expect(owned.creates.get("Actor")).toBe(1);
-        expect(owned.counts().deletes).toBe(0);
-        expect(promote.retiredBranches()).toBe(1);
-        expect(childTimeouts).toEqual([180_000]);
-        await sql.begin((tx) =>
-          substrateIsolatedGrantIn(
-            tx,
-            f.projectID,
-            {
-              isolatedID: substrateStagingOwner(f.projectID),
-              isolatedKind: "staging",
-              promotionID,
-            },
-            original.id,
-            f.userID,
-          ),
-        );
-        return;
-      }
-
-      const replacement = await activeRuntime.startStagingReplacement(promotionID, f.userID);
-      if (!replacement) throw new Error("Replacement missing");
-
-      if (expectWarm) {
-        expect(replacement).toMatchObject({
-          id: original.id,
-          revision: newRevision,
-          state: "ready",
-        });
-        expect(owned.creates.get("Actor")).toBe(1);
-        expect(parentOps).toHaveLength(1);
-        expect(parentOps[0]).toMatchObject({
-          id: original.id,
-          operationId: promotionID,
-          action: "source-update",
-          expectedSha: newRevision,
-        });
-        expect(childOps).toHaveLength(1);
-        expect(childOps[0]).toMatchObject({
-          id: original.id,
-          operationId: promotionID,
-          action: "runtime-reload",
-        });
-        expect(childTimeouts).toEqual([180_000]);
-        expect(JSON.parse(String(childOps[0]?.["data"]))).toMatchObject({
-          lockfileHash: "sha256:lock1",
-        });
-        await promote.run();
-        expect(await previewAttemptID(owned)).toBe(original.id);
-        expect((await activeRuntime.get(original.id))?.state).toBe("ready");
-        expect(owned.counts().deletes).toBe(0);
-        expect(promote.retiredBranches()).toBe(1);
-      } else {
-        expect(replacement.id).toBe(runtimeIdentity(promotionID, 1).attemptID);
-        expect(replacement.id).not.toBe(original.id);
-        expect(owned.creates.get("Actor")).toBe(2);
-        if (scenario === "cold-reload-rollback-ok") {
-          expect(parentOps).toHaveLength(2);
-          expect(parentOps[1]).toMatchObject({
-            id: original.id,
-            operationId: `${promotionID}:rollback`,
-            action: "source-update",
-            expectedSha: owned.revision,
-          });
-          expect(childOps).toHaveLength(2);
-          expect(childOps[1]).toMatchObject({
-            id: original.id,
-            operationId: `${promotionID}:rollback`,
-            action: "runtime-reload",
-          });
-          expect((await activeRuntime.get(original.id))?.state).toBe("ready");
-        }
-        if (scenario === "cold-reload-rollback-failed")
-          expect((await activeRuntime.get(original.id))?.state).toBe("failed");
-        await activeRuntime.status(replacement.id, "ready");
-        await promote.run();
-        expect(await previewAttemptID(owned)).toBe(replacement.id);
-        expect((await activeRuntime.get(original.id))?.state).toBe("stopped");
-        expect(owned.counts().deletes).toBe(1);
-        expect(promote.retiredBranches()).toBe(1);
-      }
-    }),
-  60_000,
-);
-
-test.each([
-  ["missing-atespace", "provision_resources", "{atespace}", "null"],
-  ["missing-policy", "provision_resources", "{policy}", "null"],
-  ["missing-template", "provision_resources", "{template}", "null"],
-] as const)(
-  "substrateIsolatedGrantIn enforces confirmed provisioning resources (%s)",
-  (_label, column, path, value) =>
-    withIsolated(async (owned) => {
-      const { f, sql } = owned;
-      const staging = await owned.controller().ensureStaging(f.projectID, f.userID);
-      if (!staging) throw new Error("Staging missing");
-      const owner = {
-        isolatedID: substrateStagingOwner(f.projectID),
-        isolatedKind: "staging" as const,
-        promotionID: null,
-      };
-      const checkGrant = () =>
-        sql.begin((tx) => substrateIsolatedGrantIn(tx, f.projectID, owner, staging.id, f.userID));
-      await checkGrant();
-      await sql.unsafe(
-        `UPDATE kabiro.runtime_attempt SET ${column} = jsonb_set(${column}, $1::text[], $2::jsonb) WHERE id = $3`,
-        [path, value, staging.id],
-      );
-      await expect(checkGrant()).rejects.toThrow(
-        "Confirmed native isolated provisioning is required",
-      );
     }),
   60_000,
 );

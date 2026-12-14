@@ -86,7 +86,6 @@ export const monitoringIncident = kabiroSchema.table(
         | "not-application-defect"
         | "prepared"
         | "blocked"
-        | "uncertain"
       >()
       .default("queued")
       .notNull(),

@@ -33,58 +33,50 @@ export const monitoringSave = z.strictObject({
 
 export const monitoringChange = z.strictObject({ commandId: z.uuid(), expectedVersion: posInt });
 
-const monitoringIncidentState = z.enum([
-  "queued",
-  "diagnosing",
-  "insufficient-context",
-  "not-application-defect",
-  "prepared",
-  "blocked",
-  "uncertain",
-]);
+type MonitoringIncidentState =
+  | "queued"
+  | "diagnosing"
+  | "insufficient-context"
+  | "not-application-defect"
+  | "prepared"
+  | "blocked";
 
-export const monitoringView = z.object({
-  canManage: z.boolean(),
-  canDisable: z.boolean(),
-  prodTraceCount: nonNegInt.default(0),
-  hooks: z.array(
-    z.object({
-      id: z.uuid(),
-      name: z.string(),
-      version: z.number(),
-      enabled: z.boolean(),
-      captureOtelPayloads: z.boolean().default(false),
-      lastReceivedAt: z.string().nullable().default(null),
-      instructions: inputInstructions,
-      connectionIds: z.array(z.uuid()),
-      sourceIds: z.array(z.uuid()),
-      delegatedBy: z.uuid(),
-      policyId: z.uuid(),
-    }),
-  ),
-  incidents: z.array(
-    z.object({
-      id: z.uuid(),
-      hookId: z.uuid(),
-      title: z.string(),
-      state: monitoringIncidentState,
-      occurrences: z.number(),
-      reason: z.string().nullable(),
-      ticketId: z.uuid().nullable(),
-      receivedAt: z.string(),
-      lastSeenAt: z.string(),
-    }),
-  ),
-});
-
-export type MonitoringView = z.infer<typeof monitoringView>;
+export type MonitoringView = {
+  canManage: boolean;
+  canDisable: boolean;
+  prodTraceCount: number;
+  hooks: Array<{
+    id: string;
+    name: string;
+    version: number;
+    enabled: boolean;
+    captureOtelPayloads: boolean;
+    lastReceivedAt: string | null;
+    instructions: string;
+    connectionIds: string[];
+    sourceIds: string[];
+    delegatedBy: string;
+    policyId: string;
+  }>;
+  incidents: Array<{
+    id: string;
+    hookId: string;
+    title: string;
+    state: MonitoringIncidentState;
+    occurrences: number;
+    reason: string | null;
+    ticketId: string | null;
+    receivedAt: string;
+    lastSeenAt: string;
+  }>;
+};
 
 export function monitoringSourceAvailable(
   entry: MCPLibraryView["entries"][number],
   projectId: string,
 ) {
   const { connection } = entry;
-  const revision = entry.revisions.find((item) => item.id === connection?.revisionId);
+  const revision = entry.current.id === connection?.revisionId ? entry.current : undefined;
   return (
     entry.scope !== "personal" &&
     (entry.scope !== "project" || entry.projectId === projectId) &&

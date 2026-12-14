@@ -8,7 +8,7 @@ import {
 import { CommandError } from "../../shared/command-error";
 import type { ResolvedModelConnection } from "./inference-contracts";
 
-export const nativeEndpoints = {
+const nativeEndpoints = {
   openai: "https://api.openai.com/v1",
   anthropic: "https://api.anthropic.com/v1",
   deepseek: "https://api.deepseek.com",
@@ -119,6 +119,35 @@ export function validateModelEndpoint(
   return url.toString().replace(/\/$/, "");
 }
 
+export async function createAiSdkModel(connection: ResolvedModelConnection, modelId: string) {
+  const provider = connection.provider ?? "openai";
+  const id = modelIdInput.parse(modelId);
+  if (id.startsWith(`${provider}/`))
+    throw new CommandError("conflict", "Select the provider model ID without a provider prefix");
+  const baseURL = connection.baseURL;
+  const responses = modelProviderOptions(connection, id) !== undefined;
+  const options = { apiKey: connection.apiKey, ...(baseURL ? { baseURL } : {}) };
+  switch (provider) {
+    case "anthropic": {
+      const { createAnthropic } = await import("@ai-sdk/anthropic");
+      return createAnthropic(options)(id);
+    }
+    case "deepseek": {
+      const { createDeepSeek } = await import("@ai-sdk/deepseek");
+      return createDeepSeek(options)(id);
+    }
+    case "google": {
+      const { createGoogleGenerativeAI } = await import("@ai-sdk/google");
+      return createGoogleGenerativeAI(options)(id);
+    }
+    case "openai": {
+      const { createOpenAI } = await import("@ai-sdk/openai");
+      const sdk = createOpenAI(options);
+      return responses ? sdk.responses(id) : sdk.chat(id);
+    }
+  }
+}
+
 export async function nativeModel(
   connection: ResolvedModelConnection,
   modelId: string,
@@ -127,33 +156,8 @@ export async function nativeModel(
   const id = modelIdInput.parse(modelId);
   if (id.startsWith(`${provider}/`))
     throw new CommandError("conflict", "Select the provider model ID without a provider prefix");
-  const baseURL = connection.baseURL;
-  const responses = modelProviderOptions(connection, id) !== undefined;
-  // Mastra's explicit Responses route works, but URL overrides otherwise select
-  // compatible Chat, not native Messages/DeepSeek/OpenAI Chat semantics.
-  // Keep native SDKs for enterprise endpoints; routing one Responses branch
-  // through Mastra would not remove the OpenAI dependency still needed for Chat.
-  if (baseURL || responses) {
-    const options = { apiKey: connection.apiKey, ...(baseURL ? { baseURL } : {}) };
-    switch (provider) {
-      case "anthropic": {
-        const { createAnthropic } = await import("@ai-sdk/anthropic");
-        return createAnthropic(options)(id);
-      }
-      case "deepseek": {
-        const { createDeepSeek } = await import("@ai-sdk/deepseek");
-        return createDeepSeek(options)(id);
-      }
-      case "google": {
-        const { createGoogleGenerativeAI } = await import("@ai-sdk/google");
-        return createGoogleGenerativeAI(options)(id);
-      }
-      case "openai": {
-        const { createOpenAI } = await import("@ai-sdk/openai");
-        const sdk = createOpenAI(options);
-        return responses ? sdk.responses(id) : sdk.chat(id);
-      }
-    }
+  if (connection.baseURL || modelProviderOptions(connection, id) !== undefined) {
+    return createAiSdkModel(connection, id);
   }
   return { id: `${provider}/${id}` as const, apiKey: connection.apiKey };
 }

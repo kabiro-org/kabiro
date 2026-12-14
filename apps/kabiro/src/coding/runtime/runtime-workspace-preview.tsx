@@ -149,7 +149,6 @@ function RuntimeFrameStatusOverlay(props: {
   appStatus: number | undefined;
   waited: number;
   reconnecting: boolean;
-  restoreUnknown: boolean;
   overlayMounted: boolean;
   overlayActive: boolean;
   appChannel?: string | undefined;
@@ -221,23 +220,15 @@ function RuntimeFrameStatusOverlay(props: {
               </p>
             </Show>
           </Show>
-          <Show
-            when={
-              !props.reconnecting &&
-              (isFailed() || isDelayed()) &&
-              (!props.restoreUnknown || props.onViewLogsInIDE)
-            }
-          >
+          <Show when={!props.reconnecting && (isFailed() || isDelayed())}>
             <div class="flex flex-wrap items-center gap-2">
-              <Show when={!props.restoreUnknown}>
-                <button
-                  type="button"
-                  class={isFailed() ? "primary-button" : "quiet-button"}
-                  onClick={props.onReload}
-                >
-                  {t("workspace.runtimeReloadView")}
-                </button>
-              </Show>
+              <button
+                type="button"
+                class={isFailed() ? "primary-button" : "quiet-button"}
+                onClick={props.onReload}
+              >
+                {t("workspace.runtimeReloadView")}
+              </button>
               <Show when={props.onViewLogsInIDE}>
                 <button
                   type="button"
@@ -335,8 +326,6 @@ export function AttachedRuntimeFrame(props: {
   const startingProcess = () => processState() === "starting";
   const unhealthyProcess = () =>
     processState() === "failed" || processState() === "stopped" || startingProcess();
-  const restoreUnknown = () =>
-    props.attempt?.state === "resuming" && Boolean(props.attempt?.failure);
   const isBrowserLoading = () =>
     previewSurface() === "browser" &&
     (frameState().kind === "loading" || Boolean(props.reconnecting));
@@ -809,7 +798,6 @@ export function AttachedRuntimeFrame(props: {
           appStatus={appStatus()}
           waited={waited()}
           reconnecting={Boolean(props.reconnecting)}
-          restoreUnknown={restoreUnknown()}
           overlayMounted={overlayMounted()}
           overlayActive={overlayActive()}
           appChannel={props.appChannel}

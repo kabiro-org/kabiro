@@ -8,8 +8,8 @@ import { plainErrorFor } from "../../shared/command-error";
 
 export function mcpAuthorizationQuery(url: string) {
   const parsed = new URL(url, "https://kabiro.invalid");
-  const parameters = parsed.searchParams;
-  return parameters.get("client_id")?.startsWith("kabiro-mcp-") && parameters.has("sig")
+  return parsed.searchParams.get("client_id")?.startsWith("kabiro-mcp-") &&
+    parsed.searchParams.has("sig")
     ? parsed.search.slice(1)
     : undefined;
 }
@@ -24,12 +24,11 @@ export function MCPAuthorization(props: { query: string; userName: string }) {
     setBusy(true);
     setError("");
     try {
-      const scopes = details()
-        ?.scopes.filter((scope) => work() || scope !== "kabiro:work")
-        .join(" ");
       const result = await kabiroIdentityClient.oauth2.consent({
         accept,
-        scope: scopes,
+        scope: details()
+          ?.scopes.filter((scope) => work() || scope !== "kabiro:work")
+          .join(" "),
         oauth_query: props.query,
       });
       if (result.error) throw new Error(t("settingsOps.mcpAuthConfirmError"));

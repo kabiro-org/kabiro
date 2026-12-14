@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { drizzleTransaction } from "#db/client";
 import {
   forgeBinding,
@@ -9,18 +10,14 @@ import {
 import { createKnowledgeController } from "./controller";
 import { kabiroForgeSource } from "./forge-source";
 import { listDirectory, repositoryMap } from "./generation-support";
-import { createDocumentSearchCache } from "./page-operations";
+import { createKnowledgePages } from "./page-operations";
 import {
-  createRepositoryKnowledgeCache,
+  createKnowledgeRepository,
   type KnowledgeGenerationRecord,
   type ProjectKnowledgeState,
 } from "./repository-source";
 import { repositoryBrowserURL, repositoryLink } from "./source-link";
-import {
-  createWikiSourceUpdates,
-  sourceUpdateConfigDigest,
-  wikiHookSecret,
-} from "./source-updates";
+import { createWikiSourceUpdates, wikiHookSecret } from "./source-updates";
 
 test("repositoryMap orients concisely, prioritizes native contracts, and pages directories", () => {
   const f = (path: string, size: number) => ({ path, size });
@@ -92,87 +89,199 @@ test("repositoryMap orients concisely, prioritizes native contracts, and pages d
 });
 
 test("repository and document search caches coalesce reads, retry failures, and enforce size/count bounds", async () => {
-  const cache = createRepositoryKnowledgeCache();
-  let [invReads, blobReads, evictReads, lockReads] = [0, 0, 0, 0];
-  const loadInv = async () => {
-    invReads++;
-    return [{ path: "README.md", sha: "blob", size: 4 }];
+  const origin = {
+    apiURL: "http://forge.test/api/v1/",
+    publicURL: "https://git.test",
+    owner: "owned",
   };
-  await Promise.all([cache.inventory("a", "c1", loadInv), cache.inventory("a", "c1", loadInv)]);
-  await cache.inventory("a", "c2", loadInv);
-  await cache.inventory("b", "c1", loadInv);
-  expect(invReads).toBe(3);
+  let activeProject = { id: "a", name: "a", url: "https://git.test/owned/a.git" };
+  const fakeDb = {
+    db: {
+      select: () => ({
+        from: () => ({
+          where: () => {
+            const rows = [
+              {
+                id: activeProject.id,
+                name: activeProject.name,
+                repositoryURL: activeProject.url,
+                defaultBranch: "main",
+                actorTemplatePath: ".kabiro/actor-template.json",
+              },
+            ];
+            return Object.assign(Promise.resolve(rows), {
+              orderBy: () => ({ limit: async () => [] }),
+            });
+          },
+        }),
+      }),
+    },
+  } as never;
 
-  const loadBlob = async () => {
+  let invReads = 0;
+  let blobReads = 0;
+  let currentFiles = [{ path: "README.md", sha: "blob", size: 4 }];
+  let readFileImpl: (path: string, commit: string) => Promise<string> = async () => {
     blobReads++;
     return "body";
   };
-  expect(await cache.content("a", "blob", loadBlob)).toBe("body");
-  await cache.content("a", "blob", loadBlob);
-  await expect(
-    cache.content("a", "fail", () => Promise.reject(new Error("offline"))),
-  ).rejects.toThrow("offline");
-  expect(await cache.content("a", "fail", loadBlob)).toBe("body");
-  await cache.content("b", "blob", loadBlob);
+  const repo = createKnowledgeRepository(
+    fakeDb,
+    {
+      getDefaultBranch: async () => ({ name: "main", headSha: "c1" }),
+      listFiles: async () => {
+        invReads++;
+        return currentFiles;
+      },
+      getFileInfo: async (_r, path, commit) => ({
+        path,
+        sha: "sha",
+        content: await readFileImpl(path, commit),
+      }),
+    },
+    origin,
+    { requireDevelopment: async () => ({}) as never },
+  );
+
+  await Promise.all([repo.inventory("a", "c1"), repo.inventory("a", "c1")]);
+  await repo.inventory("a", "c2");
+  activeProject = { id: "b", name: "b", url: "https://git.test/owned/b.git" };
+  await repo.inventory("b", "c1");
+  expect(invReads).toBe(3);
+
+  activeProject = { id: "a", name: "a", url: "https://git.test/owned/a.git" };
+  const snapA = await repo.inventory("a", "c1");
+  expect((await repo.documentContent(snapA, "README.md")).body).toBe("body");
+  await repo.documentContent(snapA, "README.md");
+  expect(blobReads).toBe(1);
+
+  currentFiles = [{ path: "README.md", sha: "fail", size: 4 }];
+  const snapFail = await repo.inventory("a", "c-fail");
+  readFileImpl = () => Promise.reject(new Error("offline"));
+  await expect(repo.documentContent(snapFail, "README.md")).rejects.toThrow("offline");
+  readFileImpl = async () => {
+    blobReads++;
+    return "body";
+  };
+  expect((await repo.documentContent(snapFail, "README.md")).body).toBe("body");
+  activeProject = { id: "b", name: "b", url: "https://git.test/owned/b.git" };
+  const snapB = await repo.inventory("b", "c1");
+  await repo.documentContent(snapB, "README.md");
   expect(blobReads).toBe(3);
 
-  await expect(cache.content("a", "big", async () => "a".repeat(250_001))).rejects.toThrow(
-    "size limit",
-  );
-  const loadFirst = async () => {
-    evictReads++;
-    return "first";
+  activeProject = { id: "a", name: "a", url: "https://git.test/owned/a.git" };
+  currentFiles = [{ path: "README.md", sha: "big", size: 100 }];
+  const snapBig = await repo.inventory("a", "c-big");
+  readFileImpl = async () => "a".repeat(250_001);
+  await expect(repo.documentContent(snapBig, "README.md")).rejects.toThrow("size limit");
+
+  let evictReads = 0;
+  currentFiles = [
+    { path: "README.md", sha: "first", size: 5 },
+    ...Array.from({ length: 513 }, (_, i) => ({ path: `docs/f-${i}.md`, sha: `s-${i}`, size: 4 })),
+  ];
+  const snapEvict = await repo.inventory("a", "c-evict");
+  readFileImpl = async (path) => {
+    if (path === "README.md") evictReads++;
+    return path === "README.md" ? "first" : "body";
   };
-  await cache.content("a", "first", loadFirst);
-  for (let i = 0; i < 513; i++) await cache.content("a", String(i), async () => "body");
-  await cache.content("a", "first", loadFirst);
+  await repo.documentContent(snapEvict, "README.md");
+  for (let i = 0; i < 513; i++) await repo.documentContent(snapEvict, `docs/f-${i}.md`);
+  await repo.documentContent(snapEvict, "README.md");
   expect(evictReads).toBe(2);
 
   const lockBody = "package: dependency\n".repeat(24000);
   const lockBytes = Buffer.byteLength(lockBody);
-  const loadLock = async () => {
+  let lockReads = 0;
+  currentFiles = [
+    { path: "README.md", sha: "lock", size: 100 },
+    { path: "src/lock.ts", sha: "lock", size: lockBytes },
+  ];
+  const lockCommit = "a".repeat(40);
+  const snapLock = await repo.inventory("a", lockCommit);
+  readFileImpl = async () => {
     lockReads++;
     return lockBody;
   };
   await Promise.all([
-    expect(cache.content("a", "lock", loadLock)).rejects.toThrow("size limit"),
-    expect(cache.content("a", "lock", loadLock, lockBytes)).resolves.toBe(lockBody),
+    expect(repo.documentContent(snapLock, "README.md")).rejects.toThrow("size limit"),
+    expect(
+      repo.code(
+        "a",
+        { commitSha: lockCommit, path: "src/lock.ts", startLine: 1, lineCount: 2 },
+        "u",
+      ),
+    ).resolves.toMatchObject({ path: "src/lock.ts" }),
   ]);
-  expect(await cache.content("a", "lock", loadLock, lockBytes)).toBe(lockBody);
-  expect(lockReads).toBe(2);
-  await expect(cache.content("a", "lock", loadLock)).rejects.toThrow("size limit");
-  await expect(cache.content("a", "lock", loadLock, lockBytes - 1)).rejects.toThrow("size limit");
-
-  const search = createDocumentSearchCache();
-  const doc = (body = "Useful") => [{ path: "docs/use.md", sha: "blob", title: "Use", body }];
-  let docReads = 0;
-  const loadDoc = async () => {
-    docReads++;
-    return doc();
-  };
-  const first = search.get("repo:a", loadDoc);
-  expect(search.get("repo:a", loadDoc)).toBe(first);
-  await first;
-  await search.get("repo:b", loadDoc);
-  expect(docReads).toBe(2);
-  await expect(search.get("fail", () => Promise.reject(new Error("Unavailable")))).rejects.toThrow(
-    "Unavailable",
+  await repo.code(
+    "a",
+    { commitSha: lockCommit, path: "src/lock.ts", startLine: 1, lineCount: 2 },
+    "u",
   );
-  expect(await search.get("fail", loadDoc)).toEqual(doc());
+  expect(lockReads).toBe(2);
+  await expect(repo.documentContent(snapLock, "README.md")).rejects.toThrow("size limit");
 
-  const retained = search.get("first", async () => doc());
-  await retained;
-  for (let i = 0; i < 8; i++) await search.get(`c-${i}`, async () => doc());
-  expect(search.get("first", async () => doc())).not.toBe(retained);
-  await expect(
-    search.get("huge", async () => doc("é".repeat(8 * 1024 * 1024 + 1))),
-  ).rejects.toThrow("size limit");
+  // Document search cache coalescing, retry, LRU eviction, and byte bounds via createKnowledgePages.
+  let docReads = 0;
+  let searchCommit = "s-a";
+  let searchBody = "Useful content";
+  let searchDocFail = false;
+  const pages = createKnowledgePages(
+    fakeDb,
+    {
+      inventory: async () => ({
+        project: { repositoryURL: "https://git.test/owned/search.git" },
+        commitSha: searchCommit,
+        files: [{ path: "docs/use.md", sha: `sha-${searchCommit}`, size: 100 }],
+      }),
+      documentContent: async () => {
+        docReads++;
+        if (searchDocFail) throw new Error("Unavailable");
+        return { body: searchBody };
+      },
+    } as never,
+    { canDevelop: async () => true, requireDevelopment: async () => ({}) as never },
+  );
+
+  await Promise.all([pages.search("a", "useful", "u"), pages.search("a", "useful", "u")]);
+  expect(docReads).toBe(1);
+  searchCommit = "s-b";
+  await pages.search("a", "useful", "u");
+  expect(docReads).toBe(2);
+
+  searchCommit = "s-fail";
+  searchDocFail = true;
+  await expect(pages.search("a", "useful", "u")).rejects.toThrow("Unavailable");
+  searchDocFail = false;
+  expect((await pages.search("a", "useful", "u")).length).toBe(1);
+
+  searchCommit = "s-first";
+  await pages.search("a", "useful", "u");
+  const readsBeforeEvict = docReads;
+  for (let i = 0; i < 32; i++) {
+    searchCommit = `s-c-${i}`;
+    await pages.search("a", "useful", "u");
+  }
+  searchCommit = "s-first";
+  await pages.search("a", "useful", "u");
+  expect(docReads).toBe(readsBeforeEvict + 33);
+
+  searchCommit = "s-huge";
+  searchBody = "é".repeat(8 * 1024 * 1024 + 1);
+  await expect(pages.search("a", "useful", "u")).rejects.toThrow("size limit");
+
   const big = "x".repeat(12 * 1024 * 1024);
-  const oldest = search.get("big-a", async () => doc(big));
-  await oldest;
-  await search.get("big-b", async () => doc(big));
-  await search.get("big-c", async () => doc(big));
-  expect(search.get("big-a", async () => doc())).not.toBe(oldest);
+  searchBody = big;
+  searchCommit = "big-a";
+  await pages.search("a", "x", "u");
+  const readsAfterBigA = docReads;
+  searchCommit = "big-b";
+  await pages.search("a", "x", "u");
+  searchCommit = "big-c";
+  await pages.search("a", "x", "u");
+  searchCommit = "big-a";
+  await pages.search("a", "x", "u");
+  expect(docReads).toBe(readsAfterBigA + 3);
 });
 
 test("kabiroForgeSource, Source controller binding matrix, and public commit links stay strictly bounded", async () => {
@@ -310,46 +419,49 @@ test.each([
     const headSha = "a".repeat(40);
     const now = new Date(Date.now() - 5_000).toISOString();
     let knowledgeState: ProjectKnowledgeState = {
-      generations: [
-        {
-          id: "22222222-2222-4222-8222-222222222222",
-          projectId: projectID,
-          state: genState,
-          sourceCommitSha: genSha,
-          pageCount: null,
-          failure: genState === "failed" ? "Model error" : null,
-          createdBy: "33333333-3333-4333-8333-333333333333",
-          modelId: "m1",
-          attemptId: null,
-          modelConnectionId: null,
-          modelConnectionVersion: null,
-          progress: null,
-          createdAt: now,
-          updatedAt: now,
-          completedAt: genState === "running" ? null : now,
-        },
-      ],
-      sourceUpdates: [
-        {
-          id: "44444444-4444-4444-8444-444444444444",
-          projectId: projectID,
-          state: "ready",
-          targetUrl: `https://kabiro.test/api/wiki/source-events/${projectID}`,
-          hookId: 9,
-          configDigest: sourceUpdateConfigDigest(
-            `https://kabiro.test/api/wiki/source-events/${projectID}`,
-            "main",
-            ["push"],
-            wikiHookSecret("s".repeat(32), projectID),
-          ),
-          eventVersion: "2",
-          handledVersion: "1",
-          nextAttemptAt: now,
-          error: null,
-          createdAt: now,
-          updatedAt: now,
-        },
-      ],
+      generation: {
+        id: "22222222-2222-4222-8222-222222222222",
+        projectId: projectID,
+        state: genState,
+        sourceCommitSha: genSha,
+        pageCount: null,
+        failure: genState === "failed" ? "Model error" : null,
+        createdBy: "33333333-3333-4333-8333-333333333333",
+        modelId: "m1",
+        attemptId: null,
+        modelConnectionId: null,
+        modelConnectionVersion: null,
+        progress: null,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: genState === "running" ? null : now,
+      },
+      lastSucceededCommitSha: genState === "succeeded" ? genSha : null,
+      sourceUpdate: {
+        id: "44444444-4444-4444-8444-444444444444",
+        projectId: projectID,
+        state: "ready",
+        targetUrl: `https://kabiro.test/api/wiki/source-events/${projectID}`,
+        hookId: 9,
+        configDigest: createHash("sha256")
+          .update(
+            JSON.stringify({
+              target: `https://kabiro.test/api/wiki/source-events/${projectID}`,
+              branchFilter: "main",
+              events: ["push"],
+              secretHash: createHash("sha256")
+                .update(wikiHookSecret("s".repeat(32), projectID))
+                .digest("hex"),
+            }),
+          )
+          .digest("hex"),
+        eventVersion: "2",
+        handledVersion: "1",
+        nextAttemptAt: now,
+        error: null,
+        createdAt: now,
+        updatedAt: now,
+      },
     };
     let updates = 0;
     const fixture = forgeBindingDatabase(
@@ -370,8 +482,8 @@ test.each([
         if (text.includes('"setup_readiness"')) {
           return [[knowledgeState, {}]];
         }
-        if (text.includes("jsonb_array_elements")) {
-          const latest = knowledgeState.sourceUpdates.at(-1);
+        if (text.includes("handledVersion")) {
+          const latest = knowledgeState.sourceUpdate;
           if (
             latest &&
             BigInt(latest.handledVersion) < BigInt(latest.eventVersion) &&
@@ -382,9 +494,7 @@ test.each([
           return [];
         }
         if (text.includes("->>'configDigest'")) {
-          const latest = knowledgeState.sourceUpdates.at(-1) as
-            | (ProjectKnowledgeState["sourceUpdates"][number] & { configDigest?: string | null })
-            | undefined;
+          const latest = knowledgeState.sourceUpdate;
           return [
             [
               projectID,
@@ -436,7 +546,7 @@ test.each([
     });
 
     expect(await sourceUpdates.drain()).toBe(true);
-    expect(knowledgeState.sourceUpdates.at(-1)?.handledVersion).toBe(expectedHandled);
+    expect(knowledgeState.sourceUpdate?.handledVersion).toBe(expectedHandled);
     expect(await sourceUpdates.drain()).toBe(false);
 
     // Matching Forgejo hook skips configurePushHook and skips redundant DB write when already ready.
@@ -449,24 +559,24 @@ test.each([
 
     // Drifted Forgejo hook triggers configurePushHook and 1 clean DB update when state isn't ready.
     const [firstHook] = hooks;
-    const [firstUpdate] = knowledgeState.sourceUpdates;
+    const firstUpdate = knowledgeState.sourceUpdate;
     if (!firstHook || !firstUpdate) throw new Error("Expected fixture hook and sourceUpdate");
     hooks = [{ ...firstHook, branchFilter: "develop" }];
-    knowledgeState.sourceUpdates[0] = { ...firstUpdate, state: "failed" };
+    knowledgeState.sourceUpdate = { ...firstUpdate, state: "failed" };
     const updatesBeforeRepair = updates;
     expect(await sourceUpdates.repair()).toBe(true);
     expect([creates, configures, updates - updatesBeforeRepair]).toEqual([0, 1, 1]);
-    expect(knowledgeState.sourceUpdates.at(-1)?.state).toBe("ready");
+    expect(knowledgeState.sourceUpdate?.state).toBe("ready");
 
     // Stale configDigest (e.g. secret rotation) triggers repair even when state is ready and targetUrl matches.
-    const [repairedUpdate] = knowledgeState.sourceUpdates;
+    const repairedUpdate = knowledgeState.sourceUpdate;
     if (!repairedUpdate) throw new Error("Expected repaired sourceUpdate");
     hooks = [{ ...firstHook, branchFilter: "main" }];
-    knowledgeState.sourceUpdates[0] = {
+    knowledgeState.sourceUpdate = {
       ...repairedUpdate,
       state: "ready",
       configDigest: "stale-digest",
-    } as ProjectKnowledgeState["sourceUpdates"][number] & { configDigest: string };
+    };
     const configuresBeforeRotate = configures;
     const updatesBeforeRotate = updates;
     expect(await sourceUpdates.repair()).toBe(true);
@@ -499,48 +609,99 @@ test("knowledge controller reconcile short-circuits on attempted headSha before 
   };
   let listFilesCalls = 0;
   let defaultBranchCalls = 0;
+  const now = new Date(Date.now() - 5_000).toISOString();
+  let knowledgeState: ProjectKnowledgeState = {
+    generation: attempted,
+    lastSucceededCommitSha: rev,
+    sourceUpdate: {
+      id: "44444444-4444-4444-8444-444444444444",
+      projectId: projectID,
+      state: "ready",
+      targetUrl: `https://kabiro.test/api/wiki/source-events/${projectID}`,
+      hookId: 9,
+      eventVersion: "2",
+      handledVersion: "1",
+      nextAttemptAt: now,
+      error: null,
+      createdAt: now,
+      updatedAt: now,
+    },
+  };
   const fixture = forgeBindingDatabase(
     () => {
       throw new Error("Reconcile must not run raw queries when headSha is already attempted");
     },
-    (text) => {
-      if (text.includes("jsonb_array_length")) {
+    (text, params) => {
+      if (text.includes("pg_notify")) return [];
+      if (text.startsWith("update")) {
+        const next = params[0];
+        knowledgeState = (
+          typeof next === "string" ? JSON.parse(next) : next
+        ) as ProjectKnowledgeState;
+        return [];
+      }
+      if (text.includes("->'generation' IS NOT NULL")) {
         return [
           [
             projectID,
             `${forgeBinding.publicURL}/${forgeBinding.owner}/repo.git`,
             "main",
-            { generations: [attempted], sourceUpdates: [] },
+            knowledgeState,
             userID,
           ],
         ];
       }
+      if (text.includes("handledVersion")) return [[projectID, knowledgeState]];
+      if (text.includes('"repository_url"'))
+        return [[`${forgeBinding.publicURL}/${forgeBinding.owner}/repo.git`, "main"]];
+      if (text.includes('"setup_readiness"')) return [[knowledgeState, {}]];
+      if (text.includes('"knowledge_state"')) return [[knowledgeState]];
       throw new Error(`Unexpected query during settled reconcile: ${text}`);
     },
   );
   fixture.database.db = drizzleTransaction(fixture.database.client);
-  const controller = createKnowledgeController(
-    fixture.database,
-    {
-      async getDefaultBranch() {
-        defaultBranchCalls++;
-        return { name: "main", headSha: rev };
-      },
-      async listFiles() {
-        listFilesCalls++;
-        return [];
-      },
-      async getFileInfo() {
-        throw new Error("Unexpected blob read");
-      },
+  const forge = {
+    async getDefaultBranch() {
+      defaultBranchCalls++;
+      return { name: "main", headSha: rev };
     },
-    async () => {
-      throw new Error("Unexpected generation");
+    async listFiles() {
+      listFilesCalls++;
+      return [];
     },
-  );
+    async getFileInfo() {
+      throw new Error("Unexpected blob read");
+    },
+    async listPushHooks() {
+      return [];
+    },
+    async createPushHook() {
+      return 9;
+    },
+    async configurePushHook(_repo: unknown, id: number) {
+      return id;
+    },
+  };
+  const controller = createKnowledgeController(fixture.database, forge, async () => {
+    throw new Error("Unexpected generation");
+  });
+  const sourceUpdates = createWikiSourceUpdates({
+    database: fixture.database,
+    forge,
+    apiURL: forgeBinding.apiURL,
+    publicURL: forgeBinding.publicURL,
+    owner: forgeBinding.owner,
+    receiverURL: "https://kabiro.test",
+    signingKey: "s".repeat(32),
+    reconcile: (id) => controller.reconcile(id),
+  });
   try {
     expect(await controller.reconcile()).toBe(false);
     expect([defaultBranchCalls, listFilesCalls]).toEqual([1, 0]);
+    expect(await sourceUpdates.drain()).toBe(true);
+    // drain() reuses the branch resolved by controller.reconcile() instead of calling getDefaultBranch twice.
+    expect(defaultBranchCalls).toBe(2);
+    expect(knowledgeState.sourceUpdate?.handledVersion).toBe("2");
   } finally {
     await controller.close();
     restore();

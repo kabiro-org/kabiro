@@ -1,8 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { and, desc, eq, inArray, isNotNull, ne, sql as query } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, ne, or, sql as query } from "drizzle-orm";
 import { z } from "zod";
-import { drizzleTransaction } from "#db/client";
-import { notifyChangeById } from "#db/invalidation";
+import { notifyChangeById, notifyRuntimeAttemptById } from "#db/invalidation";
 import { browserSession, candidateReview, reviewMedia } from "#db/schema";
 import {
   type BuildBrowserResult,
@@ -12,13 +11,13 @@ import {
   desktopCallInput,
 } from "#domain/agent-execution";
 import { createReviewMedia, maximumRecordingBytes } from "../../coding/review/api";
-import type { BrowserExecutionAuthority } from "../../coding/runtime/api";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
+import { createAgentTurnStore } from "../turn-authority/api";
 import {
-  ACTIVE_BROWSER_ROW,
-  authorizeBrowserSession,
-  authorizeRuntimeBrowser,
+  authorizeBrowserLease,
+  authorizeBrowserTarget,
   type BrowserAction,
   type BrowserControllerDatabase,
   type BrowserNativeClient,
@@ -28,28 +27,27 @@ import {
   buildBrowserOperationPayload,
   classifyBrowserFailure,
   LIVE_RECORDING_STATES,
-  mutateBrowserSessionById,
   ownerIdentity,
   prepareBrowserSession,
-  READ_ONLY_OBSERVATION_CALLS,
-  readBrowserLeaseExpiry,
   toBrowserSession,
-  withBrowserExecution,
 } from "./browser-controller-session";
-import { createAgentTurnStore } from "./turn-store";
-
-type RecordingInterruptTarget =
-  | { kind: "recording"; id: string }
-  | { kind: "session"; sessionID: string }
-  | { kind: "turn"; turnID: string };
 
 const recordingManifestInput = z.object({
   bytes: z.number().int().positive().max(maximumRecordingBytes),
   durationMs: z.number().int().nonnegative(),
   note: z.literal("Unchanged frames shortened.").optional(),
 });
+const MAX_RECORDING_CHUNK_BYTES = 524_288;
 const recordingPendingInput = z.strictObject({ state: z.literal("pending") });
-const recordingChunkInput = z.object({ offset: z.number().int(), data: z.string().max(65_536) });
+const recordingChunkInput = z.object({ offset: z.number().int(), data: z.string().max(720_000) });
+const CLOSED_NEEDS_NATIVE_CLEANUP = and(
+  eq(browserSession.state, "closed"),
+  query`(${browserSession.native} IS NOT NULL AND (${browserSession.native}->>'state') IS DISTINCT FROM 'closed')`,
+);
+const NEEDS_CLEANUP = or(
+  ne(browserSession.state, "closed"),
+  query`(${browserSession.native} IS NOT NULL AND (${browserSession.native}->>'state') IS DISTINCT FROM 'closed')`,
+);
 
 export function createBuildBrowserController(
   database: BrowserControllerDatabase,
@@ -58,13 +56,15 @@ export function createBuildBrowserController(
   media = createReviewMedia(database),
 ) {
   const turns = createAgentTurnStore(database);
-  const renewing = new Set<string>();
-  const closing = new Map<string, Promise<void>>();
-  const dispatchedCalls = new Map<string, Set<string>>();
-  const needsObservation = new Set<string>();
-  const sessionCtx = { database, secret, turns, native };
+  const turnCalls = new Map<string, Set<string>>();
 
-  async function interruptRecordings(target: RecordingInterruptTarget, reason: string) {
+  async function interruptRecordings(
+    target:
+      | { kind: "recording"; id: string }
+      | { kind: "session"; sessionID: string }
+      | { kind: "turn"; turnID: string },
+    reason: string,
+  ) {
     const scopeFilter =
       target.kind === "recording"
         ? eq(reviewMedia.id, target.id)
@@ -77,29 +77,9 @@ export function createBuildBrowserController(
       .where(and(scopeFilter, inArray(reviewMedia.state, LIVE_RECORDING_STATES)))
       .returning({ changeId: reviewMedia.changeId })
       .catch(() => []);
-    for (const changeId of new Set(interrupted.map((row) => row.changeId))) {
+    for (const changeId of new Set(interrupted.map((r) => r.changeId))) {
       await notifyChangeById(database.db, changeId).catch(() => {});
     }
-  }
-
-  function executionAuthority(
-    session: BrowserSession,
-    ownerToken: string,
-  ): BrowserExecutionAuthority {
-    return async (send) => {
-      const res = await withBrowserExecution(
-        turns,
-        session,
-        ownerToken,
-        async (_sql, expiresAt) => {
-          send(expiresAt);
-          return true;
-        },
-      );
-      if (!res.allowed) {
-        throw new CommandError("conflict", "Browser Build authority changed before dispatch");
-      }
-    };
   }
 
   async function dispatch(
@@ -110,68 +90,48 @@ export function createBuildBrowserController(
     signal?: AbortSignal,
   ) {
     signal?.throwIfAborted();
+    const exp = await authorizeBrowserLease(database, session, ownerToken);
+    if (!exp) throw new CommandError("conflict", "Browser Build authority changed before dispatch");
     if (action === "browser-call" && call?.name === "browser_open") {
-      await native.prepare(session, executionAuthority(session, ownerToken), signal);
+      await native.prepare(session, signal);
     }
-    const expiresAt = await readBrowserLeaseExpiry(database, session, ownerToken);
-    const payload = buildBrowserOperationPayload(session, action, expiresAt, call);
-    return native.operation(session, payload, async (send) => {
-      const res = await withBrowserExecution(turns, session, ownerToken, async () => {
-        if (Date.parse(expiresAt) - Date.now() < 1_000) {
-          throw new CommandError(
-            "conflict",
-            "Browser dispatch lease expired while awaiting authority",
-          );
-        }
-        signal?.throwIfAborted();
-        send();
-      });
-      if (!res.allowed) {
-        throw new CommandError("conflict", "Browser Build authority changed before dispatch");
-      }
-    });
+    return native.operation(session, buildBrowserOperationPayload(session, action, exp, call));
   }
 
   async function beginRecording(session: BrowserSession, ownerToken: string) {
     let id: string | undefined;
     try {
-      const res = await withBrowserExecution(turns, session, ownerToken, async (sql) => {
-        const db = drizzleTransaction(sql);
-        const [review] = await db
-          .select({
-            id: candidateReview.id,
-            changeId: candidateReview.changeId,
-            commitSha: candidateReview.commitSha,
-          })
-          .from(candidateReview)
-          .where(eq(candidateReview.turnId, session.turnID))
-          .limit(1);
-        if (!review) return false;
-        const [intent] = await db
-          .insert(reviewMedia)
-          .values({
-            id: session.id,
-            changeId: review.changeId,
-            reviewId: review.id,
-            browserSessionId: session.id,
-            kind: "recording",
-            commitSha: review.commitSha,
-            runtimeAttemptId: session.attemptID,
-            state: "intended",
-          })
-          .onConflictDoNothing()
-          .returning({
-            id: reviewMedia.id,
-            state: reviewMedia.state,
-            changeId: reviewMedia.changeId,
-          });
-        if (intent?.state === "intended") {
-          id = intent.id;
-          await notifyChangeById(sql, intent.changeId);
-        }
-        return Boolean(id);
-      });
-      if (!res.allowed || !res.value || !id) return;
+      const [review] = await database.db
+        .select({
+          id: candidateReview.id,
+          changeId: candidateReview.changeId,
+          commitSha: candidateReview.commitSha,
+        })
+        .from(candidateReview)
+        .where(eq(candidateReview.turnId, session.turnID))
+        .limit(1);
+      if (!review) return;
+      const [intent] = await database.db
+        .insert(reviewMedia)
+        .values({
+          id: session.id,
+          changeId: review.changeId,
+          reviewId: review.id,
+          browserSessionId: session.id,
+          kind: "recording",
+          commitSha: review.commitSha,
+          runtimeAttemptId: session.attemptID,
+          state: "intended",
+        })
+        .onConflictDoNothing()
+        .returning({
+          id: reviewMedia.id,
+          state: reviewMedia.state,
+          changeId: reviewMedia.changeId,
+        });
+      if (intent?.state !== "intended") return;
+      id = intent.id;
+      await notifyChangeById(database.db, intent.changeId);
       const output = await dispatch(session, ownerToken, "browser-recording-start");
       const started = z
         .object({ startedAt: z.iso.datetime() })
@@ -214,7 +174,7 @@ export function createBuildBrowserController(
         ? AbortSignal.any([signal, AbortSignal.timeout(45_000)])
         : AbortSignal.timeout(45_000);
       let manifest: z.infer<typeof recordingManifestInput>;
-      for (;;) {
+      for (let wait = 100; ; wait = Math.min(wait * 2, 500)) {
         const output = await dispatch(
           session,
           ownerToken,
@@ -223,60 +183,57 @@ export function createBuildBrowserController(
           finishSignal,
         );
         const value: unknown = JSON.parse(output.data ?? "");
-        if (recordingPendingInput.safeParse(value).success) {
-          await delay(500, undefined, { signal: finishSignal });
-          continue;
+        if (!recordingPendingInput.safeParse(value).success) {
+          manifest = recordingManifestInput.parse(value);
+          break;
         }
-        manifest = recordingManifestInput.parse(value);
-        break;
+        await delay(wait, undefined, { signal: finishSignal });
       }
-      const refreshLease = async () => {
-        const res = await withBrowserExecution(
-          turns,
-          session,
-          ownerToken,
-          async (_sql, exp) => exp,
-        );
-        if (!res.allowed || !res.value) {
-          throw new CommandError(
-            "conflict",
-            "Browser Build authority changed before recording read",
-          );
-        }
-        return res.value;
-      };
-      let chunkExpiresAt = await refreshLease();
-      const chunks: Buffer[] = [];
-      for (let offset = 0; offset < manifest.bytes; offset += 49_152) {
+      const exp = new Date(Date.now() + 25_000).toISOString();
+      const fetchChunk = async (offset: number, length: number) => {
         signal?.throwIfAborted();
-        if (Date.parse(chunkExpiresAt) - Date.now() < 2_000) chunkExpiresAt = await refreshLease();
-        const payload = buildBrowserOperationPayload(
-          session,
-          "browser-recording-chunk",
-          chunkExpiresAt,
-          { name: "recording_chunk", arguments: { offset } },
-        );
-        const output = await native.operation(session, payload, async (send) => {
-          signal?.throwIfAborted();
-          send();
+        const payload = buildBrowserOperationPayload(session, "browser-recording-chunk", exp, {
+          name: "recording_chunk",
+          arguments: { offset, length },
         });
+        const output = await native.operation(session, payload);
         const chunk = recordingChunkInput.parse(JSON.parse(output.data ?? ""));
-        const bytes = Buffer.from(chunk.data, "base64");
-        if (
-          chunk.offset !== offset ||
-          bytes.byteLength !== Math.min(49_152, manifest.bytes - offset)
-        ) {
-          throw new Error("Recording chunk did not match its manifest");
-        }
-        chunks.push(bytes);
+        if (chunk.offset !== offset) throw new Error("Recording chunk did not match its manifest");
+        return Buffer.from(chunk.data, "base64");
+      };
+      const first = await fetchChunk(0, MAX_RECORDING_CHUNK_BYTES);
+      const chunkSize = first.byteLength;
+      if (
+        chunkSize <= 0 ||
+        chunkSize > manifest.bytes ||
+        (chunkSize < manifest.bytes && chunkSize > MAX_RECORDING_CHUNK_BYTES)
+      ) {
+        throw new Error("Recording chunk did not match its manifest");
       }
-      const bytes = Buffer.concat(chunks);
+      const total = Math.ceil(manifest.bytes / chunkSize);
+      const chunks = new Array<Buffer>(total);
+      chunks[0] = first;
+      if (total > 1) {
+        await runBounded(
+          Array.from({ length: total - 1 }, (_, i) => i + 1),
+          6,
+          async (index) => {
+            const offset = index * chunkSize;
+            const part = await fetchChunk(offset, chunkSize);
+            if (part.byteLength !== Math.min(chunkSize, manifest.bytes - offset)) {
+              throw new Error("Recording chunk did not match its manifest");
+            }
+            chunks[index] = part;
+          },
+        );
+      }
+      const bytes = Buffer.concat(chunks, manifest.bytes);
       if (bytes.readUInt32BE(0) !== 0x1a45dfa3) throw new Error("Recording is not WebM");
       const proof = await media.stage(recording.id, bytes);
       signal?.throwIfAborted();
-      await withBrowserExecution(turns, session, ownerToken, async (sql) => {
-        await media.complete(proof, manifest.durationMs, sql, manifest.note);
-      });
+      await database.client.begin((sql) =>
+        media.complete(proof, manifest.durationMs, sql, manifest.note),
+      );
     } catch (cause) {
       reportFailure("browser.recording-finish")(cause);
       await interruptRecordings(
@@ -287,58 +244,29 @@ export function createBuildBrowserController(
   }
 
   async function closeSession(id: string, cause?: unknown) {
-    const previous = closing.get(id);
-    if (previous) return previous;
     const failure = classifyBrowserFailure(cause);
-    const summary = failure.message ? `Inspection ended: ${failure.message}` : null;
-    const work = (async () => {
-      const fenced = await mutateBrowserSessionById(database, id, (current, now) =>
-        current.state === "closed" || current.meta.cleanupIntendedAt
-          ? undefined
-          : {
-              state: current.state,
-              meta: {
-                ...current.meta,
-                cleanupIntendedAt: now,
-                outcomeSummary: current.meta.outcomeSummary ?? summary ?? null,
-              },
-            },
-      );
-      if (!fenced || fenced.state === "closed") return;
-      await interruptRecordings(
-        { kind: "session", sessionID: id },
-        "Recording interrupted. App observations and QA results are retained separately.",
-      );
-      needsObservation.delete(id);
-      try {
-        await native.close(toBrowserSession(fenced));
-        await mutateBrowserSessionById(database, id, (current, now) =>
-          current.state === "closed"
-            ? undefined
-            : {
-                state: "closed",
-                meta: {
-                  ...current.meta,
-                  cleanupIntendedAt: current.meta.cleanupIntendedAt ?? now,
-                  outcomeSummary:
-                    current.meta.outcomeSummary ??
-                    "Original native Browser Actor and template deletion confirmed",
-                },
-              },
-        );
-      } catch {
-        // Leave state non-closed with cleanupIntendedAt set so reconcileCleanup retries.
-      }
-    })();
-    closing.set(id, work);
-    try {
-      await work;
-    } finally {
-      closing.delete(id);
-    }
+    const summary =
+      (failure.message ? `Inspection ended: ${failure.message}` : null) ??
+      "Original native Browser Actor and template deletion confirmed";
+    const [row] = await database.db
+      .update(browserSession)
+      .set({
+        state: "closed",
+        meta: query`${browserSession.meta} || jsonb_build_object('outcomeSummary', COALESCE(${browserSession.meta}->>'outcomeSummary', ${summary}::text))`,
+        updatedAt: query`clock_timestamp()`,
+      })
+      .where(and(eq(browserSession.id, id), NEEDS_CLEANUP))
+      .returning(browserSessionColumns);
+    if (!row) return;
+    await notifyRuntimeAttemptById(database.db, row.runtimeAttemptId);
+    await interruptRecordings(
+      { kind: "session", sessionID: id },
+      "Recording interrupted. App observations and QA results are retained separately.",
+    );
+    await native.close(toBrowserSession(row)).catch(() => {});
   }
 
-  async function closeSessionsWhere(where: ReturnType<typeof and> | ReturnType<typeof ne>) {
+  async function closeSessionsWhere(where: ReturnType<typeof and> | typeof NEEDS_CLEANUP) {
     const sessions = await database.db
       .select({ id: browserSession.id })
       .from(browserSession)
@@ -347,10 +275,10 @@ export function createBuildBrowserController(
     return sessions.length > 0;
   }
 
-  function claimCallSlot(session: BrowserSession, requestID: string | number, callName: string) {
+  function claimCallSlot(session: BrowserSession, requestID: string | number) {
     const callKey = `${session.turnID}:${session.ownerID}`;
-    const calls = dispatchedCalls.get(callKey) ?? new Set<string>();
-    dispatchedCalls.set(callKey, calls);
+    const calls = turnCalls.get(callKey) ?? new Set<string>();
+    turnCalls.set(callKey, calls);
     const identity = `${typeof requestID}:${requestID}`;
     if (calls.has(identity)) {
       throw new CommandError(
@@ -362,12 +290,6 @@ export function createBuildBrowserController(
       throw new CommandError(
         "conflict",
         "This turn reached its 128 browser-call limit. Continue in a new authorized turn.",
-      );
-    }
-    if (needsObservation.has(session.id) && !READ_ONLY_OBSERVATION_CALLS.has(callName as never)) {
-      throw new CommandError(
-        "conflict",
-        "Inspect a fresh browser_snapshot after the failed interaction before issuing another UI action. Do not replay an unconfirmed mutation.",
       );
     }
     calls.add(identity);
@@ -385,30 +307,26 @@ export function createBuildBrowserController(
       .select({ id: candidateReview.id })
       .from(candidateReview)
       .where(and(eq(candidateReview.turnId, session.turnID), isNotNull(candidateReview.result)));
-    if (reported) {
+    if (reported)
       throw new CommandError(
         "conflict",
         "Review report is already recorded. Finish this review without further App actions.",
       );
-    }
-    if (session.state === "closed") {
+    if (session.state === "closed")
       throw new CommandError(
         "conflict",
         "The browser session ended. Start a new authorized turn to continue inspection.",
       );
-    }
-    claimCallSlot(session, requestID, call.name);
+    claimCallSlot(session, requestID);
     try {
       const output = await dispatch(session, ownerToken, "browser-call", call, signal);
       signal?.throwIfAborted();
       if (!output.data) throw new CommandError("conflict", "Browser result unavailable");
       const parsed = buildBrowserResultInput.safeParse(JSON.parse(output.data));
-      if (!parsed.success) {
+      if (!parsed.success)
         throw new CommandError("conflict", "Browser returned an invalid observation schema");
-      }
       const result = parsed.data;
       if (result.isError) {
-        needsObservation.add(session.id);
         return {
           isError: true,
           content: [
@@ -434,50 +352,59 @@ export function createBuildBrowserController(
         );
       }
       const inspection = { ...context, changeId: session.changeID };
-      let newlyConfirmed = false;
-      await mutateBrowserSessionById(database, session.id, (current, now) => {
-        if (current.state === "closed") return undefined;
-        newlyConfirmed = !current.meta.createConfirmedAt;
-        return {
+      const [updated] = await database.db
+        .update(browserSession)
+        .set({
           state: "active",
-          meta: {
-            ...current.meta,
-            createConfirmedAt: current.meta.createConfirmedAt ?? now,
-            inspectionContext: inspection,
-          },
-        };
-      });
-      if (call.name === "browser_snapshot") needsObservation.delete(session.id);
-      if (call.name === "browser_open" || newlyConfirmed) await beginRecording(session, ownerToken);
+          meta: query`${browserSession.meta} || jsonb_build_object('inspectionContext', ${JSON.stringify(inspection)}::jsonb)`,
+          updatedAt: query`clock_timestamp()`,
+        })
+        .where(and(eq(browserSession.id, session.id), ne(browserSession.state, "closed")))
+        .returning({ id: browserSession.id });
+      if (updated) await notifyRuntimeAttemptById(database.db, session.attemptID);
+      if (call.name === "browser_open") await beginRecording(session, ownerToken);
       return { ...result, structuredContent: inspection };
     } catch (cause) {
       await closeSession(session.id, cause);
       const failure = classifyBrowserFailure(cause);
-      const reason = failure.message ? `: ${failure.message}` : "";
       throw new CommandError(
         "conflict",
-        `Browser inspection was not confirmed${reason}. Do not replay a UI mutation without checking the App; start a new authorized turn if its browser has ended.`,
+        `Browser inspection was not confirmed${failure.message ? `: ${failure.message}` : ""}. Do not replay a UI mutation without checking the App; start a new authorized turn if its browser has ended.`,
       );
     }
   }
 
   return {
     prepare: (turnID: string, ownerToken: string) =>
-      prepareBrowserSession(sessionCtx, turnID, ownerToken),
+      prepareBrowserSession(secret, turns, turnID, ownerToken),
     authorize: (
       id: string,
       authorization: string | null,
       purpose: "browser" | "facade" = "browser",
-    ) => authorizeBrowserSession(sessionCtx, id, authorization, purpose === "facade"),
+    ) =>
+      authorizeBrowserTarget(
+        database,
+        secret,
+        turns,
+        { kind: "session", id },
+        authorization,
+        purpose === "facade",
+      ),
     authorizeRuntime: (
       attemptID: string,
       turnID: string,
       authorization: string | null,
       purpose: "browser" | "facade" = "browser",
     ) =>
-      authorizeRuntimeBrowser(sessionCtx, attemptID, turnID, authorization, purpose === "facade"),
+      authorizeBrowserTarget(
+        database,
+        secret,
+        turns,
+        { kind: "runtime", attemptID, turnID },
+        authorization,
+        purpose === "facade",
+      ),
     call: executeCall,
-
     async callDesktop(
       session: BrowserSession,
       ownerToken: string,
@@ -493,9 +420,7 @@ export function createBuildBrowserController(
       );
       return { content: [{ type: "text", text: (output.data ?? "{}").slice(0, 32_768) }] };
     },
-
     finishRecording,
-
     async finishTurnRecording(turnID: string, ownerToken: string, signal?: AbortSignal) {
       try {
         const [latest] = await database.db
@@ -515,36 +440,27 @@ export function createBuildBrowserController(
         // Media failure must not change the QA verdict or block exact cleanup.
       }
     },
-
     async renewTurn(turnID: string, ownerToken: string) {
-      if (renewing.has(turnID)) return;
-      renewing.add(turnID);
+      const [row] = await database.db
+        .select(browserSessionColumns)
+        .from(browserSession)
+        .where(
+          and(
+            eq(browserSession.turnId, turnID),
+            eq(browserSession.ownerId, ownerIdentity(ownerToken)),
+            eq(browserSession.state, "active"),
+          ),
+        )
+        .limit(1);
+      if (!row) return;
+      const current = toBrowserSession(row);
       try {
-        const [row] = await database.db
-          .select(browserSessionColumns)
-          .from(browserSession)
-          .where(
-            and(
-              eq(browserSession.turnId, turnID),
-              eq(browserSession.ownerId, ownerIdentity(ownerToken)),
-              ACTIVE_BROWSER_ROW,
-            ),
-          )
-          .limit(1);
-        if (!row) return;
-        const current = toBrowserSession(row);
-        try {
-          await dispatch(current, ownerToken, "browser-renew");
-        } catch (cause) {
-          if (classifyBrowserFailure(cause).category !== "transient") {
-            await closeSession(current.id, cause);
-          }
-        }
-      } finally {
-        renewing.delete(turnID);
+        await dispatch(current, ownerToken, "browser-renew");
+      } catch (cause) {
+        if (classifyBrowserFailure(cause).category !== "transient")
+          await closeSession(current.id, cause);
       }
     },
-
     async closeTurn(turnID: string) {
       await interruptRecordings(
         { kind: "turn", turnID },
@@ -555,30 +471,17 @@ export function createBuildBrowserController(
         .from(browserSession)
         .where(eq(browserSession.turnId, turnID));
       await Promise.all(sessions.map(({ id }) => closeSession(id)));
-      for (const session of sessions) dispatchedCalls.delete(`${turnID}:${session.ownerID}`);
+      for (const session of sessions) turnCalls.delete(`${turnID}:${session.ownerID}`);
     },
-
     closeChange: async (changeID: string) => {
-      await closeSessionsWhere(
-        and(eq(browserSession.changeId, changeID), ne(browserSession.state, "closed")),
-      );
+      await closeSessionsWhere(and(eq(browserSession.changeId, changeID), NEEDS_CLEANUP));
     },
-    reconcileCleanup: () =>
-      closeSessionsWhere(
-        and(
-          ne(browserSession.state, "closed"),
-          query`(${browserSession.meta}->>'cleanupIntendedAt') IS NOT NULL`,
-        ),
-      ),
+    reconcileCleanup: () => closeSessionsWhere(CLOSED_NEEDS_NATIVE_CLEANUP),
     recover: async (attemptID?: string) => {
       await closeSessionsWhere(
         attemptID === undefined
-          ? ne(browserSession.state, "closed")
-          : and(
-              eq(browserSession.runtimeAttemptId, attemptID),
-              ne(browserSession.state, "closed"),
-              query`(${browserSession.meta}->>'cleanupIntendedAt') IS NOT NULL`,
-            ),
+          ? NEEDS_CLEANUP
+          : and(eq(browserSession.runtimeAttemptId, attemptID), CLOSED_NEEDS_NATIVE_CLEANUP),
       );
     },
   };

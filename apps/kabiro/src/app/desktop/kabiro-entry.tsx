@@ -1,5 +1,6 @@
 import { ClientOnly, useLoaderData, useLocation, useRouter } from "@tanstack/solid-router";
 import {
+  createEffect,
   createMemo,
   createSignal,
   Errored,
@@ -16,40 +17,15 @@ import { SignIn } from "../../platform/access/sign-in";
 import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
 import { plainErrorFor } from "../../shared/command-error";
 import { t } from "../i18n/client";
-import { createChangeEffect } from "../realtime/reads";
 import { Button } from "../ui/button";
 import { resolvedTheme } from "../ui/theme";
 import { projectIDFromPathname, readCachedDesktopBackground } from "./artworks";
 
 const MAX_BOOT_AUTO_RETRIES = 5;
-const AUTH_HINT_KEY = "kabiro:auth-hint";
 
 const AuthenticatedKabiro = lazy(async () => ({
   default: (await import("./kabiro")).AuthenticatedKabiro,
 }));
-
-function writeAuthHint(authenticated: boolean) {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(AUTH_HINT_KEY, authenticated ? "1" : "0");
-  } catch {
-    // Ignore storage errors (private browsing / disabled storage).
-  }
-}
-
-function shouldPreloadAuthenticatedDesktop(pathname: string, isMcpAuth: boolean): boolean {
-  if (typeof window === "undefined" || isMcpAuth) return false;
-  if (/^\/(sign-in|reset-password)(\/|$)/.test(pathname)) return false;
-  if (pathname !== "/" && pathname !== "") return true;
-  try {
-    const hint = window.localStorage.getItem(AUTH_HINT_KEY);
-    if (hint === "1") return true;
-    if (hint === "0") return false;
-    return readCachedDesktopBackground() !== undefined;
-  } catch {
-    return false;
-  }
-}
 
 const CHUNK_RELOAD_PATTERN =
   /failed to fetch dynamically imported module|importing a module script failed|updating|new version|server function/i;
@@ -103,7 +79,7 @@ export function OpeningFallback(props: {
       localAttempts += 1;
       return 1_500;
     };
-    createChangeEffect(cause, (err) => {
+    createEffect(cause, (err) => {
       if (typeof window === "undefined") return;
       console.error("[kabiro] Unhandled UI error:", err);
       if (tryChunkReload(err)) return;
@@ -120,7 +96,6 @@ export function OpeningFallback(props: {
   async function handleSignOut() {
     if (typeof window === "undefined" || signingOut()) return;
     setSigningOut(true);
-    writeAuthHint(false);
     try {
       await protocolRequest(emptyResponseSchema, "/api/auth/sign-out", { method: "POST" });
     } catch {
@@ -194,19 +169,7 @@ export function Kabiro() {
   onSettled(() => {
     if (typeof window === "undefined") return;
     resolvedTheme();
-    if (shouldPreloadAuthenticatedDesktop(location().pathname, Boolean(authorization()))) {
-      void AuthenticatedKabiro.preload().catch(() => {
-        // Ignore speculative preload failures; hydration will load on demand.
-      });
-    }
   });
-
-  createChangeEffect(
-    () => Boolean(bootstrap()?.session),
-    (hasSession) => {
-      writeAuthHint(hasSession);
-    },
-  );
 
   const [error, setError] = createSignal("");
   let bootRetryAttempts = 0;
@@ -257,6 +220,8 @@ export function Kabiro() {
                       forgeOrigins={value().forgeOrigins}
                       modelRelayConfigured={value().modelRelayConfigured}
                       attachmentLimits={value().attachmentLimits}
+                      initialProjects={value().initialProjects}
+                      initialBoard={value().initialBoard}
                     />
                   </ClientOnly>
                 }

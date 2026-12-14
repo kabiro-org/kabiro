@@ -106,6 +106,12 @@ export function createWorkReviewOutput(cases: LearningCase[]) {
       .max(evidenceIds.size ? 4 : 0),
   });
 
+  const remap = <T extends { caseIds: string[]; evidenceIds: string[] }>(item: T) => ({
+    ...item,
+    caseIds: mapAliases(item.caseIds, caseIds),
+    evidenceIds: mapAliases(item.evidenceIds, evidenceIds),
+  });
+
   return {
     cases: packet,
     schema,
@@ -117,23 +123,15 @@ export function createWorkReviewOutput(cases: LearningCase[]) {
           if (!item) throw new Error("Missing work review verdict");
           return { ...item, caseId, evidenceIds: mapAliases(item.evidenceIds, evidenceIds) };
         }),
-        findings: output.findings.map((item) => ({
-          ...item,
-          caseIds: mapAliases(item.caseIds, caseIds),
-          evidenceIds: mapAliases(item.evidenceIds, evidenceIds),
-        })),
-        proposals: output.proposals.map((item) => ({
-          ...item,
-          caseIds: mapAliases(item.caseIds, caseIds),
-          evidenceIds: mapAliases(item.evidenceIds, evidenceIds),
-        })),
+        findings: output.findings.map(remap),
+        proposals: output.proposals.map(remap),
       });
     },
   };
 }
 
 export async function reviewWorkWithModel(input: WorkReviewInput): Promise<LearningResult> {
-  const { cases, modelId, connection, authorize } = input;
+  const { cases, modelId, connection } = input;
   const output = createWorkReviewOutput(cases);
   const signal = AbortSignal.any([input.signal, AbortSignal.timeout(90_000)]);
   const usage = createMastraUsage(input.usage, connection.provider ?? "openai", signal);
@@ -150,7 +148,7 @@ export async function reviewWorkWithModel(input: WorkReviewInput): Promise<Learn
     const response = await agent.generate(JSON.stringify({ cases: output.cases }), {
       abortSignal: signal,
       maxSteps: 1,
-      prepareStep: nativeStepGuard({ signal, authorize, maxInputBytes: 192 * 1024 }),
+      prepareStep: nativeStepGuard({ signal, maxInputBytes: 192 * 1024 }),
       modelSettings: { maxRetries: 0, maxOutputTokens: 6_000 },
       ...(providerOptions ? { providerOptions } : {}),
       structuredOutput: { schema: output.schema, jsonPromptInjection: "auto" },
@@ -166,9 +164,7 @@ export async function reviewWorkWithModel(input: WorkReviewInput): Promise<Learn
   }
 }
 
-export async function reviewWork(
+export const reviewWork = async (
   input: WorkReviewInput,
   runModel: (input: WorkReviewInput) => Promise<LearningResult> = reviewWorkWithModel,
-) {
-  return validateLearningResult(await runModel(input), input.cases);
-}
+) => validateLearningResult(await runModel(input), input.cases);

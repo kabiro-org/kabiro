@@ -71,7 +71,7 @@ With `tls.mode: acme`, Traefik issues and renews public Let's Encrypt wildcard c
 | `domain` | Single source of truth deriving `https://<domain>`, `https://git.<domain>`, `*.runtime.<domain>`, and SSH `<domain>:2222`. |
 | `publicURL` / `forgejoPublicURL` | Optional explicit origin overrides (derived automatically from `domain` when omitted). |
 | `edge.enabled` / `edge.serviceType` | Built-in Traefik v3 edge proxy (`true`, `LoadBalancer` for cloud; `ClusterIP` + `edge.hostPorts=true` for Kind). |
-| `tls.mode` | `local` (installation CA + auto-renewal), `acme` (public Let's Encrypt DNS-01 wildcard), or `secret` (operator TLS Secret). |
+| `tls.mode` | `local` (installation CA + leaf cert), `acme` (public Let's Encrypt DNS-01 wildcard), or `secret` (operator TLS Secret). |
 | `tls.acme.{email,dnsProvider,credentialsSecret}` | Provider-agnostic Let's Encrypt DNS-01 settings (all `lego` providers supported). |
 | `ssh.enabled` / `ssh.port` | Native TCP SSH gateway (default `true`, port `2222`, automatically fronted by `edge` on the same LoadBalancer). |
 | `substrate.workspaceConfigurationSecret` | Secret holding Substrate API/Atespace configuration. |

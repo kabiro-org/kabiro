@@ -1,14 +1,14 @@
 import { and, eq, isNotNull, type SQL, sql } from "drizzle-orm";
 import type postgres from "postgres";
 import { drizzleTransaction } from "./client";
-import { accountAccess } from "./schema/access";
 import { change } from "./schema/delivery";
-import { project, projectMembership } from "./schema/projects";
 import { runtimeAttempt } from "./schema/runtime";
 import { developmentWorkspace } from "./schema/workspace";
 
 export const INVALIDATION_CHANNEL = "kabiro_read_invalidation";
 export const SYSTEM_PROJECT_ID = "00000000-0000-0000-0000-000000000000";
+
+type SettingInvalidationKey = "maintenance" | "identity_configuration";
 
 export const READ_INVALIDATION_SCOPES = [
   "lifecycle",
@@ -32,6 +32,7 @@ export type ReadInvalidationScope = (typeof READ_INVALIDATION_SCOPES)[number];
 
 export type InvalidationEvent =
   | { readonly kind: "auth"; readonly userId: string }
+  | { readonly kind: "setting"; readonly key: SettingInvalidationKey }
   | {
       readonly projectId: string;
       readonly scope: ReadInvalidationScope;
@@ -64,6 +65,9 @@ const compact = (list: readonly (InvalidationEvent | false | "" | null | undefin
 
 function serializeEvent(event: InvalidationEvent): string | null {
   if ("kind" in event) {
+    if (event.kind === "setting") {
+      return event.key ? JSON.stringify({ kind: "setting", key: event.key }) : null;
+    }
     return event.userId ? JSON.stringify({ kind: "auth", userId: event.userId }) : null;
   }
   const resourceId = event.resourceId ?? event.projectId;
@@ -111,7 +115,7 @@ async function notifyResolved<Row>(
   if (row) await notifyInvalidation(db, toEvents(row));
 }
 
-/** Notify auth refresh (optional) and `inbox` invalidation for every project accessible to `userId`. */
+/** Notify auth refresh (optional) and a single system-scoped `inbox` invalidation for `userId`. */
 export async function notifyUserInboxInvalidation(
   target: InvalidationTarget,
   userId: string,
@@ -119,21 +123,10 @@ export async function notifyUserInboxInvalidation(
 ): Promise<void> {
   if (!userId) return;
   const db = asDrizzle(target);
-  const [access] = await db
-    .select({ admin: accountAccess.administratorSince })
-    .from(accountAccess)
-    .where(eq(accountAccess.userId, userId))
-    .limit(1);
-  const rows = access?.admin
-    ? await db.select({ id: project.id }).from(project)
-    : await db
-        .select({ id: projectMembership.projectId })
-        .from(projectMembership)
-        .where(eq(projectMembership.userId, userId));
   const audiences = options?.includeShared ? [userId, "shared"] : [userId];
   await notifyInvalidation(db, [
     options?.includeAuth ? { kind: "auth", userId } : null,
-    ...rows.flatMap(({ id }) => audiences.map((audience) => ev(id, "inbox", undefined, audience))),
+    ...audiences.map((audience) => ev(SYSTEM_PROJECT_ID, "inbox", undefined, audience)),
   ]);
 }
 

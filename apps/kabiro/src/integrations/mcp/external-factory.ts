@@ -22,21 +22,34 @@ import { projectAccessIn, projectDevelopmentAuthorityIn } from "../../platform/a
 import { CommandError } from "../../shared/command-error";
 import type { ExternalCallContext, ExternalToolContext } from "./external";
 
-export function iso(value: Date | string | number | null | undefined): string | null {
-  if (value == null) return null;
-  if (typeof value === "number") return new Date(value).toISOString();
-  return value instanceof Date ? value.toISOString() : value;
+export const iso = (value: Date | string | number | null | undefined): string | null =>
+  value == null
+    ? null
+    : typeof value === "number"
+      ? new Date(value).toISOString()
+      : value instanceof Date
+        ? value.toISOString()
+        : value;
+
+export function requireArg<T>(value: T | null | undefined, message: string): T {
+  if (value == null || value === "") throw new CommandError("invalid", message);
+  return value;
+}
+
+export function requireService<T>(service: T | undefined, name: string): T {
+  if (!service) throw new CommandError("unavailable", `${name} service is unavailable`);
+  return service;
 }
 
 function buildSnippet(body: string, rawQuery: string): string {
   const normalized = body.replace(/\s+/g, " ").trim();
   if (!normalized) return "";
-  const terms = rawQuery
+  const lower = normalized.toLowerCase();
+  const idx = rawQuery
     .toLowerCase()
     .split(/\s+/)
-    .filter((term) => term.length >= 2);
-  const lower = normalized.toLowerCase();
-  const idx = terms.reduce((found, term) => (found !== -1 ? found : lower.indexOf(term)), -1);
+    .filter((t) => t.length >= 2)
+    .reduce((found, term) => (found !== -1 ? found : lower.indexOf(term)), -1);
   if (idx === -1) return normalized.slice(0, 220);
   const start = Math.max(0, idx - 60);
   const end = Math.min(normalized.length, idx + 180);
@@ -66,11 +79,11 @@ type TicketToolInput = z.output<typeof ticketToolInput>;
 export function registerFactoryTools({ services, tool }: ExternalToolContext) {
   const { database } = services;
   const planning = services.planning ?? createPlanningService(database);
-
+  const db = () => drizzleTransaction(database.client);
   const requireMember = (userID: string, projectID: string) =>
-    database.client.begin((sql) => projectAccessIn(sql, userID, projectID));
+    projectAccessIn(database.client, userID, projectID);
   const requireDev = (userID: string, projectID: string) =>
-    database.client.begin((sql) => projectDevelopmentAuthorityIn(sql, userID, projectID));
+    projectDevelopmentAuthorityIn(database.client, userID, projectID);
 
   const listProjectTickets = async (
     userID: string,
@@ -79,7 +92,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     state?: TicketToolInput["state"],
   ) => {
     await requireMember(userID, projectID);
-    return drizzleTransaction(database.client)
+    return db()
       .select({
         id: ticket.id,
         title: ticket.title,
@@ -92,7 +105,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
         and(
           eq(ticket.projectId, projectID),
           isNull(ticket.trashedAt),
-          ...(state ? [eq(ticket.state, state)] : []),
+          state ? eq(ticket.state, state) : undefined,
         ),
       )
       .orderBy(desc(ticket.updatedAt))
@@ -101,32 +114,31 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
 
   const listWikiOutline = async (userID: string, projectID: string, limit: number) =>
     (await planning.listKnowledgeOutline(userID, projectID)).pages
-      .slice()
-      .sort((a, b) => a.title.localeCompare(b.title))
+      .toSorted((a, b) => a.title.localeCompare(b.title))
       .slice(0, limit);
 
-  const listIncidents = async (projectID: string, limit: number) => {
-    const rows = await drizzleTransaction(database.client)
-      .select({
-        id: monitoringIncident.id,
-        title: monitoringIncident.title,
-        state: monitoringIncident.state,
-        ticketId: monitoringIncident.ticketId,
-        lastSeenAt: monitoringIncident.lastSeenAt,
-      })
-      .from(monitoringIncident)
-      .where(eq(monitoringIncident.projectId, projectID))
-      .orderBy(desc(monitoringIncident.lastSeenAt))
-      .limit(limit);
-    return rows.map((row) => ({ ...row, lastSeenAt: iso(row.lastSeenAt) }));
-  };
+  const listIncidents = async (projectID: string, limit: number) =>
+    (
+      await db()
+        .select({
+          id: monitoringIncident.id,
+          title: monitoringIncident.title,
+          state: monitoringIncident.state,
+          ticketId: monitoringIncident.ticketId,
+          lastSeenAt: monitoringIncident.lastSeenAt,
+        })
+        .from(monitoringIncident)
+        .where(eq(monitoringIncident.projectId, projectID))
+        .orderBy(desc(monitoringIncident.lastSeenAt))
+        .limit(limit)
+    ).map((row) => ({ ...row, lastSeenAt: iso(row.lastSeenAt) }));
 
   const getProjectOverview = async (userID: string, projectID: string) => {
     const authority = await requireMember(userID, projectID);
-    const db = drizzleTransaction(database.client);
+    const conn = db();
     const [[proj], tickets, wikiPages, workspaces, agents, releases, openIncidents] =
       await Promise.all([
-        db
+        conn
           .select({
             id: project.id,
             slug: project.slug,
@@ -140,7 +152,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
         listProjectTickets(userID, projectID, 20),
         listWikiOutline(userID, projectID, 30),
         authority.develop
-          ? db
+          ? conn
               .select({
                 workspaceID: developmentWorkspace.id,
                 kind: developmentWorkspace.kind,
@@ -157,8 +169,8 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
                 ),
               )
               .limit(20)
-          : Promise.resolve([]),
-        db
+          : [],
+        conn
           .select({
             id: projectAgent.id,
             slug: projectAgent.slug,
@@ -168,7 +180,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
           .from(projectAgent)
           .where(eq(projectAgent.projectId, projectID))
           .limit(20),
-        db
+        conn
           .select({
             id: projectRelease.id,
             version: projectRelease.version,
@@ -186,17 +198,13 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     return {
       project: proj,
       role: { developer: authority.develop, manager: authority.manage },
-      tickets: tickets.map((row) => ({
-        ticketID: row.id,
-        title: row.title,
-        state: row.state,
-        updatedAt: iso(row.updatedAt),
+      tickets: tickets.map((r) => ({
+        ticketID: r.id,
+        title: r.title,
+        state: r.state,
+        updatedAt: iso(r.updatedAt),
       })),
-      wikiPages: wikiPages.map((row) => ({
-        pageID: row.id,
-        slug: row.slug,
-        title: row.title,
-      })),
+      wikiPages: wikiPages.map((r) => ({ pageID: r.id, slug: r.slug, title: r.title })),
       workspaces,
       agents,
       releases: releases.map((r) => ({ ...r, publishedAt: iso(r.publishedAt) })),
@@ -204,7 +212,6 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     };
   };
 
-  // 1. projects (list | overview)
   tool(
     "projects",
     "List accessible Kabiro Projects or get a 1-call Project overview (Tickets, Wiki index, Workspaces, Agents, Releases, open Incidents) without starting compute or inference.",
@@ -213,14 +220,15 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
       projectID: z.uuid().optional(),
     }),
     { readOnlyHint: true },
-    async (input, call) => {
-      if (input.action === "list") return { projects: await services.projects.list(call.userID) };
-      if (!input.projectID) throw new CommandError("invalid", "projectID is required for overview");
-      return getProjectOverview(call.userID, input.projectID);
-    },
+    async (input, call) =>
+      input.action === "list"
+        ? { projects: await services.projects.list(call.userID) }
+        : getProjectOverview(
+            call.userID,
+            requireArg(input.projectID, "projectID is required for overview"),
+          ),
   );
 
-  // 2. wiki (list | read | search)
   tool(
     "wiki",
     "Browse, read, or search Project Wiki pages (architecture, decisions, runbooks). Read-only; never wakes compute.",
@@ -237,21 +245,20 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
       if (input.action === "list") {
         const rows = await listWikiOutline(call.userID, input.projectID, input.limit);
         return {
-          pages: rows.map((row) => ({
-            pageID: row.id,
-            slug: row.slug,
-            title: row.title,
-            updatedAt: iso(row.updatedAt),
+          pages: rows.map((r) => ({
+            pageID: r.id,
+            slug: r.slug,
+            title: r.title,
+            updatedAt: iso(r.updatedAt),
           })),
         };
       }
       await requireMember(call.userID, input.projectID);
-      const db = drizzleTransaction(database.client);
+      const conn = db();
       if (input.action === "read") {
-        if (!input.pageID && !input.slug) {
+        if (!input.pageID && !input.slug)
           throw new CommandError("invalid", "Provide pageID or slug to read a Wiki page");
-        }
-        const [page] = await db
+        const [page] = await conn
           .select({
             pageID: knowledgePage.id,
             slug: knowledgePage.slug,
@@ -274,9 +281,9 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
         if (!page) throw new CommandError("not-found", "Wiki page not found");
         return { page: { ...page, updatedAt: iso(page.updatedAt) } };
       }
-      if (!input.query) throw new CommandError("invalid", "query is required for wiki search");
-      const pattern = `%${input.query.replace(/[\\%_]/g, "\\$&")}%`;
-      const rows = await db
+      const queryText = requireArg(input.query, "query is required for wiki search");
+      const pattern = `%${queryText.replace(/[\\%_]/g, "\\$&")}%`;
+      const rows = await conn
         .select({
           pageID: knowledgePage.id,
           slug: knowledgePage.slug,
@@ -299,20 +306,20 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
         .orderBy(desc(knowledgePage.updatedAt))
         .limit(Math.min(input.limit, 25));
       return {
-        results: rows.map((row) => ({
-          pageID: row.pageID,
-          slug: row.slug,
-          title: row.title,
-          snippet: buildSnippet(row.body, input.query ?? ""),
-          updatedAt: iso(row.updatedAt),
+        results: rows.map((r) => ({
+          pageID: r.pageID,
+          slug: r.slug,
+          title: r.title,
+          snippet: buildSnippet(r.body, queryText),
+          updatedAt: iso(r.updatedAt),
         })),
       };
     },
   );
 
   const getTicketDetail = async (userID: string, ticketID: string) => {
-    const db = drizzleTransaction(database.client);
-    const [row] = await db
+    const conn = db();
+    const [row] = await conn
       .select({
         id: ticket.id,
         projectId: ticket.projectId,
@@ -329,7 +336,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     if (!row) throw new CommandError("not-found", "Ticket not found");
     const authority = await requireMember(userID, row.projectId);
     const readRevisions = (kind: "requirement" | "document" | "technical_design", limit: number) =>
-      db
+      conn
         .select({
           id: ticketRevision.id,
           ordinal: ticketRevision.ordinal,
@@ -343,9 +350,9 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     const [revisions, docs, designs, changes] = await Promise.all([
       readRevisions("requirement", 5),
       readRevisions("document", 1),
-      authority.develop ? readRevisions("technical_design", 1) : Promise.resolve([]),
+      authority.develop ? readRevisions("technical_design", 1) : [],
       authority.develop
-        ? db
+        ? conn
             .select({
               changeID: change.id,
               state: change.state,
@@ -358,7 +365,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
             .where(eq(change.ticketId, row.id))
             .orderBy(desc(change.createdAt))
             .limit(5)
-        : Promise.resolve([]),
+        : [],
     ]);
     return {
       ticket: {
@@ -383,15 +390,13 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     ticketID: string,
     input: TicketToolInput,
   ) => {
-    if (!services.tickets) {
-      throw new CommandError("unavailable", "Ticket write service is unavailable");
-    }
+    const ticketsSvc = requireService(services.tickets, "Ticket write");
     const current = await getTicketDetail(userID, ticketID);
-    const hasRequirement =
+    const hasReq =
       input.summary !== undefined ||
       input.acceptanceCriteria !== undefined ||
       input.nonGoals !== undefined;
-    return services.tickets.save(userID, ticketID, {
+    return ticketsSvc.save(userID, ticketID, {
       commandId: input.commandId ?? crypto.randomUUID(),
       expectedVersion: input.expectedVersion ?? current.ticket.version,
       expectedDocumentId:
@@ -404,7 +409,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
           : (current.requirements[0]?.id ?? null),
       title: input.title ?? current.ticket.title,
       description: input.description ?? current.ticket.description,
-      requirement: hasRequirement
+      requirement: hasReq
         ? {
             summary: input.summary ?? "",
             acceptanceCriteria: input.acceptanceCriteria ?? [],
@@ -417,9 +422,8 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
   const handleTicketWrite = async (call: ExternalCallContext, input: TicketToolInput) => {
     call.requireWorkScope();
     if (input.action === "create") {
-      if (!input.projectID || !input.title) {
+      if (!input.projectID || !input.title)
         throw new CommandError("invalid", "projectID and title are required to create a Ticket");
-      }
       await requireMember(call.userID, input.projectID);
       const created = await planning.createTicket(call.userID, {
         id: crypto.randomUUID(),
@@ -438,22 +442,17 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
         },
       };
     }
-    if (!input.ticketID) throw new CommandError("invalid", "ticketID is required");
-    if (input.action === "saveRequirements") {
-      return saveTicketRequirements(call.userID, input.ticketID, input);
-    }
-    if (!services.tickets) {
-      throw new CommandError("unavailable", "Ticket write service is unavailable");
-    }
-    if (!input.requirementRevisionId) {
-      throw new CommandError(
-        "invalid",
-        "requirementRevisionId (UUID of the saved requirement revision) is required to start implementation",
-      );
-    }
-    return services.tickets.implement(call.userID, input.ticketID, {
+    const ticketID = requireArg(input.ticketID, "ticketID is required");
+    if (input.action === "saveRequirements")
+      return saveTicketRequirements(call.userID, ticketID, input);
+    const ticketsSvc = requireService(services.tickets, "Ticket write");
+    const revisionId = requireArg(
+      input.requirementRevisionId,
+      "requirementRevisionId (UUID of the saved requirement revision) is required to start implementation",
+    );
+    return ticketsSvc.implement(call.userID, ticketID, {
       commandId: input.commandId ?? crypto.randomUUID(),
-      revisionId: input.requirementRevisionId,
+      revisionId,
       ...(input.technicalDesignRevisionId
         ? { technicalDesignRevisionId: input.technicalDesignRevisionId }
         : {}),
@@ -461,7 +460,6 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     });
   };
 
-  // 3. ticket (list | get | create | saveRequirements | implement)
   tool(
     "ticket",
     "List, inspect, create, update requirements on, or approve and start implementation for Project Tickets.",
@@ -469,32 +467,28 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     { readOnlyHint: false },
     async (input, call) => {
       if (input.action === "list") {
-        if (!input.projectID) throw new CommandError("invalid", "projectID is required");
         const rows = await listProjectTickets(
           call.userID,
-          input.projectID,
+          requireArg(input.projectID, "projectID is required"),
           input.limit,
           input.state,
         );
         return {
-          tickets: rows.map((row) => ({
-            ticketID: row.id,
-            title: row.title,
-            state: row.state,
-            version: row.version,
-            updatedAt: iso(row.updatedAt),
+          tickets: rows.map((r) => ({
+            ticketID: r.id,
+            title: r.title,
+            state: r.state,
+            version: r.version,
+            updatedAt: iso(r.updatedAt),
           })),
         };
       }
-      if (input.action === "get") {
-        if (!input.ticketID) throw new CommandError("invalid", "ticketID is required");
-        return getTicketDetail(call.userID, input.ticketID);
-      }
+      if (input.action === "get")
+        return getTicketDetail(call.userID, requireArg(input.ticketID, "ticketID is required"));
       return handleTicketWrite(call, input);
     },
   );
 
-  // 4. agents (Agents Studio)
   tool(
     "agents",
     "Inspect or manage Project Agents Studio (list agents/workflows/runs/evals, create or update an agent, sync an agent from repo, or publish an agent to a repo PR).",
@@ -508,42 +502,29 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     }),
     { readOnlyHint: false },
     async (input, call) => {
-      if (!services.studio) {
-        throw new CommandError("unavailable", "Agents Studio service is unavailable");
-      }
-      if (input.action === "list") {
-        return services.studio.snapshot(call.userID, input.projectID);
-      }
+      const studio = requireService(services.studio, "Agents Studio");
+      if (input.action === "list") return studio.snapshot(call.userID, input.projectID);
       call.requireWorkScope();
-      if (input.action === "createAgent") {
-        if (!input.create) throw new CommandError("invalid", "create payload is required");
-        return services.studio.createAgent(call.userID, input.projectID, input.create);
-      }
-      if (!input.agentID) {
-        throw new CommandError("invalid", `agentID is required for ${input.action}`);
-      }
-      if (input.action === "updateAgent") {
-        if (!input.update) throw new CommandError("invalid", "update payload is required");
-        return services.studio.updateAgent(
+      if (input.action === "createAgent")
+        return studio.createAgent(
           call.userID,
           input.projectID,
-          input.agentID,
-          input.update,
+          requireArg(input.create, "create payload is required"),
         );
-      }
-      if (input.action === "syncRepo") {
-        return services.studio.syncFromRepo(call.userID, input.projectID, input.agentID);
-      }
-      return services.studio.publishToRepo(
-        call.userID,
-        input.projectID,
-        input.agentID,
-        input.mastraRoot,
-      );
+      const agentID = requireArg(input.agentID, `agentID is required for ${input.action}`);
+      if (input.action === "updateAgent")
+        return studio.updateAgent(
+          call.userID,
+          input.projectID,
+          agentID,
+          requireArg(input.update, "update payload is required"),
+        );
+      return input.action === "syncRepo"
+        ? studio.syncFromRepo(call.userID, input.projectID, agentID)
+        : studio.publishToRepo(call.userID, input.projectID, agentID, input.mastraRoot);
     },
   );
 
-  // 5. system (topology | incidents)
   tool(
     "system",
     "Inspect live System Studio topology (services, OTLP edges, releases, targets) or open production incidents.",
@@ -554,17 +535,15 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     { readOnlyHint: true },
     async (input, call) => {
       await requireMember(call.userID, input.projectID);
-      if (input.action === "topology") {
-        if (!services.topology) {
-          throw new CommandError("unavailable", "System Topology service is unavailable");
-        }
-        return services.topology.snapshot(call.userID, input.projectID);
-      }
-      return { incidents: await listIncidents(input.projectID, 25) };
+      return input.action === "topology"
+        ? requireService(services.topology, "System Topology").snapshot(
+            call.userID,
+            input.projectID,
+          )
+        : { incidents: await listIncidents(input.projectID, 25) };
     },
   );
 
-  // 6. releases (list | publish)
   tool(
     "releases",
     "List or publish immutable Project Release artifacts.",
@@ -575,19 +554,17 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     }),
     { readOnlyHint: false },
     async (input, call) => {
-      if (!services.releases) {
-        throw new CommandError("unavailable", "Releases service is unavailable");
-      }
-      if (input.action === "list") {
-        return services.releases.view(call.userID, input.projectID);
-      }
+      const releases = requireService(services.releases, "Releases");
+      if (input.action === "list") return releases.view(call.userID, input.projectID);
       call.requireWorkScope();
-      if (!input.release) throw new CommandError("invalid", "release payload is required");
-      return services.releases.publish(call.userID, input.projectID, input.release);
+      return releases.publish(
+        call.userID,
+        input.projectID,
+        requireArg(input.release, "release payload is required"),
+      );
     },
   );
 
-  // 8. conversations (list | read — ticket threads + own private Orchestrator threads)
   tool(
     "conversations",
     "Read accessible Kabiro Web Orchestrator threads (shared Ticket threads and your own private Project threads) to continue work discussed in the browser.",
@@ -600,14 +577,14 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     { readOnlyHint: true },
     async (input, call) => {
       const authority = await requireMember(call.userID, input.projectID);
-      const db = drizzleTransaction(database.client);
+      const conn = db();
       const visibilityScope = and(
         eq(ticketConversation.projectId, input.projectID),
         or(isNotNull(ticketConversation.ticketId), eq(ticketConversation.createdBy, call.userID)),
         or(isNull(ticketConversation.ticketId), isNull(ticket.trashedAt)),
       );
       if (input.action === "list") {
-        const rows = await db
+        const rows = await conn
           .select({
             conversationID: ticketConversation.id,
             ticketID: ticketConversation.ticketId,
@@ -622,10 +599,11 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
           .limit(input.limit);
         return { conversations: rows.map((r) => ({ ...r, updatedAt: iso(r.updatedAt) })) };
       }
-      if (!input.conversationID) {
-        throw new CommandError("invalid", "conversationID is required to read messages");
-      }
-      const [conv] = await db
+      const conversationID = requireArg(
+        input.conversationID,
+        "conversationID is required to read messages",
+      );
+      const [conv] = await conn
         .select({
           id: ticketConversation.id,
           ticketId: ticketConversation.ticketId,
@@ -634,10 +612,10 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
         })
         .from(ticketConversation)
         .leftJoin(ticket, eq(ticket.id, ticketConversation.ticketId))
-        .where(and(eq(ticketConversation.id, input.conversationID), visibilityScope))
+        .where(and(eq(ticketConversation.id, conversationID), visibilityScope))
         .limit(1);
       if (!conv) throw new CommandError("not-found", "Conversation not found");
-      const entries = await db
+      const entries = await conn
         .select({
           id: conversationEntry.id,
           ordinal: conversationEntry.ordinal,
@@ -651,7 +629,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
         .where(
           and(
             eq(conversationEntry.conversationId, conv.id),
-            ...(authority.develop ? [] : [eq(conversationEntry.visibility, "all")]),
+            authority.develop ? undefined : eq(conversationEntry.visibility, "all"),
           ),
         )
         .orderBy(desc(conversationEntry.ordinal))
@@ -668,7 +646,6 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     },
   );
 
-  // 9. setup (Smart Repo-to-Factory Adoption: scan | validate | readiness)
   tool(
     "setup",
     "Adopt an existing repository onto Kabiro Factory: scan repository paths for runtimes/CI/IaC/Agents/env, validate .kabiro/* & verification files against live schemas, or inspect Project setup readiness.",
@@ -685,30 +662,23 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     }),
     { readOnlyHint: true },
     async (input, call) => {
-      if (!services.setup) throw new CommandError("unavailable", "Setup service is unavailable");
+      const setup = requireService(services.setup, "Setup");
       if (input.action === "validate") {
-        if (!input.files?.length) {
-          throw new CommandError("invalid", "Provide files to validate");
-        }
-        return services.setup.validateFiles(input.files);
+        if (!input.files?.length) throw new CommandError("invalid", "Provide files to validate");
+        return setup.validateFiles(input.files);
       }
-      if (!input.projectID) throw new CommandError("invalid", "projectID is required");
+      const projectID = requireArg(input.projectID, "projectID is required");
       if (input.action === "readiness") {
-        await requireMember(call.userID, input.projectID);
-        return services.setup.readiness(call.userID, input.projectID);
+        await requireMember(call.userID, projectID);
+        return setup.readiness(call.userID, projectID);
       }
-      await requireDev(call.userID, input.projectID);
-      const paths =
-        input.paths && input.paths.length > 0
-          ? input.paths
-          : services.setup.listRepoPaths
-            ? await services.setup.listRepoPaths(call.userID, input.projectID)
-            : [];
-      return {
-        projectID: input.projectID,
-        scannedPathCount: paths.length,
-        adoption: services.setup.scanAdoption(paths),
-      };
+      await requireDev(call.userID, projectID);
+      const paths = input.paths?.length
+        ? input.paths
+        : setup.listRepoPaths
+          ? await setup.listRepoPaths(call.userID, projectID)
+          : [];
+      return { projectID, scannedPathCount: paths.length, adoption: setup.scanAdoption(paths) };
     },
   );
 }

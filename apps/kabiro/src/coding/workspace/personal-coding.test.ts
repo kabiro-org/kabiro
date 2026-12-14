@@ -14,7 +14,6 @@ import {
 import {
   createPersonalCodingStream,
   ensureOpenCodeSession,
-  mapPendingForm,
   readPendingForm,
   type WatcherScope,
 } from "./personal-coding-sessions";
@@ -251,8 +250,11 @@ describe("pendingForm mapping and hydration", () => {
       }),
       null,
     ],
-  ] as const)("mapPendingForm: %s", (_name, form, expectedFieldKeys) => {
-    const mapped = mapPendingForm(form);
+  ] as const)("readPendingForm maps form fields: %s", async (_name, form, expectedFieldKeys) => {
+    const client = {
+      session: { form: { list: async () => [form] } },
+    } as unknown as OpenCodeClient;
+    const mapped = await readPendingForm(client, form.sessionID);
     if (expectedFieldKeys === null) {
       expect(mapped).toBeNull();
       return;

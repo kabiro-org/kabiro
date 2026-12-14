@@ -389,7 +389,7 @@ test("personal App previews stay private until shared and current Project develo
   });
 }, 60_000);
 
-test("identity configuration validates origins, masks secrets, rejects untested OIDC and publishes one concurrent activation", async () => {
+test("identity configuration validates origins, masks secrets, checks OIDC discovery and publishes one concurrent save", async () => {
   await withProcessDb(async (_fixture, database) => {
     const control = createIdentityConfiguration(
       database,
@@ -413,17 +413,14 @@ test("identity configuration validates origins, masks secrets, rejects untested 
       version: 0,
       configuration: identityConfiguration.parse({ mode: "local", sessionDays: 30 }),
     };
-    await control.save(admin, first);
-    await expect(control.save(admin, first)).rejects.toThrow("reused");
-    await control.save(admin, second);
 
     const testSessionID = crypto.randomUUID();
     await database.client`INSERT INTO auth.session(id,user_id,token,expires_at,login_method)
       VALUES(${testSessionID},${admin},${crypto.randomUUID()},now()+interval '1 day','identity-test')`;
 
     const settled = await Promise.allSettled([
-      control.activate(admin, first.commandID),
-      control.activate(admin, second.commandID),
+      control.save(admin, first),
+      control.save(admin, second),
     ]);
     expect(settled.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect(settled.filter((r) => r.status === "rejected")).toHaveLength(1);
@@ -447,10 +444,7 @@ test("identity configuration validates origins, masks secrets, rejects untested 
         domain: "company.test",
       }),
     };
-    await control.save(admin, oidc);
-    await expect(control.activate(admin, oidc.commandID)).rejects.toThrow(
-      "Complete the sign-in check",
-    );
+    await expect(control.save(admin, oidc)).rejects.toThrow("discovery");
     await expect(
       control.save(admin, {
         ...oidc,
@@ -459,19 +453,19 @@ test("identity configuration validates origins, masks secrets, rejects untested 
       }),
     ).rejects.toThrow("HTTPS");
     const rows =
-      await database.client`SELECT payload::text AS payload FROM kabiro.installation_setting WHERE key='identity_configuration_candidates'`;
+      await database.client`SELECT payload::text AS payload FROM kabiro.installation_setting WHERE key='identity_configuration'`;
     expect(JSON.stringify(rows)).not.toContain("protected-provider-secret");
     expect(JSON.stringify(await control.view(admin))).not.toContain("protected-provider-secret");
   });
 }, 60_000);
 
-test("OIDC candidate sign-in check survives restart, activates live SSO and falls back to emergency-only on secret outage", async () => {
+test("OIDC save verifies discovery, activates live SSO and falls back to emergency-only on secret outage", async () => {
   await withProcessDb(async (fixture, database) => {
     await withOwnedResource(oidcProviderFixture, async (provider) => {
       const previousBase = process.env["KABIRO_BASE_URL"];
       process.env["KABIRO_BASE_URL"] = fixture.base;
       const vault = new Map<string, StoreValue>();
-      let control = createIdentityConfiguration(database, "oidc-key", memSecrets(vault), [
+      const control = createIdentityConfiguration(database, "oidc-key", memSecrets(vault), [
         provider.issuer,
       ]);
       let server: ReturnType<typeof Bun.serve> | undefined;
@@ -505,33 +499,15 @@ test("OIDC candidate sign-in check survives restart, activates live SSO and fall
           clientSecret: "owned-oidc-client-secret",
           domain: "company.test",
         });
-        const candidateID = crypto.randomUUID();
-        await control.save(admin.user.id, { commandID: candidateID, version: 0, configuration });
-        const start = await post("sign-in/sso", { setupCommandID: candidateID }, adminCookie);
-        expect(start.status).toBe(200);
-        const { url } = (await start.json()) as { url: string };
-        const callback = provider.callback(url, {
-          subject: "company-a",
-          email: "company-a@company.test",
+        const commandID = crypto.randomUUID();
+        const saved = await control.save(admin.user.id, {
+          commandID,
+          version: 0,
+          configuration,
         });
-
-        control = createIdentityConfiguration(database, "oidc-key", memSecrets(vault), [
-          provider.issuer,
-        ]);
-        const cbRes = await fetch(callback, {
-          redirect: "manual",
-          headers: { cookie: `${adminCookie}; ${extractCookies(start)}; kabiro.state=unrelated` },
-        });
-        expect(cbRes.headers.get("location")).toBe(
-          `${fixture.base}/?identity-check=${candidateID}`,
-        );
-        expect(
-          (await control.view(admin.user.id)).candidates.find((c) => c.commandID === candidateID)
-            ?.tested,
-        ).toBe(true);
-        expect(await sessionFor(control, extractCookies(cbRes))).toBeNull();
-
-        expect((await control.activate(admin.user.id, candidateID)).mode).toBe("oidc");
+        expect(saved.mode).toBe("oidc");
+        expect(saved.candidates).toEqual([]);
+        expect((await control.activate(admin.user.id, commandID)).mode).toBe("oidc");
         expect(await control.currentPolicy()).toEqual({
           sessionDays: 7,
           companySignIn: true,
@@ -662,7 +638,6 @@ describe("createIdentityConfiguration currentPolicy and onSessionsInvalidated", 
         version: 0,
         configuration: identityConfiguration.parse({ mode: "local", sessionDays: 14 }),
       });
-      await control.activate(adminID, commandID);
       expect(invalidations - before).toBe(expectedDelta);
       expect((await control.currentPolicy()).sessionDays).toBe(14);
       return;

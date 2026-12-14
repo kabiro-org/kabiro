@@ -7,7 +7,7 @@ import {
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import type { TicketDocumentSave, TicketDraft } from "../../coding/change/contracts";
-import { createAutosaveTimer } from "../local-draft";
+import { createDocumentSaveStatus } from "../document-draft";
 import { ticketLifecycleSnapshot } from "./ticket-section-state";
 import {
   canEditTicketSpecification,
@@ -37,7 +37,6 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
   const p = options.props;
   const ownerTicketID = untrack(() => p.current.ticket.id);
   let disposed = false;
-  const autosave = createAutosaveTimer(650, () => saveChanges());
 
   const ownsEditor = () => !disposed && p.current.ticket.id === ownerTicketID;
   const canEditSpecification = () => canEditTicketSpecification(p.current.ticket);
@@ -94,23 +93,32 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
     base.revisionID = revisionID;
   };
 
-  const [saveState, setSaveState] = createSignal<DraftSaveState>(
-    restoreRetained ? { kind: "dirty" } : { kind: "pristine", saved: false },
-  );
-  const editing = () => {
-    const s = saveState();
-    return s.kind === "dirty" || s.kind === "conflict" || (s.kind === "saving" && s.wasEditing);
+  const saveStatus = createDocumentSaveStatus({
+    initialPhase: restoreRetained ? "dirty" : "idle",
+    delayMs: 650,
+    onAutosave: () => saveChanges(),
+  });
+  const autosave = saveStatus.timer;
+  const saveState = (): DraftSaveState => {
+    const s = saveStatus.status();
+    if (s.phase === "saving") return { kind: "saving", wasEditing: Boolean(s.wasEditing) };
+    if (s.phase === "conflict") return { kind: "conflict", error: s.error };
+    if (s.phase === "dirty" || s.phase === "failed")
+      return { kind: "dirty", ...(s.error ? { error: s.error } : {}) };
+    return { kind: "pristine", saved: s.phase === "saved", ...(s.error ? { error: s.error } : {}) };
   };
-  const saving = () => saveState().kind === "saving";
-  const conflict = () => saveState().kind === "conflict";
-  const savedDocument = () => {
-    const s = saveState();
-    return s.kind === "pristine" && s.saved;
+  const setSaveState = (next: DraftSaveState | ((prev: DraftSaveState) => DraftSaveState)) => {
+    const value = typeof next === "function" ? next(saveState()) : next;
+    if (value.kind === "saving") saveStatus.markSaving(value.wasEditing);
+    else if (value.kind === "conflict") saveStatus.markConflict(value.error);
+    else if (value.kind === "dirty") saveStatus.reset("dirty", value.error ?? "");
+    else saveStatus.reset(value.saved ? "saved" : "idle", value.error ?? "");
   };
-  const editorError = () => {
-    const s = saveState();
-    return s.kind === "saving" ? "" : (s.error ?? "");
-  };
+  const editing = saveStatus.editing;
+  const saving = saveStatus.saving;
+  const conflict = saveStatus.conflict;
+  const savedDocument = saveStatus.saved;
+  const editorError = () => (saveStatus.saving() ? "" : saveStatus.error());
 
   const [draftTitle, setDraftTitle] = createSignal(initial.title);
   const [draftDescription, setDraftDescription] = createSignal(initial.description);

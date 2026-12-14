@@ -27,7 +27,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   optionEnable: "Aktivieren",
   optionDisable: "Deaktivieren",
   optionRequired: "Erforderlich",
-  viewHistory: "Verlauf ansehen",
   fieldWhenToUse: "Wann verwenden",
   details: "Details",
 
@@ -135,25 +134,17 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   skillsErrAttachmentDuplicate: "Ein Anhang namens {{ name }} existiert bereits",
   skillsErrAttachFailed: "Dateien konnten nicht angehängt werden",
   skillsErrCheckSkill: "Bitte prüfe den Skill",
-  skillsSaveNoticeLaterChanges:
-    "Übermittelte Version gespeichert. Speichere erneut, um deine späteren Änderungen und Anhänge einzubeziehen.",
   skillsErrSaveFailed: "Skill konnte nicht gespeichert werden",
   skillsEditorAria: "Skill-Editor",
   skillsScopeEveryone: "Alle in Kabiro",
-  skillsSaveVersionNote:
-    "Beim Speichern entsteht eine exakte Version. Aktiviere sie danach für neue Arbeit. Eine persönliche Version, die in gemeinsamer Projektarbeit genutzt wird, kann von Mitarbeitenden eingesehen werden.",
   skillsEditorOptionsAria: "Dateien, Quelle und Optionen",
   skillsEditorOptionsTitle: "Dateien, Quelle & Optionen",
   skillsInvocationName: "Aufrufname",
-  skillsCompareWithSaved: "Mit gespeicherter Version vergleichen",
   skillsAvailableIn: "Verfügbar in",
   skillsManualOnlyCheckbox: "Nur laden, wenn ich /{{ key }} aufrufe",
   skillsAddReference: "Referenz hinzufügen",
   skillsAttachFiles: "Dateien anhängen",
   skillsPackageFilesCount: "{{ count }} Paketdateien",
-  skillsFileKindBinary: "Binärdatei",
-  skillsFileKindExecutable: "Ausführbare Ressource",
-  skillsFileKindText: "Textressource",
   skillsRemoveFile: "{{ path }} entfernen",
   skillsImportedFrom: "Importiert aus {{ repository }}, Commit {{ commit }}. {{ licence }}.",
   skillsConfirmWarnings: "Ich habe diese Kompatibilitäts- und Quelldetails geprüft",
@@ -224,12 +215,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mcpEditDefinition: "Definition bearbeiten",
   mcpDetailOrigin: "{{ scope }}-Bibliothek · Definition v{{ version }}",
   mcpConnectionAria: "MCP-Verbindung",
-  mcpDefinitionNewerNotice:
-    "Die gespeicherte Definition ist neuer als die verbundene Version. Verbinde sie erneut, um sie für neue Arbeit zu übernehmen. Bestehende Auswahlen wurden nicht geändert.",
-  mcpReconnectHelpSystem:
-    "Erneutes Verbinden ersetzt die Konto-Autorisierung und erfordert neue Projektfreigaben. Arbeit, die mit der alten Verbindung gestartet wurde, kann keine weiteren Abfragen ausführen. Trennen blockiert neue Abfragen hier; widerrufe oder rotiere die Zugangsdaten beim Anbieter bei Bedarf separat.",
-  mcpReconnectHelp:
-    "Erneutes Verbinden ersetzt die Konto-Autorisierung. Arbeit, die mit der alten Verbindung gestartet wurde, kann keine weiteren Abfragen ausführen. Trennen blockiert neue Abfragen hier; widerrufe oder rotiere die Zugangsdaten beim Anbieter bei Bedarf separat.",
   mcpAskManagerHelp:
     "Bitte die für die Verbindung zuständige Person, den Zugriff zu autorisieren und freizugeben. Zugangsdaten werden hier nie angezeigt.",
   mcpReadOnlyTokenLabel: "Lese-Zugriffstoken",
@@ -241,46 +226,21 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mcpFinishSignInHint:
     "Schließe die Anmeldung im Tab des Anbieters ab und kehre dann hierher zurück, um die Verbindung zu aktualisieren.",
   mcpToolsTitle: "Aktivierte Tools",
-  mcpToolReviewDesc:
-    "Alle erkannten Tools sind standardmäßig aktiviert. Deaktiviere einzelne Tools, um sie vor Agents zu verbergen.",
-  mcpToolDeclaresReadOnly: "Server deklariert Lesezugriff",
-  mcpToolNoReadOnlyDeclaration: "Keine Lesezugriffs-Deklaration",
-  mcpInputSchema: "Eingabeschema",
-  mcpToolInputSchemaTitle: "Eingabeschema für {{ tool }}",
   mcpSaveToolsBtn: "Tool-Auswahl speichern",
-  mcpProjectAccessAria: "Projektzugriff auf Verbindung",
-  mcpAccessForProject: "Zugriff für {{ project }}",
-  mcpGrantAccessDesc:
-    "Durch die Freigabe darf dieses Projekt die über diese Verbindung verfügbaren Daten lesen. Zugangsdaten werden nicht kopiert.",
   mcpRevokeProjectAccess: "Projektzugriff widerrufen",
   mcpGrantProjectAccess: "Projektzugriff freigeben",
   mcpMonitoringNextAria: "Input-Einrichtung fortsetzen",
   mcpMonitoringNextTitle: "Einrichtung deines Inputs fortsetzen",
-  mcpReadOnlyApproved: "Verbunden und bereit.",
   mcpMonitoringNextDesc:
     "Diese Verbindung liefert Kontext für eingehende Anfragen und deren Umsetzung. Aufgaben- und Freigabeeinstellungen des Inputs bleiben getrennt.",
-  mcpMonitoringRequiresBothRoles:
-    "Diese Quelle muss sowohl für Planung als auch für Build verfügbar sein.",
-  mcpMonitoringGrantFirst: "Gib diesem Projekt oben zuerst Zugriff, bevor du fortfährst.",
   mcpUseForInputBtn: "Für Input verwenden",
   mcpAvailabilityAria: "MCP-Verfügbarkeit",
   mcpSelectProjectHint:
     "Wähle ein Projekt aus, um Verbindungen zu aktivieren. Deine persönliche Bibliothek gilt projektübergreifend.",
-  mcpChoiceOffUntilEnabled: "Aus, bis aktiviert",
-  mcpChoiceRequiredByPolicy: "Erforderlich durch {{ scope }}-Richtlinie",
-  mcpChoiceOffByScope: "Aus durch {{ scope }}-Auswahl",
-  mcpChoiceEnabledByScope: "Aktiviert durch {{ scope }}-Auswahl",
   mcpActivationNeedReady: "Verbinde diesen Server, bevor du ihn aktivierst.",
-  mcpActivationNeedReviewVersion:
-    "Verbinde diese Definitionsversion erneut, bevor du sie aktivierst.",
   mcpActivationNeedProjectGrant: "Gib diesem Projekt zuerst Zugriff, bevor du aktivierst.",
   mcpRoleChoiceLabel: "Auswahl für {{ role }}",
   mcpOptionInherit: "Übernehmen",
-  mcpUseConnectedVersion: "Verbundene v{{ version }} für neue Arbeit verwenden",
-  mcpAvailabilityHelp:
-    "Änderungen gelten für neue Arbeit. Ein Widerruf des Zugriffs wirkt sofort. Persönliche Ergebnisse, die hier verwendet werden, werden in gemeinsamer Projektarbeit sichtbar.",
-  mcpDefinitionHistoryTitle: "Definitionsverlauf",
-  mcpVersionCount: "{{ count }} Versionen",
 
   // MCP editor
   mcpEditorSetupHeading: "{{ name }} einrichten",
@@ -316,7 +276,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   monitoringIncidentInsufficientContext: "Mehr Kontext erforderlich",
   monitoringIncidentNotAppDefect: "Kein Anwendungsfehler",
   monitoringIncidentBlocked: "Erfordert Aufmerksamkeit",
-  monitoringIncidentUncertain: "Ergebnis unbekannt",
   monitoringNoticeReenabled:
     "Input für neue Anfragen aktiviert. Frühere Arbeit wird nicht fortgesetzt.",
   monitoringNoticeEnabled: "Input für neue Anfragen aktiviert.",
@@ -340,28 +299,15 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   monitoringCopySnippet: "Variable kopieren",
   monitoringCopySnippetSuccess: "Umgebungsvariable kopiert.",
   monitoringBadgeManager: "Projektmanager",
-  monitoringBadgeManagerDetail: "Webhooks konfigurieren und eingehende Anfragen prüfen.",
-  monitoringBadgeReadOnlyDetail: "Projektmanager-Zugriff erforderlich, um Inputs zu konfigurieren.",
   monitoringEditInput: "Input bearbeiten",
   monitoringNewInput: "Neuer Input",
   monitoringEditorSubtitle:
     "Gib diesem Webhook eine Aufgabe. Kabiro arbeitet eingehende Anfragen aus und erstellt automatisch Konzepte.",
   monitoringConfigAria: "Input-Konfiguration",
-  monitoringDraftWrongProject:
-    "Dieser Entwurf gehört zu {{ project }}. Kehre zu diesem Projekt zurück, um ihn zu speichern.",
   monitoringNamePlaceholder: "Produktfeedback",
   monitoringConnectedSources: "Verbundene Quellen",
   monitoringAddSourceBtn: "Quelle hinzufügen",
-  monitoringAvailableSourcesAria: "Verfügbare gemeinsame Quellen",
-  monitoringSourceScopeConnection: "{{ scope }}-Verbindung",
   monitoringNoSources: "Noch keine gemeinsamen Quellen verbunden.",
-  monitoringSourcesSelectedHelp:
-    "Ausgewählte Quellen müssen geprüft werden, bevor ein Ticket vorbereitet wird. Sie bleiben während des Builds verfügbar.",
-  monitoringSourcesInheritedHelp: "Folgt gemeinsamen Projektquellen: {{ sources }}.",
-  monitoringSourcesDefaultsHelp:
-    "Folgt gemeinsamen Projektstandards. Es sind keine externen Quellen aktiviert; Payload und Projektwissen liefern den Kontext.",
-  monitoringSourceUnavailableError:
-    "Eine ausgewählte Quelle ist nicht verfügbar. Verbinde sie erneut oder entferne ihren Eintrag vor dem Speichern.",
   monitoringSaveAndEnableBtn: "Speichern & aktivieren",
   monitoringCreateInputBtn: "Input erstellen",
   monitoringLastReceived: "Zuletzt empfangen {{ time }}",
@@ -384,47 +330,32 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   monitoringConfirmRotation: "Schlüssel rotieren und deaktivieren",
   monitoringDetailsFallbackTitle: "Input-Details",
   monitoringDetailsSubtitle: "Aufgaben- & Webhook-Details",
-  monitoringDetailDelegationHuman:
-    "Vorbereitete Tickets erfordern menschliche Freigabe zur Umsetzung.",
   monitoringWhatToSend: "Was gesendet werden kann",
   monitoringPayloadHelp1:
     "Sende ein JSON-Objekt per POST an die private URL. Verwende eine stabile ID oder einen Fingerprint für wiederholte Zustellungen. Entferne Secrets und personenbezogene Daten vor dem Senden.",
-  monitoringPayloadHelp2:
-    "Natives Alert-JSON sowie OpenTelemetry-Traces (POST .../v1/traces über OTEL_EXPORTER_OTLP_ENDPOINT) werden ebenfalls akzeptiert. URL-Schlüssel gehören nicht in Logs oder Repositories.",
   monitoringRecentActivityAria: "Letzte Input-Aktivität",
   monitoringRecentRequestsTitle: "Letzte Anfragen",
   monitoringInputFallbackName: "Input",
   monitoringDeliveriesOne: "{{ count }} Zustellung",
   monitoringDeliveriesOther: "{{ count }} Zustellungen",
-  monitoringNoAutoRetry: "Es wurde kein automatischer Modell-Wiederholungsversuch gestartet.",
   monitoringSecretAria: "Neue Webhook-URL",
   monitoringSecretRotatedTitle: "Neuer Schlüssel erstellt. Dein Input ist deaktiviert.",
   monitoringSecretReadyTitle: "Dein Input ist bereit für Anfragen",
   monitoringSecretCopyHelp:
     "Kopiere diese private URL in die Webhook-Einstellungen deines Senders. Der Schlüssel wird nur jetzt angezeigt.",
   monitoringWebhookUrlLabel: "Webhook- / OTLP-Basis-URL",
-  monitoringOtelAria: "OpenTelemetry-Traces",
   monitoringCaptureOtelPayloads:
     "Redigierte Prompt- & Antworttexte aus OpenTelemetry-Traces erfassen",
-  monitoringCaptureOtelPayloadsHelp:
-    "Metadaten (Latenz, Tokens, Fehler, Modell, Version, Scores) werden immer erfasst. Aktiviere dies, um zusätzlich PII-redigierte Inhalte 14 Tage zu speichern und Prod-Traces per 1 Klick als Testfall ins Agents Studio zu übernehmen.",
-  monitoringOtelEndpointHint:
-    "OpenTelemetry (OTLP/HTTP JSON): Setze OTEL_EXPORTER_OTLP_ENDPOINT direkt auf diese URL — SDKs und OTel-Collectors senden automatisch an /v1/traces.",
   monitoringHideUrl: "URL verbergen",
   monitoringRevealUrl: "URL anzeigen",
   monitoringCopyUrlSuccess: "Webhook-URL kopiert. Halte sie vertraulich.",
   monitoringCopyUrlError: "Zeige die URL an und kopiere sie manuell.",
-  monitoringSecretRotatedHelp:
-    "Aktualisiere den Sender und bearbeite dann diesen Input, um ihn zu prüfen und zu aktivieren. Frühere Arbeit wird nicht fortgesetzt.",
-  monitoringSecretReadyHelp:
-    "Wartet auf die erste Anfrage. Das Erstellen eines Inputs ruft kein Modell auf – erst eingehende Anfragen tun das.",
 
   // Releases
   releaseStatePending: "In Warteschlange",
   releaseStateDispatching: "Wird gestartet",
   releaseStateRunning: "Artefakte werden erstellt",
   releaseStateChecking: "Artefakte werden geprüft",
-  releaseStateUncertain: "Ergebnis unbestätigt",
   releaseStatusEnded: "Beendet · {{ status }}",
   releaseSectionAria: "Projekt-Releases",
   releaseIntro:
@@ -529,9 +460,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
     "Noch kein externer Zugriff. Erstelle Zugangsdaten, sobald ein Verbraucher sie benötigt.",
   releaseScopeGit: "Repository-Lesezugriff",
   releaseScopePackages: "Paket-Lesezugriff",
-  releaseGrantStateRevoking: "wird widerrufen",
-  releaseGrantStateRevoked: "widerrufen",
-  releaseGrantStateUncertain: "unklar",
   releaseRotateGrantAria: "{{ name }} rotieren",
   releaseRotateBtn: "Rotieren",
   releaseRevokeGrantAria: "{{ name }} widerrufen",

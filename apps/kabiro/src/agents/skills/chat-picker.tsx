@@ -1,7 +1,6 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { SkillRole } from "#domain/skills-and-mcp";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import {
   TriggerMenu,
   TriggerMenuContent,
@@ -20,56 +19,48 @@ export function ChatSkillPicker(props: {
   scope: string;
   disabled?: boolean;
 }) {
+  const scopeKey = createMemo(
+    () =>
+      `${props.projectID ?? ""}:${props.workType}:${props.changeID ?? ""}:${props.scope}:${Boolean(props.disabled)}`,
+  );
   const [adapter, setAdapter] = createSignal<ReturnType<typeof textFieldAdapter>>();
-  const [view, setView] = createSignal<Awaited<ReturnType<typeof getSkillInvocations>>>();
-  const [error, setError] = createSignal("");
+  const [view, setView] = createSignal<Awaited<ReturnType<typeof getSkillInvocations>> | undefined>(
+    () => {
+      scopeKey();
+      return undefined;
+    },
+  );
+  const [error, setError] = createSignal(() => {
+    scopeKey();
+    return "";
+  });
   const [query, setQuery] = createSignal("");
   let request: AbortController | undefined;
   let root: HTMLSpanElement | undefined;
 
-  createChangeEffect(
-    () =>
-      [
-        props.projectID,
-        props.workType,
-        props.changeID,
-        props.scope,
-        Boolean(props.disabled),
-      ] as const,
-    () => {
-      request?.abort();
-      setView(undefined);
-      setError("");
-    },
-    { defer: true },
-  );
-
   onSettled(() => {
     const field = root?.closest("form")?.querySelector("textarea");
     if (field) setAdapter(textFieldAdapter(field));
-    return () => {
-      request?.abort();
-    };
+    return () => request?.abort();
   });
 
   async function load() {
     const projectID = props.projectID;
     if (!projectID) return;
+    const capturedScope = scopeKey();
     request?.abort();
     const current = new AbortController();
     request = current;
     setError("");
     setView(undefined);
     try {
-      const args: NonNullable<Parameters<typeof getSkillInvocations>[0]>["data"] = [
-        projectID,
-        props.workType,
-      ];
-      if (props.changeID) args.push(props.changeID);
+      const args: NonNullable<Parameters<typeof getSkillInvocations>[0]>["data"] = props.changeID
+        ? [projectID, props.workType, props.changeID]
+        : [projectID, props.workType];
       const result = await getSkillInvocations({ signal: current.signal, data: args });
-      if (!current.signal.aborted) setView(result);
+      if (!current.signal.aborted && scopeKey() === capturedScope) setView(result);
     } catch (cause) {
-      if (!current.signal.aborted)
+      if (!current.signal.aborted && scopeKey() === capturedScope)
         setError(
           cause instanceof Error
             ? plainErrorMessage(cause.message)
@@ -93,15 +84,9 @@ export function ChatSkillPicker(props: {
             triggers={
               props.disabled || !props.projectID
                 ? []
-                : [
-                    {
-                      char: "/",
-                      type: "skill",
-                      insert: (item) => `/${item.value} `,
-                    },
-                  ]
+                : [{ char: "/", type: "skill", insert: (item) => `/${item.value} ` }]
             }
-            onQueryChange={(next) => setQuery(next)}
+            onQueryChange={setQuery}
             onOpenChange={(visible) => {
               if (visible) void load();
               else request?.abort();

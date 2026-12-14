@@ -1,10 +1,18 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { z } from "zod";
+import type { DatabaseTransaction } from "#db/client";
+import type { SystemContract } from "#domain/system-contract";
+import type { NativeRuntime, SubstrateConnection } from "#runtime-kubernetes/substrate-control";
 import {
+  parseSubstrateProjectTemplate,
   type SubstrateProjectTemplate,
+  SubstrateProjectTemplateError,
   substrateProjectSource,
 } from "#runtime-kubernetes/substrate-project-template";
+import { CommandError } from "../../shared/command-error";
+import { appRuntimeOrigin } from "../../shared/runtime-origins";
+import { runtimeSourceCapability } from "./git-http";
 import { substrateResourceReservation, substrateResources } from "./substrate-resources";
 
 export const OOM_CRASH_PATTERN =
@@ -18,7 +26,7 @@ export const isOomOrMemoryCrash = (cause: unknown, actorState?: string): boolean
   );
 };
 
-export function canonicalSubstrateJSON(value: unknown): unknown {
+function canonicalSubstrateJSON(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalSubstrateJSON);
   if (value && typeof value === "object")
     return Object.fromEntries(
@@ -353,3 +361,196 @@ export function renderSubstrateBrowserTemplate(input: z.infer<typeof browserInpu
     volumes: [actorIdentityVolume("identity")],
   };
 }
+
+export type FrozenProjectTemplate = { path: string; content: string; sha256: string };
+export type ProjectConfigurationReader = (
+  repository: string,
+  revision: string,
+  actorTemplatePath: string,
+) => Promise<{
+  systemContract: SystemContract | null;
+  actorTemplate: FrozenProjectTemplate | null;
+}>;
+export type SubstrateAssignmentChannel = {
+  name: string;
+  kind: string;
+  target: string;
+  healthPath?: string | undefined;
+};
+export type SubstrateAssignmentProcess = {
+  name: string;
+  label?: string | undefined;
+  command: readonly string[];
+  env?: Record<string, string | undefined> | undefined;
+  autoStart?: boolean | undefined;
+};
+
+export const VERIFICATION_CHANNEL: SubstrateAssignmentChannel[] = [
+  {
+    name: "verification",
+    kind: "verification",
+    target: "http://127.0.0.1:4500",
+    healthPath: "/health",
+  },
+];
+
+export const declaredAppName = (id: string, primaryApp: string | undefined) =>
+  id === primaryApp ? "app" : `app-${id}`;
+
+export function buildRuntimeSourceURL(connectorURL: string, attemptID: string) {
+  const parsed = new URL(connectorURL);
+  return new URL(
+    `/internal/runtime-source/${attemptID}/${runtimeSourceCapability(attemptID)}`,
+    `${parsed.protocol === "ws:" ? "http:" : "https:"}//${parsed.host}`,
+  ).href;
+}
+
+export const buildAppChannels = (contract: SystemContract) =>
+  contract.apps.map((app) => ({
+    name: declaredAppName(app.id, contract.primaryApp),
+    kind: "app" as const,
+    target: `http://127.0.0.1:${app.port}`,
+    healthPath: app.healthPath,
+  }));
+
+export function runtimePublicKabiroOrigin(value: string | undefined) {
+  if (value === undefined) return null;
+  const parsed = new URL(value);
+  if (!["http:", "https:"].includes(parsed.protocol) || parsed.origin !== value)
+    throw new Error("Runtime App publication requires an exact HTTP(S) Kabiro origin");
+  return value;
+}
+
+export function runtimeAppOrigins(
+  publicKabiroOrigin: string | null,
+  attemptID: string,
+  contract: SystemContract,
+): Record<string, string> | undefined {
+  if (!publicKabiroOrigin) return undefined;
+  runtimePublicKabiroOrigin(publicKabiroOrigin);
+  return Object.fromEntries(
+    contract.apps.map((app) => [
+      String(app.port),
+      appRuntimeOrigin(publicKabiroOrigin, attemptID, declaredAppName(app.id, contract.primaryApp)),
+    ]),
+  );
+}
+
+export function buildDeclaredAppAssignment(
+  contract: SystemContract,
+  config: { publicOrigin?: string | undefined; connectorURL: string },
+  attemptID: string,
+) {
+  const originURL = new URL(config.publicOrigin ?? `https://${new URL(config.connectorURL).host}`);
+  const origins = runtimeAppOrigins(originURL.origin, attemptID, contract);
+  const env = origins
+    ? {
+        KABIRO_APP_ORIGINS: JSON.stringify(origins),
+        __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: `.runtime.${originURL.hostname}`,
+      }
+    : undefined;
+  return {
+    channels: buildAppChannels(contract),
+    processes: contract.apps.map((app) => ({
+      name: declaredAppName(app.id, contract.primaryApp),
+      label: app.label,
+      command: app.command,
+      ...(env ? { env } : {}),
+      ...(app.autoStart === false && app.id !== contract.primaryApp ? { autoStart: false } : {}),
+    })),
+  };
+}
+
+export function parseVerifiedProjectTemplate(
+  template: FrozenProjectTemplate,
+  expectedPath?: string,
+  commandErrors = false,
+) {
+  if (expectedPath !== undefined && template.path !== expectedPath) {
+    throw commandErrors
+      ? new CommandError("unavailable", "Project ActorTemplate version is unconfirmed")
+      : new Error("Project ActorTemplate version is unconfirmed");
+  }
+  try {
+    return parseSubstrateProjectTemplate(template.content);
+  } catch (cause) {
+    if (commandErrors && cause instanceof SubstrateProjectTemplateError)
+      throw new CommandError("invalid", cause.message);
+    throw cause;
+  }
+}
+
+export async function nativeProjectConfiguration(
+  retained: FrozenProjectTemplate | undefined,
+  read: ProjectConfigurationReader | undefined,
+  repository: string,
+  revision: string,
+  path: string,
+) {
+  if (!retained && !read)
+    throw new Error("Native execution requires the normal exact-revision Project reader");
+  const frozen = retained ?? (await read?.(repository, revision, path))?.actorTemplate;
+  if (!frozen) throw new Error(`Saved ${path} is required for native execution`);
+  return { frozen, template: parseVerifiedProjectTemplate(frozen, path, false) };
+}
+
+export type SuspendDurability = "asynchronous" | "synchronous";
+export type PreauthorizedSubstrateGrant = {
+  projectID: string;
+  changeID: string | null;
+  ownerID?: string | null;
+  revision?: string;
+};
+type BaseSubstrateExecutionConfig = {
+  deployment?: string | undefined;
+  database?: string | undefined;
+  projectID: string;
+  generation: number;
+  connection: SubstrateConnection;
+  connectorURL: string;
+  atespace?: string | undefined;
+  templateName?: string | undefined;
+  sourceTag?: { atespace: string; name: string } | undefined;
+  atespaceUID?: string | undefined;
+  templateUID?: string | undefined;
+  templateVersion?: string | undefined;
+  templateSHA256?: string | undefined;
+  profile: string;
+  runtime: NativeRuntime;
+  resources?: { cpuMilli: number; memoryMiB: number } | undefined;
+  workerSelector?: Record<string, string> | undefined;
+  egressHosts?: string[] | undefined;
+  openRegistryEgress?: boolean | undefined;
+  environment?: { version: number; secretKey: string | null } | undefined;
+  declaredApps?: string[] | undefined;
+};
+export type SubstrateConfiguration = BaseSubstrateExecutionConfig & { workspaceID: string };
+export type SubstrateVerificationConfiguration = BaseSubstrateExecutionConfig & {
+  verificationID: string;
+};
+export type SubstrateIsolatedConfiguration = Omit<BaseSubstrateExecutionConfig, "environment"> & {
+  isolatedID: string;
+  isolatedKind: "staging" | "publication";
+  promotionID: string | null;
+  environment: {
+    environment: "development" | "main-preview";
+    version: number;
+    secretKey: string | null;
+  };
+};
+export type SubstrateExecutionConfig =
+  | SubstrateConfiguration
+  | SubstrateVerificationConfiguration
+  | SubstrateIsolatedConfiguration;
+export type StartAttemptHooks = {
+  provisionIntent?: unknown;
+  beforeInsertInTx?: (tx: DatabaseTransaction) => Promise<void>;
+  afterInsertInTx?: (tx: DatabaseTransaction) => Promise<void>;
+  beforeCreate?: () => Promise<void>;
+};
+export const substrateActorSelector = (secret: string, attemptID: string) => ({
+  "kabiro.dev/binding": createHmac("sha256", secret)
+    .update(`substrate-create:${attemptID}`)
+    .digest("hex")
+    .slice(0, 48),
+});

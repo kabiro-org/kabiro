@@ -25,7 +25,6 @@ import {
   inputAssignmentsIn,
   manageMonitoringIn,
   monitoringAuthorityIn,
-  preloadConnectionTools,
   retainedInputAssignments,
 } from "./authority";
 import {
@@ -111,6 +110,103 @@ async function prepareNewSignalContexts(
   );
 }
 
+async function prepareNewProductionTraces(
+  database: MonitoringDatabase,
+  projectId: string,
+  agentTraces: readonly OtelAgentTrace[],
+): Promise<Map<string, { outputText: string; steps: OtelAgentTrace["steps"] }>> {
+  const unique = new Map<string, OtelAgentTrace>();
+  for (const trace of agentTraces) {
+    if (!unique.has(trace.traceId)) unique.set(trace.traceId, trace);
+  }
+  if (unique.size === 0) return new Map();
+  const existing = new Set(
+    (
+      await database.db
+        .select({ traceId: projectAgentRun.traceId })
+        .from(projectAgentRun)
+        .where(
+          and(
+            eq(projectAgentRun.projectId, projectId),
+            eq(projectAgentRun.source, "production"),
+            inArray(projectAgentRun.traceId, [...unique.keys()]),
+          ),
+        )
+    )
+      .map((r) => r.traceId)
+      .filter((v): v is string => Boolean(v)),
+  );
+  const toStore = [...unique.values()].filter((trace) => !existing.has(trace.traceId));
+  if (toStore.length === 0) return new Map();
+  return new Map(
+    await Promise.all(
+      toStore.map(async (trace) => {
+        const [outputText, steps] = await Promise.all([
+          storeTextBlob("agent-run-output", trace.outputText),
+          storeJsonBlob("agent-run-steps", trace.steps) as Promise<
+            BlobRef | OtelAgentTrace["steps"]
+          >,
+        ]);
+        return [
+          trace.traceId,
+          { outputText, steps: steps as unknown as OtelAgentTrace["steps"] },
+        ] as const;
+      }),
+    ),
+  );
+}
+
+async function bumpExistingIncidentsIn(
+  db: DrizzleTx,
+  hookId: string,
+  increments: ReadonlyMap<string, number>,
+): Promise<void> {
+  if (increments.size === 0) return;
+  const byIncrement = new Map<number, string[]>();
+  for (const [fp, inc] of increments) {
+    const group = byIncrement.get(inc);
+    if (group) group.push(fp);
+    else byIncrement.set(inc, [fp]);
+  }
+  await Promise.all(
+    [...byIncrement.entries()].map(([inc, fps]) =>
+      db
+        .update(monitoringIncident)
+        .set({
+          occurrences: query<number>`${monitoringIncident.occurrences}+${inc}`,
+          lastSeenAt: query<Date>`now()`,
+        })
+        .where(
+          and(eq(monitoringIncident.hookId, hookId), inArray(monitoringIncident.fingerprint, fps)),
+        ),
+    ),
+  );
+}
+
+function partitionIncidentSignals(
+  activeSignals: readonly MonitoringSignal[],
+  existingSet: ReadonlySet<string>,
+) {
+  const existingIncrements = new Map<string, number>();
+  const newCandidates = new Map<string, { signal: MonitoringSignal; extraOccurrences: number }>();
+  let duplicates = 0;
+
+  for (const signal of activeSignals) {
+    if (existingSet.has(signal.fingerprint)) {
+      existingIncrements.set(
+        signal.fingerprint,
+        (existingIncrements.get(signal.fingerprint) ?? 0) + 1,
+      );
+      duplicates++;
+      continue;
+    }
+    const pending = newCandidates.get(signal.fingerprint);
+    if (pending) pending.extraOccurrences++;
+    else newCandidates.set(signal.fingerprint, { signal, extraOccurrences: 0 });
+  }
+  return { existingIncrements, newCandidates, duplicates };
+}
+
 async function ingestIncidentSignals(
   db: DrizzleTx,
   hook: Awaited<ReturnType<typeof lockAuthenticatedHookIn>>,
@@ -120,78 +216,86 @@ async function ingestIncidentSignals(
   storedContexts: ReadonlyMap<string, string>,
   throwOnQueueFull: boolean,
 ) {
-  let accepted = 0;
-  let duplicates = 0;
-  let ignored = 0;
-  let queuedCount: number | undefined;
+  const activeSignals = signals.filter((s) => !s.ignored);
+  const ignored = signals.length - activeSignals.length;
+  if (activeSignals.length === 0) return { accepted: 0, duplicates: 0, ignored };
 
-  for (const signal of signals) {
-    if (signal.ignored) {
-      ignored++;
-      continue;
-    }
-    const [dup] = await db
-      .update(monitoringIncident)
-      .set({
-        occurrences: query<number>`${monitoringIncident.occurrences}+1`,
-        lastSeenAt: query<Date>`now()`,
-      })
+  const fingerprints = [...new Set(activeSignals.map((s) => s.fingerprint))];
+  const existingRows = await db
+    .select({ fingerprint: monitoringIncident.fingerprint })
+    .from(monitoringIncident)
+    .where(
+      and(
+        eq(monitoringIncident.hookId, hookId),
+        inArray(monitoringIncident.fingerprint, fingerprints),
+      ),
+    );
+  const {
+    existingIncrements,
+    newCandidates,
+    duplicates: existingDuplicates,
+  } = partitionIncidentSignals(activeSignals, new Set(existingRows.map((r) => r.fingerprint)));
+  let duplicates = existingDuplicates;
+
+  const toInsert: Array<{ signal: MonitoringSignal; occurrences: number }> = [];
+  if (newCandidates.size > 0) {
+    const [q] = await db
+      .select({ count: count() })
+      .from(monitoringIncident)
       .where(
         and(
           eq(monitoringIncident.hookId, hookId),
-          eq(monitoringIncident.fingerprint, signal.fingerprint),
+          inArray(monitoringIncident.state, [...ACTIVE_INCIDENT_STATES]),
         ),
-      )
-      .returning({ id: monitoringIncident.id });
-    if (dup) {
-      duplicates++;
-      continue;
-    }
-    if (queuedCount === undefined) {
-      const [q] = await db
-        .select({ count: count() })
-        .from(monitoringIncident)
-        .where(
-          and(
-            eq(monitoringIncident.hookId, hookId),
-            inArray(monitoringIncident.state, [...ACTIVE_INCIDENT_STATES]),
-          ),
-        );
-      queuedCount = Number(q?.count ?? 0);
-    }
-    if (queuedCount >= 50) {
-      if (throwOnQueueFull) {
-        throw new CommandError(
-          "conflict",
-          "This Input has 50 unsettled requests. Resolve them before sending more",
-        );
+      );
+    let queuedCount = Number(q?.count ?? 0);
+    for (const candidate of newCandidates.values()) {
+      if (queuedCount >= 50) {
+        if (throwOnQueueFull) {
+          throw new CommandError(
+            "conflict",
+            "This Input has 50 unsettled requests. Resolve them before sending more",
+          );
+        }
+        break;
       }
-      continue;
+      toInsert.push({ signal: candidate.signal, occurrences: 1 + candidate.extraOccurrences });
+      duplicates += candidate.extraOccurrences;
+      queuedCount++;
     }
-    await db.insert(monitoringIncident).values({
-      id: crypto.randomUUID(),
-      hookId,
-      projectId: hook.projectId,
-      policyId: hook.policyId,
-      hookVersion: hook.version,
-      fingerprint: signal.fingerprint,
-      title: signal.title,
-      reference: signal.reference,
-      meta: {
-        policySnapshot: {
-          delegatedBy: hook.delegatedBy,
-          instructions: hook.instructions,
-          captureOtelPayloads: hook.captureOtelPayloads,
-          sourceIds: hook.sourceAssignments.map((s) => s.connectionId),
-          sourceAssignments: hook.sourceAssignments,
-        },
-        payloadDigest,
-        context: storedContexts.get(signal.fingerprint) ?? signal.context,
-      },
-    });
-    queuedCount++;
-    accepted++;
   }
+
+  await bumpExistingIncidentsIn(db, hookId, existingIncrements);
+
+  if (toInsert.length > 0) {
+    const policySnapshot = {
+      delegatedBy: hook.delegatedBy,
+      instructions: hook.instructions,
+      captureOtelPayloads: hook.captureOtelPayloads,
+      sourceIds: hook.sourceAssignments.map((s) => s.connectionId),
+      sourceAssignments: hook.sourceAssignments,
+    };
+    await db.insert(monitoringIncident).values(
+      toInsert.map(({ signal, occurrences }) => ({
+        id: crypto.randomUUID(),
+        hookId,
+        projectId: hook.projectId,
+        policyId: hook.policyId,
+        hookVersion: hook.version,
+        fingerprint: signal.fingerprint,
+        title: signal.title,
+        reference: signal.reference,
+        occurrences,
+        meta: {
+          policySnapshot,
+          payloadDigest,
+          context: storedContexts.get(signal.fingerprint) ?? signal.context,
+        },
+      })),
+    );
+  }
+
+  const accepted = toInsert.length;
   if (accepted > 0 || duplicates > 0) {
     await notifyInvalidation(db, monitoringScopes(hook.projectId, ["inbox", "system", "inputs"]));
   }
@@ -312,75 +416,68 @@ export function createMonitoringController(
     authenticate,
     resetRateLimit: (hookId?: string) => rateLimiter.reset(hookId),
 
-    view: (projectId: string, userId: string): Promise<MonitoringView> =>
-      database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
-        const manager = await projectAuthorityIn(sql, userId, projectId);
-        const [hooks, incidents, [traceStat]] = await Promise.all([
-          db
-            .select({
-              id: monitoringHook.id,
-              name: monitoringHook.name,
-              version: monitoringHook.version,
-              enabled: monitoringHook.enabled,
-              captureOtelPayloads: monitoringHook.captureOtelPayloads,
-              delegatedBy: monitoringHook.delegatedBy,
-              policyId: monitoringHook.policyId,
-              sourceAssignments: monitoringHook.sourceAssignments,
-              instructions: query<string>`coalesce(${monitoringHook.instructions},${defaultInputInstructions})`,
-            })
-            .from(monitoringHook)
-            .where(eq(monitoringHook.projectId, projectId))
-            .orderBy(asc(monitoringHook.name), asc(monitoringHook.id)),
-          db
-            .select({
-              id: monitoringIncident.id,
-              hookId: monitoringIncident.hookId,
-              title: monitoringIncident.title,
-              state: monitoringIncident.state,
-              occurrences: monitoringIncident.occurrences,
-              reason: monitoringIncident.reason,
-              ticketId: monitoringIncident.ticketId,
-              receivedAt: query<string>`${monitoringIncident.receivedAt}::text`,
-              lastSeenAt: query<string>`${monitoringIncident.lastSeenAt}::text`,
-            })
-            .from(monitoringIncident)
-            .where(eq(monitoringIncident.projectId, projectId))
-            .orderBy(desc(monitoringIncident.lastSeenAt), asc(monitoringIncident.id))
-            .limit(50),
-          db
-            .select({ count: query<number>`count(*)::int` })
-            .from(projectAgentRun)
-            .where(
-              and(
-                eq(projectAgentRun.projectId, projectId),
-                eq(projectAgentRun.source, "production"),
-              ),
-            ),
-        ]);
-        return {
-          canManage: manager,
-          canDisable: manager,
-          prodTraceCount: traceStat?.count ?? 0,
-          hooks: hooks.map(({ sourceAssignments, ...hook }) => {
-            const sourceIds = retainedInputAssignments({ sourceAssignments }).map(
-              (s) => s.connectionId,
-            );
-            return {
-              ...hook,
-              lastReceivedAt: rateLimiter.lastReceivedAt(hook.id),
-              sourceIds,
-              connectionIds: sourceIds,
-            };
-          }),
-          incidents,
-        };
-      }),
+    async view(projectId: string, userId: string): Promise<MonitoringView> {
+      const manager = await projectAuthorityIn(database.db, userId, projectId);
+      const [hooks, incidents, [traceStat]] = await Promise.all([
+        database.db
+          .select({
+            id: monitoringHook.id,
+            name: monitoringHook.name,
+            version: monitoringHook.version,
+            enabled: monitoringHook.enabled,
+            captureOtelPayloads: monitoringHook.captureOtelPayloads,
+            delegatedBy: monitoringHook.delegatedBy,
+            policyId: monitoringHook.policyId,
+            sourceAssignments: monitoringHook.sourceAssignments,
+            instructions: query<string>`coalesce(${monitoringHook.instructions},${defaultInputInstructions})`,
+          })
+          .from(monitoringHook)
+          .where(eq(monitoringHook.projectId, projectId))
+          .orderBy(asc(monitoringHook.name), asc(monitoringHook.id)),
+        database.db
+          .select({
+            id: monitoringIncident.id,
+            hookId: monitoringIncident.hookId,
+            title: monitoringIncident.title,
+            state: monitoringIncident.state,
+            occurrences: monitoringIncident.occurrences,
+            reason: monitoringIncident.reason,
+            ticketId: monitoringIncident.ticketId,
+            receivedAt: query<string>`${monitoringIncident.receivedAt}::text`,
+            lastSeenAt: query<string>`${monitoringIncident.lastSeenAt}::text`,
+          })
+          .from(monitoringIncident)
+          .where(eq(monitoringIncident.projectId, projectId))
+          .orderBy(desc(monitoringIncident.lastSeenAt), asc(monitoringIncident.id))
+          .limit(50),
+        database.db
+          .select({ count: query<number>`count(*)::int` })
+          .from(projectAgentRun)
+          .where(
+            and(eq(projectAgentRun.projectId, projectId), eq(projectAgentRun.source, "production")),
+          ),
+      ]);
+      return {
+        canManage: manager,
+        canDisable: manager,
+        prodTraceCount: traceStat?.count ?? 0,
+        hooks: hooks.map(({ sourceAssignments, ...hook }) => {
+          const sourceIds = retainedInputAssignments({ sourceAssignments }).map(
+            (s) => s.connectionId,
+          );
+          return {
+            ...hook,
+            lastReceivedAt: rateLimiter.lastReceivedAt(hook.id),
+            sourceIds,
+            connectionIds: sourceIds,
+          };
+        }),
+        incidents,
+      };
+    },
 
     async save(projectId: string, userId: string, value: z.input<typeof monitoringSave>) {
       const input = monitoringSave.parse(value);
-      await database.client.begin((sql) => projectAuthorityIn(sql, userId, projectId, true));
-      const preloadedTools = await preloadConnectionTools(database, projectId, input.connectionIds);
       return database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
         await manageMonitoringIn(sql, userId, projectId);
@@ -401,7 +498,6 @@ export function createMonitoringController(
           input.connectionIds,
           projectId,
           userId,
-          preloadedTools,
         );
         const hookFields = {
           name: input.name,
@@ -520,23 +616,9 @@ export function createMonitoringController(
         };
       }
       const parsed = parseOtlpTraces(rawPayload, { capturePayloads: preview.captureOtelPayloads });
-      const uniqueTraces = new Map(parsed.agentTraces.map((t) => [t.traceId, t]));
       const [storedContexts, storedTraces] = await Promise.all([
         prepareNewSignalContexts(database, id, parsed.signals),
-        Promise.all(
-          [...uniqueTraces.values()].map(async (trace) => {
-            const [outputText, steps] = await Promise.all([
-              storeTextBlob("agent-run-output", trace.outputText),
-              storeJsonBlob("agent-run-steps", trace.steps) as Promise<
-                BlobRef | OtelAgentTrace["steps"]
-              >,
-            ]);
-            return [
-              trace.traceId,
-              { outputText, steps: steps as unknown as OtelAgentTrace["steps"] },
-            ] as const;
-          }),
-        ).then((entries) => new Map(entries)),
+        prepareNewProductionTraces(database, preview.projectId, parsed.agentTraces),
       ]);
       const outcome = await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);

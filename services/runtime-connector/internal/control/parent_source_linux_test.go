@@ -42,7 +42,7 @@ func parentSourceFixture(t *testing.T, ws string) (*ParentSourceStreams, *Connec
 	_, conn := dialWSFixture(t, testutil.ValidAssignment(), func(c *websocket.Conn) {
 		for {
 			var m protocol.Message
-			if c.ReadJSON(&m) != nil {
+			if ReadMessage(c, &m) != nil {
 				return
 			}
 			msgs <- m
@@ -73,7 +73,10 @@ func sourceReply(t *testing.T, msgs <-chan protocol.Message) (int, []byte) {
 			case "http-response":
 				status = m.Status
 			case "stream-data":
-				part, err := base64.StdEncoding.DecodeString(m.Data)
+				if m.RawData == nil {
+					t.Fatal("Source stream-data did not use binary framing")
+				}
+				part, err := m.PayloadBytes()
 				testutil.Must(t, err)
 				body = append(body, part...)
 			case "stream-end", "stream-error":
@@ -130,7 +133,7 @@ func TestParentSourceWatchAndCancellationStayOnTheirOriginalConnection(t *testin
 	testutil.Must(t, os.WriteFile(filepath.Join(root, "atomic.tmp"), []byte("watch"), 0600))
 	testutil.Must(t, os.Rename(filepath.Join(root, "atomic.tmp"), filepath.Join(root, "atomic.txt")))
 	testutil.WaitForMessage(t, msgs, func(m protocol.Message) bool {
-		data, _ := base64.StdEncoding.DecodeString(m.Data)
+		data, _ := m.PayloadBytes()
 		return strings.Contains(string(data), "atomic.txt")
 	})
 	streams.Close("watch")

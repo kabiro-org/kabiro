@@ -18,6 +18,7 @@ import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowle
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import {
+  seedKnowledgePage,
   seedMember,
   seedProjectGraph,
   seedUser,
@@ -55,7 +56,7 @@ async function seedProposal(
   return { convID, entryID };
 }
 
-async function seedPage(
+const seedPage = (
   o: Fixture,
   slug: string,
   title: string,
@@ -67,13 +68,21 @@ async function seedPage(
     state?: "active" | "archived";
     parentId?: string | null;
   } = {},
-) {
-  const id = uid();
-  await o.database
-    .client`INSERT INTO kabiro.knowledge_page(id,project_id,parent_id,slug,title,current_body,generated_body,source_commit_sha,state,created_by)
-    VALUES(${id},${extra.projectId ?? o.projectID},${extra.parentId ?? null},${slug},${title},${body},${extra.generatedBody ?? body},${extra.sha ?? "a".repeat(40)},${extra.state ?? "active"},${o.userID})`;
-  return id;
-}
+) =>
+  seedKnowledgePage(
+    o.database.client,
+    extra.projectId ?? o.projectID,
+    o.userID,
+    slug,
+    title,
+    body,
+    {
+      ...(extra.generatedBody !== undefined ? { generatedBody: extra.generatedBody } : {}),
+      ...(extra.sha !== undefined ? { commitSha: extra.sha } : {}),
+      ...(extra.state !== undefined ? { state: extra.state } : {}),
+      ...(extra.parentId !== undefined ? { parentId: extra.parentId } : {}),
+    },
+  );
 
 const makeMember = (
   key: string,
@@ -703,21 +712,7 @@ test("Build freezes only authorized active Project Knowledge in its exact dispat
       ),
     ]);
     try {
-      const revisions = JSON.stringify([
-        {
-          id: revisionID,
-          ordinal: 1,
-          kind: "human",
-          title: "Starter preview",
-          body: "The starter preview uses the declared web App.",
-          sourceCommitSha: "a".repeat(40),
-          citations: [],
-          generationId: null,
-          createdBy: owned.userID,
-          createdAt: new Date().toISOString(),
-        },
-      ]);
-      await sql`UPDATE kabiro.knowledge_page SET current_revision_id = ${revisionID}, revisions = ${revisions}::jsonb WHERE id = ${pageID}`;
+      await sql`UPDATE kabiro.knowledge_page SET current_revision_id = ${revisionID} WHERE id = ${pageID}`;
       const admission = createChangeAdmission(owned.database, buildModelID);
       const request = {
         kind: "change-prompt" as const,

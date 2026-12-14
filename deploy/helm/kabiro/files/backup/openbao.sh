@@ -35,20 +35,15 @@ state() {
   rm -f "$DIR/state.tar.gz.part"
   if [ "${BACKUP_EXCLUDE_OPENBAO_KEY:-false}" = "true" ]; then
     tar -C /state -czf "$DIR/state.tar.gz.part" \
-      --exclude=./kubernetes-ready.json \
-      --exclude=./bootstrap.lock \
-      --exclude=./openbao/bootstrap.json . &&
+      --exclude=./kubernetes-ready.json --exclude=./bootstrap.lock --exclude=./openbao/bootstrap.json . &&
       tar -tzf "$DIR/state.tar.gz.part" > /tmp/state.list &&
-      ! grep -q 'openbao/bootstrap.json$' /tmp/state.list &&
-      mv "$DIR/state.tar.gz.part" "$DIR/state.tar.gz"
+      ! grep -q 'openbao/bootstrap.json$' /tmp/state.list
   else
     tar -C /state -czf "$DIR/state.tar.gz.part" \
-      --exclude=./kubernetes-ready.json \
-      --exclude=./bootstrap.lock . &&
+      --exclude=./kubernetes-ready.json --exclude=./bootstrap.lock . &&
       tar -tzf "$DIR/state.tar.gz.part" > /tmp/state.list &&
-      grep -q 'openbao/bootstrap.json$' /tmp/state.list &&
-      mv "$DIR/state.tar.gz.part" "$DIR/state.tar.gz"
-  fi
+      grep -q 'openbao/bootstrap.json$' /tmp/state.list
+  fi && mv "$DIR/state.tar.gz.part" "$DIR/state.tar.gz"
 }
 
 step state state

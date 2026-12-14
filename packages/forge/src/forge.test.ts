@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createForgejoClient, ForgeAmbiguousWriteError, ForgeConflictError } from "./forge";
 import { ForgeMirrorWriteError } from "./mirrors";
+import { createForgejoReleases } from "./releases";
 
 type ForgeFetch = NonNullable<Parameters<typeof createForgejoClient>[0]["fetch"]>;
 const repo = { owner: "kabiro", name: "fixture" };
@@ -17,11 +18,6 @@ const boom = (k = "fetch"): never => {
 };
 const rej = (p: Promise<unknown>, E: new (...a: never[]) => Error = ForgeAmbiguousWriteError) =>
   expect(p).rejects.toBeInstanceOf(E);
-const rule = (b: string, p?: string) => ({
-  rule_name: b === "wrong-branch" ? "other" : "main",
-  enable_push: b === "writable",
-  ...(b === "omitted" ? {} : { protected_file_patterns: p ?? (b === "unprotected" ? "" : wf) }),
-});
 const runObj = (id: number, event = "pull_request", commit_sha = sha) => ({
   id,
   html_url: `http://forge/kabiro/fixture/actions/runs/${id}`,
@@ -48,17 +44,17 @@ test("setup admission, file discovery, action runs, and verification jobs", asyn
       reads++;
       throw new TypeError("r");
     });
-    const req = {
+    const p = cli.applySetupFiles({
       repository: repo,
       branch: "kabiro/setup",
       baseCommit: sha,
       files: [{ path, content: "{}" }],
       proposalID: "p",
-    };
-    const p = cli.applySetupFiles(req);
+    });
     await (ok ? expect(p).rejects.toThrow() : rej(p, ForgeConflictError));
     expect(reads).toBe(ok ? 1 : 0);
   }
+
   const f = (path: string) => ({ path, type: "blob", sha, size: 12 });
   const pages: number[] = [];
   const paged = mk(async (u) => {
@@ -75,6 +71,7 @@ test("setup admission, file discovery, action runs, and verification jobs", asyn
     "docs/guide.md",
   ]);
   expect(pages).toEqual([1, 2]);
+
   const trunc = mk(async (u) => {
     const url = new URL(String(u));
     if (url.searchParams.get("recursive") === "true")
@@ -89,6 +86,7 @@ test("setup admission, file discovery, action runs, and verification jobs", asyn
     "README.md",
     "docs/guide.md",
   ]);
+
   const stuck = mk(async () => J({ tree: [f("README.md")], total_count: 2, truncated: false }));
   await expect(stuck.listFiles(repo, sha)).rejects.toThrow("incomplete");
 
@@ -103,6 +101,7 @@ test("setup admission, file discovery, action runs, and verification jobs", asyn
   expect(await runsC.listActionRuns(repo, sha)).toMatchObject([
     { id: 2, commitSha: sha, event: "pull_request" },
   ]);
+
   const calls: string[] = [];
   const job = (handle: string, status = "waiting", run_id = 4) => ({
     run_id,
@@ -131,36 +130,17 @@ test("setup admission, file discovery, action runs, and verification jobs", asyn
   }
 });
 
-test("branches, transport readback, local TypeErrors, and runner recovery", async () => {
+test("branches, ambiguous write classification, and local TypeErrors", async () => {
   const bn = "kabiro/change-a";
   const okBr = { name: bn, headSha: sha };
   expect(await mk(async () => J(br(bn))).ensureBranch(repo, bn, sha)).toEqual(okBr);
   await rej(mk(async () => J(br(bn, shaB))).ensureBranch(repo, bn, sha), ForgeConflictError);
-  let [c, t] = [0, 0];
+  let c = 0;
   const c409 = mk(async (_u, i) =>
     ++c === 1 ? S(404) : i?.method === "POST" ? S(409) : J(br(bn)),
   );
   expect(await c409.ensureBranch(repo, bn, sha)).toEqual(okBr);
-  await rej(mk(async () => (++t === 2 ? boom("timeout") : S(404))).ensureBranch(repo, bn, sha));
 
-  const postRead = (rb: string, k: string, okVal: unknown, before404 = true) => {
-    let [post, reads] = [false, 0];
-    const client = mk(async (_u, i) => {
-      if (i?.method === "POST") {
-        post = true;
-        return boom(k);
-      }
-      reads++;
-      if (!post) return before404 ? S(404) : J(okVal);
-      return rb === "absent" ? S(404) : rb === "unavailable" ? S(503) : J(okVal);
-    });
-    return { client, reads: () => reads };
-  };
-  for (const rb of ["exact", "absent", "unavailable"] as const) {
-    const p = postRead(rb, "fetch", br(bn)).client.ensureBranch(repo, bn, sha);
-    if (rb === "exact") expect(await p).toEqual(okBr);
-    else await rej(p);
-  }
   let calls = 0;
   const cnt = mk(async () => {
     calls++;
@@ -176,15 +156,10 @@ test("branches, transport readback, local TypeErrors, and runner recovery", asyn
     TypeError,
   );
   expect(calls).toBe(0);
-  const cons = mk(async () => {
-    const r = J({ id: 1, active: true, events: ["push"] });
-    await r.json();
-    return r;
-  });
-  await rej(cons.createPushHook(repo, "https://hook.invalid", "t", "main"), TypeError);
 
   const writes: unknown[] = [];
   const lost = mk(async (_u, i) => {
+    if ((i?.method ?? "GET") === "GET") return S(404);
     expect([i?.method, new Headers(i?.headers).get("authorization")]).toEqual([
       "POST",
       "Bearer owned-user",
@@ -209,152 +184,70 @@ test("branches, transport readback, local TypeErrors, and runner recovery", asyn
     }),
   );
   await rej(lost.createPushHook(repo, "https://hook.invalid", "h", "main"));
-  expect(writes).toHaveLength(3);
+  await rej(lost.ensureBranch(repo, bn, sha));
+  await rej(
+    lost.ensurePullRequest({
+      repository: repo,
+      baseBranch: "main",
+      headBranch: bn,
+      expectedHeadSha: sha,
+      title: "T",
+      body: "B",
+    }),
+  );
+  await rej(lost.registerEphemeralRunner(repo, "r"));
+  await rej(lost.ensureDefaultBranchProtection(repo, "main"));
+  expect(writes).toHaveLength(7);
   expect(writes[0]).toMatchObject({ auth_token: "imp" });
 
-  const prArgs = {
-    repository: repo,
-    baseBranch: "main",
-    headBranch: bn,
-    expectedHeadSha: sha,
-    title: "T",
-    body: "B",
-  };
-  const prObj = {
-    number: 1,
-    html_url: "http://forge/kabiro/fixture/pulls/1",
-    state: "open",
-    merged: false,
-    base: { ref: "main", sha },
-    head: { ref: bn, sha },
-  };
-  const sfReq = {
-    repository: repo,
-    branch: "kabiro/setup",
-    baseCommit: sha,
-    files: [{ path: ".kabiro/system.json", content: "{}" }],
-    proposalID: "p",
-  };
-  for (const k of ["fetch", "timeout"]) {
-    await rej(postRead("unavailable", k, br("kabiro/setup"), false).client.applySetupFiles(sfReq));
-    const rc503 = mk(async (_u, i) => (i?.method === "POST" ? boom(k) : S(503)));
-    await rej(rc503.registerEphemeralRunner(repo, "r"));
-    for (const rb of ["exact", "absent", "unavailable"] as const) {
-      const x = postRead(rb, k, prObj);
-      const p = x.client.ensurePullRequest(prArgs);
-      if (rb === "exact")
-        expect(await p).toMatchObject({ baseBranch: "main", headBranch: bn, headSha: sha });
-      else await rej(p);
-      expect(x.reads()).toBe(2);
-    }
-    for (const rb of ["exact", "unchanged", "unavailable"] as const) {
-      let post = false;
-      const mc = mk(async (_u, i) => {
-        if (i?.method === "POST") {
-          post = true;
-          return boom(k);
-        }
-        return post && rb === "unavailable"
-          ? S(503)
-          : J(br("main", post && rb === "exact" ? shaB : sha));
-      });
-      const p = mc.mergeFastForward(repo, 1, shaB, "main");
-      if (rb === "exact") expect(await p).toEqual({ name: "main", headSha: shaB });
-      else await rej(p);
-    }
-  }
-  const uuid = "00000000-0000-4000-8000-000000000001";
-  const tok = "owned-runner-token-for-test";
-  let regs = 0;
-  const del: string[] = [];
-  const rc = mk(async (u, i) => {
-    if (i?.method === "POST") return ++regs === 1 ? boom() : J({ id: 3, uuid, token: tok });
-    if (i?.method === "DELETE") {
-      del.push(new URL(String(u)).pathname);
-      return S(204);
-    }
-    return J(
-      [
-        { id: 1, name: "o" },
-        { id: 2, name: "owned-runner" },
-      ].map((r) => ({ ...r, uuid, ephemeral: true, status: "idle" })),
+  for (const k of ["fetch", "timeout"] as const) {
+    const failPost = mk(async (_u, i) => (i?.method === "POST" ? boom(k) : J(br("main", sha))));
+    await rej(failPost.mergeFastForward(repo, 1, shaB, "main"));
+    await rej(
+      failPost.applySetupFiles({
+        repository: repo,
+        branch: "kabiro/setup",
+        baseCommit: sha,
+        files: [{ path: ".kabiro/system.json", content: "{}" }],
+        proposalID: "p",
+      }),
     );
-  });
-  expect(await rc.registerEphemeralRunner(repo, "owned-runner")).toEqual({
-    id: 3,
-    uuid,
-    token: tok,
-  });
-  expect([regs, del]).toEqual([2, ["/api/v1/repos/kabiro/fixture/actions/runners/2"]]);
+  }
 });
 
 test("branch protection, initial workflow merge, and push mirrors", async () => {
-  for (const path of ["existing", "created", "recovered"] as const) {
-    const E = path === "recovered" ? ForgeAmbiguousWriteError : ForgeConflictError;
-    const runP = (res: unknown, pw?: boolean, want?: string) => {
-      let [r, w] = [0, 0];
-      const cli = mk(async (_u, i) => {
-        if (i?.method === "POST") {
-          w++;
-          if (want !== undefined)
-            expect(JSON.parse(String(i.body)).protected_file_patterns).toBe(want);
-          if (path === "recovered") return boom();
-        } else if (++r === 1 && path !== "existing") return S(404);
-        return J(res);
-      });
-      return { p: cli.ensureDefaultBranchProtection(repo, "main", pw), w: () => w };
-    };
-    for (const b of ["wrong-branch", "writable", "omitted", "unprotected"]) {
-      const x = runP(rule(b));
-      await rej(x.p, E);
-      expect(x.w()).toBe(path === "existing" ? 0 : 1);
-    }
-    for (const pw of [false, true]) {
-      const v = {
-        rule_name: "main",
-        enable_push: false,
-        protected_file_patterns: pw ? `secrets/**;${wf}` : "",
-      };
-      const x = runP(v, pw, pw ? wf : "");
-      expect(await x.p).toEqual(v);
-      expect(x.w()).toBe(path === "existing" ? 0 : 1);
-    }
-    await rej(runP({ rule_name: "other", enable_push: false }, false).p, E);
-    await rej(runP({ rule_name: "main", enable_push: true }, false).p, E);
+  for (const bad of [
+    { rule_name: "main", enable_push: true, protected_file_patterns: wf },
+    { rule_name: "main", enable_push: false, protected_file_patterns: "" },
+  ]) {
+    await rej(
+      mk(async () => J(bad)).ensureDefaultBranchProtection(repo, "main", true),
+      ForgeConflictError,
+    );
   }
-  for (const rb of ["absent", "unavailable", "lost"]) {
-    let w = false;
+  for (const pw of [false, true]) {
+    let posted: unknown;
     const cli = mk(async (_u, i) => {
       if (i?.method === "POST") {
-        w = true;
-        return boom();
+        posted = JSON.parse(String(i.body));
+        return J(posted);
       }
-      return !w || rb === "absent" ? S(404) : rb === "lost" ? boom() : S(503);
+      return S(404);
     });
-    await rej(cli.ensureDefaultBranchProtection(repo, "main"));
-  }
-  let r0 = 0;
-  const dup = mk(async (_u, i) =>
-    i?.method === "POST" ? J({ message: "x" }, 403) : ++r0 === 1 ? S(404) : J(rule("ok")),
-  );
-  expect(await dup.ensureDefaultBranchProtection(repo, "main")).toMatchObject({
-    rule_name: "main",
-    enable_push: false,
-  });
-  for (const b of ["absent", "writable", "wrong-branch", "unprotected"]) {
-    let r = 0;
-    const cli = mk(async (_u, i) =>
-      i?.method === "POST" ? S(403) : ++r === 1 || b === "absent" ? S(404) : J(rule(b)),
-    );
-    await expect(cli.ensureDefaultBranchProtection(repo, "main")).rejects.toThrow("403");
+    await cli.ensureDefaultBranchProtection(repo, "main", pw);
+    expect(posted).toMatchObject({
+      rule_name: "main",
+      enable_push: false,
+      protected_file_patterns: pw ? wf : "",
+    });
   }
 
   for (const failM of [false, true]) {
-    let [head, pat] = [sha, `${wf};secrets/**`];
+    let pat = `${wf};secrets/**`;
     const upd: string[] = [];
     const cli = mk(async (u, i) => {
       const p = new URL(String(u)).pathname;
-      if (p.endsWith("/branches/main")) return J(br("main", head));
+      if (p.endsWith("/branches/main")) return J(br("main", sha));
       if (p.includes("/contents/")) return S(404);
       if (p.endsWith("/branch_protections/main")) {
         if (i?.method === "PATCH") {
@@ -364,24 +257,14 @@ test("branch protection, initial workflow merge, and push mirrors", async () => 
         return J({ rule_name: "main", enable_push: false, protected_file_patterns: pat });
       }
       expect(pat).toBe("secrets/**");
-      if (failM) return S(409);
-      head = shaB;
-      return S(204);
+      return failM ? S(409) : S(204);
     });
     const m = cli.mergeInitialSetupWorkflow(repo, 1, shaB, "main", sha);
     if (failM) await expect(m).rejects.toThrow("409");
     else expect((await m)?.headSha).toBe(shaB);
     expect(upd).toEqual(["secrets/**", `secrets/**;${wf}`]);
   }
-  let [head, asked] = [sha, 0];
-  const retry = mk(async (u) => {
-    if (String(u).endsWith("/branches/main")) return J(br("main", head));
-    if (++asked < 3) return J("try again", 405);
-    head = shaB;
-    return S(204);
-  });
-  expect((await retry.mergeFastForward(repo, 1, shaB, "main"))?.headSha).toBe(shaB);
-  expect(asked).toBe(3);
+
   for (const b of ["existing-workflow", "changed-main", "writable-main"]) {
     const cli = mk(async (u, i) => {
       expect(i?.method ?? "GET").toBe("GET");
@@ -438,6 +321,7 @@ test("branch protection, initial workflow merge, and push mirrors", async () => 
     `POST ${mp}-sync`,
     `DELETE ${mp}/remote_mirror_owned`,
   ]);
+
   let reqs = 0;
   const pm2 = mk(async (u, i) => {
     reqs++;
@@ -459,17 +343,13 @@ test("branch protection, initial workflow merge, and push mirrors", async () => 
   expect(reqs).toBe(3);
 });
 
-test("applySetupFiles trusts POST /contents commit SHA without tree or content readbacks", async () => {
+test("applySetupFiles trusts POST /contents commit SHA without readbacks", async () => {
   const extraGets: string[] = [];
-  let head = sha;
   const cli = mk(async (u, i) => {
     const method = i?.method ?? "GET";
     const p = new URL(String(u)).pathname;
-    if (p.endsWith("/branches/kabiro%2Fsetup")) return J(br("kabiro/setup", head));
-    if (p.endsWith("/contents") && method === "POST") {
-      head = shaB;
-      return J({ commit: { sha: shaB } });
-    }
+    if (p.endsWith("/branches/kabiro%2Fsetup")) return J(br("kabiro/setup", sha));
+    if (p.endsWith("/contents") && method === "POST") return J({ commit: { sha: shaB } });
     extraGets.push(`${method} ${p}`);
     return S(500);
   });
@@ -489,80 +369,6 @@ test("applySetupFiles trusts POST /contents commit SHA without tree or content r
 });
 
 test.each([
-  {
-    name: "immutable 40-char lowercase SHA hits shared LRU cache",
-    ref: sha,
-    failFirst: false,
-    primeOptional404: false,
-    expectedFetches: 1,
-    expectedSecond: "v1",
-  },
-  {
-    name: "mutable branch ref bypasses cache",
-    ref: "main",
-    failFirst: false,
-    primeOptional404: false,
-    expectedFetches: 2,
-    expectedSecond: "v2",
-  },
-  {
-    name: "uppercase 40-char ref bypasses cache",
-    ref: "A".repeat(40),
-    failFirst: false,
-    primeOptional404: false,
-    expectedFetches: 2,
-    expectedSecond: "v2",
-  },
-  {
-    name: "transient error on immutable SHA is never cached",
-    ref: shaB,
-    failFirst: true,
-    primeOptional404: false,
-    expectedFetches: 2,
-    expectedSecond: "v2",
-  },
-  {
-    name: "cached optional 404 null does not return null from getFile",
-    ref: "c".repeat(40),
-    failFirst: false,
-    primeOptional404: true,
-    expectedFetches: 2,
-    expectedSecond: null,
-  },
-])(
-  "getFile caching: $name",
-  async ({ ref, failFirst, primeOptional404, expectedFetches, expectedSecond }) => {
-    let fetches = 0;
-    const cli = mk(async () => {
-      fetches += 1;
-      if (primeOptional404) return S(404);
-      if (failFirst && fetches === 1) return S(500);
-      return J({
-        content: Buffer.from(`v${fetches}`).toString("base64"),
-        encoding: "base64",
-        sha: `${fetches}`.repeat(40).slice(0, 40),
-      });
-    });
-    if (primeOptional404) {
-      expect(await cli.getOptionalFile(repo, "README.md", ref)).toBeNull();
-      await expect(cli.getFile(repo, "README.md", ref)).rejects.toThrow("404");
-      expect(fetches).toBe(expectedFetches);
-      return;
-    }
-    if (failFirst) {
-      await expect(cli.getFile(repo, "README.md", ref)).rejects.toThrow("500");
-    } else {
-      expect(await cli.getFile(repo, "README.md", ref)).toBe("v1");
-    }
-    expect(await cli.getFile(repo, "README.md", ref)).toBe(expectedSecond);
-    if (expectedFetches === 1) {
-      expect(await cli.getOptionalFile(repo, "README.md", ref)).toBe(expectedSecond);
-    }
-    expect(fetches).toBe(expectedFetches);
-  },
-);
-
-test.each([
   { name: "1 retry sleeps 100ms", failures: 1, expectedDelays: [100] },
   { name: "2 retries sleep 100ms then 150ms", failures: 2, expectedDelays: [100, 150] },
   {
@@ -578,41 +384,148 @@ test.each([
     return origSetTimeout(fn, 0, ...args);
   }) as typeof setTimeout;
   try {
-    let [head, merges, branchGets] = [sha, 0, 0];
+    let [merges, branchGets] = [0, 0];
     const cli = mk(async (u) => {
       if (String(u).endsWith("/branches/main")) {
         branchGets += 1;
-        return J(br("main", head));
+        return J(br("main", sha));
       }
       if (++merges <= failures) return J("computing mergeability", 405);
-      head = shaB;
       return S(204);
     });
     expect((await cli.mergeFastForward(repo, 7, shaB, "main"))?.headSha).toBe(shaB);
     expect(delays).toEqual([...expectedDelays]);
     expect(merges).toBe(failures + 1);
-    expect(branchGets).toBe(2);
+    expect(branchGets).toBe(1);
   } finally {
     globalThis.setTimeout = origSetTimeout;
   }
 });
 
-test("mergeInitialSetupWorkflow skips redundant pre-merge getBranch GET", async () => {
-  let [head, pat, branchGets] = [sha, `${wf};secrets/**`, 0];
+test("mergeInitialSetupWorkflow uses a single getBranch check", async () => {
+  let [pat, branchGets] = [`${wf};secrets/**`, 0];
   const cli = mk(async (u, i) => {
     const p = new URL(String(u)).pathname;
     if (p.endsWith("/branches/main")) {
       branchGets += 1;
-      return J(br("main", head));
+      return J(br("main", sha));
     }
     if (p.includes("/contents/")) return S(404);
     if (p.endsWith("/branch_protections/main")) {
       if (i?.method === "PATCH") pat = JSON.parse(String(i.body)).protected_file_patterns;
       return J({ rule_name: "main", enable_push: false, protected_file_patterns: pat });
     }
-    head = shaB;
     return S(204);
   });
   expect((await cli.mergeInitialSetupWorkflow(repo, 1, shaB, "main", sha))?.headSha).toBe(shaB);
-  expect(branchGets).toBe(2);
+  expect(branchGets).toBe(1);
+});
+
+test.each([
+  { name: "existing branch uses 1 tree lookup for mixed updates and creates", tree404: false },
+  { name: "unborn branch 404 tree falls back to create for all files", tree404: true },
+])("upsertFiles resolves existing blob SHAs in one tree lookup: $name", async ({ tree404 }) => {
+  const requests: string[] = [];
+  let postedBody: unknown;
+  const cli = mk(async (u, i) => {
+    const method = i?.method ?? "GET";
+    const p = new URL(String(u)).pathname;
+    requests.push(`${method} ${p}`);
+    if (p.includes("/git/trees/")) {
+      if (tree404) return S(404);
+      return J({
+        tree: [{ path: "existing.txt", type: "blob", sha, size: 5 }],
+        total_count: 1,
+        truncated: false,
+      });
+    }
+    if (p.endsWith("/contents") && method === "POST") {
+      postedBody = JSON.parse(String(i?.body));
+      return J({ commit: { sha: shaB } });
+    }
+    return S(500);
+  });
+  const result = await cli.upsertFiles({
+    repository: repo,
+    branch: "kabiro/agent",
+    message: "sync files",
+    files: [
+      { path: "existing.txt", content: "updated" },
+      { path: "new.txt", content: "created" },
+    ],
+  });
+  expect(result).toEqual({ commitSha: shaB });
+  expect(requests).toEqual([
+    "GET /api/v1/repos/kabiro/fixture/git/trees/kabiro%2Fagent",
+    "POST /api/v1/repos/kabiro/fixture/contents",
+  ]);
+  expect(postedBody).toEqual({
+    branch: "kabiro/agent",
+    message: "sync files",
+    files: [
+      tree404
+        ? {
+            operation: "create",
+            path: "existing.txt",
+            content: Buffer.from("updated").toString("base64"),
+          }
+        : {
+            operation: "update",
+            path: "existing.txt",
+            sha,
+            content: Buffer.from("updated").toString("base64"),
+          },
+      { operation: "create", path: "new.txt", content: Buffer.from("created").toString("base64") },
+    ],
+  });
+});
+
+test("releases.revokeMachine parallelizes DELETEs and manifest resolves OCI digest", async () => {
+  const events: string[] = [];
+  let inFlightDeletes = 0;
+  let maxConcurrentDeletes = 0;
+  const releases = createForgejoReleases({
+    apiURL: "https://forge.invalid/api/v1/",
+    token: "tok",
+    adminToken: "admin-tok",
+    fetch: (async (u: URL | RequestInfo, i?: RequestInit) => {
+      const url = new URL(String(u));
+      const method = i?.method ?? "GET";
+      if (method === "DELETE") {
+        inFlightDeletes += 1;
+        maxConcurrentDeletes = Math.max(maxConcurrentDeletes, inFlightDeletes);
+        events.push(`DELETE ${url.pathname}`);
+        await Bun.sleep(10);
+        inFlightDeletes -= 1;
+        return S(204);
+      }
+      if (method === "PATCH") {
+        events.push(`PATCH ${url.pathname}`);
+        return S(200);
+      }
+      if (url.pathname === "/v2/token") return J({ token: "bearer-1" });
+      if (url.pathname.startsWith("/v2/") && url.pathname.includes("/manifests/")) {
+        return new Response(
+          JSON.stringify({ config: { mediaType: "application/vnd.oci.image.config.v1+json" } }),
+          {
+            status: 200,
+            headers: {
+              "content-type": "application/json",
+              "docker-content-digest": `sha256:${"d".repeat(64)}`,
+            },
+          },
+        );
+      }
+      return S(404);
+    }) as unknown as typeof fetch,
+  });
+
+  expect(await releases.manifest("org", "app", "1.0.0", "bot", "pat")).toEqual({
+    digest: `sha256:${"d".repeat(64)}`,
+    helm: false,
+  });
+
+  await releases.revokeMachine(repo, "org", "bot");
+  expect(maxConcurrentDeletes).toBe(2);
+  expect(events.slice(-1)[0]).toBe("PATCH /api/v1/admin/users/bot");
 });

@@ -1,4 +1,4 @@
-import { and, eq, inArray, or, sql as query } from "drizzle-orm";
+import { and, eq, inArray, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
@@ -10,7 +10,6 @@ import {
 import { defaultInputInstructions } from "#domain/monitoring";
 import { type MCPAssignment, type MCPTool, resolveMCPChoice } from "#domain/skills-and-mcp";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { type BlobRef, readJsonBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { createMCPLibrary } from "../mcp/library-service";
 
@@ -24,19 +23,8 @@ export type MonitoringAuthority = {
   sourceIds: string[];
   instructions: string;
 };
-export type PreloadedConnectionTools = {
-  version: number;
-  credentialEpoch: string | null;
-  tools: MCPTool[];
-};
 
 export const ACTIVE_INCIDENT_STATES = ["queued", "diagnosing"] as const;
-
-class StalePreloadedConnectionTools extends CommandError {
-  constructor() {
-    super("conflict", "MCP connection changed while preparing tools. Retry saving.");
-  }
-}
 
 export async function hasProjectDevelopmentAuthorityIn(
   sql: DatabaseTransaction,
@@ -58,51 +46,24 @@ export const manageMonitoringIn = (sql: DatabaseTransaction, userId: string, pro
 export const retainedInputAssignments = (value: { sourceAssignments: MCPAssignment[] | null }) =>
   value.sourceAssignments ?? [];
 
-export async function preloadConnectionTools(
-  database: Database,
-  projectId: string,
-  connectionIds: readonly string[],
-): Promise<Map<string, PreloadedConnectionTools>> {
-  const rows = await database.db
-    .select({
-      id: libraryItem.id,
-      version: libraryItem.connectionVersion,
-      credentialEpoch: libraryItem.credentialEpoch,
-      tools: libraryItem.tools,
-    })
-    .from(libraryItem)
-    .where(
-      and(
-        eq(libraryItem.kind, "mcp"),
-        connectionIds.length > 0
-          ? inArray(libraryItem.id, [...connectionIds])
-          : or(eq(libraryItem.scope, "system"), eq(libraryItem.projectId, projectId)),
-      ),
-    );
-  return new Map(
-    await Promise.all(
-      rows.map(
-        async (row) =>
-          [
-            row.id,
-            {
-              version: row.version,
-              credentialEpoch: row.credentialEpoch,
-              tools: await readJsonBlob<MCPTool[]>(row.tools as BlobRef | MCPTool[]),
-            },
-          ] as const,
-      ),
-    ),
-  );
+function filterAllowedByName(
+  candidates: readonly MCPTool[],
+  allowedTools: readonly { name: string }[],
+): MCPTool[] {
+  const names = new Set(allowedTools.map((a) => a.name));
+  const tools = candidates.filter((t) => names.has(t.name));
+  if (!tools.length) throw new CommandError("conflict", "Enable at least one source tool first");
+  return tools;
 }
 
-async function resolveSharedConnectionIn(
+async function resolveSharedAssignmentIn(
   library: ReturnType<typeof createMCPLibrary>,
   sql: DatabaseTransaction,
   connectionId: string,
   projectId: string,
   userId: string,
-) {
+  required = true,
+): Promise<MCPAssignment> {
   const [entry] = await drizzleTransaction(sql)
     .select({ scope: libraryItem.scope })
     .from(libraryItem)
@@ -119,48 +80,13 @@ async function resolveSharedConnectionIn(
   if (!revision.content.roles.includes("planning") || !revision.content.roles.includes("build")) {
     throw new CommandError("conflict", "Enable this source for both planning and Build work");
   }
-  return connection;
-}
-
-function filterAllowedTools(
-  candidates: readonly MCPTool[],
-  allowedTools: readonly { name: string; digest: string }[],
-): MCPTool[] {
-  const tools = candidates.filter((t) =>
-    allowedTools.some((a) => a.name === t.name && a.digest === t.digest),
-  );
-  if (!tools.length) throw new CommandError("conflict", "Enable at least one source tool first");
-  return tools;
-}
-
-async function monitoringAssignmentIn(
-  library: ReturnType<typeof createMCPLibrary>,
-  sql: DatabaseTransaction,
-  connectionId: string,
-  projectId: string,
-  userId: string,
-  preloadedTools?: ReadonlyMap<string, PreloadedConnectionTools>,
-): Promise<MCPAssignment> {
-  const connection = await resolveSharedConnectionIn(library, sql, connectionId, projectId, userId);
-  const preloaded = preloadedTools?.get(connectionId);
-  const freshPreloaded =
-    preloaded &&
-    preloaded.version === connection.version &&
-    preloaded.credentialEpoch === connection.credentialEpoch
-      ? preloaded.tools
-      : undefined;
-  let allTools: MCPTool[];
-  if (freshPreloaded) allTools = freshPreloaded;
-  else if (Array.isArray(connection.tools)) allTools = connection.tools;
-  else if (preloadedTools) throw new StalePreloadedConnectionTools();
-  else allTools = await readJsonBlob<MCPTool[]>(connection.tools);
   return {
     connectionId,
     credentialEpoch: connection.credentialEpoch,
     revisionId: connection.revisionId,
     policyVersion: connection.version,
-    tools: filterAllowedTools(allTools, connection.allowedTools),
-    required: true,
+    tools: filterAllowedByName(connection.tools, connection.allowedTools),
+    required,
   };
 }
 
@@ -170,12 +96,11 @@ export async function inputAssignmentsIn(
   ids: string[],
   projectId: string,
   userId: string,
-  preloadedTools?: ReadonlyMap<string, PreloadedConnectionTools>,
 ) {
   const library = createMCPLibrary(database);
   if (ids.length) {
     return Promise.all(
-      ids.map((id) => monitoringAssignmentIn(library, sql, id, projectId, userId, preloadedTools)),
+      ids.map((id) => resolveSharedAssignmentIn(library, sql, id, projectId, userId, true)),
     );
   }
   const view = await library.viewIn(sql, userId, projectId);
@@ -185,66 +110,21 @@ export async function inputAssignmentsIn(
     const choice = resolveMCPChoice(view.choices, entry.id, "planning", false);
     if (!choice || choice.state === "disable") continue;
     try {
-      if (entry.connection?.revisionId !== choice.revisionId) {
-        throw new CommandError("conflict", "A Project source needs version adoption");
-      }
-      assignments.push({
-        ...(await monitoringAssignmentIn(
+      assignments.push(
+        await resolveSharedAssignmentIn(
           library,
           sql,
           entry.id,
           projectId,
           userId,
-          preloadedTools,
-        )),
-        required: choice.state === "required",
-      });
+          choice.state === "required",
+        ),
+      );
     } catch (cause) {
-      if (cause instanceof StalePreloadedConnectionTools) throw cause;
       if (!(cause instanceof CommandError) || choice.state === "required") throw cause;
     }
   }
   return assignments;
-}
-
-async function validateInputAssignmentsIn(
-  database: Database,
-  sql: DatabaseTransaction,
-  assignments: MCPAssignment[],
-  projectId: string,
-  userId: string,
-): Promise<MCPAssignment[]> {
-  if (!assignments.length) return [];
-  const library = createMCPLibrary(database);
-  const validated: MCPAssignment[] = [];
-  for (const assignment of assignments) {
-    const connection = await resolveSharedConnectionIn(
-      library,
-      sql,
-      assignment.connectionId,
-      projectId,
-      userId,
-    );
-    if (
-      connection.credentialEpoch !== assignment.credentialEpoch ||
-      connection.version !== assignment.policyVersion ||
-      connection.revisionId !== assignment.revisionId
-    ) {
-      throw new CommandError(
-        "conflict",
-        "A connected source changed. Review and enable the Input again",
-      );
-    }
-    validated.push({
-      connectionId: assignment.connectionId,
-      credentialEpoch: connection.credentialEpoch,
-      revisionId: connection.revisionId,
-      policyVersion: connection.version,
-      tools: filterAllowedTools(assignment.tools, connection.allowedTools),
-      required: assignment.required,
-    });
-  }
-  return validated;
 }
 
 export async function inputTicketAssignmentsIn(
@@ -264,12 +144,18 @@ export async function inputTicketAssignmentsIn(
     .where(
       and(eq(monitoringIncident.ticketId, ticketId), eq(monitoringIncident.projectId, projectId)),
     );
-  const assignments = policy
+  const retained = policy
     ? retainedInputAssignments({
         sourceAssignments: policy.policySnapshot?.sourceAssignments ?? policy.sourceAssignments,
       })
     : [];
-  return validateInputAssignmentsIn(database, sql, assignments, projectId, userId);
+  if (!retained.length) return [];
+  const library = createMCPLibrary(database);
+  return Promise.all(
+    retained.map((a) =>
+      resolveSharedAssignmentIn(library, sql, a.connectionId, projectId, userId, a.required),
+    ),
+  );
 }
 
 export async function monitoringAuthorityIn(
@@ -277,7 +163,6 @@ export async function monitoringAuthorityIn(
   sql: DatabaseTransaction,
   incidentId: string,
 ): Promise<MonitoringAuthority> {
-  // Single JOIN + FOR SHARE on aliased hook (PostgreSQL rejects schema-qualified FOR SHARE OF).
   const hook = alias(monitoringHook, "hook");
   const [row] = await drizzleTransaction(sql)
     .select({
@@ -315,12 +200,19 @@ export async function monitoringAuthorityIn(
     throw new CommandError("conflict", "Monitoring delegation changed or was disabled");
   }
   await manageMonitoringIn(sql, row.userId, row.projectId);
-  const assignments = await validateInputAssignmentsIn(
-    database,
-    sql,
-    retainedInputAssignments({ sourceAssignments: row.sourceAssignments }),
-    row.projectId,
-    row.userId,
+  const library = createMCPLibrary(database);
+  const retained = retainedInputAssignments({ sourceAssignments: row.sourceAssignments });
+  const assignments = await Promise.all(
+    retained.map((a) =>
+      resolveSharedAssignmentIn(
+        library,
+        sql,
+        a.connectionId,
+        row.projectId,
+        row.userId,
+        a.required,
+      ),
+    ),
   );
   return {
     id: row.id,

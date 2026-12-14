@@ -29,6 +29,8 @@ import {
   workspaceTabRuntimeURL,
 } from "../../shared/workspace-tabs";
 import { appResponseNotice, boundedCause, previewStatus } from "../runtime/runtime-workspace-state";
+import { pruneMap } from "./compute-access";
+import { CHUNK_BYTES, createWorkspaceContainerFiles } from "./container-files";
 import { developmentPreviewMessage, selectedSourcePreparation } from "./ide-messages";
 
 const ATTEMPT_ID = "01994a7d-0000-7000-8000-000000000001";
@@ -44,18 +46,8 @@ describe("preview-status", () => {
       { headlineContains: "Starting preview" },
     ],
     [
-      "pausing workspace",
-      { attempt: { state: "pausing" }, app, waited: 0, phase: "loading" as const },
-      { headline: "Waking preview…", detailContains: "as soon as the app responds" },
-    ],
-    [
       "paused workspace",
       { attempt: { state: "paused" }, app, waited: 0, phase: "loading" as const },
-      { headline: "Waking preview…", detailContains: "as soon as the app responds" },
-    ],
-    [
-      "resuming workspace",
-      { attempt: { state: "resuming" }, app, waited: 0, phase: "loading" as const },
       { headline: "Waking preview…", detailContains: "as soon as the app responds" },
     ],
     [
@@ -80,7 +72,7 @@ describe("preview-status", () => {
     [
       "capacity wait",
       {
-        attempt: { state: "create-intended", computeWait: "capacity" },
+        attempt: { state: "starting", computeWait: "capacity" },
         waited: 0,
         phase: "loading" as const,
       },
@@ -141,7 +133,7 @@ describe("preview-status", () => {
 
     const longLog = `restore failed: ${"criu failed: type NOTIFY errno 0 log file /var/lib/sysbox/store ".repeat(20)}`;
     const bounded = previewStatus({
-      attempt: { state: "resuming", failure: longLog },
+      attempt: { state: "starting", failure: longLog },
       waited: 0,
       phase: "failed",
     }).cause;
@@ -590,5 +582,68 @@ describe("IDE messages, themes, touch gestures, and app theme preference", () =>
     writeStoredThemePreference("system", storage);
     expect(store.has(THEME_STORAGE_KEY)).toBe(false);
     expect(readStoredThemePreference(storage)).toBe("system");
+  });
+});
+
+describe("workspace container files & compute access helpers", () => {
+  const files = createWorkspaceContainerFiles(
+    {} as Parameters<typeof createWorkspaceContainerFiles>[0],
+    {} as Parameters<typeof createWorkspaceContainerFiles>[1],
+    {} as Parameters<typeof createWorkspaceContainerFiles>[2],
+  );
+
+  test.each([
+    ["context invalid uuid", () => files.context("user-1", "not-a-uuid")],
+    ["read relative path", () => files.read("user-1", { workspaceID: WORKSPACE_ID, path: "rel" })],
+    [
+      "list negative offset",
+      () => files.list("user-1", { workspaceID: WORKSPACE_ID, path: "/", offset: -1 }),
+    ],
+    [
+      "mutate invalid action",
+      () =>
+        files.mutate("user-1", {
+          requestID: "bad",
+          workspaceID: WORKSPACE_ID,
+          path: "/a",
+          action: "mkdir",
+        }),
+    ],
+    [
+      "begin invalid transfer",
+      () =>
+        files.begin("user-1", {
+          requestID: "bad",
+          workspaceID: WORKSPACE_ID,
+          path: "/a",
+          direction: "download",
+        }),
+    ],
+    ["status invalid id", () => files.status("user-1", "not-a-uuid")],
+    ["upload negative offset", () => files.upload("user-1", ATTEMPT_ID, -1, new Uint8Array())],
+    [
+      "upload oversized chunk",
+      () => files.upload("user-1", ATTEMPT_ID, 0, new Uint8Array(CHUNK_BYTES + 1)),
+    ],
+    ["download invalid limit", () => files.download("user-1", ATTEMPT_ID, 0, CHUNK_BYTES + 1)],
+    ["commit invalid id", () => files.commit("user-1", "not-a-uuid")],
+    ["release invalid id", () => files.release("user-1", "not-a-uuid")],
+  ])("async boundary validation rejects Promise without sync throw: %s", async (_label, invoke) => {
+    const promise = invoke();
+    expect(promise).toBeInstanceOf(Promise);
+    await expect(promise).rejects.toThrow();
+  });
+
+  test("pruneMap enforces both inclusive and strict limits on removable entries only", () => {
+    const m = new Map<string, boolean>([
+      ["a", true],
+      ["b", false],
+      ["c", true],
+      ["d", true],
+    ]);
+    pruneMap(m, 3, (removable) => removable, false);
+    expect([...m.keys()]).toEqual(["b", "c", "d"]);
+    pruneMap(m, 3, (removable) => removable, true);
+    expect([...m.keys()]).toEqual(["b", "d"]);
   });
 });

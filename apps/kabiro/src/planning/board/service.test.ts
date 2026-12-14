@@ -32,7 +32,6 @@ import {
   parseTicketSearchTokens,
   planningBoardQueryInput,
   planningFindTicketsQueryInput,
-  planningKnowledgeOutlineQueryInput,
   planningKnowledgePageQueryInput,
   planningTrashQueryInput,
   projectBackgroundInput,
@@ -40,7 +39,6 @@ import {
   updateEpicInput,
 } from "./contracts";
 import { moveKnowledgePage, setKnowledgePageIcon } from "./knowledge-mutations";
-import { mapKnowledgeRevision } from "./projections";
 import { createPlanningService } from "./service";
 
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
@@ -295,9 +293,6 @@ test("query inputs validate planning query payloads and snapshots match contract
     projectId: PROJECT_ID,
     text: "abc",
   });
-  expect(planningKnowledgeOutlineQueryInput.parse({ projectId: PROJECT_ID })).toEqual({
-    projectId: PROJECT_ID,
-  });
   expect(
     planningKnowledgePageQueryInput.parse({ projectId: PROJECT_ID, pageId: TICKET_ID }),
   ).toEqual({
@@ -432,31 +427,4 @@ test("planning board api and server functions expose all expected entrypoints", 
   };
   const expectedCount: keyof PlanningServerFunctionSurface = "getPlanningProjects";
   expect(expectedCount).toBe("getPlanningProjects");
-});
-
-test.each([
-  ["valid ISO timestamp", "2026-06-15T12:00:00.000Z", Date.parse("2026-06-15T12:00:00.000Z")],
-  ["unparseable timestamp falls back to 0", "not-a-date", 0],
-])("mapKnowledgeRevision maps JSONB revision with %s", (_label, createdAt, expectedMs) => {
-  expect(
-    mapKnowledgeRevision(TICKET_ID, {
-      id: OTHER_ID,
-      ordinal: 3,
-      kind: "human",
-      title: "Guide",
-      body: "Body text",
-      sourceCommitSha: "a".repeat(40),
-      citations: [],
-      generationId: null,
-      createdBy: USER_ID,
-      createdAt,
-    }),
-  ).toEqual({
-    id: OTHER_ID,
-    pageId: TICKET_ID,
-    ordinal: 3,
-    title: "Guide",
-    body: "Body text",
-    createdAt: expectedMs,
-  });
 });

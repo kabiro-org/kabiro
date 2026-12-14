@@ -15,7 +15,6 @@ import { reportFailure } from "../server/failure-log";
 import { json, readBoundedJSON } from "../server/http";
 import { createAccessController } from "./controller";
 import type { createIdentityConfiguration } from "./identity-configuration";
-import { enqueueAllAccessRevocations } from "./revocation";
 
 type Database = ReturnType<typeof createDatabase>;
 
@@ -301,9 +300,6 @@ export function createForgeIdentityRoutes(options: {
       )
       .returning({ key: installationSetting.key });
     if (!intent) return json({ error: "Forge source differs from its intended identity" }, 409);
-    await enqueueAllAccessRevocations(options.database.client);
-    // Native connection readiness is separate from retained per-account reconciliation.
-    // Failed accounts remain prohibited and the durable worker retries their intent.
     await options.reconcile().catch(reportFailure("Forge access reconciliation remains pending"));
     return new Response(null, { status: 204 });
   };

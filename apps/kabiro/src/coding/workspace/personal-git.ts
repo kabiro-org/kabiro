@@ -26,6 +26,8 @@ const mutationSchema = z.strictObject({
   expectedHead: sha.optional(),
   message: z.string().max(240).default(""),
   path: z.string().max(4096).optional(),
+  paths: z.array(z.string().max(4096)).max(500).optional(),
+  skipEnrich: z.boolean().optional(),
   targetBranch: z.string().max(255).optional(),
   allowDefaultBranch: z.boolean().optional(),
   stashIndex: z.string().max(64).optional(),
@@ -111,6 +113,8 @@ function buildMutationPayload(
   if (input.expectedHead) payload["expectedHead"] = input.expectedHead;
   if (input.message) payload["message"] = input.message;
   if (input.path) payload["path"] = input.path;
+  if (input.paths?.length) payload["paths"] = input.paths;
+  if (input.skipEnrich) payload["skipEnrich"] = true;
   if (input.targetBranch) payload["targetBranch"] = input.targetBranch;
   if (input.allowDefaultBranch) payload["allowDefaultBranch"] = true;
   if (input.stashIndex) payload["stashIndex"] = input.stashIndex;

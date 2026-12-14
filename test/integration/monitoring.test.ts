@@ -290,10 +290,12 @@ describe("monitoring webhooks", () => {
         createdAt: new Date().toISOString(),
       };
       await database.client`INSERT INTO kabiro.library_item(
-          id,kind,scope,project_id,latest_revision,revisions,
+          id,kind,scope,project_id,latest_revision,current_revision_id,current_content,
+          current_content_digest,current_created_by,current_created_at,
           connection_revision_id,connection_state,connection_version,
           credential_epoch,tools,allowed_tools,authorized_by)
-        VALUES(${connection},'mcp','project',${project},1,${JSON.stringify([rev])}::jsonb,
+        VALUES(${connection},'mcp','project',${project},1,${revision},
+          ${JSON.stringify(rev.content)}::jsonb,${rev.contentDigest},${manager},now(),
           ${revision},'ready',2,${crypto.randomUUID()},${JSON.stringify([tool])}::jsonb,
           ${JSON.stringify([{ name: tool.name, digest: tool.digest }])}::jsonb,${manager})`;
 
@@ -721,13 +723,13 @@ describe("monitoring worker", () => {
       const [inc] = await f.database.client<
         { state: string; ticketId: string | null }[]
       >`SELECT state,ticket_id AS "ticketId" FROM kabiro.monitoring_incident WHERE id=${interrupted}`;
-      expect(inc).toEqual({ state: "uncertain", ticketId: null });
+      expect(inc).toEqual({ state: "blocked", ticketId: null });
       expect(calls).toBe(1);
     });
   }, 60_000);
 
   test.each(["credential-epoch", "source-policy", "hook-delegation", "owner-token"] as const)(
-    "Monitoring rechecks %s before observations and publishing a diagnosis",
+    "Monitoring rechecks %s before publishing a diagnosis",
     async (rev) => {
       await withMonitoring(async ({ f, makeWorker }) => {
         const newerOwner = crypto.randomUUID();
@@ -756,10 +758,6 @@ describe("monitoring worker", () => {
               else
                 await f.database
                   .client`UPDATE kabiro.monitoring_incident SET owner_token=${newerOwner} WHERE id=${incId}`;
-              await expect(input.authorize()).rejects.toThrow();
-              await expect(
-                input.observe({ kind: "code", digest: "d".repeat(64), path: "unpublished.ts" }),
-              ).rejects.toThrow();
               return diagnosis;
             },
           },

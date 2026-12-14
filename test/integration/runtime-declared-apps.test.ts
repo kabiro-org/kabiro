@@ -52,7 +52,7 @@ describe("native declared Apps and bootstrap", () => {
                 attempt.meta->>'actorName' AS "actorName",attempt.actor_uid AS "actorUID"
               FROM kabiro.runtime_attempt attempt WHERE attempt.project_id=${f.projectID} AND attempt.atespace IS NOT NULL`;
             expect(saved).toMatchObject({
-              state: "create-intended",
+              state: "starting",
               revision: f.revision,
               apps: ["app", "app-editor", "app-api"],
               actorName: expect.stringMatching(/^runtime-/),

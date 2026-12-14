@@ -16,7 +16,7 @@ import { EXPLORER_VIEW_CONTAINER_ID } from "@theia/navigator/lib/browser/navigat
 import { WorkspaceService } from "@theia/workspace/lib/browser/workspace-service";
 import { installAccessibility } from "./kabiro-accessibility";
 import { listenKabiroParentMessages } from "./kabiro-parent-context";
-import { kabiroProcessHub } from "./kabiro-runtime-context";
+import { kabiroProcessHub, kabiroRuntimeContext } from "./kabiro-runtime-context";
 import { KabiroRuntimeContribution } from "./kabiro-runtime-widget";
 import {
   applyKabiroThemeSurface,
@@ -46,7 +46,6 @@ const STARTER_MANIFESTS = new Set([
   "deno.json",
   "bunfig.toml",
 ]);
-
 const SKIP_STARTER_FILES = new Set([
   "package-lock.json",
   "pnpm-lock.yaml",
@@ -61,71 +60,60 @@ const SKIP_STARTER_FILES = new Set([
   "composer.lock",
   ".ds_store",
 ]);
+const BINARY_EXT =
+  /\.(png|jpe?g|gif|webp|ico|pdf|zip|tar|gz|woff2?|ttf|otf|mp4|webm|wasm|bin|exe|so|dylib)$/i;
 
 function pickStarterFile(children: readonly FileStat[] | undefined): URI | undefined {
-  if (!children?.length) return undefined;
-  const files = children.filter((child) => !child.isDirectory);
-  const readme = files.find((child) => /^readme(?:\.[a-z0-9]+)?$/i.test(child.name));
-  if (readme) return readme.resource;
-  const manifest = files.find((child) => STARTER_MANIFESTS.has(child.name.toLowerCase()));
-  if (manifest) return manifest.resource;
-  const readable = files.find(
-    (child) =>
-      !child.name.startsWith(".") &&
-      !SKIP_STARTER_FILES.has(child.name.toLowerCase()) &&
-      !/\.(png|jpe?g|gif|webp|ico|pdf|zip|tar|gz|woff2?|ttf|otf|mp4|webm|wasm|bin|exe|so|dylib)$/i.test(
-        child.name,
-      ),
-  );
-  return readable?.resource;
+  const files = children?.filter((c) => !c.isDirectory);
+  if (!files?.length) return undefined;
+  return (
+    files.find((c) => /^readme(?:\.[a-z0-9]+)?$/i.test(c.name)) ??
+    files.find((c) => STARTER_MANIFESTS.has(c.name.toLowerCase())) ??
+    files.find(
+      (c) =>
+        !c.name.startsWith(".") &&
+        !SKIP_STARTER_FILES.has(c.name.toLowerCase()) &&
+        !BINARY_EXT.test(c.name),
+    )
+  )?.resource;
 }
 
 function parseFocusServiceLogsMessage(value: unknown): { process?: string } | undefined {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    !("type" in value) ||
-    value.type !== "kabiro:focus-service-logs"
-  )
-    return undefined;
-  const process =
-    "process" in value && typeof value.process === "string" && value.process.trim().length > 0
-      ? value.process.trim()
-      : undefined;
-  return { ...(process ? { process } : {}) };
+  const v = value as { type?: unknown; process?: unknown } | null;
+  if (!v || typeof v !== "object" || v.type !== "kabiro:focus-service-logs") return undefined;
+  const process = typeof v.process === "string" && v.process.trim() ? v.process.trim() : undefined;
+  return process ? { process } : {};
 }
 
 /** Restore focus inside this IDE document when Kabiro returns focus to its iframe. */
 function bindKabiroFrameFocus(view: Window) {
   const doc = view.document;
-  let lastFocused: HTMLElement | undefined;
-  const remember = (event: FocusEvent) => {
+  let last: HTMLElement | undefined;
+  const remember = (e: FocusEvent) => {
     if (
-      event.target instanceof HTMLElement &&
-      event.target !== doc.body &&
-      event.target !== doc.documentElement
-    ) {
-      lastFocused = event.target;
-    }
+      e.target instanceof HTMLElement &&
+      e.target !== doc.body &&
+      e.target !== doc.documentElement
+    )
+      last = e.target;
   };
   const restore = () => {
     if (
       doc.activeElement === doc.body &&
       doc.hasFocus() &&
-      lastFocused?.isConnected &&
-      lastFocused.getClientRects().length > 0 &&
-      !lastFocused.closest("[inert]") &&
-      !lastFocused.matches(":disabled")
-    ) {
-      lastFocused.focus({ preventScroll: true });
-    }
+      last?.isConnected &&
+      last.getClientRects().length > 0 &&
+      !last.closest("[inert]") &&
+      !last.matches(":disabled")
+    )
+      last.focus({ preventScroll: true });
   };
   doc.addEventListener("focusin", remember);
   view.addEventListener("focus", restore);
   return () => {
     doc.removeEventListener("focusin", remember);
     view.removeEventListener("focus", restore);
-    lastFocused = undefined;
+    last = undefined;
   };
 }
 
@@ -151,15 +139,29 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
   ) {}
 
   onStart(): void {
-    // Bind parent theme/logs message listener early so messages posted right after kabiro:ide-ready
-    // are never dropped while layout initialization finishes.
-    this.#bindParentMessages(window.parent !== window);
+    const embedded = window.parent !== window;
+    this.#toDispose.push(
+      Disposable.create(
+        listenKabiroParentMessages(
+          (data) => {
+            const sync = parseKabiroThemeSyncMessage(data);
+            if (sync) return this.#applyThemeSync(sync, embedded);
+            const focus = parseFocusServiceLogsMessage(data);
+            if (focus)
+              void this.consoleContribution
+                .openView({ activate: true, reveal: true })
+                .then(() => kabiroProcessHub.focusService(focus.process));
+          },
+          { bufferEarly: true },
+        ),
+      ),
+    );
   }
 
   onDidInitializeLayout(): void {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.ctrlKey && !event.altKey && !event.metaKey && event.key === "`") {
-        event.preventDefault();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && !e.altKey && !e.metaKey && e.key === "`") {
+        e.preventDefault();
         void this.consoleContribution
           .openView({ activate: true, reveal: true })
           .then(() => kabiroProcessHub.openTerminal());
@@ -171,10 +173,8 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
     const initialSync = parseKabiroThemeQuery(window.location.search);
     this.#desiredThemeMode = initialSync.mode;
     applyKabiroThemeSurface(document, initialSync, embedded);
-    const applyDesiredTheme = () => {
-      const expectedID = kabiroThemeIDForMode(this.#desiredThemeMode);
-      this.#persistTheme(expectedID, false);
-    };
+    const applyDesiredTheme = () =>
+      this.#persistTheme(kabiroThemeIDForMode(this.#desiredThemeMode), false);
 
     const resizeObserver = new ResizeObserver(() => {
       const width = this.shell.node.clientWidth;
@@ -201,13 +201,11 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
         if (this.editors.currentEditor?.editor.uri.scheme === workspaceScheme)
           this.#collapseExplorerWhenNarrow();
       }),
-      // A phone cannot show the Explorer beside a file. Opening a file gives the editor the width.
       this.editors.onCreated(() => this.#collapseExplorerWhenNarrow()),
       this.files.onWatchConnectionChanged((disconnected) => {
-        if (!disconnected.size) {
-          this.statusBar.removeElement("kabiro-source-connection");
-          return;
-        }
+        void kabiroRuntimeContext.observe();
+        if (!disconnected.size)
+          return void this.statusBar.removeElement("kabiro-source-connection");
         const unavailable = [...disconnected.values()].some((retrying) => !retrying);
         void this.statusBar.setElement("kabiro-source-connection", {
           text: unavailable ? "Source unavailable" : "Source reconnecting",
@@ -225,29 +223,22 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
       this.monacoThemes.registerParsedTheme(kabiroTheme),
       this.monacoThemes.registerParsedTheme(kabiroDarkTheme),
       this.themes.onDidColorThemeChange((event) => {
-        if (event.newTheme.id !== kabiroThemeIDForMode(this.#desiredThemeMode)) {
-          // Defer re-assertion out of the synchronous themeChange emitter so all
-          // listeners (including MonacoThemingService.updateBodyUiTheme) receive
-          // Kabiro's desired theme as the final state instead of the reverted theme.
+        if (event.newTheme.id !== kabiroThemeIDForMode(this.#desiredThemeMode))
           queueMicrotask(applyDesiredTheme);
-        }
       }),
-      // Ensure Explorer is expanded, bottom panel is open, and a starter file opens when entering a workspace.
       this.workspaces.onWorkspaceChanged(() => void this.#prepareWorkspaceLayout()),
     ]);
 
     applyDesiredTheme();
     void this.themes.initialized.then(applyDesiredTheme);
     this.shell.rightPanelHandler.container.hide();
-    if (this.workspaces.workspace?.resource.scheme === workspaceScheme) {
+    if (this.workspaces.workspace?.resource.scheme === workspaceScheme)
       void this.#prepareWorkspaceLayout();
-    }
   }
 
   #hasWorkspaceEditor(workspaceID: string): boolean {
     return this.editors.all.some(
-      (widget) =>
-        widget.editor.uri.scheme === workspaceScheme && widget.editor.uri.authority === workspaceID,
+      (w) => w.editor.uri.scheme === workspaceScheme && w.editor.uri.authority === workspaceID,
     );
   }
 
@@ -261,9 +252,9 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
       await this.navigator.openView({ activate: false, reveal: true }).catch(() => {});
       const explorer = this.shell
         .getWidgets("left")
-        .find((widget) => widget.id === EXPLORER_VIEW_CONTAINER_ID);
+        .find((w) => w.id === EXPLORER_VIEW_CONTAINER_ID);
       if (explorer instanceof ViewContainer) {
-        const filesPart = explorer.getParts().find((part) => part.wrapped.id === FILE_NAVIGATOR_ID);
+        const filesPart = explorer.getParts().find((p) => p.wrapped.id === FILE_NAVIGATOR_ID);
         if (filesPart?.collapsed) filesPart.collapsed = false;
       }
     }
@@ -277,18 +268,15 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
       const rootStat = await this.fileService.resolve(resource);
       let starterURI = pickStarterFile(rootStat.children);
       if (!starterURI && rootStat.children?.length) {
-        const candidateDir =
+        const dir =
           rootStat.children.find(
-            (child) => child.isDirectory && /^(src|apps|packages|lib)$/i.test(child.name),
-          ) ?? rootStat.children.find((child) => child.isDirectory && !child.name.startsWith("."));
-        if (candidateDir) {
-          const nested = await this.fileService.resolve(candidateDir.resource);
-          starterURI = pickStarterFile(nested.children);
-        }
+            (c) => c.isDirectory && /^(src|apps|packages|lib)$/i.test(c.name),
+          ) ?? rootStat.children.find((c) => c.isDirectory && !c.name.startsWith("."));
+        if (dir)
+          starterURI = pickStarterFile((await this.fileService.resolve(dir.resource)).children);
       }
-      if (!starterURI) return;
-      // Only open if still on the same workspace and the user has not opened another file in the meantime.
       if (
+        !starterURI ||
         this.workspaces.workspace?.resource.authority !== workspaceID ||
         this.#hasWorkspaceEditor(workspaceID)
       )
@@ -296,49 +284,21 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
       await this.editors.open(starterURI, { mode: "reveal" });
       const navWidget = await this.navigator.widget.catch(() => undefined);
       await navWidget?.model.revealFile(starterURI).catch(() => {});
-    } catch {
-      /* Auto-opening a starter file is strictly best-effort. */
-    }
+    } catch {}
   }
 
   #persistTheme(themeID: string, force: boolean): void {
     try {
       window.localStorage.setItem(ThemeService.STORAGE_KEY, themeID);
-    } catch {
-      /* Storage may be unavailable in restricted iframe contexts. */
-    }
-    if (force || this.themes.getCurrentTheme()?.id !== themeID) {
+    } catch {}
+    if (force || this.themes.getCurrentTheme()?.id !== themeID)
       this.themes.setCurrentTheme(themeID, false);
-    }
   }
 
   #applyThemeSync(sync: KabiroThemeSync, embedded: boolean): void {
     this.#desiredThemeMode = sync.mode;
     applyKabiroThemeSurface(document, sync, embedded);
     this.#persistTheme(kabiroThemeIDForMode(sync.mode), true);
-  }
-
-  #bindParentMessages(embedded: boolean): void {
-    this.#toDispose.push(
-      Disposable.create(
-        listenKabiroParentMessages(
-          (data) => {
-            const sync = parseKabiroThemeSyncMessage(data);
-            if (sync) {
-              this.#applyThemeSync(sync, embedded);
-              return;
-            }
-            const focus = parseFocusServiceLogsMessage(data);
-            if (focus) {
-              void this.consoleContribution
-                .openView({ activate: true, reveal: true })
-                .then(() => kabiroProcessHub.focusService(focus.process));
-            }
-          },
-          { bufferEarly: true },
-        ),
-      ),
-    );
   }
 
   #collapseExplorerWhenNarrow() {

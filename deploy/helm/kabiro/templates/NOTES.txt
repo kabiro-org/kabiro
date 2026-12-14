@@ -29,7 +29,7 @@ TLS mode: public Let's Encrypt ACME DNS-01 ({{ (default (dict) (default (dict) .
 Wildcard certificates for {{ $kabiroHost }}, {{ $forgeHost }}, and *.runtime.{{ $kabiroHost }} are issued and renewed automatically without cert-manager or custom CA distribution.
 {{- else if eq $tlsMode "local" }}
 
-TLS mode: installation-owned CA ({{ $name }}-ingress-ca) with automatic leaf renewal.
+TLS mode: installation-owned CA ({{ $name }}-ingress-ca) and leaf certificate ({{ $name }}-ingress-tls).
 Native workloads receive only the public CA. Browsers and other clients must trust
 that CA separately; a successful Helm install does not enroll client trust.
 

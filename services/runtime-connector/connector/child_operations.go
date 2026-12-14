@@ -7,10 +7,10 @@ import (
 	"os"
 	"strings"
 
-	"kabiro.dev/services/runtime-connector/internal/containerfiles"
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/terminal"
+	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
 func (runtime *childRuntime) handleOperation(message protocol.Message) {
@@ -134,7 +134,7 @@ func (runtime *childRuntime) handleFileOperation(message protocol.Message) (any,
 	if mgrs.files == nil {
 		return nil, errors.New("container file access is unavailable")
 	}
-	input, err := decodeOperationJSON[containerfiles.Request](message.Data)
+	input, err := decodeOperationJSON[workspacefiles.ContainerRequest](message.Data)
 	if err != nil {
 		return nil, err
 	}
@@ -178,26 +178,15 @@ func (runtime *childRuntime) handlePTYOperation(message protocol.Message) (proto
 	}
 	switch message.Action {
 	case "pty-open":
-		input, err := decodeOperationJSON[protocol.CommandRequest](message.Data)
-		if err != nil {
-			return protocol.CommandView{}, err
-		}
-		return mgrs.terminals.OpenCommand(input)
-	case "pty-read", "pty-close":
-		input, err := decodeOperationJSON[protocol.CommandRead](message.Data)
-		if err != nil {
-			return protocol.CommandView{}, err
-		}
-		if message.Action == "pty-read" {
-			return mgrs.terminals.ReadCommand(input)
-		}
-		return mgrs.terminals.CloseCommand(input)
+		return runDecodedOperation(message.Data, mgrs.terminals.OpenCommand)
+	case "pty-read":
+		return runDecodedOperation(message.Data, mgrs.terminals.ReadCommand)
+	case "pty-close":
+		return runDecodedOperation(message.Data, mgrs.terminals.CloseCommand)
 	case "pty-input", "pty-resize":
-		input, err := decodeOperationJSON[terminal.CommandInput](message.Data)
-		if err != nil {
-			return protocol.CommandView{}, err
-		}
-		return mgrs.terminals.InputCommand(input, message.Action == "pty-resize")
+		return runDecodedOperation(message.Data, func(in terminal.CommandInput) (protocol.CommandView, error) {
+			return mgrs.terminals.InputCommand(in, message.Action == "pty-resize")
+		})
 	default:
 		return protocol.CommandView{}, errors.New("unsupported PTY operation")
 	}
@@ -208,22 +197,15 @@ func (runtime *childRuntime) handleCommandOperation(message protocol.Message) (p
 	if mgrs.commands == nil {
 		return protocol.CommandView{}, errors.New("command execution is unavailable")
 	}
-	if message.Action == "command-start" {
-		input, err := decodeOperationJSON[protocol.CommandRequest](message.Data)
-		if err != nil {
-			return protocol.CommandView{}, err
-		}
-		return mgrs.commands.Start(input)
-	}
-	input, err := decodeOperationJSON[protocol.CommandRead](message.Data)
-	if err != nil {
-		return protocol.CommandView{}, err
-	}
 	switch message.Action {
+	case "command-start":
+		return runDecodedOperation(message.Data, mgrs.commands.Start)
 	case "command-read":
-		return mgrs.commands.Read(input)
+		return runDecodedOperation(message.Data, mgrs.commands.Read)
 	case "command-cancel":
-		return mgrs.commands.Cancel(input.ID)
+		return runDecodedOperation(message.Data, func(in protocol.CommandRead) (protocol.CommandView, error) {
+			return mgrs.commands.Cancel(in.ID)
+		})
 	default:
 		return protocol.CommandView{}, errors.New("unsupported command operation")
 	}
@@ -233,6 +215,14 @@ func decodeOperationJSON[T any](raw string) (T, error) {
 	var input T
 	err := json.Unmarshal([]byte(raw), &input)
 	return input, err
+}
+
+func runDecodedOperation[T any](raw string, fn func(T) (protocol.CommandView, error)) (protocol.CommandView, error) {
+	input, err := decodeOperationJSON[T](raw)
+	if err != nil {
+		return protocol.CommandView{}, err
+	}
+	return fn(input)
 }
 
 func encodeOperationResult(response *protocol.Message, value any, err error) {

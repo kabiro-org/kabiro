@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createUniqueId, For, Show } from "solid-js";
+import { For, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Checkbox } from "../../app/ui/checkbox";
 import { CopyButton } from "../../app/ui/feedback";
@@ -18,49 +18,16 @@ import {
   WindowControlCluster,
 } from "../../app/ui/workspace-chrome";
 import { MonitoringHookList } from "./settings-hook-list";
-import { createMonitoringSettingsState, type MonitoringSettingsState } from "./settings-state";
-import type { MonitoringScreen } from "./settings-types";
+import {
+  createMonitoringSettingsState,
+  type MonitoringScreen,
+  type MonitoringSettingsState,
+} from "./settings-state";
 
 type SecretScreen = Extract<MonitoringScreen, { kind: "secret" }>;
 
 const EMBEDDED_CLASSES =
-  "flex h-full min-h-0 flex-col bg-window text-ink [&_.settings-card]:max-w-none [&_.settings-card]:rounded-none [&_.settings-card]:border-0 [&_.settings-card]:border-b [&_.settings-card]:border-line-subtle [&_.settings-card]:bg-transparent [&_.settings-card]:shadow-none [&_.settings-card]:mt-0 [&_.settings-card-header]:px-6 [&_.settings-card-header]:pt-4 [&_.settings-card-header]:pb-2 [&_.settings-card-header]:border-b-0 [&_.settings-card-footer]:px-6 [&_.settings-card-footer]:bg-transparent [&_.settings-card-footer]:border-t-0 [&_.settings-card-footer]:py-3 [&_.input-row]:px-6 [&_.input-event]:px-6 [&_.input-empty]:px-6 [&_.input-delivery-settings]:mt-0 [&_.input-events]:mt-0";
-const ROOT_CLASSES =
-  "input-settings model-settings-body text-sm leading-[var(--leading-body)] caret-focus [scrollbar-color:var(--line-strong)_transparent] selection:bg-accent-strong selection:text-ink [&_svg]:size-4! [&_svg]:shrink-0 [&_[tabindex]:focus-visible]:outline-2 [&_[tabindex]:focus-visible]:outline-focus [&_[tabindex]:focus-visible]:outline-offset-[3px] [&_summary:focus-visible]:outline-2 [&_summary:focus-visible]:outline-focus [&_summary:focus-visible]:outline-offset-[3px] @max-[600px]/workspace:px-4 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_summary]:min-h-11 [&_.input-delivery-settings]:grid [&_.input-delivery-settings]:min-w-0 [&_.input-delivery-settings_p]:m-0 [&_.input-delivery-settings_p]:max-w-[70ch] [&_.input-delivery-settings_p]:wrap-anywhere [&_.input-delivery-settings_.input-help]:text-ink-muted [&_.input-delivery-settings_.input-help]:text-sm [&_.input-delivery-settings_.input-error]:text-danger";
-
-function AddInputAction(props: {
-  state: MonitoringSettingsState;
-  buttonClass: string;
-  skeletonClass: string;
-}) {
-  return (
-    <Show
-      when={props.state.view()}
-      fallback={
-        <span
-          class={`settings-skeleton-bar rounded-control ${props.skeletonClass}`}
-          aria-hidden="true"
-        />
-      }
-    >
-      {(current) => (
-        <Show when={current().canManage}>
-          <button
-            ref={(el) => {
-              props.state.refs.addButton = el;
-            }}
-            type="button"
-            class={`primary-button text-xs ${props.buttonClass}`}
-            disabled={props.state.blocked()}
-            onClick={() => props.state.edit()}
-          >
-            {t("settingsOps.monitoringAddInputBtn")}
-          </button>
-        </Show>
-      )}
-    </Show>
-  );
-}
+  "flex h-full min-h-0 flex-col bg-window text-ink [&_.settings-card]:max-w-none [&_.settings-card]:rounded-none [&_.settings-card]:border-0 [&_.settings-card]:border-b [&_.settings-card]:border-line-subtle [&_.settings-card]:bg-transparent [&_.settings-card]:shadow-none [&_.settings-card]:mt-0 [&_.settings-card-header]:px-6 [&_.settings-card-header]:pt-4 [&_.settings-card-header]:pb-2 [&_.settings-card-header]:border-b-0 [&_.settings-card-footer]:px-6 [&_.settings-card-footer]:bg-transparent [&_.settings-card-footer]:border-t-0 [&_.settings-card-footer]:py-3 [&_.input-row]:px-6 [&_.input-event]:px-6 [&_.input-empty]:px-6";
 
 function MonitoringSecretView(props: { secret: SecretScreen; state: MonitoringSettingsState }) {
   const snippet = () => `OTEL_EXPORTER_OTLP_ENDPOINT="${props.secret.url}"`;
@@ -79,15 +46,6 @@ function MonitoringSecretView(props: { secret: SecretScreen; state: MonitoringSe
       <SettingsCard
         title={title()}
         description={t("settingsOps.monitoringSecretCopyHelp")}
-        footerHint={
-          <span>
-            {t(
-              props.secret.rotated
-                ? "settingsOps.monitoringSecretRotatedHelp"
-                : "settingsOps.monitoringSecretReadyHelp",
-            )}
-          </span>
-        }
         footer={
           <button
             type="button"
@@ -98,23 +56,13 @@ function MonitoringSecretView(props: { secret: SecretScreen; state: MonitoringSe
           </button>
         }
       >
-        <div
-          tabindex="-1"
-          class="sr-only"
-          ref={(el) => {
-            props.state.refs.setupHeading = el;
-          }}
-        >
-          {title()}
-        </div>
-
         <div class="input-webhook grid gap-2">
           <label class="grid gap-1.5 text-xs font-medium text-ink">
             <span>{t("settingsOps.monitoringWebhookUrlLabel")}</span>
             <div class="flex flex-wrap items-center gap-2">
               <Input
                 type={props.secret.revealed ? "text" : "password"}
-                class="h-9 min-w-[240px] flex-1 rounded-sm border border-line-subtle bg-window px-3 font-mono text-xs text-ink"
+                class="h-9 min-w-[240px] flex-1 font-mono text-xs"
                 readonly
                 value={props.secret.url}
                 autocomplete="off"
@@ -136,16 +84,15 @@ function MonitoringSecretView(props: { secret: SecretScreen; state: MonitoringSe
                 label={t("common.copyUrl")}
                 accessibleLabel={t("common.copyUrl")}
                 scope={props.secret.projectId}
-                class="primary-button input-copy-action h-9 px-3.5 text-xs"
+                class="primary-button h-9 px-3.5 text-xs"
                 successMessage={t("settingsOps.monitoringCopyUrlSuccess")}
                 errorMessage={t("settingsOps.monitoringCopyUrlError")}
               />
             </div>
           </label>
         </div>
-
         <div class="grid gap-2 border-t border-line-subtle pt-4">
-          <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center justify-between gap-2">
             <span class="text-xs font-medium text-ink">
               {t("settingsOps.monitoringOtelSnippetLabel")}
             </span>
@@ -164,9 +111,6 @@ function MonitoringSecretView(props: { secret: SecretScreen; state: MonitoringSe
               ? snippet()
               : 'OTEL_EXPORTER_OTLP_ENDPOINT="https://…/hooks/inputs/…/•••"'}
           </code>
-          <p class="m-0 text-[11px] leading-relaxed text-ink-muted">
-            {t("settingsOps.monitoringOtelEndpointHint")}
-          </p>
         </div>
       </SettingsCard>
     </section>
@@ -174,23 +118,16 @@ function MonitoringSecretView(props: { secret: SecretScreen; state: MonitoringSe
 }
 
 function MonitoringHookEditor(props: { state: MonitoringSettingsState; onOpenMCP: () => void }) {
-  const sourcesHelpId = `input-sources-${createUniqueId()}`;
   const current = () => props.state.editState();
-
   return (
     <Show when={current()?.draft}>
       {(activeDraft) => (
         <form
-          class="input-editor grid gap-4 max-w-[680px]"
+          class="input-editor grid max-w-[680px] gap-4"
           aria-label={t("settingsOps.monitoringConfigAria")}
           onSubmit={(ev) => props.state.save(ev)}
         >
-          <Show when={!props.state.draftHere()}>
-            <p role="alert" class="m-0 wrap-anywhere max-w-[70ch]">
-              {t("settingsOps.monitoringDraftWrongProject", { project: activeDraft().projectName })}
-            </p>
-          </Show>
-          <fieldset class="grid gap-4 min-w-0 border-0 p-0 m-0" disabled={!props.state.editable()}>
+          <fieldset class="m-0 grid min-w-0 gap-4 border-0 p-0" disabled={!props.state.editable()}>
             <label class="control-field">
               {t("common.name")}
               <Input
@@ -205,26 +142,23 @@ function MonitoringHookEditor(props: { state: MonitoringSettingsState; onOpenMCP
               {t("common.task")}
               <Textarea
                 required
-                class="min-h-[156px]"
+                class="min-h-[140px]"
                 rows={4}
                 maxlength={6000}
                 value={activeDraft().input.instructions}
                 onValueChange={(instructions) => props.state.change({ instructions })}
               />
             </label>
-            <fieldset
-              class="input-sources grid gap-2 min-w-0 border-x-0 border-b-0 border-t border-line-subtle pt-3 pb-0 px-0 m-0"
-              aria-describedby={sourcesHelpId}
-            >
-              <legend class="font-medium mb-2">
+            <fieldset class="input-sources m-0 grid min-w-0 gap-2 border-0 border-t border-line-subtle px-0 pt-3">
+              <legend class="mb-2 font-medium">
                 {t("settingsOps.monitoringConnectedSources")}
               </legend>
-              <div class="input-chips flex flex-wrap items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <For each={props.state.selectedIds()}>
                   {(id) => (
                     <button
                       type="button"
-                      class="input-chip inline-flex items-center gap-2 min-h-[var(--control-height)] max-w-full bg-accent border-0 rounded-pill py-1 px-2 text-sm wrap-anywhere text-left shadow-none transition-[background] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-accent-strong"
+                      class="input-chip inline-flex items-center gap-2 rounded-pill bg-accent px-2 py-1 text-sm"
                       aria-label={t("common.removeNamed", { name: props.state.sourceName(id) })}
                       onClick={() => props.state.toggleSource(id)}
                     >
@@ -236,103 +170,56 @@ function MonitoringHookEditor(props: { state: MonitoringSettingsState; onOpenMCP
                 <button
                   type="button"
                   class="workspace-action"
-                  aria-expanded={current()?.sourcePickerOpen ? "true" : "false"}
                   onClick={() => props.state.setSourcePickerOpen(!current()?.sourcePickerOpen)}
                 >
                   {t("settingsOps.monitoringAddSourceBtn")}
                 </button>
               </div>
               <Show when={current()?.sourcePickerOpen}>
-                <fieldset
-                  class="input-source-picker grid gap-0 min-w-0 border-0 m-0 py-1 px-3 bg-input rounded-sm"
-                  aria-label={t("settingsOps.monitoringAvailableSourcesAria")}
-                >
+                <fieldset class="m-0 grid gap-0 rounded-sm border-0 bg-input px-3 py-1">
                   <For
                     each={props.state.available()}
                     keyed={(source) => source.id}
                     fallback={
-                      <p class="m-0 wrap-anywhere max-w-[70ch] py-3">
-                        {t("settingsOps.monitoringNoSources")}
-                      </p>
+                      <p class="m-0 py-3 text-xs">{t("settingsOps.monitoringNoSources")}</p>
                     }
                   >
                     {(source) => (
-                      <label class="flex items-start gap-3 min-h-11 py-2 border-b border-line-subtle font-normal pointer-coarse:min-h-11">
+                      <label class="flex min-h-10 items-center gap-3 border-b border-line-subtle py-2 text-sm">
                         <Checkbox
                           checked={props.state.selectedIds().includes(source().id)}
                           onCheckedChange={() => props.state.toggleSource(source().id)}
                         />
-                        <span>
-                          {props.state.sourceName(source().id)}
-                          <small class="block text-ink-muted text-xs">
-                            {t("settingsOps.monitoringSourceScopeConnection", {
-                              scope: t(
-                                source().scope === "system" ? "common.brandName" : "common.project",
-                              ),
-                            })}
-                          </small>
-                        </span>
+                        <span>{props.state.sourceName(source().id)}</span>
                       </label>
                     )}
                   </For>
                   <button
                     type="button"
-                    class="workspace-action justify-self-start my-1"
+                    class="workspace-action my-1 justify-self-start"
                     onClick={props.onOpenMCP}
                   >
                     {t("settingsOps.mcpConnectServiceHeading")}
                   </button>
                 </fieldset>
               </Show>
-              <p
-                class="input-help m-0 wrap-anywhere max-w-[70ch] text-ink-muted text-xs"
-                id={sourcesHelpId}
-              >
-                {props.state.selectedIds().length
-                  ? t("settingsOps.monitoringSourcesSelectedHelp")
-                  : props.state.inherited().length
-                    ? t("settingsOps.monitoringSourcesInheritedHelp", {
-                        sources: props.state
-                          .inherited()
-                          .map((s) => props.state.sourceName(s.id))
-                          .join(", "),
-                      })
-                    : t("settingsOps.monitoringSourcesDefaultsHelp")}
-              </p>
-              <Show
-                when={props.state
-                  .selectedIds()
-                  .some((id) => !props.state.available().some((s) => s.id === id))}
-              >
-                <p class="input-error m-0 wrap-anywhere max-w-[70ch] text-danger">
-                  {t("settingsOps.monitoringSourceUnavailableError")}
-                </p>
-              </Show>
             </fieldset>
-            <section
-              class="input-advanced grid gap-2 border-t border-line-subtle pt-3"
-              aria-label={t("settingsOps.monitoringOtelAria")}
-            >
-              <label class="control-check">
-                <Checkbox
-                  checked={activeDraft().input.captureOtelPayloads}
-                  onCheckedChange={(checked) =>
-                    props.state.change({ captureOtelPayloads: checked === true })
-                  }
-                />
-                <span>{t("settingsOps.monitoringCaptureOtelPayloads")}</span>
-              </label>
-              <p class="input-help m-0 wrap-anywhere max-w-[70ch] text-ink-muted text-xs">
-                {t("settingsOps.monitoringCaptureOtelPayloadsHelp")}
-              </p>
-            </section>
+            <label class="control-check border-t border-line-subtle pt-3">
+              <Checkbox
+                checked={activeDraft().input.captureOtelPayloads}
+                onCheckedChange={(checked) =>
+                  props.state.change({ captureOtelPayloads: checked === true })
+                }
+              />
+              <span>{t("settingsOps.monitoringCaptureOtelPayloads")}</span>
+            </label>
           </fieldset>
           <Show when={props.state.error()}>
-            <p class="input-error m-0 wrap-anywhere max-w-[70ch] text-danger" role="alert">
+            <p class="m-0 text-danger" role="alert">
               {props.state.error()}
             </p>
           </Show>
-          <footer class="input-form-actions flex items-center justify-end gap-3 border-t border-line-subtle pt-3">
+          <footer class="flex items-center justify-end gap-3 border-t border-line-subtle pt-3">
             <button
               type="button"
               class="workspace-action"
@@ -376,10 +263,22 @@ export function MonitoringSettings(props: {
       : undefined;
   };
   const editorOpen = () => props.active && state.screen().kind === "edit";
+  const addButton = (cls: string) => (
+    <Show when={state.view()?.canManage}>
+      <button
+        type="button"
+        class={`primary-button text-xs ${cls}`}
+        disabled={state.blocked()}
+        onClick={() => state.edit()}
+      >
+        {t("settingsOps.monitoringAddInputBtn")}
+      </button>
+    </Show>
+  );
 
   return (
     <section
-      class={`${ROOT_CLASSES} ${props.embedded ? EMBEDDED_CLASSES : "[&_.input-delivery-settings]:mt-6"}`}
+      class={`input-settings model-settings-body text-sm leading-[var(--leading-body)] [&_svg]:size-4! [&_svg]:shrink-0 ${props.embedded ? EMBEDDED_CLASSES : ""}`}
       aria-label={t("settingsOps.monitoringSectionAria")}
       aria-busy={state.loading() || state.running() ? "true" : "false"}
     >
@@ -394,15 +293,7 @@ export function MonitoringSettings(props: {
               <h2 class="sr-only">{t("common.inputsAndPublishing")}</h2>
             </>
           }
-          actions={
-            <Show when={!activeSecret()}>
-              <AddInputAction
-                state={state}
-                buttonClass="h-7 min-h-7 flex-none px-2.5 py-0 text-xs"
-                skeletonClass="h-7 w-24"
-              />
-            </Show>
-          }
+          actions={<Show when={!activeSecret()}>{addButton("h-7 min-h-7 px-2.5 py-0")}</Show>}
           windowControls={
             <WindowControlCluster
               hasActions={!activeSecret()}
@@ -418,8 +309,8 @@ export function MonitoringSettings(props: {
         <Show when={props.embedded && !activeSecret()}>{props.topContent}</Show>
         <div class={props.embedded && activeSecret() ? "px-6 py-5" : ""}>
           <Show when={state.readError()}>
-            <div class="input-message input-error mb-3 text-danger" role="alert">
-              <p class="m-0 wrap-anywhere max-w-[70ch]">{state.readError()}</p>
+            <div class="mb-3 text-danger" role="alert">
+              <p class="m-0">{state.readError()}</p>
               <button
                 type="button"
                 class="workspace-action mt-2"
@@ -431,22 +322,12 @@ export function MonitoringSettings(props: {
             </div>
           </Show>
           <Show when={state.error() && !editorOpen()}>
-            <p
-              class="input-message input-error m-0 mb-3 wrap-anywhere max-w-[70ch] text-danger"
-              role="alert"
-            >
+            <p class="m-0 mb-3 text-danger" role="alert">
               {state.error()}
             </p>
           </Show>
           <Show when={(state.running() || state.notice()) && !editorOpen() && !activeSecret()}>
-            <p
-              class={
-                props.embedded
-                  ? "input-message input-help m-0 border-b border-line-subtle px-6 py-2.5 text-xs text-ink-muted"
-                  : "input-message input-help m-0 mb-3 wrap-anywhere max-w-[70ch] text-ink-muted text-xs"
-              }
-              role="status"
-            >
+            <p class="m-0 mb-3 text-xs text-ink-muted" role="status">
               {state.running() ? t("settingsOps.monitoringSaving") : state.notice()}
             </p>
           </Show>
@@ -455,29 +336,19 @@ export function MonitoringSettings(props: {
           </Show>
           <Show when={!activeSecret()}>
             <Show when={!props.embedded}>
-              <header class="input-overview-heading workspace-heading mb-5">
+              <header class="workspace-heading mb-5">
                 <div class="workspace-heading-title basis-auto">
-                  <h2 class="input-wide-title m-0 text-xl font-semibold tracking-[var(--tracking-tight)] text-ink">
+                  <h2 class="m-0 text-xl font-semibold text-ink">
                     {t("common.inputsAndPublishing")}
                   </h2>
                   <div class="workspace-action-leading">{props.navigation}</div>
                 </div>
                 <WorkspaceActionBar label={t("settingsOps.monitoringActionsAria")}>
-                  <AddInputAction state={state} buttonClass="h-8 px-3.5" skeletonClass="h-8 w-28" />
+                  {addButton("h-8 px-3.5")}
                 </WorkspaceActionBar>
-                <div class="workspace-heading-meta input-heading-meta mt-2 flex flex-wrap items-center justify-between gap-y-2 gap-x-3 border-b border-line-subtle pb-3">
-                  <p class="m-0 max-w-[68ch] wrap-anywhere text-xs text-ink-muted">
-                    {t("settingsOps.monitoringSubtitle")}
-                  </p>
-                  <Show
-                    when={state.view()}
-                    fallback={
-                      <span
-                        class="settings-skeleton-bar h-6 w-28 rounded-pill"
-                        aria-hidden="true"
-                      />
-                    }
-                  >
+                <div class="workspace-heading-meta mt-2 flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle pb-3">
+                  <p class="m-0 text-xs text-ink-muted">{t("settingsOps.monitoringSubtitle")}</p>
+                  <Show when={state.view()}>
                     {(current) => (
                       <SettingsAuthorityBadge
                         label={t(
@@ -486,11 +357,6 @@ export function MonitoringSettings(props: {
                             : "common.viewOnly",
                         )}
                         tone={current().canManage ? "project" : "readonly"}
-                        detail={t(
-                          current().canManage
-                            ? "settingsOps.monitoringBadgeManagerDetail"
-                            : "settingsOps.monitoringBadgeReadOnlyDetail",
-                        )}
                       />
                     )}
                   </Show>

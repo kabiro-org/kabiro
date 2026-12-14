@@ -22,36 +22,24 @@ import {
   type SplitPaneSlot,
 } from "./desktop-space-state";
 import type { createKabiroAgentState } from "./kabiro-agent-state";
-import type { createKabiroWorkspaceActions } from "./kabiro-workspace-actions";
+import type { createKabiroWorkspaceActions } from "./kabiro-window-state";
 import type { DesktopCore } from "./kabiro-workspace-state";
 import type { createDesktopReads } from "./reads";
 
-// One loader per developer-only chunk, shared by the lazy components and idle prefetch.
-export const loadRuntimeWorkspace = async () =>
-  (
-    await Promise.all([
-      ensureI18nNamespaces("workspace"),
-      import("../../coding/runtime/runtime-workspace"),
-    ])
-  )[1];
-export const loadDeveloperIDEWorkspace = async () =>
-  (
-    await Promise.all([
-      ensureI18nNamespaces("workspace"),
-      import("../../coding/workspace/developer-ide-workspace"),
-    ])
-  )[1];
-
-export const LazyRuntimeWorkspaceTabs = lazy(async () => ({
-  default: (await loadRuntimeWorkspace()).RuntimeWorkspaceTabs,
-}));
-export const LazyDeveloperIDEWorkspace = lazy(async () => ({
-  default: (await loadDeveloperIDEWorkspace()).DeveloperIDEWorkspace,
-}));
-export function prefetchDeveloperWorkspaceChunks() {
-  void loadRuntimeWorkspace().catch(() => undefined);
-  void loadDeveloperIDEWorkspace().catch(() => undefined);
-}
+export const LazyRuntimeWorkspaceTabs = lazy(async () => {
+  const [, mod] = await Promise.all([
+    ensureI18nNamespaces("workspace"),
+    import("../../coding/runtime/runtime-workspace"),
+  ]);
+  return { default: mod.RuntimeWorkspaceTabs };
+});
+export const LazyDeveloperIDEWorkspace = lazy(async () => {
+  const [, mod] = await Promise.all([
+    ensureI18nNamespaces("workspace"),
+    import("../../coding/workspace/developer-ide-workspace"),
+  ]);
+  return { default: mod.DeveloperIDEWorkspace };
+});
 
 interface DesktopSpaceActionDependencies {
   core: DesktopCore;

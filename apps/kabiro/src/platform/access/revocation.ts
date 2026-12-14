@@ -1,5 +1,5 @@
-import { and, eq, inArray, isNotNull, notInArray } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { and, asc, eq, inArray, isNotNull, notInArray, or } from "drizzle-orm";
+import type { createDatabase } from "#db/client";
 import {
   accountAccess,
   agentTurn,
@@ -8,162 +8,104 @@ import {
   projectMembership,
   runtimeAttempt,
 } from "#db/schema";
+import { runBounded } from "../../shared/run-bounded";
 import { reportFailure } from "../server/failure-log";
 
 type Database = ReturnType<typeof createDatabase>;
 
-async function markRevocationsPending(
-  sql: Database["client"] | DatabaseTransaction,
-  options: { userIds?: readonly string[]; skipLocked?: boolean } = {},
-): Promise<string[]> {
-  const filter = options.userIds ? sql`WHERE user_id = ANY(${options.userIds}::uuid[])` : sql``;
-  const lockMode = options.skipLocked ? sql`FOR NO KEY UPDATE SKIP LOCKED` : sql`FOR NO KEY UPDATE`;
-  const rows = await sql<{ userId: string }[]>`
-    WITH locked AS (
-      SELECT user_id
-      FROM kabiro.account_access
-      ${filter}
-      ORDER BY user_id
-      ${lockMode}
-    )
-    UPDATE kabiro.account_access a
-    SET revocation = jsonb_build_object(
-      'state', 'pending',
-      'version', COALESCE((a.revocation->>'version')::bigint, 0) + 1,
-      'processedVersion', COALESCE((a.revocation->>'processedVersion')::bigint, 0),
-      'updatedAt', now()::text
-    )
-    FROM locked
-    WHERE a.user_id = locked.user_id
-    RETURNING a.user_id::text AS "userId"`;
-  return rows.map((row) => row.userId);
-}
+type AccountRevokeContext = {
+  periodic?: boolean;
+  skipRuntimeSweep?: boolean;
+};
 
-/**
- * Atomically marks the target `account_access` rows for access revocation/reconciliation
- * inside the caller's transaction. Locks rows in ascending `user_id` order to prevent deadlocks.
- */
-export async function enqueueAccessRevocationIn(
-  tx: DatabaseTransaction,
-  userIds: readonly string[],
-  _notifyId?: string,
-): Promise<void> {
-  const sorted = [...new Set(userIds)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  if (sorted.length > 0) await markRevocationsPending(tx, { userIds: sorted });
-}
+type AccountRevoker = ((
+  userID: string,
+  disabled: boolean,
+  context?: AccountRevokeContext,
+) => Promise<void>) & {
+  sweepRuntime?: () => Promise<unknown>;
+};
 
-export async function enqueueAllAccessRevocations(
-  sql: Database["client"] | DatabaseTransaction,
-): Promise<void> {
-  await markRevocationsPending(sql);
-}
+const timestampKey = (value: Date | string | null | undefined) =>
+  value instanceof Date ? String(value.getTime()) : String(value ?? "");
 
-/**
- * Commits access reconciliation for a newly created Project: synchronously marks the
- * creator and any unlocked System Managers inside the transaction, returning any
- * concurrently locked System Manager IDs for non-blocking post-commit enqueue.
- */
-export async function enqueueProjectAccessIn(
-  tx: DatabaseTransaction,
-  projectId: string,
-  creatorId: string,
-): Promise<string[]> {
-  await enqueueAccessRevocationIn(tx, [creatorId], projectId);
-  const admins = await tx<{ userId: string }[]>`
-    SELECT user_id::text AS "userId"
-    FROM kabiro.account_access
-    WHERE administrator_since IS NOT NULL AND user_id <> ${creatorId}::uuid
-    ORDER BY user_id`;
-  if (admins.length === 0) return [];
-  const adminIds = admins.map((row) => row.userId);
-  const bumpedSet = new Set(
-    await markRevocationsPending(tx, { userIds: adminIds, skipLocked: true }),
-  );
-  return adminIds.filter((id) => !bumpedSet.has(id));
-}
+const disabledStamp = (
+  disabledAt: Date | string | null | undefined,
+  directoryDisabledAt: Date | string | null | undefined,
+) => `${timestampKey(disabledAt)}:${timestampKey(directoryDisabledAt)}`;
 
-async function processRevocationBatch(
-  sql: Database["client"],
-  failedUsers: Map<string, bigint>,
-  failures: Map<string, unknown>,
-  isClosed: () => boolean,
-  revoke: (userID: string, disabled: boolean) => Promise<void>,
-) {
-  const excludeFailed =
-    failedUsers.size > 0
-      ? sql`AND NOT EXISTS (
-          SELECT 1
-          FROM unnest(${[...failedUsers.keys()]}::uuid[], ${[...failedUsers.values()].map(String)}::bigint[]) AS f(user_id, version)
-          WHERE f.user_id = kabiro.account_access.user_id
-            AND f.version = (kabiro.account_access.revocation->>'version')::bigint
-        )`
-      : sql``;
-  const rows = await sql<{ userID: string; version: string; disabled: boolean }[]>`
-    SELECT user_id::text AS "userID", revocation->>'version' AS version,
-           (disabled_at IS NOT NULL OR directory_disabled_at IS NOT NULL) AS disabled
-    FROM kabiro.account_access
-    WHERE revocation IS NOT NULL AND revocation->>'state' = 'pending'
-      AND COALESCE((revocation->>'processedVersion')::bigint, 0) < COALESCE((revocation->>'version')::bigint, 0)
-      ${excludeFailed}
-    ORDER BY COALESCE((revocation->>'updatedAt')::timestamptz, updated_at), user_id
-    LIMIT 64`;
-  for (const row of rows) {
-    if (isClosed()) return { processed: rows.length, hasMore: false };
-    try {
-      await revoke(row.userID, row.disabled);
-      await sql`
-        UPDATE kabiro.account_access
-        SET revocation = revocation || jsonb_build_object(
-          'state', 'processed', 'processedVersion', to_jsonb(${row.version}::bigint),
-          'updatedAt', now()::text
-        )
-        WHERE user_id = ${row.userID}::uuid AND revocation IS NOT NULL
-          AND (revocation->>'version')::bigint = ${row.version}::bigint
-          AND COALESCE((revocation->>'processedVersion')::bigint, 0) < ${row.version}::bigint`;
-      failedUsers.delete(row.userID);
-      failures.delete(row.userID);
-    } catch (cause) {
-      failedUsers.set(row.userID, BigInt(row.version));
-      failures.set(row.userID, cause);
-    }
-  }
-  return { processed: rows.length, hasMore: rows.length === 64 };
-}
-
-// Write paths commit revocation intent and trigger best-effort post-commit drain;
-// startup and lifecycle's 30s background lane repair any pending or failed revocations.
-export function createAccessRevocation(
-  database: Database,
-  revoke: (userID: string, disabled: boolean) => Promise<void>,
-) {
-  type DrainOutcome = { foundWork: boolean; failures: Map<string, unknown> };
-  let running: Promise<DrainOutcome> | undefined;
-  let wakeAgain = false;
+// Direct post-commit revocation (`drainUser`) plus idempotent periodic disabled-account reconciliation (`drain`).
+export function createAccessRevocation(database: Database, revoke: AccountRevoker) {
+  let running: Promise<boolean> | undefined;
   let closed = false;
+  const drainedDisabled = new Map<string, string>();
 
-  function drainInternal(): Promise<DrainOutcome> {
-    if (running) {
-      wakeAgain = true;
-      return running;
+  async function drainUser(userID: string): Promise<boolean> {
+    if (closed) return false;
+    const [row] = await database.db
+      .select({
+        disabledAt: accountAccess.disabledAt,
+        directoryDisabledAt: accountAccess.directoryDisabledAt,
+      })
+      .from(accountAccess)
+      .where(eq(accountAccess.userId, userID))
+      .limit(1);
+    if (!row) return false;
+    const disabled = Boolean(row.disabledAt || row.directoryDisabledAt);
+    await revoke(userID, disabled);
+    if (disabled) {
+      drainedDisabled.set(userID, disabledStamp(row.disabledAt, row.directoryDisabledAt));
+    } else {
+      drainedDisabled.delete(userID);
     }
-    running = (async (): Promise<DrainOutcome> => {
-      const failedUsers = new Map<string, bigint>();
-      const failures = new Map<string, unknown>();
-      let foundWork = false;
+    return true;
+  }
+
+  function drain(): Promise<boolean> {
+    if (closed) return Promise.resolve(false);
+    if (running) return running;
+    running = (async () => {
       try {
-        do {
-          wakeAgain = false;
-          const batch = await processRevocationBatch(
-            database.client,
-            failedUsers,
-            failures,
-            () => closed,
-            revoke,
-          );
-          if (batch.processed > 0) foundWork = true;
-          if (batch.hasMore) wakeAgain = true;
-        } while (wakeAgain && !closed);
-        return { foundWork, failures };
+        const rows = await database.db
+          .select({
+            userId: accountAccess.userId,
+            disabledAt: accountAccess.disabledAt,
+            directoryDisabledAt: accountAccess.directoryDisabledAt,
+          })
+          .from(accountAccess)
+          .where(
+            or(isNotNull(accountAccess.disabledAt), isNotNull(accountAccess.directoryDisabledAt)),
+          )
+          .orderBy(asc(accountAccess.userId));
+        const activeDisabledIDs = new Set(rows.map((row) => row.userId));
+        for (const userID of drainedDisabled.keys()) {
+          if (!activeDisabledIDs.has(userID)) drainedDisabled.delete(userID);
+        }
+        const pending = rows.filter(
+          (row) =>
+            drainedDisabled.get(row.userId) !==
+            disabledStamp(row.disabledAt, row.directoryDisabledAt),
+        );
+        if (pending.length === 0) return false;
+        await revoke.sweepRuntime?.();
+        let firstFailure: unknown;
+        let hasFailure = false;
+        let performed = false;
+        await runBounded(pending, 4, async (row) => {
+          if (closed) return;
+          performed = true;
+          try {
+            await revoke(row.userId, true, { periodic: true, skipRuntimeSweep: true });
+            drainedDisabled.set(row.userId, disabledStamp(row.disabledAt, row.directoryDisabledAt));
+          } catch (cause) {
+            if (!hasFailure) {
+              firstFailure = cause;
+              hasFailure = true;
+            }
+          }
+        });
+        if (hasFailure) throw firstFailure;
+        return performed;
       } finally {
         running = undefined;
       }
@@ -171,26 +113,10 @@ export function createAccessRevocation(
     return running;
   }
 
-  async function drain(targetUserID?: string): Promise<boolean> {
-    if (closed) return false;
-    const outcome = await drainInternal();
-    if (targetUserID !== undefined) {
-      for (const [failedId, cause] of outcome.failures) {
-        if (failedId !== targetUserID) reportFailure("Access revocation remains pending")(cause);
-      }
-      const userFailure = outcome.failures.get(targetUserID);
-      if (userFailure !== undefined) throw userFailure;
-      return outcome.foundWork;
-    }
-    const firstFailure = outcome.failures.values().next();
-    if (!firstFailure.done) throw firstFailure.value;
-    return outcome.foundWork;
-  }
-
   const reportPending = reportFailure("Access revocation remains pending");
   return {
-    drain: () => drain(),
-    drainUser: (userID: string) => drain(userID),
+    drain,
+    drainUser,
     wake: () => void drain().catch(reportPending),
     async start() {
       await drain().catch(reportPending);
@@ -203,7 +129,7 @@ export function createAccessRevocation(
 }
 
 async function stopRevokedUserWork(
-  db: ReturnType<typeof drizzleTransaction>,
+  db: Database["db"],
   userID: string,
   disabled: boolean,
   stopRuntime: (attemptID: string) => Promise<unknown>,
@@ -233,7 +159,7 @@ async function stopRevokedUserWork(
         and(
           eq(developmentWorkspace.kind, "personal"),
           eq(developmentWorkspace.ownerUserId, userID),
-          notInArray(runtimeAttempt.state, ["provisioning", "stopped", "failed"]),
+          notInArray(runtimeAttempt.state, ["stopped", "failed"]),
         ),
       ),
     db
@@ -243,7 +169,7 @@ async function stopRevokedUserWork(
       .where(
         and(
           eq(agentTurn.createdBy, userID),
-          inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
+          inArray(agentTurn.state, ["pending", "dispatching", "running"]),
         ),
       ),
   ]);
@@ -263,13 +189,13 @@ export function createAccountRevocation(options: {
   stopRuntime: (attemptID: string) => Promise<unknown>;
   stopAgent: (changeID: string) => Promise<unknown>;
   reconcileForge: (userID: string) => Promise<unknown>;
-}) {
-  return async (userID: string, disabled: boolean) => {
-    await options.sweepRuntime();
+}): AccountRevoker {
+  const revoke: AccountRevoker = async (userID, disabled, context) => {
+    if (!context?.skipRuntimeSweep) await options.sweepRuntime();
     await options.reconcileEditor(userID);
     await options.reconcileSources(userID);
-    await options.revokeRealtime?.(userID);
-    const db = drizzleTransaction(options.database.client);
+    if (disabled || !context?.periodic) await options.revokeRealtime?.(userID);
+    const db = options.database.db;
     const [admin] = disabled
       ? []
       : await db
@@ -282,4 +208,6 @@ export function createAccountRevocation(options: {
       await stopRevokedUserWork(db, userID, disabled, options.stopRuntime, options.stopAgent);
     await options.reconcileForge(userID);
   };
+  revoke.sweepRuntime = options.sweepRuntime;
+  return revoke;
 }

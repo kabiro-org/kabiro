@@ -21,173 +21,6 @@ const REASONING_OPTIONS = [
   { value: "high", key: "common.high" },
 ] as const;
 
-export function AgentCoreSection() {
-  const ctx = useAgentDetailContext();
-  const dp = () => ctx.detail;
-  const snap = () => dp().snapshot;
-  const draft = () => ctx.draft;
-  const isBrandNew = () => !dp().agent && !dp().repoAgent;
-  const isReadOnly = () => !snap().canPublishToRepo;
-  const updateField = (field: "name" | "description" | "instructions") => (value: string) => {
-    if (isReadOnly()) return;
-    draft().setField(field, value);
-    draft().scheduleAutosave();
-  };
-  const defaultModelLabel = () =>
-    snap().defaultModelId
-      ? t("desktop.agentsFieldModelDefault", { model: snap().defaultModelId ?? "" })
-      : t("common.projectDefault");
-
-  return (
-    <div id="agent-section-core" class="grid gap-5">
-      <div class="flex min-w-0 items-start gap-3.5">
-        <AgentOrb
-          seed={slugifyAgentName(draft().state.name || "new-agent")}
-          size={40}
-          class="mt-1"
-        />
-        <div class="grid min-w-0 flex-1 gap-1">
-          <Input
-            type="text"
-            readonly={isReadOnly()}
-            autofocus={!isReadOnly() && isBrandNew()}
-            class="w-full rounded-sm border-0! bg-transparent! px-0! py-0.5! font-sans text-2xl font-semibold tracking-tight text-ink shadow-none! focus:bg-card! focus:px-2! focus:outline-none focus:ring-1 focus:ring-line-accent read-only:focus:bg-transparent! read-only:focus:px-0! read-only:focus:ring-0"
-            aria-label={t("common.name")}
-            placeholder={t("desktop.agentsUntitled")}
-            value={draft().state.name}
-            onValueChange={updateField("name")}
-          />
-          <Show when={!isReadOnly() || draft().state.description.trim()}>
-            <Textarea
-              rows={2}
-              readonly={isReadOnly()}
-              class="w-full resize-none rounded-sm border-0! bg-transparent! px-0! py-0.5! text-sm leading-snug text-ink-muted shadow-none! focus:bg-card! focus:px-2! focus:text-ink focus:outline-none focus:ring-1 focus:ring-line-accent read-only:focus:bg-transparent! read-only:focus:px-0! read-only:focus:ring-0"
-              aria-label={t("desktop.agentsFieldDescription")}
-              placeholder={t("desktop.agentsCreateDescriptionPlaceholder")}
-              value={draft().state.description}
-              onValueChange={updateField("description")}
-            />
-          </Show>
-        </div>
-      </div>
-
-      <Show when={!isReadOnly() && isBrandNew() && !draft().state.instructions.trim()}>
-        <div class="flex flex-wrap items-center gap-1.5">
-          <For each={AGENT_STARTER_PRESETS}>
-            {(preset) => (
-              <button
-                type="button"
-                class="inline-flex cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-xs font-medium text-ink-soft transition-colors hover:border-line-accent hover:text-ink"
-                onClick={() => {
-                  const instructions = t(preset.instrKey);
-                  draft().patch({
-                    name: t(preset.nameKey),
-                    description: t(preset.descKey),
-                    instructions,
-                  });
-                  void draft().persistNow({ instructions });
-                }}
-              >
-                <AgentOrb seed={preset.seed} size={14} />
-                <span>{t(preset.nameKey)}</span>
-              </button>
-            )}
-          </For>
-        </div>
-      </Show>
-
-      <div class="flex flex-wrap items-center gap-x-5 gap-y-2.5 border-y border-line-subtle py-2.5">
-        <div class="flex min-w-[200px] flex-1 items-center gap-2">
-          <span class="flex-none text-[11px] font-medium text-ink-faint">{t("common.model")}</span>
-          <div class="min-w-0 flex-1">
-            <ModelCombobox
-              disabled={isReadOnly()}
-              ariaLabel={t("common.model")}
-              value={draft().state.modelId}
-              defaultModelId={snap().defaultModelId}
-              availableModels={snap().availableModels}
-              configuredEnvKeys={snap().configuredEnvKeys}
-              defaultLabel={defaultModelLabel()}
-              onOpenSettings={dp().onOpenSettings}
-              onChange={(next) => {
-                draft().setField("modelId", next);
-                void draft().persistNow({ modelId: next.trim() || null });
-              }}
-            />
-          </div>
-        </div>
-
-        <label class="flex items-center gap-2">
-          <span class="flex-none text-[11px] font-medium text-ink-faint">
-            {t("desktop.agentsFieldReasoningEffort")}
-          </span>
-          <ChoiceSelect
-            disabled={isReadOnly()}
-            aria-label={t("desktop.agentsFieldReasoningEffort")}
-            class="min-h-7 py-0.5 text-xs"
-            value={draft().state.reasoningEffort}
-            options={REASONING_OPTIONS.map((opt) => ({ value: opt.value, label: t(opt.key) }))}
-            onChange={(next) => {
-              const effort = next === "low" || next === "medium" || next === "high" ? next : "";
-              draft().setField("reasoningEffort", effort);
-              void draft().persistNow({ reasoningEffort: effort || null });
-            }}
-          />
-        </label>
-
-        <label
-          class={`inline-flex items-center gap-2 text-xs text-ink-soft ${isReadOnly() ? "cursor-default" : "cursor-pointer"}`}
-        >
-          <Checkbox
-            disabled={isReadOnly()}
-            checked={draft().state.memoryEnabled}
-            onCheckedChange={(checked) => {
-              const next = Boolean(checked);
-              draft().setField("memoryEnabled", next);
-              void draft().persistNow({ memoryEnabled: next });
-            }}
-          />
-          <span>{t("desktop.agentsFieldMemory")}</span>
-        </label>
-
-        <Show when={snap().mastraRoots.length > 1}>
-          <label class="flex items-center gap-2">
-            <span class="flex-none text-[11px] font-medium text-ink-faint">
-              {t("desktop.agentsPublishTargetRoot")}
-            </span>
-            <ChoiceSelect
-              disabled={isReadOnly()}
-              aria-label={t("desktop.agentsPublishTargetRoot")}
-              class="min-h-7 max-w-[170px] py-0.5 font-mono text-[11px]"
-              value={draft().state.selectedMastraRoot}
-              options={snap().mastraRoots.map((root) => ({ value: root, label: root }))}
-              onChange={(next) => draft().setField("selectedMastraRoot", next)}
-            />
-          </label>
-        </Show>
-      </div>
-
-      <section class="grid gap-2">
-        <label
-          for="agent-instructions-input"
-          class="text-xs font-semibold tracking-wide text-ink-soft uppercase"
-        >
-          {t("desktop.agentsFieldInstructions")}
-        </label>
-        <Textarea
-          id="agent-instructions-input"
-          rows={isReadOnly() ? 8 : 11}
-          readonly={isReadOnly()}
-          class={`w-full rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-3.5 font-sans text-sm leading-relaxed text-ink focus:border-line-accent focus:outline-none ${isReadOnly() ? "min-h-[120px] resize-none" : "min-h-[240px] resize-y"}`}
-          placeholder={t("desktop.agentsCreateInstructionsPlaceholder")}
-          value={draft().state.instructions}
-          onValueChange={updateField("instructions")}
-        />
-      </section>
-    </div>
-  );
-}
-
 type CapabilityCardId =
   | "tools"
   | "memory"
@@ -213,6 +46,8 @@ type CapabilityCardModel = {
   requestSummary: string;
 };
 
+const INLINE_EDIT_BASE =
+  "w-full rounded-sm border-0! bg-transparent! px-0! py-0.5! shadow-none! focus:bg-card! focus:px-2! focus:outline-none focus:ring-1 focus:ring-line-accent read-only:focus:bg-transparent! read-only:focus:px-0! read-only:focus:ring-0";
 const CAP_CARD_CLASS =
   "grid min-w-0 content-start gap-2.5 rounded-lg border border-line-subtle bg-card/55 p-3.5 transition-colors data-[selected=true]:border-line-accent data-[selected=true]:bg-accent/25";
 const CAP_ACTION_BTN_CLASS =
@@ -222,6 +57,180 @@ const CAP_PILL_BTN_CLASS =
 const CAP_PILL_STATIC_CLASS =
   "inline-flex max-w-full items-center gap-1.5 rounded-pill border border-line-subtle/80 bg-window/75 px-2 py-0.5 text-[11px] font-mono text-ink-soft";
 
+const mapRepoPill = (
+  prefix: string,
+  item: { id: string; name: string; description?: string; path: string; sourceCode?: string },
+): CapabilityPill => ({
+  key: `${prefix}:${item.id}`,
+  label: item.name,
+  detail: item.description || item.path,
+  path: item.path,
+  sourceCode: item.sourceCode,
+});
+
+export function AgentCoreSection() {
+  const ctx = useAgentDetailContext();
+  const snap = () => ctx.detail.snapshot;
+  const isBrandNew = () => !ctx.detail.agent && !ctx.detail.repoAgent;
+  const isReadOnly = () => !snap().canPublishToRepo;
+  const updateField = (field: "name" | "description" | "instructions") => (value: string) => {
+    if (isReadOnly()) return;
+    ctx.draft.setField(field, value);
+    ctx.draft.scheduleAutosave();
+  };
+
+  return (
+    <div id="agent-section-core" class="grid gap-5">
+      <div class="flex min-w-0 items-start gap-3.5">
+        <AgentOrb
+          seed={slugifyAgentName(ctx.draft.state.name || "new-agent")}
+          size={40}
+          class="mt-1"
+        />
+        <div class="grid min-w-0 flex-1 gap-1">
+          <Input
+            type="text"
+            readonly={isReadOnly()}
+            autofocus={!isReadOnly() && isBrandNew()}
+            class={`${INLINE_EDIT_BASE} font-sans text-2xl font-semibold tracking-tight text-ink`}
+            aria-label={t("common.name")}
+            placeholder={t("desktop.agentsUntitled")}
+            value={ctx.draft.state.name}
+            onValueChange={updateField("name")}
+          />
+          <Show when={!isReadOnly() || ctx.draft.state.description.trim()}>
+            <Textarea
+              rows={2}
+              readonly={isReadOnly()}
+              class={`${INLINE_EDIT_BASE} resize-none text-sm leading-snug text-ink-muted focus:text-ink`}
+              aria-label={t("desktop.agentsFieldDescription")}
+              placeholder={t("desktop.agentsCreateDescriptionPlaceholder")}
+              value={ctx.draft.state.description}
+              onValueChange={updateField("description")}
+            />
+          </Show>
+        </div>
+      </div>
+
+      <Show when={!isReadOnly() && isBrandNew() && !ctx.draft.state.instructions.trim()}>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <For each={AGENT_STARTER_PRESETS}>
+            {(preset) => (
+              <button
+                type="button"
+                class="inline-flex cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-xs font-medium text-ink-soft transition-colors hover:border-line-accent hover:text-ink"
+                onClick={() => {
+                  const name = t(preset.nameKey);
+                  const description = t(preset.descKey);
+                  const instructions = t(preset.instrKey);
+                  ctx.draft.patch({ name, description, instructions });
+                  void ctx.draft.persistNow({ name, description, instructions });
+                }}
+              >
+                <AgentOrb seed={preset.seed} size={14} />
+                <span>{t(preset.nameKey)}</span>
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+
+      <div class="flex flex-wrap items-center gap-x-5 gap-y-2.5 border-y border-line-subtle py-2.5">
+        <div class="flex min-w-[200px] flex-1 items-center gap-2">
+          <span class="flex-none text-[11px] font-medium text-ink-faint">{t("common.model")}</span>
+          <div class="min-w-0 flex-1">
+            <ModelCombobox
+              disabled={isReadOnly()}
+              ariaLabel={t("common.model")}
+              value={ctx.draft.state.modelId}
+              defaultModelId={snap().defaultModelId}
+              availableModels={snap().availableModels}
+              configuredEnvKeys={snap().configuredEnvKeys}
+              defaultLabel={
+                snap().defaultModelId
+                  ? t("desktop.agentsFieldModelDefault", { model: snap().defaultModelId ?? "" })
+                  : t("common.projectDefault")
+              }
+              onOpenSettings={ctx.detail.onOpenSettings}
+              onChange={(next) => {
+                ctx.draft.setField("modelId", next);
+                void ctx.draft.persistNow({ modelId: next.trim() || null });
+              }}
+            />
+          </div>
+        </div>
+
+        <label class="flex items-center gap-2">
+          <span class="flex-none text-[11px] font-medium text-ink-faint">
+            {t("desktop.agentsFieldReasoningEffort")}
+          </span>
+          <ChoiceSelect
+            disabled={isReadOnly()}
+            aria-label={t("desktop.agentsFieldReasoningEffort")}
+            class="min-h-7 py-0.5 text-xs"
+            value={ctx.draft.state.reasoningEffort}
+            options={REASONING_OPTIONS.map((opt) => ({ value: opt.value, label: t(opt.key) }))}
+            onChange={(next) => {
+              const effort = next === "low" || next === "medium" || next === "high" ? next : "";
+              ctx.draft.setField("reasoningEffort", effort);
+              void ctx.draft.persistNow({ reasoningEffort: effort || null });
+            }}
+          />
+        </label>
+
+        <label
+          class={`inline-flex items-center gap-2 text-xs text-ink-soft ${isReadOnly() ? "cursor-default" : "cursor-pointer"}`}
+        >
+          <Checkbox
+            disabled={isReadOnly()}
+            checked={ctx.draft.state.memoryEnabled}
+            onCheckedChange={(checked) => {
+              const next = Boolean(checked);
+              ctx.draft.setField("memoryEnabled", next);
+              void ctx.draft.persistNow({ memoryEnabled: next });
+            }}
+          />
+          <span>{t("desktop.agentsFieldMemory")}</span>
+        </label>
+
+        <Show when={snap().mastraRoots.length > 1}>
+          <label class="flex items-center gap-2">
+            <span class="flex-none text-[11px] font-medium text-ink-faint">
+              {t("desktop.agentsPublishTargetRoot")}
+            </span>
+            <ChoiceSelect
+              disabled={isReadOnly()}
+              aria-label={t("desktop.agentsPublishTargetRoot")}
+              class="min-h-7 max-w-[170px] py-0.5 font-mono text-[11px]"
+              value={ctx.draft.state.selectedMastraRoot}
+              options={snap().mastraRoots.map((root) => ({ value: root, label: root }))}
+              onChange={(next) => ctx.draft.setField("selectedMastraRoot", next)}
+            />
+          </label>
+        </Show>
+      </div>
+
+      <section class="grid gap-2">
+        <label
+          for="agent-instructions-input"
+          class="text-xs font-semibold tracking-wide text-ink-soft uppercase"
+        >
+          {t("desktop.agentsFieldInstructions")}
+        </label>
+        <Textarea
+          id="agent-instructions-input"
+          rows={isReadOnly() ? 8 : 11}
+          readonly={isReadOnly()}
+          class={`w-full rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-3.5 font-sans text-sm leading-relaxed text-ink focus:border-line-accent focus:outline-none ${isReadOnly() ? "min-h-[120px] resize-none" : "min-h-[240px] resize-y"}`}
+          placeholder={t("desktop.agentsCreateInstructionsPlaceholder")}
+          value={ctx.draft.state.instructions}
+          onValueChange={updateField("instructions")}
+        />
+      </section>
+    </div>
+  );
+}
+
 function CapabilityItemPill(props: {
   pill: CapabilityPill;
   active: boolean;
@@ -230,10 +239,9 @@ function CapabilityItemPill(props: {
   onOpenIDE?: ((target?: { path: string; line?: number }) => void) | undefined;
   onRemoveDoc: (docId: string) => void;
 }) {
-  const interactive = () => Boolean(props.pill.sourceCode || (props.pill.path && props.onOpenIDE));
   return (
     <Show
-      when={interactive()}
+      when={Boolean(props.pill.sourceCode || (props.pill.path && props.onOpenIDE))}
       fallback={
         <span class={CAP_PILL_STATIC_CLASS} title={props.pill.detail || props.pill.label}>
           <span class="truncate">{props.pill.label}</span>
@@ -272,43 +280,30 @@ function CapabilityItemPill(props: {
   );
 }
 
-const mapRepoPill = (
-  prefix: string,
-  item: { id: string; name: string; description?: string; path: string; sourceCode?: string },
-): CapabilityPill => ({
-  key: `${prefix}:${item.id}`,
-  label: item.name,
-  detail: item.description || item.path,
-  path: item.path,
-  sourceCode: item.sourceCode,
-});
-
 export function AgentRepoInventorySection() {
   const ctx = useAgentDetailContext();
-  const dp = () => ctx.detail;
-  const snap = () => dp().snapshot;
-  const draft = () => ctx.draft;
-  const repoActions = () => ctx.repoActions;
-  const caps = () => draft().capabilities();
+  const snap = () => ctx.detail.snapshot;
+  const caps = () => ctx.draft.capabilities();
   const isDeveloper = () => snap().canPublishToRepo;
+  const activeOptionKey = createMemo(() => ctx.detail.activeOptionKey);
   const [expandedPillKey, setExpandedPillKey] = createSignal<string | null>(() => {
-    dp().activeOptionKey;
+    activeOptionKey();
     return null;
   });
   const [selectedIds, setSelectedIds] = createSignal<CapabilityCardId[]>(() => {
-    dp().activeOptionKey;
+    activeOptionKey();
     return [];
   });
   let docInputRef: HTMLInputElement | undefined;
 
   const mastraRoot = () =>
-    dp().repoAgent?.mastraRoot ||
-    draft().state.selectedMastraRoot ||
+    ctx.detail.repoAgent?.mastraRoot ||
+    ctx.draft.state.selectedMastraRoot ||
     snap().mastraRoots[0] ||
     "src/mastra";
-  const agentName = () => draft().state.name || t("desktop.agentsUntitled");
-  const agentSlug = () => dp().agent?.slug ?? slugifyAgentName(agentName());
-  const agentPath = () => dp().repoAgent?.path || `${mastraRoot()}/agents/${agentSlug()}`;
+  const agentName = () => ctx.draft.state.name || t("desktop.agentsUntitled");
+  const agentSlug = () => ctx.detail.agent?.slug ?? slugifyAgentName(agentName());
+  const agentPath = () => ctx.detail.repoAgent?.path || `${mastraRoot()}/agents/${agentSlug()}`;
   const filterRoot = <T extends { mastraRoot: string }>(items: readonly T[]): readonly T[] => {
     if (snap().mastraRoots.length <= 1) return items;
     const scoped = items.filter((item) => item.mastraRoot === mastraRoot());
@@ -323,8 +318,8 @@ export function AgentRepoInventorySection() {
   const capabilityCards = createMemo<CapabilityCardModel[]>(() => {
     const root = mastraRoot();
     const pkgs = snap().installedMastraPackages;
-    const toolNames = new Set(repoTools().flatMap((item) => [item.id, item.name]));
-    const procNames = new Set(repoProcessors().flatMap((item) => [item.id, item.name]));
+    const toolNames = new Set(repoTools().flatMap((i) => [i.id, i.name]));
+    const procNames = new Set(repoProcessors().flatMap((i) => [i.id, i.name]));
     const v = caps().voice;
     const voiceSummary =
       !v || v.mode === "off"
@@ -338,11 +333,11 @@ export function AgentRepoInventorySection() {
         title: t("desktop.agentsNavToolsAndMcps"),
         description: t("desktop.agentsCapCardToolsDesc"),
         items: [
-          ...repoTools().map((item) => mapRepoPill("tool", item)),
-          ...caps().mcpServers.map((srv) => ({
-            key: `mcp:${srv.id}`,
-            label: srv.name,
-            detail: srv.authEnvVar ? `${srv.url} · ${srv.authEnvVar}` : srv.url,
+          ...repoTools().map((i) => mapRepoPill("tool", i)),
+          ...caps().mcpServers.map((s) => ({
+            key: `mcp:${s.id}`,
+            label: s.name,
+            detail: s.authEnvVar ? `${s.url} · ${s.authEnvVar}` : s.url,
           })),
           ...(caps().mcpServers.length === 0 && pkgs.includes("@mastra/mcp")
             ? [{ key: "mcp:pkg", label: "@mastra/mcp" }]
@@ -360,9 +355,9 @@ export function AgentRepoInventorySection() {
         description: t("desktop.agentsCapCardMemoryDesc"),
         items: [
           ...pkgs
-            .filter((pkg) => /^@mastra\/(?:memory(?:$|[-])|pg$|libsql$)/.test(pkg))
-            .map((pkg) => ({ key: `mem-pkg:${pkg}`, label: pkg })),
-          ...(draft().state.memoryEnabled
+            .filter((p) => /^@mastra\/(?:memory(?:$|[-])|pg$|libsql$)/.test(p))
+            .map((p) => ({ key: `mem-pkg:${p}`, label: p })),
+          ...(ctx.draft.state.memoryEnabled
             ? [{ key: "mem:thread", label: t("desktop.agentsCapCardMemoryThreadPill") }]
             : []),
         ],
@@ -374,15 +369,15 @@ export function AgentRepoInventorySection() {
         title: t("desktop.agentsCapCardGuardrailsTitle"),
         description: t("desktop.agentsCapCardGuardrailsDesc"),
         items: [
-          ...repoProcessors().map((item) => mapRepoPill("proc", item)),
-          ...repoScorers().map((item) => mapRepoPill("scorer", item)),
+          ...repoProcessors().map((i) => mapRepoPill("proc", i)),
+          ...repoScorers().map((i) => mapRepoPill("scorer", i)),
           ...caps().guardrails.pii.map((rule) => ({ key: `pii:${rule}`, label: `PII: ${rule}` })),
           ...(caps().guardrails.promptInjection
             ? [{ key: "guard:pi", label: t("desktop.agentsCapCardGuardrailsPromptInjection") }]
             : []),
           ...caps()
-            .guardrails.customProcessors.filter((name) => !procNames.has(name))
-            .map((name) => ({ key: `proc-cap:${name}`, label: name })),
+            .guardrails.customProcessors.filter((n) => !procNames.has(n))
+            .map((n) => ({ key: `proc-cap:${n}`, label: n })),
         ],
         buildGuidance: `Add or update Mastra input/output processors in \`${root}/processors/\` (e.g. PII redaction, prompt-injection defense, or domain policy guardrails), wire them in \`${root}/index.ts\`, and add unit tests.`,
         requestSummary: "safety guardrails, PII redaction, or policy checks",
@@ -394,8 +389,8 @@ export function AgentRepoInventorySection() {
         items: [
           ...(voiceSummary ? [{ key: "voice:cfg", label: voiceSummary }] : []),
           ...pkgs
-            .filter((pkg) => pkg.startsWith("@mastra/voice-"))
-            .map((pkg) => ({ key: `voice-pkg:${pkg}`, label: pkg })),
+            .filter((p) => p.startsWith("@mastra/voice-"))
+            .map((p) => ({ key: `voice-pkg:${p}`, label: p })),
         ],
         buildGuidance:
           "Configure Voice Mode using `@mastra/core/voice` (Gemini Live or OpenAI Realtime) and update `capabilities.json` so Live Voice connects cleanly using credentials from Project Environment.",
@@ -420,8 +415,8 @@ export function AgentRepoInventorySection() {
         description: t("desktop.agentsCapCardChannelsDesc"),
         items: [
           ...caps()
-            .channels.filter((ch) => ch.enabled)
-            .map((ch) => ({ key: `ch:${ch.kind}`, label: ch.kind })),
+            .channels.filter((c) => c.enabled)
+            .map((c) => ({ key: `ch:${c.kind}`, label: c.kind })),
           ...caps()
             .schedules.filter((s) => s.enabled)
             .map((s) => ({ key: `cron:${s.id}`, label: s.cron, detail: s.prompt })),
@@ -451,12 +446,12 @@ export function AgentRepoInventorySection() {
     const key = expandedPillKey();
     return key
       ? capabilityCards()
-          .flatMap((card) => card.items)
-          .find((item) => item.key === key && item.sourceCode)
+          .flatMap((c) => c.items)
+          .find((i) => i.key === key && i.sourceCode)
       : undefined;
   });
   const activeCapabilityCount = createMemo(
-    () => capabilityCards().filter((card) => card.items.length > 0).length,
+    () => capabilityCards().filter((c) => c.items.length > 0).length,
   );
 
   function buildRepoContext(): string {
@@ -466,7 +461,7 @@ export function AgentRepoInventorySection() {
       ...repoScorers(),
       ...repoWorkflows(),
     ]
-      .map((item) => item.path)
+      .map((i) => i.path)
       .filter(Boolean);
     return [
       `- Agent: **${agentName()}** (slug: \`${agentSlug()}\`, path: \`${agentPath()}\`)`,
@@ -495,27 +490,24 @@ export function AgentRepoInventorySection() {
       id: agentSlug(),
       label: input.label,
     };
-    if (dp().onAskOrchestrator) {
-      dp().onAskOrchestrator?.({
+    if (ctx.detail.onAskOrchestrator)
+      ctx.detail.onAskOrchestrator({
         focus,
         message: input.message,
         mode: input.mode,
         autoSend: true,
       });
-      return;
-    }
-    dp().onIntegrateWithAI({ title: input.title, prompt: input.message });
+    else ctx.detail.onIntegrateWithAI({ title: input.title, prompt: input.message });
   }
 
   function handleCardAction(card: CapabilityCardModel) {
     if (!isDeveloper()) {
-      dispatchPrompt({
+      return dispatchPrompt({
         label: `${agentName()} · ${card.title}`,
         title: `Request ${card.title}: ${agentName()}`,
         mode: "plan",
         message: `Help me create a clear product feature request Ticket to add ${card.requestSummary} for the **${agentName()}** agent. Ask me 2–3 concise product questions about the desired user experience, acceptance criteria, and any accounts or policies involved, then draft the Ticket for our engineering team.`,
       });
-      return;
     }
     const verb = card.items.length > 0 ? "Configure" : "Add";
     dispatchPrompt({
@@ -561,11 +553,6 @@ export function AgentRepoInventorySection() {
     setSelectedIds([]);
   }
 
-  const toggleCardSelection = (id: CapabilityCardId) =>
-    setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
-    );
-
   return (
     <section
       id="agent-section-inventory"
@@ -577,7 +564,7 @@ export function AgentRepoInventorySection() {
         accept=".md,.markdown,.txt,.pdf,.docx,.csv,.json"
         class="sr-only"
         onChange={(e) => {
-          void repoActions().handleFileUpload(e.currentTarget.files?.[0]);
+          void ctx.repoActions.handleFileUpload(e.currentTarget.files?.[0]);
           if (docInputRef) docInputRef.value = "";
         }}
       />
@@ -591,19 +578,18 @@ export function AgentRepoInventorySection() {
             {activeCapabilityCount()}/{capabilityCards().length}
           </span>
         </div>
-
         <Show when={isDeveloper()}>
           <button
             type="button"
             title={t("desktop.agentsKnowledgeHint")}
-            disabled={repoActions().uploading()}
+            disabled={ctx.repoActions.busy.uploading}
             class="quiet-button inline-flex min-h-7 cursor-pointer items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium disabled:opacity-50 [&_svg]:size-3.5"
             onClick={() => docInputRef?.click()}
           >
             <Icon name="attachment" />
             <span>
               {t(
-                repoActions().uploading()
+                ctx.repoActions.busy.uploading
                   ? "desktop.agentsKnowledgeUploading"
                   : "desktop.agentsKnowledgeUpload",
               )}
@@ -630,7 +616,13 @@ export function AgentRepoInventorySection() {
                         class="mt-0.5"
                         aria-label={card.title}
                         checked={selected()}
-                        onCheckedChange={() => toggleCardSelection(card.id)}
+                        onCheckedChange={() =>
+                          setSelectedIds((prev) =>
+                            prev.includes(card.id)
+                              ? prev.filter((i) => i !== card.id)
+                              : [...prev, card.id],
+                          )
+                        }
                       />
                     </Show>
                     <div class="grid min-w-0 gap-0.5">
@@ -679,12 +671,12 @@ export function AgentRepoInventorySection() {
                         <CapabilityItemPill
                           pill={pill}
                           active={expandedPillKey() === pill.key}
-                          canRemoveDoc={Boolean(dp().agent && isDeveloper())}
+                          canRemoveDoc={Boolean(ctx.detail.agent && isDeveloper())}
                           onToggleCode={(item) =>
                             setExpandedPillKey((cur) => (cur === item.key ? null : item.key))
                           }
-                          onOpenIDE={dp().onOpenIDE}
-                          onRemoveDoc={(docId) => void repoActions().removeKnowledge(docId)}
+                          onOpenIDE={ctx.detail.onOpenIDE}
+                          onRemoveDoc={(docId) => void ctx.repoActions.removeKnowledge(docId)}
                         />
                       )}
                     </For>
@@ -720,10 +712,10 @@ export function AgentRepoInventorySection() {
                 filePath={pill().path}
                 language="typescript"
                 onOpenIDE={
-                  dp().onOpenIDE && pill().path
+                  ctx.detail.onOpenIDE && pill().path
                     ? () => {
                         const target = pill().path;
-                        if (target) dp().onOpenIDE?.({ path: target });
+                        if (target) ctx.detail.onOpenIDE?.({ path: target });
                       }
                     : undefined
                 }

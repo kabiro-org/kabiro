@@ -65,19 +65,19 @@ export function findReadableCodePaths(
   // Agents often name several files in one lookup. Requiring every term in
   // the same path made present sources look unavailable. Rank relevant paths,
   // retaining the inventory order for ties and for the empty first page.
-  const matches = files
-    .map((file, index) => ({
-      ...file,
-      index,
-      score: terms.filter((term) => file.path.toLowerCase().includes(term)).length,
-    }))
-    .filter(
-      (file) =>
-        readableCodePath(file.path) &&
-        file.size <= maximumReadableCodeBytes &&
-        (!terms.length || file.score > 0),
-    )
-    .sort((a, b) => b.score - a.score || a.index - b.index);
+  const matches: Array<{ path: string; index: number; score: number }> = [];
+  for (let index = 0; index < files.length; index++) {
+    const file = files[index];
+    if (!file || file.size > maximumReadableCodeBytes || !readableCodePath(file.path)) continue;
+    let score = 0;
+    if (terms.length > 0) {
+      const lower = file.path.toLowerCase();
+      for (const term of terms) if (lower.includes(term)) score++;
+      if (score === 0) continue;
+    }
+    matches.push({ path: file.path, index, score });
+  }
+  matches.sort((a, b) => b.score - a.score || a.index - b.index);
   return {
     paths: matches.slice(0, 40).map((file) => file.path),
     truncated: matches.length > 40,

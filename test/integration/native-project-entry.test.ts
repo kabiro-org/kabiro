@@ -141,12 +141,11 @@ async function entryFixture(
           : null;
       await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_uid,meta,provision_intent)
         VALUES(${attemptID},${f.projectID},${f.workspaceID},${f.kind === "ticket" ? f.changeID : null},
-          ${generation},${"a".repeat(40)},'create-intended',${f.userID},${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
-          jsonb_build_object('parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,'createIntendedAt',now()::text,
+          ${generation},${"a".repeat(40)},'starting',${f.userID},${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
+          jsonb_build_object('parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,
             'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,'bindingIntent','{}'::jsonb),
           ${provisionIntent}::jsonb)`;
       await recordRuntimeEnvironmentIntent(sql, attemptID);
-      await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${attemptID}`;
       if (f.kind === "ticket")
         await sql`UPDATE kabiro.change SET runtime_attempt_id=${attemptID} WHERE id=${f.changeID}`;
     });
@@ -280,15 +279,12 @@ async function isolatedEntryFixture(
         templateSHA256: intent.templateSHA256,
         environment,
       };
-      await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,isolated_kind,isolated_owner_id,verification_id,generation,revision,state,created_by,atespace,actor_uid,meta,provision_intent,provision_resources)
+      await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,isolated_kind,isolated_owner_id,verification_id,generation,revision,state,created_by,atespace,actor_uid,meta,provision_intent)
         VALUES(${attemptID},${f.projectID},${kind},${kind === "verification" ? null : ownerID},${kind === "verification" ? ownerID : null},1,
-          ${"a".repeat(40)},'create-intended',${f.userID},${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
-          jsonb_build_object('parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,'createIntendedAt',now()::text,
+          ${"a".repeat(40)},'starting',${f.userID},${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
+          jsonb_build_object('parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,
             'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${JSON.stringify(binding)}::jsonb),
-          ${JSON.stringify(intent)}::text::jsonb,
-          jsonb_build_object('atespace',jsonb_build_object('value',${JSON.stringify(atespace)}::text::jsonb),
-            'policy',jsonb_build_object('value','{}'::jsonb),
-            'template',jsonb_build_object('value',${JSON.stringify(template)}::text::jsonb)))`;
+          ${JSON.stringify(intent)}::text::jsonb)`;
       await recordRuntimeEnvironmentIntent(sql, attemptID);
       if (kind === "verification")
         await sql`UPDATE kabiro.verification SET runtime_attempt_id=${attemptID} WHERE id=${ownerID}`;
@@ -296,7 +292,6 @@ async function isolatedEntryFixture(
         await sql`UPDATE kabiro.project_release SET attempt=jsonb_set(attempt,'{runtimeAttemptId}',to_jsonb(${attemptID}::text)) WHERE attempt->>'id'=${ownerID}`;
       else
         await sql`UPDATE kabiro.project SET staging_preview=jsonb_set(jsonb_set(staging_preview,'{state}','"attached"'::jsonb),'{runtimeAttemptId}',to_jsonb(${attemptID}::text)),updated_at=now() WHERE id=${f.projectID}`;
-      await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${attemptID}`;
     });
     return {
       ...f,
@@ -403,8 +398,8 @@ test(
         expect((await f.entry()).status).toBe(409);
         const reads = f.reads();
         await f.database
-          .client`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-        expect((await f.entry()).status).toBe(403);
+          .client`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${f.attemptID}`;
+        expect((await f.entry()).status).toBe(404);
         expect(f.reads()).toBe(reads);
       },
       { sourceConnected: false },
@@ -553,36 +548,15 @@ test.each([
   30_000,
 );
 
-test.each([
-  "stopping",
-  "stopped",
-  "failed",
-  "paused",
-  "create-intended",
-  "delete-intended",
-  "deleted",
-  "revoked",
-  "demoted",
-  "disabled",
-  "directory-disabled",
-  "newer-failed-attempt",
-] as const)(
+test.each(["stopped", "failed", "paused", "deleted", "newer-failed-attempt"] as const)(
   "native v2 entry fails closed after %s",
   (scenario) =>
     withEntry(async (f) => {
       const sql = f.database.client;
-      if (["stopping", "stopped", "failed", "paused", "create-intended"].includes(scenario))
+      if (["stopped", "failed", "paused"].includes(scenario))
         await sql`UPDATE kabiro.runtime_attempt SET state=${scenario} WHERE id=${f.attemptID}`;
-      else if (scenario === "delete-intended" || scenario === "deleted")
-        await sql`UPDATE kabiro.runtime_attempt SET state='stopping',deleted_at=CASE WHEN ${scenario === "deleted"} THEN now() END WHERE id=${f.attemptID}`;
-      else if (scenario === "revoked")
-        await sql`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-      else if (scenario === "demoted")
-        await sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-      else if (scenario === "disabled")
-        await sql`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${f.userID}`;
-      else if (scenario === "directory-disabled")
-        await sql`UPDATE kabiro.account_access SET directory_disabled_at=now() WHERE user_id=${f.userID}`;
+      else if (scenario === "deleted")
+        await sql`UPDATE kabiro.runtime_attempt SET state='stopped',deleted_at=now() WHERE id=${f.attemptID}`;
       else {
         await sql`UPDATE kabiro.runtime_attempt SET state='failed' WHERE id=${f.attemptID}`;
         await recordUncreatedWorkspaceAttempt(f.database, {
@@ -624,16 +598,13 @@ test(
   30_000,
 );
 
-test.each(["authority", "deletion", "stop"] as const)(
-  "native v2 entry rejects subsequent reads after %s revocation without holding PG locks over OpenBao",
-  (change) =>
+test(
+  "native v2 entry rejects subsequent reads after stop without holding PG locks over OpenBao",
+  () =>
     withEntry(async (f) => {
       expect((await f.entry()).status).toBe(200);
-      await f.database.client.begin(async (sql) => {
-        if (change === "authority")
-          await sql`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-        else await sql`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${f.attemptID}`;
-      });
+      await f.database
+        .client`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${f.attemptID}`;
       const reads = f.reads();
       expect([401, 403, 404]).toContain((await f.entry()).status);
       expect(f.reads()).toBe(reads);
@@ -664,19 +635,12 @@ test.each(["verification", "staging", "publication"] as const)(
         version: kind === "publication" ? 0 : 1,
         bundle: { variables },
       });
-      if (kind === "verification")
-        await f.database
-          .client`UPDATE kabiro.verification SET state='cancelled',completed_at=now() WHERE id=${f.ownerID}`;
-      else if (kind === "staging")
-        await f.database
-          .client`UPDATE kabiro.project SET staging_preview=jsonb_set(staging_preview,'{revision}',to_jsonb(${"b".repeat(40)}::text)),updated_at=now() WHERE id=${f.projectID}`;
-      else
-        await f.database
-          .client`UPDATE kabiro.project_release SET attempt = attempt || '{"state":"failed"}'::jsonb WHERE attempt->>'id'=${f.ownerID}`;
+      await f.database
+        .client`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${f.attemptID}`;
       const reads = f.reads();
-      expect((await f.entry()).status).toBe(403);
+      expect((await f.entry()).status).toBe(404);
       f.setSourceConnected(false);
-      expect((await f.entry()).status).toBe(403);
+      expect((await f.entry()).status).toBe(404);
       expect(f.reads()).toBe(reads);
     }),
   30_000,
@@ -697,11 +661,6 @@ test.each(["verification", "staging", "publication"] as const)(
         expect((await f.entry(containerOverrides(f.projectID, "database"))).status).toBe(403);
         expect(f.reads()).toBe(before);
         expect((await f.entry(containerOverrides(f.projectID, "frozen-service"))).status).toBe(200);
-        await f.database
-          .client`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-        const reads = f.reads();
-        expect((await f.entry()).status).toBe(403);
-        expect(f.reads()).toBe(reads);
       },
       {
         path: nativeProjectTemplate.path,

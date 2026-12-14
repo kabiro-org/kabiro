@@ -9,12 +9,13 @@ import type { DesktopVncSocketData } from "../../coding/runtime/desktop-vnc";
 import { runtimeSourceCapability } from "../../coding/runtime/git-http";
 import { RuntimeHub, type RuntimeSocketData } from "../../coding/runtime/hub";
 import { CommandError } from "../../shared/command-error";
+import { createApiProtocol } from "./api-protocol";
 import {
-  createApiProtocol,
-  createHealthProtocol,
   createInternalProtocol,
-  createRuntimeProtocol,
+  createKabiroProtocols,
+  type KabiroProtocolServices,
 } from "./protocols";
+import { createRuntimeProtocol } from "./runtime-protocol";
 import { startKabiroTransport } from "./transport";
 
 const id = "01994a7d-0000-7000-8000-000000000001";
@@ -651,20 +652,18 @@ describe("internal and health protocols", () => {
     expect(grants[0]?.text).toContain("provision_intent");
     expect(grants[0]?.text).toMatch(/kabiro"?\."?runtime_attempt/);
     expect(grants[0]?.text).toMatch(/kabiro"?\."?project/);
-    expect(grants[0]?.text).toMatch(/kabiro"?\."?development_workspace/);
     expect(grants[0]?.parameters).toContain(attemptID);
   });
 
   test("health protocol requires current startup bootstrap marker for installation=complete", async () => {
     const dir = await mkdtemp(join(tmpdir(), "kabiro-readiness-"));
     const marker = join(dir, "kubernetes-ready.json");
-    const health = createHealthProtocol(
-      {
-        kabiroOrigin: "http://127.0.0.1:3000",
-        startupID: "current-startup",
-      },
-      dir,
-    );
+    const prevStateDir = process.env["KABIRO_STATE_DIRECTORY"];
+    process.env["KABIRO_STATE_DIRECTORY"] = dir;
+    const health = createKabiroProtocols({
+      kabiroOrigin: "http://127.0.0.1:3000",
+      startupID: "current-startup",
+    } as unknown as KabiroProtocolServices).health;
     const checkComplete = () =>
       health(new Request("http://127.0.0.1:3000/health/ready?installation=complete"));
     try {
@@ -681,6 +680,8 @@ describe("internal and health protocols", () => {
       await rm(marker);
       expect((await checkComplete()).status).toBe(503);
     } finally {
+      if (prevStateDir === undefined) delete process.env["KABIRO_STATE_DIRECTORY"];
+      else process.env["KABIRO_STATE_DIRECTORY"] = prevStateDir;
       await rm(dir, { recursive: true, force: true });
     }
   });

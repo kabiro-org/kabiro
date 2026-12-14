@@ -94,7 +94,7 @@ export type PersonalCodingDeps = Partial<{
   ) => Promise<void>;
 }>;
 
-export function selectWorkspaceState(
+function selectWorkspaceState(
   connected: boolean,
   attemptState: string | null,
 ): "ready" | "waking" | "stopped" | "failed" {
@@ -407,6 +407,45 @@ export function createPersonalCoding(
     }
   }
 
+  function buildPromptedView(params: {
+    workspaceID: string;
+    space: PersonalCodingSpace;
+    rowID: string;
+    title: string;
+    nowMS: number;
+    sessions: readonly SessionRow[];
+    messages: PersonalCodingView["messages"];
+    gitStatus: Awaited<ReturnType<typeof readPersonalGitStatus>>;
+    canUndoLast: boolean;
+  }): PersonalCodingView {
+    const updatedSummary: PersonalCodingSessionSummary = {
+      id: params.rowID,
+      space: params.space,
+      title: params.title || "New session",
+      state: "working",
+      updatedAt: new Date(params.nowMS).toISOString(),
+    };
+    return {
+      workspaceID: params.workspaceID,
+      space: params.space,
+      sessionId: params.rowID,
+      sessionTitle: params.title,
+      sessions: [
+        updatedSummary,
+        ...mapSessionSummaries(params.sessions).filter((s) => s.id !== params.rowID),
+      ],
+      lastError: null,
+      available: true,
+      workspaceState: "ready",
+      state: "working",
+      messages: params.messages,
+      pendingForm: null,
+      dirtyFiles: params.gitStatus ? parseDirtyFiles(params.gitStatus.files) : [],
+      branch: params.gitStatus?.branch ?? null,
+      canUndoLast: params.canUndoLast,
+    };
+  }
+
   return {
     async listSessions(
       userID: string,
@@ -433,11 +472,11 @@ export function createPersonalCoding(
       if (!isReady(target, true))
         throw new CommandError("unavailable", "Workspace is waking up — please retry in a moment.");
 
-      const resolvedModel = await resolveModel(database, modelSettings, target.projectID, userID);
-      const existing = pickSession(
-        await loadSessions(database, workspaceID, space),
-        input.sessionId,
-      );
+      const [resolvedModel, sessions] = await Promise.all([
+        resolveModel(database, modelSettings, target.projectID, userID),
+        loadSessions(database, workspaceID, space),
+      ]);
+      const existing = pickSession(sessions, input.sessionId);
       const rowID = existing?.id ?? crypto.randomUUID();
       const sessionID = existing?.opencodeSessionId ?? newSessionID();
       const promptID = newPromptID();
@@ -459,12 +498,15 @@ export function createPersonalCoding(
         return readView(userID, workspaceID, { space, sessionId: rowID }, true);
       }
 
-      await assertSpendingBudget({
-        projectID: target.projectID,
-        userID,
-        modelID: resolvedModel.modelId,
-        modelConnection: resolvedModel.modelConnection,
-      });
+      const [, prevCached] = await Promise.all([
+        assertSpendingBudget({
+          projectID: target.projectID,
+          userID,
+          modelID: resolvedModel.modelId,
+          modelConnection: resolvedModel.modelConnection,
+        }),
+        existing ? loadSessionCachedMessages(database, existing) : Promise.resolve([]),
+      ]);
       await ensureSessionReady(client, {
         hasExistingSession: Boolean(existing?.opencodeSessionId),
         sessionID,
@@ -473,7 +515,8 @@ export function createPersonalCoding(
         mode: input.mode,
       });
 
-      const prevCached = existing ? await loadSessionCachedMessages(database, existing) : [];
+      const title = existing?.title || deriveSessionTitle(input.text, input.studioFocus);
+      const nowMS = Date.now();
       const nextCached = [
         ...prevCached,
         {
@@ -482,7 +525,7 @@ export function createPersonalCoding(
           text: input.text,
           ...(input.studioFocus ? { studioFocus: input.studioFocus } : {}),
           tools: [],
-          createdAt: Date.now(),
+          createdAt: nowMS,
         },
       ].slice(-50);
 
@@ -491,7 +534,7 @@ export function createPersonalCoding(
         rowID,
         workspaceID,
         space,
-        title: existing?.title || deriveSessionTitle(input.text, input.studioFocus),
+        title,
         attemptID: target.attemptID,
         sessionID,
         promptID,
@@ -512,6 +555,7 @@ export function createPersonalCoding(
         root: sessionID,
       }).catch(() => {});
 
+      const gitStatusPromise = readGitStatus(git, workspaceID, userID);
       await dispatchPrompt(client, {
         rowID,
         sessionID,
@@ -530,7 +574,18 @@ export function createPersonalCoding(
         userID,
         usageOperationID,
       });
-      return readView(userID, workspaceID, { space, sessionId: rowID });
+      const gitStatus = await gitStatusPromise;
+      return buildPromptedView({
+        workspaceID,
+        space,
+        rowID,
+        title,
+        nowMS,
+        sessions,
+        messages: nextCached,
+        gitStatus,
+        canUndoLast: true,
+      });
     },
 
     replyForm: (
@@ -678,15 +733,22 @@ export function createPersonalCoding(
           ? matched
           : [{ path, status: " M" }]
         : (status?.files ?? []);
-      for (const item of items) {
-        if (item.status[0] && item.status[0] !== " " && item.status[0] !== "?")
-          await git.mutate(workspaceID, userID, "unstage", {
-            commandID: crypto.randomUUID(),
-            path: item.path,
-          });
+      const isStaged = (item: { status: string }) =>
+        Boolean(item.status[0] && item.status[0] !== " " && item.status[0] !== "?");
+      const stagedPaths = items.filter(isStaged).map((i) => i.path);
+      if (stagedPaths.length > 0) {
+        await git.mutate(workspaceID, userID, "unstage", {
+          commandID: crypto.randomUUID(),
+          ...(path ? { paths: stagedPaths } : {}),
+          skipEnrich: true,
+        });
+      }
+      const discardPaths = items.map((i) => i.path);
+      if (discardPaths.length > 0) {
         await git.mutate(workspaceID, userID, "discard", {
           commandID: crypto.randomUUID(),
-          path: item.path,
+          paths: discardPaths,
+          skipEnrich: true,
           ...(status?.head ? { expectedHead: status.head } : {}),
         });
       }

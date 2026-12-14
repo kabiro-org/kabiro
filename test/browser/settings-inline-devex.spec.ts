@@ -6,7 +6,6 @@ import type {
 } from "#domain/project";
 import { defaultExecutionPolicy, type ExecutionPolicy } from "#domain/usage";
 import type { KabiroFunctionContext } from "../../apps/kabiro/src/platform/server-functions/context";
-import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { chooseSettingsPage, test } from "../fixtures/browser-test";
 import { mockKabiroFunctions } from "../fixtures/server-functions";
 import {
@@ -89,7 +88,6 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
         version: usageVersion,
         timezone: "UTC",
         canEdit: true,
-        canExport: true,
         allowed: true,
         reason: null,
         blockingKind: null,
@@ -108,8 +106,6 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
           },
         ],
         allocation: { sandboxes: 0, cpuMilli: 0, memoryMiB: 0 },
-        projects: [],
-        developers: [],
         summary: [],
       };
     },
@@ -120,9 +116,6 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
       usageVersion += 1;
       return usageFixture.get(_actor, _scope);
     },
-    async setMemberCap(_actor, _scope) {
-      return usageFixture.get(_actor, _scope);
-    },
     async status() {
       return {
         allowed: true,
@@ -130,27 +123,10 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
         blockingKind: null,
         warningKind: null,
         reset: "2027-01-01T00:00:00.000Z",
-        personal: null,
-        projectMember: null,
         project: null,
         installationBlocked: false,
         installationWarning: false,
       };
-    },
-    async export() {
-      return {
-        filename: "kabiro-usage.csv",
-        mimeType: "text/csv;charset=utf-8",
-        content: "project_id\r\n",
-        rowCount: 0,
-        truncated: false,
-      };
-    },
-    async rates() {
-      return { rates: [] };
-    },
-    async setRate() {
-      throw new CommandError("unavailable", "Unused in inline devex spec");
     },
   };
 

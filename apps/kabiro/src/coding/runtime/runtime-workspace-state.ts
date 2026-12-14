@@ -68,13 +68,9 @@ export function runtimeWorkspaceURL(
 }
 
 const runtimeStateLabels: Record<string, string> = {
-  "create-intended": "Starting",
   starting: "Starting",
   ready: "Running",
-  pausing: "Pausing",
   paused: "Paused",
-  resuming: "Resuming",
-  stopping: "Stopping",
   stopped: "Stopped",
   failed: "Failed",
 };
@@ -93,10 +89,6 @@ type PreviewStatusInput = {
   delayedAfter?: number;
 };
 type PreviewStatus = { headline: string; detail?: string; cause?: string };
-
-export const restoreUnknownHeadline = "Couldn't confirm that the paused preview resumed.";
-export const restoreUnknownDetail =
-  "We left the paused preview untouched, and your files are safe.";
 
 export function boundedCause(cause: string, limit = 240) {
   const text = cause.replace(/\s+/g, " ").trim();
@@ -133,12 +125,9 @@ function failedPreviewStatus(
   return {
     headline: t("workspace.previewCouldNotOpen"),
     cause,
-    detail:
-      attempt?.state === "resuming" && attempt.failure
-        ? t("workspace.previewRestoreUnknownDetail")
-        : processCause
-          ? t("workspace.previewReloadCrashDetail")
-          : t("workspace.previewReloadRetryDetail"),
+    detail: processCause
+      ? t("workspace.previewReloadCrashDetail")
+      : t("workspace.previewReloadRetryDetail"),
   };
 }
 

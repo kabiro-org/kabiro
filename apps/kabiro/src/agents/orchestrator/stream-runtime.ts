@@ -1,51 +1,4 @@
-import { z } from "zod";
 import { type ProjectAgentProgress, projectAgentProgressInput } from "#domain/conversation";
-import { ProjectAgentOutputError } from "./structured-output";
-
-const streamedProjectAnswer = z.object({
-  output: z.object({ kind: z.literal("answer"), message: z.string() }),
-});
-
-function createThrottledAuthorize(authorize: (() => Promise<void>) | undefined) {
-  let authorizedAt = Number.NEGATIVE_INFINITY;
-  return async () => {
-    if (!authorize || performance.now() - authorizedAt < 2_500) return;
-    await authorize();
-    authorizedAt = performance.now();
-  };
-}
-
-export async function consumeProjectAnswerStream(
-  objectStream: AsyncIterable<unknown>,
-  options: {
-    signal: AbortSignal;
-    authorize?: (() => Promise<void>) | undefined;
-    onText: (text: string) => Promise<void> | void;
-  },
-) {
-  let previous = "";
-  let latest = "";
-  let publishedAt = Number.NEGATIVE_INFINITY;
-  const checkAuth = createThrottledAuthorize(options.authorize);
-  const publish = async () => {
-    if (latest === previous) return;
-    options.signal.throwIfAborted();
-    await checkAuth();
-    await options.onText(latest);
-    previous = latest;
-    publishedAt = performance.now();
-  };
-  for await (const partial of objectStream) {
-    const snapshot = streamedProjectAnswer.safeParse(partial);
-    if (!snapshot.success) continue;
-    const text = snapshot.data.output.message;
-    if (text.length > 12_000) throw new ProjectAgentOutputError();
-    options.signal.throwIfAborted();
-    latest = text;
-    if (performance.now() - publishedAt >= 40) await publish();
-  }
-  await publish();
-}
 
 type RunStreamState = {
   opened: boolean;
@@ -143,13 +96,12 @@ export function createProjectStreamRuntime(options?: { cleanupTimeoutMs?: number
     ) {
       if (input.signal.aborted) return;
       const entry = getOrCreate(runId);
-      const checkAuth = createThrottledAuthorize(input.authorize);
       let delivered: string | undefined;
       try {
         while (!input.signal.aborted) {
           if (entry.latestText !== undefined && entry.latestText !== delivered) {
             const text = entry.latestText;
-            await checkAuth();
+            await input.authorize?.();
             if (input.signal.aborted) return;
             await input.onText(text);
             delivered = text;

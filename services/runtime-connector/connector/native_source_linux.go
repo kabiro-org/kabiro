@@ -237,6 +237,8 @@ func nativeSourceProxy(socket string, access workspacefiles.Access) (*httputil.R
 			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 		},
 		ResponseHeaderTimeout: 120 * time.Second,
+		MaxIdleConns:          128,
+		MaxIdleConnsPerHost:   64,
 	}
 	proxy := &httputil.ReverseProxy{
 		ErrorLog: log.New(io.Discard, "", 0),

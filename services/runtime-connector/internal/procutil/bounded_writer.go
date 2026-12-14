@@ -107,14 +107,38 @@ type TailBuffer struct {
 
 func (t *TailBuffer) Append(data []byte, maxBytes int) {
 	t.Total += uint64(len(data))
-	if len(data) >= maxBytes {
-		t.Data = append(t.Data[:0], data[len(data)-maxBytes:]...)
+	if maxBytes <= 0 {
+		t.Data = nil
 		return
 	}
-	t.Data = append(t.Data, data...)
-	if len(t.Data) > maxBytes {
-		t.Data = append([]byte(nil), t.Data[len(t.Data)-maxBytes:]...)
+	if len(data) >= maxBytes {
+		tail := data[len(data)-maxBytes:]
+		if cap(t.Data) >= maxBytes {
+			t.Data = t.Data[:maxBytes]
+			copy(t.Data, tail)
+			return
+		}
+		next := make([]byte, maxBytes, maxBytes*2)
+		copy(next, tail)
+		t.Data = next
+		return
 	}
+	if len(t.Data)+len(data) <= maxBytes {
+		t.Data = append(t.Data, data...)
+		return
+	}
+	if len(t.Data)+len(data) <= cap(t.Data) {
+		t.Data = append(t.Data, data...)
+		t.Data = t.Data[len(t.Data)-maxBytes:]
+		return
+	}
+	// Amortized O(1) sliding window: allocate 2*maxBytes so the next maxBytes
+	// appended slide forward in-place without reallocating or copying the window.
+	keep := maxBytes - len(data)
+	next := make([]byte, maxBytes, maxBytes*2)
+	copy(next, t.Data[len(t.Data)-keep:])
+	copy(next[keep:], data)
+	t.Data = next
 }
 
 // Read returns bytes starting at cursor (clamped to the retained window).

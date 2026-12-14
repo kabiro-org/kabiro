@@ -1,6 +1,8 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { and, eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
+import { modelSettings } from "#db/schema";
 import { createAgentService } from "../../agents/agent/service";
 import { createConversationService } from "../../agents/orchestrator/service";
 import { createBootstrapService } from "../../app/bootstrap/service";
@@ -29,6 +31,7 @@ import {
 import { createSetupService } from "../setup/service";
 import { kabiroBuildDirectory } from "./build-directory";
 import type { ServerConfig } from "./config";
+import { compressResponse } from "./http";
 import { createPageHint, createStaticAssets } from "./static-assets";
 import {
   type wireCodingAgent,
@@ -53,37 +56,6 @@ export type ProductServices = {
     Awaited<ReturnType<typeof wireProjectLifecycle>>,
     "projectService" | "setupReadiness" | "projectSetup" | "setupInspection"
   >;
-
-export const HTML_DOCUMENT_CSP = "frame-ancestors 'none'; base-uri 'self'; object-src 'none'";
-
-export function applyHtmlDocumentSecurityHeaders(
-  response: Response,
-  kabiroOrigin: string,
-  pageHint?: string,
-): Response {
-  const headers = new Headers(response.headers);
-  for (const [k, v] of [
-    ["cache-control", "no-store, no-transform"],
-    ["x-accel-buffering", "no"],
-    ["x-content-type-options", "nosniff"],
-    ["x-frame-options", "DENY"],
-    ["referrer-policy", "strict-origin-when-cross-origin"],
-    ["content-security-policy", HTML_DOCUMENT_CSP],
-  ] as const)
-    headers.set(k, v);
-  try {
-    if (new URL(kabiroOrigin).protocol === "https:")
-      headers.set("strict-transport-security", "max-age=31536000; includeSubDomains");
-  } catch {
-    /* Ignore malformed origins; never emit HSTS on non-HTTPS origins. */
-  }
-  if (pageHint) headers.append("link", pageHint);
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
-}
 
 type RevocableAgentVoiceLiveHandler = {
   revokeUser?: (userID: string) => void;
@@ -185,14 +157,37 @@ export async function wireServerServices({
   });
 
   const buildDir = kabiroBuildDirectory();
+  const planningService = createPlanningService(database, platform.accessController);
   const bootstrapService = createBootstrapService({
     policy: () => platform.kabiroAuth.policy,
     forgeOrigins: { browser: config.forge.publicOrigin, transport: config.forge.transportOrigin },
-    modelAvailability: async () =>
-      Boolean(
-        config.fallbackModelConfigured ||
-          (await database.client.begin((tx) => platform.modelConnections.reference("build", tx))),
-      ),
+    modelAvailability: async () => {
+      if (config.fallbackModelConfigured) return true;
+      const [row] = await database.db
+        .select({
+          connectionID: modelSettings.connectionId,
+          version: modelSettings.connectionVersion,
+        })
+        .from(modelSettings)
+        .where(
+          and(eq(modelSettings.scopeType, "role_connection"), eq(modelSettings.scopeKey, "build")),
+        )
+        .limit(1);
+      return Boolean(row?.connectionID && row.version !== null);
+    },
+    readInitialPlanning: async (userID) => {
+      const initialProjects = await planningService.listProjects(userID);
+      const primaryProject = initialProjects.projects[0];
+      const board = primaryProject
+        ? await planningService.getProjectBoard(userID, primaryProject.id).catch(() => undefined)
+        : undefined;
+      return {
+        initialProjects,
+        ...(primaryProject && board
+          ? { initialBoard: { projectId: primaryProject.id, board } }
+          : {}),
+      };
+    },
   });
   const serverFunctions: typeof import("../../start-server") = await import(
     pathToFileURL(resolve(buildDir, "server/entry.js")).href
@@ -203,7 +198,7 @@ export async function wireServerServices({
       repositoryMirrors,
       learning: platform.learningService,
       inbox: createInboxService(database),
-      planning: createPlanningService(database, platform.accessController),
+      planning: planningService,
       releases: runtime.releaseController,
       projects: product.projectService,
       delivery: createDeliveryService({
@@ -275,14 +270,16 @@ export async function wireServerServices({
   });
   const clientDir = resolve(buildDir, "client");
   const pageHint = createPageHint(clientDir);
-  const staticAssets = createStaticAssets(clientDir, async (req) =>
-    applyHtmlDocumentSecurityHeaders(
-      await serverFunctions.default.fetch(req, {
-        context: { kabiro: await buildKabiroContext(req) },
-      }),
-      kabiroOrigin,
-      pageHint,
-    ),
+  const staticAssets = createStaticAssets(
+    clientDir,
+    async (req) =>
+      compressResponse(
+        req,
+        await serverFunctions.default.fetch(req, {
+          context: { kabiro: await buildKabiroContext(req) },
+        }),
+      ),
+    { kabiroOrigin, pageHint },
   );
 
   return {

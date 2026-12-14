@@ -27,11 +27,6 @@ export const usageOperation = kabiroSchema.table(
     provider: text("provider").notNull(),
     model: text("model").notNull(),
     rate: jsonb("rate").$type<UsageRate>(),
-    replayCursors: jsonb("replay_cursors")
-      .$type<Record<string, { sequence: number; startSequence: number }>>()
-      .default({})
-      .notNull(),
-    activeEventIds: jsonb("active_event_ids").$type<Record<string, string>>().default({}).notNull(),
     steps: integer("steps").default(0).notNull(),
     inputTokens: bigint("input_tokens", { mode: "bigint" }).default(sql`0`).notNull(),
     outputTokens: bigint("output_tokens", { mode: "bigint" }).default(sql`0`).notNull(),

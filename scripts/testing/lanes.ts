@@ -8,7 +8,6 @@ import { runProcess } from "../owned-client-process";
 const nativeIntegrationExceptions = new Set([
   "build-browser",
   "native-enterprise-identity",
-  "native-project-releases",
   "native-skill-loading",
   "openbao",
   "substrate-coding-stop",
@@ -35,7 +34,6 @@ const serverFunctionDatabaseExceptions = new Set(["server-function-authority.tes
 // `substrate-adapter*.test.ts`, `substrate-workspace*.test.ts`, and `server-function-*.test.ts`
 // (outside `serverFunctionDatabaseExceptions`) match structurally.
 const noSharedDatabaseExceptions = new Set([
-  "native-project-releases.test.ts",
   "runtime-declared-apps.test.ts",
   "substrate-coding-stop.test.ts",
   "substrate-isolated.test.ts",
@@ -58,7 +56,6 @@ export const heavyUnitFiles = new Set([
   "scripts/kubernetes/connect.test.ts",
   "scripts/testing/lanes.test.ts",
   "scripts/kubernetes/chart.test.ts",
-  "scripts/kubernetes/ingress-tls.test.ts",
 ]);
 
 export const laneExceptionSets = [

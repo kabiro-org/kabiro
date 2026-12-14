@@ -81,13 +81,8 @@ async function startHeldNoChangeTurn(
     Promise.withResolvers<void>(),
   ];
   const originalOperation = owned.hub.parentOperation.bind(owned.hub);
-  owned.hub.parentOperation = async (attempt, op, beforeSend) => {
-    if (op.action !== "git-prepare-commit") return originalOperation(attempt, op, beforeSend);
-    let sent = !beforeSend;
-    await beforeSend?.(() => {
-      sent = true;
-    });
-    if (opts.checkAdmitted && !sent) throw new Error("Owned commit frame was not admitted");
+  owned.hub.parentOperation = async (attempt, op) => {
+    if (op.action !== "git-prepare-commit") return originalOperation(attempt, op);
     opts.onPrepare?.(attempt, op.action);
     prepareEntered.resolve();
     await prepareResult.promise;
@@ -456,9 +451,11 @@ describe("Agent observation loss", () => {
                 owned.release();
                 await eventually(
                   turn,
-                  (r) => r?.state === "uncertain",
+                  (r) => r?.state === "failed",
                   "Lost receipt was not retained",
                 );
+                await sql`UPDATE kabiro.agent_turn SET state='dispatching',owner_token=NULL,owner_expires_at=NULL WHERE command_id=${commandID}`;
+                await sql`UPDATE kabiro.change SET session_state='starting' WHERE id=${owned.changeID}`;
                 observing = true;
               }
               if (scenario === "not-ready")
@@ -488,14 +485,14 @@ describe("Agent observation loss", () => {
                 const settled = await eventually(
                   turn,
                   (r) =>
-                    r?.state === "uncertain" &&
+                    r?.state === "failed" &&
                     r.owner === null &&
                     r.summary?.includes("could not be observed") === true,
                   "Unobservable execution kept renewing as running",
                   2_500,
                 );
                 expect(settled).toMatchObject({
-                  state: "uncertain",
+                  state: "failed",
                   owner: null,
                   stopPending: false,
                   summary: expect.stringContaining("could not be observed"),

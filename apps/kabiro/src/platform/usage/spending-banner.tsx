@@ -3,60 +3,15 @@ import type { SpendingStatusView } from "#domain/usage";
 import { t } from "../../app/i18n/client";
 import { createLiveQuery } from "../../app/realtime/reads";
 import { getSpendingStatus } from "../server-functions/platform";
-import { usd, usdCap } from "./settings-cards";
-
-const formatNanoUsd = (nano: string) => usd(nano, 2);
-const formatCapUsd = usdCap;
 
 function spendingBannerMessage(status: SpendingStatusView): string | null {
   if (!status.allowed) {
-    if (
-      status.blockingKind === "installation-user" &&
-      status.personal &&
-      status.personal.capUSD !== null
-    ) {
-      return t("desktop.spendingBlockedPersonal", {
-        used: formatNanoUsd(status.personal.usedNanoUSD),
-        cap: formatCapUsd(status.personal.capUSD),
-      });
-    }
-    if (
-      status.blockingKind === "project-member" &&
-      status.projectMember &&
-      status.projectMember.capUSD !== null
-    ) {
-      return t("desktop.spendingBlockedProjectMember", {
-        used: formatNanoUsd(status.projectMember.usedNanoUSD),
-        cap: formatCapUsd(status.projectMember.capUSD),
-      });
-    }
-    if (status.blockingKind === "project") return t("desktop.spendingBlockedProject");
     if (status.blockingKind === "installation") return t("desktop.spendingBlockedInstallation");
     return t("desktop.spendingBlockedProject");
   }
   if (!status.warning) return null;
-  if (
-    status.warningKind === "installation-user" &&
-    status.personal &&
-    status.personal.capUSD !== null
-  ) {
-    return t("desktop.spendingWarningPersonal", {
-      used: formatNanoUsd(status.personal.usedNanoUSD),
-      cap: formatCapUsd(status.personal.capUSD),
-    });
-  }
-  if (
-    status.warningKind === "project-member" &&
-    status.projectMember &&
-    status.projectMember.capUSD !== null
-  ) {
-    return t("desktop.spendingWarningProjectMember", {
-      used: formatNanoUsd(status.projectMember.usedNanoUSD),
-      cap: formatCapUsd(status.projectMember.capUSD),
-    });
-  }
-  if (status.warningKind === "project") return t("desktop.spendingWarningProject");
   if (status.warningKind === "installation") return t("desktop.spendingWarningInstallation");
+  if (status.warningKind === "project") return t("desktop.spendingWarningProject");
   return null;
 }
 

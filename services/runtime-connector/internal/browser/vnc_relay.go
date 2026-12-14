@@ -56,18 +56,33 @@ func newVNCRelay(ctx context.Context, addr string, send func(nativeBrowserFrame)
 		addr = defaultVNCAddress
 	}
 	return &vncRelay{
-		ctx: ctx,
+		ctx: ctx, send: send, sessions: make(map[string]*vncSession),
 		dial: func(dialCtx context.Context) (net.Conn, error) {
 			conn, err := (&net.Dialer{Timeout: vncDialTimeout}).DialContext(dialCtx, "tcp", addr)
-			if err == nil {
-				if tcp, ok := conn.(*net.TCPConn); ok {
-					_ = tcp.SetNoDelay(true)
-				}
+			if tcp, ok := conn.(*net.TCPConn); err == nil && ok {
+				_ = tcp.SetNoDelay(true)
 			}
 			return conn, err
 		},
-		send:     send,
-		sessions: make(map[string]*vncSession),
+	}
+}
+
+func (relay *vncRelay) sendClose(s *vncSession, errText string) {
+	if !s.closeSent.Swap(true) {
+		_ = relay.send(nativeBrowserFrame{Type: "vnc-close", ID: s.id, Error: errText})
+	}
+}
+
+func (relay *vncRelay) closeSession(id, errText string) {
+	relay.mu.Lock()
+	s, ok := relay.sessions[id]
+	delete(relay.sessions, id)
+	relay.mu.Unlock()
+	if ok {
+		if errText != "" {
+			relay.sendClose(s, errText)
+		}
+		s.stop()
 	}
 }
 
@@ -97,13 +112,12 @@ func (relay *vncRelay) dispatch(frame nativeBrowserFrame) error {
 		relay.mu.Lock()
 		s := relay.sessions[frame.ID]
 		relay.mu.Unlock()
-		if s == nil {
-			return nil
-		}
-		select {
-		case s.frames <- frame.Data:
-		default:
-			relay.closeSession(frame.ID, "VNC viewer queue full")
+		if s != nil {
+			select {
+			case s.frames <- frame.Data:
+			default:
+				relay.closeSession(frame.ID, "VNC viewer queue full")
+			}
 		}
 	case "vnc-close":
 		relay.closeSession(frame.ID, "")
@@ -111,28 +125,6 @@ func (relay *vncRelay) dispatch(frame nativeBrowserFrame) error {
 		return errors.New("unexpected VNC relay frame")
 	}
 	return nil
-}
-
-func (relay *vncRelay) sendClose(s *vncSession, errText string) {
-	if !s.closeSent.Swap(true) {
-		_ = relay.send(nativeBrowserFrame{Type: "vnc-close", ID: s.id, Error: errText})
-	}
-}
-
-func (relay *vncRelay) closeSession(id, errText string) {
-	relay.mu.Lock()
-	s, ok := relay.sessions[id]
-	if ok {
-		delete(relay.sessions, id)
-	}
-	relay.mu.Unlock()
-	if !ok {
-		return
-	}
-	if errText != "" {
-		relay.sendClose(s, errText)
-	}
-	s.stop()
 }
 
 func (relay *vncRelay) runSession(s *vncSession) {
@@ -185,19 +177,15 @@ func (relay *vncRelay) runSession(s *vncSession) {
 		case <-s.ctx.Done():
 			return
 		case encoded := <-s.frames:
-			if s.ctx.Err() != nil {
-				return
-			}
 			raw, err := base64.StdEncoding.DecodeString(encoded)
-			if err != nil {
+			if s.ctx.Err() != nil || err != nil {
 				return
 			}
-			if len(raw) == 0 {
-				continue
-			}
-			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if _, err := conn.Write(raw); err != nil {
-				return
+			if len(raw) > 0 {
+				_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+				if _, err := conn.Write(raw); err != nil {
+					return
+				}
 			}
 		}
 	}

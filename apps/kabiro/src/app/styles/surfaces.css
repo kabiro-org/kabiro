@@ -154,17 +154,11 @@
     }
     @media (max-width: 760px) {
       .input-wide-title,
-      &:has(> .settings-configuration-host:not([hidden]) .skill-library[data-monitoring="true"])
-        > .settings-content-heading,
       &:has(
-          > .settings-configuration-host:not([hidden])
-            .skill-library
-            > .skill-library-heading:not([hidden])
-            .workspace-navigation-trigger
+          .settings-configuration-host:not([hidden])
+            :is(.workspace-navigation-trigger, .input-overview-heading)
         )
         > .settings-content-heading,
-      &:has(> .settings-configuration-host:not([hidden]) .input-overview-heading)
-        > .settings-content-heading[data-inputs="true"],
       .skill-library:not([data-monitoring="true"]) > .skill-library-heading > .skill-library-title {
         display: none;
       }

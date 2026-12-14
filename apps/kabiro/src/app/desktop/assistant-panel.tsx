@@ -25,8 +25,8 @@ import {
 } from "./kabiro-view-models";
 import { OrchestratorThreadSwitcher, TelegramThreadsSidebar } from "./orchestrator-chrome";
 import {
-  type PendingCodingSessionAction,
-  type PersonalCodingHeaderControls,
+  createPersonalCodingController,
+  type PersonalCodingController,
   PersonalCodingPanel,
 } from "./personal-coding-panel";
 import {
@@ -35,26 +35,20 @@ import {
   spaceLabelFor,
 } from "./window-header";
 
-function codingTriggerDot(controls: PersonalCodingHeaderControls): {
-  className: string;
-  label: string;
-} {
-  if (controls.isWorking()) {
-    return { className: "animate-pulse bg-river-deep", label: t("desktop.workspaceWorking") };
-  }
-  if (controls.isAvailable()) {
-    return { className: "bg-[var(--color-success)]", label: t("desktop.workspaceReady") };
-  }
-  return {
-    className: "animate-pulse bg-[var(--color-warning)]",
-    label: t("desktop.workspaceWaking"),
-  };
-}
+const codingTriggerDot = (controls: PersonalCodingController) =>
+  controls.isWorking()
+    ? { className: "animate-pulse bg-river-deep", label: t("desktop.workspaceWorking") }
+    : controls.isAvailable()
+      ? { className: "bg-[var(--color-success)]", label: t("desktop.workspaceReady") }
+      : {
+          className: "animate-pulse bg-[var(--color-warning)]",
+          label: t("desktop.workspaceWaking"),
+        };
 
 function PinnedLiveStatusBar(props: {
   desktop: DesktopContext;
   showPersonalCoding: boolean;
-  codingControls: PersonalCodingHeaderControls | undefined;
+  codingControls: PersonalCodingController | undefined;
 }) {
   const { signals, permissions } = props.desktop.core;
   const { agentState, presentation } = props.desktop;
@@ -69,165 +63,175 @@ function PinnedLiveStatusBar(props: {
       ? presentation.threadChange()
       : undefined;
 
-  const ticketRunning = createMemo(() => {
+  const statusMeta = createMemo(() => {
+    if (props.showPersonalCoding && props.codingControls) {
+      if (props.codingControls.isWorking()) {
+        return {
+          failed: false,
+          running: true,
+          ticketRunning: false,
+          text: t("desktop.sessionStateWorking"),
+          detail: props.codingControls.activeToolLabel(),
+        };
+      }
+      if (props.codingControls.sessionFailed()) {
+        return {
+          failed: true,
+          running: false,
+          ticketRunning: false,
+          text: t("common.chatActivityFailed"),
+          detail: props.codingControls.lastError(),
+        };
+      }
+      return undefined;
+    }
     const change = ticketChange();
-    return Boolean(change && isRunningProjectChange(change, change.projectId));
-  });
-
-  const ticketHardFailed = createMemo(() => {
-    const change = ticketChange();
-    if (!change || ticketRunning()) return false;
-    return (
+    if (!change) return undefined;
+    if (isRunningProjectChange(change, change.projectId)) {
+      return {
+        failed: false,
+        running: true,
+        ticketRunning: true,
+        text: t(
+          change.state === "verifying"
+            ? "desktop.verifyingBranch"
+            : change.state === "delivering"
+              ? "desktop.deliveringChanges"
+              : "desktop.codingAgentWorking",
+        ),
+        detail: latestAgentToolActivity(agentState.agent().messages),
+      };
+    }
+    if (
       change.state === "failed" ||
       (presentation.agentViewLoaded() && agentState.agent().state === "failed")
-    );
+    ) {
+      return {
+        failed: true,
+        running: false,
+        ticketRunning: false,
+        text: t("common.chatActivityFailed"),
+        detail: agentState.agent().lastError || change.failure,
+      };
+    }
+    return undefined;
   });
 
-  const latestToolActivity = createMemo(() =>
-    ticketRunning() ? latestAgentToolActivity(agentState.agent().messages) : undefined,
-  );
-
-  const todos = () => (ticketRunning() ? (agentState.agent().todos ?? []) : []);
+  const todos = () => (statusMeta()?.ticketRunning ? (agentState.agent().todos ?? []) : []);
   const doneTodos = () => todos().filter((item) => item.status === "completed").length;
 
-  const codingRunning = () =>
-    Boolean(props.showPersonalCoding && props.codingControls?.isWorking());
-  const codingFailed = () =>
-    Boolean(props.showPersonalCoding && !codingRunning() && props.codingControls?.sessionFailed());
-
-  const visible = () => ticketRunning() || ticketHardFailed() || codingRunning() || codingFailed();
-
-  const statusText = () => {
-    if (codingRunning()) return t("desktop.sessionStateWorking");
-    if (codingFailed()) return t("common.chatActivityFailed");
-    const change = ticketChange();
-    if (change?.state === "verifying") return t("desktop.verifyingBranch");
-    if (change?.state === "delivering") return t("desktop.deliveringChanges");
-    if (ticketHardFailed()) return t("common.chatActivityFailed");
-    return t("desktop.codingAgentWorking");
-  };
-
-  const detailText = () => {
-    if (codingRunning()) return props.codingControls?.activeToolLabel();
-    if (codingFailed()) return props.codingControls?.lastError();
-    if (ticketHardFailed()) return agentState.agent().lastError || ticketChange()?.failure;
-    return latestToolActivity();
-  };
-
   return (
-    <Show when={visible()}>
-      <div
-        class={`pinned-live-status-bar flex flex-none flex-col border-b border-line-subtle px-3 py-1.5 text-xs ${
-          ticketHardFailed() || codingFailed()
-            ? "bg-danger-surface/75 text-danger"
-            : "bg-[color-mix(in_srgb,var(--material-chrome)_44%,transparent)] text-ink"
-        }`}
-        role="status"
-      >
-        <div class="flex min-w-0 items-center justify-between gap-2">
-          <div class="flex min-w-0 flex-1 items-center gap-1.5">
-            <span
-              class={`size-1.5 flex-none rounded-full ${
-                ticketHardFailed() || codingFailed()
-                  ? "bg-danger"
-                  : "bg-river-deep animate-pulse shadow-[0_0_0_2px_var(--color-river-soft)]"
-              }`}
-              aria-hidden="true"
-            />
-            <span
-              class={`flex-none font-medium ${
-                ticketRunning() || codingRunning() ? "text-shimmer" : ""
-              }`}
-            >
-              {statusText()}
-            </span>
-            <Show when={todos().length > 0}>
-              <span class="flex-none font-mono text-[11px] text-ink-muted">
-                · {t("desktop.pinnedPlanProgress", { done: doneTodos(), total: todos().length })}
+    <Show when={statusMeta()}>
+      {(meta) => (
+        <div
+          class={`pinned-live-status-bar flex flex-none flex-col border-b border-line-subtle px-3 py-1.5 text-xs ${
+            meta().failed
+              ? "bg-danger-surface/75 text-danger"
+              : "bg-[color-mix(in_srgb,var(--material-chrome)_44%,transparent)] text-ink"
+          }`}
+          role="status"
+        >
+          <div class="flex min-w-0 items-center justify-between gap-2">
+            <div class="flex min-w-0 flex-1 items-center gap-1.5">
+              <span
+                class={`size-1.5 flex-none rounded-full ${
+                  meta().failed
+                    ? "bg-danger"
+                    : "bg-river-deep animate-pulse shadow-[0_0_0_2px_var(--color-river-soft)]"
+                }`}
+                aria-hidden="true"
+              />
+              <span class={`flex-none font-medium ${meta().running ? "text-shimmer" : ""}`}>
+                {meta().text}
               </span>
-            </Show>
-            <Show when={detailText()}>
-              {(detail) => (
-                <span
-                  class="min-w-0 truncate font-mono text-[11px] text-ink-faint"
-                  title={detail()}
-                >
-                  · {detail()}
+              <Show when={todos().length > 0}>
+                <span class="flex-none font-mono text-[11px] text-ink-muted">
+                  · {t("desktop.pinnedPlanProgress", { done: doneTodos(), total: todos().length })}
                 </span>
-              )}
-            </Show>
-          </div>
-          <div class="flex flex-none items-center gap-1.5">
-            <Show when={todos().length > 0}>
-              <button
-                type="button"
-                class="inline-flex h-5 cursor-pointer items-center gap-0.5 rounded-pill border border-line-subtle bg-card/70 px-2 text-[11px] font-medium text-ink-muted transition-colors hover:border-line-accent hover:text-ink"
-                aria-expanded={planOpen() ? "true" : "false"}
-                onClick={() => setPlanOpen((open) => !open)}
-              >
-                <span>{t("desktop.pinnedPlanToggle")}</span>
-                <span
-                  class={`text-[9px] transition-transform ${planOpen() ? "rotate-180" : ""}`}
-                  aria-hidden="true"
-                >
-                  ▾
-                </span>
-              </button>
-            </Show>
-            <Show when={ticketRunning() && permissions.canDevelopProject()}>
-              <button
-                type="button"
-                class="inline-flex h-5 cursor-pointer items-center gap-0.5 rounded-pill border border-line-subtle bg-card/70 px-2 text-[11px] font-medium text-river-deep transition-colors hover:border-line-accent hover:bg-accent/60"
-                onClick={() => void spaceActions.openTicketIDE(true, ticketChange()?.id)}
-              >
-                <span>{t("desktop.ide")}</span>
-                <span aria-hidden="true">↗</span>
-              </button>
-            </Show>
-          </div>
-        </div>
-
-        <Show when={planOpen() && todos().length > 0}>
-          <ul class="m-0 mt-1.5 grid max-h-36 list-none gap-1 overflow-y-auto border-t border-line-subtle/75 pt-1.5 p-0">
-            <For each={todos()} keyed={(item) => item.id}>
-              {(item) => (
-                <li class="flex min-w-0 items-start gap-1.5 text-[11.5px] leading-[1.35]">
+              </Show>
+              <Show when={meta().detail}>
+                {(detail) => (
                   <span
-                    class={`mt-0.5 inline-flex size-3 flex-none items-center justify-center [&_svg]:size-3 ${
-                      item().status === "completed"
-                        ? "text-success"
-                        : item().status === "in_progress"
-                          ? "text-river-deep"
-                          : "text-ink-faint"
-                    }`}
+                    class="min-w-0 truncate font-mono text-[11px] text-ink-faint"
+                    title={detail()}
+                  >
+                    · {detail()}
+                  </span>
+                )}
+              </Show>
+            </div>
+            <div class="flex flex-none items-center gap-1.5">
+              <Show when={todos().length > 0}>
+                <button
+                  type="button"
+                  class="inline-flex h-5 cursor-pointer items-center gap-0.5 rounded-pill border border-line-subtle bg-card/70 px-2 text-[11px] font-medium text-ink-muted transition-colors hover:border-line-accent hover:text-ink"
+                  aria-expanded={planOpen() ? "true" : "false"}
+                  onClick={() => setPlanOpen((open) => !open)}
+                >
+                  <span>{t("desktop.pinnedPlanToggle")}</span>
+                  <span
+                    class={`text-[9px] transition-transform ${planOpen() ? "rotate-180" : ""}`}
                     aria-hidden="true"
                   >
-                    <Switch fallback={<span class="size-1.5 rounded-full bg-current" />}>
-                      <Match when={item().status === "completed"}>
-                        <Icon name="check" />
-                      </Match>
-                      <Match when={item().status === "in_progress"}>
-                        <span class="size-1.5 rounded-full bg-river-deep animate-pulse" />
-                      </Match>
-                    </Switch>
+                    ▾
                   </span>
-                  <span
-                    class={`min-w-0 flex-1 [overflow-wrap:anywhere] ${
-                      item().status === "completed" || item().status === "cancelled"
-                        ? "text-ink-faint line-through"
-                        : item().status === "in_progress"
-                          ? "font-medium text-ink"
-                          : "text-ink-muted"
-                    }`}
-                  >
-                    {item().content}
-                  </span>
-                </li>
-              )}
-            </For>
-          </ul>
-        </Show>
-      </div>
+                </button>
+              </Show>
+              <Show when={meta().ticketRunning && permissions.canDevelopProject()}>
+                <button
+                  type="button"
+                  class="inline-flex h-5 cursor-pointer items-center gap-0.5 rounded-pill border border-line-subtle bg-card/70 px-2 text-[11px] font-medium text-river-deep transition-colors hover:border-line-accent hover:bg-accent/60"
+                  onClick={() => void spaceActions.openTicketIDE(true, ticketChange()?.id)}
+                >
+                  <span>{t("desktop.ide")}</span>
+                  <span aria-hidden="true">↗</span>
+                </button>
+              </Show>
+            </div>
+          </div>
+
+          <Show when={planOpen() && todos().length > 0}>
+            <ul class="m-0 mt-1.5 grid max-h-36 list-none gap-1 overflow-y-auto border-t border-line-subtle/75 pt-1.5 p-0">
+              <For each={todos()} keyed={(item) => item.id}>
+                {(item) => (
+                  <li class="flex min-w-0 items-start gap-1.5 text-[11.5px] leading-[1.35]">
+                    <span
+                      class={`mt-0.5 inline-flex size-3 flex-none items-center justify-center [&_svg]:size-3 ${
+                        item().status === "completed"
+                          ? "text-success"
+                          : item().status === "in_progress"
+                            ? "text-river-deep"
+                            : "text-ink-faint"
+                      }`}
+                      aria-hidden="true"
+                    >
+                      <Switch fallback={<span class="size-1.5 rounded-full bg-current" />}>
+                        <Match when={item().status === "completed"}>
+                          <Icon name="check" />
+                        </Match>
+                        <Match when={item().status === "in_progress"}>
+                          <span class="size-1.5 rounded-full bg-river-deep animate-pulse" />
+                        </Match>
+                      </Switch>
+                    </span>
+                    <span
+                      class={`min-w-0 flex-1 [overflow-wrap:anywhere] ${
+                        item().status === "completed" || item().status === "cancelled"
+                          ? "text-ink-faint line-through"
+                          : item().status === "in_progress"
+                            ? "font-medium text-ink"
+                            : "text-ink-muted"
+                      }`}
+                    >
+                      {item().content}
+                    </span>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
+        </div>
+      )}
     </Show>
   );
 }
@@ -240,7 +244,7 @@ function ChatPanelHeader(props: {
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   ticketImplementationSelected: boolean;
-  codingControls: PersonalCodingHeaderControls | undefined;
+  codingControls: PersonalCodingController | undefined;
   codingSessions: CodingSwitcherSessions;
   split?: boolean | undefined;
   onExpand?: (() => void) | undefined;
@@ -255,161 +259,148 @@ function ChatPanelHeader(props: {
 
   const target = () => signals.chatTarget();
   const threadTicketID = () => {
-    const current = target();
-    return current.kind === "ticket" ? current.ticketID : undefined;
+    const cur = target();
+    return cur.kind === "ticket" ? cur.ticketID : undefined;
   };
   const threadTicket = () => {
     const id = threadTicketID();
     if (!id) return undefined;
-    if (signals.detail()?.ticket.id === id) return signals.detail()?.ticket;
-    return board.ticketList().find((candidate) => candidate.id === id);
+    return signals.detail()?.ticket.id === id
+      ? signals.detail()?.ticket
+      : board.ticketList().find((c) => c.id === id);
   };
   const threadTicketRef = () => {
     const id = threadTicketID();
     return id ? ticketReference(id) : undefined;
   };
-  const isThreadTicketVisibleOnStage = () => {
-    const id = threadTicketID();
-    if (!id) return false;
-    if (windowState.chatExpanded()) return false;
-    if (windowState.narrowViewport()) return false;
-    return (
-      windowState.hasPane("document") &&
-      windowState.workspaceView() === "ticket" &&
-      signals.selectedTicketID() === id
-    );
-  };
   const activeCodingSpace = () => {
-    const current = target();
-    return current.kind === "coding" ? current.space : undefined;
+    const cur = target();
+    return cur.kind === "coding" ? cur.space : undefined;
   };
+  const isThreadTicketVisibleOnStage = () =>
+    Boolean(
+      threadTicketID() &&
+        !windowState.chatExpanded() &&
+        !windowState.narrowViewport() &&
+        windowState.hasPane("document") &&
+        windowState.workspaceView() === "ticket" &&
+        signals.selectedTicketID() === threadTicketID(),
+    );
   const isCompanionVisible = () => {
     if (!props.split || windowState.chatExpanded() || windowState.narrowViewport()) return false;
-    const current = target();
-    if (current.kind === "ticket") return isThreadTicketVisibleOnStage();
-    if (current.kind === "coding") {
-      if (current.space === "ide") return windowState.hasPane("ide");
-      return windowState.hasPane("document") && windowState.workspaceView() === current.space;
-    }
-    return false;
+    const cur = target();
+    if (cur.kind === "ticket") return isThreadTicketVisibleOnStage();
+    return (
+      cur.kind === "coding" &&
+      (cur.space === "ide"
+        ? windowState.hasPane("ide")
+        : windowState.hasPane("document") && windowState.workspaceView() === cur.space)
+    );
   };
 
   const reviewInboxForCurrentTicket = () => {
     const id = threadTicketID();
-    if (!id) return undefined;
-    return derived.needsYouItems().find((item) => item.ticketId === id && item.target === "review");
+    return id
+      ? derived.needsYouItems().find((i) => i.ticketId === id && i.target === "review")
+      : undefined;
   };
-
   const otherAttentionCount = () => {
-    const currentTicket = threadTicketID();
-    return derived
-      .allNeedsYouItems()
-      .filter((item) => !(currentTicket && item.ticketId === currentTicket)).length;
+    const id = threadTicketID();
+    return derived.allNeedsYouItems().filter((i) => !(id && i.ticketId === id)).length;
   };
-
-  const showBackButton = () =>
-    target().kind !== "orchestrator" || Boolean(signals.crossProjectReturn());
 
   const backTargetLabel = () => {
-    const crossReturn = signals.crossProjectReturn();
-    if (signals.chatHistory().length === 0 && crossReturn) {
-      if (crossReturn.target.kind === "ticket") {
-        return t("desktop.backToProjectTarget", {
-          project: crossReturn.projectName,
-          target: ticketReference(crossReturn.target.ticketID),
-        });
-      }
-      if (crossReturn.target.kind === "coding") {
-        return t("desktop.backToProjectTarget", {
-          project: crossReturn.projectName,
-          target: spaceLabelFor(crossReturn.target.space),
-        });
-      }
-      return t("desktop.backToProject", { project: crossReturn.projectName });
+    const cross = signals.crossProjectReturn();
+    if (signals.chatHistory().length === 0 && cross) {
+      return cross.target.kind === "orchestrator"
+        ? t("desktop.backToProject", { project: cross.projectName })
+        : t("desktop.backToProjectTarget", {
+            project: cross.projectName,
+            target:
+              cross.target.kind === "ticket"
+                ? ticketReference(cross.target.ticketID)
+                : spaceLabelFor(cross.target.space),
+          });
     }
     const back = spaceActions.chatBackTarget();
     if (!back || back.kind === "orchestrator") return t("desktop.backToOrchestrator");
-    if (back.kind === "ticket") {
-      return t("desktop.backToTarget", { target: ticketReference(back.ticketID) });
-    }
-    return t("desktop.backToTarget", { target: spaceLabelFor(back.space) });
+    return t("desktop.backToTarget", {
+      target: back.kind === "ticket" ? ticketReference(back.ticketID) : spaceLabelFor(back.space),
+    });
   };
 
   const returnToStageLabel = () => {
     if (!windowState.chatExpanded() || !props.onReturnToStage) return undefined;
-    const space = windowState.desktopSpace();
     const tab = windowState.activeWorkspaceTab();
     const activeTicketID = tab?.ticketID ?? signals.selectedTicketID();
-    const stage = desktopSpaceLabel(space, {
+    const stage = desktopSpaceLabel(windowState.desktopSpace(), {
       ticketRef: activeTicketID ? ticketReference(activeTicketID) : undefined,
       draftTitle: tab?.view === "ticket-draft" ? tab.label : undefined,
     });
     return t("desktop.backToStage", { stage });
   };
 
-  const activeCodingBranch = () => {
-    const current = target();
-    const controls = props.codingControls;
-    if (current.kind !== "coding" || !controls || controls.space() !== current.space) {
-      return undefined;
-    }
-    return controls.branch() || undefined;
-  };
-
   const activeCodingSessionTitle = () => {
-    const current = target();
-    if (current.kind !== "coding") return undefined;
+    const cur = target();
+    if (cur.kind !== "coding") return undefined;
     const controls = props.codingControls;
-    if (controls && controls.space() === current.space) {
+    if (controls && controls.space() === cur.space) {
       const liveTitle = controls.sessionTitle()?.trim();
       if (liveTitle) return liveTitle;
       const activeId = controls.activeSessionId();
-      if (activeId) {
-        const match = controls.sessions().find((s) => s.id === activeId);
-        if (match?.title.trim()) return match.title.trim();
-      }
+      const match = activeId
+        ? controls
+            .sessions()
+            .find((s) => s.id === activeId)
+            ?.title.trim()
+        : "";
+      if (match) return match;
     }
-    const preloaded = props.codingSessions.sessionsFor(current.space);
-    return preloaded[0]?.title.trim() || undefined;
+    return props.codingSessions.sessionsFor(cur.space)[0]?.title.trim() || undefined;
   };
 
-  const triggerStatusDot = (): { className: string; label: string } | undefined => {
-    const current = target();
-    if (current.kind === "coding" && props.codingControls) {
+  const triggerStatusDot = () => {
+    const cur = target();
+    if (cur.kind === "coding" && props.codingControls)
       return codingTriggerDot(props.codingControls);
-    }
-    if (current.kind === "ticket" && props.ticketImplementationSelected) {
+    if (cur.kind === "ticket" && props.ticketImplementationSelected) {
       const busy = presentation.agentTurnBusy();
       return {
         className: busy ? "bg-warning animate-pulse" : "bg-success",
-        label: busy ? t("desktop.codingAgentWorking") : t("desktop.codingAgent"),
+        label: t(busy ? "desktop.codingAgentWorking" : "desktop.codingAgent"),
       };
     }
     return undefined;
   };
 
-  const headerIdentity = () =>
-    resolveChatHeaderIdentity({
-      target: target(),
+  const headerIdentity = () => {
+    const cur = target();
+    const controls = props.codingControls;
+    return resolveChatHeaderIdentity({
+      target: cur,
       companionVisible: isCompanionVisible(),
       sessionTitle: activeCodingSessionTitle(),
-      branch: activeCodingBranch(),
+      branch:
+        cur.kind === "coding" && controls && controls.space() === cur.space
+          ? controls.branch() || undefined
+          : undefined,
       ticketRef: threadTicketRef(),
       ticketTitle: threadTicket()?.title,
       ticketImplementationSelected: props.ticketImplementationSelected,
     });
+  };
 
   const headerTitleContent = () => {
-    const identity = headerIdentity();
+    const id = headerIdentity();
     return (
       <>
         <span
           class="chat-header-sparkle inline-grid size-4 flex-none place-items-center text-river-deep [&_svg]:size-[15px]"
           aria-hidden="true"
         >
-          <Icon name={identity.icon} />
+          <Icon name={id.icon} />
         </span>
-        <Show when={identity.ref}>
+        <Show when={id.ref}>
           {(ref) => (
             <span class="chat-header-back-ref flex-none font-mono text-xs text-river-deep">
               {ref()}
@@ -417,17 +408,15 @@ function ChatPanelHeader(props: {
           )}
         </Show>
         <span class="chat-header-title inline-flex min-w-0 max-w-[260px] items-center gap-1 overflow-hidden">
-          <span class="min-w-0 truncate">{identity.title}</span>
-          <Show when={identity.subtitle}>
+          <span class="min-w-0 truncate">{id.title}</span>
+          <Show when={id.subtitle}>
             {(subtitle) => (
               <>
                 <span class="flex-none font-normal text-ink-faint" aria-hidden="true">
                   ·
                 </span>
                 <span
-                  class={`min-w-0 max-w-[120px] shrink truncate font-normal text-ink-muted ${
-                    identity.subtitleMono ? "font-mono text-[11px]" : "text-xs"
-                  }`}
+                  class={`min-w-0 max-w-[120px] shrink truncate font-normal text-ink-muted ${id.subtitleMono ? "font-mono text-[11px]" : "text-xs"}`}
                 >
                   {subtitle()}
                 </span>
@@ -450,6 +439,7 @@ function ChatPanelHeader(props: {
 
   const canCreateCodingSession = () =>
     Boolean(activeCodingSpace() && props.codingSessions.canCreateSession());
+  const sidebarExpanded = () => props.showExpandedSidebar && props.sidebarOpen;
 
   return (
     <WindowChromeBar
@@ -471,8 +461,12 @@ function ChatPanelHeader(props: {
               <Icon name="agent-panel" />
             </Button>
           </Show>
-
-          <Show when={showBackButton() && !(props.showExpandedSidebar && props.sidebarOpen)}>
+          <Show
+            when={
+              (target().kind !== "orchestrator" || Boolean(signals.crossProjectReturn())) &&
+              !sidebarExpanded()
+            }
+          >
             <Button
               variant="icon"
               size="sm"
@@ -488,13 +482,9 @@ function ChatPanelHeader(props: {
               <Icon name="arrow-left" />
             </Button>
           </Show>
-
           <Show
             when={
-              props.showExpandedSidebar &&
-              props.sidebarOpen &&
-              signals.chatHistory().length === 0 &&
-              signals.crossProjectReturn()
+              sidebarExpanded() && signals.chatHistory().length === 0
                 ? signals.crossProjectReturn()
                 : undefined
             }
@@ -514,9 +504,8 @@ function ChatPanelHeader(props: {
               </Button>
             )}
           </Show>
-
           <Show
-            when={!(props.showExpandedSidebar && props.sidebarOpen)}
+            when={!sidebarExpanded()}
             fallback={
               <div class="inline-flex min-w-0 items-center gap-1.5 px-1 font-sans text-sm font-semibold text-ink">
                 {headerTitleContent()}
@@ -548,7 +537,6 @@ function ChatPanelHeader(props: {
               }
             />
           </Show>
-
           <Show when={reviewInboxForCurrentTicket()}>
             {(reviewItem) => (
               <Button
@@ -561,7 +549,6 @@ function ChatPanelHeader(props: {
               </Button>
             )}
           </Show>
-
           <Show
             when={
               threadTicketID() && !isThreadTicketVisibleOnStage() ? threadTicketID() : undefined
@@ -649,11 +636,6 @@ function ChatPanelHeader(props: {
   );
 }
 
-/**
- * Unified Adaptive Kabiro-Telegram Chat Panel:
- * - Split view: single-line Header Switcher + Pinned Live Bar (only when active) + Stream + Unified 2-line Composer
- * - Expanded full-width view (>=760px): 2-column Telegram Desktop layout (collapsible Thread Sidebar + active Thread)
- */
 export function AssistantPanel(props: {
   split?: boolean | undefined;
   onExpand?: (() => void) | undefined;
@@ -673,27 +655,16 @@ export function AssistantPanel(props: {
     conversationSelection.key();
     return presentation.pendingInterview() ? prev : undefined;
   });
-  const [codingControls, setCodingControls] = createSignal<
-    PersonalCodingHeaderControls | undefined
-  >(undefined);
-  const sessionActionScope = createMemo<{ key: string; epoch: number }>((prev) => {
-    const projectID = signals.selectedProjectID() ?? "";
-    const workspaceID = derived.personalWorkspaceID() ?? "";
-    const key = `${projectID}:${workspaceID}`;
-    if (!prev) return { key, epoch: 0 };
-    if (prev.key === key || (prev.key === `${projectID}:` && workspaceID))
-      return { key, epoch: prev.epoch };
-    return { key, epoch: prev.epoch + 1 };
-  });
-  const sessionActionEpoch = createMemo(() => sessionActionScope().epoch);
-  const [pendingSessionAction, setPendingSessionAction] = createSignal<
-    PendingCodingSessionAction | undefined
-  >(() => {
-    sessionActionEpoch();
-    return undefined;
-  });
+  const threadTicketID = () => signals.assistantTicketID();
+  const codingSpace = () => {
+    const cur = signals.chatTarget();
+    return cur.kind === "coding" ? cur.space : undefined;
+  };
+  const showPersonalCoding = () => Boolean(codingSpace() && permissions.canDevelopProject());
+  const coding = createPersonalCodingController(desktop, () =>
+    showPersonalCoding() ? codingSpace() : undefined,
+  );
 
-  // Preload all Personal Coding sessions across all spaces from Postgres (0ms, never wakes compute).
   const allCodingSessionsQuery = createLiveQuery<
     PersonalCodingSessionSummary[],
     { projectID: string; workspaceID: string }
@@ -712,99 +683,64 @@ export function AssistantPanel(props: {
       resourceId: workspaceID,
     }),
     fetch: ({ workspaceID }, signal) =>
-      listPersonalCodingSessions({
-        data: [workspaceID],
-        ...(signal ? { signal } : {}),
-      }),
+      listPersonalCodingSessions({ data: [workspaceID], ...(signal ? { signal } : {}) }),
     fallbackError: "",
   });
 
   const preloadedBySpace = createMemo(() => {
     const grouped: Partial<Record<PersonalCodingSpace, PersonalCodingSessionSummary[]>> = {};
-    for (const session of allCodingSessionsQuery.data() ?? []) {
-      const list = grouped[session.space] ?? [];
-      list.push(session);
-      grouped[session.space] = list;
+    for (const s of allCodingSessionsQuery.data() ?? []) {
+      const list = grouped[s.space] ?? [];
+      list.push(s);
+      grouped[s.space] = list;
     }
     return grouped;
   });
 
   const allRunningCodingSessions = createMemo<PersonalCodingSessionSummary[]>(() => {
     const merged = new Map<string, PersonalCodingSessionSummary>();
-    for (const session of allCodingSessionsQuery.data() ?? []) merged.set(session.id, session);
-    const live = codingControls();
-    if (live) {
-      for (const session of live.sessions()) merged.set(session.id, session);
-    }
-    return [...merged.values()].filter((session) => session.state === "working");
+    for (const s of allCodingSessionsQuery.data() ?? []) merged.set(s.id, s);
+    if (showPersonalCoding()) for (const s of coding.sessions()) merged.set(s.id, s);
+    return [...merged.values()].filter((s) => s.state === "working");
   });
 
   const showExpandedSidebar = () => !props.split && !windowState.narrowViewport();
+  const activateCodingSpace = (space: PersonalCodingSpace) => {
+    if (codingSpace() !== space) {
+      void spaceActions.selectChatTarget(
+        { kind: "coding", space },
+        { openDock: !showExpandedSidebar() },
+      );
+    }
+  };
 
   const codingSessions: CodingSwitcherSessions = {
-    sessionsFor: (space) => {
-      const live = codingControls();
-      if (live && live.space() === space) return live.sessions();
-      return preloadedBySpace()[space] ?? [];
-    },
-    activeSpace: () => codingControls()?.space(),
-    activeSessionId: () => codingControls()?.activeSessionId(),
-    canCreateSession: () =>
-      Boolean(codingControls()?.workspaceReady() || derived.personalWorkspaceID()),
+    sessionsFor: (space) =>
+      showPersonalCoding() && coding.space() === space
+        ? coding.sessions()
+        : (preloadedBySpace()[space] ?? []),
+    activeSpace: () => (showPersonalCoding() ? coding.space() : undefined),
+    activeSessionId: () => (showPersonalCoding() ? coding.activeSessionId() : undefined),
+    canCreateSession: () => Boolean(coding.workspaceReady() || derived.personalWorkspaceID()),
     onSelectSession: (space, sessionId) => {
-      const live = codingControls();
-      if (live && live.space() === space) {
-        live.onSelectSession(sessionId);
-        return;
-      }
-      setPendingSessionAction({ space, kind: "select", sessionId });
-      void spaceActions.selectChatTarget(
-        { kind: "coding", space },
-        { openDock: !showExpandedSidebar() },
-      );
+      coding.selectSession(space, sessionId);
+      activateCodingSpace(space);
     },
     onNewSession: (space) => {
-      const live = codingControls();
-      if (live && live.space() === space) {
-        live.onNewSession();
-        return;
-      }
-      setPendingSessionAction({ space, kind: "new" });
-      void spaceActions.selectChatTarget(
-        { kind: "coding", space },
-        { openDock: !showExpandedSidebar() },
-      );
+      activateCodingSpace(space);
+      void coding.newSession(space);
     },
   };
-
-  const target = () => signals.chatTarget();
-  const threadTicketID = () => signals.assistantTicketID();
-  const threadTicketRef = () => {
-    const id = threadTicketID();
-    return id ? ticketReference(id) : undefined;
-  };
-  const ticketImplementationSelected = () =>
-    Boolean(threadTicketID() && threadTicketID() === presentation.threadChange()?.ticketId);
-
-  const codingSpace = () => {
-    const current = target();
-    return current.kind === "coding" ? current.space : undefined;
-  };
-  const showPersonalCoding = () => Boolean(codingSpace() && permissions.canDevelopProject());
-
-  function handleRequestCustomReply(next: InterviewReplyTarget) {
-    setReplyTarget(next);
-    composerRequests.requestComposer({ focus: true });
-  }
 
   return (
     <section
       class={`agent-panel chat-surface ${threadTicketID() ? "chat-surface-ticket" : "chat-surface-full"} @container relative z-auto inset-auto flex size-full min-w-0 min-h-0 m-0 flex-col p-0 border-0 rounded-none text-ink bg-transparent shadow-none [backdrop-filter:none] transform-none animate-none selection:text-ink selection:bg-accent-strong`}
-      aria-label={
-        threadTicketID()
-          ? t("desktop.ticketThreadAria", { ref: threadTicketRef() ?? "" })
-          : t("desktop.orchestratorChatAria")
-      }
+      aria-label={(() => {
+        const id = threadTicketID();
+        return id
+          ? t("desktop.ticketThreadAria", { ref: ticketReference(id) })
+          : t("desktop.orchestratorChatAria");
+      })()}
     >
       <ChatPanelHeader
         desktop={desktop}
@@ -813,17 +749,16 @@ export function AssistantPanel(props: {
         showExpandedSidebar={showExpandedSidebar()}
         sidebarOpen={sidebarOpen()}
         onToggleSidebar={() => setSidebarOpen((open) => !open)}
-        ticketImplementationSelected={ticketImplementationSelected()}
-        codingControls={showPersonalCoding() ? codingControls() : undefined}
+        ticketImplementationSelected={Boolean(
+          threadTicketID() && threadTicketID() === presentation.threadChange()?.ticketId,
+        )}
+        codingControls={showPersonalCoding() ? coding : undefined}
         codingSessions={codingSessions}
         split={props.split}
         onExpand={props.onExpand}
         onReturnToStage={props.onReturnToStage}
         onHeaderContextMenu={props.onHeaderContextMenu}
-        onClose={() => {
-          if (props.onCloseWindow) props.onCloseWindow();
-          else derived.collapseChat();
-        }}
+        onClose={() => (props.onCloseWindow ? props.onCloseWindow() : derived.collapseChat())}
       />
 
       <div class="flex min-h-0 min-w-0 flex-1 overflow-hidden">
@@ -835,7 +770,7 @@ export function AssistantPanel(props: {
           <PinnedLiveStatusBar
             desktop={desktop}
             showPersonalCoding={showPersonalCoding()}
-            codingControls={showPersonalCoding() ? codingControls() : undefined}
+            codingControls={showPersonalCoding() ? coding : undefined}
           />
           <SpendingCapBanner
             projectID={signals.selectedProjectID()}
@@ -844,47 +779,39 @@ export function AssistantPanel(props: {
             }
           />
 
-          <Show
-            when={showPersonalCoding() ? codingSpace() : undefined}
-            fallback={
-              <div
-                class={`chat-reading-frame flex flex-1 flex-col min-w-0 min-h-0 ${
-                  !props.split ? "w-full max-w-[52rem] mx-auto px-3 py-0 @max-[520px]:p-0" : "p-0"
-                }`}
-              >
-                <AssistantThread onRequestCustomReply={handleRequestCustomReply} />
-
-                <AssistantComposer
-                  runningCodingSessions={allRunningCodingSessions()}
-                  onOpenCodingSession={(space, sessionId) =>
-                    codingSessions.onSelectSession(space, sessionId)
-                  }
-                  replyTarget={replyTarget()}
-                  onClearReplyTarget={() => setReplyTarget(undefined)}
-                />
-              </div>
-            }
+          <div
+            class={`chat-reading-frame flex flex-1 flex-col min-w-0 min-h-0 ${
+              !props.split ? "w-full max-w-[52rem] mx-auto px-3 py-0 @max-[520px]:p-0" : "p-0"
+            }`}
           >
-            {(space) => (
-              <div
-                class={`chat-reading-frame flex flex-1 flex-col min-w-0 min-h-0 ${
-                  !props.split ? "w-full max-w-[52rem] mx-auto px-3 py-0 @max-[520px]:p-0" : "p-0"
-                }`}
-              >
-                <PersonalCodingPanel
-                  space={space()}
-                  showExpandedSidebar={showExpandedSidebar()}
-                  pendingSessionAction={pendingSessionAction()}
-                  onConsumeSessionAction={() => setPendingSessionAction(undefined)}
-                  onHeaderControls={setCodingControls}
-                  runningCodingSessions={allRunningCodingSessions()}
-                  onOpenCodingSession={(targetSpace, sessionId) =>
-                    codingSessions.onSelectSession(targetSpace, sessionId)
-                  }
-                />
-              </div>
-            )}
-          </Show>
+            <Show
+              when={showPersonalCoding()}
+              fallback={
+                <>
+                  <AssistantThread
+                    onRequestCustomReply={(next) => {
+                      setReplyTarget(next);
+                      composerRequests.requestComposer({ focus: true });
+                    }}
+                  />
+                  <AssistantComposer
+                    runningCodingSessions={allRunningCodingSessions()}
+                    onOpenCodingSession={codingSessions.onSelectSession}
+                    replyTarget={replyTarget()}
+                    onClearReplyTarget={() => setReplyTarget(undefined)}
+                  />
+                </>
+              }
+            >
+              <PersonalCodingPanel
+                desktop={desktop}
+                controller={coding}
+                showExpandedSidebar={showExpandedSidebar()}
+                runningCodingSessions={allRunningCodingSessions()}
+                onOpenCodingSession={codingSessions.onSelectSession}
+              />
+            </Show>
+          </div>
         </div>
       </div>
     </section>

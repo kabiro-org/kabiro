@@ -2,7 +2,6 @@ package workspacefiles
 
 import (
 	"errors"
-	"io"
 	"os"
 	"path"
 
@@ -15,15 +14,6 @@ func parentPath(name string) string {
 		return ""
 	}
 	return parent
-}
-
-func syncDirectory(directory *os.File) error {
-	writable, err := reopen(directory, unix.O_RDONLY|unix.O_DIRECTORY)
-	if err != nil {
-		return err
-	}
-	defer writable.Close()
-	return writable.Sync()
 }
 
 func (source *Source) withWriteLock(fn func() error) error {
@@ -44,8 +34,8 @@ func (source *Source) Mkdir(name string) error {
 			return err
 		}
 		defer directory.Close()
-		if err := unix.Mkdirat(int(directory.Fd()), path.Base(name), 0755); err != nil {
-			if !errors.Is(err, unix.EEXIST) {
+		if err := source.root.Mkdir(name, 0755); err != nil {
+			if !errors.Is(err, os.ErrExist) {
 				return err
 			}
 			existing, stat, err := source.descriptor(name)
@@ -57,7 +47,7 @@ func (source *Source) Mkdir(name string) error {
 				return ErrConflict
 			}
 		}
-		return syncDirectory(directory)
+		return directory.Sync()
 	})
 }
 
@@ -94,20 +84,24 @@ func (source *Source) Rename(name, destination string, overwrite bool) error {
 		} else if !errors.Is(err, unix.ENOENT) {
 			return err
 		}
-		flags := uint(unix.RENAME_NOREPLACE)
 		if overwrite {
-			flags = 0
+			err = source.root.Rename(name, destination)
+		} else {
+			err = unix.Renameat2(int(from.Fd()), path.Base(name), int(to.Fd()), path.Base(destination), unix.RENAME_NOREPLACE)
 		}
-		if err := unix.Renameat2(int(from.Fd()), path.Base(name), int(to.Fd()), path.Base(destination), flags); err != nil {
+		if err != nil {
 			if errors.Is(err, unix.EEXIST) || errors.Is(err, unix.ENOTEMPTY) {
 				return ErrConflict
 			}
 			return err
 		}
-		if err := syncDirectory(from); err != nil {
+		if err := from.Sync(); err != nil {
 			return err
 		}
-		return syncDirectory(to)
+		if parentPath(name) == parentPath(destination) {
+			return nil
+		}
+		return to.Sync()
 	})
 }
 
@@ -128,14 +122,9 @@ func (source *Source) planRemoval(name string, recursive bool, depth int, entrie
 	}
 	defer file.Close()
 	if stat.Mode&unix.S_IFMT == unix.S_IFDIR && recursive {
-		directory, err := reopen(file, unix.O_RDONLY|unix.O_DIRECTORY)
+		children, err := readDirBounded(file)
 		if err != nil {
 			return err
-		}
-		children, readError := directory.ReadDir(maxDirectoryEntries + 1)
-		directory.Close()
-		if readError != nil && !errors.Is(readError, io.EOF) {
-			return readError
 		}
 		if len(children)+len(*entries) > maxDirectoryEntries {
 			return ErrTooLarge
@@ -154,7 +143,7 @@ func (source *Source) planRemoval(name string, recursive bool, depth int, entrie
 }
 
 func (source *Source) Delete(name string, recursive bool) error {
-	return source.withWriteLock(func() error {
+	return source.withWriteLock(func() (retErr error) {
 		if name == "" || !validPath(name) {
 			return ErrPath
 		}
@@ -162,6 +151,24 @@ func (source *Source) Delete(name string, recursive bool) error {
 		if err := source.planRemoval(name, recursive, 0, &entries); err != nil {
 			return err
 		}
+		dirtyParents := make(map[string]struct{})
+		defer func() {
+			for dirPath := range dirtyParents {
+				dir, _, err := source.descriptor(dirPath)
+				if err != nil {
+					if !errors.Is(err, unix.ENOENT) && retErr == nil {
+						retErr = err
+					}
+					continue
+				}
+				err = dir.Sync()
+				dir.Close()
+				if err != nil && retErr == nil {
+					retErr = err
+				}
+			}
+		}()
+
 		for _, entry := range entries {
 			current, stat, err := source.descriptor(entry.name)
 			if err != nil {
@@ -171,24 +178,15 @@ func (source *Source) Delete(name string, recursive bool) error {
 			if stat.Ino != entry.stat.Ino || stat.Dev != entry.stat.Dev || stat.Mode != entry.stat.Mode {
 				return ErrConflict
 			}
-			parent, _, err := source.descriptor(parentPath(entry.name))
-			if err != nil {
+			if err := source.root.Remove(entry.name); err != nil {
+				if errors.Is(err, unix.ENOTEMPTY) || errors.Is(err, unix.EEXIST) {
+					return ErrConflict
+				}
 				return err
 			}
-			flags := 0
+			dirtyParents[parentPath(entry.name)] = struct{}{}
 			if stat.Mode&unix.S_IFMT == unix.S_IFDIR {
-				flags = unix.AT_REMOVEDIR
-			}
-			err = unix.Unlinkat(int(parent.Fd()), path.Base(entry.name), flags)
-			if err == nil {
-				err = syncDirectory(parent)
-			}
-			parent.Close()
-			if errors.Is(err, unix.ENOTEMPTY) || errors.Is(err, unix.EEXIST) {
-				return ErrConflict
-			}
-			if err != nil {
-				return err
+				delete(dirtyParents, entry.name)
 			}
 		}
 		return nil

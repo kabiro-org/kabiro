@@ -1,9 +1,11 @@
 import type { createDatabase } from "#db/client";
 import { candidateReviewPermissions } from "#domain/review";
 import { createBuildBrowserController } from "../../apps/kabiro/src/agents/agent/browser-controller";
-import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import {
+  createChangeAdmission,
+  createReviewAdmission,
+} from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
-import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import type { createSubstrateBrowsers, RuntimeHub } from "../../apps/kabiro/src/coding/runtime/api";
 import { buildModelID, fixture } from "./change-agent-turns";
@@ -137,12 +139,11 @@ export function createBuildBrowserFixture(
     ReturnType<typeof createSubstrateBrowsers>,
     "prepare" | "operation" | "close"
   > = {
-    async prepare(_scope, authorize, signal) {
+    async prepare(_scope, signal) {
       signal?.throwIfAborted();
-      await authorize(() => {});
     },
-    operation(scope, operation, beforeSend) {
-      return hub.parentOperation(scope.attemptID, operation, beforeSend);
+    operation(scope, operation) {
+      return hub.parentOperation(scope.attemptID, operation);
     },
     async close(scope) {
       await hub.parentOperation(scope.attemptID, {

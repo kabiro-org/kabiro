@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { parse } from "yaml";
 import {
   openCodeModelConfiguration,
-  openCodeModelMetadata,
   runtimeAgentProcess,
   runtimeVerificationProcess,
 } from "./agent-process";
@@ -571,8 +570,18 @@ describe("native Agent process and OpenCode model configuration", () => {
     ["openai", "gpt-6.1-sol-2026-09-29", SOL_METADATA("gpt-6.1-sol-2026-09-29")],
     ["openai", "custom-sol-deployment", { name: "custom-sol-deployment" }],
     ["anthropic", "gpt-6.1-sol", { name: "gpt-6.1-sol" }],
-  ] as const)("openCodeModelMetadata(%s, %s)", (provider, id, expected) => {
-    expect(openCodeModelMetadata(provider, id)).toEqual(expected);
+  ] as const)("runtimeAgentProcess model metadata(%s, %s)", (provider, id, expected) => {
+    const proc = runtimeAgentProcess({
+      modelBaseURL: "https://kabiro.test/internal/model/owned",
+      modelToken: "tok",
+      provider,
+      modelID: id,
+      modelIDs: [id],
+      browserURL: "https://kabiro.test/internal/build-browser/owned",
+      browserToken: "btok",
+    });
+    const cfg = JSON.parse(proc.env.KABIRO_OPENCODE_CONFIG);
+    expect(cfg.providers.kabiro.models[id]).toEqual(expected);
   });
 
   const responses = (reasoningEffort: "medium" | "high" | "xhigh" | "max") => ({

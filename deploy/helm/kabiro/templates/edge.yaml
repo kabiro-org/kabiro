@@ -1,24 +1,5 @@
-{{- if include "kabiro.edgeEnabled" . }}
-{{- $name := include "kabiro.name" . -}}
-{{- $edge := default (dict) .Values.edge -}}
-{{- $tls := default (dict) .Values.tls -}}
-{{- $tlsMode := include "kabiro.tlsMode" . -}}
-{{- $acme := default (dict) (get $tls "acme") -}}
-{{- $ssh := default (dict) .Values.ssh -}}
-{{- $sshEnabled := include "kabiro.sshEnabled" . -}}
-{{- $sshPort := default 2222 $ssh.port -}}
-{{- $internalActorEdge := include "kabiro.internalActorEdge" . -}}
-{{- $actorEdgeHost := include "kabiro.actorEdgeHost" . -}}
-{{- $actorGitHost := include "kabiro.actorGitHost" . -}}
-{{- $_ := include "kabiro.ingressHosts" . -}}
-{{- $kabiroHost := regexReplaceAll ":[0-9]+$" (urlParse (include "kabiro.publicURL" .)).host "" -}}
-{{- $forgejoHost := regexReplaceAll ":[0-9]+$" (urlParse (include "kabiro.forgeURL" .)).host "" -}}
-{{- $escapedKabiroHost := replace "." "\\." $kabiroHost -}}
-{{- $edgeImage := default (include "kabiro.serviceImage" (dict "root" . "name" "edge")) $edge.image -}}
-{{- $saAnnotations := default (dict) $edge.serviceAccountAnnotations -}}
-{{- $useRecreate := or (eq $tlsMode "acme") (eq (toString $edge.hostPorts) "true") -}}
-{{- $edgeReplicas := ternary 1 (int (default 1 $edge.replicas)) $useRecreate -}}
-{{- $staticConfig := printf `global:
+{{- define "kabiro.edgeStaticConfig" -}}
+global:
   checkNewVersion: false
   sendAnonymousUsage: false
 ping:
@@ -45,52 +26,142 @@ entryPoints:
         requestAcceptGraceTimeout: 5s
       respondingTimeouts:
         readTimeout: 0s
-        idleTimeout: 300s%s
+        idleTimeout: 300s
+  {{- if .sshEnabled }}
+  ssh:
+    address: ":2222"
+  {{- end }}
 providers:
   file:
     directory: /etc/traefik/dynamic
-    watch: true%s
-`
-  (ternary "\n  ssh:\n    address: \":2222\"" "" (ne $sshEnabled ""))
-  (ternary (printf "\ncertificatesResolvers:\n  letsencrypt:\n    acme:\n      email: %s\n      storage: /var/lib/traefik/acme.json%s\n      dnsChallenge:\n        provider: %s" ($acme.email | quote) (ternary (printf "\n      caServer: %s" ($acme.caServer | quote)) "" (not (empty $acme.caServer))) ($acme.dnsProvider | quote)) "" (eq $tlsMode "acme")) -}}
-{{- $bt := "\x60" -}}
-{{- $kabiroTLS := ternary (printf "        certResolver: letsencrypt\n        domains:\n          - main: %s\n            sans:\n              - %s\n              - %s" ($kabiroHost | quote) ($forgejoHost | quote) (printf "*.runtime.%s" $kabiroHost | quote)) "        {}" (eq $tlsMode "acme") -}}
-{{- $tcpSection := ternary (printf "\ntcp:\n  routers:\n    ssh:\n      entryPoints: [ssh]\n      rule: 'HostSNI(%s*%s)'\n      service: ssh\n  services:\n    ssh:\n      loadBalancer:\n        servers:\n          - address: \"%s-ssh.%s.svc:%v\"" $bt $bt $name .Release.Namespace $sshPort) "" (ne $sshEnabled "") -}}
-{{- $actorTLSEntry := ternary "\n    - certFile: /run/traefik/actor-tls/tls.crt\n      keyFile: /run/traefik/actor-tls/tls.key" "" (ne $internalActorEdge "") -}}
-{{- $tlsSection := "" -}}
-{{- if eq $tlsMode "acme" -}}
-  {{- if $internalActorEdge -}}
-    {{- $tlsSection = printf "\ntls:\n  certificates:%s" $actorTLSEntry -}}
-  {{- end -}}
-{{- else -}}
-  {{- $tlsSection = printf "\ntls:\n  certificates:\n    - certFile: /run/traefik/tls/tls.crt\n      keyFile: /run/traefik/tls/tls.key%s\n  stores:\n    default:\n      defaultCertificate:\n        certFile: /run/traefik/tls/tls.crt\n        keyFile: /run/traefik/tls/tls.key" $actorTLSEntry -}}
+    watch: true
+{{- if eq .tlsMode "acme" }}
+certificatesResolvers:
+  letsencrypt:
+    acme:
+      email: {{ .acme.email | quote }}
+      storage: /var/lib/traefik/acme.json
+      {{- if not (empty .acme.caServer) }}
+      caServer: {{ .acme.caServer | quote }}
+      {{- end }}
+      dnsChallenge:
+        provider: {{ .acme.dnsProvider | quote }}
+{{- end }}
 {{- end -}}
-{{- $kabiroRule := printf "Host(%s%s%s) || HostRegexp(%s^[a-z0-9-]+\\.runtime\\.%s$%s)" $bt $kabiroHost $bt $bt $escapedKabiroHost $bt -}}
-{{- $forgejoRule := printf "Host(%s%s%s)" $bt $forgejoHost $bt -}}
-{{- $actorRouters := ternary (printf "\n    kabiro-actor:\n      entryPoints: [websecure]\n      rule: 'Host(%s%s%s)'\n      service: kabiro\n      tls: {}\n    forgejo-actor:\n      entryPoints: [websecure]\n      rule: 'Host(%s%s%s)'\n      service: forgejo\n      tls: {}" $bt $actorEdgeHost $bt $bt $actorGitHost $bt) "" (ne $internalActorEdge "") -}}
-{{- $dynamicConfig := printf `http:
+
+{{- define "kabiro.edgeDynamicConfig" -}}
+http:
   routers:
     kabiro:
       entryPoints: [websecure]
-      rule: '%s'
+      rule: 'Host(`{{ .kabiroHost }}`) || HostRegexp(`^[a-z0-9-]+\.runtime\.{{ .escapedKabiroHost }}$`)'
       service: kabiro
+      {{- if eq .tlsMode "acme" }}
       tls:
-%s
+        certResolver: letsencrypt
+        domains:
+          - main: {{ .kabiroHost | quote }}
+            sans:
+              - {{ .forgejoHost | quote }}
+              - {{ printf "*.runtime.%s" .kabiroHost | quote }}
+      {{- else }}
+      tls: {}
+      {{- end }}
     forgejo:
       entryPoints: [websecure]
-      rule: '%s'
+      rule: 'Host(`{{ .forgejoHost }}`)'
       service: forgejo
-      tls: {}%s
+      tls: {}
+    {{- if .internalActorEdge }}
+    kabiro-actor:
+      entryPoints: [websecure]
+      rule: 'Host(`{{ .actorEdgeHost }}`)'
+      service: kabiro
+      tls: {}
+    forgejo-actor:
+      entryPoints: [websecure]
+      rule: 'Host(`{{ .actorGitHost }}`)'
+      service: forgejo
+      tls: {}
+    {{- end }}
   services:
     kabiro:
       loadBalancer:
         servers:
-          - url: "http://%s-kabiro.%s.svc:3000"
+          - url: "http://{{ .name }}-kabiro.{{ .namespace }}.svc:3000"
     forgejo:
       loadBalancer:
         servers:
-          - url: "http://%s-forgejo.%s.svc:3000"%s%s
-` $kabiroRule $kabiroTLS $forgejoRule $actorRouters $name .Release.Namespace $name .Release.Namespace $tcpSection $tlsSection -}}
+          - url: "http://{{ .name }}-forgejo.{{ .namespace }}.svc:3000"
+{{- if .sshEnabled }}
+tcp:
+  routers:
+    ssh:
+      entryPoints: [ssh]
+      rule: 'HostSNI(`*`)'
+      service: ssh
+  services:
+    ssh:
+      loadBalancer:
+        servers:
+          - address: "{{ .name }}-ssh.{{ .namespace }}.svc:{{ .sshPort }}"
+{{- end }}
+{{- if or (ne .tlsMode "acme") .internalActorEdge }}
+tls:
+  certificates:
+    {{- if ne .tlsMode "acme" }}
+    - certFile: /run/traefik/tls/tls.crt
+      keyFile: /run/traefik/tls/tls.key
+    {{- end }}
+    {{- if .internalActorEdge }}
+    - certFile: /run/traefik/actor-tls/tls.crt
+      keyFile: /run/traefik/actor-tls/tls.key
+    {{- end }}
+  {{- if ne .tlsMode "acme" }}
+  stores:
+    default:
+      defaultCertificate:
+        certFile: /run/traefik/tls/tls.crt
+        keyFile: /run/traefik/tls/tls.key
+  {{- end }}
+{{- end }}
+{{- end -}}
+
+{{- if include "kabiro.edgeEnabled" . }}
+{{- $name := include "kabiro.name" . -}}
+{{- $edge := default (dict) .Values.edge -}}
+{{- $tls := default (dict) .Values.tls -}}
+{{- $tlsMode := include "kabiro.tlsMode" . -}}
+{{- $acme := default (dict) (get $tls "acme") -}}
+{{- $ssh := default (dict) .Values.ssh -}}
+{{- $sshEnabled := ne (include "kabiro.sshEnabled" .) "" -}}
+{{- $sshPort := default 2222 $ssh.port -}}
+{{- $internalActorEdge := ne (include "kabiro.internalActorEdge" .) "" -}}
+{{- $actorEdgeHost := include "kabiro.actorEdgeHost" . -}}
+{{- $actorGitHost := include "kabiro.actorGitHost" . -}}
+{{- $_ := include "kabiro.ingressHosts" . -}}
+{{- $kabiroHost := regexReplaceAll ":[0-9]+$" (urlParse (include "kabiro.publicURL" .)).host "" -}}
+{{- $forgejoHost := regexReplaceAll ":[0-9]+$" (urlParse (include "kabiro.forgeURL" .)).host "" -}}
+{{- $edgeImage := default (include "kabiro.serviceImage" (dict "root" . "name" "edge")) $edge.image -}}
+{{- $saAnnotations := default (dict) $edge.serviceAccountAnnotations -}}
+{{- $useRecreate := or (eq $tlsMode "acme") (eq (toString $edge.hostPorts) "true") -}}
+{{- $edgeReplicas := ternary 1 (int (default 1 $edge.replicas)) $useRecreate -}}
+{{- $cfgCtx := dict
+  "name" $name
+  "namespace" .Release.Namespace
+  "tlsMode" $tlsMode
+  "acme" $acme
+  "sshEnabled" $sshEnabled
+  "sshPort" $sshPort
+  "internalActorEdge" $internalActorEdge
+  "actorEdgeHost" $actorEdgeHost
+  "actorGitHost" $actorGitHost
+  "kabiroHost" $kabiroHost
+  "escapedKabiroHost" (replace "." "\\." $kabiroHost)
+  "forgejoHost" $forgejoHost
+-}}
+{{- $staticConfig := include "kabiro.edgeStaticConfig" $cfgCtx -}}
+{{- $dynamicConfig := include "kabiro.edgeDynamicConfig" $cfgCtx -}}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -365,39 +436,5 @@ spec:
       port: 443
       targetPort: websecure
       protocol: TCP
-{{- end }}
-{{- if include "kabiro.managedIngressTLS" . }}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: {{ $name }}-edge-reload
-  labels:
-    {{- include "kabiro.labels" . | nindent 4 }}
-    app.kubernetes.io/component: edge
-rules:
-  - apiGroups: ["apps"]
-    resources: [deployments]
-    resourceNames: [{{ printf "%s-edge" $name | quote }}]
-    verbs: [get, patch]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: {{ $name }}-edge-reload
-  labels:
-    {{- include "kabiro.labels" . | nindent 4 }}
-    app.kubernetes.io/component: edge
-subjects:
-  - kind: ServiceAccount
-    name: {{ $name }}-ingress-tls
-    namespace: {{ .Release.Namespace }}
-  - kind: ServiceAccount
-    name: {{ $name }}
-    namespace: {{ .Release.Namespace }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: {{ $name }}-edge-reload
 {{- end }}
 {{- end }}

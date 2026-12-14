@@ -199,7 +199,6 @@ export function createWorkspaceSubmission(
 
   async function pushPreparedCommit(
     saved: Saved,
-    userID: string,
     input: z.infer<typeof workspaceSubmissionInput>,
     cloneURL: string,
     commitSHA: string,
@@ -213,7 +212,6 @@ export function createWorkspaceSubmission(
           "Ticket branch changed outside this submission. Nothing was force-pushed.",
         );
       await writing.protect(saved.changeID, [credentials.username]);
-      await database.client.begin((sql) => authorize(sql, saved, userID, cloneURL));
       const pushed = await hub.parentOperation(saved.attemptID, {
         operationId: input.requestID,
         action: "git-push",
@@ -370,7 +368,7 @@ export function createWorkspaceSubmission(
         authorEmail: saved.authorEmail,
       });
       const commitSHA = sha.parse(prepared.commitSHA);
-      await pushPreparedCommit(saved, userID, input, cloneURL, commitSHA);
+      await pushPreparedCommit(saved, input, cloneURL, commitSHA);
       await recordSubmissionSuccess(saved, userID, input, cloneURL, commitSHA);
       return {
         requestID: input.requestID,

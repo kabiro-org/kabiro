@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { project } from "#db/schema";
 import { forgeRepositoryFromURL } from "#forge/repository";
+import { clarifyProjectInput } from "../../agents/orchestrator/api";
 import { createExternalKabiroMCP, type ExternalMCPServices } from "../../integrations/mcp/external";
 import { createMonitoringController } from "../../integrations/monitoring/controller";
 import { createMonitoringRoutes } from "../../integrations/monitoring/routes";
@@ -55,6 +56,7 @@ export async function wireMonitoring({
     modelSettings: platform.modelSettingsController,
     modelConnections: platform.modelConnections,
     modelAllowedOrigins: config.modelAllowedOrigins,
+    prepare: clarifyProjectInput,
   });
   const monitoringRoutes = createMonitoringRoutes(monitoringController);
   await Promise.all([monitoringWorker.recover(), runtime.accessRevocation.start()]);

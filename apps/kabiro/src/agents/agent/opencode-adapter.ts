@@ -2,6 +2,7 @@ import { posix } from "node:path";
 import { ClientError, OpenCode } from "@opencode/client";
 import { z } from "zod";
 import { listOpenCodeSessionTree } from "../../platform/usage/api";
+import { runBounded } from "../../shared/run-bounded";
 
 type AgentTransport = (request: Request, path: string) => Promise<Response>;
 type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
@@ -168,20 +169,27 @@ export async function syncOpenCodeInputGuidance(
     { sessionID: input.sessionID },
     timeout5s(),
   );
+  const existing = new Map(entries.map((entry) => [entry.key, entry.value]));
+  const operations: Promise<unknown>[] = [];
   for (const entry of entries) {
     if (!entry.key.startsWith(prefix) || expected.has(entry.key)) continue;
-    await client.session.instructions.entry.remove(
-      { sessionID: input.sessionID, key: entry.key },
-      timeout5s(),
+    operations.push(
+      client.session.instructions.entry.remove(
+        { sessionID: input.sessionID, key: entry.key },
+        timeout5s(),
+      ),
     );
   }
   for (const [key, value] of expected) {
-    if (entries.some((e) => e.key === key && e.value === value)) continue;
-    await client.session.instructions.entry.put(
-      { sessionID: input.sessionID, key, value },
-      timeout5s(),
+    if (existing.get(key) === value) continue;
+    operations.push(
+      client.session.instructions.entry.put(
+        { sessionID: input.sessionID, key, value },
+        timeout5s(),
+      ),
     );
   }
+  if (operations.length) await Promise.all(operations);
 }
 
 export async function promptRecordedOpenCodeInput(
@@ -206,7 +214,18 @@ export async function promptRecordedOpenCodeInput(
     : { ...receipt, state: "promoted" };
 }
 
-export async function ensureOpenCodeMessageBoundary(client: OpenCodeClient, sessionID: string) {
+const hasQuestionDenyTail = (
+  permissions: readonly { action: string; resource: string; effect: "allow" | "deny" | "ask" }[],
+) => {
+  const last = permissions.at(-1);
+  return last?.action === "question" && last.resource === "*" && last.effect === "deny";
+};
+
+export async function ensureOpenCodeMessageBoundary(
+  client: OpenCodeClient,
+  sessionID: string,
+  knownSession?: unknown,
+) {
   const deadline = Date.now() + 30_000;
   let messages: Awaited<ReturnType<typeof client.message.list>>;
   for (;;) {
@@ -222,13 +241,15 @@ export async function ensureOpenCodeMessageBoundary(client: OpenCodeClient, sess
     }
   }
   if (messages.data.length === 0) await client.session.switchAgent({ sessionID, agent: "build" });
+  const known =
+    knownSession !== undefined ? permissionsInput(sessionID).safeParse(knownSession) : null;
+  if (known?.success && hasQuestionDenyTail(known.data.permissions ?? [])) return;
   const result = permissionsInput(sessionID).safeParse(
     await client.session.get({ sessionID }, timeout5s()),
   );
   if (!result.success) throw new Error("OpenCode interaction boundary could not be confirmed");
   const current = result.data.permissions ?? [];
-  const last = current.at(-1);
-  if (last?.action === "question" && last.resource === "*" && last.effect === "deny") return;
+  if (hasQuestionDenyTail(current)) return;
   await client.session.update(
     {
       sessionID,
@@ -273,11 +294,14 @@ export async function observeOpenCodeWork(client: OpenCodeClient, root: string) 
   };
 }
 
+const OPENCODE_CHILD_CONCURRENCY = 4;
+
 async function isEmptyQuiescentSession(client: OpenCodeClient, sessionID: string) {
-  const inbox = await client.session.inbox.list({ sessionID }, timeout5s());
-  if (!Array.isArray(inbox) || inbox.length !== 0) return false;
-  const session = await client.session.get({ sessionID }, timeout5s());
-  return session.id === sessionID && !session.revert;
+  const [inbox, session] = await Promise.all([
+    client.session.inbox.list({ sessionID }, timeout5s()),
+    client.session.get({ sessionID }, timeout5s()),
+  ]);
+  return Array.isArray(inbox) && inbox.length === 0 && session.id === sessionID && !session.revert;
 }
 
 export async function confirmSettledOpenCodeInput(
@@ -294,10 +318,16 @@ export async function confirmSettledOpenCodeInput(
     }
     const work = await observeOpenCodeWork(client, sessionID);
     if (work.running) return false;
-    for (const child of work.sessionIDs) {
-      if (!(await isEmptyQuiescentSession(client, child))) return false;
-    }
-    return true;
+    let quiescent = true;
+    await runBounded(
+      work.sessionIDs,
+      OPENCODE_CHILD_CONCURRENCY,
+      async (child) => {
+        if (!(await isEmptyQuiescentSession(client, child))) quiescent = false;
+      },
+      { shouldStop: () => !quiescent },
+    );
+    return quiescent;
   } catch (cause) {
     return isMissingSession(cause, sessionID);
   }
@@ -307,17 +337,21 @@ export async function interruptOpenCodeSession(client: OpenCodeClient, sessionID
   try {
     const result = await client.session.interrupt({ sessionID }, timeout5s());
     const work = await observeOpenCodeWork(client, sessionID);
-    for (const child of work.sessionIDs.toReversed()) {
-      if (child === sessionID) continue;
-      await client.session.interrupt({ sessionID: child }, timeout5s());
-      const inbox = await client.session.inbox.list({ sessionID: child }, timeout5s());
-      for (const input of inbox) {
-        await client.session.inbox.cancel({ sessionID: child, inboxID: input.id }, timeout5s());
-      }
-    }
-    for (const shell of work.shells) {
-      await client.shell.remove({ id: shell.id, location: work.location }, timeout5s());
-    }
+    const children = work.sessionIDs.toReversed().filter((child) => child !== sessionID);
+    await Promise.all([
+      runBounded(children, OPENCODE_CHILD_CONCURRENCY, async (child) => {
+        await client.session.interrupt({ sessionID: child }, timeout5s());
+        const inbox = await client.session.inbox.list({ sessionID: child }, timeout5s());
+        await Promise.all(
+          inbox.map((input) =>
+            client.session.inbox.cancel({ sessionID: child, inboxID: input.id }, timeout5s()),
+          ),
+        );
+      }),
+      runBounded(work.shells, OPENCODE_CHILD_CONCURRENCY, async (shell) => {
+        await client.shell.remove({ id: shell.id, location: work.location }, timeout5s());
+      }),
+    ]);
     if (work.shells.length || work.sessionIDs.length > 1) {
       await client.session.interrupt({ sessionID }, timeout5s());
     }

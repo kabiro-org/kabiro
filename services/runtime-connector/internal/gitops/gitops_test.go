@@ -17,6 +17,17 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
+func ownedTempDir(t *testing.T, prefix string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", prefix)
+	testutil.Must(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if os.Geteuid() == 0 {
+		testutil.Must(t, os.Chown(dir, 1000, 1000))
+	}
+	return dir
+}
+
 func commitGit(t *testing.T, ws string, args ...string) string {
 	t.Helper()
 	out, err := GitOutput(context.Background(), ws, args...)
@@ -33,23 +44,24 @@ func commitFile(t *testing.T, ws, name, text string) {
 	}
 }
 
+func commitChange(t *testing.T, ws, name, text, message string) string {
+	t.Helper()
+	commitFile(t, ws, name, text)
+	commitGit(t, ws, "add", "-A")
+	commitGit(t, ws, "-c", "commit.gpgsign=false", "commit", "-m", message)
+	return commitGit(t, ws, "rev-parse", "HEAD")
+}
+
 func commitRepository(t *testing.T) (string, protocol.Message) {
 	t.Helper()
-	ws, err := os.MkdirTemp("", "kabiro-commit-git-")
-	testutil.Must(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(ws) })
-	if os.Geteuid() == 0 {
-		testutil.Must(t, os.Chown(ws, 1000, 1000))
-	}
+	ws := ownedTempDir(t, "kabiro-commit-git-")
 	commitGit(t, ws, "init", "--initial-branch=main")
 	commitGit(t, ws, "config", "user.name", "Owned Git fixture")
 	commitGit(t, ws, "config", "user.email", "owned@kabiro.local")
 	commitGit(t, ws, "config", "commit.gpgsign", "false")
-	commitFile(t, ws, "app.txt", "base\n")
-	commitGit(t, ws, "add", "-A")
-	commitGit(t, ws, "commit", "-m", "Owned base")
+	head := commitChange(t, ws, "app.txt", "base\n", "Owned base")
 	return ws, protocol.Message{
-		OperationID: "owned-operation", ExpectedSHA: commitGit(t, ws, "rev-parse", "HEAD"),
+		OperationID: "owned-operation", ExpectedSHA: head,
 		CommitMessage: "Owned implementation", AuthorName: "Kabiro", AuthorEmail: "kabiro@localhost",
 		Branch: "kabiro/owned-change",
 	}
@@ -66,19 +78,13 @@ func integrationFixture(t *testing.T, conflict bool) (string, protocol.Message) 
 	t.Helper()
 	ws, msg := commitRepository(t)
 	commitGit(t, ws, "checkout", "-b", msg.Branch)
-	commitFile(t, ws, "app.txt", "ticket B\n")
-	commitGit(t, ws, "add", "-A")
-	commitGit(t, ws, "commit", "-m", "Ticket B")
-	msg.ExpectedSHA = commitGit(t, ws, "rev-parse", "HEAD")
+	msg.ExpectedSHA = commitChange(t, ws, "app.txt", "ticket B\n", "Ticket B")
 	commitGit(t, ws, "checkout", "main")
 	name := "other.txt"
 	if conflict {
 		name = "app.txt"
 	}
-	commitFile(t, ws, name, "ticket A\n")
-	commitGit(t, ws, "add", "-A")
-	commitGit(t, ws, "commit", "-m", "Ticket A")
-	msg.MergeParentSHA = commitGit(t, ws, "rev-parse", "HEAD")
+	msg.MergeParentSHA = commitChange(t, ws, name, "ticket A\n", "Ticket A")
 	remote := t.TempDir()
 	remoteGit(t, remote, "init", "--bare")
 	testutil.Must(t, transferNativeCommit(context.Background(), ws, remote, msg.MergeParentSHA, false))
@@ -150,12 +156,7 @@ func TestPersonalGitRejectsStaleDirtyDetachedAndUnsafeRequests(t *testing.T) {
 
 func TestPersonalGitFetchAndPullUseScopedHTTPWithoutOverwritingLocalCommits(t *testing.T) {
 	a, initial := personalRepository(t)
-	serverRoot, err := os.MkdirTemp("", "kabiro-personal-http-")
-	testutil.Must(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(serverRoot) })
-	if os.Geteuid() == 0 {
-		testutil.Must(t, os.Chown(serverRoot, 1000, 1000))
-	}
+	serverRoot := ownedTempDir(t, "kabiro-personal-http-")
 	bare, remote := filepath.Join(serverRoot, "repository.git"), filepath.Join(serverRoot, "writer")
 	commitGit(t, a.WorkspaceFolder, "init", "--bare", bare)
 	commitGit(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
@@ -163,11 +164,8 @@ func TestPersonalGitFetchAndPullUseScopedHTTPWithoutOverwritingLocalCommits(t *t
 	commitGit(t, a.WorkspaceFolder, "clone", "--", bare, remote)
 	commitGit(t, remote, "config", "user.name", "Remote fixture")
 	commitGit(t, remote, "config", "user.email", "remote@kabiro.invalid")
-	commitFile(t, remote, "remote.txt", "remote work\n")
-	commitGit(t, remote, "add", "-A")
-	commitGit(t, remote, "-c", "commit.gpgsign=false", "commit", "-m", "Remote work")
+	remoteHead := commitChange(t, remote, "remote.txt", "remote work\n", "Remote work")
 	commitGit(t, remote, "push", "origin", "main")
-	remoteHead := commitGit(t, remote, "rev-parse", "HEAD")
 	gitBin, err := exec.LookPath("git")
 	testutil.Must(t, err)
 	srv := httptest.NewServer(&cgi.Handler{
@@ -190,9 +188,7 @@ func TestPersonalGitFetchAndPullUseScopedHTTPWithoutOverwritingLocalCommits(t *t
 	commitFile(t, a.WorkspaceFolder, "app.txt", "personal commit\n")
 	mustPersonalStatus(t, a, personalGitRequest{Action: "commit", Branch: "main", ExpectedHead: remoteHead, Message: "Personal commit", AuthorName: "Developer", AuthorEmail: "developer@kabiro.invalid"})
 	localHead := commitGit(t, a.WorkspaceFolder, "rev-parse", "HEAD")
-	commitFile(t, remote, "remote.txt", "more remote work\n")
-	commitGit(t, remote, "add", "-A")
-	commitGit(t, remote, "-c", "commit.gpgsign=false", "commit", "-m", "More remote work")
+	commitChange(t, remote, "remote.txt", "more remote work\n", "More remote work")
 	commitGit(t, remote, "push", "origin", "main")
 	_, err = callPersonalGit(t, a, personalGitRequest{Action: "pull", Branch: "main", ExpectedHead: localHead, Repository: repoURL})
 	testutil.Checkf(t, err != nil && strings.Contains(err.Error(), "Cannot fast-forward") && commitGit(t, a.WorkspaceFolder, "rev-parse", "HEAD") == localHead, "diverged history pull mismatch: %v", err)
@@ -298,12 +294,8 @@ func TestPrepareCommitAndPushRecovery(t *testing.T) {
 			t.Run(v, func(t *testing.T) {
 				ws, msg := commitRepository(t)
 				if v == "parent" {
-					commitFile(t, ws, "intervening.txt", "another commit\n")
-					commitGit(t, ws, "add", "-A")
-					commitGit(t, ws, "commit", "-m", "Intervening manual commit")
+					commitChange(t, ws, "intervening.txt", "another commit\n", "Intervening manual commit")
 				}
-				commitFile(t, ws, "app.txt", "implementation\n")
-				commitGit(t, ws, "add", "-A")
 				body := msg.CommitMessage + "\n\nKabiro-Operation: " + msg.OperationID
 				switch v {
 				case "prefix":
@@ -313,11 +305,10 @@ func TestPrepareCommitAndPushRecovery(t *testing.T) {
 				case "title":
 					body = "Another implementation\n\nKabiro-Operation: " + msg.OperationID
 				}
-				commitGit(t, ws, "commit", "-m", body)
+				head := commitChange(t, ws, "app.txt", "implementation\n", body)
 				if v == "missing-id" {
 					msg.OperationID = ""
 				}
-				head := commitGit(t, ws, "rev-parse", "HEAD")
 				commitFile(t, ws, "manual.txt", "preserve me\n")
 				_, err := PrepareCommit(context.Background(), ws, msg)
 				testutil.Check(t, err != nil && commitGit(t, ws, "rev-parse", "HEAD") == head && commitGit(t, ws, "status", "--porcelain") == "?? manual.txt", "false identity accepted or mutated repo")
@@ -327,12 +318,7 @@ func TestPrepareCommitAndPushRecovery(t *testing.T) {
 
 	t.Run("push-recovery-observes-exact-remote", func(t *testing.T) {
 		ws, msg := commitRepository(t)
-		remote, err := os.MkdirTemp("", "kabiro-commit-remote-")
-		testutil.Must(t, err)
-		t.Cleanup(func() { _ = os.RemoveAll(remote) })
-		if os.Geteuid() == 0 {
-			testutil.Must(t, os.Chown(remote, 1000, 1000))
-		}
+		remote := ownedTempDir(t, "kabiro-commit-remote-")
 		commitGit(t, remote, "init", "--bare")
 		commitGit(t, ws, "remote", "add", "origin", remote)
 		commitGit(t, ws, "push", "origin", "HEAD:refs/heads/"+msg.Branch)
@@ -355,9 +341,7 @@ func TestPrepareCommitAndPushRecovery(t *testing.T) {
 		commitFile(t, ws, "manual.txt", "preserve after push\n")
 		realGit, err := exec.LookPath("git")
 		testutil.Must(t, err)
-		shimDir, err := os.MkdirTemp("", "kabiro-git-shim-")
-		testutil.Must(t, err)
-		t.Cleanup(func() { _ = os.RemoveAll(shimDir) })
+		shimDir := ownedTempDir(t, "kabiro-git-shim-")
 		testutil.Must(t, os.Chmod(shimDir, 0755))
 		testutil.Must(t, os.WriteFile(filepath.Join(shimDir, "git"), []byte(fmt.Sprintf("#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = push ]; then exit 73; fi\ndone\nexec %s \"$@\"\n", realGit)), 0755))
 		t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -375,6 +359,37 @@ func TestPrepareCommitAndPushRecovery(t *testing.T) {
 		commitGit(t, ws, "commit", "-m", "Later manual work")
 		_, err = PushCommit(context.Background(), ws, msg)
 		testutil.Check(t, err != nil, "accepted changed local head")
+	})
+
+	t.Run("happy-path-push-skips-ls-remote", func(t *testing.T) {
+		ws, msg := commitRepository(t)
+		remote := ownedTempDir(t, "kabiro-commit-remote-fast-")
+		commitGit(t, remote, "init", "--bare")
+		commitGit(t, ws, "push", remote, "HEAD:refs/heads/"+msg.Branch)
+		if os.Geteuid() == 0 {
+			testutil.Must(t, filepath.WalkDir(remote, func(p string, _ os.DirEntry, walkErr error) error {
+				if walkErr != nil {
+					return walkErr
+				}
+				return os.Lchown(p, 0, 0)
+			}))
+		}
+		msg.RepositoryURL = "file://" + remote
+		commitFile(t, ws, "app.txt", "fast push\n")
+		sha, err := PrepareCommit(context.Background(), ws, msg)
+		testutil.Must(t, err)
+		msg.CommitSHA = sha
+
+		realGit, err := exec.LookPath("git")
+		testutil.Must(t, err)
+		shimDir := ownedTempDir(t, "kabiro-git-no-ls-remote-")
+		testutil.Must(t, os.Chmod(shimDir, 0755))
+		testutil.Must(t, os.WriteFile(filepath.Join(shimDir, "git"), []byte(fmt.Sprintf("#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = ls-remote ]; then exit 99; fi\ndone\nexec %s \"$@\"\n", realGit)), 0755))
+		t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		pushed, err := PushCommit(context.Background(), ws, msg)
+		testutil.Checkf(t, err == nil && pushed == sha, "happy-path push invoked ls-remote or failed: %q %v", pushed, err)
+		testutil.Check(t, remoteGit(t, remote, "rev-parse", "refs/heads/"+msg.Branch) == sha, "remote branch was not updated")
 	})
 }
 
@@ -414,4 +429,114 @@ func TestIntegrationCommitsConflictsAndRejections(t *testing.T) {
 		_, err = PrepareCommit(context.Background(), ws, msg)
 		testutil.Checkf(t, err != nil && err.Error() == "an ordinary commit cannot accept an unadmitted merge", "accepted unadmitted merge: %v", err)
 	})
+}
+
+func TestNativeGitEphemeralRemoteRepoAndShallowTransfer(t *testing.T) {
+	dir, cleanup, err := nativeRemoteRepository(context.Background())
+	testutil.Must(t, err)
+	_, headErr := os.Stat(filepath.Join(dir, "HEAD"))
+	testutil.Check(t, headErr == nil, "ephemeral bare repo was not initialized")
+	cleanup()
+	_, statErr := os.Stat(dir)
+	testutil.Check(t, os.IsNotExist(statErr), "ephemeral bare repo was not cleaned up")
+
+	origin, _ := commitRepository(t)
+	baseHead := commitChange(t, origin, "app.txt", "second\n", "Second commit")
+	shallow := filepath.Join(ownedTempDir(t, "kabiro-shallow-git-"), "shallow")
+	commitGit(t, origin, "clone", "--depth=1", "file://"+origin, shallow)
+
+	rootSHA := commitGit(t, origin, "rev-parse", "HEAD~1")
+	commitGit(t, origin, "checkout", "-b", "side", rootSHA)
+	sideSHA := commitChange(t, origin, "side.txt", "from-root\n", "Side commit from root")
+
+	privateRepo := t.TempDir()
+	remoteGit(t, privateRepo, "init", "--bare")
+	testutil.Must(t, transferNativeCommit(context.Background(), origin, privateRepo, sideSHA, false))
+	testutil.Must(t, transferNativeCommit(context.Background(), shallow, privateRepo, sideSHA, true))
+	testutil.Check(t, hasNativeCommit(context.Background(), shallow, true, sideSHA), "shallow dst missing transferred commit")
+	testutil.Check(t, hasNativeCommit(context.Background(), shallow, true, rootSHA), "shallow dst missing ancestor commit")
+	testutil.Check(t, commitGit(t, shallow, "rev-parse", "HEAD") == baseHead, "transfer mutated shallow HEAD")
+}
+
+func TestPersonalGitPorcelainV2EdgeCasesAndBranchValidation(t *testing.T) {
+	for _, b := range []string{"main", "feat/quick-fix_1.0"} {
+		testutil.Checkf(t, ValidGitBranchName(b), "valid branch rejected: %q", b)
+	}
+	for _, b := range []string{"", "-flag", "@{-1}", "@", "a..b", "a//b", "/leading", "trailing/", "trailing.", "dir/.hidden", "dir/ref.lock", "bad space", "bad~1", "bad^1", "bad:ref", "bad?ref", "bad*ref", "bad[ref", "bad\\ref"} {
+		testutil.Checkf(t, !ValidGitBranchName(b), "invalid branch accepted: %q", b)
+	}
+
+	unborn := ownedTempDir(t, "kabiro-unborn-git-")
+	commitGit(t, unborn, "init", "--initial-branch=main")
+	_, err := readPersonalGitStatus(context.Background(), unborn)
+	testutil.Check(t, err != nil, "unborn HEAD was accepted as valid status")
+
+	a, initial := personalRepository(t)
+	commitGit(t, a.WorkspaceFolder, "mv", "app.txt", "renamed.txt")
+	commitFile(t, a.WorkspaceFolder, "untracked file.txt", "spaces in path\n")
+	st := mustPersonalStatus(t, a, personalGitRequest{Action: "status", Branch: "main"})
+	testutil.Checkf(t, st.Head == initial && st.Branch == "main" && len(st.Files) == 2, "porcelain v2 rename/untracked mismatch: %+v", st)
+	var sawRename, sawUntracked bool
+	for _, f := range st.Files {
+		sawRename = sawRename || (f.Path == "renamed.txt" && f.Status == "R ")
+		sawUntracked = sawUntracked || (f.Path == "untracked file.txt" && f.Status == "??")
+	}
+	testutil.Checkf(t, sawRename && sawUntracked, "missing rename or spaced untracked entry: %+v", st.Files)
+	stagedDiff, err := callPersonalGit(t, a, personalGitRequest{Action: "diff", Branch: "main", Scope: "staged", Path: "renamed.txt"})
+	testutil.Checkf(t, err == nil && strings.Contains(stagedDiff, "renamed.txt"), "staged diff failed: %s %v", stagedDiff, err)
+
+	commitGit(t, a.WorkspaceFolder, "checkout", "--detach", initial)
+	detached, err := readPersonalGitStatus(context.Background(), a.WorkspaceFolder)
+	testutil.Must(t, err)
+	testutil.Checkf(t, detached.Head == initial && detached.Branch == "", "detached HEAD mismatch: %+v", detached)
+}
+
+func TestPersonalGitBatchedPathsAndSkipEnrich(t *testing.T) {
+	a, initial := personalRepository(t)
+	commitFile(t, a.WorkspaceFolder, "app.txt", "modified\n")
+	commitFile(t, a.WorkspaceFolder, "untracked1.txt", "one\n")
+	commitFile(t, a.WorkspaceFolder, "untracked2.txt", "two\n")
+
+	// Batched stage with SkipEnrich omits branches/commits/stashes.
+	st := mustPersonalStatus(t, a, personalGitRequest{
+		Action:     "stage",
+		Branch:     "main",
+		Paths:      []string{"app.txt", "untracked1.txt"},
+		SkipEnrich: true,
+	})
+	testutil.Checkf(t, st.Head == initial && len(st.Branches) == 0 && len(st.Commits) == 0 && len(st.Stashes) == 0, "skipEnrich still enriched: %+v", st)
+	stagedCount := 0
+	for _, f := range st.Files {
+		if f.Status[0] != ' ' && f.Status[0] != '?' {
+			stagedCount++
+		}
+	}
+	testutil.Checkf(t, stagedCount == 2, "expected 2 staged files, got %d (%+v)", stagedCount, st.Files)
+
+	// Invalid path in Paths batch is rejected without mutating the repo.
+	_, err := callPersonalGit(t, a, personalGitRequest{
+		Action:       "discard",
+		Branch:       "main",
+		ExpectedHead: initial,
+		Paths:        []string{"app.txt", "../escape"},
+	})
+	testutil.Check(t, err != nil, "batch with invalid path was admitted")
+
+	// Batched unstage + batched discard across tracked and untracked files.
+	st = mustPersonalStatus(t, a, personalGitRequest{
+		Action:     "unstage",
+		Branch:     "main",
+		Paths:      []string{"app.txt", "untracked1.txt"},
+		SkipEnrich: true,
+	})
+	testutil.Check(t, !hasStagedChanges(st.Files), "batched unstage left staged files")
+
+	st = mustPersonalStatus(t, a, personalGitRequest{
+		Action:       "discard",
+		Branch:       "main",
+		ExpectedHead: initial,
+		Paths:        []string{"app.txt", "untracked1.txt", "untracked2.txt"},
+		SkipEnrich:   true,
+	})
+	testutil.Checkf(t, len(st.Files) == 0 && len(st.Branches) == 0 && len(st.Commits) == 0, "batched discard failed: %+v", st)
 }

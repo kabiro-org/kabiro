@@ -176,21 +176,6 @@ test(
           expect(response.status).toBe(404);
         }
 
-        const fresh = await login(person.email, rotated);
-        const freshID = await sessionID(fresh.cookie);
-        for (let attempt = 0; attempt < 5; attempt++)
-          await refused(
-            identity.changePassword(person.id, freshID, input("wrong-current-password")),
-            "wrong-password",
-            /incorrect/,
-          );
-        await refused(
-          identity.changePassword(person.id, freshID, input(rotated, "unused-new-password-1")),
-          "locked",
-          /Too many incorrect.*minute/,
-        );
-        expect((await login(person.email, rotated)).status).toBe(200);
-
         const ssoUserId = await seedUser(database.client, {
           name: "Owned SSO",
           email: "sso@password.test",

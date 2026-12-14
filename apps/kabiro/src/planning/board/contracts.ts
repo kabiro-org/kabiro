@@ -1,15 +1,16 @@
 import { z } from "zod";
-import { type DesktopBackgroundKey, desktopBackgroundKeys } from "#domain/interface";
+import type { DesktopBackgroundKey } from "#domain/interface";
 import {
   type knowledgeIcons,
   knowledgePageIconInput,
   moveKnowledgePageInput,
 } from "#domain/knowledge";
-import { posInt } from "#domain/schema-primitives";
 import {
   assignTicketEpicInput,
   createEpicInput,
   createTicketInput,
+  moveTicketInput,
+  projectBackgroundInput,
   type TicketState,
   ticketDependencyInput,
   updateEpicInput,
@@ -21,25 +22,11 @@ export {
   createTicketInput,
   knowledgePageIconInput,
   moveKnowledgePageInput,
+  moveTicketInput,
+  projectBackgroundInput,
   ticketDependencyInput,
   updateEpicInput,
 };
-
-export const projectBackgroundInput = z.strictObject({
-  projectId: z.uuid(),
-  desktopBackgroundKey: z.enum(desktopBackgroundKeys, {
-    error: "Choose a background from the Project artwork collection",
-  }),
-});
-
-export const moveTicketInput = z.strictObject({
-  projectId: z.uuid(),
-  ticketId: z.uuid(),
-  expectedVersion: posInt,
-  state: z.enum(["inbox", "backlog", "ready", "cancelled"], {
-    error: "Ticket planning state is unsupported",
-  }),
-});
 
 export const planningBoardQueryInput = z.strictObject({
   projectId: z.uuid(),
@@ -55,10 +42,6 @@ export const planningTrashQueryInput = z.strictObject({
 export const planningFindTicketsQueryInput = z.strictObject({
   projectId: z.uuid(),
   text: z.string().max(200),
-});
-
-export const planningKnowledgeOutlineQueryInput = z.strictObject({
-  projectId: z.uuid(),
 });
 
 export const planningKnowledgePageQueryInput = z.strictObject({
@@ -142,7 +125,7 @@ export interface PlanningKnowledgePageOutline {
   icon: (typeof knowledgeIcons)[number];
 }
 
-export interface PlanningKnowledgeRevision {
+interface PlanningKnowledgeRevision {
   id: string;
   pageId: string;
   ordinal: number;

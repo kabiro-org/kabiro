@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   foreignKey,
+  index,
   jsonb,
   type PgTableExtraConfigValue,
   text,
@@ -62,8 +63,18 @@ export const conversationEntry = kabiroSchema.table(
     requirementRevisionId: uuid("requirement_revision_id"),
     createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    mentionedUserIds: uuid("mentioned_user_ids").array().default(sql`'{}'::uuid[]`).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
+    index("conversation_entry_conversation_kind_ordinal_idx").on(
+      table.conversationId,
+      table.kind,
+      table.ordinal,
+    ),
+    index("conversation_entry_created_by_idx")
+      .on(table.createdBy)
+      .where(sql`${table.createdBy} IS NOT NULL`),
+    index("conversation_entry_mentioned_user_ids_idx").using("gin", table.mentionedUserIds),
     uniqueIndex("conversation_entry_question_answer_uidx")
       .using("btree", table.inReplyToEntryId.asc().nullsLast())
       .where(sql`((${table.kind} = 'answer'::text) AND (${table.inReplyToEntryId} IS NOT NULL))`),
@@ -113,6 +124,9 @@ export const ticketConversation = kabiroSchema.table(
     contexts: jsonb("contexts").$type<ConversationContextRecord[]>().default([]).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
+    index("ticket_conversation_project_ticket_idx")
+      .on(table.projectId)
+      .where(sql`${table.ticketId} IS NOT NULL`),
     uniqueIndex("ticket_conversation_project_draft_uidx")
       .using(
         "btree",

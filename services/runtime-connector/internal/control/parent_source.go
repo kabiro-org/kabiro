@@ -3,7 +3,6 @@ package control
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/url"
@@ -12,6 +11,8 @@ import (
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
+
+const maxParentSourceStreams = 128
 
 // Source uses the authenticated Parent socket, never an App port, Child token,
 // arbitrary URL, or host listener. Each connection owns its streams; reconnect
@@ -53,7 +54,7 @@ func (streams *ParentSourceStreams) Start(ctx context.Context, control *Connecti
 		fail()
 		return
 	}
-	body, err := base64.StdEncoding.DecodeString(message.Data)
+	body, err := message.PayloadBytes()
 	if err != nil || len(body) > 4<<20 {
 		fail()
 		return
@@ -64,7 +65,7 @@ func (streams *ParentSourceStreams) Start(ctx context.Context, control *Connecti
 		streams.streams = make(map[string]context.CancelFunc)
 	}
 	_, duplicate := streams.streams[message.StreamID]
-	if duplicate || len(streams.streams) >= 16 {
+	if duplicate || len(streams.streams) >= maxParentSourceStreams {
 		streams.mu.Unlock()
 		cancel()
 		fail()
@@ -120,11 +121,11 @@ func (writer *sourceControlWriter) Flush() {
 }
 func (writer *sourceControlWriter) Write(data []byte) (int, error) {
 	writer.Flush()
-	return protocol.WriteBase64Chunks(data, 32<<10, func(encoded string) error {
+	return protocol.WriteChunks(data, 32<<10, func(chunk []byte) error {
 		if writer.failed || writer.ctx.Err() != nil {
 			return errors.New("Source stream closed")
 		}
-		if err := writer.control.Write(protocol.Message{Type: "stream-data", StreamID: writer.streamID, Data: encoded}); err != nil {
+		if err := writer.control.WriteBinary(protocol.BinaryOpStreamData, 0, writer.streamID, chunk); err != nil {
 			writer.failed = true
 			return errors.New("Source stream closed")
 		}

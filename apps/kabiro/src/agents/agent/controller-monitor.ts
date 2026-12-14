@@ -50,8 +50,49 @@ export type AgentMonitorDeps = {
   reconcileStop: ReconcileStop;
 };
 
-type AgentIntent = Awaited<ReturnType<AgentAdmission["intent"]>>;
 type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
+type MonitorState = {
+  inactiveObservations: number;
+  lastObservedAt: number;
+  lastRenewedAt: number;
+  needsSkillInspect: boolean;
+  lastSkillSignature: string;
+};
+
+const MONITOR_RENEW_INTERVAL_MS = 10_000;
+const MONITOR_WAKE_THROTTLE_MS = 250;
+
+function completedSkillToolID(block: unknown): string | null {
+  if (!block || typeof block !== "object") return null;
+  const tool = block as Record<string, unknown>;
+  if (tool["type"] !== "tool" || tool["name"] !== "skill") return null;
+  const state = tool["state"] as Record<string, unknown> | undefined;
+  const input = state?.["input"] as Record<string, unknown> | undefined;
+  return state?.["status"] === "completed" && typeof input?.["id"] === "string"
+    ? input["id"]
+    : null;
+}
+
+function skillLoadSignature(messages: readonly unknown[]): string {
+  const parts: string[] = [];
+  for (const item of messages) {
+    if (!item || typeof item !== "object") continue;
+    const msg = item as Record<string, unknown>;
+    const id = typeof msg["id"] === "string" ? msg["id"] : "";
+    const type = typeof msg["type"] === "string" ? msg["type"] : "";
+    if (type === "user" && Array.isArray(msg["skills"]) && msg["skills"].length) {
+      parts.push(`u:${id}:${JSON.stringify(msg["skills"])}`);
+    } else if (typeof msg["skill"] === "string") {
+      parts.push(`e:${id}:${msg["skill"]}`);
+    } else if (type === "assistant" && Array.isArray(msg["content"])) {
+      for (const block of msg["content"]) {
+        const skillID = completedSkillToolID(block);
+        if (skillID) parts.push(`t:${id}:${skillID}`);
+      }
+    }
+  }
+  return parts.join("|");
+}
 
 export function createAgentMonitor(deps: AgentMonitorDeps): {
   monitor: MonitorTurn;
@@ -93,7 +134,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     if (!current) return;
     console.warn("[kabiro] Coding ownership renewal refused", { turnID, changeID, ...current });
     await stop.persist(changeID, "authority-loss");
-    activity.run(reconcileStop(changeID));
+    activity.run(reconcileStop(changeID).finally(() => activity.notifyActivity(changeID)));
   }
 
   async function settleSucceededTurn(
@@ -185,34 +226,38 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     changeID: string,
     turnID: string,
     ownerToken: string,
-    lastObservedAt: number,
+    state: MonitorState,
   ): Promise<
     | { status: "stop" }
     | { status: "wait" }
     | { status: "observe"; session: AgentRow; sessionID: string }
   > {
-    if (!(await renewExecution(turnID, ownerToken))) {
-      const stopped = await readAgentRow(database, changeID);
-      if (stopped?.state === "stopped" && stopped.activeTurnID === turnID) {
-        activity.run(reconcileStop(changeID));
-      } else {
-        await handleOwnershipRefusal(changeID, turnID, ownerToken);
+    const now = performance.now();
+    if (state.lastRenewedAt === 0 || now - state.lastRenewedAt >= MONITOR_RENEW_INTERVAL_MS) {
+      if (!(await renewExecution(turnID, ownerToken))) {
+        const stopped = await readAgentRow(database, changeID);
+        if (stopped?.state === "stopped" && stopped.activeTurnID === turnID) {
+          activity.run(reconcileStop(changeID).finally(() => activity.notifyActivity(changeID)));
+        } else {
+          await handleOwnershipRefusal(changeID, turnID, ownerToken);
+        }
+        return { status: "stop" };
       }
-      return { status: "stop" };
+      state.lastRenewedAt = performance.now();
     }
     const session = await readAgentRow(database, changeID);
     if (!session?.sessionID || session.activeTurnID !== turnID) return { status: "stop" };
     if (session.state === "stopped") {
-      activity.run(reconcileStop(changeID));
+      activity.run(reconcileStop(changeID).finally(() => activity.notifyActivity(changeID)));
       return { status: "stop" };
     }
     if (session.state !== "working") return { status: "stop" };
     if (["failed", "stopped"].includes(session.runtimeState)) {
       throw new Error("The Ticket Workspace stopped during implementation");
     }
-    if (performance.now() - lastObservedAt >= nativeLifecycleWindowMS) {
+    if (performance.now() - state.lastObservedAt >= nativeLifecycleWindowMS) {
       throw new Error(
-        "OpenCode execution could not be observed within the recovery window; its outcome is uncertain",
+        "OpenCode execution could not be observed within the recovery window. Send a new message to retry.",
       );
     }
     if (!hub.connected(session.runtimeAttemptID) || session.runtimeState !== "ready") {
@@ -223,18 +268,18 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
 
   async function observeStep(
     client: OpenCodeClient,
-    intent: AgentIntent,
+    promptID: string,
     changeID: string,
     turnID: string,
     ownerToken: string,
     session: AgentRow,
     sessionID: string,
-    state: { inactiveObservations: number; lastObservedAt: number },
+    state: MonitorState,
   ): Promise<"continue" | "return" | "sleep"> {
     try {
       return await runObservation(
         client,
-        intent,
+        promptID,
         changeID,
         turnID,
         ownerToken,
@@ -255,51 +300,103 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     }
   }
 
+  async function handleObservedMessages(params: {
+    client: OpenCodeClient;
+    work: Awaited<ReturnType<typeof observeOpenCodeWork>>;
+    orphanedShells: boolean;
+    messages: Awaited<ReturnType<typeof readOpenCodeInputMessages>>;
+    promptID: string;
+    changeID: string;
+    turnID: string;
+    ownerToken: string;
+    activeInboxID: string | null;
+    state: MonitorState;
+  }): Promise<"continue" | "return" | null> {
+    const skillSignature = skillLoadSignature(params.messages.data);
+    if (skillSignature !== params.state.lastSkillSignature) {
+      await recordNativeSkillLoads(
+        database,
+        turns,
+        params.turnID,
+        params.ownerToken,
+        params.activeInboxID,
+        params.messages.data,
+      );
+      params.state.lastSkillSignature = skillSignature;
+    }
+    if (!params.work.running) {
+      const outcome = classifyAgentTurn(params.messages.data, params.promptID, false);
+      if (activity.isClosed()) return "return";
+      if (
+        await settleIfDone(
+          outcome,
+          params.changeID,
+          params.turnID,
+          params.ownerToken,
+          params.activeInboxID,
+        )
+      ) {
+        return "return";
+      }
+      return null;
+    }
+    if (
+      params.orphanedShells &&
+      classifyAgentTurn(params.messages.data, params.promptID, false).state !== "pending"
+    ) {
+      await Promise.all(
+        params.work.shells.map((shell) =>
+          params.client.shell.remove(
+            { id: shell.id, location: params.work.location },
+            { signal: AbortSignal.timeout(5_000) },
+          ),
+        ),
+      );
+      return "continue";
+    }
+    return null;
+  }
+
   async function runObservation(
     client: OpenCodeClient,
-    intent: AgentIntent,
+    promptID: string,
     changeID: string,
     turnID: string,
     ownerToken: string,
     session: AgentRow,
     sessionID: string,
-    state: { inactiveObservations: number; lastObservedAt: number },
+    state: MonitorState,
   ): Promise<"continue" | "return" | "sleep"> {
     const work = await observeOpenCodeWork(client, sessionID);
+    const orphanedShells = !work.sessionsRunning && !work.unknownShell && work.shells.length > 0;
+    const inspectMessages = !work.running || orphanedShells || state.needsSkillInspect;
+    state.needsSkillInspect = false;
     const [, messages] = await Promise.all([
       usageJournal.drain(turnID, client, sessionID, work.sessionIDs),
-      readOpenCodeInputMessages(
-        client,
-        sessionID,
-        intent.promptID,
-        AbortSignal.any([activity.signal, AbortSignal.timeout(5_000)]),
-      ),
+      inspectMessages
+        ? readOpenCodeInputMessages(
+            client,
+            sessionID,
+            promptID,
+            AbortSignal.any([activity.signal, AbortSignal.timeout(5_000)]),
+          )
+        : Promise.resolve(null),
     ]);
     state.lastObservedAt = performance.now();
-    await recordNativeSkillLoads(
-      database,
-      turns,
-      turnID,
-      ownerToken,
-      session.activeInboxID,
-      messages.data,
-    );
-    if (!work.running) {
-      const outcome = classifyAgentTurn(messages.data, intent.promptID, false);
-      if (activity.isClosed()) return "return";
-      if (await settleIfDone(outcome, changeID, turnID, ownerToken, session.activeInboxID)) {
-        return "return";
-      }
-    } else if (!work.sessionsRunning && !work.unknownShell && work.shells.length > 0) {
-      if (classifyAgentTurn(messages.data, intent.promptID, false).state !== "pending") {
-        for (const shell of work.shells) {
-          await client.shell.remove(
-            { id: shell.id, location: work.location },
-            { signal: AbortSignal.timeout(5_000) },
-          );
-        }
-        return "continue";
-      }
+    if (messages) {
+      const next = await handleObservedMessages({
+        client,
+        work,
+        orphanedShells,
+        messages,
+        promptID,
+        changeID,
+        turnID,
+        ownerToken,
+        activeInboxID: session.activeInboxID,
+        state,
+      });
+      if (next) return next;
     }
     if (activity.isClosed()) return "return";
     state.inactiveObservations = work.running ? 0 : state.inactiveObservations + 1;
@@ -335,17 +432,17 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
 
   async function runMonitorLoop(
     client: OpenCodeClient,
-    intent: AgentIntent,
+    promptID: string,
     initialAttemptID: string,
     changeID: string,
     turnID: string,
     ownerToken: string,
     wake: ReturnType<typeof createActivityWake>,
+    state: MonitorState,
   ) {
-    const state = { inactiveObservations: 0, lastObservedAt: performance.now() };
     while (!activity.isClosed()) {
       const rev = wake.revision();
-      const check = await verifyMonitorSession(changeID, turnID, ownerToken, state.lastObservedAt);
+      const check = await verifyMonitorSession(changeID, turnID, ownerToken, state);
       if (check.status === "stop") return;
       if (check.status === "wait") {
         await Bun.sleep(1_000);
@@ -354,7 +451,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       if (check.session.runtimeAttemptID !== initialAttemptID) return;
       const step = await observeStep(
         client,
-        intent,
+        promptID,
         changeID,
         turnID,
         ownerToken,
@@ -365,34 +462,56 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       if (step === "continue") continue;
       if (step === "return") return;
       if (state.inactiveObservations) await Bun.sleep(1_000);
-      else await wake.wait(rev, 15_000);
-      if (!activity.isClosed()) await Bun.sleep(100);
+      else
+        await wake.wait(
+          rev,
+          Math.max(0, MONITOR_RENEW_INTERVAL_MS - (performance.now() - state.lastRenewedAt)),
+        );
+      if (!activity.isClosed()) await Bun.sleep(MONITOR_WAKE_THROTTLE_MS);
     }
   }
 
-  async function monitor(changeID: string, _userID: string, turnID: string, ownerToken: string) {
+  async function monitor(
+    changeID: string,
+    _userID: string,
+    turnID: string,
+    ownerToken: string,
+    known?: { promptID: string; sessionID: string },
+  ) {
     if (activity.isClosed() || monitors.has(turnID)) return;
     monitors.add(turnID);
     const wake = createActivityWake(activity.signal);
     let detach: (() => void) | undefined;
     try {
-      const intent = await admission.intent(turnID);
-      const initial = await readAgentRow(database, changeID);
+      const [promptID, initial] = await Promise.all([
+        known ? Promise.resolve(known.promptID) : admission.intent(turnID).then((i) => i.promptID),
+        readAgentRow(database, changeID),
+      ]);
       if (!initial?.sessionID) return;
       const client = createOpenCodeClient(
         createChangeAgentTransport(database, hub, initial.runtimeAttemptID, turnID, ownerToken),
       );
+      const state: MonitorState = {
+        inactiveObservations: 0,
+        lastObservedAt: performance.now(),
+        lastRenewedAt: 0,
+        needsSkillInspect: false,
+        lastSkillSignature: "",
+      };
       detach = activity.subscribeAttemptEvents(initial.runtimeAttemptID, (type) => {
-        if (!type.endsWith(".delta") && type !== "session.tool.progress") wake.notify();
+        if (type.endsWith(".delta") || type === "session.tool.progress") return;
+        if (type.includes("skill")) state.needsSkillInspect = true;
+        wake.notify();
       });
       await runMonitorLoop(
         client,
-        intent,
+        promptID,
         initial.runtimeAttemptID,
         changeID,
         turnID,
         ownerToken,
         wake,
+        state,
       );
     } finally {
       detach?.();

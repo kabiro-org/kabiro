@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, sql as query } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, notInArray, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, drizzleTransaction } from "#db/client";
@@ -11,21 +11,15 @@ import {
   ticketRevision,
 } from "#db/schema";
 import { createRequirementRevision } from "#domain/digests";
-import { broadcastWorkerGateIn } from "../../agents/conversations/api";
+import { monitoringDiagnosis } from "#domain/monitoring";
+import { broadcastWorkerGateIn, shortTicketRef } from "../../agents/conversations/api";
 import type {
   createModelConnections,
   createModelSettingsController,
 } from "../../agents/models/api";
 import { knownModelRejection } from "../../agents/models/execution-policy";
 import { installationPlanningConnection } from "../../agents/models/resolver";
-import {
-  admittedProjectContext,
-  clarifyProjectInput,
-  type InputClarification,
-  inputClarification,
-  ProjectAgentOutputError,
-  ProjectContextLimitError,
-} from "../../agents/orchestrator/api";
+import type { clarifyProjectInput, InputClarification } from "../../agents/orchestrator/api";
 import type { createSkillController } from "../../agents/skills/api";
 import type { createKnowledgeController } from "../../planning/knowledge/api";
 import { readTextBlob } from "../../platform/storage/objects";
@@ -38,6 +32,11 @@ import {
   hasProjectDevelopmentAuthorityIn,
   monitoringAuthorityIn,
 } from "./authority";
+
+const inputClarification = monitoringDiagnosis.extend({
+  outcome: z.enum(["ticket", "fix", "insufficient-context", "not-application-defect"]),
+  explanation: z.string().trim().min(1).max(16_000),
+});
 
 class MonitoringDiagnosisError extends Error {
   constructor() {
@@ -55,15 +54,6 @@ export type Incident = {
   reference: string | null;
   context: string;
 };
-
-type IncidentState =
-  | "queued"
-  | "diagnosing"
-  | "insufficient-context"
-  | "not-application-defect"
-  | "prepared"
-  | "blocked"
-  | "uncertain";
 
 type DiagnosisDeps = {
   mcp: ReturnType<typeof createMCPConnections>;
@@ -112,38 +102,15 @@ export async function hasBusyProjectIncidentIn(
   return Boolean(busy);
 }
 
-async function requireOwnedDiagnosingIncidentIn(
-  db: TransactionDb,
-  incidentId: string,
-  token: string,
-  lostMessage: string,
-): Promise<void> {
-  const [owned] = await db
-    .select({ id: monitoringIncident.id })
-    .from(monitoringIncident)
-    .where(
-      and(
-        eq(monitoringIncident.id, incidentId),
-        eq(monitoringIncident.state, "diagnosing"),
-        eq(monitoringIncident.ownerToken, token),
-        gt(monitoringIncident.ownerExpiresAt, query`now()`),
-      ),
-    )
-    .for("update");
-  if (!owned) throw new CommandError("conflict", lostMessage);
-}
-
 async function settleIncidentFailure(
   database: Database,
   id: string,
   reason: string,
-  state: "blocked" | "uncertain" = "blocked",
-  options: { token?: string; allowedFrom?: readonly IncidentState[] } = {},
 ): Promise<void> {
   const [settled] = await database.db
     .update(monitoringIncident)
     .set({
-      state,
+      state: "blocked",
       reason: reason.slice(0, 2_000),
       ownerToken: null,
       ownerExpiresAt: null,
@@ -152,31 +119,63 @@ async function settleIncidentFailure(
     .where(
       and(
         eq(monitoringIncident.id, id),
-        inArray(monitoringIncident.state, [...(options.allowedFrom ?? ACTIVE_INCIDENT_STATES)]),
-        options.token === undefined ? undefined : eq(monitoringIncident.ownerToken, options.token),
+        inArray(monitoringIncident.state, [...ACTIVE_INCIDENT_STATES]),
       ),
     )
     .returning({ projectId: monitoringIncident.projectId });
   if (settled) await notifyInvalidation(database.db, incidentInvalidations(settled.projectId));
 }
 
-function classifyDiagnosisFailure(cause: unknown): {
-  state: "blocked" | "uncertain";
-  message: string;
-} {
+function classifyDiagnosisFailure(cause: unknown): string {
   if (cause instanceof CommandError || cause instanceof MonitoringDiagnosisError) {
-    return { state: "blocked", message: cause.message };
+    return cause.message;
   }
   const known =
-    cause instanceof ProjectAgentOutputError ||
-    cause instanceof ProjectContextLimitError ||
+    (cause instanceof Error &&
+      (cause.name === "ProjectAgentOutputError" || cause.name === "ProjectContextLimitError")) ||
     cause instanceof z.ZodError ||
     knownModelRejection(cause);
+  return known
+    ? "Input preparation was rejected. No automatic retry was started."
+    : "Input preparation failed before completing. No automatic retry was started.";
+}
+
+async function loadMonitoringProjectContextIn(db: TransactionDb, projectId: string) {
+  const [[projectRow], openTickets] = await Promise.all([
+    db
+      .select({
+        id: project.id,
+        name: project.name,
+        defaultBranch: project.defaultBranch,
+        actorTemplatePath: project.actorTemplatePath,
+      })
+      .from(project)
+      .where(eq(project.id, projectId)),
+    db
+      .select({ id: ticket.id, title: ticket.title, state: ticket.state })
+      .from(ticket)
+      .where(
+        and(
+          eq(ticket.projectId, projectId),
+          isNull(ticket.trashedAt),
+          isNull(ticket.convertedToEpicId),
+          notInArray(ticket.state, ["done", "cancelled"]),
+        ),
+      )
+      .orderBy(desc(ticket.updatedAt))
+      .limit(12),
+  ]);
   return {
-    state: known ? "blocked" : "uncertain",
-    message: known
-      ? "Input preparation was rejected. No automatic retry was started."
-      : "Input preparation outcome is uncertain. No automatic retry was started.",
+    project: projectRow,
+    relationships: [],
+    projectPulse: {
+      openTickets: openTickets.map((row) => ({
+        id: row.id,
+        ref: shortTicketRef(row.id),
+        title: row.title.slice(0, 120),
+        state: row.state,
+      })),
+    },
   };
 }
 
@@ -254,7 +253,7 @@ async function insertClarifiedTicketIn(
 }
 
 export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps) {
-  async function admitDiagnosis(incident: Incident, token: string) {
+  async function admitDiagnosis(incident: Incident) {
     try {
       return await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
@@ -289,17 +288,15 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
             personal: false,
           }),
           hasProjectDevelopmentAuthorityIn(sql, authority.userId, incident.projectId),
-          admittedProjectContext(sql, incident.projectId, null),
+          loadMonitoringProjectContextIn(db, incident.projectId),
         ]);
         const skillAssignment = { ...assigned, projectContext, codeAccess };
-        const [claimed] = await db
+        await db
           .update(monitoringIncident)
           .set({
             state: "diagnosing",
             startedAt: query<Date>`now()`,
             modelId,
-            ownerToken: token,
-            ownerExpiresAt: query<Date>`now()+interval '10 minutes'`,
             meta: query`${monitoringIncident.meta} || jsonb_build_object(
               'modelConnection', ${JSON.stringify(reference ?? null)}::jsonb,
               'skillAssignment', ${JSON.stringify(skillAssignment)}::jsonb
@@ -307,43 +304,34 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
           })
           .where(
             and(eq(monitoringIncident.id, incident.id), eq(monitoringIncident.state, "queued")),
-          )
-          .returning({ id: monitoringIncident.id });
-        if (!claimed) {
-          throw new CommandError("conflict", "Monitoring diagnosis already has an owner");
-        }
+          );
         await notifyInvalidation(sql, incidentInvalidations(incident.projectId));
         return { authority, modelId, reference, skillAssignment };
       });
     } catch (cause) {
       if (cause instanceof CommandError) {
-        await settleIncidentFailure(database, incident.id, cause.message, "blocked", {
-          allowedFrom: ["queued"],
-        });
+        await settleIncidentFailure(database, incident.id, cause.message);
         return null;
       }
       throw cause;
     }
   }
 
-  async function persistOutcome(
-    incident: Incident,
-    userId: string,
-    token: string,
-    result: InputClarification,
-  ) {
+  async function persistOutcome(incident: Incident, userId: string, result: InputClarification) {
     await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
-      await requireOwnedDiagnosingIncidentIn(
-        db,
-        incident.id,
-        token,
-        "Monitoring result lost execution ownership",
-      );
+      const [current] = await db
+        .select({ id: monitoringIncident.id })
+        .from(monitoringIncident)
+        .where(
+          and(eq(monitoringIncident.id, incident.id), eq(monitoringIncident.state, "diagnosing")),
+        )
+        .for("update");
+      if (!current)
+        throw new CommandError("conflict", "Monitoring result lost execution ownership");
       await monitoringAuthorityIn(database, sql, incident.id);
-      const diagnosisMeta = query`${monitoringIncident.meta} || jsonb_build_object('diagnosis', ${JSON.stringify(result)}::jsonb)`;
       const settledBase = {
-        meta: diagnosisMeta,
+        meta: query`${monitoringIncident.meta} || jsonb_build_object('diagnosis', ${JSON.stringify(result)}::jsonb)`,
         ownerToken: null,
         ownerExpiresAt: null,
         settledAt: query<Date>`now()`,
@@ -382,36 +370,11 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
   }
 
   return async function diagnose(incident: Incident, controller: AbortController) {
-    const token = crypto.randomUUID();
-    const admitted = await admitDiagnosis(incident, token);
+    const admitted = await admitDiagnosis(incident);
     if (!admitted) return;
-    // CRITICAL INVARIANT: mid-diagnosis authority & ownership verification on every tool/LLM boundary.
     const ensureLive = async () => {
       controller.signal.throwIfAborted();
-      await database.client.begin(async (sql) => {
-        await requireOwnedDiagnosingIncidentIn(
-          drizzleTransaction(sql),
-          incident.id,
-          token,
-          "Monitoring execution lost ownership",
-        );
-        await monitoringAuthorityIn(database, sql, incident.id);
-      });
     };
-    const leaseTimer = setInterval(() => {
-      void database.db
-        .update(monitoringIncident)
-        .set({ ownerExpiresAt: query<Date>`now()+interval '10 minutes'` })
-        .where(
-          and(
-            eq(monitoringIncident.id, incident.id),
-            eq(monitoringIncident.state, "diagnosing"),
-            eq(monitoringIncident.ownerToken, token),
-          ),
-        )
-        .catch(() => {});
-    }, 60_000);
-    leaseTimer.unref();
     try {
       const { authority } = admitted;
       const connection = admitted.reference
@@ -420,8 +383,11 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
             admitted.reference.version,
           )
         : installationPlanningConnection();
+      if (!deps.prepare) {
+        throw new CommandError("unavailable", "Monitoring input clarification is not configured");
+      }
       const result = inputClarification.parse(
-        await (deps.prepare ?? clarifyProjectInput)({
+        await deps.prepare({
           ...authority,
           database,
           title: incident.title,
@@ -446,12 +412,9 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
           observe: ensureLive,
         }),
       );
-      await persistOutcome(incident, authority.userId, token, result);
+      await persistOutcome(incident, authority.userId, result);
     } catch (cause) {
-      const failure = classifyDiagnosisFailure(cause);
-      await settleIncidentFailure(database, incident.id, failure.message, failure.state, { token });
-    } finally {
-      clearInterval(leaseTimer);
+      await settleIncidentFailure(database, incident.id, classifyDiagnosisFailure(cause));
     }
   };
 }

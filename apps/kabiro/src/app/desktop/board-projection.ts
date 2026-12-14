@@ -1,16 +1,32 @@
 import type { Accessor, SourceAccessor } from "solid-js";
 import { createMemo } from "solid-js";
 import { type BoardStage, ticketBoardStage, ticketBoardStatus } from "#domain/interface";
-import {
-  dependencyWouldCycle,
-  type PrerequisiteView,
-  prerequisiteIsDelivered,
-} from "#domain/ticket";
+import { type PrerequisiteView, prerequisiteIsDelivered } from "#domain/ticket";
 import type { Change, Ticket } from "../../coding/change/contracts";
 import type { RuntimeAttempt } from "../../coding/runtime/contracts";
+import { ticketReference } from "../../planning/projects/contracts";
 import type { createProjectPlanning } from "../../planning/projects/planning";
 import { t } from "../i18n/client";
 import type { TicketDetail } from "./kabiro-workspace-state";
+
+export interface TicketIndex {
+  readonly byID: ReadonlyMap<string, Ticket>;
+  readonly byRef: ReadonlyMap<string, Ticket>;
+  readonly normalized: readonly { readonly id: string; readonly ticket: Ticket }[];
+}
+
+export function buildTicketIndex(tickets: readonly Ticket[]): TicketIndex {
+  const byID = new Map<string, Ticket>();
+  const byRef = new Map<string, Ticket>();
+  const normalized: Array<{ readonly id: string; readonly ticket: Ticket }> = [];
+  for (const ticket of tickets) {
+    byID.set(ticket.id, ticket);
+    if (ticket.trashedAt) continue;
+    byRef.set(ticketReference(ticket.id).toUpperCase(), ticket);
+    normalized.push({ id: ticket.id.replaceAll("-", "").toUpperCase(), ticket });
+  }
+  return { byID, byRef, normalized };
+}
 
 interface BoardProjectionDependencies {
   changes: Accessor<Change[]>;
@@ -31,15 +47,21 @@ interface BoardProjectionDependencies {
 }
 
 export function createBoardProjection(dependencies: BoardProjectionDependencies) {
-  const activeTickets = () =>
-    (dependencies.tickets.data() as Ticket[] | undefined)?.slice(0, dependencies.ticketLimit()) ??
-    [];
+  const activeTickets = createMemo(
+    () =>
+      (dependencies.tickets.data() as Ticket[] | undefined)?.slice(0, dependencies.ticketLimit()) ??
+      [],
+  );
 
-  const retainedTickets = () =>
-    (dependencies.history.data() as Ticket[] | undefined)?.slice(0, dependencies.historyLimit()) ??
-    [];
+  const retainedTickets = createMemo(
+    () =>
+      (dependencies.history.data() as Ticket[] | undefined)?.slice(
+        0,
+        dependencies.historyLimit(),
+      ) ?? [],
+  );
 
-  const ticketList = () => {
+  const ticketList = createMemo(() => {
     const selected = dependencies.detail()?.ticket;
     return [
       ...new Map(
@@ -52,7 +74,9 @@ export function createBoardProjection(dependencies: BoardProjectionDependencies)
         ].map((ticket) => [ticket.id, ticket]),
       ).values(),
     ];
-  };
+  });
+
+  const ticketIndex = createMemo(() => buildTicketIndex(ticketList()));
 
   const changesByTicket = createMemo(
     () => new Map(dependencies.changes().map((change) => [change.ticketId, change])),
@@ -63,7 +87,7 @@ export function createBoardProjection(dependencies: BoardProjectionDependencies)
   }
 
   const prerequisitesByTicket = createMemo(() => {
-    const byId = new Map(ticketList().map((ticket) => [ticket.id, ticket]));
+    const byId = ticketIndex().byID;
     const result = new Map<string, PrerequisiteView[]>();
     for (const edge of dependencies.dependencies.data() ?? []) {
       const ticket = byId.get(edge.prerequisiteId);
@@ -81,7 +105,12 @@ export function createBoardProjection(dependencies: BoardProjectionDependencies)
           promotionState: change?.promotionState,
         }),
       };
-      result.set(edge.ticketId, [...(result.get(edge.ticketId) ?? []), prerequisite]);
+      let list = result.get(edge.ticketId);
+      if (!list) {
+        list = [];
+        result.set(edge.ticketId, list);
+      }
+      list.push(prerequisite);
     }
     return result;
   });
@@ -96,14 +125,30 @@ export function createBoardProjection(dependencies: BoardProjectionDependencies)
 
   function dependencyCandidates(ticketID: string) {
     const edges = dependencies.dependencies.data() ?? [];
-    const linked = new Set(prerequisitesFor(ticketID).map((prerequisite) => prerequisite.id));
+    const dependents = new Map<string, string[]>();
+    const linked = new Set<string>();
+    for (const edge of edges) {
+      if (edge.ticketId === ticketID) linked.add(edge.prerequisiteId);
+      let list = dependents.get(edge.prerequisiteId);
+      if (!list) {
+        list = [];
+        dependents.set(edge.prerequisiteId, list);
+      }
+      list.push(edge.ticketId);
+    }
+    const ancestors = new Set<string>([ticketID]);
+    const stack = [ticketID];
+    while (stack.length) {
+      const current = stack.pop();
+      if (!current) continue;
+      for (const dependent of dependents.get(current) ?? []) {
+        if (ancestors.has(dependent)) continue;
+        ancestors.add(dependent);
+        stack.push(dependent);
+      }
+    }
     return ticketList()
-      .filter(
-        (ticket) =>
-          ticket.id !== ticketID &&
-          !linked.has(ticket.id) &&
-          !dependencyWouldCycle(edges, ticketID, ticket.id),
-      )
+      .filter((ticket) => !linked.has(ticket.id) && !ancestors.has(ticket.id))
       .sort((a, b) => a.title.localeCompare(b.title));
   }
 
@@ -143,27 +188,28 @@ export function createBoardProjection(dependencies: BoardProjectionDependencies)
     });
   }
 
-  const selectedProject = () =>
+  const selectedProject = createMemo(() =>
     dependencies.projects
       .data()
-      ?.find((project) => project.id === dependencies.selectedProjectID());
+      ?.find((project) => project.id === dependencies.selectedProjectID()),
+  );
 
-  const filteredProjects = () => {
+  const filteredProjects = createMemo(() => {
     const list = dependencies.projects.data() ?? [];
     const query = dependencies.projectSearchQuery().trim().toLocaleLowerCase();
     if (!query) return list;
     return list.filter((project) =>
       `${project.name} ${project.slug}`.toLocaleLowerCase().includes(query),
     );
-  };
+  });
 
-  const epicList = () => dependencies.epics.data() ?? [];
+  const epicList = createMemo(() => dependencies.epics.data() ?? []);
 
-  const scopedTickets = () => {
-    return [...activeTickets(), ...retainedTickets()];
-  };
+  const scopedTickets = createMemo(() => [...activeTickets(), ...retainedTickets()]);
 
-  const historyTickets = () => scopedTickets().filter((ticket) => lane(ticket) === "history");
+  const historyTickets = createMemo(() =>
+    scopedTickets().filter((ticket) => lane(ticket) === "history"),
+  );
 
   const boardHasMore = () =>
     dependencies.boardHistoryOpen()
@@ -189,6 +235,7 @@ export function createBoardProjection(dependencies: BoardProjectionDependencies)
   return {
     selectedProject,
     ticketList,
+    ticketIndex,
     changeFor,
     stagingRuntimeFor,
     epicList,

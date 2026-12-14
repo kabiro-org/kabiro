@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/gorilla/websocket"
@@ -41,11 +42,35 @@ type Manager struct {
 	ctx        context.Context
 	assignment protocol.Assignment
 	send       func(protocol.Message) error
+	sendBinary atomic.Pointer[func(opcode, flags byte, streamID string, payload []byte) error]
 	mutex      sync.Mutex
 	sessions   map[string]*languageSession
 	starting   map[string]struct{}
 	readers    sync.WaitGroup
 	stopping   bool
+}
+
+func (manager *Manager) SetBinarySender(fn func(opcode, flags byte, streamID string, payload []byte) error) {
+	if fn == nil {
+		manager.sendBinary.Store(nil)
+		return
+	}
+	manager.sendBinary.Store(&fn)
+}
+
+func (manager *Manager) sendWebSocket(streamID string, payload []byte) error {
+	if manager.ctx.Err() != nil {
+		return manager.ctx.Err()
+	}
+	if fn := manager.sendBinary.Load(); fn != nil && *fn != nil {
+		return (*fn)(protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSText, streamID, payload)
+	}
+	return manager.send(protocol.Message{
+		Type:        "websocket-message",
+		StreamID:    streamID,
+		MessageType: websocket.TextMessage,
+		Data:        base64.StdEncoding.EncodeToString(payload),
+	})
 }
 
 func NewManager(ctx context.Context, assignment protocol.Assignment, send func(protocol.Message) error) *Manager {
@@ -215,7 +240,7 @@ func (manager *Manager) Write(message protocol.Message) (bool, error) {
 	if session == nil {
 		return false, nil
 	}
-	body, err := base64.StdEncoding.DecodeString(message.Data)
+	body, err := message.PayloadBytes()
 	if err != nil || len(body) > maxLanguageBytes || message.MessageType != websocket.TextMessage {
 		return true, errors.New("invalid language message")
 	}
@@ -300,7 +325,7 @@ func (manager *Manager) read(streamID string, session *languageSession, output i
 		if err != nil || len(encoded) > maxLanguageBytes {
 			break
 		}
-		if manager.send(protocol.Message{Type: "websocket-message", StreamID: streamID, MessageType: websocket.TextMessage, Data: base64.StdEncoding.EncodeToString(encoded)}) != nil {
+		if manager.sendWebSocket(streamID, encoded) != nil {
 			break
 		}
 	}
@@ -354,7 +379,7 @@ func (manager *Manager) readDocument(streamID string, session *languageSession, 
 	if len(body) > maxLanguageBytes {
 		return errors.New("dependency document is too large")
 	}
-	return manager.send(protocol.Message{Type: "websocket-message", StreamID: streamID, MessageType: websocket.TextMessage, Data: base64.StdEncoding.EncodeToString(body)})
+	return manager.sendWebSocket(streamID, body)
 }
 
 func (session *languageSession) configuration(params any) []any {

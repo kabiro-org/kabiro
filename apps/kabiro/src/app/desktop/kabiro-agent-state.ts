@@ -1,5 +1,6 @@
+import { createStickToBottom } from "@ui-sdk/core";
 import type { Accessor } from "solid-js";
-import { createSignal, onCleanup, untrack } from "solid-js";
+import { createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { InterviewAnswer } from "#domain/conversation";
 import { deliveryBlocker } from "#domain/interface";
 import type { CodingReasoning } from "#domain/models";
@@ -14,10 +15,56 @@ import {
   restoreAttachmentContent,
 } from "../../planning/attachments/composer";
 import { ticketReference } from "../../planning/projects/contracts";
+import { createChangeEffect } from "../../shared/change-effect";
 import { type TranslationKey, t } from "../i18n/client";
-import { createChangeEffect } from "../realtime/reads";
-import { type followConversation, resizeComposer } from "./assistant-interaction";
+import { resizeComposer } from "../ui/client";
 import type { DesktopCore } from "./kabiro-workspace-state";
+
+export { resizeComposer };
+
+export function composerKeyDown(event: KeyboardEvent) {
+  if (
+    event.defaultPrevented ||
+    event.key !== "Enter" ||
+    event.shiftKey ||
+    event.isComposing ||
+    event.keyCode === 229
+  )
+    return;
+  event.preventDefault();
+  const element = event.currentTarget as HTMLTextAreaElement;
+  const submitter = element.form?.querySelector<HTMLButtonElement>('button[type="submit"]');
+  if (!element.disabled && element.value.trim() && submitter && !submitter.disabled)
+    element.form?.requestSubmit(submitter);
+}
+
+export function followConversation(
+  element: HTMLDivElement,
+  options?: { onAtBottomChange?: ((atBottom: boolean) => void) | undefined },
+) {
+  const stick = createStickToBottom({
+    threshold: 24,
+    initial: true,
+    ...(options?.onAtBottomChange
+      ? {
+          onChange: (state) => options.onAtBottomChange?.(state.following || state.atBottom),
+        }
+      : {}),
+  });
+  const disconnect = stick.connect(element);
+  stick.scrollToBottom({ behavior: "instant" });
+  return {
+    reset() {
+      options?.onAtBottomChange?.(true);
+      stick.scrollToBottom({ behavior: "instant" });
+    },
+    scrollToBottom(behavior: ScrollBehavior = "smooth") {
+      options?.onAtBottomChange?.(true);
+      stick.scrollToBottom({ behavior });
+    },
+    dispose: disconnect,
+  };
+}
 
 type PendingCommand = {
   readonly scope: string;
@@ -133,7 +180,7 @@ export function buildAgentHint(view: AgentView) {
       );
     }
     if (view.state === "committed") return t("desktop.agentHintReviewFinished");
-    if (view.state === "failed" && view.turn.state !== "uncertain") {
+    if (view.state === "failed") {
       return t("desktop.agentHintReviewFailed");
     }
   }
@@ -514,17 +561,21 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
       signals.changes().filter((c) => c.projectId === change.projectId),
     );
     if (!block) return undefined;
-    const ticket = board.ticketList().find((c) => c.id === block.ticketId);
+    const ticket = board.ticketIndex().byID.get(block.ticketId);
     return { reason: block.reason, title: ticket?.title ?? ticketReference(block.ticketId) };
   };
 
-  const ideTargets = (): RuntimeDockTarget[] => {
+  const ideTargets = createMemo<RuntimeDockTarget[]>(() => {
     const project = board.selectedProject();
     if (!project || !permissions.canDevelopProject() || signals.lifecycleProjectID() !== project.id)
       return [];
     const userId = dependencies.sessionUserID();
+    const ticketsByID = board.ticketIndex().byID;
     const ticketTitle = (ticketId: string) =>
-      board.ticketList().find((c) => c.id === ticketId)?.title ?? ticketReference(ticketId);
+      ticketsByID.get(ticketId)?.title ?? ticketReference(ticketId);
+    const allChanges = signals.changes();
+    const changesByID = new Map<string, Change>();
+    for (const change of allChanges) changesByID.set(change.id, change);
     const liveAttempts = signals
       .attempts()
       .filter(
@@ -532,10 +583,14 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
           a.projectId === project.id &&
           ["personal", "ticket"].includes(a.runtimeKind ?? "") &&
           (a.workspaceKind !== "personal" || a.ownerUserId === userId) &&
-          ["create-intended", "starting", "ready"].includes(a.state),
+          ["starting", "ready"].includes(a.state),
       );
+    let hasPersonalAttempt = false;
+    const liveChangeIDs = new Set<string>();
     const targets: RuntimeDockTarget[] = liveAttempts.map((a) => {
-      const change = a.changeId ? signals.changes().find((c) => c.id === a.changeId) : undefined;
+      if (a.workspaceKind === "personal") hasPersonalAttempt = true;
+      if (a.changeId) liveChangeIDs.add(a.changeId);
+      const change = a.changeId ? changesByID.get(a.changeId) : undefined;
       return {
         id: a.workspaceKind === "personal" ? `personal:${project.id}` : `change:${a.changeId}`,
         label:
@@ -549,7 +604,7 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
         ...(a.changeId ? { changeId: a.changeId } : {}),
       };
     });
-    if (!liveAttempts.some((a) => a.workspaceKind === "personal")) {
+    if (!hasPersonalAttempt) {
       targets.unshift({
         id: `personal:${project.id}`,
         label: t("desktop.myWorkspaceLower"),
@@ -557,11 +612,11 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
         projectId: project.id,
       });
     }
-    for (const change of signals.changes()) {
+    for (const change of allChanges) {
       if (
         change.projectId !== project.id ||
         ["cancelled", "cancelling", "delivering", "delivered"].includes(change.state) ||
-        liveAttempts.some((a) => a.changeId === change.id)
+        liveChangeIDs.has(change.id)
       )
         continue;
       targets.push({
@@ -572,9 +627,9 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
       });
     }
     return targets;
-  };
+  });
 
-  const previewTargets = (): RuntimeDockTarget[] => {
+  const previewTargets = createMemo<RuntimeDockTarget[]>(() => {
     const project = board.selectedProject();
     if (!project || signals.lifecycleProjectID() !== project.id) return [];
     const staging = board.stagingRuntimeFor(project.id);
@@ -585,7 +640,7 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
       ...projectPreviews.map((p) => appPreviewTarget(project.id, p, staging)),
     ];
     return targets.length ? targets : [defaultStagingTarget(project.id, undefined)];
-  };
+  });
 
   let conversationScroll: ReturnType<typeof followConversation> | undefined;
   onCleanup(() => conversationScroll?.dispose());
@@ -593,8 +648,8 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
   let observedProposalContext = "";
   let observedProposalID: string | undefined;
   createChangeEffect(
-    () => ({ key: conversationSelection.key(), proposal: signals.detail()?.proposal?.id }),
-    ({ key, proposal }) => {
+    () => [conversationSelection.key(), signals.detail()?.proposal?.id] as const,
+    ([key, proposal]) => {
       if (key !== observedProposalContext) {
         conversationScroll?.reset();
         observedProposalContext = key;

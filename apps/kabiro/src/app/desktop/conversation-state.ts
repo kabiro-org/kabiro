@@ -11,35 +11,6 @@ export interface ProvisionalUserMessage {
   readonly state: "sending" | "failed";
 }
 
-interface ProvisionalUserReceiver {
-  publishProvisionalUserMessage(scope: string, message: ProvisionalUserMessage): void;
-  markProvisionalUserMessageFailed(scope: string, commandId: string): void;
-  clearProvisionalUserMessage(scope: string, commandId: string): void;
-}
-
-const activeProvisionalReceivers = new Set<ProvisionalUserReceiver>();
-
-export function publishProvisionalUserMessage(
-  scope: string,
-  message: ProvisionalUserMessage,
-): void {
-  for (const receiver of activeProvisionalReceivers) {
-    receiver.publishProvisionalUserMessage(scope, message);
-  }
-}
-
-export function markProvisionalUserMessageFailed(scope: string, commandId: string): void {
-  for (const receiver of activeProvisionalReceivers) {
-    receiver.markProvisionalUserMessageFailed(scope, commandId);
-  }
-}
-
-export function clearProvisionalUserMessage(scope: string, commandId: string): void {
-  for (const receiver of activeProvisionalReceivers) {
-    receiver.clearProvisionalUserMessage(scope, commandId);
-  }
-}
-
 type Selection = Pick<
   ReturnType<typeof createConversationSelection>,
   "selected" | "scope" | "key" | "setSelections" | "setReadyKey"
@@ -146,13 +117,6 @@ export function createConversationState(input: {
       return next;
     });
   }
-
-  const receiver: ProvisionalUserReceiver = {
-    publishProvisionalUserMessage: publishUserMessage,
-    markProvisionalUserMessageFailed: markUserMessageFailed,
-    clearProvisionalUserMessage: clearUserMessage,
-  };
-  activeProvisionalReceivers.add(receiver);
 
   function matchesActiveScope(value: ConversationView): boolean {
     const expectedTicket = input.ticketID();
@@ -263,7 +227,6 @@ export function createConversationState(input: {
 
   onCleanup(() => {
     disposed = true;
-    activeProvisionalReceivers.delete(receiver);
     if (rafId !== undefined && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(rafId);
       rafId = undefined;

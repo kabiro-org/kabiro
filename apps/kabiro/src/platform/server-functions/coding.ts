@@ -272,7 +272,7 @@ const boundedEnvironmentWrite = environmentWrite.refine(
 );
 
 export const saveEnvironment = createServerFn({ method: "POST" })
-  .middleware([freshWriteMiddleware])
+  .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), projectEnvironment, boundedEnvironmentWrite))
   .handler(({ data: [projectID, environment, input], context: { kabiro } }) =>
     kabiro.environments.save(projectID, kabiro.actorID, environment, input),

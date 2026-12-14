@@ -13,6 +13,7 @@ import {
   usagePurpose,
   usageRate,
 } from "#domain/usage";
+import { runBounded } from "../../shared/run-bounded";
 
 const identity = z.string().min(1).max(400);
 const nonNegSafeInt = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -40,49 +41,31 @@ export type UsageEntry = z.infer<typeof entry>;
 type Database = Pick<ReturnType<typeof createDatabase>, "db"> & {
   client: ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
 };
-type LockedUsageRow = {
-  rate: UsageOperation["rate"];
-  settledAt: Date | null;
-  replayCursors: Record<string, { sequence: number; startSequence: number }>;
-  activeEventIds: Record<string, string>;
+
+type UsageJournalState = {
+  seenEvents: Map<string, Set<string>>;
+  cursors: Map<string, number>;
 };
 
-const parseCursor = (sessionID: string, sequence: number) => {
-  identity.parse(sessionID);
-  nonNegSafeInt.parse(sequence);
-};
+const journalStates = new WeakMap<object, UsageJournalState>();
 
-function shouldApplyUsageEntry(
-  row: LockedUsageRow,
-  value: Pick<UsageEntry, "eventID" | "source">,
-  cursor?: { sessionID: string; sequence: number },
-): boolean {
-  if (row.settledAt === null) return !Object.hasOwn(row.activeEventIds, value.eventID);
-  if (!cursor) return value.source === "unobserved";
-  return cursor.sequence > Number(row.replayCursors?.[cursor.sessionID]?.sequence ?? 0);
+function getJournalState(database: Database): UsageJournalState {
+  const key: object =
+    database.client &&
+    (typeof database.client === "object" || typeof database.client === "function")
+      ? (database.client as object)
+      : database;
+  let state = journalStates.get(key);
+  if (!state) {
+    state = { seenEvents: new Map(), cursors: new Map() };
+    journalStates.set(key, state);
+  }
+  return state;
 }
 
 export function createUsageJournal(database: Database) {
-  const advanceIn = (
-    db: Pick<Database["db"], "update">,
-    opID: string,
-    sessionID: string,
-    seq: number,
-  ) =>
-    db
-      .update(usageOperation)
-      .set({
-        replayCursors: expression`jsonb_set(
-          ${usageOperation.replayCursors},
-          ARRAY[${sessionID}]::text[],
-          jsonb_build_object(
-            'sequence', GREATEST(COALESCE((${usageOperation.replayCursors}->${sessionID}->>'sequence')::bigint, 0), ${seq}::bigint),
-            'startSequence', COALESCE((${usageOperation.replayCursors}->${sessionID}->>'startSequence')::bigint, 0)
-          ),
-          true
-        )`,
-      })
-      .where(eq(usageOperation.id, opID));
+  const { seenEvents, cursors } = getJournalState(database);
+  const cursorKey = (opID: string, sessionID: string) => `${opID}\0${sessionID}`;
 
   async function begin(
     input: UsageOperation,
@@ -91,10 +74,10 @@ export function createUsageJournal(database: Database) {
     const value = operation.parse(input);
     if (value.rate && (value.rate.provider !== value.provider || value.rate.model !== value.model))
       throw new Error("Usage rate must name the exact admitted model");
-    const replayCursors: Record<string, { sequence: number; startSequence: number }> = {};
     for (const { sessionID, sequence } of baselines) {
-      parseCursor(sessionID, sequence);
-      replayCursors[sessionID] = { sequence, startSequence: sequence };
+      identity.parse(sessionID);
+      nonNegSafeInt.parse(sequence);
+      cursors.set(cursorKey(value.id, sessionID), sequence);
     }
     await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
@@ -109,7 +92,6 @@ export function createUsageJournal(database: Database) {
           provider: value.provider,
           model: value.model,
           rate: value.rate,
-          replayCursors,
         })
         .onConflictDoNothing()
         .returning({ id: usageOperation.id });
@@ -141,42 +123,56 @@ export function createUsageJournal(database: Database) {
     cursor?: { sessionID: string; sequence: number },
   ) {
     const value = entry.parse(input);
-    if (cursor) parseCursor(cursor.sessionID, cursor.sequence);
-    await database.client.begin(async (sql) => {
-      const db = drizzleTransaction(sql);
-      const [row] = await db
-        .select({
-          rate: usageOperation.rate,
-          settledAt: usageOperation.settledAt,
-          replayCursors: usageOperation.replayCursors,
-          activeEventIds: usageOperation.activeEventIds,
-        })
+    if (cursor) {
+      identity.parse(cursor.sessionID);
+      nonNegSafeInt.parse(cursor.sequence);
+    }
+    let seen = seenEvents.get(operationID);
+    if (!seen) {
+      seen = new Set();
+      seenEvents.set(operationID, seen);
+    }
+    if (seen.has(value.eventID)) return;
+    seen.add(value.eventID);
+
+    try {
+      const [existing] = await database.db
+        .select({ rate: usageOperation.rate, settledAt: usageOperation.settledAt })
         .from(usageOperation)
         .where(eq(usageOperation.id, operationID))
-        .for("update");
-      if (!row) throw new Error("Usage must be admitted before observation");
-      if (shouldApplyUsageEntry(row, value, cursor)) {
-        const estimate = estimateUsage(value.counters, row.rate ? usageRate.parse(row.rate) : null);
-        await db
-          .update(usageOperation)
-          .set({
-            steps: expression`${usageOperation.steps} + ${value.source === "unobserved" ? 0 : 1}`,
-            inputTokens: expression`${usageOperation.inputTokens} + ${String(value.counters.input ?? 0)}::bigint`,
-            outputTokens: expression`${usageOperation.outputTokens} + ${String(value.counters.output ?? 0)}::bigint`,
-            cacheReadTokens: expression`${usageOperation.cacheReadTokens} + ${String(value.counters.cacheRead ?? 0)}::bigint`,
-            cacheWriteTokens: expression`${usageOperation.cacheWriteTokens} + ${String(value.counters.cacheWrite ?? 0)}::bigint`,
-            knownNanoUsd: expression`${usageOperation.knownNanoUsd} + ${estimate.knownNanoUSD}::bigint`,
-            hasUnknown: expression`${usageOperation.hasUnknown} OR ${estimate.nanoUSD === null}`,
-            ...(row.settledAt === null
-              ? {
-                  activeEventIds: expression`jsonb_set(${usageOperation.activeEventIds}, ARRAY[${value.eventID}]::text[], to_jsonb('1'::text), true)`,
-                }
-              : {}),
-          })
-          .where(eq(usageOperation.id, operationID));
+        .limit(1);
+      if (!existing) throw new Error("Usage must be admitted before observation");
+      if (existing.settledAt !== null && value.source !== "unobserved" && !cursor) {
+        seen.delete(value.eventID);
+        return;
       }
-      if (cursor) await advanceIn(db, operationID, cursor.sessionID, cursor.sequence);
-    });
+
+      const rate = existing.rate ? usageRate.parse(existing.rate) : null;
+      const estimate = estimateUsage(value.counters, rate);
+      const stepDelta = value.source === "unobserved" ? 0 : 1;
+      const isUnknown = estimate.nanoUSD === null;
+
+      await database.db
+        .update(usageOperation)
+        .set({
+          steps: expression`${usageOperation.steps} + ${stepDelta}`,
+          inputTokens: expression`${usageOperation.inputTokens} + ${String(value.counters.input ?? 0)}::bigint`,
+          outputTokens: expression`${usageOperation.outputTokens} + ${String(value.counters.output ?? 0)}::bigint`,
+          cacheReadTokens: expression`${usageOperation.cacheReadTokens} + ${String(value.counters.cacheRead ?? 0)}::bigint`,
+          cacheWriteTokens: expression`${usageOperation.cacheWriteTokens} + ${String(value.counters.cacheWrite ?? 0)}::bigint`,
+          knownNanoUsd: expression`${usageOperation.knownNanoUsd} + ${estimate.knownNanoUSD}::bigint`,
+          hasUnknown: expression`${usageOperation.hasUnknown} OR ${isUnknown}`,
+        })
+        .where(eq(usageOperation.id, operationID));
+    } catch (cause) {
+      seen.delete(value.eventID);
+      throw cause;
+    }
+
+    if (cursor) {
+      const key = cursorKey(operationID, cursor.sessionID);
+      cursors.set(key, Math.max(cursors.get(key) ?? 0, cursor.sequence));
+    }
   }
 
   async function closeOperation(
@@ -184,14 +180,17 @@ export function createUsageJournal(database: Database) {
     outcome: UsageEntry["outcome"],
     unknown = false,
   ) {
+    seenEvents.delete(operationID);
+    const cursorPrefix = `${operationID}\0`;
+    for (const key of cursors.keys()) {
+      if (key.startsWith(cursorPrefix)) cursors.delete(key);
+    }
     const rows = await database.db
       .update(usageOperation)
       .set({
         ...(unknown ? { hasUnknown: true } : {}),
         outcome,
         settledAt: expression`now()`,
-        activeEventIds: {},
-        replayCursors: expression`CASE WHEN ${usageOperation.engine} = 'opencode' THEN ${usageOperation.replayCursors} ELSE '{}'::jsonb END`,
       })
       .where(and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt)))
       .returning({ projectId: usageOperation.projectId });
@@ -208,15 +207,13 @@ export function createUsageJournal(database: Database) {
       closeOperation(operationID, outcome),
     abandon: (operationID: string) => closeOperation(operationID, "unknown", true),
     async advance(operationID: string, sessionID: string, sequence: number) {
-      parseCursor(sessionID, sequence);
-      await advanceIn(database.db, operationID, sessionID, sequence);
+      identity.parse(sessionID);
+      nonNegSafeInt.parse(sequence);
+      const key = cursorKey(operationID, sessionID);
+      cursors.set(key, Math.max(cursors.get(key) ?? 0, sequence));
     },
     async cursor(operationID: string, sessionID: string) {
-      const [row] = await database.db
-        .select({ replayCursors: usageOperation.replayCursors })
-        .from(usageOperation)
-        .where(eq(usageOperation.id, operationID));
-      return Number(row?.replayCursors?.[sessionID]?.sequence ?? 0);
+      return cursors.get(cursorKey(operationID, sessionID)) ?? 0;
     },
     async prune(now = new Date()): Promise<boolean> {
       const cutoff = expression`${now.toISOString()}::timestamptz - interval '13 months'`;
@@ -252,7 +249,7 @@ const messagesSchema = z.object({
   input_tokens_details: z.object({ cached_tokens: optCount }).optional(),
 });
 
-export function mastraCounters(usage: unknown, provider: string): UsageCounters {
+function mastraCounters(usage: unknown, provider: string): UsageCounters {
   let raw = usage;
   for (let i = 0; i < 3; i++) {
     const w = rawInput.safeParse(raw);
@@ -348,7 +345,7 @@ const tokensSchema = z.object({
   cache: z.object({ read: nonNegSafeInt, write: nonNegSafeInt }),
 });
 
-export const codingAllowanceDenial =
+const codingAllowanceDenial =
   "Kabiro Coding allowance paused subsequent inference. Existing code is retained; resume explicitly after reset or an allowance increase.";
 
 function openCodeCounters(input: unknown): UsageCounters {
@@ -438,15 +435,17 @@ type SessionTreeClient = {
   };
 };
 
+const SESSION_TREE_CONCURRENCY = 4;
+
 async function collectSessionChildren(
   client: SessionTreeClient,
   parentID: string,
   seen: Set<string>,
-  result: string[],
   resolveDir: () => Promise<string>,
-) {
+): Promise<string[]> {
   let cursor: string | undefined;
   const cursors = new Set<string>();
+  const children: string[] = [];
   do {
     const page = await client.session.list(
       { parentID, limit: 100, ...(cursor ? { cursor } : {}) },
@@ -457,7 +456,9 @@ async function collectSessionChildren(
         throw new Error("OpenCode child Session has inconsistent ancestry");
       if (!seen.has(child.id)) {
         seen.add(child.id);
-        result.push(child.id);
+        if (seen.size > 1_000)
+          throw new Error("OpenCode Session tree exceeds its observation bound");
+        children.push(child.id);
       }
     }
     cursor = page.cursor.next ?? undefined;
@@ -467,6 +468,7 @@ async function collectSessionChildren(
     }
     if (seen.size > 1_000) throw new Error("OpenCode Session tree exceeds its observation bound");
   } while (cursor);
+  return children;
 }
 
 export async function listOpenCodeSessionTree(
@@ -474,22 +476,28 @@ export async function listOpenCodeSessionTree(
   root: string,
   rootDirectory?: string,
 ) {
-  let directory = rootDirectory;
+  let directoryPromise = rootDirectory ? Promise.resolve(rootDirectory) : undefined;
   const result = [root];
   const seen = new Set(result);
-  const resolveDir = async () => {
-    if (directory) return directory;
-    const info = await client.session.get(
-      { sessionID: root },
-      { signal: AbortSignal.timeout(5_000) },
-    );
-    if (info.id !== root) throw new Error("OpenCode root Session has inconsistent ancestry");
-    directory = nativeDirectory.parse(info.location.directory);
-    return directory;
+  const resolveDir = () => {
+    if (!directoryPromise) {
+      directoryPromise = client.session
+        .get({ sessionID: root }, { signal: AbortSignal.timeout(5_000) })
+        .then((info) => {
+          if (info.id !== root) throw new Error("OpenCode root Session has inconsistent ancestry");
+          return nativeDirectory.parse(info.location.directory);
+        });
+    }
+    return directoryPromise;
   };
-  for (let i = 0; i < result.length; i++) {
-    const parentID = result[i];
-    if (parentID) await collectSessionChildren(client, parentID, seen, result, resolveDir);
+  let frontier = [root];
+  while (frontier.length > 0) {
+    const levelChildren: string[][] = Array.from({ length: frontier.length }, () => []);
+    await runBounded(frontier, SESSION_TREE_CONCURRENCY, async (parentID, index) => {
+      levelChildren[index] = await collectSessionChildren(client, parentID, seen, resolveDir);
+    });
+    frontier = levelChildren.flat();
+    result.push(...frontier);
   }
   return result;
 }

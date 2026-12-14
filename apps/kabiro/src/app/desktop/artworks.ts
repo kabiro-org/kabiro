@@ -60,13 +60,6 @@ export const desktopBackgrounds: readonly DesktopBackground[] = [
   },
 ] as const;
 
-export function orderedDesktopBackgrounds(selectedKey: DesktopBackgroundKey) {
-  return [
-    ...desktopBackgrounds.filter((background) => background.key === selectedKey),
-    ...desktopBackgrounds.filter((background) => background.key !== selectedKey),
-  ];
-}
-
 const LAST_BACKGROUND_KEY = "kabiro:bg:last";
 const PROJECT_BACKGROUND_PREFIX = "kabiro:bg:project:";
 
@@ -75,18 +68,14 @@ export function projectIDFromPathname(pathname: string): string | undefined {
   return match?.[1] ? decodeURIComponent(match[1]) : undefined;
 }
 
-/**
- * Synchronously reads the last active wallpaper for a project (or the last visited project)
- * so reloads paint the exact wallpaper from frame 0 without flashing the default artwork.
- */
 export function readCachedDesktopBackground(projectID?: string): DesktopBackgroundKey | undefined {
   if (typeof window === "undefined") return undefined;
   try {
-    const candidates = [
-      projectID ? window.localStorage.getItem(`${PROJECT_BACKGROUND_PREFIX}${projectID}`) : null,
-      window.localStorage.getItem(LAST_BACKGROUND_KEY),
-    ];
-    for (const candidate of candidates) {
+    for (const key of [
+      projectID ? `${PROJECT_BACKGROUND_PREFIX}${projectID}` : undefined,
+      LAST_BACKGROUND_KEY,
+    ]) {
+      const candidate = key ? window.localStorage.getItem(key) : null;
       if (candidate && isDesktopBackgroundKey(candidate)) return candidate;
     }
   } catch {
@@ -99,9 +88,7 @@ export function writeCachedDesktopBackground(key: DesktopBackgroundKey, projectI
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(LAST_BACKGROUND_KEY, key);
-    if (projectID) {
-      window.localStorage.setItem(`${PROJECT_BACKGROUND_PREFIX}${projectID}`, key);
-    }
+    if (projectID) window.localStorage.setItem(`${PROJECT_BACKGROUND_PREFIX}${projectID}`, key);
   } catch {
     /* Ignore storage quota errors. */
   }

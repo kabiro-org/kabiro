@@ -23,6 +23,7 @@ import {
   pendingReviewThreads,
   type VisualReview,
 } from "#domain/review";
+import { mentionedPeople } from "#domain/ticket";
 import { createAgentTurnAuthority, offloadTurnMetaBlobs } from "../../agents/turn-authority/api";
 import {
   assertMessageAttachmentsIn,
@@ -54,7 +55,7 @@ async function feedbackIn(sql: DatabaseTransaction | Database["client"], changeI
         WHEN feedback.kind<>'thread' OR feedback.state<>'open' THEN NULL
         WHEN dispatch.version IS NULL OR dispatch.version<feedback.version THEN 'pending'
         WHEN dispatch.state IN ('failed','stopped') THEN 'retry'
-        WHEN dispatch.state IN ('pending','dispatching','running','uncertain') THEN 'running'
+        WHEN dispatch.state IN ('pending','dispatching','running') THEN 'running'
         ELSE 'sent'
       END AS "correctionState",
       COALESCE((SELECT jsonb_agg(jsonb_build_object(
@@ -374,10 +375,14 @@ async function updateFeedbackInTx(params: {
     combined.length > MAX_REVIEW_FEEDBACK_MESSAGES
       ? combined.slice(-MAX_REVIEW_FEEDBACK_MESSAGES)
       : combined;
+  const mentionedUserIds = [
+    ...new Set(boundedMessages.flatMap((message) => mentionedPeople(message.body))),
+  ];
   await db
     .update(reviewFeedback)
     .set({
       messages: boundedMessages,
+      mentionedUserIds,
       version: query`${reviewFeedback.version}+1`,
     })
     .where(eq(reviewFeedback.id, input.feedbackId));
@@ -516,7 +521,7 @@ export function createVisualReviewController(
           .where(
             and(
               eq(agentTurn.changeId, changeID),
-              inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
+              inArray(agentTurn.state, ["pending", "dispatching", "running"]),
             ),
           )
           .limit(1),
@@ -583,6 +588,7 @@ export function createVisualReviewController(
           commitSha: commitSHA,
           annotation: annotation ?? null,
           mediaId: annotationMediaId,
+          mentionedUserIds: mentionedPeople(input.body),
           messages: [
             {
               id: messageId,

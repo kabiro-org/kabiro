@@ -4,9 +4,7 @@ export const knowledgeEn = {
   wikiPages: "Pages",
   wikiNavigation: "Wiki navigation",
   wikiNavigationWidth: "Wiki navigation width",
-  wikiRestoreFailed: "Revision could not be restored.",
   wikiPageUnavailable: "That Wiki page is not available. It may have been archived or renamed.",
-  wikiHistoryLoadFailed: "History could not be loaded. Close and try again.",
   wikiStorageUnavailable: "Browser storage is unavailable. Keep this page open until it saves.",
   wikiSaveFailed: "Your changes could not be saved.",
   wikiValidationTitleRequired: "Add a title to save.",
@@ -136,17 +134,6 @@ export const knowledgeEn = {
   wikiFailureRepeatedConflict:
     "Wiki changed repeatedly during the update. Saved content is retained; retry when edits settle.",
 
-  // Wiki revision history
-  wikiSelectedRevision: "Selected knowledge revision",
-  wikiRevisionActions: "Wiki revision actions",
-  wikiViewSourceChange: "View source change",
-  wikiHumanEdit: "Human edit",
-  wikiAiUpdate: "AI update",
-  wikiHistoricalPage: "Historical page",
-  wikiHistoryPanel: "Wiki history",
-  wikiCurrentVersion: "Current version",
-  wikiAiAuthor: "AI",
-
   // Inbox mentions
   inboxMembersLoadFailed: "Project members could not be loaded. Type @ again to retry.",
   inboxLoadingMembers: "Loading Project members…",
@@ -251,7 +238,6 @@ export const knowledgeEn = {
   learningProblem: "Problem",
   learningInsufficientEvidence: "Insufficient evidence",
   learningPlusUnknown: "+ unknown",
-  learningReviewStateUncertain: "Unconfirmed",
   learningActivitySetup: "Project setup",
   learningActivityProjectMessage: "Project chat",
   learningActivityProjectAnswer: "Project reply",

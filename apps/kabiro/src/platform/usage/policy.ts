@@ -2,32 +2,24 @@ import { and, eq, ne, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import {
-  accountAccess,
   installationSetting,
   type ProjectExecutionPolicyRecord,
-  projectMembership,
   project as projectTable,
   usageOperation,
 } from "#db/schema";
 import {
   type ExecutionPolicy,
   executionPolicyCommand,
-  type MemberSpendingCapRecord,
-  type SpendingCapOverride,
   type SpendingStatusView,
-  spendingCapOverrideCommand,
   tighterExecutionPolicy,
   type UsageSettingsView,
   usageMonth,
-  validateMemberCapOverride,
-  validExecutionPolicy,
 } from "#domain/usage";
 import { CommandError } from "../../shared/command-error";
 import {
   authorizeUsageScopeIn,
   EXECUTION_POLICY_SETTING_KEY,
   type GlobalExecutionPolicyPayload,
-  parseMemberSpendingCap,
   policyIn,
   spendingStatusForUser,
   type UsageSQL,
@@ -174,65 +166,6 @@ async function persistExecutionPolicyIn(
   if (!updated) throw new CommandError("conflict", "Usage settings changed; reload before saving");
 }
 
-async function persistMemberSpendingCapIn(
-  db: ReturnType<typeof drizzleTransaction>,
-  input: {
-    projectID: string | null;
-    targetUserID: string;
-    actorID: string;
-    expectedVersion: number;
-    cap: SpendingCapOverride;
-  },
-) {
-  const record: MemberSpendingCapRecord = {
-    version: input.expectedVersion + 1,
-    cap: input.cap,
-    updatedBy: input.actorID,
-    updatedAt: new Date().toISOString(),
-  };
-  const [existing] = input.projectID
-    ? await db
-        .select({ spendingCap: projectMembership.spendingCap })
-        .from(projectMembership)
-        .where(
-          and(
-            eq(projectMembership.projectId, input.projectID),
-            eq(projectMembership.userId, input.targetUserID),
-          ),
-        )
-        .for("update")
-    : await db
-        .select({ spendingCap: accountAccess.spendingCap })
-        .from(accountAccess)
-        .where(eq(accountAccess.userId, input.targetUserID))
-        .for("update");
-  if (!existing) {
-    throw new CommandError(
-      "not-found",
-      input.projectID ? "Project member not found" : "User account not found",
-    );
-  }
-  if (parseMemberSpendingCap(existing.spendingCap).version !== input.expectedVersion) {
-    throw new CommandError("conflict", "Developer spending cap changed; reload before saving");
-  }
-  if (input.projectID) {
-    await db
-      .update(projectMembership)
-      .set({ spendingCap: record })
-      .where(
-        and(
-          eq(projectMembership.projectId, input.projectID),
-          eq(projectMembership.userId, input.targetUserID),
-        ),
-      );
-    return;
-  }
-  await db
-    .update(accountAccess)
-    .set({ spendingCap: record, updatedAt: query`now()` })
-    .where(eq(accountAccess.userId, input.targetUserID));
-}
-
 export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
   const authorize = (
     sql: UsageSQL,
@@ -249,27 +182,7 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
     policy: Awaited<ReturnType<typeof policyIn>>,
     month?: string,
   ): Promise<UsageSettingsView> {
-    const db = drizzleTransaction(database.client);
-    const [allocation, accountRow, memberRow] = await Promise.all([
-      computeAllocationIn(database.client, projectID),
-      db
-        .select({ spendingCap: accountAccess.spendingCap })
-        .from(accountAccess)
-        .where(eq(accountAccess.userId, actorID))
-        .then((rows) => rows[0]),
-      projectID
-        ? db
-            .select({ spendingCap: projectMembership.spendingCap })
-            .from(projectMembership)
-            .where(
-              and(
-                eq(projectMembership.projectId, projectID),
-                eq(projectMembership.userId, actorID),
-              ),
-            )
-            .then((rows) => rows[0])
-        : Promise.resolve(undefined),
-    ]);
+    const allocation = await computeAllocationIn(database.client, projectID);
     return readUsageSettingsView({
       client: database.client,
       actorID,
@@ -278,8 +191,6 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
       policy,
       month,
       allocation,
-      globalOverride: parseMemberSpendingCap(accountRow?.spendingCap).cap,
-      projectOverride: parseMemberSpendingCap(memberRow?.spendingCap).cap,
     });
   }
 
@@ -304,11 +215,6 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
         const current = await policyIn(sql, projectID);
         if (current.version !== input.version)
           throw new CommandError("conflict", "Usage settings changed; reload before saving");
-        if (!validExecutionPolicy(input.policy))
-          throw new CommandError(
-            "invalid",
-            "Default per-developer cap cannot exceed the monthly spending cap",
-          );
         if (
           projectID &&
           (input.timezone !== undefined || !tighterExecutionPolicy(current.kabiro, input.policy))
@@ -339,39 +245,6 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
         });
         await notifyUsageInvalidationIn(db, projectID);
         return { rights, policy: await policyIn(sql, projectID) };
-      });
-      return readView(actorID, projectID, saved.rights, saved.policy);
-    },
-    async setMemberCap(
-      actorID: string,
-      projectID: string | null,
-      raw: unknown,
-    ): Promise<UsageSettingsView> {
-      const input = spendingCapOverrideCommand.parse(raw);
-      const saved = await database.client.begin(async (sql) => {
-        const rights = await authorize(sql, actorID, projectID, true, true);
-        const db = drizzleTransaction(sql);
-        const current = await policyIn(sql, projectID);
-        const scopeTotalCap = projectID
-          ? current.effective.spendingUSD
-          : current.kabiro.spendingUSD;
-        if (!validateMemberCapOverride(scopeTotalCap, input.cap)) {
-          throw new CommandError(
-            "forbidden",
-            projectID
-              ? "Member spending cap cannot exceed the Project's monthly spending cap"
-              : "Developer spending cap cannot exceed the Installation monthly spending cap",
-          );
-        }
-        await persistMemberSpendingCapIn(db, {
-          projectID,
-          targetUserID: input.userID,
-          actorID,
-          expectedVersion: input.version,
-          cap: input.cap,
-        });
-        await notifyUsageInvalidationIn(db, projectID);
-        return { rights, policy: current };
       });
       return readView(actorID, projectID, saved.rights, saved.policy);
     },

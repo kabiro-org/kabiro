@@ -162,7 +162,6 @@ jobs:
                     test "$(id -u)" = 1000
                     for bin in /usr/local/bin/kabiro-native-browser \
                       /usr/local/bin/kabiro-browser-worker \
-                      /usr/local/bin/kabiro-recording-encoder \
                       /usr/local/bin/agent-desktop \
                       /usr/local/bin/agent-desktop-linux-clipboard-owner \
                       /opt/kabiro/chromium \
@@ -384,16 +383,6 @@ jobs:
             --security-opt=no-new-privileges --tmpfs /tmp --workdir /opt/kabiro --entrypoint bun \
             --volume "$PWD/scripts/kabiro/image-smoke.ts:/smoke/image-smoke.ts:ro" \
             "$IMAGE_REF" /smoke/image-smoke.ts
-      - name: Verify the image's fixed upstream server-function transport
-        env:
-          IMAGE_REF: ${{ steps.build.outputs.ref }}
-        run: |
-          set -euo pipefail
-          docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
-            --security-opt=no-new-privileges --tmpfs /tmp --workdir /opt/kabiro --entrypoint bun \
-            --volume "$PWD/scripts/kabiro/framework-image-proof.ts:/proof/framework-image-proof.ts:ro" \
-            "$IMAGE_REF" /proof/framework-image-proof.ts "$IMAGE_REF" \
-            > "$RUNNER_TEMP/framework-security-proof.json"
       - name: Scan Kabiro image for fixable critical vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         env: *trivy-env
@@ -405,13 +394,11 @@ jobs:
           exit-code: 1
           format: json
           output: ${{ runner.temp }}/kabiro-security-scan.json
-      - name: Retain image security proof and scan evidence
+      - name: Retain image security scan evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: kabiro-security-${{ matrix.arch }}
-          path: |
-            ${{ runner.temp }}/framework-security-proof.json
-            ${{ runner.temp }}/kabiro-security-scan.json
+          path: ${{ runner.temp }}/kabiro-security-scan.json
           if-no-files-found: error
       - name: Sign Kabiro architecture image
         env:

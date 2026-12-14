@@ -4,7 +4,7 @@ import { readableMentions, serializeMentions } from "./mention-text";
 // Markdown remains the persisted format. The prose field and file controls edit
 // separate parts of that value; callers must retain/submit the complete content.
 const references = new WeakMap<HTMLTextAreaElement, string[]>();
-export function splitAttachmentContent(content: string) {
+function splitAttachmentContent(content: string) {
   const files: string[] = [];
   const text = content.replace(
     /(?<!`)(?<ticks>`+)(?!`)[\s\S]*?(?<!`)\k<ticks>(?!`)|~~~[\s\S]*?~~~|(?:\n\n)?!?\[[^\]\n]*\]\(\/api\/attachments\/[a-f0-9-]{36}\)/gi,
