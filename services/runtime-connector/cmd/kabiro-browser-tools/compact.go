@@ -28,7 +28,7 @@ func compactRecording(input io.Reader, output io.Writer, publish func(int64) err
 	repeated := 0
 	for {
 		frame, err := readPNG(reader)
-		if err == io.EOF {
+		if err == io.EOF || (errors.Is(err, io.ErrUnexpectedEOF) && frames > 0) {
 			return nil
 		}
 		if err != nil {

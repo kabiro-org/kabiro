@@ -79,25 +79,33 @@ func (r *desktopX11Recorder) Start(ctx context.Context) error {
 	grab.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "DISPLAY=" + r.display}
 	encode.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp"}
 
-	pipe, err := grab.StdoutPipe()
+	pr, pw, err := os.Pipe()
 	if err != nil {
 		return err
 	}
 	grabStderr := procutil.NewBoundedBuffer(4 << 10)
 	encodeStderr := procutil.NewBoundedBuffer(4 << 10)
-	encode.Stdin = pipe
+	grab.Stdout = pw
+	grab.Stderr = grabStderr
+	grab.WaitDelay = 3 * time.Second
+	encode.Stdin = pr
 	encode.Stdout = io.Discard
 	encode.Stderr = encodeStderr
-	grab.Stderr = grabStderr
+	encode.WaitDelay = 3 * time.Second
 
 	if err := encode.Start(); err != nil {
+		_ = pr.Close()
+		_ = pw.Close()
 		return err
 	}
+	_ = pr.Close()
 	if err := grab.Start(); err != nil {
-		_ = encode.Process.Kill()
+		_ = pw.Close()
+		procutil.StopAssignedProcess(encode)
 		_ = encode.Wait()
 		return err
 	}
+	_ = pw.Close()
 	r.grabber = grab
 	r.encoder = encode
 	r.done = make(chan error, 1)
@@ -139,21 +147,13 @@ func (r *desktopX11Recorder) Stop(ctx context.Context) error {
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(10 * time.Second):
-		if grab.Process != nil {
-			_ = grab.Process.Kill()
-		}
-		if encode != nil && encode.Process != nil {
-			_ = encode.Process.Kill()
-		}
+	case <-time.After(20 * time.Second):
+		procutil.StopAssignedProcess(grab)
+		procutil.StopAssignedProcess(encode)
 		return <-done
 	case <-ctx.Done():
-		if grab.Process != nil {
-			_ = grab.Process.Kill()
-		}
-		if encode != nil && encode.Process != nil {
-			_ = encode.Process.Kill()
-		}
+		procutil.StopAssignedProcess(grab)
+		procutil.StopAssignedProcess(encode)
 		if waitErr := <-done; waitErr != nil && ctx.Err() == nil {
 			return waitErr
 		}

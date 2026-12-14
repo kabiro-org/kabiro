@@ -223,6 +223,9 @@ async function finishBrowserRecording(
     );
   if (!recording) return;
   try {
+    const finishSignal = signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(45_000)])
+      : AbortSignal.timeout(45_000);
     let manifest: z.infer<typeof recordingManifestInput>;
     for (;;) {
       const output = await ctx.dispatch(
@@ -230,11 +233,11 @@ async function finishBrowserRecording(
         ownerToken,
         "browser-recording-finish",
         undefined,
-        signal,
+        finishSignal,
       );
       const value: unknown = JSON.parse(output.data ?? "");
       if (recordingPendingInput.safeParse(value).success) {
-        await delay(500, undefined, { signal });
+        await delay(500, undefined, { signal: finishSignal });
         continue;
       }
       manifest = recordingManifestInput.parse(value);
